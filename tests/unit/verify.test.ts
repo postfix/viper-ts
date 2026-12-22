@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { readBundle } from "../../src/evidence/bundle.ts";
 import { parseClauses } from "../../src/frontend/contracts.ts";
+import { SourceSnapshot } from "../../src/frontend/snapshot.ts";
 import { loadSchema } from "../../src/json.ts";
 import { installedPrograms } from "../../src/toolchain.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
@@ -585,14 +586,6 @@ test("a result that no valid receipt can hold gives a receipt with INTERNAL_ERRO
   assert.equal(result.receipt?.reasonCode, "INTERNAL_ERROR");
 });
 
-test("the receipt names what the compiler was not allowed to read", LIMIT, async (t) => {
-  const s = setup(t, { files: { "tsconfig.json": '{"include":["src","../elsewhere"]}' } });
-  s.write("elsewhere/out.ts", ABS);
-  const { receipt } = await run(s.options);
-  assert.equal(receipt!.scope, "targets");
-  assert.ok(receipt!.diagnostics.some(({ message }) => message.includes("elsewhere")), JSON.stringify(receipt!.diagnostics));
-});
-
 test("a work folder that cannot be removed is named, and the result stays", LIMIT, async (t) => {
   const s = setup(t);
   const runner = standIn();
@@ -655,11 +648,12 @@ test("a message about the host configuration writes the home folder as ~", LIMIT
 
 test("link/../c.json is the c.json beside the link, as the path is written", LIMIT, async (t) => {
   const s = setup(t);
-  s.write("app/c.json", readFileSync(s.options.contracts, "utf8"));
+  // Outside the project: a link in it that leads outside would refuse the whole project.
+  s.write("beside/c.json", readFileSync(s.options.contracts, "utf8"));
   s.write("private/sub/x", "");
   s.write("private/c.json", "TOP-SECRET-TEXT");
-  symlinkSync(s.at("private/sub"), s.at("app/link"));
-  const { output } = await run({ ...s.options, contracts: `${s.at("app")}/link/../c.json` });
+  symlinkSync(s.at("private/sub"), s.at("beside/link"));
+  const { output } = await run({ ...s.options, contracts: `${s.at("beside")}/link/../c.json` });
   assert.equal(output.status, "PROVED");
 });
 
@@ -698,4 +692,72 @@ test("the receipt writes the home folder in the runner's options as ~, and the r
   assert.deepEqual(options.slice(0, 2), ["--exhaleMode=1", "--z3Exe=~/z3"]);
   assert.match(options[2]!, /^--tempDirectory=~\/work\//);
   assert.deepEqual(given, [s.at("z3")]);
+});
+
+// The run is refused as a whole: the types that the compiler saw are not those of the project.
+function refusedProject(result: Awaited<ReturnType<typeof run>>, path: string, targets = 1) {
+  const receipt = ended(result, "INPUT_ERROR", "INVALID_PROJECT", targets);
+  assert.ok(receipt.diagnostics.some(({ message }) => message.includes(path)), JSON.stringify(receipt.diagnostics));
+}
+
+test("a path of the configuration that leads outside, with a fallback inside, refuses the project", LIMIT, async (t) => {
+  const s = setup(t, {
+    files: {
+      "tsconfig.json": '{"compilerOptions":{"paths":{"t":["../shared/t.ts","./fallback/t.ts"]}}}',
+      "fallback/t.ts": "export type T = bigint;\n",
+      "src/abs.ts": 'import type { T } from "t";\nexport function abs(x: T): T {\n  return x < 0n ? -x : x;\n}\n',
+    },
+  });
+  s.write("shared/t.ts", "export type T = number;\n");
+  refusedProject(await run(s.options), "shared");
+});
+
+test("a configuration that extends a linked package from outside refuses the project", LIMIT, async (t) => {
+  const s = setup(t, { files: { "tsconfig.json": '{"extends":"cfg/tsconfig.json"}' } });
+  s.write("cfg/tsconfig.json", '{"compilerOptions":{"strict":true}}');
+  s.write("cfg/package.json", '{"name":"cfg"}');
+  mkdirSync(s.at("app/node_modules"));
+  symlinkSync(s.at("cfg"), s.at("app/node_modules/cfg"));
+  refusedProject(await run(s.options), "cfg");
+});
+
+test("an include of a file outside refuses the project", LIMIT, async (t) => {
+  const s = setup(t, { files: { "tsconfig.json": '{"include":["src","../elsewhere"]}' } });
+  s.write("elsewhere/out.ts", ABS);
+  refusedProject(await run(s.options), "elsewhere");
+});
+
+test("a monorepo verified from its root may use a sibling through a link", LIMIT, async (t) => {
+  const s = setup(t, {
+    files: {
+      "packages/b/package.json": '{"name":"b","type":"module","exports":{".":"./index.ts"}}',
+      "packages/b/index.ts": "export type N = bigint;\n",
+      "packages/a/abs.ts": 'import type { N } from "b";\nexport function abs(x: N): N {\n  return x < 0n ? -x : x;\n}\n',
+      "tsconfig.json": '{"files":["packages/a/abs.ts"]}',
+    },
+    targets: [{ file: "packages/a/abs.ts" }],
+  });
+  mkdirSync(s.at("app/node_modules"));
+  symlinkSync("../packages/b", s.at("app/node_modules/b"));
+  const { output, receipt } = await run(s.options);
+  assert.deepEqual([output.status, output.reasonCode], ["PROVED", null], JSON.stringify(receipt));
+});
+
+test("a path that is refused after the targets are done leaves no target PROVED", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const runner = standIn();
+  let late = false;
+  // The compiler asks for nothing new at the end of a run that a test can make, so the list is put in.
+  const refused = SourceSnapshot.prototype.refusedPaths;
+  t.mock.method(SourceSnapshot.prototype, "refusedPaths", function (this: SourceSnapshot) {
+    return late ? ["/outside/late.ts"] : refused.call(this);
+  });
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      late ||= readFileSync(input.programPath, "utf8").includes("m_other");
+      return runner(input);
+    },
+  });
+  refusedProject(result, "late.ts", 2);
 });
