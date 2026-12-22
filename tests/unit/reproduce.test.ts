@@ -435,11 +435,46 @@ test("when only the precondition program ran out, the obligations of finished pr
   const finished = unknown("verification_failure");
   assert.deepEqual(await found(finished, unknown()), [item(0, "resource_limit")]);
   assert.deepEqual(await found(finished, rejecting), [item(0, "resource_limit"), item(0, "obligations")]);
+  // A crashed runner did not finish its proof.
+  assert.deepEqual(await found((bundle) => {
+    finished(bundle);
+    const of = target(bundle);
+    of.status = "TOOL_ERROR";
+    of.reasonCode = "RUNNER_FAILED";
+    of.backend!.decision = "internal_error";
+    of.obligations[0]!.state = "NOT_RUN";
+  }, unknown()), [item(0, "resource_limit")]);
   // A main proof that ran out too says nothing about them.
   assert.deepEqual(await found(finished, (bundle) => {
     rejecting(bundle);
     target(bundle).backend!.decision = "timeout";
   }), [item(0, "resource_limit")]);
+});
+
+test("a recorded proof that succeeded, or no possible input, and a new violation stay beside a limit", async () => {
+  const unknown = (bundle: Bundle) => { target(bundle).nonVacuity = { method: "none", status: "unknown", limitReached: false }; };
+  const violating = (bundle: Bundle) => {
+    unknown(bundle);
+    const of = target(bundle);
+    of.status = "VIOLATION";
+    of.reasonCode = "POSTCONDITION_VIOLATED";
+    of.backend!.decision = "timeout";
+  };
+  // Proved obligations and no known input.
+  const inconclusive = (bundle: Bundle) => {
+    unknown(bundle);
+    target(bundle).status = "INCONCLUSIVE";
+    target(bundle).reasonCode = "PRECONDITION_INHABITATION_UNKNOWN";
+  };
+  assert.deepEqual(await found(inconclusive, violating), [item(0, "resource_limit"), item(0, "status")]);
+  const vacuous = (bundle: Bundle) => {
+    const of = target(bundle);
+    of.nonVacuity = { method: "silicon", status: "impossible", limitReached: false };
+    of.status = "INPUT_ERROR";
+    of.reasonCode = "VACUOUS_CONTRACT";
+    delete of.backend;
+  };
+  assert.deepEqual(await found(vacuous, violating), [item(0, "resource_limit"), item(0, "receipt")]);
 });
 
 test("the result: a difference of this computer alone is undecided", () => {
