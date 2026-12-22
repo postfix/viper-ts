@@ -1,0 +1,11 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Runner configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "siliconOptions"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "siliconOptions": { "type": "array", "items": { "type": "string" } }
+  }
+}
