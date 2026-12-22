@@ -581,7 +581,7 @@ test("diagnostics list the paths that the compiler was refused, also with an err
   writeFileSync(join(p.at(".."), "other.ts"), "export const o = 1n;\n");
   await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
     assert.equal(error.reasonCode, "TYPE_ERROR");
-    assert.ok(error.diagnostics.some((d) => d.span === null && d.message.includes("outside the project") && d.message.endsWith("other.ts")));
+    assert.ok(error.diagnostics.some((d) => d.span === null && d.message.startsWith("Not read: ") && d.message.endsWith("other.ts")));
     return true;
   });
 });
