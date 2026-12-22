@@ -203,14 +203,17 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
   const { schemaVersion: _, ...used } = gathered.toolchain;
   // A reason with scope run gives every target the same status and reason.
   const reason = failure && { status: statusOf(failure.reasonCode), reasonCode: failure.reasonCode };
-  const targets = reason ? gathered.targets.map((target) => ({ ...target, ...reason })) : gathered.targets;
+  // Here for every message of the receipt, also those that a target or the project brings.
+  const home = homeOf(options);
+  const shortened = (diagnostics: Diagnostic[]) => diagnostics.map((one) => ({ ...one, message: withoutHome(one.message, home) }));
+  const targets = gathered.targets.map((target) => ({ ...target, ...reason, diagnostics: shortened(target.diagnostics) }));
   const run = reason ?? runDecision(targets);
   const receipt: Omit<Receipt, "artifacts"> = {
     schemaVersion: 1,
     requestId: randomUUID(),
     ...run,
     // A project that could not be opened has its refused paths in the failure already.
-    diagnostics: [...(failure?.diagnostics ?? []), ...gathered.refused],
+    diagnostics: shortened([...(failure?.diagnostics ?? []), ...gathered.refused]),
     scope: failure ? "run" : "targets",
     inputs: { ...record?.inputs, ...(contractDigest !== undefined && { contractDigest }) },
     options: { timeoutMs: options.timeoutMs },
