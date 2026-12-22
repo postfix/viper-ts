@@ -28,7 +28,7 @@
           "noResult": { "const": true },
           "violates": { "type": ["string", "null"], "pattern": "^((requires|ensures)\\[(0|[1-9][0-9]*)\\]|division-by-zero)$" }
         },
-        "oneOf": [{ "required": ["returned"] }, { "required": ["threw"] }, { "required": ["noResult"] }]
+        "oneOf": [{ "required": ["returned"] }, { "required": ["threw"] }, { "required": ["noResult"], "properties": { "violates": { "type": "null" } } }]
       }
     }
   },

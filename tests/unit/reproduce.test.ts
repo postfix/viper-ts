@@ -322,6 +322,8 @@ test("replay.json is compared: its form, what ran, and what an input of both run
   await differs(json({ schemaVersion: 1, executionIdentity: IDENTITY }));
   await differs(replayFile([ran("1"), ran("2")], { ...IDENTITY, moduleSha256: "1".repeat(64) }));
   await differs(replayFile([{ ...ran("1"), returned: { type: "bigint", value: "5" } }]));
+  // An input without a result cannot break a clause: the run would hide what it says.
+  await differs(replayFile([ran("1"), { ...stopped("2"), violates: "ensures[0]" }]));
   // Inputs that only one run has can differ.
   assert.deepEqual(await found(replayed(NONE, good), replayed(NONE, replayFile([ran("1"), ran("3")]))), []);
 });
