@@ -624,7 +624,7 @@ For TypeScript, each path in the hash starts with the package name. For Java, pa
   "replayImage": "docker.io/library/node@sha256:..." }
 ```
 
-A hash mismatch gives `TOOL_HASH_MISMATCH`. `image inspect <image>` must return exit code 0; otherwise the image is missing and replay is `unavailable`. `check-env` also runs the harness once on the module `export function id(x) { return x; }`, a constant in `container.ts`, with the input `7n`. The run must return `7n`. If that fails, for example because SELinux blocks the work folder, replay is `unavailable` too. At startup, the lock file and host configuration are read with strict `JSON.parse` and their schemas only. The duplicate-key check uses the TypeScript package, so it starts after that package has been checked, and applies to project input.
+A hash mismatch gives `TOOL_HASH_MISMATCH`. `image inspect <image>` must return exit code 0; otherwise the image is missing and replay is `unavailable`. When the command does not end by itself, the reason is `test_run_failed`. `check-env` also runs the harness once on the module `export function id(x) { return x; }`, a constant in `container.ts`, with the input `7n`. The run must return `7n`. If that fails, for example because SELinux blocks the work folder, replay is `unavailable` too. At startup, the lock file and host configuration are read with strict `JSON.parse` and their schemas only. The duplicate-key check uses the TypeScript package, so it starts after that package has been checked, and applies to project input.
 
 #### Runner JAR
 
@@ -652,24 +652,25 @@ A missing or invalid result file is a `TOOL_ERROR`, unless Viper-TS stopped the 
 
 #### Replay
 
-The compiled module is always saved as `module.mjs`, and the harness loads it with a static `import * as`. A dynamic `import()` would call an exported function named `then` while loading. In a trial, such a function made a correct `abs` return `-1n`; with the static import it returned the right value. The input file has `export` (name) and `inputs` (a list of argument lists). The harness prints one JSON line for each input: `index`, and either `returned` (a value) or `threw` (`name` and `message`). A returned value of any other type is written as `{"type": "other"}`. It conflicts with the type check, so that input counts as failed. Only a `RangeError` with the message `Division by zero` counts as a violation. For any other error, such as `Maximum BigInt size exceeded`, that input counts as failed, because the proof does not model it. The harness continues with the next input after any error.
+The compiled module is always saved as `module.mjs`, and the harness loads it with a static `import * as`. A dynamic `import()` would call an exported function named `then` while loading. In a trial, such a function made a correct `abs` return `-1n`; with the static import it returned the right value. The input file has `export` (name) and `inputs` (a list of argument lists). The harness prints one JSON line for each input: `index`, and either `returned` (a value) or `threw` (`name` and `message`). A returned value of any other type is written as `{"type": "other"}`. It conflicts with the type check, so that input counts as failed. Only a `RangeError` with the message `Division by zero` counts as a violation. For any other error, such as `Maximum BigInt size exceeded`, that input counts as failed, because the proof does not model it. The harness continues with the next input after any error. Viper-TS stops reading after 100 refused output lines, so that a flood of lines cannot block it.
 
 A complete, valid output line counts even if a later input fails or the container is stopped. So `violation_found` wins over `failed`, and `failed` wins over `no_violation_found`.
 
 The first failing input in run order is reported, with Silicon's counterexamples first, in the order of the runner's `errors`. If it breaks several clauses, the first one in `ensures` is named.
 
-The container is started with these arguments, which are the same for Podman and Docker, except that `--read-only-tmpfs=false` is only for Podman:
+The container is started with these arguments, which are the same for Podman and Docker, except that `--read-only-tmpfs=false`, `--timeout` and `--no-hosts` are only for Podman:
 
 ```text
 run --rm --interactive --pull=never --name=viper-ts-<uuid> --network=none
   --read-only --read-only-tmpfs=false --cap-drop=ALL
   --security-opt=no-new-privileges --ipc=none --user=65534:65534 --memory=512m
   --memory-swap=512m --pids-limit=64 --log-driver=none
+  --timeout=40 --no-hosts
   --mount=type=bind,src=<work folder>,dst=/work,readonly --workdir=/work
   --entrypoint=timeout <image> --signal=KILL 40 node /work/harness.mjs
 ```
 
-The work folder holds only the harness, the compiled module and a `package.json` with `"type": "module"`. Its files are readable by every user. The input file is sent through standard input. After the time limit, `rm --force --time=0 <name>` removes the container (`rm --force <name>` for Docker). `--ipc=none` removes `/dev/shm`, which Docker may otherwise leave writable. In a trial with Podman 5.4.2 and this image, network access failed, no mounted or common folder was writable except `/dev/mqueue`, which is private to the container and ends with it, new processes were refused at the limit, and stopping the Podman client alone did not stop Node. Docker was not tried. If the arguments do not pass `container.test.ts` with Docker, Docker is left out of M1 and `check-env` refuses it.
+The work folder holds only the harness, the compiled module and a `package.json` with `"type": "module"`. Its files are readable by every user. The input file is sent through standard input. `--timeout` is enforced from outside the container. In a trial, code in the container used Perl and `ptrace` to stop the `timeout` program inside, and the container kept running after Viper-TS and the Podman client had been killed. Docker has no such option, so there this remains possible when Viper-TS is killed at that moment; the limits on memory, processes and network still hold. `--no-hosts` keeps the host's `/etc/hosts` out. The container can still read the addresses of the DNS servers and some host paths in `/proc/self/mountinfo`, but without a network it cannot send them anywhere. After the time limit, `rm --force --time=0 <name>` removes the container (`rm --force <name>` for Docker). `--ipc=none` removes `/dev/shm`, which Docker may otherwise leave writable. In a trial with Podman 5.4.2 and this image, network access failed, no mounted or common folder was writable except `/dev/mqueue`, which is private to the container and ends with it, new processes were refused at the limit, and stopping the Podman client alone did not stop Node. Docker was not tried. If the arguments do not pass `container.test.ts` with Docker, Docker is left out of M1 and `check-env` refuses it.
 
 #### Witness file
 
