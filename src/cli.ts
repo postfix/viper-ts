@@ -2,9 +2,8 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { setImmediate as turn } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { isInterrupted, onInterrupt, saveAndCleanEnvironment } from "./process.ts";
+import { interrupted, isInterrupted, onInterrupt, saveAndCleanEnvironment } from "./process.ts";
 import { checkEnv, LOCK_PATH, type CheckEnvOptions } from "./toolchain.ts";
 
 // ponytail: replay is reported as unavailable until evidence/container.ts exports probeReplay.
@@ -12,15 +11,13 @@ const probeReplay: CheckEnvOptions["probeReplay"] = async () => "test_run_failed
 
 let printed = false;
 
-// Every final output goes through here. Node calls signal handlers only from the
-// event loop, so it turns first. Twice, because the wait for signals of the first
-// turn may be over already.
+// Every final output goes through here.
 async function finish(value: unknown, exitCode: number): Promise<void> {
-  await turn();
-  await turn();
-  if (isInterrupted() || printed) return;
+  if ((await interrupted()) || printed) return;
+  // A value that cannot be written as JSON leaves the output to the error handler.
+  const text = JSON.stringify(value) + "\n";
   printed = true;
-  process.stdout.write(JSON.stringify(value) + "\n");
+  process.stdout.write(text);
   process.exitCode = exitCode;
 }
 

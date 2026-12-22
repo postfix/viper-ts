@@ -199,18 +199,21 @@ test("a relative TMPDIR reaches programs as an absolute path", async (t) => {
 });
 
 test("SIGTERM during a check gives exit code 143, no output, and leaves nothing", async (t) => {
-  const f = folder(t);
-  const s = setup(t, engine(f, "exec sleep 60"));
-  const { child, ended } = start(["check-env"], s.env);
-  // The engine leads its own process group, which the time limit of the command does not reach.
+  // The engine leads its own process group, which the time limit of the command does
+  // not reach. Registered before the folders, so that its ID can still be read.
+  let seen = "";
   t.after(() => {
     try {
-      process.kill(Number(readFileSync(f.at("seen"), "utf8").split("\n")[0]), "SIGKILL");
+      process.kill(Number(readFileSync(seen, "utf8").split("\n")[0]), "SIGKILL");
     } catch {
       // It was stopped, as the test expects.
     }
   });
-  while (!existsSync(f.at("seen")) && child.exitCode === null) await new Promise((done) => setTimeout(done, 20));
+  const f = folder(t);
+  seen = f.at("seen");
+  const s = setup(t, engine(f, "exec sleep 60"));
+  const { child, ended } = start(["check-env"], s.env);
+  while (!existsSync(seen) && child.exitCode === null && child.signalCode === null) await new Promise((done) => setTimeout(done, 20));
   child.kill("SIGTERM");
   const { exitCode, stdout } = await ended;
   assert.deepEqual([exitCode, stdout], [143, ""]);
@@ -243,9 +246,18 @@ test("a check that ends or fails after a signal prints nothing", async (t) => {
 });
 
 test("a signal just before a check ends or fails is not lost", async (t) => {
-  for (const end of ['return { report: { ready: false, reasonCode: "INTERNAL_ERROR" }, exitCode: 3 };', 'throw new Error("at once");']) {
+  const report = '{ report: { ready: false, reasonCode: "INTERNAL_ERROR" }, exitCode: 3 }';
+  const kill = 'process.kill(process.pid, "SIGTERM");';
+  for (const end of [
+    `${kill} return ${report};`,
+    `${kill} throw new Error("at once");`,
+    // From a file system callback: Node has already asked for signals in this turn,
+    // so that only the second turn sees this one.
+    `const { stat } = await import("node:fs");
+     return new Promise((done) => stat("/", () => { ${kill} done(${report}); }));`,
+  ]) {
     const s = setup(t);
-    const root = program(s, toolchain(`process.kill(process.pid, "SIGTERM"); ${end}`));
+    const root = program(s, toolchain(end));
     const { exitCode, stdout } = await start(["check-env"], s.env, root).ended;
     assert.deepEqual([exitCode, stdout], [143, ""], end);
     assert.deepEqual(readdirSync(s.at("tmp")), []);
@@ -266,6 +278,14 @@ test("a failure after the output prints no second JSON object", async (t) => {
   assert.deepEqual(await output(["check-env"], s.env, root), {
     exitCode: 3,
     value: { ready: false, reasonCode: "INVALID_LOCK_FILE" },
+  });
+});
+
+test("a report that cannot be written as JSON gives INTERNAL_ERROR", async (t) => {
+  const s = setup(t);
+  assert.deepEqual(await output(["check-env"], s.env, program(s, toolchain("return { report: { ready: 1n }, exitCode: 0 };"))), {
+    exitCode: 3,
+    value: { ready: false, reasonCode: "INTERNAL_ERROR" },
   });
 });
 
