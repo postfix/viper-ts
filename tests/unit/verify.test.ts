@@ -785,6 +785,10 @@ test("the home folder is written as ~ also behind a link, and not at all when it
     (await run({ ...s.options, configPath, host: { HOME }, out: s.at(out) })).output.diagnostics[0]!.message;
   const behind = await message(s.at("linked"), "out/linked");
   assert.ok(behind.includes("~/config.json") && !behind.includes(s.dir), behind);
+  // And the folder as it is given: here the message names the link.
+  const given = (await run({ ...s.options, configPath: s.at("linked/config.json"), host: { HOME: s.at("linked") }, out: s.at("out/given") }))
+    .output.diagnostics[0]!.message;
+  assert.ok(given.includes("~/config.json") && !given.includes(s.dir), given);
   const root = await message("/", "out/root");
   assert.ok(root.includes(configPath) && !root.includes("~"), root);
 });
