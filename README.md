@@ -5,7 +5,7 @@ Viper-ts is a prototype verifier for TypeScript programs, based on the Viper ver
 
 Viper-TS is designed to make formal verification practical for ordinary TypeScript functions. It translates a supported subset of TypeScript into the [Viper](https://www.pm.inf.ethz.ch/research/viper.html) intermediate verification language, then uses [Silicon](https://github.com/viperproject/silicon) and Z3 to check preconditions, postconditions, loop invariants, and heap effects against the actual source implementation.
 
-> **Project status: specification and source-audit stage.** The CLI and capabilities shown below describe the intended interface. Native TypeScript 7.1 and selected Gobra components have been reviewed as implementation foundations; no working release or qualified proof backend is claimed yet. See [doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) for the implementation requirements and release gates.
+> **Project status: specification and source-audit stage.** Apart from "Setup and use", the capabilities shown below describe the intended design; [doc/support.md](doc/support.md) says what M1 supports. Native TypeScript 7.1 and selected Gobra components have been reviewed as implementation foundations; no working release or qualified proof backend is claimed yet. See [doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) for the implementation requirements and release gates.
 
 ## Why Viper-TS?
 
@@ -53,14 +53,30 @@ And supply a contract in `contracts.json`:
 
 The verifier should establish that for every admitted BigInt input, if the function returns normally, its result is nonnegative and equals either the original value or its negation. It must also check supported runtime safety obligations. Unlike bounded tests, the intended proof is not limited to a sampled set of input values.
 
-The planned CLI (not yet available):
+## Setup and use
 
-```sh
-viper-ts check-env --json
-viper-ts verify --project ./tsconfig.json --contracts ./contracts.json \
-  --out ./verification/run --timeout-ms 60000
-viper-ts reproduce --bundle ./verification/run
-```
+The commands are part of milestone M1. What they support is described in [doc/support.md](doc/support.md).
+
+1. Install the pinned tools, build Viper-TS and the runner JAR, pull the replay image and write the host configuration, as [doc/toolchain.md](doc/toolchain.md) describes.
+2. The runner JAR is not published, so `toolchain.lock.json` has no entry for it. Without one, every run ends with `TOOL_MISSING`. For a JAR that you built, add its hash, in the Viper-TS folder:
+
+   ```sh
+   jq --arg sha "$(sha256sum "$PREFIX/viper-ts-runner.jar" | cut -d' ' -f1)" \
+     '.tools.runner = {version: "local", sha256: $sha, url: "https://localhost/not-published"}' \
+     toolchain.lock.json > lock.tmp && mv lock.tmp toolchain.lock.json
+   ```
+
+   The address is required by the file format and is not fetched. Do not commit this change.
+3. Run the tool from your project folder, with the pinned Node. `VIPER_TS` is the folder where you built it:
+
+   ```sh
+   node "$VIPER_TS/dist/cli.js" check-env
+   node "$VIPER_TS/dist/cli.js" verify --project ./tsconfig.json --contracts ./contracts.json \
+     --out ./verification/run --timeout-ms 60000
+   node "$VIPER_TS/dist/cli.js" reproduce --bundle ./verification/run
+   ```
+
+   Where this README and doc/support.md write `viper-ts`, they mean `node "$VIPER_TS/dist/cli.js"`.
 
 The result bundle will contain a generated Viper program, original-source mappings, verification obligations and decisions, recorded assumptions, toolchain identities, and a reproducible JSON receipt. When a counterexample can be concretely replayed, it will also contain the witness and observed violation.
 
