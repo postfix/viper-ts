@@ -15,11 +15,11 @@ const INSIDE_EXTRA_SECONDS = 10;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 // The output limit counts bytes. Each refused line costs time on the main thread.
 const MAX_REFUSED_LINES = 100;
-// The constant module of the test run that shows that replay works.
 // Docker fills these from ~/.docker/config.json into every new container, and an
 // address there can hold a password. A value that is given wins.
 const PROXY_VARIABLES = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"];
 const EMPTY_PROXIES = PROXY_VARIABLES.flatMap((name) => [`--env=${name}=`, `--env=${name.toLowerCase()}=`]);
+// The constant module of the test run that shows that replay works.
 const ID_MODULE = "export function id(x) { return x; }\n";
 
 export type Value = { type: "bigint"; value: string } | { type: "boolean"; value: boolean };
