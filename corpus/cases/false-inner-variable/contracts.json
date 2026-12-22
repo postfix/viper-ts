@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "shadow",
+      "requires": [],
+      "ensures": [
+        "result === 5n"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

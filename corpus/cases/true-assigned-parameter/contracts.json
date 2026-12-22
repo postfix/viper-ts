@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "increment",
+      "requires": [],
+      "ensures": [
+        "result === old(x) + 1n"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

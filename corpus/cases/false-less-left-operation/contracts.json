@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "next",
+      "requires": [],
+      "ensures": [
+        "result - 1n < a"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

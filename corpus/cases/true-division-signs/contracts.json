@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "half",
+      "requires": [],
+      "ensures": [
+        "a >= 0n || result * 2n >= a",
+        "a < 0n || result * 2n <= a"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

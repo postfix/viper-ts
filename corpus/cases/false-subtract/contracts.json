@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "difference",
+      "requires": [],
+      "ensures": [
+        "result >= 0n"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}
