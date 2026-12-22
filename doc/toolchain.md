@@ -76,7 +76,7 @@ For development, build it from source with sbt 1.13.2 and the JDK above. The bui
   tar -xzf sbt-1.13.2.tgz -C "$PREFIX")
 
 git submodule update --init --recursive
-(cd runner && JAVA_HOME="$PREFIX/jdk" "$PREFIX/sbt/bin/sbt" test assembly)
+(cd runner && JAVA_HOME="$PREFIX/jdk" Z3_EXE="$PREFIX/z3/bin/z3" "$PREFIX/sbt/bin/sbt" test assembly)
 cp runner/target/scala-2.13/viper-ts-runner.jar "$PREFIX/"
 ```
 

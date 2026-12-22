@@ -25,6 +25,9 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+          # Do not remove. A shallow submodule fetch gets only the tip of Silicon's default branch, and
+          # this SHA-256 repository names the pinned SHA-1 commit padded with zeros, which no server has.
+          fetch-depth: 0
       - name: Check that the tag names the version in build.sbt
         id: version
         run: |
@@ -38,6 +41,15 @@ jobs:
         run: |
           test "$(git -C runner/silicon rev-parse HEAD)" = "$(jq -r .sources.silicon toolchain.lock.json)"
           test "$(git -C runner/silicon/silver rev-parse HEAD)" = "$(jq -r .sources.silver toolchain.lock.json)"
+      - name: Install Z3 for the runner tests
+        run: |
+          lock="$GITHUB_WORKSPACE/toolchain.lock.json"
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o z3.zip "$(jq -r .tools.z3.url "$lock")"
+          unzip -q z3.zip
+          mv z3-*-x64-glibc-* z3
+          echo "$(jq -r .tools.z3.sha256 "$lock")  z3/bin/z3" | sha256sum -c -
+          echo "Z3_EXE=$RUNNER_TEMP/z3/bin/z3" >> "$GITHUB_ENV"
       - name: Install the JDK and sbt
         run: |
           cd "$RUNNER_TEMP"
