@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -125,6 +127,7 @@ function installation(t: TestContext) {
   f.write("jdk/B", "upper");
   f.write("jdk/a.txt", "dot");
   f.write("jdk/a/b", "slash");
+  f.write("jdk/lib/modules", "modules");
   symlinkSync(f.write("outside", "outside"), f.at("jdk/link"));
   symlinkSync(f.at("jdk/a"), f.at("jdk/linked-folder"));
   f.write("nm/typescript/lib/x.js", "x");
@@ -146,7 +149,7 @@ function installation(t: TestContext) {
       java: {
         version: "21",
         sha256: digest(
-          ["B", "upper"], ["a.txt", "dot"], ["a/b", "slash"], ["bin/java", "java"],
+          ["B", "upper"], ["a.txt", "dot"], ["a/b", "slash"], ["bin/java", "java"], ["lib/modules", "modules"],
           ["link", `link:${f.at("outside")}`], ["linked-folder", `link:${f.at("jdk/a")}`],
         ),
       },
@@ -532,4 +535,27 @@ test("checkContainerEngine runs the program in / and refuses one that writes too
   // The writer leaves the process group, so the program itself still ends with exit code 0.
   const flood = "echo podman version 1\nsetsid sh -c 'sleep 0.3; head -c 2000000 /dev/zero' &\nsleep 0.1";
   assert.deepEqual(await check(flood), { reason: "wrong_engine" });
+});
+
+// Without this file the folder is no Java installation: a script at ~/bin/java must not
+// make Viper-TS read the whole home folder.
+test("checkTools reads nothing of a Java folder without the file lib/modules", async (t) => {
+  const read = t.mock.method(fs, "createReadStream");
+  syncBuiltinESMExports();
+  t.after(() => {
+    read.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const s = installation(t);
+  const readInJdk = () => read.mock.calls.filter((call) => String(call.arguments[0]).startsWith(s.at("jdk/"))).length;
+  assert.deepEqual(await states(s), allOk);
+  assert.ok(readInJdk() > 0);
+  for (const replace of [() => {}, () => s.write("jdk/lib/modules/x", "x"), () => symlinkSync(s.at("outside"), s.at("jdk/lib/modules"))]) {
+    rmSync(s.at("jdk/lib/modules"), { recursive: true, force: true });
+    replace();
+    read.mock.resetCalls();
+    const java = (await checkTools(s.lock, s.config, s.installed))[2];
+    assert.deepEqual(java, { name: "java", state: "mismatch", version: "21", path: s.config.javaPath });
+    assert.equal(readInJdk(), 0);
+  }
 });

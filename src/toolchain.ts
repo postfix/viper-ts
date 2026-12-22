@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
-import { readdir, readlink, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, readlink, realpath, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -250,7 +250,14 @@ async function java(javaPath: string): Promise<Located> {
     throw new ToolError("INVALID_HOST_CONFIG", `${javaPath} is not <folder>/bin/java`);
   }
   const path = await regularFile(real);
-  return { path, hash: () => folderDigest(dirname(dirname(path))) };
+  const folder = dirname(dirname(path));
+  const hash = async () => {
+    // Every Java 21 build has it. Without it the folder can be any folder, such as the home folder.
+    const modules = join(folder, "lib", "modules");
+    if (!(await lstat(modules)).isFile()) throw notAFile(modules);
+    return folderDigest(folder);
+  };
+  return { path, hash };
 }
 
 async function packages(typescript: string, platform: string): Promise<Located> {
