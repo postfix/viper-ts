@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -88,4 +88,50 @@ test("NODE_PATH does not give a project a compiler", async (t) => {
   const run = spawnSync(process.execPath, ["--input-type=module-typescript", "-e", check, folder(t)],
     { env: { NODE_PATH: join(dir, "node_modules") }, encoding: "utf8" });
   assert.match(run.stdout, /no typescript package/, run.stderr);
+});
+
+// In a process of its own: a check that reads a device never returns. The time limit is far
+// above what the check needs, so only such a read reaches it.
+function inChild(root: string, pin: Pin) {
+  const check = `import { checkProjectCompiler } from ${JSON.stringify(join(import.meta.dirname, "../../src/frontend/compiler.ts"))};
+    await checkProjectCompiler(process.argv[1], ${JSON.stringify(pin)}).then(() => console.log("accepted"), (e) => console.log(e.reasonCode, e.message));`;
+  return spawnSync(process.execPath, ["--input-type=module-typescript", "-e", check, root],
+    { encoding: "utf8", timeout: 120_000, killSignal: "SIGKILL" });
+}
+
+for (const [place, name] of [["the project", "package.json"], ["TypeScript", `${TS}/package.json`], ["the platform package", `${PLATFORM}/package.json`]] as const) {
+  for (const kind of ["a link to /dev/zero", "a pipe"]) {
+    test(`a package.json of ${place} that is ${kind} is refused without reading it`, async (t) => {
+      const { dir, pin } = await standIn(t);
+      const path = join(dir, name);
+      rmSync(path, { force: true });
+      if (kind === "a pipe") execFileSync("mkfifo", [path]);
+      else symlinkSync("/dev/zero", path);
+      const run = inChild(dir, pin);
+      assert.match(run.stdout, /^UNSUPPORTED_COMPILER_VERSION .*not a file of at most 1 MiB/, `${run.signal} ${run.stderr}`);
+    });
+  }
+}
+
+test("a package.json over 1 MiB is refused", async (t) => {
+  const { dir, pin } = await standIn(t);
+  writeFileSync(join(dir, TS, "package.json"), `{"name":"typescript"}${" ".repeat(1 << 20)}`);
+  await assert.rejects(checkProjectCompiler(dir, pin), refused(/not a file of at most 1 MiB/));
+});
+
+test("finds the packages of a pnpm layout: a link to a store, the platform package beside it", async (t) => {
+  const store = "node_modules/.pnpm/typescript@7.1.2/node_modules";
+  const { dir, pin } = await standIn(t);
+  const linked = folder(t);
+  mkdirSync(join(linked, store), { recursive: true });
+  cpSync(join(dir, TS), join(linked, store, "typescript"), { recursive: true });
+  cpSync(join(dir, "node_modules/@typescript"), join(linked, store, "@typescript"), { recursive: true });
+  symlinkSync(join(".pnpm/typescript@7.1.2/node_modules/typescript"), join(linked, TS));
+  await checkProjectCompiler(linked, pin);
+});
+
+test("a project that names itself typescript is not given the one in its node_modules", async (t) => {
+  const { dir, pin } = await standIn(t);
+  writeFileSync(join(dir, "package.json"), '{"name":"typescript","exports":{}}');
+  await assert.rejects(checkProjectCompiler(dir, pin), refused(/./));
 });
