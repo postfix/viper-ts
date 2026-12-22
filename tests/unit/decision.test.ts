@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { fileListDigest } from "../../src/hash.ts";
 import type { RunnerError, RunnerRun, Outcome } from "../../src/backend/runner.ts";
 import { validateReceipt, type NonVacuity, type ReasonCode, type Receipt, type Replay, type Status } from "../../src/evidence/receipt.ts";
 import { decide, readMainProof, readPrecondition, runDecision, statusOf, type Facts, type UnjudgedObligation } from "../../src/decision.ts";
@@ -298,25 +299,49 @@ test("the run's status comes from the first target with the highest exit code", 
   is(of(), "TOOL_ERROR", "INTERNAL_ERROR");
 });
 
-// receipt.ts is the second reader of the same rules: what decide() says must fit its receipt.
+// receipt.ts is the second reader of the same rules: what decide() says must fit its receipt. The receipt is
+// complete, so that the schema and then the rules in receipt.ts both run for every decision.
 test("every decision can be written to a receipt", () => {
   const sha = "a".repeat(64);
+  const tool = { version: "1.0", sha256: sha };
+  const commit = "b".repeat(40);
   const failed = main("verification_failure", [rejected]);
+  const due: Replay = { status: "no_violation_found" };
+  const exited = (program: { run: RunnerRun; members: string[] }, exitCode: number) =>
+    ({ ...program, run: { ...program.run, exitCode } });
+  const silicon: NonVacuity = { ...known, method: "silicon" };
+  const notShown = pre("verification_failure", [error("assert.failed", 7)]);
   const cases: Partial<Facts>[] = [
-    { main: failed }, { main: failed, replay: broke }, { main: failed, replay: divided },
-    { main: failed, replay: { status: "unavailable" } }, { main: main("timeout") }, { main: stopped("out_of_memory") },
-    unsettled(), { main: main("internal_error") }, { main: main("success", [], ["m_f"]) },
-    { precondition: pre("success"), nonVacuity: impossible, main: undefined },
+    {}, { nonVacuity: { ...known, method: "user" } }, { nonVacuity: silicon, precondition: notShown },
+    { main: exited(main("success"), 3) }, { main: exited(failed, 3), replay: due },
+    { precondition: exited(pre("success"), 3), nonVacuity: unknown, main: undefined },
+    { main: failed, replay: due }, { main: failed, replay: broke }, { main: failed, replay: divided },
+    { main: failed, replay: { status: "unavailable" } }, { main: main("timeout"), replay: due },
+    { main: stopped("out_of_memory"), replay: { status: "failed" } }, unsettled(), { main: main("internal_error") },
+    { main: main("success", [], ["m_f"]) }, { precondition: pre("success"), nonVacuity: impossible, main: undefined },
     { precondition: pre("internal_error"), nonVacuity: unknown, main: undefined },
     { main: failed, obligations: [POST, CLAUSE], replay: { status: "failed" } },
   ];
+  const paths = ["contracts.json", "toolchain.json", "witnesses.json", "links.json", "source/src/f.ts.saved", "source/tsconfig.json.saved",
+    ...["program.vpr", "obligations.json", "log.txt", "runner-result.json", "precondition.vpr", "precondition-result.json",
+      "precondition-log.txt"].map((name) => `targets/0/${name}`)];
+  const artifacts = paths.map((relativePath): Receipt["artifacts"][number] =>
+    ({ relativePath, sha256: sha, sizeBytes: 1, mediaType: relativePath.endsWith(".json") ? "application/json" : "text/plain" }));
   for (const [i, extra] of cases.entries()) {
     const given = facts(extra);
     const { status, reasonCode, obligations, diagnostics } = decide(given);
-    const replayed = given.replay ?? { status: "not_needed" as const };
     const receipt: Receipt = {
       schemaVersion: 1, requestId: "00000000-0000-4000-8000-000000000000", status, reasonCode, diagnostics: [], scope: "targets",
-      inputs: {}, options: { timeoutMs: 60_000 }, toolchain: {} as Receipt["toolchain"], artifacts: [],
+      inputs: {
+        snapshotDigest: fileListDigest([{ path: "src/f.ts", sha256: sha }, { path: "tsconfig.json", sha256: sha }]),
+        contractDigest: sha, effectiveConfigDigest: sha, dependencyDigests: [], projectPath: ".", projectFile: "tsconfig.json",
+      },
+      options: { timeoutMs: 60_000 },
+      toolchain: {
+        viperTs: "0.1.0", typescript: tool, node: tool, java: tool, runner: tool, z3: tool, silicon: commit, silver: commit,
+        replayImage: identity.image, semanticsDigest: sha,
+      },
+      artifacts,
       targets: [{
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: sha, utf16Span: { start: 0, end: 1 }, byteSpan: { start: 0, end: 1 } },
         status, reasonCode, diagnostics, obligations,
@@ -329,15 +354,14 @@ test("every decision can be written to a receipt", () => {
         ...(given.main && {
           backend: {
             selectedMembers: given.main.members, observedMembers: given.main.run.result?.checkedMembers ?? [],
-            decision: given.main.run.outcome, exitCode: 0, elapsedMs: 1, budget: 60, logDigests: [], options: ["--exhaleMode=1"],
+            decision: given.main.run.outcome, exitCode: given.main.run.exitCode, elapsedMs: 1, budget: 60, logDigests: [sha],
+            options: ["--exhaleMode=1"],
           },
-          replay: replayed,
+          replay: given.replay ?? { status: "not_needed" },
         }),
       }],
     };
-    const problem = validateReceipt(receipt);
-    // An empty toolchain is all that these cases may lack.
-    assert.ok(problem === null || problem.includes("toolchain"), `case ${i} ${status} ${reasonCode}: ${problem}`);
+    assert.equal(validateReceipt(receipt), null, `case ${i} ${status} ${reasonCode}`);
   }
 });
 
