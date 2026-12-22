@@ -3,7 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import { readPrecondition, type ProgramRun } from "../decision.ts";
 import { satisfies } from "../evaluate.ts";
 import { JsonInputError, loadSchema, parseProjectJson } from "../json.ts";
-import type { Expression, FunctionIr, Statement, Variable } from "../lower/ir.ts";
+import type { Clause, Expression, FunctionIr, Statement, Variable } from "../lower/ir.ts";
 import { readCounterexample } from "./model.ts";
 import type { NonVacuity, Value } from "./receipt.ts";
 
@@ -135,6 +135,18 @@ export function* candidates(fn: FunctionIr): Generator<Value[]> {
   }
 }
 
+// satisfies() with a turn of the event loop before each clause, and at least one for each input: a signal is
+// handled from the event loop. A turn costs microseconds; one clause on very long numbers still blocks for
+// as long as it takes. replay.ts uses it too.
+export async function satisfiesInTurns(requires: readonly Clause[], input: readonly Value[]): Promise<boolean> {
+  await setImmediate();
+  for (const [i, clause] of requires.entries()) {
+    if (i > 0) await setImmediate();
+    if (!satisfies([clause], input)) return false;
+  }
+  return true;
+}
+
 export interface InputSearch {
   nonVacuity: NonVacuity;
   // The run of the precondition program, when it was needed. decide() takes it.
@@ -156,12 +168,7 @@ export async function findInput(
     nonVacuity: { method, status: "witness_found", witness, limitReached: tried === MAX_CANDIDATES },
     proveMain: true,
   });
-  // A signal is handled from the event loop, so each input waits for one turn of it. The turn costs
-  // microseconds; one input with many long clauses still blocks for as long as it takes.
-  const fits = async (input: Value[]) => {
-    await setImmediate();
-    return satisfies(fn.requires, input);
-  };
+  const fits = (input: Value[]) => satisfiesInTurns(fn.requires, input);
 
   for (const input of userInputs) if (await fits(input)) return found("user", input);
   for (const input of candidates(fn)) {

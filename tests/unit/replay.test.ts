@@ -332,3 +332,33 @@ test("the event loop gets a turn between inputs and between results", LIMIT, asy
   });
   assert.deepEqual(seen, [true, true]);
 });
+
+test("the event loop gets a turn between the clauses of one input and of one result", LIMIT, async () => {
+  let count = 0;
+  let next: NodeJS.Immediate | undefined;
+  const start = () => {
+    clearImmediate(next);
+    count = 0;
+    next = setImmediate(function tick() {
+      count += 1;
+      next = setImmediate(tick);
+    });
+  };
+  const fifty = (list: string, expression: Expression) =>
+    Array.from({ length: 50 }, (_, i) => ({ id: `${list}[${i}]`, expression, span }));
+  let started = false;
+  const five = [{ type: "bigint" as const, get value() { if (!started) start(); started = true; return "5"; } }];
+  const seen: number[] = [];
+  await replay({
+    userInputs: [five],
+    fn: { ...fn, requires: fifty("requires", bin("===", X, lit(5n))), ensures: fifty("ensures", bin("===", R, X)) },
+    run: (request) => {
+      seen.push(count);
+      start();
+      return container().run(request);
+    },
+  });
+  seen.push(count);
+  clearImmediate(next);
+  assert.ok(seen.every((turns) => turns >= 49), String(seen));
+});
