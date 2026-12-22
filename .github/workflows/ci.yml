@@ -13,6 +13,10 @@ env:
   JDK_SHA256: bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e
   SBT_URL: https://github.com/sbt/sbt/releases/download/v1.13.2/sbt-1.13.2.tgz
   SBT_SHA256: 074d603e6ffded274e59d90e717de785c6912538b477e84f2443124eecb65025
+  # The release archive as a whole; toolchain.lock.json pins only the bin/z3 inside it.
+  Z3_ZIP_SHA256: 32c7377026733c9d7b33c21cd77a68f50ba682367207b031a6bfd80140a8722f
+  NODE_URL: https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz
+  NODE_SHA256: e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
 
 jobs:
   unit:
@@ -23,9 +27,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.24.0
+      # Not actions/setup-node: it unpacks an archive that nobody here has checked, and npm comes from it.
+      - name: Install Node
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o node.tar.xz "$NODE_URL"
+          echo "$NODE_SHA256  node.tar.xz" | sha256sum -c -
+          mkdir node
+          tar -xJf node.tar.xz -C node --strip-components=1
+          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
       - name: Check Node against the lock file
         run: echo "$(jq -r .tools.node.sha256 toolchain.lock.json)  $(command -v node)" | sha256sum -c -
       - run: npm ci
@@ -55,8 +65,10 @@ jobs:
           lock="$GITHUB_WORKSPACE/toolchain.lock.json"
           cd "$RUNNER_TEMP"
           curl -fsSL -o z3.zip "$(jq -r .tools.z3.url "$lock")"
-          unzip -q z3.zip
-          mv z3-*-x64-glibc-* z3
+          echo "$Z3_ZIP_SHA256  z3.zip" | sha256sum -c -
+          mkdir z3-unpacked
+          unzip -q z3.zip -d z3-unpacked
+          mv z3-unpacked/z3-*-x64-glibc-* z3
           echo "$(jq -r .tools.z3.sha256 "$lock")  z3/bin/z3" | sha256sum -c -
           echo "Z3_EXE=$RUNNER_TEMP/z3/bin/z3" >> "$GITHUB_ENV"
       - name: Install the JDK and sbt
@@ -67,11 +79,13 @@ jobs:
           printf '%s  %s\n' "$JDK_SHA256" jdk.tar.gz "$SBT_SHA256" sbt.tgz | sha256sum -c -
           mkdir jdk
           tar -xzf jdk.tar.gz -C jdk --strip-components=1
-          tar -xzf sbt.tgz
+          mkdir sbt
+          tar -xzf sbt.tgz -C sbt --strip-components=1
           echo "JAVA_HOME=$RUNNER_TEMP/jdk" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/jdk/bin" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/sbt/bin" >> "$GITHUB_PATH"
-      - run: sbt --batch test assembly
+      # The first task checks the hash of every library before anything is compiled, because some run code at compile time.
+      - run: sbt --batch "Compile / managedResources" test assembly
         working-directory: runner
 
   # Remove the jobs lock and backend-not-run, and the needs and if lines of backend, as soon as the
@@ -115,9 +129,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.24.0
+      # Not actions/setup-node: it unpacks an archive that nobody here has checked, and npm comes from it.
+      - name: Install Node
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o node.tar.xz "$NODE_URL"
+          echo "$NODE_SHA256  node.tar.xz" | sha256sum -c -
+          mkdir node
+          tar -xJf node.tar.xz -C node --strip-components=1
+          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
       - name: Check Node against the lock file
         run: echo "$(jq -r .tools.node.sha256 toolchain.lock.json)  $(command -v node)" | sha256sum -c -
       - name: Install the JDK, Z3 and the runner JAR, and write the host configuration
@@ -130,8 +150,10 @@ jobs:
           echo "$JDK_SHA256  jdk.tar.gz" | sha256sum -c -
           tar -xzf jdk.tar.gz -C jdk --strip-components=1
           curl -fsSL -o z3.zip "$(jq -r .tools.z3.url "$lock")"
-          unzip -q z3.zip
-          mv z3-*-x64-glibc-* z3
+          echo "$Z3_ZIP_SHA256  z3.zip" | sha256sum -c -
+          mkdir z3-unpacked
+          unzip -q z3.zip -d z3-unpacked
+          mv z3-unpacked/z3-*-x64-glibc-* z3
           echo "$(jq -r .tools.z3.sha256 "$lock")  z3/bin/z3" | sha256sum -c -
           curl -fsSL -o viper-ts-runner.jar "$(jq -r .tools.runner.url "$lock")"
           echo "$(jq -r .tools.runner.sha256 "$lock")  viper-ts-runner.jar" | sha256sum -c -
@@ -156,9 +178,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.24.0
+      # Not actions/setup-node: it unpacks an archive that nobody here has checked, and npm comes from it.
+      - name: Install Node
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o node.tar.xz "$NODE_URL"
+          echo "$NODE_SHA256  node.tar.xz" | sha256sum -c -
+          mkdir node
+          tar -xJf node.tar.xz -C node --strip-components=1
+          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
       - name: Check Node against the lock file
         run: echo "$(jq -r .tools.node.sha256 toolchain.lock.json)  $(command -v node)" | sha256sum -c -
       - name: Pull the replay image
