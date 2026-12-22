@@ -153,6 +153,7 @@ export function installedPrograms(from: string | URL = import.meta.url): Install
   // searches for its platform package from the real folder of its own.
   const find = (from: string | URL, name: string) => {
     try {
+      // Not the native realpath: this asks which package this process loads, as Node's loader does.
       return realpathSync(findPackageJSON(name, from)!);
     } catch {
       return "/nonexistent/package.json";

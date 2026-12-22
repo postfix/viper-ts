@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -192,3 +192,20 @@ test("a file in the place of a package's folder is passed over", async (t) => {
   writeFileSync(join(app, TS), "");
   await checkProjectCompiler(app, pin);
 });
+
+// Node's loader reads l/.. as text, the kernel goes through l first: npx tsc would run one
+// package and the check would approve the other.
+for (const name of [TS, PLATFORM]) {
+  test(`refuses ${name} behind a link that Node and the kernel read differently`, async (t) => {
+    const { dir, pin } = await standIn(t);
+    await checkProjectCompiler(dir, pin);
+    const up = "../".repeat(name.split("/").length - 1);
+    cpSync(join(dir, name), join(dir, "other"), { recursive: true });
+    mkdirSync(join(dir, "d/e"), { recursive: true });
+    renameSync(join(dir, name), join(dir, "d/pkg"));
+    renameSync(join(dir, "other"), join(dir, "pkg"));
+    symlinkSync("d/e", join(dir, "l"));
+    symlinkSync(`${up}l/../pkg`, join(dir, name));
+    await assert.rejects(checkProjectCompiler(dir, pin), { reasonCode: "UNSUPPORTED_COMPILER_VERSION", message: /read differently/ });
+  });
+}

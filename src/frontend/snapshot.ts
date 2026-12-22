@@ -45,6 +45,10 @@ const extension = (path: string) => /\.(?:[cm]?[jt]s|[jt]sx|json)$/.exec(path)?.
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
+// The real path as the kernel goes: through a link before a ".." that follows it, which
+// realpathSync reads as text. Throws also for a path whose real path is not valid UTF-8.
+export const kernelPath = (path: string) => utf8.decode(realpathSync.native(path, { encoding: 'buffer' }));
+
 // The bytes of a file that was checked under this real path. Whatever has taken its place since
 // is not read: it is not followed as a link, not waited for as a pipe, and not accepted elsewhere.
 export function readChecked(real: string, limit = Infinity): Buffer {
@@ -88,7 +92,7 @@ interface Source {
 }
 
 const disk: Source = {
-  real: (path) => realpathSync(path),
+  real: (path) => kernelPath(path),
   stat: (_, real) => {
     const stats = statSync(real);
     // A pipe or a device would block or never end, so it counts as missing.
@@ -159,12 +163,12 @@ export class SourceSnapshot {
   // With saved, only the compiler's library is read from disk. projectRoot then is the folder
   // projectPath inside any base folder, which stands for source/ and need not exist.
   constructor(projectRoot: string, compilerLibDir: string, saved?: SavedSource) {
-    this.root = saved ? resolve(projectRoot) : realpathSync(projectRoot);
+    this.root = saved ? resolve(projectRoot) : kernelPath(projectRoot);
     if (saved) {
       const up = saved.projectPath.split('/').filter((part) => part !== '.').map(() => '..');
       this.#saved = savedSource(resolve(this.root, ...up), saved);
     }
-    this.#libs = [resolve(compilerLibDir), realpathSync(compilerLibDir)];
+    this.#libs = [resolve(compilerLibDir), kernelPath(compilerLibDir)];
   }
 
   // The callbacks never throw, because the compiler process cannot report the reason. See check().
