@@ -584,3 +584,42 @@ test('reads a library folder that is given through a link, under both paths', (t
   assert.equal(fs.readFile(p.at('lib/lib.d.ts')), 'L');
   assert.deepEqual(snapshot.contents().files, []);
 });
+
+test('reports an answer that contradicts an earlier one, also when the path is back afterwards', (t) => {
+  type Project = ReturnType<typeof project>;
+  const cases: [string, (p: Project) => void, (p: Project) => void][] = [
+    ['file, then no text', (p) => p.fs.fileExists(p.at('app/d/x')), (p) => p.fs.readFile(p.at('app/d/x'))],
+    ['folder, then not listed', (p) => p.fs.directoryExists(p.at('app/d')), (p) => p.fs.getAccessibleEntries(p.at('app/d'))],
+    ['file, then no real path', (p) => p.fs.fileExists(p.at('app/d/x')), (p) => p.fs.realpath(p.at('app/d/x'))],
+    ['text, then no file', (p) => p.fs.readFile(p.at('app/d/x')), (p) => p.fs.fileExists(p.at('app/d/x'))],
+    ['real path, then no file', (p) => p.fs.realpath(p.at('app/d/x')), (p) => p.fs.fileExists(p.at('app/d/x'))],
+    ['listed, then listed without it', (p) => p.fs.getAccessibleEntries(p.at('app/d')), (p) => p.fs.getAccessibleEntries(p.at('app/d'))],
+  ];
+  for (const [name, first, later] of cases) {
+    const p = project(t, { 'app/d/x': '' });
+    first(p);
+    p.snapshot.check();
+    rmSync(p.at(name.startsWith('folder') ? 'app/d' : 'app/d/x'), { recursive: true });
+    later(p);
+    p.write('app/d/x', '');
+    assert.throws(() => p.snapshot.verifyUnchanged(), reason('SOURCE_CHANGED'), name);
+  }
+});
+
+test('compares the listed folder itself with the earlier answer about it', (t) => {
+  const p = project(t, { 'app/x': '' });
+  p.fs.fileExists(p.at('app/x'));
+  rmSync(p.at('app/x'));
+  mkdirSync(p.at('app/x'));
+  p.fs.getAccessibleEntries(p.at('app/x'));
+  assert.throws(() => p.snapshot.check(), reason('SOURCE_CHANGED'));
+});
+
+test('shows no name inside a parent folder called package.json', (t) => {
+  const p = project(t, { 'package.json/secret.ts': '' });
+  p.link('app/up', '..');
+  const empty = { files: [], directories: [], symlinks: [] };
+  assert.deepEqual(p.fs.getAccessibleEntries(p.at('package.json')), empty);
+  assert.deepEqual(p.fs.getAccessibleEntries(p.at('app/up/package.json')), empty);
+  assert.deepEqual(p.snapshot.refusedPaths(), []);
+});
