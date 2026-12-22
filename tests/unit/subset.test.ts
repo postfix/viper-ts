@@ -388,8 +388,9 @@ test('the return check reads all the nesting that the limit allows', LIMIT, asyn
   }
 });
 
-// A result, not a time: a lookup that grows with the list would not finish within the limit. The
-// lists are about as long as the limit on a function's length allows.
+// Catches a stack overflow, from a list passed as arguments. A lookup that grows with the list only
+// makes the test slower, so it goes unnoticed here. The lists are about as long as the limit on a
+// function's length allows.
 test('long lists of statements, declarators and parameters are no problem', LIMIT, async () => {
   const many = (count: number, item: (i: number) => string, join = '') => Array.from({ length: count }, (_, i) => item(i)).join(join);
   await accepted(fn(`${many(131_000, () => '{}')} return x;`));
