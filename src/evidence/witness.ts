@@ -41,12 +41,18 @@ export async function readWitnesses(bytes: Uint8Array, targets: readonly { file:
   return inputs.map((list) => list ?? []);
 }
 
+// Design "Limits": the text of an input is that of its values and 100 bytes for each. An input that was found
+// is written into the receipt, so one input has a limit. replay.ts counts in the same way.
+export const inputText = (input: readonly Value[]): number => input.reduce((sum, { value }) => sum + String(value).length + 100, 0);
+export const isTooLarge = (input: readonly Value[]): boolean => inputText(input) > 128 * 1024;
+
 // The values of one target: null, or why it ends with INVALID_WITNESS_FILE.
 export function checkWitnesses(inputs: readonly Value[][], parameters: readonly Pick<Variable, "name" | "type">[]): string | null {
   for (const [i, input] of inputs.entries()) {
     if (input.length !== parameters.length) return `witness file: inputs[${i}] needs ${parameters.length} values`;
     const wrong = parameters.find(({ type }, n) => input[n]!.type !== type);
     if (wrong) return `witness file: inputs[${i}] needs a ${wrong.type} for ${wrong.name}`;
+    if (isTooLarge(input)) return `witness file: inputs[${i}] is longer than 128 KiB`;
   }
   return null;
 }
@@ -168,7 +174,7 @@ export async function findInput(
     nonVacuity: { method, status: "witness_found", witness, limitReached: tried === MAX_CANDIDATES },
     proveMain: true,
   });
-  const fits = (input: Value[]) => satisfiesInTurns(fn.requires, input);
+  const fits = async (input: Value[]) => !isTooLarge(input) && satisfiesInTurns(fn.requires, input);
 
   for (const input of userInputs) if (await fits(input)) return found("user", input);
   for (const input of candidates(fn)) {

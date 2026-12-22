@@ -15,7 +15,7 @@ import type { FunctionIr } from "../lower/ir.ts";
 import type { Outcome, ReplayRequest, ReplayResult } from "./container.ts";
 import { readCounterexample } from "./model.ts";
 import type { Replay, Value } from "./receipt.ts";
-import { candidates, satisfiesInTurns } from "./witness.ts";
+import { candidates, inputText, isTooLarge, satisfiesInTurns } from "./witness.ts";
 
 type Eligibility = { exportName: string } | { reason: string };
 
@@ -155,12 +155,12 @@ export interface ReplayReport {
   problem?: string;
 }
 
-// Design "Limits": the text of all inputs of a target, where each value counts its text and these bytes.
+// Design "Limits": the text of all inputs of a target, counted as for one input.
 const MAX_INPUT_TEXT = 8 * 1024 * 1024;
-const VALUE_BYTES = 100;
 const LEFT_OUT = "Some replay inputs were left out: together their text is longer than 8 MiB";
 
 // The inputs to run, in order: each once, and only those that satisfy the preconditions, until one no longer fits.
+// An input that is too long by itself is skipped.
 async function inputsOf(
   { fn, recorded, counterexamples, viperNames, witness, userInputs }: ReplayOptions,
 ): Promise<{ inputs: Value[][]; leftOut: boolean }> {
@@ -175,7 +175,8 @@ async function inputsOf(
   for (const list of [recorded ? [recorded] : [], suggested, witness ? [witness] : [], userInputs, candidates(fn)]) {
     for (const input of list) {
       // Counted before the text is joined, which for many long values is itself too much.
-      const size = input.reduce((sum, { value }) => sum + String(value).length + VALUE_BYTES, 0);
+      if (isTooLarge(input)) continue;
+      const size = inputText(input);
       if (size > room) return { inputs, leftOut: true };
       // Only the hash is kept: an input that does not run takes no room, but its text can be megabytes.
       const key = sha256(input.map(({ value }) => String(value)).join());

@@ -387,8 +387,9 @@ test("1,000 parameters with a long literal stay under the limit, after Silicon's
   });
   const [request] = stand.calls;
   assert.ok(textOf(request!.inputs) <= TEXT_LIMIT);
-  assert.deepEqual(request!.inputs[0], Array(1000).fill(big(1n)));
-  assert.match(got.problem!, LEFT_OUT);
+  // Every generated input holds the literal many times, and is too long for one input.
+  assert.deepEqual(request!.inputs, [Array(1000).fill(big(1n))]);
+  assert.equal(got.problem, undefined);
 });
 
 test("950 parameters with small values give a record that can be saved", LIMIT, async () => {
@@ -401,26 +402,46 @@ test("950 parameters with small values give a record that can be saved", LIMIT, 
   assert.match(got.problem!, LEFT_OUT);
 });
 
-// One parameter and a value of `size` minus the 100 bytes that each value counts.
+// One parameter and a value that counts `size` bytes with the 100 for the value.
 const sized = (size: number, digit = "9") => [{ type: "bigint" as const, value: digit.repeat(size - 100) }];
 const free: FunctionIr = { ...fn, requires: [], ensures: [] };
+// Design "Limits": 128 KiB for one input. 64 such inputs fill the total.
+const ONE = 128 * 1024;
+const full = (count: number) => Array.from({ length: count }, (_, i) => sized(ONE, "1").map((v) => ({ ...v, value: `${100 + i}${v.value.slice(3)}` })));
 
-test("an input that fills the limit runs, and one byte more is left out, also as the only one", LIMIT, async () => {
-  const full = container(() => returned(1n));
-  const got = await replay({ run: full.run, fn: free, userInputs: [sized(TEXT_LIMIT)] });
-  assert.equal(full.calls[0]!.inputs.length, 1);
+test("the inputs fill the total limit, and one byte more is left out", LIMIT, async () => {
+  const exact = container(() => returned(1n));
+  const got = await replay({ run: exact.run, fn: free, userInputs: full(64) });
+  assert.equal(exact.calls[0]!.inputs.length, 64);
   assert.match(got.problem!, LEFT_OUT);
-  const over = container();
-  const none = await replay({ run: over.run, fn: free, userInputs: [sized(TEXT_LIMIT + 1)] });
-  assert.equal(over.calls.length, 0);
-  assert.deepEqual(none.replay, { status: "no_violation_found" });
-  assert.match(none.problem!, LEFT_OUT);
+  for (const [size, count] of [[200, 65], [201, 64]] as const) {
+    const stand = container(() => returned(1n));
+    await replay({ run: stand.run, fn: free, userInputs: [...full(63), sized(ONE - 200, "3"), sized(size, "4")] });
+    assert.equal(stand.calls[0]!.inputs.length, count);
+  }
 });
 
 test("no input is added after the first that does not fit", LIMIT, async () => {
   const stand = container(() => returned(1n));
-  await replay({ run: stand.run, fn: free, userInputs: [sized(TEXT_LIMIT - 200), sized(300), sized(101)] });
-  assert.equal(stand.calls[0]!.inputs.length, 1);
+  await replay({ run: stand.run, fn: free, userInputs: [...full(63), sized(ONE - 200, "3"), sized(300, "4"), sized(101, "5")] });
+  assert.equal(stand.calls[0]!.inputs.length, 64);
+});
+
+test("one input of Silicon at the limit runs, and a longer one is skipped", LIMIT, async () => {
+  for (const [size, runs] of [[ONE, true], [ONE + 1, false]] as const) {
+    const stand = container(() => returned(1n));
+    await replay({ run: stand.run, fn: free, counterexamples: [{ v0_x: sized(size)[0]!.value }, { v0_x: "7" }] });
+    assert.deepEqual(stand.calls[0]!.inputs.slice(0, runs ? 2 : 1), runs ? [sized(size), [big(7n)]] : [[big(7n)]]);
+  }
+});
+
+test("a generated input at the limit runs, and a longer one is skipped", LIMIT, async () => {
+  for (const [size, runs] of [[ONE, true], [ONE + 1, false]] as const) {
+    const literal = 5n * 10n ** BigInt(size - 101);
+    const stand = container(() => returned(1n));
+    await replay({ run: stand.run, fn: { ...free, body: [{ kind: "return", value: lit(literal), span }] } });
+    assert.deepEqual(stand.calls[0]!.inputs[0], [big(runs ? literal : 0n)]);
+  }
 });
 
 test("a repeat and an input that breaks a precondition take no room", LIMIT, async () => {
@@ -430,15 +451,17 @@ test("a repeat and an input that breaks a precondition take no room", LIMIT, asy
     ...free, parameters: [x, second],
     requires: [{ id: "requires[0]", expression: bin(">", { kind: "variable", variable: second, type: "bigint", span }, lit(0n)), span }],
   };
-  const tall = (digit: string, y: bigint) => [{ type: "bigint" as const, value: digit.repeat(TEXT_LIMIT * 0.4) }, big(y)];
-  await replay({ run: stand.run, fn: positive, viperNames: ["v0_x", "v1_y"], userInputs: [tall("1", 1n), tall("1", 1n), tall("2", -1n), tall("3", 1n)] });
-  assert.deepEqual(stand.calls[0]!.inputs.slice(0, 2), [tall("1", 1n), tall("3", 1n)]);
+  const tall = (digit: string, y: bigint) => [{ type: "bigint" as const, value: digit.repeat(ONE / 2 - 300) }, big(y)];
+  // 63 full inputs leave room for two of half the size.
+  const before = Array.from({ length: 63 }, (_, i) => [big(BigInt(`${100 + i}${"0".repeat(ONE - 204)}`)), big(1n)]);
+  await replay({ run: stand.run, fn: positive, viperNames: ["v0_x", "v1_y"], userInputs: [...before, tall("1", 1n), tall("1", 1n), tall("2", -1n), tall("3", 1n)] });
+  assert.deepEqual(stand.calls[0]!.inputs.slice(63), [tall("1", 1n), tall("3", 1n)]);
 });
 
 test("a violation counts although inputs were left out", LIMIT, async () => {
   const got = await replay({
     run: container((value) => returned(value + 1n)).run, fn: { ...free, ensures: [fn.ensures[1]!] },
-    userInputs: [[big(5n)], sized(TEXT_LIMIT)],
+    userInputs: [[big(5n)], ...full(64)],
   });
   assert.equal(got.replay.status, "violation_found");
   assert.match(got.problem!, LEFT_OUT);
