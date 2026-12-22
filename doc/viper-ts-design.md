@@ -425,7 +425,7 @@ These are constants, not settings, except the proof time.
 | Limit | Value | When exceeded |
 |---|---|---|
 | Proof time, for each Silicon run | `--timeout-ms`, default 60,000, allowed 1,000 to 3,600,000. Rounded up to whole seconds for Silicon's `--timeout`. | `INCONCLUSIVE` / `TIMEOUT` |
-| TypeScript analysis, for the whole run | 10 minutes, then the client is closed, which ends the compiler process | `TOOL_ERROR` / `COMPILER_FAILED` |
+| TypeScript analysis, for the whole run | 10 minutes, then the client is closed, which ends the compiler process. In a test, a request stayed open forever after the compiler process had died, so Viper-TS also checks once a second that this process still exists, and stops waiting when it does not. | `TOOL_ERROR` / `COMPILER_FAILED` |
 | Runner process | Proof time plus 30 seconds, then the process group is stopped | `INCONCLUSIVE` / `TIMEOUT` |
 | Memory for a proof | 4 GiB Java heap, and 4 GiB for each Z3 process with `-memory:4096`. Silicon starts two Z3 processes, so the most a proof can use is about 12 GiB. `doc/toolchain.md` states this. Java runs with `-XX:+ExitOnOutOfMemoryError`, which ends it with exit code 3. | `INCONCLUSIVE` / `OUT_OF_MEMORY` |
 | `contracts.json`, witness file | 1 MiB each | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
