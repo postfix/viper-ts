@@ -125,14 +125,17 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   differ("program", !same(old("program.vpr"), now("program.vpr")) || !same(old("precondition.vpr"), now("precondition.vpr")));
   differ("receipt", !isDeepStrictEqual(a.target, b.target) || !isDeepStrictEqual(a.claim, b.claim));
   // The sender chooses the recorded time limit, so what the repeat shows without regard to time is compared
-  // also here: no limit makes PROVED from VIOLATION, the recorded witness is tried first in every run, and
-  // a replay that ran to its end does not depend on the proof.
+  // also here: no limit makes PROVED from VIOLATION, and the recorded witnesses are tried first in every run.
+  // Only the new run may find a violation or an input, because Silicon can suggest other ones.
   // The recorded witness is tried first. When it is found again, how it was found the first time does not matter.
   const known = a.nonVacuity?.status === "witness_found" && b.nonVacuity?.status === "witness_found" &&
     isDeepStrictEqual(a.nonVacuity.witness, b.nonVacuity.witness);
   differ("status", [a.status, b.status].sort().join() === "PROVED,VIOLATION");
   differ("receipt", a.nonVacuity?.status === "witness_found" && !known);
-  differ("receipt", a.replay?.status === "violation_found" && b.replay?.status === "no_violation_found");
+  differ("receipt", a.replay?.status === "violation_found" && !lacking(b.replay?.status) && !isDeepStrictEqual(a.replay, b.replay));
+  differ("receipt", a.nonVacuity?.status === "impossible" && b.nonVacuity?.status === "witness_found");
+  const proved = (target: TargetResult) => target.backend !== undefined && limitOf(target) === undefined;
+  differ("obligations", proved(a) && proved(b) && !isDeepStrictEqual(a.obligations, b.obligations));
   if (limit) return order(found);
 
   differ("status", !replay && a.status !== b.status);
