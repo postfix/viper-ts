@@ -212,10 +212,12 @@ async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<voi
 // below one of them is written relative to the project root. The compiler's texts have such paths too.
 // A file of the compiler's library, which can be anywhere, is named by its file name.
 function unrooted(root: string, library: string, text: string): string {
-  text = text.replaceAll(`${library}/`, "");
+  // A folder is replaced only where a path begins, so that "./srv" or x/srv stay with the root /srv.
+  const at = (folder: string) => new RegExp(`(?<![\\w./-])${folder.replace(/[$()*+.?[\\\]^{|}]/g, "\\$&")}(/|(?![\\w.-]))`, "g");
+  text = text.replace(at(library), "");
   let up = "";
   for (let folder = root; folder !== dirname(folder); folder = dirname(folder), up += "../") {
-    text = text.replaceAll(`${folder}/`, up).replace(new RegExp(`${folder.replace(/[$()*+.?[\\\]^{|}]/g, "\\$&")}(?![\\w.-])`, "g"), up.slice(0, -1) || ".");
+    text = text.replace(at(folder), (_, slash: string) => (slash ? up : up.slice(0, -1) || "."));
   }
   return text;
 }

@@ -1217,3 +1217,17 @@ test("an odd target gets its own reason and does not refuse the run", LIMIT, asy
   await project.target("a.ts", "f");
   project.snapshot.verifyUnchanged();
 });
+
+test("the folders above the project are replaced only where a path begins", LIMIT, async (t) => {
+  const outer = folder(t, {}).at("..");
+  const root = join(outer, "a+b (1)");
+  mkdirSync(root);
+  writeFileSync(join(root, "tsconfig.json"), "{}");
+  writeFileSync(join(root, "a.ts"), "export {};\n");
+  const project = await open(t, join(root, "tsconfig.json"));
+  const sibling = `${root}.bak/x`;
+  // The project, a file in it, a sibling whose name starts like it, and text that only contains its path.
+  await assert.rejects(project.analyze(async () => {
+    throw new Error(`"${root}" "${root}/a.ts" "${sibling}" x${root}/n.ts .${root}`);
+  }), { message: `TypeScript failed: "." "a.ts" "../a+b (1).bak/x" x${root}/n.ts .${root}` });
+});
