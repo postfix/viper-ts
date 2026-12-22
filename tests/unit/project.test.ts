@@ -1231,3 +1231,39 @@ test("the folders above the project are replaced only where a path begins", LIMI
     throw new Error(`"${root}" "${root}/a.ts" "${sibling}" x${root}/n.ts .${root}`);
   }), { message: `TypeScript failed: "." "a.ts" "../a+b (1).bak/x" x${root}/n.ts .${root}` });
 });
+
+test("a commonjs package.json that is a link outside does not let the walk pass on to the next one", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ module: "esnext" }, { files: ["src/i.ts"] }),
+    "package.json": '{"type":"module"}',
+    "node_modules/p/i.ts": f("i"),
+    "../p.json": '{"name":"p","type":"commonjs"}',
+  });
+  p.link("node_modules/p/package.json", "../../../p.json");
+  p.link("src/i.ts", "../node_modules/p/i.ts");
+  await assert.rejects(async () => {
+    const project = await open(t, p.at("tsconfig.json"));
+    await project.target("src/i.ts", "i");
+    project.snapshot.verifyUnchanged();
+  }, { reasonCode: "INVALID_PROJECT" });
+});
+
+test("a saved source answers for a link to a file of another kind as the disk did, without a missed read", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ allowJs: true, outDir: "out" }, { files: ["a.ts", "src/j.js"] }),
+    "a.ts": f("f"),
+    "src/j.js": "export function f(x) { return x; }\n",
+  });
+  p.link("k.ts", "src/j.js");
+  const project = await open(t, p.at("tsconfig.json"));
+  await assert.rejects(project.target("k.ts", "f"), rejected("UNSUPPORTED_SYNTAX"));
+  const { source } = project.record()!;
+  const missed: string[] = [];
+  const again = async (saved: typeof source) => {
+    const repeated = await open(t, join(p.at("."), "tsconfig.json"), { source: { ...saved, missed: (paths) => missed.push(...paths) } });
+    await repeated.target("k.ts", "f").catch(() => {});
+    await repeated.close();
+  };
+  await again(source);
+  assert.deepEqual(missed, []);
+});
