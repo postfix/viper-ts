@@ -10,7 +10,7 @@ import { Ajv } from 'ajv';
 import { API } from 'typescript/async';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { sha256 } from '../../src/hash.ts';
-import { SnapshotError, SourceSnapshot } from '../../src/frontend/snapshot.ts';
+import { readChecked, SnapshotError, SourceSnapshot, unsaveablePath } from '../../src/frontend/snapshot.ts';
 
 const LIB = join(import.meta.dirname, '../../node_modules/@typescript/typescript-linux-x64/lib');
 
@@ -36,7 +36,7 @@ function project(t: TestContext, files: Record<string, string | Uint8Array>) {
 }
 
 // Replaces a node:fs function, also for modules that imported it by name.
-function patch(t: TestContext, name: 'statSync' | 'lstatSync' | 'readFileSync', replacement: (path: string) => unknown) {
+function patch(t: TestContext, name: 'statSync' | 'lstatSync' | 'readFileSync' | 'fstatSync', replacement: (path: string) => unknown) {
   const mocked = t.mock.method(fs, name, replacement);
   syncBuiltinESMExports();
   t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
@@ -169,6 +169,8 @@ test('applies the size limit to the bytes read, when a file grew after its size 
   truncateSync(p.at('app/big.ts'), 64 * 1024 * 1024 + 1);
   const stat = fs.statSync;
   patch(t, 'statSync', (path: string) => Object.assign(stat(path), { size: 0 }));
+  const fstat = fs.fstatSync;
+  patch(t, 'fstatSync', (fd: any) => Object.assign(fstat(fd), { size: 0 }));
   assert.equal(p.fs.readFile(p.at('app/big.ts')), undefined);
   assert.throws(() => p.snapshot.check(), reason('INPUT_TOO_LARGE'));
 });
@@ -862,4 +864,120 @@ test('gives a bundle link no bytes that were saved only under its target', (t) =
   assert.equal(fs.readFile(join(root, 'real.ts')), 'R');
   assert.equal(fs.readFile(join(root, 'link.ts')), undefined);
   assert.deepEqual(snapshot.missingReads(), [join(root, 'link.ts')]);
+});
+
+// Exchanges a file right after it was looked at, before it is opened.
+function exchangeAfterStat(t: TestContext, file: string, exchange: () => void) {
+  const stat = fs.statSync;
+  let done = false;
+  patch(t, 'statSync', (path: string) => {
+    const stats = stat(path);
+    if (!done && path === file) {
+      done = true;
+      exchange();
+    }
+    return stats;
+  });
+}
+
+const exchanges: [string, (p: ReturnType<typeof project>) => void][] = [
+  ['a link that leads outside', (p) => { rmSync(p.at('app/d/a.ts')); p.link('app/d/a.ts', '../../outside.ts'); }],
+  ['a pipe', (p) => { rmSync(p.at('app/d/a.ts')); execFileSync('/usr/bin/mkfifo', [p.at('app/d/a.ts')]); }],
+  ['a folder', (p) => { rmSync(p.at('app/d/a.ts')); mkdirSync(p.at('app/d/a.ts')); }],
+  ['nothing', (p) => rmSync(p.at('app/d/a.ts'))],
+  ['a link in place of its folder', (p) => { rmSync(p.at('app/d'), { recursive: true }); p.link('app/d', '../away'); }],
+];
+
+for (const [name, exchange] of exchanges) {
+  test(`gives no text of a file exchanged for ${name} before the read`, (t) => {
+    const p = project(t, { 'app/d/a.ts': 'A', 'outside.ts': 'S', 'away/a.ts': 'S' });
+    exchangeAfterStat(t, p.at('app/d/a.ts'), () => exchange(p));
+    assert.equal(p.fs.readFile(p.at('app/d/a.ts')), undefined);
+    assert.deepEqual(p.snapshot.contents().files, []);
+    assert.throws(() => p.snapshot.check(), reason('SOURCE_CHANGED'));
+  });
+}
+
+test('does not take a file exchanged during the last comparison, even with the same bytes', (t) => {
+  const p = project(t, { 'app/a.ts': 'A', 'outside.ts': 'A' });
+  p.fs.readFile(p.at('app/a.ts'));
+  exchangeAfterStat(t, p.at('app/a.ts'), () => { rmSync(p.at('app/a.ts')); p.link('app/a.ts', '../outside.ts'); });
+  assert.throws(() => p.snapshot.verifyUnchanged(), reason('SOURCE_CHANGED'));
+});
+
+test('reads a checked file, and refuses what is not that file', (t) => {
+  const p = project(t, { 'app/a.ts': 'ABC' });
+  p.link('app/l.ts', 'a.ts');
+  execFileSync('/usr/bin/mkfifo', [p.at('app/pipe')]);
+  assert.equal(readChecked(p.at('app/a.ts')).toString(), 'ABC');
+  assert.equal(readChecked(p.at('app/a.ts'), 3).toString(), 'ABC');
+  assert.throws(() => readChecked(p.at('app/a.ts'), 2), reason('INPUT_TOO_LARGE'));
+  for (const path of ['app/l.ts', 'app/pipe', 'app/none', 'app']) assert.throws(() => readChecked(p.at(path)), reason('SOURCE_CHANGED'), path);
+});
+
+test('refuses a recorded path that a bundle cannot hold', (t) => {
+  const long = 'n'.repeat(247) + '.ts';
+  const uses: [string, string, 'readFile' | 'fileExists' | 'directoryExists'][] = [
+    ['saved file in a .saved folder', 'app/x.saved/a.ts', 'readFile'],
+    ['unread file in a .saved folder', 'app/x.saved/a.ts', 'fileExists'],
+    ['unread folder called .saved', 'app/x.saved', 'directoryExists'],
+    ['long name', `app/${long}`, 'fileExists'],
+    ['long folder name', `app/${'d'.repeat(250)}/a.ts`, 'readFile'],
+    ['text that is not Unicode', 'app/a\uD800.ts', 'fileExists'],
+  ];
+  for (const [name, path, question] of uses) {
+    // Node writes a lone surrogate as U+FFFD, so this file answers for both names.
+    const p = project(t, { [question === 'directoryExists' ? `${path}/f` : path.replace('\uD800', '\uFFFD')]: '' });
+    p.snapshot.check();
+    p.fs[question](p.at(path));
+    assert.throws(() => p.snapshot.check(), reason('INVALID_PROJECT'), name);
+    assert.notEqual(unsaveablePath(p.snapshot.contents()), undefined, name);
+  }
+});
+
+test('accepts a file called .saved and a name of 249 bytes', (t) => {
+  const p = project(t, { 'app/a.saved': '', [`app/${'é'.repeat(123)}.ts`]: '' });
+  p.fs.fileExists(p.at('app/a.saved'));
+  p.fs.readFile(p.at(`app/${'é'.repeat(123)}.ts`));
+  p.snapshot.check();
+  assert.equal(unsaveablePath(p.snapshot.contents()), undefined);
+});
+
+// Counts the characters that are measured in bytes.
+function countScanned(t: TestContext) {
+  let count = 0;
+  const byteLength = Buffer.byteLength;
+  t.mock.method(Buffer, 'byteLength', (text: string) => { count += text.length; return byteLength(text); });
+  return () => count;
+}
+
+test('counts byte offsets as a count from the start would, in any order', (t) => {
+  const parts = ['a', 'é', '€', '😀', '\r\n', '\uFEFF', ' '];
+  // A fixed sequence, so a failure can be repeated.
+  let seed = 1;
+  const random = (limit: number) => (seed = (seed * 48271) % 2147483647) % limit;
+  for (const mark of ['', '\uFEFF']) {
+    const text = 'x' + Array.from({ length: 2000 }, () => parts[random(parts.length)]).join('') + '😀';
+    const p = project(t, { 'app/a.ts': mark + text });
+    p.fs.readFile(p.at('app/a.ts'));
+    const bytes = (offset: number) => Buffer.byteLength(mark) + Buffer.byteLength(text.slice(0, offset));
+    const forward = Array.from({ length: text.length + 1 }, (_, i) => i);
+    const jumps = Array.from({ length: 3000 }, () => random(text.length + 1));
+    for (const offset of [...forward, ...forward.toReversed(), ...jumps]) {
+      const position = p.snapshot.position(p.at('app/a.ts'), offset, offset);
+      assert.deepEqual([position.startByte, position.endByte], [bytes(offset), bytes(offset)], `offset ${offset}`);
+    }
+  }
+});
+
+test('does not count a long comment again for every node behind it', (t) => {
+  const comment = `/*${'é'.repeat(100_000)}*/`;
+  const text = comment + 'x;'.repeat(1000);
+  const p = project(t, { 'app/a.ts': text });
+  p.fs.readFile(p.at('app/a.ts'));
+  const scanned = countScanned(t);
+  for (let i = 0; i < 1000; i++) p.snapshot.position(p.at('app/a.ts'), comment.length + 2 * i, comment.length + 2 * i + 2);
+  // Also going back, as to the parent of a node.
+  for (let i = 999; i >= 0; i--) p.snapshot.position(p.at('app/a.ts'), comment.length + 2 * i, text.length);
+  assert.ok(scanned() < 5_000_000, `scanned ${scanned()}`);
 });
