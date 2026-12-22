@@ -261,7 +261,8 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
     schemaVersion: 1,
     requestId: randomUUID(),
     ...run,
-    diagnostics: [...(failure?.diagnostics ?? []), ...(failure?.diagnostics.length && record === undefined ? [] : gathered.refused)],
+    // A project that could not be opened has its refused paths in the failure already.
+    diagnostics: [...(failure?.diagnostics ?? []), ...gathered.refused],
     scope: failure ? "run" : "targets",
     inputs: { ...record?.inputs, ...(contractDigest !== undefined && { contractDigest }) },
     options: { timeoutMs: options.timeoutMs },
