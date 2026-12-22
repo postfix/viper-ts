@@ -73,11 +73,12 @@ export async function parseProjectJson<T>(bytes: Uint8Array, options: ParseOptio
   return check(value, options.validate);
 }
 
-export function loadSchema(name: string): (value: unknown) => string | null {
+// "referenced" names the schemas whose definitions the named one refers to.
+export function loadSchema(name: string, ...referenced: string[]): (value: unknown) => string | null {
   // src/ and dist/ are both one level below the folder that holds schemas/.
-  const file = new URL(`../schemas/${name}.schema.json`, import.meta.url);
-  const ajv = new Ajv();
-  const validate = ajv.compile(JSON.parse(readFileSync(file, "utf8")));
+  const read = (name: string) => JSON.parse(readFileSync(new URL(`../schemas/${name}.schema.json`, import.meta.url), "utf8"));
+  const ajv = new Ajv({ schemas: referenced.map(read) });
+  const validate = ajv.compile(read(name));
   return (value) => {
     if (validate(value)) return null;
     const unknown = validate.errors?.[0]?.params.additionalProperty;
