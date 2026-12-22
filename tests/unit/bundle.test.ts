@@ -574,6 +574,7 @@ test("writeBundle and readBundle accept paths exactly at the limits and refuse o
     ["500,000 parts", withPaths(parts)],
     ["4,096 bytes", withPaths({ unreadFiles: [long], unreadFolders: [`${long.slice(1)}/b`], links: [{ path: long, target: long }] })],
     ["a projectPath of 100 parts", withPaths({}, deep("p", 100))],
+    ["a folder of 249 bytes in projectPath", withPaths({}, `${"é".repeat(124)}a`)],
   ];
   const one = { links: [{ path: "x", target: "." }] };
   const over: [string, BundleContents][] = [
@@ -584,6 +585,7 @@ test("writeBundle and readBundle accept paths exactly at the limits and refuse o
     ["a long link path", withPaths({ links: [{ path: `${long}b`, target: "x" }] })],
     ["a long link target", withPaths({ links: [{ path: "x", target: `${long}b` }] })],
     ["a projectPath of 101 parts", withPaths({}, deep("p", 101))],
+    ["a folder of 250 bytes in projectPath", withPaths({}, "é".repeat(125))],
   ];
   for (const [name, input] of at) {
     const out = join(folder(), "run");

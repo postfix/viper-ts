@@ -8,9 +8,10 @@ import { isDeepStrictEqual } from "node:util";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { BundleError, readBundle, type Bundle } from "./evidence/bundle.ts";
 import { isTooLarge } from "./evidence/witness.ts";
+import type { replayTarget } from "./evidence/replay.ts";
 import type { Backend, Diagnostic, ReasonCode, TargetResult, Toolchain, Value } from "./evidence/receipt.ts";
 import { loadSchema } from "./json.ts";
-import { onInterrupt, type HostEnvironment } from "./process.ts";
+import type { HostEnvironment } from "./process.ts";
 import { removeFolderOrName } from "./terminal.ts";
 import {
   checkPlatform, checkTools, folderDigest, hostConfigPath, loadHostConfig, loadLockFile, requireTools, ToolError,
@@ -34,7 +35,6 @@ export function resultOf(found: Difference[]): { result: "match" | "mismatch" | 
   return found.length > 0 ? { result: "undecided", exitCode: 2 } : { result: "match", exitCode: 0 };
 }
 
-const checkObligations = loadSchema("obligations");
 const checkReplay = loadSchema("replay");
 
 // undefined also for text that is not JSON, or that the schema refuses.
@@ -128,9 +128,7 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   differ("status", !replay && a.status !== b.status);
   differ("reasonCode", !replay && a.reasonCode !== b.reasonCode);
 
-  const saved = old("obligations.json");
-  differ("obligations", !isDeepStrictEqual(a.obligations, b.obligations) || !bothHave("obligations.json") ||
-    (saved !== undefined && !isDeepStrictEqual(read<{ obligations: unknown }>(saved, checkObligations)?.obligations, b.obligations)));
+  differ("obligations", !isDeepStrictEqual(a.obligations, b.obligations) || !same(old("obligations.json"), now("obligations.json")));
 
   // The text of a replay problem is a diagnostic without a position.
   const messages = ({ diagnostics }: TargetResult) => spans(diagnostics).filter((span) => !replay || span !== null);
@@ -160,7 +158,7 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
     const skipped = a.nonVacuity?.method === "silicon" && now("precondition-log.txt") === undefined;
     const first = old("precondition-result.json");
     differ("receipt", skipped
-      ? first !== undefined && read<Result>(first)?.outcome !== "verification_failure"
+      ? old("precondition-log.txt") === undefined || read<Result>(first)?.outcome !== "verification_failure"
       : !bothHave("precondition-log.txt") || !bothHave("precondition-result.json"));
   }
   return order(found);
@@ -209,6 +207,7 @@ export interface ReproduceOptions {
   configPath?: string;
   compiler?: string;
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
+  replay?: typeof replayTarget;
 }
 
 export type ReproduceOutput =
@@ -283,11 +282,6 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   if (!isDeepStrictEqual(then, installed)) return only("toolchain");
 
   let work: string | undefined;
-  const removeWork = async () => {
-    if (work !== undefined) removeFolderOrName(work);
-  };
-  // Before anything else, so that it runs after the cleanups of all that uses the folder.
-  const forget = onInterrupt(removeWork);
   try {
     // Without links, which verify refuses on the way to the contract file, and TMPDIR can lead through one.
     work = await realpath(await mkdtemp(join(resolve(options.workDir), "reproduce-")));
@@ -298,7 +292,13 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
     };
     // The compiler answers from the bundle. Only the folder that it starts in exists.
     const root = join(work, "source", projectPath);
-    await mkdir(root, { recursive: true });
+    try {
+      await mkdir(root, { recursive: true });
+    } catch (error) {
+      // The recorded projectPath is too long behind the temporary folder.
+      if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") return only("bundle");
+      throw error;
+    }
     const witnesses = files.get("witnesses.json");
     const missed: string[] = [];
     const out = join(work, "run");
@@ -314,6 +314,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       ...(options.configPath !== undefined && { configPath: options.configPath }),
       ...(options.compiler !== undefined && { compiler: options.compiler }),
       ...(options.runner && { runner: options.runner }),
+      ...(options.replay && { replay: options.replay }),
       skipProjectCompiler: true,
       saved: {
         projectPath,
@@ -335,7 +336,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
     if (repeated.receipt.scope === "run" && repeated.receipt.status === "TOOL_ERROR") return failure(repeated.receipt.reasonCode!);
     return ended(await differences(recorded, repeated));
   } finally {
-    await removeWork();
-    forget();
+    // On a signal, the caller removes the folder around it.
+    if (work !== undefined) removeFolderOrName(work);
   }
 }
