@@ -221,7 +221,7 @@ test("checkContainerEngine gives the name and version that the program reports",
     ["docker", "Docker version 28.1.1, build 4eba377", "28.1.1"],
   ] as const) {
     const config = { ...s.config, ...engine(s, output, name) };
-    assert.deepEqual(await checkContainerEngine(config, {}), { engine: { name, version, path: config.containerPath } });
+    assert.deepEqual(await checkContainerEngine(config, {}), { engine: { name, version, path: config.containerPath, env: {} } });
   }
 });
 
@@ -242,7 +242,9 @@ test("containerEnvironment passes DOCKER_HOST to Docker only", async (t) => {
   assert.deepEqual(containerEnvironment("docker", {}), {});
   const s = installation(t);
   const config = { ...s.config, ...engine(s, "Docker version $DOCKER_HOST", "docker") };
-  assert.deepEqual(await checkContainerEngine(config, { DOCKER_HOST: "7" }), { engine: { name: "docker", version: "7", path: config.containerPath } });
+  assert.deepEqual(await checkContainerEngine(config, { DOCKER_HOST: "7" }), {
+    engine: { name: "docker", version: "7", path: config.containerPath, env: { DOCKER_HOST: "7" } },
+  });
 });
 
 function environment(t: TestContext) {
@@ -276,7 +278,7 @@ test("checkEnv reports ready with exit code 0 and probes replay with the engine 
       tools: (["typescript", "node", "java", "runner", "z3"] as const).map((name) => entry(s, name)),
     },
   });
-  assert.deepEqual(probed, [[{ name: "podman", version: "5.4.2", path: s.config.containerPath }, s.lock.replayImage]]);
+  assert.deepEqual(probed, [[{ name: "podman", version: "5.4.2", path: s.config.containerPath, env: {} }, s.lock.replayImage]]);
 });
 
 test("checkEnv is not ready with exit code 3 when a proof tool is missing", async (t) => {
@@ -302,6 +304,15 @@ test("checkEnv stays ready when only the container is missing or fails", async (
     assert.ok("replay" in report);
     assert.deepEqual([report.replay, report.replayReason], ["unavailable", replayReason]);
   }
+});
+
+test("checkEnv refuses a program that is not the configured engine, without probing it", async (t) => {
+  const s = environment(t);
+  const other = s.write("other.json", JSON.stringify({ ...s.config, containerEngine: "docker" }));
+  const { report, exitCode } = await checkEnv(s.options({ configPath: other, probeReplay: async () => assert.fail("probed") }));
+  assert.equal(exitCode, 0);
+  assert.ok("replay" in report);
+  assert.deepEqual([report.replay, report.replayReason], ["unavailable", "wrong_engine"]);
 });
 
 test("checkEnv gives only the reason code when it cannot check the tools", async (t) => {
@@ -330,7 +341,7 @@ test("toolchainUsed records the tools that were reached, in the form of its sche
   const full = toolchainUsed({
     lock: s.lock,
     tools: await checkTools(s.lock, s.config, s.installed),
-    engine: { name: "podman", version: "5.4.2", path: "/usr/bin/podman" },
+    engine: { name: "podman", version: "5.4.2", path: "/usr/bin/podman", env: { HOME: "/h" } },
     semanticsDigest: HEX,
   });
   const { url: _, ...runner } = s.lock.tools.runner!;

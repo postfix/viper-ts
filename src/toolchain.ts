@@ -227,10 +227,13 @@ export function requireTools(tools: ToolState[]): void {
   throw new ToolError(reasonCode, `Tool ${bad.name}: ${bad.state}`);
 }
 
+// All that is needed to start the engine: run({ program: path, env, ... }).
 export interface ContainerEngine {
   name: "podman" | "docker";
   version: string;
   path: string;
+  // The variables that run() does not set by itself.
+  env: Record<string, string>;
 }
 
 export type ReplayReason =
@@ -253,13 +256,14 @@ export async function checkContainerEngine(
 ): Promise<{ engine: ContainerEngine } | { reason: ReplayReason }> {
   const { containerPath: path, containerEngine: name } = config;
   if (path === undefined || name === undefined) return { reason: "not_configured" };
+  const env = containerEnvironment(name, host);
   let result;
   try {
     result = await run({
       program: path,
       args: ["--version"],
       cwd: "/",
-      env: containerEnvironment(name, host),
+      env,
       timeoutMs: 30_000,
       maxOutputBytes: MAX_BYTES,
     });
@@ -268,7 +272,7 @@ export async function checkContainerEngine(
   }
   const [, engine, version] = /^(podman|docker) version ([^\s,]+)/i.exec(result.stdout.toString()) ?? [];
   if (result.exitCode !== 0 || result.ended !== "exit" || engine?.toLowerCase() !== name) return { reason: "wrong_engine" };
-  return { engine: { name, version: version!, path } };
+  return { engine: { name, version: version!, path, env } };
 }
 
 export const LOCK_PATH = fileURLToPath(new URL("../toolchain.lock.json", import.meta.url));
