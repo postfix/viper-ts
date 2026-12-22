@@ -282,14 +282,14 @@ test("process.exit(0) during the cleanups still exits with the signal's code", (
 });
 
 for (const [mode, what] of [["program", "a program that runs on"], ["run", "the exported run()"]] as const) {
-  test(`a cleanup that waits for ${what} is left after 10 seconds`, async () => {
+  test(`a cleanup that waits for ${what} is left after 30 seconds`, async () => {
     const own = mkdtempSync(join(folder, "stuck-"));
     const result = spawnSync(process.execPath, [fixture("stuck.ts"), own, mode], guard);
     const pidFile = join(own, "pids");
     const pids: number[] = existsSync(pidFile) ? JSON.parse(readFileSync(pidFile, "utf8")) : [];
     started.push(...pids);
     assert.equal(result.status, 143);
-    assert.equal(readFileSync(join(own, "log"), "utf8"), "stuck cleanup\n9999 ms passed\nnext cleanup\n");
+    assert.equal(readFileSync(join(own, "log"), "utf8"), "stuck cleanup\n29999 ms passed\nnext cleanup\n");
     assert.equal(pids.length, mode === "program" ? 2 : 0);
     await gone(pids);
   });
