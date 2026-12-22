@@ -1,0 +1,94 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Output of check-env, and the error objects",
+  "oneOf": [
+    { "$ref": "#/definitions/report" },
+    { "$ref": "#/definitions/notChecked" },
+    { "$ref": "#/definitions/invalidArguments" }
+  ],
+  "definitions": {
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ready", "profile", "replay", "tools"],
+      "properties": {
+        "ready": { "type": "boolean" },
+        "profile": { "const": "m1" },
+        "replay": { "enum": ["available", "unavailable"] },
+        "replayReason": {
+          "enum": ["not_configured", "program_missing", "wrong_engine", "engine_not_supported", "image_missing", "test_run_failed"]
+        },
+        "tools": {
+          "type": "array",
+          "minItems": 5,
+          "maxItems": 5,
+          "additionalItems": false,
+          "items": [
+            {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "typescript"}}, "required": ["version"]},
+            {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "node"}}, "required": ["version"]},
+            {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "java"}}, "required": ["version"]},
+            {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "runner"}}},
+            {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "z3"}}, "required": ["version"]}
+          ]
+        }
+      },
+      "if": { "type": "object", "properties": { "replay": { "const": "available" } } },
+      "then": { "type": "object", "not": { "type": "object", "required": ["replayReason"] } },
+      "else": { "type": "object", "required": ["replayReason"] },
+      "allOf": [
+        {
+          "if": { "type": "object", "properties": { "ready": { "const": true } } },
+          "then": {
+            "type": "object",
+            "properties": {
+              "tools": { "type": "array", "items": { "type": "object", "properties": { "state": { "const": "ok" } } } }
+            }
+          },
+          "else": {
+            "type": "object",
+            "properties": {
+              "tools": { "type": "array", "contains": { "type": "object", "properties": { "state": { "enum": ["missing", "mismatch"] } } } }
+            }
+          }
+        }
+      ]
+    },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "state"],
+      "properties": {
+        "name": { "enum": ["typescript", "node", "java", "runner", "z3"] },
+        "state": { "enum": ["ok", "missing", "mismatch"] },
+        "version": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      },
+      "if": { "type": "object", "properties": { "state": { "const": "ok" } } },
+      "then": { "type": "object", "required": ["version", "sha256"] },
+      "else": {
+        "type": "object",
+        "if": { "type": "object", "properties": { "state": { "const": "missing" } } },
+        "then": { "type": "object", "not": { "type": "object", "required": ["sha256"] } }
+      }
+    },
+    "notChecked": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ready", "reasonCode"],
+      "properties": {
+        "ready": { "const": false },
+        "reasonCode": { "enum": ["UNSUPPORTED_PLATFORM", "INVALID_LOCK_FILE", "INVALID_HOST_CONFIG", "INTERNAL_ERROR"] }
+      }
+    },
+    "invalidArguments": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "reasonCode", "message"],
+      "properties": {
+        "status": { "const": "INPUT_ERROR" },
+        "reasonCode": { "const": "INVALID_ARGUMENTS" },
+        "message": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

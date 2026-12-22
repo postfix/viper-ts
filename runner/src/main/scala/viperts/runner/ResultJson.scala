@@ -61,5 +61,7 @@ object ResultJson {
 
   // Z3 at its own memory limit and a killed Z3 share the error ID; only the message differs.
   private def isOutOfMemory(e: AbstractError): Boolean =
-    e.fullId == "prover.interaction.failed" && e.readableMessage.contains("(error \"out of memory\")")
+    // In the check of `assert false`, Silicon meets the text as an exception that it did not expect.
+    (e.fullId == "prover.interaction.failed" || e.fullId == "exceptional.error") &&
+      e.readableMessage.contains("(error \"out of memory\")")
 }
