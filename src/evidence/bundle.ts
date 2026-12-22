@@ -157,11 +157,22 @@ export async function writeBundle(out: string, contents: BundleContents): Promis
   }
 }
 
+// A name that is not UTF-8 would read like another one, and hide behind it.
+const names = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+function decodeName(name: Buffer): string {
+  try {
+    return names.decode(name);
+  } catch {
+    throw new BundleError("bundle", `a name that is not UTF-8: ${JSON.stringify(name.toString())}`);
+  }
+}
+
 // The size of every file below the folder. A link, a pipe or a device is refused and never followed,
 // and so is a folder without a file, which no artifact names.
 async function filesBelow(folder: string, prefix = "", found = new Map<string, number>()): Promise<Map<string, number>> {
-  for (const entry of await readdir(join(folder, prefix), { withFileTypes: true })) {
-    const path = prefix + entry.name;
+  for (const entry of await readdir(join(folder, prefix), { encoding: "buffer", withFileTypes: true })) {
+    const path = prefix + decodeName(entry.name);
+    if (found.has(path)) throw new BundleError("bundle", `a name found twice: ${path}`);
     if (entry.isDirectory()) {
       const before = found.size;
       await filesBelow(folder, `${path}/`, found);

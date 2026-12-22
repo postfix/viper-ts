@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -342,6 +342,24 @@ test("readBundle returns what was written", async () => {
   const { files, links, unreadFiles, unreadFolders } = contents().source!;
   assert.deepEqual([...bundle.source].map(([path, bytes]) => [path, bytes]), files.map((f) => [f.path, f.bytes]));
   assert.deepEqual(bundle.links, { schemaVersion: 1, links, unreadFiles, unreadFolders });
+});
+
+test("readBundle does not take a name that is not UTF-8 for a listed name", async () => {
+  const input = contents();
+  // A real file may have the character that stands for bytes that are not UTF-8.
+  input.source!.files.push(saved("app/\ufffd.ts", "export {}"), saved("app/\ufffd/a.ts", "export {}"));
+  const out = join(folder(), "run");
+  await writeBundle(out, input);
+  assert.ok((await readBundle(out)).source.has("app/\ufffd.ts"));
+
+  const bytes = (suffix: string) => Buffer.concat([Buffer.from(join(out, "source/app/")), Buffer.from([0xff]), Buffer.from(suffix)]);
+  writeFileSync(bytes(".ts.saved"), "not listed");
+  await assert.rejects(readBundle(out), code("bundle"));
+  unlinkSync(bytes(".ts.saved"));
+
+  mkdirSync(bytes(""));
+  writeFileSync(bytes("/a.ts.saved"), "not listed");
+  await assert.rejects(readBundle(out), code("bundle"));
 });
 
 test("readBundle detects a changed, missing or added file", async () => {
