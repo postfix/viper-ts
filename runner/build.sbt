@@ -15,11 +15,19 @@ lazy val runner = (project in file("."))
     Compile / resourceGenerators += Def.task {
       val root = baseDirectory.value.getParentFile
       val runnerSource = "runner/src/main/scala/viperts/runner/SiliconRun.scala"
-      // A library without its license in the JAR must not get through unnoticed.
+      // A library without its license in the JAR, or with other bytes, must not get through unnoticed.
       val licenses = root / "runner" / "licenses"
       val rows = IO.readLines(licenses / "LIBRARIES").filterNot(_.startsWith("#")).map(_.split('|').map(_.trim))
       val listed = rows.map(_.head).toSet
-      val used = (Runtime / externalDependencyClasspath).value.map(_.data.getName).toSet
+      val jars = (Runtime / externalDependencyClasspath).value.map(_.data)
+      val used = jars.map(_.getName).toSet
+      val pinned = rows.map(row => row.head -> row(4)).toMap
+      val changed = jars.filter { jar =>
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(IO.readBytes(jar))
+        pinned.get(jar.getName).exists(_ != hash.map("%02x".format(_)).mkString)
+      }
+      if (changed.nonEmpty) sys.error(
+        s"runner/licenses/LIBRARIES: the SHA-256 differs for ${changed.mkString(", ")}")
       val absent = rows.flatMap(_(2).split(' ')).distinct.filterNot(name => (licenses / name).isFile)
       if (listed != used || absent.nonEmpty) sys.error(
         s"runner/licenses/LIBRARIES: not listed ${used -- listed}, not used ${listed -- used}, texts missing $absent")

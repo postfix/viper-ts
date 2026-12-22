@@ -233,12 +233,16 @@ function parent(mode: string) {
   const read = (name: string) => (existsSync(join(own, name)) ? readFileSync(join(own, name), "utf8") : "");
   const pids = async (): Promise<number[]> => {
     await until(() => read("a") !== "" && read("b") !== "", "the trees have started");
-    return [...JSON.parse(read("a")), ...JSON.parse(read("b"))];
+    const all = [...JSON.parse(read("a")), ...JSON.parse(read("b"))];
+    // Stopped after the test, also when the parent left them behind.
+    started.push(...all);
+    return all;
   };
   return { own, child, exit, read, pids };
 }
 
-for (const [signal, second, code] of [["SIGINT", "SIGTERM", 130], ["SIGTERM", "SIGINT", 143]] as const) {
+const signals = [["SIGINT", "SIGTERM", 130], ["SIGTERM", "SIGHUP", 143], ["SIGHUP", "SIGINT", 129]] as const;
+for (const [signal, second, code] of signals) {
   test(`${signal} to the parent stops all programs, runs the cleanups and exits with ${code}`, async () => {
     const { own, child, exit, read, pids } = parent("wait");
     try {
