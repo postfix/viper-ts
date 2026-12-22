@@ -1,38 +1,38 @@
-# Libraries in viper-ts-runner.jar, unmodified. The build fails when this list and the classpath differ.
+# Libraries in viper-ts-runner.jar, unmodified. The build fails when this list and the classpath differ, also in a file's bytes.
 # Silicon and Silver are described in ../../NOTICE. Silicon's resource files under dafny_axioms/ come
 # from Dafny and are under the Microsoft Public License; its text is dafny_axioms/LICENSE.txt in the JAR.
-# JAR file | license | texts in this folder | source
-checker-qual-2.11.1.jar | MIT | checker-framework-LICENSE.txt | https://repo1.maven.org/maven2/org/checkerframework/checker-qual/2.11.1/checker-qual-2.11.1-sources.jar
-com.microsoft.z3-4.16.0.jar | MIT | z3-LICENSE.txt | https://github.com/Z3Prover/z3/tree/z3-4.16.0
-commons-io-2.8.0.jar | Apache-2.0 | Apache-2.0.txt commons-io-NOTICE.txt | https://repo1.maven.org/maven2/commons-io/commons-io/2.8.0/commons-io-2.8.0-sources.jar
-commons-pool2-2.9.0.jar | Apache-2.0 | Apache-2.0.txt commons-pool2-NOTICE.txt | https://repo1.maven.org/maven2/org/apache/commons/commons-pool2/2.9.0/commons-pool2-2.9.0-sources.jar
-error_prone_annotations-2.3.4.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.3.4/error_prone_annotations-2.3.4-sources.jar
-failureaccess-1.0.1.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.1/failureaccess-1.0.1-sources.jar
-fastparse_2.13-2.2.2.jar | MIT | fastparse-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/fastparse_2.13/2.2.2/fastparse_2.13-2.2.2-sources.jar
-geny_2.13-0.5.1.jar | MIT | geny-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/geny_2.13/0.5.1/geny_2.13-0.5.1-sources.jar
-guava-29.0-jre.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/com/google/guava/guava/29.0-jre/guava-29.0-jre-sources.jar
-j2objc-annotations-1.3.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/com/google/j2objc/j2objc-annotations/1.3/j2objc-annotations-1.3-sources.jar
-jgrapht-core-1.5.0.jar | EPL-2.0 or LGPL-2.1 | EPL-2.0.txt LGPL-2.1.txt | https://repo1.maven.org/maven2/org/jgrapht/jgrapht-core/1.5.0/jgrapht-core-1.5.0-sources.jar
-jheaps-0.13.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/org/jheaps/jheaps/0.13/jheaps-0.13-sources.jar
-jsr305-3.0.2.jar | Apache-2.0; javax.annotation.concurrent is CC-BY-2.5 | Apache-2.0.txt CC-BY-2.5.txt jsr305-jcip-NOTICE.txt | https://repo1.maven.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2-sources.jar
-listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar | Apache-2.0 (the JAR has no classes) | Apache-2.0.txt | https://repo1.maven.org/maven2/com/google/guava/listenablefuture/9999.0-empty-to-avoid-conflict-with-guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar
-logback-classic-1.2.3.jar | EPL-1.0 or LGPL-2.1 | logback-LICENSE.txt EPL-1.0.txt LGPL-2.1.txt | https://repo1.maven.org/maven2/ch/qos/logback/logback-classic/1.2.3/logback-classic-1.2.3-sources.jar
-logback-core-1.2.3.jar | EPL-1.0 or LGPL-2.1 | logback-LICENSE.txt EPL-1.0.txt LGPL-2.1.txt | https://repo1.maven.org/maven2/ch/qos/logback/logback-core/1.2.3/logback-core-1.2.3-sources.jar
-requests_2.13-0.3.0.jar | MIT | requests-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/requests_2.13/0.3.0/requests_2.13-0.3.0-sources.jar
-scala-collection-compat_2.13-2.1.4.jar | Apache-2.0 | Apache-2.0.txt scala-collection-compat-NOTICE.txt | https://repo1.maven.org/maven2/org/scala-lang/modules/scala-collection-compat_2.13/2.1.4/scala-collection-compat_2.13-2.1.4-sources.jar
-scala-library-2.13.18.jar | Apache-2.0 | scala-LICENSE.txt scala-NOTICE.txt scala-doc-LICENSE.md | https://repo1.maven.org/maven2/org/scala-lang/scala-library/2.13.18/scala-library-2.13.18-sources.jar
-scala-logging_2.13-3.9.2.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/com/typesafe/scala-logging/scala-logging_2.13/3.9.2/scala-logging_2.13-3.9.2-sources.jar
-scala-parser-combinators_2.13-1.1.2.jar | Apache-2.0 | Apache-2.0.txt scala-parser-combinators-NOTICE.txt | https://repo1.maven.org/maven2/org/scala-lang/modules/scala-parser-combinators_2.13/1.1.2/scala-parser-combinators_2.13-1.1.2-sources.jar
-scala-reflect-2.13.18.jar | Apache-2.0 | scala-LICENSE.txt scala-NOTICE.txt scala-doc-LICENSE.md | https://repo1.maven.org/maven2/org/scala-lang/scala-reflect/2.13.18/scala-reflect-2.13.18-sources.jar
-scala-xml_2.13-1.2.0.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/org/scala-lang/modules/scala-xml_2.13/1.2.0/scala-xml_2.13-1.2.0-sources.jar
-scalactic_2.13-3.1.2.jar | Apache-2.0 | Apache-2.0.txt scalatest-NOTICE.txt | https://repo1.maven.org/maven2/org/scalactic/scalactic_2.13/3.1.2/scalactic_2.13-3.1.2-sources.jar
-scalatest_2.13-3.1.2.jar | Apache-2.0 | Apache-2.0.txt scalatest-NOTICE.txt | https://repo1.maven.org/maven2/org/scalatest/scalatest_2.13/3.1.2/scalatest_2.13-3.1.2-sources.jar
-scallop_2.13-4.0.4.jar | MIT | scallop-LICENSE.txt | https://repo1.maven.org/maven2/org/rogach/scallop_2.13/4.0.4/scallop_2.13-4.0.4-sources.jar
-slf4j-api-1.7.30.jar | MIT | slf4j-LICENSE.txt | https://repo1.maven.org/maven2/org/slf4j/slf4j-api/1.7.30/slf4j-api-1.7.30-sources.jar
-sourcecode_2.13-0.1.7.jar | MIT | sourcecode-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/sourcecode_2.13/0.1.7/sourcecode_2.13-0.1.7-sources.jar
-spray-json_2.13-1.3.6.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/io/spray/spray-json_2.13/1.3.6/spray-json_2.13-1.3.6-sources.jar
-ujson_2.13-1.0.0.jar | MIT | upickle-LICENSE.txt jawn-README.md | https://repo1.maven.org/maven2/com/lihaoyi/ujson_2.13/1.0.0/ujson_2.13-1.0.0-sources.jar
-upack_2.13-1.0.0.jar | MIT | upickle-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/upack_2.13/1.0.0/upack_2.13-1.0.0-sources.jar
-upickle-core_2.13-1.0.0.jar | MIT | upickle-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/upickle-core_2.13/1.0.0/upickle-core_2.13-1.0.0-sources.jar
-upickle-implicits_2.13-1.0.0.jar | MIT | upickle-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/upickle-implicits_2.13/1.0.0/upickle-implicits_2.13-1.0.0-sources.jar
-upickle_2.13-1.0.0.jar | MIT | upickle-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/upickle_2.13/1.0.0/upickle_2.13-1.0.0-sources.jar
+# JAR file | license | texts in this folder | source | SHA-256 of the JAR file
+checker-qual-2.11.1.jar | MIT | checker-framework-LICENSE.txt | https://repo1.maven.org/maven2/org/checkerframework/checker-qual/2.11.1/checker-qual-2.11.1-sources.jar | 015224a4b1dc6de6da053273d4da7d39cfea20e63038169fc45ac0d1dc9c5938
+com.microsoft.z3-4.16.0.jar | MIT | z3-LICENSE.txt | https://github.com/Z3Prover/z3/tree/z3-4.16.0 | 7bcef5a0efa7ea465b48c4812d7cd48f45c43889f1a06757319ae19fb7f6f7df
+commons-io-2.8.0.jar | Apache-2.0 | Apache-2.0.txt commons-io-NOTICE.txt | https://repo1.maven.org/maven2/commons-io/commons-io/2.8.0/commons-io-2.8.0-sources.jar | 02f291e5d1243dc143496e3cbbb40a1ced47aa58f2d633d3e38780cd068d5074
+commons-pool2-2.9.0.jar | Apache-2.0 | Apache-2.0.txt commons-pool2-NOTICE.txt | https://repo1.maven.org/maven2/org/apache/commons/commons-pool2/2.9.0/commons-pool2-2.9.0-sources.jar | bc919b426bfafb31ecc45d6652a9f137462465d849fb3873d78d90c3f8d35b01
+error_prone_annotations-2.3.4.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.3.4/error_prone_annotations-2.3.4-sources.jar | baf7d6ea97ce606c53e11b6854ba5f2ce7ef5c24dddf0afa18d1260bd25b002c
+failureaccess-1.0.1.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.1/failureaccess-1.0.1-sources.jar | a171ee4c734dd2da837e4b16be9df4661afab72a41adaf31eb84dfdaf936ca26
+fastparse_2.13-2.2.2.jar | MIT | fastparse-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/fastparse_2.13/2.2.2/fastparse_2.13-2.2.2-sources.jar | a9299405df0d6dd0581a5ad53177b2034eae1fa8e37d2adbf416b1d4640f9789
+geny_2.13-0.5.1.jar | MIT | geny-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/geny_2.13/0.5.1/geny_2.13-0.5.1-sources.jar | 4a779e973d8f028e418205e6dc9282855ed67254714125154f4c7fc7372fde87
+guava-29.0-jre.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/com/google/guava/guava/29.0-jre/guava-29.0-jre-sources.jar | b22c5fb66d61e7b9522531d04b2f915b5158e80aa0b40ee7282c8bfb07b0da25
+j2objc-annotations-1.3.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/com/google/j2objc/j2objc-annotations/1.3/j2objc-annotations-1.3-sources.jar | 21af30c92267bd6122c0e0b4d20cccb6641a37eaf956c6540ec471d584e64a7b
+jgrapht-core-1.5.0.jar | EPL-2.0 or LGPL-2.1 | EPL-2.0.txt LGPL-2.1.txt | https://repo1.maven.org/maven2/org/jgrapht/jgrapht-core/1.5.0/jgrapht-core-1.5.0-sources.jar | da02ba38ceba3e5bf46f5cd19682bd8e7a3693ae20d0dfad47c0933681286049
+jheaps-0.13.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/org/jheaps/jheaps/0.13/jheaps-0.13-sources.jar | 63414290c3497f8ac0f102209207088dec46fd4747e0f56a26c69308e85c6415
+jsr305-3.0.2.jar | Apache-2.0; javax.annotation.concurrent is CC-BY-2.5 | Apache-2.0.txt CC-BY-2.5.txt jsr305-jcip-NOTICE.txt | https://repo1.maven.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2-sources.jar | 766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7
+listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar | Apache-2.0 (the JAR has no classes) | Apache-2.0.txt | https://repo1.maven.org/maven2/com/google/guava/listenablefuture/9999.0-empty-to-avoid-conflict-with-guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar | b372a037d4230aa57fbeffdef30fd6123f9c0c2db85d0aced00c91b974f33f99
+logback-classic-1.2.3.jar | EPL-1.0 or LGPL-2.1 | logback-LICENSE.txt EPL-1.0.txt LGPL-2.1.txt | https://repo1.maven.org/maven2/ch/qos/logback/logback-classic/1.2.3/logback-classic-1.2.3-sources.jar | fb53f8539e7fcb8f093a56e138112056ec1dc809ebb020b59d8a36a5ebac37e0
+logback-core-1.2.3.jar | EPL-1.0 or LGPL-2.1 | logback-LICENSE.txt EPL-1.0.txt LGPL-2.1.txt | https://repo1.maven.org/maven2/ch/qos/logback/logback-core/1.2.3/logback-core-1.2.3-sources.jar | 5946d837fe6f960c02a53eda7a6926ecc3c758bbdd69aa453ee429f858217f22
+requests_2.13-0.3.0.jar | MIT | requests-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/requests_2.13/0.3.0/requests_2.13-0.3.0-sources.jar | 882c203a3a745bbababcb82709cd6feaeeb457735dec5e1880caf57b27838e97
+scala-collection-compat_2.13-2.1.4.jar | Apache-2.0 | Apache-2.0.txt scala-collection-compat-NOTICE.txt | https://repo1.maven.org/maven2/org/scala-lang/modules/scala-collection-compat_2.13/2.1.4/scala-collection-compat_2.13-2.1.4-sources.jar | 576127ad3fa1449461c05d7c2cd943170b8644fb2248db8a1131a8ca21026db6
+scala-library-2.13.18.jar | Apache-2.0 | scala-LICENSE.txt scala-NOTICE.txt scala-doc-LICENSE.md | https://repo1.maven.org/maven2/org/scala-lang/scala-library/2.13.18/scala-library-2.13.18-sources.jar | 4e85d96ff7bc7dc627985523c3541b9917aaa08e956391380c42db21a2c4e5a0
+scala-logging_2.13-3.9.2.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/com/typesafe/scala-logging/scala-logging_2.13/3.9.2/scala-logging_2.13-3.9.2-sources.jar | 66f30da5dc6d482dc721272db84dfdee96189cafd6413bd323e66c0423e17009
+scala-parser-combinators_2.13-1.1.2.jar | Apache-2.0 | Apache-2.0.txt scala-parser-combinators-NOTICE.txt | https://repo1.maven.org/maven2/org/scala-lang/modules/scala-parser-combinators_2.13/1.1.2/scala-parser-combinators_2.13-1.1.2-sources.jar | 5c285b72e6dc0a98e99ae0a1ceeb4027dab9adfa441844046bd3f19e0efdcb54
+scala-reflect-2.13.18.jar | Apache-2.0 | scala-LICENSE.txt scala-NOTICE.txt scala-doc-LICENSE.md | https://repo1.maven.org/maven2/org/scala-lang/scala-reflect/2.13.18/scala-reflect-2.13.18-sources.jar | 6935ff1982b2ac93d695f15aa66921be2f602921277afe002f018fd8c7d6e29b
+scala-xml_2.13-1.2.0.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/org/scala-lang/modules/scala-xml_2.13/1.2.0/scala-xml_2.13-1.2.0-sources.jar | 213d2b7840bed5d1a1d5abfa1d72d7c7454473a6f77ea329fff0574910056fd3
+scalactic_2.13-3.1.2.jar | Apache-2.0 | Apache-2.0.txt scalatest-NOTICE.txt | https://repo1.maven.org/maven2/org/scalactic/scalactic_2.13/3.1.2/scalactic_2.13-3.1.2-sources.jar | 6977c34cabeacca7c0d8f3be0c3f5644ddd922b4af7c32d5a59ca561807e728d
+scalatest_2.13-3.1.2.jar | Apache-2.0 | Apache-2.0.txt scalatest-NOTICE.txt | https://repo1.maven.org/maven2/org/scalatest/scalatest_2.13/3.1.2/scalatest_2.13-3.1.2-sources.jar | 94b636ce8dc2caed3069069c97b94538e60e9a400833fb8086c8271978ad2c21
+scallop_2.13-4.0.4.jar | MIT | scallop-LICENSE.txt | https://repo1.maven.org/maven2/org/rogach/scallop_2.13/4.0.4/scallop_2.13-4.0.4-sources.jar | e71e24cf8d569b8c70f562e0052422046f7e322f53cd989b4db4aab8da95d711
+slf4j-api-1.7.30.jar | MIT | slf4j-LICENSE.txt | https://repo1.maven.org/maven2/org/slf4j/slf4j-api/1.7.30/slf4j-api-1.7.30-sources.jar | cdba07964d1bb40a0761485c6b1e8c2f8fd9eb1d19c53928ac0d7f9510105c57
+sourcecode_2.13-0.1.7.jar | MIT | sourcecode-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/sourcecode_2.13/0.1.7/sourcecode_2.13-0.1.7-sources.jar | 6371a79bfd1125ccf0dbf3278c178f3554a50507975f4a182abb973044f24945
+spray-json_2.13-1.3.6.jar | Apache-2.0 | Apache-2.0.txt | https://repo1.maven.org/maven2/io/spray/spray-json_2.13/1.3.6/spray-json_2.13-1.3.6-sources.jar | 08b3b4b659e9be1828156ca3ac21f9c63d3aec344af04ee10ef1bda4aed171de
+ujson_2.13-1.0.0.jar | MIT | upickle-LICENSE.txt jawn-README.md | https://repo1.maven.org/maven2/com/lihaoyi/ujson_2.13/1.0.0/ujson_2.13-1.0.0-sources.jar | 7d877cad82e2faee47e57b636b3807583c2c5a92b58064b3b0f5c5562d8bca54
+upack_2.13-1.0.0.jar | MIT | upickle-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/upack_2.13/1.0.0/upack_2.13-1.0.0-sources.jar | 3fb6b497ff897340d9db3b349db91e8d5a8798645824431f7dcb992dd768afe8
+upickle-core_2.13-1.0.0.jar | MIT | upickle-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/upickle-core_2.13/1.0.0/upickle-core_2.13-1.0.0-sources.jar | 9044198e16788ae23ef55f47c4583cc82e17fdf5beaa018a9433cb1583a3c2a4
+upickle-implicits_2.13-1.0.0.jar | MIT | upickle-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/upickle-implicits_2.13/1.0.0/upickle-implicits_2.13-1.0.0-sources.jar | 0199431ae4d822005e299c208cdaa49680dcfed8897423091ba98c0beea63030
+upickle_2.13-1.0.0.jar | MIT | upickle-LICENSE.txt | https://repo1.maven.org/maven2/com/lihaoyi/upickle_2.13/1.0.0/upickle_2.13-1.0.0-sources.jar | 08f30dc51d460cbbe61eb13215aa14263bb28a4dd42928ae1fa28dfd8e36ee87
