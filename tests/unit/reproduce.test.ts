@@ -412,3 +412,31 @@ test("a target whose bytes under the contract's name and under the compiler's na
   await assert.rejects(project.target("src/a.ts", "f"), { reasonCode: "SOURCE_CHANGED" });
   assert.deepEqual(missed, ["src/a.ts"]);
 });
+
+const FOUND = "export function abs(x: bigint): bigint {\n  return x;\n}\n";
+
+test("the temporary folder may be behind a link", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
+  await verify(options);
+  const { lockPath, host, workDir, configPath, out } = options;
+  symlinkSync(workDir, at("through"));
+  const found = await reproduce({ bundle: out, lockPath, host, workDir: at("through"), configPath: configPath!, runner: standIn() });
+  assert.deepEqual(found.output, { result: "match", differences: [] });
+  assert.deepEqual(readdirSync(at("work")), []);
+});
+
+test("a recorded witness longer than an input may be is not tried", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
+  await verify(options);
+  const { lockPath, host, workDir, configPath, out } = options;
+  const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
+  // 128 KiB, counted as the design counts the text of an input: the digits and 100 bytes for each value.
+  const run = async (digits: number) => {
+    receipt.targets[0].nonVacuity.witness = [{ type: "bigint", value: "9".repeat(digits) }];
+    writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
+    return (await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() })).output;
+  };
+  assert.deepEqual(await run(128 * 1024 - 100), { result: "match", differences: [] });
+  assert.deepEqual(await run(128 * 1024 - 99), { result: "mismatch", differences: [{ target: 0, item: "receipt" }] });
+  assert.deepEqual(readdirSync(at("work")), []);
+});

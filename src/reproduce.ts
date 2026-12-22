@@ -1,12 +1,13 @@
 // Repeats the run of a bundle and compares the two (design "`reproduce`"). A bundle can come from another
 // person: nothing in it chooses a program or an option, and nothing is written but into the temporary folder.
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setImmediate as turn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { BundleError, readBundle, type Bundle } from "./evidence/bundle.ts";
+import { isTooLarge } from "./evidence/witness.ts";
 import type { Backend, Diagnostic, ReasonCode, TargetResult, Toolchain, Value } from "./evidence/receipt.ts";
 import { loadSchema } from "./json.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
@@ -227,11 +228,8 @@ async function installedToolchain(lock: LockFile, options: ReproduceOptions): Pr
   }
 }
 
-// The digits of the size limit of evaluate.ts, 1,048,576 bits, and a sign. The time to read a number
-// grows faster than its length, and the bundle can name one of any length.
-const MAX_WITNESS_LENGTH = Math.ceil(1_048_576 * Math.log10(2)) + 1;
-const short = (input: Value[] | undefined) =>
-  input?.every(({ value }) => String(value).length <= MAX_WITNESS_LENGTH) ? input : undefined;
+// Design limit "Text of one input". A longer one was never recorded, and no number of it is read.
+const short = (input: Value[] | undefined) => (input && !isTooLarge(input) ? input : undefined);
 
 function recordedOf({ nonVacuity, replay }: TargetResult, index: number, bundle: Bundle): Recorded {
   const witness = nonVacuity?.status === "witness_found" ? short(nonVacuity.witness) : undefined;
@@ -280,7 +278,8 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   // Before anything else, so that it runs after the cleanups of all that uses the folder.
   const forget = onInterrupt(removeWork);
   try {
-    work = await mkdtemp(join(resolve(options.workDir), "reproduce-"));
+    // Without links, which verify refuses on the way to the contract file, and TMPDIR can lead through one.
+    work = await realpath(await mkdtemp(join(resolve(options.workDir), "reproduce-")));
     const write = async (name: string, bytes: Buffer) => {
       const path = join(work!, name);
       await writeFile(path, bytes);
