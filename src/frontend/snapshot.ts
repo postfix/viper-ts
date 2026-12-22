@@ -33,7 +33,8 @@ export class SourceSnapshot {
   #files = new Map<string, Entry>();
   #realFiles = new Map<string, Entry>();
   #sourceBytes = 0;
-  #links = new Map<string, string>();
+  // The real path the compiler was given for each existing path, also when it is the path itself.
+  #realPaths = new Map<string, string>();
   // Paths the compiler was told exist, and whether each is a folder.
   #told = new Map<string, boolean>();
   #refused = new Set<string>();
@@ -52,10 +53,8 @@ export class SourceSnapshot {
     getAccessibleEntries: (path) => this.#list(resolve(path)),
     realpath: (path) => {
       const asked = resolve(path);
-      const real = this.#lookup(asked)?.real;
-      if (real === undefined || real === asked) return path;
-      this.#links.set(asked, real);
-      return real;
+      const real = this.#answer(this.#realPaths, asked, this.#lookup(asked)?.real);
+      return real === undefined || real === asked ? path : real;
     },
     stat: serverFS.fakeStat,
     writeFile: serverFS.noop,
@@ -101,7 +100,7 @@ export class SourceSnapshot {
       }
       if (hash !== entry.sha256) throw changed(path);
     }
-    for (const [path, target] of this.#links) {
+    for (const [path, target] of this.#realPaths) {
       if (this.#lookup(path)?.real !== target) throw changed(path);
     }
     for (const [path, directory] of this.#told) {
@@ -113,7 +112,7 @@ export class SourceSnapshot {
   contents() {
     const own = (path: string) => !this.#inLibrary(path);
     const files = [...this.#files].filter(([path]) => own(path));
-    const links = [...this.#links].filter(([path, target]) => own(path) && own(target));
+    const links = [...this.#realPaths].filter(([path, target]) => path !== target && own(path) && own(target));
     const shown = new Set<string>();
     for (const [path] of files) {
       for (let folder = dirname(path); !shown.has(folder) && folder !== dirname(folder); folder = dirname(folder)) shown.add(folder);
@@ -140,11 +139,20 @@ export class SourceSnapshot {
     return this.#libs.some((lib) => inside(path, lib));
   }
 
+  // The first answer about a path stays. A later, different one means that the project changed.
+  #answer<T>(answers: Map<string, T>, path: string, now: T | undefined): T | undefined {
+    const first = answers.get(path);
+    if (first === undefined) {
+      if (now !== undefined) answers.set(path, now);
+      return now;
+    }
+    if (now !== first) this.#failure ??= new SnapshotError('SOURCE_CHANGED', `changed during the run: ${path}`);
+    return first;
+  }
+
   // Answers an existence question and remembers a "yes".
   #tell(path: string, directory: boolean): boolean {
-    const exists = this.#lookup(path)?.directory === directory;
-    if (exists) this.#told.set(path, directory);
-    return exists;
+    return this.#answer(this.#told, path, this.#lookup(path)?.directory) === directory;
   }
 
   // A parent folder of the project. It exists for the compiler, but shows only what #allowed lets through.
@@ -228,9 +236,10 @@ export class SourceSnapshot {
     const symlinks: string[] = [];
     const folder = this.#lookup(path);
     if (folder?.directory) {
-      this.#told.set(path, true);
+      this.#answer(this.#told, path, true);
       let names = ['node_modules', 'package.json'];
-      if (!this.#isParent(path)) {
+      // By the real folder, so that a link to a parent folder shows no more than the parent itself.
+      if (!this.#isParent(folder.real)) {
         try {
           names = readdirSync(folder.real).sort();
         } catch {
@@ -239,10 +248,9 @@ export class SourceSnapshot {
       }
       for (const name of names) {
         const child = join(path, name);
-        const found = this.#lookup(child);
-        if (!found) continue;
-        (found.directory ? directories : files).push(name);
-        this.#told.set(child, found.directory);
+        const kind = this.#answer(this.#told, child, this.#lookup(child)?.directory);
+        if (kind === undefined) continue;
+        (kind ? directories : files).push(name);
         try {
           if (lstatSync(child).isSymbolicLink()) symlinks.push(name);
         } catch {
