@@ -207,12 +207,12 @@ Rules:
 The runner follows the pattern of Gobra's `backend/Silicon.scala`: create Silicon, initialize it, verify the program and stop it. It differs in these ways:
 
 *   It reads a `.vpr` file. The Silicon interface that Gobra uses accepts only an already parsed program, so the runner first calls Silver's `ViperAstProvider`, with plugins turned off, and then Silicon's `SiliconFrontendAPI`. Any `ParseError`, `TypecheckerError` or `ConsistencyError` from the first step gives `input_error`.
-*   It reports the names of the methods and functions it checked. A `Reporter` of its own collects them from Silver's `EntitySuccessMessage` and `EntityFailureMessage`. The decision step compares them with the expected list.
+*   It reports the names of the methods and functions it checked. Only members with a body are listed. Silicon also reports success for a method or function without a body, although it only assumes its postcondition, and for predicates. A `Reporter` of its own collects them from Silver's `EntitySuccessMessage` and `EntityFailureMessage`. The decision step compares them with the expected list.
 *   It returns each error with its type, reason and position in the `.vpr` file.
 *   It does not rely on Silicon's exit code. In a trial, a syntax error and a failed proof both returned 1.
 *   It classifies failures by error type; the first matching rule applies. Silicon also returns its own crashes and consistency errors as failures.
     *   There are no errors, or one is not a Silver `VerificationError`, a `TimeoutOccurred` or an out-of-memory error: `internal_error`. Gobra's version returns an empty list when the Z3 Java library is missing.
-    *   An out-of-memory error is present: `out_of_memory`. This is a `prover.interaction.failed` error whose message contains `(error "out of memory")`. In a trial, Z3 reached its memory limit with this message, while a killed Z3 gave another message with the same ID.
+    *   An out-of-memory error is present: `out_of_memory`. This is a `prover.interaction.failed` error, or an error for an exception that Silicon did not expect (`exceptional.error`), whose message contains `(error "out of memory")`. The second form appears at `assert false`, which ends every precondition program. Silicon ignores the answer to its saturation checks, so when Z3 runs out of memory there, the text is lost and the outcome is `internal_error`. In a trial, Z3 reached its memory limit with this message, while a killed Z3 gave another message with the same ID.
     *   A `TimeoutOccurred` is present: `timeout`.
     *   Otherwise: `verification_failure`.
 *   It turns off Silicon's log output before it starts, by setting the level of Logback's root logger to `OFF`. Called in this way, Silicon writes debug messages to standard output, which could reach the output limit.
