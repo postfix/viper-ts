@@ -1,8 +1,10 @@
 // Turns a checked function and its contract into the typed form. It takes only what subset.ts and
 // contracts.ts accepted, and throws on anything else, so that no part of the source is left out.
+// What it throws is a TypeError: analyze() passes that on as a fault of this program, while another
+// error would count as a failure of the compiler.
 import { readFileSync } from 'node:fs';
 import {
-  SyntaxKind, tokenToString, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
+  NodeFlags, SyntaxKind, tokenToString, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
   type ConditionalExpression, type ExpressionStatement, type Identifier, type IfStatement, type Node,
   type ParenthesizedExpression, type PrefixUnaryExpression, type ReturnStatement, type Statement as SyntaxStatement,
   type VariableStatement,
@@ -32,14 +34,14 @@ export function ruleFor(syntax: string | null, operands: number, id?: string): R
   const rule = rules.find((r) => (id === undefined
     ? r.syntax === syntax && r.signatures[0]?.operands.length === operands
     : r.id === id));
-  if (!rule) throw new Error(`no rule for ${id ?? syntax}`);
+  if (!rule) throw new TypeError(`no rule for ${id ?? syntax}`);
   return rule;
 }
 
 function resultType(rule: Rule, operands: Expression[]): ValueType {
   const signature = rule.signatures.find((s) => s.operands.length === operands.length &&
     s.operands.every((type, i) => type === operands[i]!.type));
-  if (!signature) throw new Error(`${rule.id} does not accept ${operands.map((o) => o.type).join(' and ')}`);
+  if (!signature) throw new TypeError(`${rule.id} does not accept ${operands.map((o) => o.type).join(' and ')}`);
   return signature.result;
 }
 
@@ -49,6 +51,12 @@ interface Names {
   span(node: Node): SourcePosition;
   /** Only in a clause: the names inside `old`. */
   old?: Names;
+}
+
+// A name as the only thing that stands there. Symbols are looked up by position, so `x.b` would pass for `x`.
+function identifier(node: Node): Identifier {
+  if (node.kind !== SyntaxKind.Identifier) throw new TypeError(`cannot lower ${SyntaxKind[node.kind]} as a name`);
+  return node as Identifier;
 }
 
 function expression(node: Node, names: Names): Expression {
@@ -92,13 +100,13 @@ function expression(node: Node, names: Names): Expression {
       return { kind: 'conditional', condition, whenTrue, whenFalse, type, span };
     }
     case SyntaxKind.CallExpression: {
-      const { expression: callee, arguments: args } = node as CallExpression;
-      if (!names.old || (callee as Identifier).text !== 'old' || args.length !== 1) break;
+      const { expression: callee, questionDotToken, arguments: args } = node as CallExpression;
+      if (!names.old || questionDotToken || identifier(callee).text !== 'old' || args.length !== 1) break;
       // M1 has no memory, and a clause already means the entry values of the parameters.
       return expression(args[0]!, names.old);
     }
   }
-  throw new Error(`cannot lower ${SyntaxKind[node.kind]}`);
+  throw new TypeError(`cannot lower ${SyntaxKind[node.kind]}`);
 }
 
 // Every identifier and every assigned identifier of the body. Without recursion, as parentheses nest freely.
@@ -126,20 +134,25 @@ export async function lowerFunction(
   signature: { parameters: Parameter[]; returnType: ValueType },
   parsed: Map<ContractClause, ParsedClause>,
 ): Promise<FunctionIr> {
-  // ponytail: position() reads the file up to the node, so this is quadratic in the size of one very
-  // large function. Cache the byte offsets in snapshot.ts if that is ever measured to matter.
   const { node: fn, checker, position } = target;
   const parameters: Variable[] = signature.parameters.map(({ name, type }, index) => ({ kind: 'parameter', index, name, type }));
 
+  if (fn.asteriskToken || fn.modifiers?.some((modifier) => modifier.kind !== SyntaxKind.ExportKeyword)) {
+    throw new TypeError('cannot lower a function that is more than an exported one');
+  }
+  if (fn.parameters.some((p) => p.modifiers || p.dotDotDotToken || p.questionToken || p.initializer)) {
+    throw new TypeError('cannot lower a parameter that is more than a name and a type');
+  }
+
   // Names are told apart by their symbols, which are asked for in one request.
-  const declared = fn.parameters.map((parameter) => parameter.name as Identifier);
+  const declared = fn.parameters.map((parameter) => identifier(parameter.name));
   const { identifiers, assigned } = scan(fn.body!);
   const names = [...declared, ...identifiers];
   const symbols = await checker.getSymbolAtLocation(names);
   const symbolAt = new Map(names.map((name, i) => [name.pos, symbols[i]?.id]));
   const symbolOf = (name: Identifier) => {
     const id = symbolAt.get(name.pos);
-    if (id === undefined) throw new Error(`no symbol for ${name.text}`);
+    if (id === undefined) throw new TypeError(`no symbol for ${name.text}`);
     return id;
   };
 
@@ -162,7 +175,7 @@ export async function lowerFunction(
     span: position,
     variable(name) {
       const variable = variables.get(symbolOf(name));
-      if (!variable) throw new Error(`${name.text} is not a variable of the function`);
+      if (!variable) throw new TypeError(`${name.text} is not a variable of the function`);
       return variable;
     },
   };
@@ -179,9 +192,12 @@ export async function lowerFunction(
   function lowerStatement(node: SyntaxStatement, out: Statement[]): void {
     const span = () => position(node);
     switch (node.kind) {
-      case SyntaxKind.VariableStatement:
-        for (const declaration of (node as VariableStatement).declarationList.declarations) {
-          const name = declaration.name as Identifier;
+      case SyntaxKind.VariableStatement: {
+        const { modifiers, declarationList } = node as VariableStatement;
+        const kind = declarationList.flags & (NodeFlags.Let | NodeFlags.Const | NodeFlags.Using);
+        if (modifiers || (kind !== NodeFlags.Let && kind !== NodeFlags.Const)) break;
+        for (const declaration of declarationList.declarations) {
+          const name = identifier(declaration.name);
           const value = expression(declaration.initializer!, inBody);
           const variable: Variable = { kind: 'local', index: next++, name: name.text, type: value.type };
           variables.set(symbolOf(name), variable);
@@ -189,6 +205,7 @@ export async function lowerFunction(
           out.push({ kind: 'assign', variable, value, span: position(declaration) });
         }
         return;
+      }
       case SyntaxKind.Block:
         list((node as Block).statements, out);
         return;
@@ -204,12 +221,12 @@ export async function lowerFunction(
       case SyntaxKind.ExpressionStatement: {
         const assignment = (node as ExpressionStatement).expression as BinaryExpression;
         if (assignment.kind !== SyntaxKind.BinaryExpression || assignment.operatorToken.kind !== SyntaxKind.EqualsToken) break;
-        const variable = inBody.variable(assignment.left as Identifier);
+        const variable = inBody.variable(identifier(assignment.left));
         out.push({ kind: 'assign', variable, value: expression(assignment.right, inBody), span: span() });
         return;
       }
     }
-    throw new Error(`cannot lower ${SyntaxKind[node.kind]}`);
+    throw new TypeError(`cannot lower ${SyntaxKind[node.kind]}`);
   }
 
   list((fn.body as Block).statements, body);
@@ -217,17 +234,19 @@ export async function lowerFunction(
   const result: Variable = { kind: 'result', index: -1, name: 'result', type: signature.returnType };
   const clauses = (list: ContractClause[], ensures: boolean): Clause[] => list.map((clause) => {
     const found = parsed.get(clause);
-    if (!found || 'problem' in found) throw new Error(`${clause.id} was not parsed`);
+    if (!found || 'problem' in found) throw new TypeError(`${clause.id} was not parsed`);
     const inClause = (allowResult: boolean): Names => ({
       span: () => clause.span,
       variable({ text }) {
         const variable = text === 'result' && allowResult ? result : parameters.find((p) => p.name === text);
-        if (!variable) throw new Error(`${text} is not allowed in ${clause.id}`);
+        if (!variable) throw new TypeError(`${text} is not allowed in ${clause.id}`);
         return variable;
       },
     });
-    const names: Names = { ...inClause(ensures), old: inClause(false) };
-    return { id: clause.id, expression: expression(found.expression, names), span: clause.span };
+    const names: Names = { ...inClause(ensures), old: ensures ? inClause(false) : undefined };
+    const lowered = expression(found.expression, names);
+    if (lowered.type !== 'boolean') throw new TypeError(`${clause.id} is not a boolean`);
+    return { id: clause.id, expression: lowered, span: clause.span };
   });
 
   return {

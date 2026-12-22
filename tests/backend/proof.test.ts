@@ -125,9 +125,10 @@ expect('nested', ['source_division -']);
 expect('guarded_everywhere', []);
 
 test('the precondition program is proved only when no input satisfies the preconditions', LIMIT, async () => {
-  const [impossible, divides] = await lower(
-    'function f(x: bigint): bigint { return x; } function g(x: bigint): bigint { return x; }',
-    [{ symbol: 'f', requires: ['x > 0n', 'x < 0n'] }, { symbol: 'g', requires: ['1n / x === 0n'] }]);
+  const [impossible, divides, possible] = await lower(
+    ['f', 'g', 'h'].map((name) => `function ${name}(x: bigint): bigint { return x; }`).join(' '),
+    [{ symbol: 'f', requires: ['x > 0n', 'x < 0n'] }, { symbol: 'g', requires: ['1n / x === 0n'] },
+      { symbol: 'h', requires: ['x > 0n'] }]);
   const none = await prove(emitPrecondition(impossible!).text);
   assert.equal(none.outcome, 'success', none.log.toString());
   assert.deepEqual(none.result!.checkedMembers, ['m_f']);
@@ -136,6 +137,9 @@ test('the precondition program is proved only when no input satisfies the precon
   assert.deepEqual(preconditionErrors(some.result!.errors), []);
   // Witnesses come from this: the parameter's name in the program.
   assert.ok(some.result!.errors.some((e) => e.counterexample?.['v0_x'] !== undefined), JSON.stringify(some.result!.errors));
+  // Only here does the failure come from the assert: `1n / x` above can fail by itself.
+  const plain = await prove(emitPrecondition(possible!).text);
+  assert.equal(plain.outcome, 'verification_failure', plain.log.toString());
 });
 
 // Where Silicon says that an expression starts depends on its form and on the forms at its left end.

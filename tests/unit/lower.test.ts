@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Expression, FunctionIr, Statement, Variable } from '../../src/lower/ir.ts';
 import { emitProgram } from '../../src/silver/emit.ts';
-import { clauseSpan, lower } from './fixtures/lowered.ts';
+import { clauseSpan, lower, lowerUnchecked } from './fixtures/lowered.ts';
 
 const LIMIT = { timeout: 600_000 };
 
@@ -34,6 +34,37 @@ async function one(source: string, requires: string[] = [], ensures: string[] = 
   const [fn] = await lower(source, [{ symbol: 'f', requires, ensures }]);
   return fn!;
 }
+
+// subset.ts and contracts.ts refuse all of these first. A TypeError reaches the caller of analyze()
+// as INTERNAL_ERROR; another error would count as a failure of the compiler.
+test('what it does not know, it refuses with a TypeError', LIMIT, async () => {
+  const bodies = ['x.b = 1n;', 'x[0] = 1n;', 'x! = 1n;', 'x += 1n;', 'var y = 1n;', 'throw x;'];
+  const heads = ['(x: bigint = 1n)', '(x?: bigint)', '(...x: bigint[])', '(readonly x: bigint)', '({ x }: { x: bigint })'];
+  const declarations = [
+    ...bodies.map((body, i) => `function body${i}(x: bigint): bigint { ${body} return x; }`),
+    ...heads.map((head, i) => `function head${i}${head}: bigint { return 1n; }`),
+    'async function modified0(x: bigint): bigint { return x; }',
+    'function* modified1(x: bigint): bigint { return x; }',
+  ];
+  const clauses = ['"old"(x) > 0n', 'old?.(x) > 0n', 'x + 1n'];
+  const examples = [
+    ...declarations.map((text) => ({ symbol: /function\*? (\w+)/.exec(text)![1]! })),
+    ...clauses.map((clause, i) => ({ symbol: `clause${i}`, ensures: [clause] })),
+    { symbol: 'entry', requires: ['old(x) > 0n'] },
+    { symbol: 'exported', ensures: ['result === old(x)'] },
+  ];
+  const source = [...declarations, ...[...clauses, 'entry'].map((_, i) => i).map((i) =>
+    `function ${i < clauses.length ? `clause${i}` : 'entry'}(x: bigint): bigint { return x; }`),
+  'export function exported(x: bigint): bigint { return x; }'].join('\n');
+  const found = await lowerUnchecked(source, examples);
+  assert.deepEqual(Object.fromEntries(examples.map((e, i) => [e.symbol, found[i]])),
+    Object.fromEntries(examples.map((e) => [e.symbol, e.symbol === 'exported' ? 'lowered' : 'TypeError'])));
+});
+
+test('a division after a return is still in the program', LIMIT, async () => {
+  const fn = await one('function f(x: bigint): bigint { return x; return 1n / x; }');
+  assert.deepEqual(emitProgram(fn).obligations.map((o) => o.kind), ['source_division']);
+});
 
 test('parentheses are dropped, also very many of them', LIMIT, async () => {
   const fn = await one(`function f(x: bigint): bigint { return ${'('.repeat(3000)}(x) + ((1n))${')'.repeat(3000)}; }`,
