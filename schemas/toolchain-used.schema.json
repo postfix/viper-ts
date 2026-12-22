@@ -1,32 +1,39 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "toolchain-used.schema.json",
   "title": "toolchain.json and the toolchain part of a receipt",
   "type": "object",
-  "additionalProperties": false,
-  "required": ["schemaVersion", "viperTs"],
-  "properties": {
-    "schemaVersion": { "const": 1 },
-    "viperTs": { "$ref": "#/definitions/text" },
-    "typescript": { "$ref": "#/definitions/tool" },
-    "node": { "$ref": "#/definitions/tool" },
-    "java": { "$ref": "#/definitions/tool" },
-    "runner": { "$ref": "#/definitions/tool" },
-    "z3": { "$ref": "#/definitions/tool" },
-    "silicon": { "$ref": "#/definitions/commit" },
-    "silver": { "$ref": "#/definitions/commit" },
-    "replayImage": { "type": "string", "pattern": "^docker\\.io/library/node@sha256:[0-9a-f]{64}$" },
-    "containerEngine": {
+  "allOf": [{ "$ref": "#/definitions/fields" }],
+  "required": ["schemaVersion"],
+  "definitions": {
+    "fields": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "version"],
+      "required": ["viperTs"],
       "properties": {
-        "name": { "enum": ["podman", "docker"] },
-        "version": { "$ref": "#/definitions/text" }
+        "schemaVersion": { "const": 1 },
+        "viperTs": { "$ref": "#/definitions/text" },
+        "typescript": { "$ref": "#/definitions/tool" },
+        "node": { "$ref": "#/definitions/tool" },
+        "java": { "$ref": "#/definitions/tool" },
+        "runner": { "$ref": "#/definitions/tool" },
+        "z3": { "$ref": "#/definitions/tool" },
+        "silicon": { "$ref": "#/definitions/commit" },
+        "silver": { "$ref": "#/definitions/commit" },
+        "replayImage": { "$ref": "#/definitions/image" },
+        "containerEngine": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "version"],
+          "properties": {
+            "name": { "enum": ["podman", "docker"] },
+            "version": { "$ref": "#/definitions/text" }
+          }
+        },
+        "semanticsDigest": { "$ref": "#/definitions/sha256" }
       }
     },
-    "semanticsDigest": { "$ref": "#/definitions/sha256" }
-  },
-  "definitions": {
+    "image": { "type": "string", "pattern": "^docker\\.io/library/node@sha256:[0-9a-f]{64}$" },
     "text": { "type": "string", "minLength": 1 },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },

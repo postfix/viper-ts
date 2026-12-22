@@ -412,11 +412,11 @@ export interface ToolchainUsed {
   silicon?: string;
   silver?: string;
   replayImage?: string;
-  containerEngine?: { name: string; version: string };
+  containerEngine?: { name: ContainerEngine["name"]; version: string };
   semanticsDigest?: string;
 }
 
-// The content of toolchain.json and of the receipt's toolchain part. What was not reached is left out.
+// The content of toolchain.json; without schemaVersion, the receipt's toolchain part. What was not reached is left out.
 export function toolchainUsed(reached: {
   lock?: LockFile;
   tools?: ToolState[];

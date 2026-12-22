@@ -70,8 +70,7 @@
       ]
     },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
-    "image": { "type": "string", "pattern": "^docker\\.io/library/node@sha256:[0-9a-f]{64}$" },
+    "image": { "$ref": "toolchain-used.schema.json#/definitions/image" },
     "text": { "type": "string", "minLength": 1 },
     "texts": { "type": "array", "items": { "$ref": "#/definitions/text" } },
     "path": { "type": "string", "pattern": "^(?![\\s\\S]*(^|/)\\.{0,2}(/|$))[^\\u0000\\n]*$" },
@@ -138,34 +137,10 @@
         "projectFile": { "type": "string", "pattern": "^[^/\\u0000\\n]+\\.json$" }
       }
     },
-    "tool": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["version", "sha256"],
-      "properties": { "version": { "$ref": "#/definitions/text" }, "sha256": { "$ref": "#/definitions/sha256" } }
-    },
     "toolchain": {
       "type": "object",
-      "additionalProperties": false,
-      "required": ["viperTs"],
-      "properties": {
-        "viperTs": { "$ref": "#/definitions/text" },
-        "typescript": { "$ref": "#/definitions/tool" },
-        "node": { "$ref": "#/definitions/tool" },
-        "java": { "$ref": "#/definitions/tool" },
-        "runner": { "$ref": "#/definitions/tool" },
-        "z3": { "$ref": "#/definitions/tool" },
-        "silicon": { "$ref": "#/definitions/commit" },
-        "silver": { "$ref": "#/definitions/commit" },
-        "replayImage": { "$ref": "#/definitions/image" },
-        "containerEngine": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["name", "version"],
-          "properties": { "name": { "enum": ["podman", "docker"] }, "version": { "$ref": "#/definitions/text" } }
-        },
-        "semanticsDigest": { "$ref": "#/definitions/sha256" }
-      }
+      "allOf": [{ "$ref": "toolchain-used.schema.json#/definitions/fields" }],
+      "not": { "type": "object", "required": ["schemaVersion"] }
     },
     "artifact": {
       "type": "object",

@@ -283,15 +283,23 @@ test("writeBundle counts receipt.json in the total", async () => {
   assert.deepEqual(listing(parent), []);
 });
 
-test("a run that ends for a line feed in a path has a bundle without source", async () => {
-  const out = join(folder(), "run");
-  const input = contents();
-  input.receipt.reasonCode = "INVALID_PROJECT";
-  input.receipt.targets[0]!.reasonCode = "INVALID_PROJECT";
-  delete input.source;
-  await writeBundle(out, input);
-  assert.deepEqual(listing(out).filter((path) => /^(source|links)/.test(path)), []);
-  assert.equal((await readBundle(out)).source.size, 0);
+// A project with a line feed in a path is saved without source, whatever ended the run.
+test("a run of any reason that can follow the reading of sources has a bundle without source", async () => {
+  const reasons = [
+    ["INPUT_ERROR", "INVALID_PROJECT"], ["INPUT_ERROR", "INPUT_TOO_LARGE"], ["INPUT_ERROR", "TYPE_ERROR"],
+    ["INPUT_ERROR", "SOURCE_CHANGED"], ["UNSUPPORTED", "UNSUPPORTED_COMPILER_OPTIONS"],
+    ["TOOL_ERROR", "COMPILER_FAILED"], ["TOOL_ERROR", "INTERNAL_ERROR"],
+  ] as const;
+  for (const [status, reasonCode] of reasons) {
+    const out = join(folder(), "run");
+    const input = contents();
+    Object.assign(input.receipt, { status, reasonCode });
+    Object.assign(input.receipt.targets[0]!, { status, reasonCode });
+    delete input.source;
+    await writeBundle(out, input);
+    assert.deepEqual(listing(out).filter((path) => /^(source|links)/.test(path)), [], reasonCode);
+    assert.equal((await readBundle(out)).source.size, 0);
+  }
 });
 
 test("readBundle refuses a total over the limit before it reads the files", async () => {
@@ -391,6 +399,7 @@ test("readBundle refuses a bundle from another person that names paths outside i
     "link path": (_r, l) => (l.links[0].path = "../x"),
     "link target": (_r, l) => (l.links[0].target = "/etc"),
     "unread file": (_r, l) => (l.unreadFiles = ["a/../../x"]),
+    "the base folder as a file": (_r, l) => (l.unreadFiles = ["."]),
     "unread folder": (_r, l) => (l.unreadFolders = ["/x"]),
     "unknown field": (_r, l) => (l.extra = 1),
     "links of another shape": (_r, l) => (l.links = [{ path: 1, target: "x" }]),
@@ -404,7 +413,7 @@ test("readBundle refuses a bundle from another person that names paths outside i
 test("readBundle refuses a saved source file whose name leaves the source folder", async () => {
   const out = join(folder(), "run");
   const receipt = await writeBundle(out, contents());
-  for (const name of ["source/app/...saved", "source/app/x"]) {
+  for (const name of ["source/app/...saved", "source/app/longer.ts"]) {
     writeFileSync(join(out, name), "x");
     const extra = { relativePath: name, sha256: sha256("x"), sizeBytes: 1, mediaType: "text/plain" };
     writeFileSync(join(out, "receipt.json"), JSON.stringify({ ...receipt, artifacts: [...receipt.artifacts, extra] }));

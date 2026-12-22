@@ -2,6 +2,7 @@
 // fields that link to each other; this file adds the rules that compare one list with another.
 import { fileListDigest } from "../hash.ts";
 import { loadSchema } from "../json.ts";
+import type { ToolchainUsed } from "../toolchain.ts";
 
 export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "UNSUPPORTED" | "INPUT_ERROR" | "TOOL_ERROR";
 
@@ -21,7 +22,6 @@ export interface SourcePosition { file: string; startByte: number; endByte: numb
 export interface ViperPosition { startLine: number; startColumn: number; endLine: number; endColumn: number }
 export interface Diagnostic { message: string; span: SourcePosition | null }
 export interface Clause { id: string; text: string }
-export interface Tool { version: string; sha256: string }
 
 export interface Claim {
   kind: "functional" | "safety-only";
@@ -94,19 +94,7 @@ export interface Artifact {
   mediaType: "application/json" | "text/plain";
 }
 
-export interface Toolchain {
-  viperTs: string;
-  typescript?: Tool;
-  node?: Tool;
-  java?: Tool;
-  runner?: Tool;
-  z3?: Tool;
-  silicon?: string;
-  silver?: string;
-  replayImage?: string;
-  containerEngine?: { name: "podman" | "docker"; version: string };
-  semanticsDigest?: string;
-}
+export type Toolchain = Omit<ToolchainUsed, "schemaVersion">;
 
 export interface Receipt {
   schemaVersion: 1;
@@ -137,7 +125,7 @@ export function exitCode(status: Status): 0 | 1 | 2 | 3 {
   return EXIT_CODES[status];
 }
 
-const schema = loadSchema("receipt");
+const schema = loadSchema("receipt", "toolchain-used");
 
 // null when the receipt may be written or believed, otherwise the first problem.
 export function validateReceipt(value: unknown): string | null {

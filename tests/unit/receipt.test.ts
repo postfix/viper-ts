@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { exitCode, validateReceipt, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
 import { fileListDigest } from "../../src/hash.ts";
+import { loadSchema } from "../../src/json.ts";
+import { LOCK_PATH, loadLockFile, toolchainUsed } from "../../src/toolchain.ts";
 
 const hash = "a".repeat(64);
 const commit = "b".repeat(40);
@@ -492,6 +494,8 @@ test("a run has at most 100 targets", () => {
   const run = { ...proved(), status: "INPUT_ERROR", reasonCode: "SOURCE_CHANGED", scope: "run", artifacts: [], inputs: {} };
   const targets = (length: number) => Array.from({ length }, () => early("INPUT_ERROR", "SOURCE_CHANGED"));
   accepted({ ...run, targets: targets(100) });
+  // A contract file with more targets than allowed is recorded without any.
+  accepted({ ...run, reasonCode: "INPUT_TOO_LARGE", targets: [] });
   refused({ ...run, targets: targets(101) }, "101", /targets must NOT have more than 100 items/);
 });
 
@@ -560,4 +564,20 @@ test("guards of single rules", () => {
 test("row 8 of the status table: RESULT_INCONSISTENT may follow a proof in which all succeeded", () => {
   // Row 7 also needs every rule used to be in semantics/rules.json, which a receipt does not show.
   accepted(ended(as("TOOL_ERROR", "RESULT_INCONSISTENT", abs)));
+});
+
+test("a result of toolchainUsed is toolchain.json, and without schemaVersion the receipt's toolchain part", () => {
+  const lock = loadLockFile(LOCK_PATH);
+  const used = toolchainUsed({
+    lock,
+    tools: (["typescript", "node", "java", "runner", "z3"] as const).map((name) => ({ name, state: "ok" as const, version: "1", sha256: hash })),
+    engine: { name: "podman", version: "5.4.2", path: "/usr/bin/podman", env: {} },
+    semanticsDigest: hash,
+  });
+  assert.equal(loadSchema("toolchain-used")(used), null);
+  const { schemaVersion, ...toolchain } = used;
+  const receipt: Receipt = { ...proved(), toolchain };
+  accepted(receipt);
+  refused({ ...receipt, toolchain: used }, "schemaVersion in the receipt", /toolchain/);
+  refused({ ...receipt, toolchain: { ...toolchain, extra: 1 } }, "unknown field", /extra/);
 });
