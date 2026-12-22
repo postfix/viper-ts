@@ -1,0 +1,7 @@
+method good() {
+  assert 1 + 1 == 2
+}
+
+method bad() {
+  assert (1 + 1 == 3
+}

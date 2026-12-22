@@ -1,0 +1,25 @@
+domain BV64 interpretation (SMTLIB: "(_ BitVec 64)") {
+  function bits(i: Int): BV64 interpretation "(_ int2bv 64)"
+}
+
+domain JSNumber interpretation (SMTLIB: "Float64") {
+  function fromBits(b: BV64): JSNumber interpretation "(_ to_fp 11 53)"
+  function add(a: JSNumber, b: JSNumber): JSNumber interpretation "fp.add RNE"
+  function eq(a: JSNumber, b: JSNumber): Bool interpretation "fp.eq"
+}
+
+// Bit patterns: 4591870180066957722 is 0.1, 4596373779694328218 is 0.2, 4599075939470750515 is 0.3,
+// 4599075939470750516 is 0.30000000000000004, 9221120237041090560 is NaN,
+// 0 is 0 and 9223372036854775808 is -0.
+method good()
+  ensures eq(add(fromBits(bits(4591870180066957722)), fromBits(bits(4596373779694328218))), fromBits(bits(4599075939470750516)))
+  ensures !eq(add(fromBits(bits(4591870180066957722)), fromBits(bits(4596373779694328218))), fromBits(bits(4599075939470750515)))
+  ensures !eq(fromBits(bits(9221120237041090560)), fromBits(bits(9221120237041090560)))
+  ensures eq(fromBits(bits(0)), fromBits(bits(9223372036854775808)))
+{
+}
+
+method bad()
+  ensures eq(fromBits(bits(9221120237041090560)), fromBits(bits(9221120237041090560)))
+{
+}

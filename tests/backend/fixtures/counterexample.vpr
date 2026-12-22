@@ -1,0 +1,17 @@
+method good(v0_x: Int) returns (r_result: Int)
+  requires (v0_x > 1000)
+  ensures (r_result > 1000)
+{
+  r_result := v0_x
+  goto l_end
+  label l_end
+}
+
+method bad(v0_x: Int) returns (r_result: Int)
+  requires (v0_x > 1000)
+  ensures (r_result != 123456789)
+{
+  r_result := v0_x
+  goto l_end
+  label l_end
+}
