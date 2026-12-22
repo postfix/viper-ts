@@ -321,6 +321,27 @@ test("replay.json is compared: its form, what ran, and what an input of both run
   assert.deepEqual(await found(replayed(NONE, good), replayed(NONE, replayFile([ran("1"), ran("3")]))), []);
 });
 
+// No time limit makes a proof of one run and a violation of the other. A sender can set a very short one.
+test("PROVED on one side and VIOLATION on the other is a status difference, also when a proof ran out", async () => {
+  const late = (bundle: Bundle) => {
+    const of = target(bundle);
+    rejected(bundle, violation);
+    of.status = "VIOLATION";
+    of.reasonCode = "POSTCONDITION_VIOLATED";
+    of.backend!.decision = "timeout";
+  };
+  const expected = [item(0, "resource_limit"), item(0, "status")];
+  assert.deepEqual(await found(undefined, late), expected);
+  assert.deepEqual(await found(late), expected);
+  // PROVED against a proof that only ran out says nothing.
+  assert.deepEqual(await found(undefined, (bundle) => {
+    const of = target(bundle);
+    of.status = "INCONCLUSIVE";
+    of.reasonCode = "TIMEOUT";
+    of.backend!.decision = "timeout";
+  }), [item(0, "resource_limit")]);
+});
+
 test("the result: a difference of this computer alone is undecided", () => {
   const of = (...items: Difference["item"][]) => resultOf(items.map((name) => item(0, name)));
   assert.deepEqual(of(), { result: "match", exitCode: 0 });

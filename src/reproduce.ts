@@ -123,6 +123,8 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   differ("resource_limit", limit);
   differ("program", !same(old("program.vpr"), now("program.vpr")) || !same(old("precondition.vpr"), now("precondition.vpr")));
   differ("receipt", !isDeepStrictEqual(a.target, b.target) || !isDeepStrictEqual(a.claim, b.claim));
+  // No time limit makes the one of these from the other, and the sender chooses the recorded limit.
+  differ("status", [a.status, b.status].sort().join() === "PROVED,VIOLATION");
   if (limit) return order(found);
 
   differ("status", !replay && a.status !== b.status);
