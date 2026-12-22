@@ -1097,6 +1097,15 @@ test('the kernel decides whether a path exists', (t) => {
   assert.deepEqual(p.snapshot.refusedPaths(), [p.at('app/\uFFFD.ts')]);
 });
 
+test('counts a refused path again after a question of its own, also after one that throws', (t) => {
+  const p = project(t, { 'app/a.ts': '', 'x.ts': '', 'y.ts': '', 'z.ts': '' });
+  p.snapshot.own(() => p.fs.fileExists(p.at('x.ts')));
+  p.fs.fileExists(p.at('y.ts'));
+  assert.throws(() => p.snapshot.own(() => { throw new Error('fault'); }), /fault/);
+  p.fs.fileExists(p.at('z.ts'));
+  assert.deepEqual(p.snapshot.refusedPaths(), [p.at('y.ts'), p.at('z.ts')]);
+});
+
 test('keeps at most 10,000 refused paths of at most 4,096 bytes, and fails instead', (t) => {
   const many = project(t, { 'app/a.ts': '' });
   for (let i = 0; i < 10_000; i++) many.fs.fileExists(many.at(`x${i}.ts`));
