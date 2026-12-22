@@ -1,5 +1,5 @@
 { "schemaVersion": 1, "ecmascriptEdition": "2026", "rules": [
-{ "id": "literal-bigint", "syntax": null, "ecmascript": "sec-numeric-literals",
+{ "id": "literal-bigint", "syntax": null, "ecmascript": "sec-literals-numeric-literals",
   "signatures": [ {"operands": [], "result": "bigint"} ],
   "viper": "{0}", "helper": null,
   "cases": { "true": ["true-sign"], "false": ["false-remainder-sign"] } },

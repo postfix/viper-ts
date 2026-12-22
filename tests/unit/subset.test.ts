@@ -66,17 +66,35 @@ const api = new API({ cwd: tmpdir(), runExternalCode: false });
 after(() => api.close());
 
 // Type errors are left in: project.ts stops on them, and the check must not rely on that.
-async function check(source: string, contract: { effects: unknown[]; invariants: unknown[] } = { effects: [], invariants: [] }) {
+async function check(
+  source: string,
+  contract: { effects: unknown[]; invariants: unknown[] } = { effects: [], invariants: [] },
+  { files = {}, wrap = (fn: FunctionDeclaration) => fn }: { files?: Record<string, string>; wrap?: (fn: FunctionDeclaration) => FunctionDeclaration } = {},
+) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'viper-ts-subset-')));
   try {
     const config = join(dir, 'tsconfig.json');
     writeFileSync(config, '{"compilerOptions":{"strict":true,"target":"es2022","module":"es2022"},"files":["a.ts"]}');
     writeFileSync(join(dir, 'a.ts'), source);
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
     const snapshot = await api.createSnapshot({ openProjects: [config] });
     const { program, checker } = snapshot.getConfiguredProject(config)!;
     const file = (await program.getSourceFile(join(dir, 'a.ts')))!;
     const fn = file.statements.find((s) => s.kind === SyntaxKind.FunctionDeclaration) as FunctionDeclaration;
-    return await checkFunction(file, fn, checker, contract);
+    // A stand-in that notes each question. A question about a type would make the client convert
+    // literal types, so only symbols may be asked for.
+    const asked = new Set<string>();
+    const spy = new Proxy(checker, {
+      get(target, property) {
+        const value: unknown = Reflect.get(target, property, target);
+        if (typeof value !== 'function') return value;
+        asked.add(String(property));
+        return value.bind(target);
+      },
+    });
+    const found = await checkFunction(file, wrap(fn), spy, contract);
+    assert.deepEqual([...asked].filter((name) => name !== 'getSymbolAtLocation' && name !== 'getAliasedSymbol'), [], source.slice(0, 200));
+    return found;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -151,7 +169,9 @@ const SYNTAX: Record<string, string> = {
   'a parameter named arguments': 'function f(arguments: bigint): bigint { return arguments; }',
   'a variable named arguments': fn('const arguments = x; return x;'),
   var: fn('var a = x; return a;'),
-  using: fn('using a = null; return x;'),
+  using: fn('using a = x; return x;'),
+  'a parameter named await': 'export function f(await: bigint): bigint { return await; }',
+  'a variable named await': fn('const await = x; return await;'),
   'await using': fn('await using a = null; return x;'),
   'declare variable': fn('declare const a: bigint; return x;'),
   'export variable': fn('export const a = x; return x;'),
@@ -335,11 +355,160 @@ const NO_RETURN: Record<string, string> = {
   'one branch': fn('if (x > y) { return x; } else { x = y; }'),
   'else if without else': fn('if (x > y) return x; else if (x < y) return y;'),
   'empty block': fn('{ }'),
+  'only the else branch returns': fn('if (x > y) { x = y; } else { return x; }'),
 };
 
 for (const [name, source] of Object.entries(NO_RETURN)) {
   test(`missing return: ${name}`, LIMIT, async () => { await rejected(source, 'MISSING_RETURN'); });
 }
+
+// A branch and its braces are one level, so every one of these is within the limit.
+test('the return check reads all the nesting that the limit allows', LIMIT, async () => {
+  const around = (levels: number, open: string, inner: string, close: string) =>
+    fn(`${open.repeat(levels)} ${inner} ${close.repeat(levels)}`);
+  // [name, source for a number of outer levels]; `inner` is one more level.
+  const returning: [string, (levels: number) => string][] = [
+    ['then branches', (n) => around(n, 'if (true) {', 'if (true) { return x; } else { return y; }', '} else { return y; }')],
+    ['else branches', (n) => around(n, 'if (x > y) { return x; } else {', 'if (true) return x; else return y;', '}')],
+    ['without braces', (n) => around(n, 'if (true) ', 'if (true) return x; else return y;', ' else return y;')],
+    ['else-if chain', (n) => around(n, 'if (x > y) return x; else ', 'if (true) return x; else return y;', '')],
+    ['blocks', (n) => around(n, '{', '{ return x; }', '}')],
+  ];
+  const ending: [string, (levels: number) => string][] = [
+    ['then branches', (n) => around(n, 'if (x > y) {', 'if (true) { x = y; } else { x = y; }', '} else { return x; }')],
+    ['else branches', (n) => around(n, 'if (x > y) { return x; } else {', 'if (true) { return x; }', '}')],
+    ['without braces', (n) => around(n, 'if (true) ', 'if (true) x = y; else return x;', ' else return y;')],
+    ['else-if chain', (n) => around(n, 'if (x > y) return x; else ', 'if (true) return x;', '')],
+    ['blocks', (n) => around(n, '{', '{ x = y; }', '}')],
+  ];
+  for (const levels of [99, 100, 101, 150, 199]) {
+    for (const [name, source] of returning) assert.deepEqual((await check(source(levels))).rejections, [], `${name} ${levels}`);
+    for (const [name, source] of ending) assert.equal((await check(source(levels))).reasonCode, 'MISSING_RETURN', `${name} ${levels}`);
+  }
+});
+
+// A result, not a time: a lookup that grows with the list would not finish within the limit. The
+// lists are about as long as the limit on a function's length allows.
+test('long lists of statements, declarators and parameters are no problem', LIMIT, async () => {
+  const many = (count: number, item: (i: number) => string, join = '') => Array.from({ length: count }, (_, i) => item(i)).join(join);
+  await accepted(fn(`${many(131_000, () => '{}')} return x;`));
+  await accepted(fn(`${many(65_000, () => 'x=y;')} return x;`));
+  await accepted(fn(`let ${many(25_000, (i) => `a${i}=x`, ',')}; return x;`));
+  const parameters = (count: number) => `function f(${many(count, (i) => `p${i}:bigint`, ',')}): bigint { return p0; }`;
+  assert.equal((await accepted(parameters(18_000))).parameters.length, 18_000);
+  // Over the limit the answer is just as orderly.
+  await rejected(fn(`${many(200_000, () => '{}')} return x;`), 'UNSUPPORTED_SYNTAX');
+  await rejected(parameters(100_000), 'UNSUPPORTED_SYNTAX');
+});
+
+test('a condition is one level inside its if', LIMIT, async () => {
+  const condition = (negations: number) => fn(`if (${'!'.repeat(negations)}true) { return x; } return y;`);
+  await accepted(condition(199));
+  await rejected(condition(200), 'UNSUPPORTED_SYNTAX');
+});
+
+test('booleans in both branches of a conditional', LIMIT, async () => {
+  await accepted(fn('return x > y ? true : false;', 'boolean'));
+});
+
+test('a bigint literal has at most 10,000 UTF-16 units of source text', LIMIT, async () => {
+  const literal = (text: string) => fn(`return /* ${'c'.repeat(10_000)} */ ${text};`);
+  for (const [prefix, digits] of [['', '1'], ['0x', 'F'], ['0b', '1'], ['', '1_1']]) {
+    const sized = (length: number) => `${prefix}${digits!.repeat(length).slice(0, length - prefix!.length - 1)}n`
+      .replace(/_n$/, '1n');
+    await accepted(literal(sized(10_000)));
+    const found = await rejected(literal(sized(10_001)), 'UNSUPPORTED_SYNTAX');
+    assert.equal(found.rejections.length, 1);
+  }
+});
+
+const LONG = `0x${'F'.repeat(10_000)}n`;
+const uses = (type: string) => `export function f(x: ${type}): ${type} { const y: ${type} = x; return y; }\n`;
+// `count` aliases, each naming the next; the last one names the keyword.
+const chain = (count: number) =>
+  `${Array.from({ length: count }, (_, i) => `type A${i} = ${i + 1 < count ? `A${i + 1}` : 'bigint'};`).join('\n')}\n${uses('A0')}`;
+
+const WRITTEN: Record<string, [string, Record<string, string>?]> = {
+  keyword: [uses('bigint')],
+  parentheses: [uses('((boolean))')],
+  alias: [`type T = bigint;\n${uses('T')}`],
+  'alias in parentheses': [`type T = (boolean);\n${uses('(T)')}`],
+  'alias of an alias': [`type T = U; type U = bigint;\n${uses('T')}`],
+  '100 aliases in a row': [chain(100)],
+  imported: [`import { T } from './b';\n${uses('T')}`, { 'b.ts': 'export type T = bigint;' }],
+  'import type': [`import type { T } from './b';\n${uses('T')}`, { 'b.ts': 'export type T = boolean;' }],
+  'another name': [`import { T as U } from './b';\n${uses('U')}`, { 'b.ts': 'export type T = bigint;' }],
+  're-exported': [`import { V } from './b';\n${uses('V')}`,
+    { 'b.ts': "export type { U as V } from './c';", 'c.ts': 'type T = bigint; export { T as U };' }],
+  'through export *': [`import { T } from './b';\n${uses('T')}`,
+    { 'b.ts': "export * from './c';", 'c.ts': 'export type T = bigint;' }],
+};
+
+for (const [name, [source, files]] of Object.entries(WRITTEN)) {
+  test(`written type: ${name}`, LIMIT, async () => {
+    const found = await check(source, undefined, { files: files ?? {} });
+    assert.deepEqual(found.rejections, [], source.slice(0, 200));
+  });
+}
+
+const NOT_WRITTEN: Record<string, [string, Record<string, string>?]> = {
+  'a long literal': [uses(LONG)],
+  'alias of a long literal': [`type T = ${LONG};\n${uses('T')}`],
+  'imported alias of a long literal': [`import { T } from './b';\n${uses('T')}`, { 'b.ts': `export type T = ${LONG};` }],
+  typeof: [`const k: bigint = 1n;\n${uses('typeof k')}`],
+  union: [uses('true | false')],
+  'alias of a union': [`type T = true | false;\n${uses('T')}`],
+  'computed type': [uses('NonNullable<bigint>')],
+  'alias with type parameters': [`type T<U = bigint> = bigint;\n${uses('T')}`],
+  'alias with a type argument': [`type T<U> = U;\n${uses('T<bigint>')}`],
+  'alias of itself': [`type T = T;\n${uses('T')}`],
+  'aliases of each other': [`type T = U; type U = T;\n${uses('T')}`],
+  '101 aliases in a row': [chain(101)],
+  'interface and class that merge': [`interface T {} class T {}\n${uses('T')}`],
+  'interfaces that merge': [`interface T {} interface T {}\n${uses('T')}`],
+  'namespace of the same name': [`type T = bigint; namespace T {}\n${uses('T')}`],
+  'interface before the alias': [`interface T {} type T = bigint;\n${uses('T')}`],
+  'value of the same name': [`type T = bigint; const T = 1n;\n${uses('T')}`],
+  interface: [`interface T {}\n${uses('T')}`],
+  'qualified name': [`import * as b from './b';\n${uses('b.T')}`, { 'b.ts': 'export type T = bigint;' }],
+  'missing import': [`import { T } from './b';\n${uses('T')}`, { 'b.ts': 'export {};' }],
+  'unknown name': [uses('Missing')],
+  'a type parameter of the same name': [`type T = bigint;\nexport function f<T>(x: T): bigint { return 0n; }`],
+  'a local type of the same name': [`type T = bigint;\nexport function f(x: bigint): bigint { type T = string; const a: T = x; return x; }`],
+};
+
+for (const [name, [source, files]] of Object.entries(NOT_WRITTEN)) {
+  test(`written type refused: ${name}`, LIMIT, async () => {
+    const found = await check(source, undefined, { files: files ?? {} });
+    assert.ok(found.rejections.some((r) => r.reasonCode === 'UNSUPPORTED_TYPE'), JSON.stringify(found.rejections).slice(0, 300));
+  });
+}
+
+const MAX_FUNCTION = 262_144;
+// A function of exactly this many UTF-16 units from `export` to the closing brace.
+function sized(units: number): string {
+  const [head, tail] = ['export function f(x: bigint): bigint { /*', '*/ return x; }'];
+  return `// before\n${head}${'c'.repeat(units - head.length - tail.length)}${tail}\n// after\n`;
+}
+
+test('a function has at most 262,144 UTF-16 units, and a longer one is not read', LIMIT, async () => {
+  await accepted(sized(MAX_FUNCTION));
+  let reads = 0;
+  const wrap = (fn: FunctionDeclaration) => new Proxy(fn, {
+    get(target, property) {
+      if (property === 'end') return target.end;
+      if (property === 'getStart') return target.getStart.bind(target);
+      reads++;
+      return Reflect.get(target, property, target);
+    },
+  });
+  const source = sized(MAX_FUNCTION + 1);
+  const found = await check(source, { effects: [{}], invariants: [] }, { wrap });
+  assert.equal(found.reasonCode, 'UNSUPPORTED_SYNTAX');
+  assert.equal(found.rejections.length, 1);
+  assert.deepEqual(found.rejections[0]!.range, { start: source.indexOf('export'), end: source.lastIndexOf('}') + 1 });
+  assert.equal(reads, 0);
+});
 
 test('a block, or an if with two returning branches, returns', LIMIT, async () => {
   await accepted(fn('{ { return x; } }'));
@@ -377,5 +546,6 @@ test('200 nested levels are accepted and 201 are not', LIMIT, async () => {
   await accepted(fn(`return ${'('.repeat(2000)}x${')'.repeat(2000)};`));
   await rejected(negated(5000), 'UNSUPPORTED_SYNTAX');
   // No check may recurse over the whole depth of a long function.
-  await rejected(elseIfs(20_000), 'UNSUPPORTED_SYNTAX');
+  const chained = await rejected(elseIfs(10_000), 'UNSUPPORTED_SYNTAX');
+  assert.match(chained.rejections[0]!.message, /nested/);
 });
