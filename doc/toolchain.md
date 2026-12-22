@@ -1,0 +1,136 @@
+# Toolchain
+
+Viper-TS runs on Linux x64 only. It does not download tools: you install them outside any project that you verify, and name them in a host configuration file. [`toolchain.lock.json`](../toolchain.lock.json) pins the versions and SHA-256 hashes. In the design, `viper-ts check-env` (M0) compares each tool with that file.
+
+The examples install into `/opt/viper-ts`. Any other folder outside the projects you verify works. Run the command blocks in this order, in one shell, from the root of a Viper-TS checkout. The first block sets `PREFIX`, which later blocks use. No block leaves you in another folder.
+
+## Memory
+
+A proof can use about 12 GiB of memory: a 4 GiB Java heap, and 4 GiB for each of the two Z3 processes that Silicon starts. Targets are proved one after another, so the figure does not grow with the number of targets. The replay container is limited to 512 MiB.
+
+## Pinned tools
+
+| Tool | Version | How it is installed |
+|---|---|---|
+| Node | 24.24.0 | Official Linux x64 build |
+| TypeScript | 7.1.2 | `npm ci`, from `package-lock.json` |
+| Java | Eclipse Temurin JDK 21.0.13.1+2 | Official Linux x64 build |
+| Z3 | 4.13.3 | `z3-4.13.3-x64-glibc-2.35.zip`, which needs glibc 2.35 or later |
+| Runner JAR | 0.1.0 | Not published yet; see "Runner JAR" |
+| Replay image | `node:24.24.0-bookworm-slim` | Pulled by digest with Podman or Docker |
+
+## Download, check and unpack
+
+You need `curl`, `tar`, `xz`, `unzip`, `sha256sum` and `jq`.
+
+```sh
+PREFIX=/opt/viper-ts
+sudo install -d -o "$USER" "$PREFIX" "$PREFIX/downloads" "$PREFIX/node" "$PREFIX/jdk"
+
+(cd "$PREFIX/downloads" &&
+curl -fLO https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz &&
+curl -fLO https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz &&
+curl -fLO https://github.com/Z3Prover/z3/releases/download/z3-4.13.3/z3-4.13.3-x64-glibc-2.35.zip &&
+sha256sum -c - <<'SUMS'
+e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17  node-v24.24.0-linux-x64.tar.xz
+bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e  OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz
+32c7377026733c9d7b33c21cd77a68f50ba682367207b031a6bfd80140a8722f  z3-4.13.3-x64-glibc-2.35.zip
+SUMS
+)
+```
+
+Continue only if all three lines say `OK`. The Node hash is the one in Node's `SHASUMS256.txt` for this release, and the JDK hash is the one in Adoptium's `.sha256.txt` file. The Z3 release page gives no hash: the Z3 archive hash above was computed from the download, and the next step checks the program in it against the lock file.
+
+```sh
+tar -xJf "$PREFIX/downloads/node-v24.24.0-linux-x64.tar.xz" -C "$PREFIX/node" --strip-components=1
+tar -xzf "$PREFIX/downloads/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz" -C "$PREFIX/jdk" --strip-components=1
+unzip -q "$PREFIX/downloads/z3-4.13.3-x64-glibc-2.35.zip" -d "$PREFIX"
+mv "$PREFIX/z3-4.13.3-x64-glibc-2.35" "$PREFIX/z3"
+
+echo "$(jq -r .tools.node.sha256 toolchain.lock.json)  $PREFIX/node/bin/node" | sha256sum -c -
+echo "$(jq -r .tools.z3.sha256 toolchain.lock.json)  $PREFIX/z3/bin/z3" | sha256sum -c -
+```
+
+The lock file hashes the whole Java folder and the whole TypeScript packages, so do not add or change files in them. `check-env` compares these two.
+
+## Build Viper-TS
+
+```sh
+export PATH="$PREFIX/node/bin:$PATH"
+npm ci
+npm run build
+```
+
+`npm ci` installs TypeScript 7.1.2. Run Viper-TS with the Node from this folder, because the tool checks hash the Node program that runs it.
+
+## Runner JAR
+
+The runner JAR is not published yet, and `toolchain.lock.json` has no `runner` entry. Published releases will be `viper-ts-runner.jar`, and the lock file will give its address and hash.
+
+For development, build it from source with sbt 1.13.2 and the JDK above. The build needs network access. It downloads libraries, and Silicon's build downloads the Z3 Java library from `sosy-lab.org`.
+
+```sh
+(cd "$PREFIX/downloads" &&
+  curl -fLO https://github.com/sbt/sbt/releases/download/v1.13.2/sbt-1.13.2.tgz &&
+  echo "074d603e6ffded274e59d90e717de785c6912538b477e84f2443124eecb65025  sbt-1.13.2.tgz" | sha256sum -c - &&
+  tar -xzf sbt-1.13.2.tgz -C "$PREFIX")
+
+git submodule update --init --recursive
+(cd runner && JAVA_HOME="$PREFIX/jdk" Z3_EXE="$PREFIX/z3/bin/z3" "$PREFIX/sbt/bin/sbt" test assembly)
+cp runner/target/scala-2.13/viper-ts-runner.jar "$PREFIX/"
+```
+
+A second build of the same source can give different bytes. A JAR that you build therefore does not match a published hash, and a `check-env` run against a lock file without a `runner` entry reports the runner as missing.
+
+## Replay image
+
+Replay needs Podman or Docker. Viper-TS starts the image with `--pull=never`, so pull it once:
+
+```sh
+podman pull "$(jq -r .replayImage toolchain.lock.json)"
+podman image inspect "$(jq -r .replayImage toolchain.lock.json)" >/dev/null && echo present
+```
+
+For Docker, use `docker` in both commands. The container arguments were tried with Podman 5.4.2. CI is set up to test both programs. Proofs run without a container program; replay is then unavailable and `VIOLATION` cannot be reported.
+
+## Podman without root: user namespaces
+
+Podman without root needs user namespaces and a range of subordinate user and group IDs for your account. Check both:
+
+```sh
+unshare --user --map-root-user true && echo "user namespaces work"
+grep "^$(id -un):" /etc/subuid /etc/subgid
+podman info --format '{{.Host.Security.Rootless}}'
+```
+
+The last command prints `true` for a working setup without root.
+
+*   **No line in `/etc/subuid` or `/etc/subgid`:** install the package that provides `newuidmap` (`uidmap` on Debian), then add a range that no other account uses, and let Podman pick it up:
+
+    ```sh
+    sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$USER"
+    podman system migrate
+    ```
+
+*   **`unshare` fails:** the system restricts user namespaces. On Debian, look at the settings `kernel.unprivileged_userns_clone` and `user.max_user_namespaces`. Ubuntu 23.10 and later also restrict them through AppArmor (`kernel.apparmor_restrict_unprivileged_userns`). Changing these settings affects the whole computer; follow your distribution's documentation.
+
+## Host configuration
+
+Write `$XDG_CONFIG_HOME/viper-ts/config.json`, or `~/.config/viper-ts/config.json` when `XDG_CONFIG_HOME` is not set:
+
+```json
+{
+  "schemaVersion": 1,
+  "javaPath": "/opt/viper-ts/jdk/bin/java",
+  "runnerJarPath": "/opt/viper-ts/viper-ts-runner.jar",
+  "z3Path": "/opt/viper-ts/z3/bin/z3",
+  "containerPath": "/usr/bin/podman",
+  "containerEngine": "podman"
+}
+```
+
+All paths are absolute and outside the verified project. `javaPath` must lead to `bin/java` in the Java folder. `containerPath` and `containerEngine` (`podman` or `docker`) go together; leave out both when you have no container program.
+
+## Changing a pinned version
+
+If a pinned version does not work, choose another one, run all M0 checks again, update `toolchain.lock.json` and record the reason here.
