@@ -65,9 +65,6 @@ export interface OpenProject {
   snapshot: SourceSnapshot;
   // One for each path that the compiler was refused.
   diagnostics(): Diagnostic[];
-  // The paths that the compiler was not let to read or list, as far as it has asked by now,
-  // relative to the project root. When there is one, no type alias can be trusted.
-  refusedPaths(): string[];
   target(file: string, symbol: string): Promise<ProjectTarget>;
   // Runs work that asks the compiler, within the analysis time limit and while the compiler lives.
   // A failure of the compiler is a ProjectError with COMPILER_FAILED.
@@ -256,7 +253,7 @@ const hasReason = (error: unknown) => error instanceof Error && "reasonCode" in 
 
 // A compiler that has died during a request never answers it, so each use of the compiler waits
 // for its process and for the time limit too. Only the time inside run() counts.
-function watch(api: API, limitMs: number) {
+function watch(api: API, limitMs: number, quoted = true) {
   const client = (api as unknown as { client: Client }).client;
   let left = limitMs;
   let failure: ProjectError | undefined;
@@ -295,7 +292,7 @@ function watch(api: API, limitMs: number) {
       if (error instanceof SnapshotError) throw new ProjectError(error.reasonCode, error.message);
       // A refusal by the work itself, or a fault of Viper-TS.
       if (error instanceof ProjectError || ((isFault(error) || hasReason(error)) && !ended())) throw error;
-      throw fail(ended() ? "the compiler process ended" : (error as Error).message);
+      throw fail(ended() ? "the compiler process ended" : quoted ? (error as Error).message : "a request failed");
     } finally {
       clearTimeout(timer);
       clearInterval(poll);
@@ -312,9 +309,10 @@ function watch(api: API, limitMs: number) {
 
 // The same watch for a client that another step starts, such as the one that parses the clauses:
 // COMPILER_FAILED when the compiler dies or the limit passes. The client is closed afterwards.
-// An error that carries its own reasonCode passes through.
+// An error that carries its own reasonCode passes through. No project root is known here, so
+// the compiler's text, which can name any folder, is left out.
 export async function watched<T>(api: API, work: () => Promise<T>, limitMs = ANALYSIS_LIMIT_MS): Promise<T> {
-  const compiler = watch(api, limitMs);
+  const compiler = watch(api, limitMs, false);
   try {
     return await compiler.run(work);
   } finally {
@@ -385,6 +383,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     await compiler.run(async () => {
       await openAll(api, snapshot, config, projects);
       await judge(snapshot, projects);
+      // After the compiler's own errors, which keep their reason.
+      snapshot.checkRefused();
     });
   } catch (error) {
     await compiler.close();
@@ -532,7 +532,6 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     snapshot,
     target: (file, symbol) => run(() => find(file, symbol)),
     diagnostics: refused,
-    refusedPaths: () => snapshot.refusedPaths().map((path) => relative(snapshot.root, path)),
     analyze: run,
     analysisLeftMs: compiler.left,
     record: read,

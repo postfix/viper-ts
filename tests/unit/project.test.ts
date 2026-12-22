@@ -245,7 +245,8 @@ test("a class merges with a function, but a declaration of a module or of global
 });
 
 test("PATH_NOT_ALLOWED: a file that leads outside the project, also through a link", LIMIT, async (t) => {
-  const p = folder(t, { "tsconfig.json": "{}", ...OK });
+  // Not the default include: a link that leads outside in a listed folder refuses the whole project.
+  const p = folder(t, { ...OK, "tsconfig.json": '{"files":["a.ts"]}' });
   writeFileSync(join(p.at(".."), "secret.ts"), f("g"));
   p.link("link.ts", "../secret.ts");
   const project = await open(t, p.at("tsconfig.json"));
@@ -692,7 +693,7 @@ test("a referenced project that lists a file under two names: the target's own n
   assert.equal(target.node.getSourceFile().fileName, p.at("lib/z/deep/l.ts"));
 });
 
-test("a referenced project that lists a file under two names: the target's own name gives the format", LIMIT, async (t) => {
+test("a referenced project that lists a file under two names with different extensions is refused", LIMIT, async (t) => {
   const p = folder(t, {
     "tsconfig.json": referencingLib,
     "main.ts": 'import { f } from "./lib/b.js";\nexport const m = f;\n',
@@ -701,8 +702,8 @@ test("a referenced project that lists a file under two names: the target's own n
     "lib/b.ts": f("f"),
   });
   p.link("lib/a.mts", "b.ts");
-  const project = await open(t, p.at("tsconfig.json"));
-  await assert.rejects(project.target("lib/b.ts", "f"), rejected("UNSUPPORTED_COMPILER_OPTIONS", /package\.json/));
+  // A listed source file that is a link to another extension is not read, so nothing is judged.
+  await assert.rejects(open(t, p.at("tsconfig.json")), notRead("lib/a.mts"));
 });
 
 test("several names of the same file and none is the target's: refused", LIMIT, async (t) => {
@@ -805,51 +806,6 @@ test("the commonjs rule holds for every name and the real path, with the package
 
 const bigintT = "export type T = bigint;\n";
 
-test("refusedPaths is empty for an ordinary npm project and a pnpm layout with links", LIMIT, async (t) => {
-  const main = 'import { g, type T } from "dep";\nexport function f(x: T): T { return g(x); }\n';
-  const dep = (at: string) => ({
-    [`${at}/package.json`]: '{"name":"dep","type":"module","exports":"./index.ts"}',
-    [`${at}/index.ts`]: `${bigintT}export function g(x: T): T { return x; }\n`,
-    [`${at.slice(0, at.lastIndexOf("/"))}/@types/x/index.d.ts`]: "declare const X: number;\n",
-  });
-  const tsconfig = config({ module: "esnext", moduleResolution: "bundler", allowImportingTsExtensions: true, noEmit: true, types: ["*"] });
-  const npm = folder(t, { "tsconfig.json": tsconfig, "package.json": "{}", "a.ts": main, ...dep("node_modules/dep") });
-  const pnpm = folder(t, { "tsconfig.json": tsconfig, "package.json": "{}", "a.ts": main, ...dep("node_modules/.pnpm/dep@1/node_modules/dep") });
-  pnpm.link("node_modules/dep", ".pnpm/dep@1/node_modules/dep");
-  pnpm.link("node_modules/@types/x", "../.pnpm/dep@1/node_modules/@types/x");
-  for (const p of [npm, pnpm]) {
-    const project = await open(t, p.at("tsconfig.json"));
-    await project.target("a.ts", "f");
-    assert.deepEqual(project.refusedPaths(), []);
-  }
-});
-
-test("refusedPaths names what the compiler was not let to read or list, relative to the project", LIMIT, async (t) => {
-  const source = 'import type { T } from "t";\nexport function f(x: T): T { return x; }\n';
-  const files = {
-    "tsconfig.json": config({ paths: { t: ["../shared/t.ts", "./fallback/t.ts"] } }, { files: ["a.ts"] }),
-    "a.ts": source,
-    "fallback/t.ts": "export type T = boolean;\n",
-  };
-  // The user's build takes ../shared/t.ts; the compiler is told that it is missing.
-  const fallback = folder(t, { ...files, "../shared/t.ts": bigintT });
-  assert.ok((await open(t, fallback.at("tsconfig.json"))).refusedPaths().includes("../shared/t.ts"));
-
-  const cases: [Record<string, string>, string][] = [
-    [{ "tsconfig.json": config({}, { include: ["a.ts", "../*.ts"] }), "a.ts": f("f"), "../extra.ts": bigintT }, ".."],
-    [{ "tsconfig.json": config({ typeRoots: ["../types"], types: ["*"] }, { files: ["a.ts"] }), "a.ts": f("f"), "../types/y/index.d.ts": "" }, "../types"],
-  ];
-  for (const [contents, path] of cases) {
-    const refused = (await open(t, folder(t, contents).at("tsconfig.json"))).refusedPaths();
-    assert.ok(refused.includes(path), `${path} in ${refused.join()}`);
-  }
-
-  // A package.json that leads to a file with another extension.
-  const linked = folder(t, { "tsconfig.json": '{"files":["a.ts"]}', "a.ts": 'import "dep";\n' + f("f"), "node_modules/dep/x.txt": "{}", "node_modules/dep/index.d.ts": "export {};\n" });
-  linked.link("node_modules/dep/package.json", "x.txt");
-  assert.deepEqual((await open(t, linked.at("tsconfig.json"))).refusedPaths(), ["node_modules/dep/package.json"]);
-});
-
 test("more than 1000 references in all, counted with repetitions, are refused", LIMIT, async (t) => {
   const references = (count: number, path: string) => Array.from({ length: count }, () => ({ path }));
   const files = (own: number, further: number) => ({
@@ -895,22 +851,6 @@ test("at most 100 compiler errors are listed, and the rest are counted", LIMIT, 
       mock.mock.restore();
     }
   }
-});
-
-test("at most 100 refused paths are listed, and the rest are counted", LIMIT, async (t) => {
-  const fallbacks = Array.from({ length: 150 }, (_, i) => `../shared${i}/t.ts`);
-  const p = folder(t, {
-    "tsconfig.json": config({ paths: { t: [...fallbacks, "./t.ts"] } }, { files: ["a.ts"] }),
-    "a.ts": 'import type { T } from "t";\n',
-    "t.ts": bigintT,
-  });
-  const project = await open(t, p.at("tsconfig.json"));
-  const all = project.refusedPaths().length;
-  assert.ok(all >= 150);
-  const messages = project.diagnostics().map((d) => d.message);
-  assert.equal(messages.length, 101);
-  assert.match(messages[99]!, /^Not read, outside the project: \.\.\//);
-  assert.equal(messages[100], `${all - 100} more paths were not read`);
 });
 
 test("no message names the folders above the project", LIMIT, async (t) => {
@@ -1027,16 +967,126 @@ test("the contract's path is a second name that the referenced project lists too
   }
 });
 
-test("an imported alias, with other files beside the project folder: no path is refused", LIMIT, async (t) => {
-  const p = folder(t, {
+// Design "Projects that need files outside their own folder".
+const notRead = (path: string) => rejected("INVALID_PROJECT", new RegExp(`not read: .*${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+
+test("ordinary projects ask for no path that is not read: npm, pnpm, an alias, files beside the folder", LIMIT, async (t) => {
+  const main = 'import { g, type T } from "dep";\nexport function f(x: T): T { return g(x); }\n';
+  const dep = (at: string) => ({
+    [`${at}/package.json`]: '{"name":"dep","type":"module","exports":"./index.ts"}',
+    [`${at}/index.ts`]: `${bigintT}export function g(x: T): T { return x; }\n`,
+    [`${at.slice(0, at.lastIndexOf("/"))}/@types/x/index.d.ts`]: "declare const X: number;\n",
+  });
+  const tsconfig = config({ module: "esnext", moduleResolution: "bundler", allowImportingTsExtensions: true, noEmit: true, types: ["*"] });
+  const beside = { "../other/b.ts": bigintT, "../notes.txt": "" };
+  const npm = folder(t, { "tsconfig.json": tsconfig, "package.json": "{}", "a.ts": main, ...dep("node_modules/dep"), ...beside });
+  const pnpm = folder(t, { "tsconfig.json": tsconfig, "package.json": "{}", "a.ts": main, ...dep("node_modules/.pnpm/dep@1/node_modules/dep") });
+  pnpm.link("node_modules/dep", ".pnpm/dep@1/node_modules/dep");
+  pnpm.link("node_modules/@types/x", "../.pnpm/dep@1/node_modules/@types/x");
+  const alias = folder(t, {
     "tsconfig.json": "{}",
-    "package.json": "{}",
     "types.ts": bigintT,
     "a.ts": 'import type { T } from "./types.js";\nexport function f(x: T): T { return x; }\n',
-    "../other/b.ts": bigintT,
-    "../notes.txt": "",
+    ...beside,
   });
-  const project = await open(t, p.at("tsconfig.json"));
+  for (const p of [npm, pnpm, alias]) {
+    const project = await open(t, p.at("tsconfig.json"));
+    await project.target("a.ts", "f");
+    project.snapshot.verifyUnchanged();
+  }
+});
+
+test("a project for which a path was refused is refused, also without a compiler error", LIMIT, async (t) => {
+  const source = 'import type { T } from "t";\nexport function f(x: T): T { return x; }\n';
+  const bool = "export type T = boolean;\n";
+  const fallback = folder(t, {
+    "tsconfig.json": config({ paths: { t: ["../shared/t.ts", "./fallback/t.ts"] } }, { files: ["a.ts"] }),
+    "a.ts": source,
+    "fallback/t.ts": bool,
+    "../shared/t.ts": bigintT,
+  });
+  await assert.rejects(open(t, fallback.at("tsconfig.json")), notRead("../shared"));
+
+  const extended = folder(t, {
+    "app/tsconfig.json": '{"extends":"base/tsconfig.json","files":["a.ts"]}',
+    "app/a.ts": f("f"),
+    "node_modules/base/tsconfig.json": "{}",
+    "../base/tsconfig.json": '{"compilerOptions":{"strict":false}}',
+  });
+  extended.link("app/node_modules/base", "../../../base");
+  await assert.rejects(open(t, extended.at("app/tsconfig.json")), notRead("node_modules/base"));
+
+  const commonjs = folder(t, {
+    "tsconfig.json": config({ module: "esnext" }, { files: ["node_modules/c/i.ts"] }),
+    "node_modules/c/i.ts": f("c"),
+    "../c.json": '{"type":"commonjs"}',
+  });
+  commonjs.link("node_modules/c/package.json", "../../../c.json");
+  await assert.rejects(open(t, commonjs.at("tsconfig.json")), notRead("node_modules/c/package.json"));
+
+  const data = folder(t, {
+    "tsconfig.json": '{"files":["a.ts"]}',
+    "a.ts": 'import "dep";\n' + f("f"),
+    "node_modules/dep/pkg.data": "{}",
+    "node_modules/dep/index.d.ts": "export {};\n",
+  });
+  data.link("node_modules/dep/package.json", "pkg.data");
+  await assert.rejects(open(t, data.at("tsconfig.json")), notRead("node_modules/dep/package.json"));
+
+  const outsideCases: [object, object, Record<string, string>][] = [
+    [{}, { include: ["a.ts", "../*.ts"] }, { "../extra.ts": bigintT }],
+    [{}, { include: ["a.ts", "../types/*.d.ts"] }, { "../types/x.d.ts": "declare const X: bigint;\n" }],
+    [{ typeRoots: [".."], types: ["*"] }, { files: ["a.ts"] }, {}],
+    [{}, { include: ["a.ts", "../one.ts"] }, { "../one.ts": bigintT }],
+    [{}, { files: ["a.ts", "../one.ts"] }, { "../one.ts": bigintT }],
+  ];
+  for (const [options, more, files] of outsideCases) {
+    const p = folder(t, { "tsconfig.json": config(options, more), "a.ts": f("f"), ...files });
+    await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+      // Refused for the path, or for the compiler's own error about the missing file.
+      assert.equal(error.reasonCode, "INVALID_PROJECT", error.message);
+      assert.ok(error.diagnostics.some((d) => d.message.startsWith("Not read, outside the project: ..")), error.message);
+      return true;
+    }, JSON.stringify(more));
+  }
+
+  // A link in a listed folder that leads outside.
+  const linked = folder(t, { "tsconfig.json": "{}", "a.ts": f("f"), "../far/x.ts": bigintT });
+  linked.link("far", "../far");
+  await assert.rejects(open(t, linked.at("tsconfig.json")), notRead("far"));
+});
+
+test("a compiler error keeps its reason, and the refused paths are listed with it, at most 100", LIMIT, async (t) => {
+  const fallbacks = Array.from({ length: 150 }, (_, i) => `../shared${i}/t.ts`);
+  const p = folder(t, {
+    "tsconfig.json": config({ paths: { t: fallbacks } }, { files: ["a.ts"] }),
+    "a.ts": 'import type { T } from "t";\n',
+  });
+  await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+    assert.equal(error.reasonCode, "TYPE_ERROR");
+    const messages = error.diagnostics.map((d) => d.message);
+    assert.equal(messages.filter((m) => m.startsWith("Not read, outside the project: ")).length, 100);
+    assert.match(messages.at(-1)!, /^\d+ more paths were not read$/);
+    return true;
+  });
+  // Without an error, the message names the first few and counts the rest.
+  writeFileSync(p.at("t.ts"), bigintT);
+  writeFileSync(p.at("tsconfig.json"), config({ paths: { t: [...fallbacks, "./t.ts"] } }, { files: ["a.ts"] }));
+  await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+    assert.match(error.message, /not read: [^,]+, [^,]+, [^,]+ and \d+ more$/);
+    return error.reasonCode === "INVALID_PROJECT" && error.message.length < 500;
+  });
+});
+
+test("a path that is refused after the project was opened ends the run at the last check", LIMIT, async (t) => {
+  const project = await open(t, folder(t, { "tsconfig.json": "{}", "a.ts": f("f"), "../late.ts": "" }).at("tsconfig.json"));
+  (project.snapshot.callbacks as { fileExists(path: string): boolean }).fileExists(join(project.snapshot.root, "../late.ts"));
   await project.target("a.ts", "f");
-  assert.deepEqual(project.refusedPaths(), []);
+  assert.throws(() => project.snapshot.verifyUnchanged(), { reasonCode: "INVALID_PROJECT", message: /not read: ..\/late\.ts/ });
+});
+
+test("watched leaves out the compiler's text, which can name any folder", LIMIT, async (t) => {
+  const api = new API({ cwd: folder(t, {}).at(".") });
+  await assert.rejects(watched(api, async () => { throw new Error("cannot open /home/someone/x"); }),
+    { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: a request failed" });
 });
