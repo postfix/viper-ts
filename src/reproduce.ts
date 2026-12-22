@@ -158,7 +158,7 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
 const ORDER: Item[] = ["replay", "resource_limit", "program", "obligations", "status", "reasonCode", "receipt"];
 const order = (found: Set<Item>) => ORDER.filter((item) => found.has(item));
 
-// Every difference between the recorded bundle and that of the repeated run. Both have scope "targets".
+// Every difference between the recorded bundle and that of the repeated run.
 export async function differences(recorded: Bundle, repeated: Bundle): Promise<Difference[]> {
   const found: Difference[] = [];
   const run = new Set<Item>();
@@ -170,7 +170,7 @@ export async function differences(recorded: Bundle, repeated: Bundle): Promise<D
   const sources = recorded.source.size === repeated.source.size &&
     [...recorded.source].every(([path, bytes]) => repeated.source.get(path)?.equals(bytes));
   if (
-    !sources || !isDeepStrictEqual(recorded.links, repeated.links) || !isDeepStrictEqual(a.inputs, b.inputs) ||
+    a.scope !== b.scope || !sources || !isDeepStrictEqual(recorded.links, repeated.links) || !isDeepStrictEqual(a.inputs, b.inputs) ||
     !isDeepStrictEqual(spans(a.diagnostics), spans(b.diagnostics)) || a.targets.length !== b.targets.length ||
     ["contracts.json", "witnesses.json"].some((path) => !same(recorded.files.get(path), repeated.files.get(path)))
   ) {

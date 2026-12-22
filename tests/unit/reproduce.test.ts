@@ -486,3 +486,15 @@ test("a linked folder repeats, and without the pair of a file inside it there is
   writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
   assert.equal((await reproduce(repeat)).exitCode, 1);
 });
+
+test("a bundle whose scope was edited is not a match", { timeout: 600_000 }, async () => {
+  const { options } = setup({ "tsconfig.json": '{"compilerOptions":{"strict":false}}', "src/abs.ts": FOUND },
+    [contract("abs", ["result === x"])]);
+  await verify(options);
+  const { lockPath, host, workDir, configPath, out } = options;
+  const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
+  assert.equal(receipt.scope, "run");
+  writeFileSync(join(out, "receipt.json"), JSON.stringify({ ...receipt, scope: "targets" }));
+  const { output } = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() });
+  assert.deepEqual(output, { result: "mismatch", differences: [{ target: null, item: "receipt" }] });
+});
