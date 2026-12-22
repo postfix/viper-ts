@@ -92,7 +92,9 @@ export function pathsProblem(projectPath: string | undefined, files: string[], l
       if (parts > MAX_PARTS) return "the parts of the paths are over the limit";
     }
   }
-  if (projectPath !== undefined && (Buffer.byteLength(projectPath) > MAX_PATH_BYTES || projectPath.split("/").length > MAX_PROJECT_PARTS)) {
+  const folders = projectPath?.split("/") ?? [];
+  // A saved file has ".saved" behind its name, and reproduce makes the folders of projectPath.
+  if (folders.length > MAX_PROJECT_PARTS || folders.some((part) => Buffer.byteLength(part) > 249) || Buffer.byteLength(projectPath ?? "") > MAX_PATH_BYTES) {
     return "projectPath is over the limit";
   }
   return undefined;
@@ -207,7 +209,6 @@ export async function filesBelow(
   // The type of opendir does not know the "buffer" encoding, which gives each name as bytes.
   for await (const entry of await opendir(join(folder, prefix), { encoding: "buffer" as BufferEncoding })) {
     const path = prefix + decodeName(entry.name as unknown as Buffer);
-    if (found.has(path)) throw new BundleError("bundle", `a name found twice: ${path}`);
     if (entry.isDirectory()) folders.push(path);
     else if (entry.isFile()) found.set(path, (await lstat(join(folder, path))).size);
     else throw new BundleError("bundle", `not a file or folder: ${path}`);

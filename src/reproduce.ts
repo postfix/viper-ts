@@ -8,9 +8,10 @@ import { isDeepStrictEqual } from "node:util";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { BundleError, readBundle, type Bundle } from "./evidence/bundle.ts";
 import { isTooLarge } from "./evidence/witness.ts";
+import type { replayTarget } from "./evidence/replay.ts";
 import type { Backend, Diagnostic, ReasonCode, TargetResult, Toolchain, Value } from "./evidence/receipt.ts";
 import { loadSchema } from "./json.ts";
-import { onInterrupt, type HostEnvironment } from "./process.ts";
+import type { HostEnvironment } from "./process.ts";
 import { removeFolderOrName } from "./terminal.ts";
 import {
   checkPlatform, checkTools, folderDigest, hostConfigPath, loadHostConfig, loadLockFile, requireTools, ToolError,
@@ -34,7 +35,6 @@ export function resultOf(found: Difference[]): { result: "match" | "mismatch" | 
   return found.length > 0 ? { result: "undecided", exitCode: 2 } : { result: "match", exitCode: 0 };
 }
 
-const checkObligations = loadSchema("obligations");
 const checkReplay = loadSchema("replay");
 
 // undefined also for text that is not JSON, or that the schema refuses.
@@ -64,16 +64,22 @@ function replayDiffers({ replay: a }: TargetResult, { replay: b }: TargetResult)
   return lacking(a.status) !== lacking(b.status);
 }
 
-// Without the time limit and the paths of this computer.
-const backendOf = (backend: Backend | undefined) => backend && {
+// Without the time limit and the paths of this computer. When both proofs ran out, also without what
+// depends on the way it happened.
+const backendOf = (backend: Backend | undefined, ranOut: boolean) => backend && {
   selectedMembers: backend.selectedMembers,
-  observedMembers: backend.observedMembers,
   decision: backend.decision,
-  exitCode: backend.exitCode,
+  ...(!ranOut && { observedMembers: backend.observedMembers, exitCode: backend.exitCode }),
   options: backend.options.map((option) => option.replace(/^(--(?:timeout|z3Exe|tempDirectory)=)[\s\S]*/, "$1")),
 };
 
 interface Result { outcome?: unknown; checkedMembers?: unknown }
+
+// Silicon stops at its own limit, with a result file, or at the process limit, without one.
+const preconditionRanOut = (bytes: Buffer | undefined) => {
+  const outcome = read<Result | null>(bytes)?.outcome;
+  return bytes === undefined || outcome === "timeout" || outcome === "out_of_memory";
+};
 
 const sameResult = (a: Buffer, b: Buffer) => {
   const [first, second] = [read<Result>(a), read<Result>(b)];
@@ -81,16 +87,17 @@ const sameResult = (a: Buffer, b: Buffer) => {
     first.outcome === second.outcome && isDeepStrictEqual(first.checkedMembers, second.checkedMembers);
 };
 
-interface ReplayFile { executionIdentity: unknown; runs: { input: unknown }[] }
+interface ReplayFile { executionIdentity: unknown; runs: { input: unknown; noResult?: true }[] }
 
-// The inputs can differ by Silicon's suggestions. An input that both runs have did the same in both.
+// The inputs can differ by Silicon's suggestions. An input that both runs have did the same in both, unless one
+// run stopped before its result.
 function sameRuns(a: Buffer, b: Buffer): boolean {
   const [first, second] = [read<ReplayFile>(a, checkReplay), read<ReplayFile>(b, checkReplay)];
   if (!first || !second || !isDeepStrictEqual(first.executionIdentity, second.executionIdentity)) return false;
   const runs = new Map(second.runs.map((run) => [JSON.stringify(run.input), run]));
   return first.runs.every((run) => {
     const other = runs.get(JSON.stringify(run.input));
-    return other === undefined || isDeepStrictEqual(run, other);
+    return other === undefined || run.noResult || other.noResult || isDeepStrictEqual(run, other);
   });
 }
 
@@ -105,10 +112,12 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   const bothHave = (name: string) => (old(name) === undefined) === (now(name) === undefined);
 
   const ranPrecondition = old("precondition-log.txt") !== undefined && now("precondition-log.txt") !== undefined;
-  // Silicon gives no result file when it runs out of time or memory.
-  const noPreconditionResult = ranPrecondition && !bothHave("precondition-result.json");
+  const oldRanOut = preconditionRanOut(old("precondition-result.json"));
+  const nowRanOut = preconditionRanOut(now("precondition-result.json"));
   const replay = replayDiffers(a, b);
-  const limit = limitOf(a) !== limitOf(b) || noPreconditionResult;
+  const limit = limitOf(a) !== limitOf(b) || (ranPrecondition && oldRanOut !== nowRanOut);
+  // The same limit in both runs.
+  const ranOut = !limit && limitOf(a) !== undefined;
 
   differ("replay", replay && !limit);
   differ("resource_limit", limit);
@@ -119,13 +128,11 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   differ("status", !replay && a.status !== b.status);
   differ("reasonCode", !replay && a.reasonCode !== b.reasonCode);
 
-  const saved = old("obligations.json");
-  differ("obligations", !isDeepStrictEqual(a.obligations, b.obligations) || !bothHave("obligations.json") ||
-    (saved !== undefined && !isDeepStrictEqual(read<{ obligations: unknown }>(saved, checkObligations)?.obligations, b.obligations)));
+  differ("obligations", !isDeepStrictEqual(a.obligations, b.obligations) || !same(old("obligations.json"), now("obligations.json")));
 
   // The text of a replay problem is a diagnostic without a position.
   const messages = ({ diagnostics }: TargetResult) => spans(diagnostics).filter((span) => !replay || span !== null);
-  differ("receipt", !isDeepStrictEqual(messages(a), messages(b)) || !isDeepStrictEqual(backendOf(a.backend), backendOf(b.backend)));
+  differ("receipt", !isDeepStrictEqual(messages(a), messages(b)) || !isDeepStrictEqual(backendOf(a.backend, ranOut), backendOf(b.backend, ranOut)));
 
   // The recorded witness is tried first. When it is found again, how it was found the first time does not matter.
   const known = a.nonVacuity?.status === "witness_found" && b.nonVacuity?.status === "witness_found" &&
@@ -135,21 +142,23 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
     const bare = (status: TargetResult["replay"]) => (status && lacking(status.status) ? { status: "lacking" } : status);
     differ("receipt", !isDeepStrictEqual(bare(a.replay), bare(b.replay)));
     const [first, second] = [old("replay.json"), now("replay.json")];
-    differ("receipt", !bothHave("replay.json") || (first !== undefined && second !== undefined && !sameRuns(first, second)));
+    // A replay that did not finish can have stopped before it saved anything.
+    const unfinished = lacking(a.replay?.status) && lacking(b.replay?.status);
+    differ("receipt", (!unfinished && !bothHave("replay.json")) || (first !== undefined && second !== undefined && !sameRuns(first, second)));
   }
 
-  differ("receipt", !bothHave("log.txt") || !bothHave("runner-result.json"));
+  differ("receipt", !bothHave("log.txt") || (!ranOut && !bothHave("runner-result.json")));
   const result = (name: string) => {
     const [first, second] = [old(name), now(name)];
     return first !== undefined && second !== undefined && !sameResult(first, second);
   };
-  differ("receipt", result("runner-result.json") || result("precondition-result.json"));
+  differ("receipt", (!ranOut && result("runner-result.json")) || (!(ranPrecondition && oldRanOut) && result("precondition-result.json")));
   if (!ranPrecondition) {
     // The recorded input of Silicon is tried first, so the precondition program does not run again.
     const skipped = a.nonVacuity?.method === "silicon" && now("precondition-log.txt") === undefined;
     const first = old("precondition-result.json");
     differ("receipt", skipped
-      ? first !== undefined && read<Result>(first)?.outcome !== "verification_failure"
+      ? old("precondition-log.txt") === undefined || read<Result>(first)?.outcome !== "verification_failure"
       : !bothHave("precondition-log.txt") || !bothHave("precondition-result.json"));
   }
   return order(found);
@@ -158,7 +167,7 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
 const ORDER: Item[] = ["replay", "resource_limit", "program", "obligations", "status", "reasonCode", "receipt"];
 const order = (found: Set<Item>) => ORDER.filter((item) => found.has(item));
 
-// Every difference between the recorded bundle and that of the repeated run. Both have scope "targets".
+// Every difference between the recorded bundle and that of the repeated run.
 export async function differences(recorded: Bundle, repeated: Bundle): Promise<Difference[]> {
   const found: Difference[] = [];
   const run = new Set<Item>();
@@ -170,7 +179,7 @@ export async function differences(recorded: Bundle, repeated: Bundle): Promise<D
   const sources = recorded.source.size === repeated.source.size &&
     [...recorded.source].every(([path, bytes]) => repeated.source.get(path)?.equals(bytes));
   if (
-    !sources || !isDeepStrictEqual(recorded.links, repeated.links) || !isDeepStrictEqual(a.inputs, b.inputs) ||
+    a.scope !== b.scope || !sources || !isDeepStrictEqual(recorded.links, repeated.links) || !isDeepStrictEqual(a.inputs, b.inputs) ||
     !isDeepStrictEqual(spans(a.diagnostics), spans(b.diagnostics)) || a.targets.length !== b.targets.length ||
     ["contracts.json", "witnesses.json"].some((path) => !same(recorded.files.get(path), repeated.files.get(path)))
   ) {
@@ -198,6 +207,7 @@ export interface ReproduceOptions {
   configPath?: string;
   compiler?: string;
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
+  replay?: typeof replayTarget;
 }
 
 export type ReproduceOutput =
@@ -272,11 +282,6 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   if (!isDeepStrictEqual(then, installed)) return only("toolchain");
 
   let work: string | undefined;
-  const removeWork = async () => {
-    if (work !== undefined) removeFolderOrName(work);
-  };
-  // Before anything else, so that it runs after the cleanups of all that uses the folder.
-  const forget = onInterrupt(removeWork);
   try {
     // Without links, which verify refuses on the way to the contract file, and TMPDIR can lead through one.
     work = await realpath(await mkdtemp(join(resolve(options.workDir), "reproduce-")));
@@ -287,7 +292,13 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
     };
     // The compiler answers from the bundle. Only the folder that it starts in exists.
     const root = join(work, "source", projectPath);
-    await mkdir(root, { recursive: true });
+    try {
+      await mkdir(root, { recursive: true });
+    } catch (error) {
+      // The recorded projectPath is too long behind the temporary folder.
+      if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") return only("bundle");
+      throw error;
+    }
     const witnesses = files.get("witnesses.json");
     const missed: string[] = [];
     const out = join(work, "run");
@@ -303,6 +314,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       ...(options.configPath !== undefined && { configPath: options.configPath }),
       ...(options.compiler !== undefined && { compiler: options.compiler }),
       ...(options.runner && { runner: options.runner }),
+      ...(options.replay && { replay: options.replay }),
       skipProjectCompiler: true,
       saved: {
         projectPath,
@@ -324,7 +336,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
     if (repeated.receipt.scope === "run" && repeated.receipt.status === "TOOL_ERROR") return failure(repeated.receipt.reasonCode!);
     return ended(await differences(recorded, repeated));
   } finally {
-    await removeWork();
-    forget();
+    // On a signal, the caller removes the folder around it.
+    if (work !== undefined) removeFolderOrName(work);
   }
 }
