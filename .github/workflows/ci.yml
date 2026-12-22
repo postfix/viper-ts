@@ -1,0 +1,167 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  JDK_URL: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz
+  JDK_SHA256: bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e
+  SBT_URL: https://github.com/sbt/sbt/releases/download/v1.13.2/sbt-1.13.2.tgz
+  SBT_SHA256: 074d603e6ffded274e59d90e717de785c6912538b477e84f2443124eecb65025
+
+jobs:
+  unit:
+    name: Build and unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+      - name: Check Node against the lock file
+        run: echo "$(jq -r .tools.node.sha256 toolchain.lock.json)  $(command -v node)" | sha256sum -c -
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:unit
+      # Needs no runner JAR, so it runs also while the lock file has no runner entry.
+      - run: node --test tests/backend/typescript-api.test.ts
+
+  runner-source:
+    name: Build the runner from source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+          # Do not remove. A shallow submodule fetch gets only the tip of Silicon's default branch, and
+          # this SHA-256 repository names the pinned SHA-1 commit padded with zeros, which no server has.
+          fetch-depth: 0
+      - name: Check the submodule commits against the lock file
+        run: |
+          test "$(git -C runner/silicon rev-parse HEAD)" = "$(jq -r .sources.silicon toolchain.lock.json)"
+          test "$(git -C runner/silicon/silver rev-parse HEAD)" = "$(jq -r .sources.silver toolchain.lock.json)"
+      - name: Install Z3 for the runner tests
+        run: |
+          lock="$GITHUB_WORKSPACE/toolchain.lock.json"
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o z3.zip "$(jq -r .tools.z3.url "$lock")"
+          unzip -q z3.zip
+          mv z3-*-x64-glibc-* z3
+          echo "$(jq -r .tools.z3.sha256 "$lock")  z3/bin/z3" | sha256sum -c -
+          echo "Z3_EXE=$RUNNER_TEMP/z3/bin/z3" >> "$GITHUB_ENV"
+      - name: Install the JDK and sbt
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o jdk.tar.gz "$JDK_URL"
+          curl -fsSL -o sbt.tgz "$SBT_URL"
+          printf '%s  %s\n' "$JDK_SHA256" jdk.tar.gz "$SBT_SHA256" sbt.tgz | sha256sum -c -
+          mkdir jdk
+          tar -xzf jdk.tar.gz -C jdk --strip-components=1
+          tar -xzf sbt.tgz
+          echo "JAVA_HOME=$RUNNER_TEMP/jdk" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/jdk/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/sbt/bin" >> "$GITHUB_PATH"
+      - run: sbt --batch test assembly
+        working-directory: runner
+
+  # Remove the jobs lock and backend-not-run, and the needs and if lines of backend, as soon as the
+  # lock file has the runner entry. Until then, the skipped "Backend tests" job is not a pass, although
+  # GitHub counts a skipped job as successful: do not make it a required check.
+  lock:
+    name: Read the lock file
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      runner: ${{ steps.read.outputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: read
+        # The assignment makes a failure of jq fail the step.
+        run: |
+          runner=$(jq -r '.tools | has("runner")' toolchain.lock.json)
+          echo "runner=$runner" >> "$GITHUB_OUTPUT"
+
+  backend-not-run:
+    name: "Backend tests NOT RUN: no runner JAR in the lock file"
+    needs: lock
+    if: needs.lock.outputs.runner != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: |
+          message="Backend tests were NOT RUN: toolchain.lock.json has no runner entry. This is not a pass."
+          echo "::warning title=Backend tests not run::$message"
+          echo "**$message**" >> "$GITHUB_STEP_SUMMARY"
+
+  backend:
+    name: Backend tests
+    needs: lock
+    if: needs.lock.outputs.runner == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+      - name: Check Node against the lock file
+        run: echo "$(jq -r .tools.node.sha256 toolchain.lock.json)  $(command -v node)" | sha256sum -c -
+      - name: Install the JDK, Z3 and the runner JAR, and write the host configuration
+        run: |
+          lock="$GITHUB_WORKSPACE/toolchain.lock.json"
+          tools="$RUNNER_TEMP/tools"
+          mkdir -p "$tools/jdk"
+          cd "$tools"
+          curl -fsSL -o jdk.tar.gz "$JDK_URL"
+          echo "$JDK_SHA256  jdk.tar.gz" | sha256sum -c -
+          tar -xzf jdk.tar.gz -C jdk --strip-components=1
+          curl -fsSL -o z3.zip "$(jq -r .tools.z3.url "$lock")"
+          unzip -q z3.zip
+          mv z3-*-x64-glibc-* z3
+          echo "$(jq -r .tools.z3.sha256 "$lock")  z3/bin/z3" | sha256sum -c -
+          curl -fsSL -o viper-ts-runner.jar "$(jq -r .tools.runner.url "$lock")"
+          echo "$(jq -r .tools.runner.sha256 "$lock")  viper-ts-runner.jar" | sha256sum -c -
+          config="${XDG_CONFIG_HOME:-$HOME/.config}/viper-ts"
+          mkdir -p "$config"
+          jq -n --arg tools "$tools" '{schemaVersion: 1, javaPath: ($tools + "/jdk/bin/java"),
+            runnerJarPath: ($tools + "/viper-ts-runner.jar"), z3Path: ($tools + "/z3/bin/z3")}' > "$config/config.json"
+      - run: npm ci
+      - run: npm run test:backend
+
+  replay:
+    name: Replay tests (${{ matrix.engine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [podman, docker]
+    env:
+      VIPER_TS_CONTAINER_ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+      - name: Check Node against the lock file
+        run: echo "$(jq -r .tools.node.sha256 toolchain.lock.json)  $(command -v node)" | sha256sum -c -
+      - name: Pull the replay image
+        run: '"$VIPER_TS_CONTAINER_ENGINE" pull "$(jq -r .replayImage toolchain.lock.json)"'
+      - run: npm ci
+      - run: npm run test:replay
