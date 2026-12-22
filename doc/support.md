@@ -87,7 +87,7 @@ A type alias of `bigint` or `boolean` works, also an imported one and an alias o
 - `target` ES2020 or later.
 - `module` `es2020`, `es2022`, `esnext` or `preserve`. `node16`, `node18`, `node20` and `nodenext` work only for `.mts` files, or `.ts` files under a `package.json` with `"type": "module"`.
 - No type errors in the project.
-- The compiler must need nothing that Viper-TS does not read. If it asks for a file, a folder listing or a package outside the project folder, also through `paths`, `extends` or a link, the whole run ends with `INPUT_ERROR` / `INVALID_PROJECT` and names the paths, even if the project compiles. The reason: the compiler is told that the path is missing, and it could silently take another file with other types. `node_modules` folders and `package.json` files in parent folders are read. An ordinary npm or pnpm project has no such path. A link in a folder that the compiler lists also refuses the run when it leads to a folder outside the project, or to a source or configuration file outside it. A link such as `README.md -> ../README.md` does no harm. An `include` with the source folders, for example `["src"]`, avoids listing the others.
+- The compiler must need nothing that Viper-TS does not read. If it asks for a file, a folder listing or a package outside the project folder, also through `paths`, `extends` or a link, the whole run ends with `INPUT_ERROR` and names the paths (`Not read: ...`), even if the project compiles. The reason code is `INVALID_PROJECT`, or `TYPE_ERROR` when the project does not compile without the path. The reason: the compiler is told that the path is missing, and it could silently take another file with other types. `node_modules` folders and `package.json` files in parent folders are read. An ordinary npm or pnpm project has no such path. A link in a folder that the compiler lists also refuses the run when it leads to a folder outside the project, or to a source or configuration file outside it. A link such as `README.md -> ../README.md` does no harm. An `include` with the source folders, for example `["src"]`, avoids listing the others.
 - No `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` in a file that holds a target.
 - If you set `outDir`, set `rootDir` too. Without it TypeScript 7.1.2 can report `TS5011`, and the result is `INVALID_PROJECT`.
 
@@ -168,7 +168,7 @@ A proof is about the files and settings that were read in that run. It does not 
 | Optional, default and rest parameters | Required parameters. |
 | `async`, generators, type parameters, `export default`, `declare`, `this`, `arguments`, `await` as a name | A plain named function. |
 | `.js`, `.jsx`, `.tsx`, `.cts`, `.d.ts` files | A `.ts` or `.mts` source file. |
-| Files outside the project folder, also reached through `paths`, `extends` or a link | Keep them inside the folder of `tsconfig.json`. Otherwise the run ends with `INVALID_PROJECT`, see "Project settings". |
+| Files outside the project folder, also reached through `paths`, `extends` or a link | Keep them inside the folder of `tsconfig.json`. Otherwise the run ends with `INPUT_ERROR`, see "Project settings". |
 
 Viper-TS also does not protect against untyped callers, supports only one TypeScript version, and has no server, plugin or result cache.
 
@@ -221,6 +221,6 @@ Removing files from a bundle makes `reproduce` refuse it.
 
 - **More than about 300 `if` statements in a row** can run out of time. A longer `--timeout-ms` or splitting the function can help.
 - **Multiplication or division of two variables** can run out of time even for a true contract. One contract with `x / result` did.
-- **Monorepo packages** that link to a sibling package cannot be checked from their own folder: the run ends with `INVALID_PROJECT`. Give `--project` a `tsconfig.json` in the root folder of the monorepo, whose own `include` contains the target, for example `"include": ["packages/*/src"]`; the paths in the contract file are then relative to the root. A root file with `"files": []` and only `references` does not work: the result is `TARGET_NOT_FOUND`.
+- **Monorepo packages** that link to a sibling package cannot be checked from their own folder: the run ends with `TYPE_ERROR` or `INVALID_PROJECT`. Give `--project` a `tsconfig.json` in the root folder of the monorepo, whose own `include` contains the target, for example `"include": ["packages/*/src"]`; the paths in the contract file are then relative to the root. A root file with `"files": []` and only `references` does not work: the result is `TARGET_NOT_FOUND`.
 - **A very large contract file with extreme targets** can end with `EVIDENCE_WRITE_FAILED` and no receipt. Use smaller contract files.
 - **The runner JAR is not published.** You build it yourself and add its hash to `toolchain.lock.json`, as [README.md](../README.md) shows.
