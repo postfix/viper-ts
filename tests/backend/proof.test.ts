@@ -43,6 +43,27 @@ const CASES: [string, string, string, Omit<Example, 'symbol'>][] = [
     { requires: ['b === 0n || a / b === a / b'], ensures: ['b === 0n ? true : result >= 0n'] }],
   // A comparison starts at its left operand without the brackets in front of it.
   ['floor_false', 'a: bigint, b: bigint', 'return a / 2n;', { ensures: ['result * 2n <= a'] }],
+  // A branch with nothing in it, behind a negated condition, once crashed Silicon.
+  ...Object.entries({
+    empty_then: 'if (!(x > 0n)) { } x = 1n;',
+    empty_then_else: 'if (!(x > 0n)) { } else { x = 1n; } x = 1n;',
+    empty_then_else_if: 'if (!(x > 0n)) { } else if (x > 1n) { x = 1n; } x = 1n;',
+    empty_else: 'if (!(x > 0n)) { x = 1n; } else { } x = 1n;',
+    empty_both: 'if (!(x > 0n)) { } else { } x = 1n;',
+    empty_block: 'if (!(x > 0n)) { { } } else { x = 1n; } x = 1n;',
+    only_declaration: 'if (!(x > 0n)) { const y = 1n; } x = 1n;',
+    empty_nested: 'if (!(x > 0n)) { if (!(x > 1n)) { } } x = 1n;',
+    empty_unequal: 'if (x !== 0n) { } x = 1n;',
+  }).flatMap(([name, body]): typeof CASES => [
+    [name, 'x: bigint', `${body} return x;`, { ensures: ['result === 1n'] }],
+    [`${name}_false`, 'x: bigint', `${body} return x;`, { ensures: ['result === 2n'] }],
+  ]),
+  // Left operands in brackets, under a comparison: Silicon starts the clause at the operand itself.
+  ['left_sum', 'x: bigint', 'return x;', { ensures: ['x + 1n < result'] }],
+  ['left_minus', 'x: bigint', 'return x;', { ensures: ['-x < result'] }],
+  ['left_product', 'x: bigint', 'return x;', { ensures: ['result * 2n > x'] }],
+  ['left_conditional', 'x: bigint', 'return x;', { ensures: ['(x > 0n ? x : -x) > result'] }],
+  ['left_deep', 'x: bigint', 'return x;', { ensures: ['(x + 1n) * 2n - 3n > result'] }],
   ['late_false', 'x: bigint', 'if (x > 0n) { return 1n; } return 0n;', { ensures: ['result === 1n'] }],
 ];
 
@@ -90,6 +111,12 @@ expect('assigned_false', ['postcondition ensures[0]']);
 expect('assigned', []);
 expect('early_false', ['postcondition ensures[0]']);
 expect('late_false', ['postcondition ensures[0]']);
+for (const [name] of CASES.filter(([name]) => name.startsWith('empty_') || name.startsWith('only_'))) {
+  expect(name, name.endsWith('_false') ? ['postcondition ensures[0]'] : []);
+}
+for (const name of ['left_sum', 'left_minus', 'left_product', 'left_conditional', 'left_deep']) {
+  expect(name, ['postcondition ensures[0]']);
+}
 expect('floor_false', ['postcondition ensures[0]']);
 expect('in_condition', ['source_division -']);
 expect('in_branch', ['source_division -']);

@@ -66,6 +66,12 @@ test('shadowed names, locals, else if, early return and an assigned parameter', 
 `);
 });
 
+test('a then-branch with no statement gets one that changes nothing', LIMIT, async () => {
+  const [fn] = await lower('export function f(x: bigint): bigint { if (!(x > 0n)) { { } } else { } return x; }',
+    [{ symbol: 'f' }]);
+  assert.match(emitProgram(fn!).text, /\{\n {4}r_result := r_result\n {2}\}/);
+});
+
 test('every expression in its own parentheses', LIMIT, async () => {
   const source = `function f(a: boolean, b: boolean, c: boolean): boolean {
     const x = !(a && b), y = (a || b) && c, z = (a === b) === c, w = a || b && c;

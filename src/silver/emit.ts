@@ -114,6 +114,9 @@ class Writer {
         this.write('if (');
         this.expression(s.condition);
         this.write(') {\n');
+        // Silicon with --moreJoins=2 ends in an AssertionError on an empty then-branch behind a
+        // negated condition, so such a branch gets a statement that changes nothing.
+        if (s.thenBody.length === 0) this.write(`${indent}  r_result := r_result\n`);
         this.statements(s.thenBody, `${indent}  `);
         if (s.elseBody.length > 0) {
           this.write(`${indent}} else {\n`);
