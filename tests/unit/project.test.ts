@@ -703,7 +703,7 @@ test("a referenced project that lists a file under two names: the target's own n
   await assert.rejects(project.target("lib/b.ts", "f"), rejected("UNSUPPORTED_COMPILER_OPTIONS", /package\.json/));
 });
 
-test("several names of the same file and none is the target's: refused, in each project", LIMIT, async (t) => {
+test("several names of the same file and none is the target's: refused", LIMIT, async (t) => {
   const refusedAsSeveral = rejected("UNSUPPORTED_COMPILER_OPTIONS", /several names/);
   const p = folder(t, {
     "tsconfig.json": referencingLib,
@@ -714,7 +714,7 @@ test("several names of the same file and none is the target's: refused, in each 
   p.link("lib/c.ts", "b.ts");
   p.link("lib/d.ts", "b.ts");
   const project = await open(t, p.at("tsconfig.json"));
-  await assert.rejects(project.target("lib/b.ts", "f"), refusedAsSeveral);
+  await assert.rejects(project.target("lib/b.ts", "f"), rejected("UNSUPPORTED_COMPILER_OPTIONS", /another name/));
 
   const main = folder(t, { "tsconfig.json": '{"files":["c.ts","d.ts"]}', "b.ts": f("f") });
   main.link("c.ts", "b.ts");
@@ -724,17 +724,46 @@ test("several names of the same file and none is the target's: refused, in each 
   assert.equal((await own.target("c.ts", "f")).node.getSourceFile().fileName, main.at("c.ts"));
 });
 
-test("a referenced project that lists the target's file only through a link still gives the options", LIMIT, async (t) => {
+test("a referenced project that lists the target's file only under another name is refused", LIMIT, async (t) => {
+  const otherName = rejected("UNSUPPORTED_COMPILER_OPTIONS", /another name/);
+  // The default include lists only the name through the linked folder, where "../t.js" is another file.
   const p = folder(t, {
-    "tsconfig.json": config({ module: "esnext" }, { references: [{ path: "./lib" }], files: ["main.ts", "src/l.ts"] }),
-    "main.ts": "export {};\n",
-    "package.json": "{}",
-    "src/l.ts": f("l"),
-    "lib/tsconfig.json": config({ composite: true, module: "nodenext", rootDir: ".." }, { files: ["../linked/l.ts"] }),
+    "tsconfig.json": referencingLib,
+    "main.ts": 'import { l } from "./lib/z/deep/l.js";\nexport const m = l;\n',
+    "lib/tsconfig.json": config({ composite: true }),
+    "lib/z/deep/l.ts": 'import type { T } from "../t.js";\nexport function l(x: T): T { return x; }\n',
+    "lib/z/t.ts": "export type T = boolean;\n",
+    "lib/t.ts": "export type T = bigint;\n",
   });
-  p.link("linked", "src");
+  p.link("lib/a", "z/deep");
   const project = await open(t, p.at("tsconfig.json"));
-  await assert.rejects(project.target("src/l.ts", "l"), rejected("UNSUPPORTED_COMPILER_OPTIONS", /package\.json/));
+  await assert.rejects(project.target("lib/z/deep/l.ts", "l"), otherName);
+
+  // The main project knows the file only through a link: that is the name which counts.
+  for (const [listed, accepted] of [["../linked/l.ts", true], ["../src/l.ts", false]] as const) {
+    const q = folder(t, {
+      "tsconfig.json": config({}, { references: [{ path: "./lib" }], files: ["main.ts", "linked/l.ts"] }),
+      "main.ts": "export {};\n",
+      "src/l.ts": f("l"),
+      "lib/tsconfig.json": config({ composite: true, rootDir: ".." }, { files: [listed] }),
+    });
+    q.link("linked", "src");
+    const own = await open(t, q.at("tsconfig.json"));
+    if (accepted) assert.match((await own.target("src/l.ts", "l")).javascript!, /function l/);
+    else await assert.rejects(own.target("src/l.ts", "l"), otherName);
+  }
+});
+
+test("a project folder that is opened through a link keeps its references", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": referencingLib,
+    "main.ts": 'import { f } from "./lib/b.js";\nexport const m = f;\n',
+    "lib/tsconfig.json": config({ composite: true }),
+    "lib/b.ts": f("f"),
+  });
+  p.link("../opened", "app");
+  const project = await open(t, p.at("../opened/tsconfig.json"));
+  assert.match((await project.target("lib/b.ts", "f")).javascript!, /function f/);
 });
 
 test("the commonjs rule holds for every name and the real path, with the package.json next to the real file", LIMIT, async (t) => {

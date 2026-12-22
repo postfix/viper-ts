@@ -350,13 +350,12 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const main = projects[0]!;
   const files = snapshot.callbacks as unknown as Files;
 
-  // The entry of a list of files that stands for the target. One file can be listed under several
-  // names, through links, and the types and the module format can differ between them. So it is
-  // the entry with exactly the target's name, or else the only one with the same real path.
-  function entryFor(entries: readonly string[], path: string): string | undefined {
-    if (entries.includes(path)) return path;
+  // The name under which the main project's program holds the target's file. A file can be held
+  // under several names, through links: the target's own, or else the only one with its real path.
+  function programName(names: readonly string[], path: string): string | undefined {
+    if (names.includes(path)) return path;
     const real = files.realpath(path);
-    const same = entries.filter((entry) => files.realpath(entry) === real);
+    const same = names.filter((name) => files.realpath(name) === real);
     if (same.length > 1) {
       const why = `${relative(snapshot.root, path)}: the file is listed under several names, and none is this one`;
       throw new ProjectError("UNSUPPORTED_COMPILER_OPTIONS", why);
@@ -386,16 +385,20 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       throw new ProjectError("PATH_NOT_ALLOWED", `${file} leads outside the project`);
     }
     const missing = (why: string) => new ProjectError("TARGET_NOT_FOUND", `${file}: ${why}`);
-    const name = entryFor(await main.program.getSourceFileNames(), path);
+    const name = programName(await main.program.getSourceFileNames(), path);
     if (name === undefined) throw missing("not a file of the project");
     // A referenced project that lists the file compiles it, also when the main project lists it too.
+    // The types and the module format can differ between the names of a file, so a referenced
+    // project must list it under the name that the main project uses.
+    const real = files.realpath(path);
     const listing = projects.slice(1).flatMap((project) => {
-      const entry = entryFor(project.parsedCommandLine.fileNames, path);
-      return entry === undefined ? [] : [{ project, entry }];
+      const entries = (project.parsedCommandLine.fileNames as readonly string[])
+        .filter((entry) => files.realpath(entry) === real);
+      return entries.length === 0 ? [] : [{ project, sameName: entries.includes(name) }];
     });
-    const own = listing[0]?.project ?? main;
-    const ownName = listing[0]?.entry ?? name;
-    const source = (await own.program.getSourceFile(ownName))!;
+    const renamed = listing.some(({ sameName }) => !sameName);
+    const own = renamed ? main : listing[0]?.project ?? main;
+    const source = (await own.program.getSourceFile(name))!;
     const found = source.statements.filter((statement): statement is FunctionDeclaration =>
       statement.kind === SyntaxKind.FunctionDeclaration && (statement as FunctionDeclaration).name?.text === symbol);
     const node = found[0];
@@ -424,26 +427,28 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       new ProjectError(reasonCode, `${file}: ${why}`, { found: { sourceSha256, span } });
 
     // Through a link the contract and the compiler can use names of different kinds. Both count.
-    const names = [path, name, ownName];
+    const names = [path, name];
     if (listing.length > 1) {
       throw refuse("UNSUPPORTED_COMPILER_OPTIONS", "several referenced projects list the file, so its types are not certain");
+    }
+    if (renamed) {
+      throw refuse("UNSUPPORTED_COMPILER_OPTIONS", "a referenced project lists the file only under another name");
     }
     if (names.some((used) => used.endsWith(".cts"))) throw refuse("UNSUPPORTED_COMPILER_OPTIONS", "a .cts file is compiled to CommonJS");
     if (source.isDeclarationFile || names.some((used) => !/\.m?ts$/.test(used) || DECLARATION.test(used))) {
       throw refuse("UNSUPPORTED_SYNTAX", "a target must be in a .ts or .mts file that is not a declaration file");
     }
     const { module } = own.program.getCompilerOptions();
-    const byPackage = module !== undefined && NODE_MODULES.includes(module) && !ownName.endsWith(".mts");
-    const real = files.realpath(path);
+    const byPackage = module !== undefined && NODE_MODULES.includes(module) && !name.endsWith(".mts");
     const installed = [...names, real].some((used) => used.split(sep).includes("node_modules"));
-    if (byPackage && (await own.program.getSourceFileMetadata(ownName))?.packageJsonType !== "module") {
+    if (byPackage && (await own.program.getSourceFileMetadata(name))?.packageJsonType !== "module") {
       throw refuse("UNSUPPORTED_COMPILER_OPTIONS", 'under this module option the nearest package.json needs "type": "module"');
     }
     // The compiler writes CommonJS for such a file also under esnext and preserve.
     if (installed && packageType(real) === "commonjs") {
       throw refuse("UNSUPPORTED_COMPILER_OPTIONS", 'a file in node_modules with "type": "commonjs" is compiled to CommonJS');
     }
-    const { outputFiles } = await own.program.getJavaScriptEmit([ownName]);
+    const { outputFiles } = await own.program.getJavaScriptEmit([name]);
     snapshot.check();
     const javascript = [...outputFiles].find(([output]) => /\.m?js$/.test(output))?.[1].text;
     return {
