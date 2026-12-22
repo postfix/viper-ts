@@ -54,7 +54,7 @@ const SUFFIX = ".saved";
 const MAX_FILES = 100_000;
 const MAX_PATH_BYTES = 4096;
 const MAX_PROJECT_PARTS = 100;
-const MAX_PARTS = 1_000_000;
+const MAX_PARTS = 500_000;
 // Beside source/, a bundle has a few files for the run and at most nine for each of 100 targets.
 const MAX_BUNDLE_FILES = MAX_FILES + 1000;
 

@@ -563,15 +563,15 @@ function withPaths(paths: Partial<Omit<SnapshotContents, "projectPath">>, projec
 const deep = (first: string, count: number) => [first, ...Array.from({ length: count - 1 }, () => "a")].join("/");
 
 test("writeBundle and readBundle accept paths exactly at the limits and refuse one over", async () => {
-  // 500 links of 500 parts on each side, 250 unread files and 250 unread folders of 1,000 parts: 1,000,000.
+  // 250 links of 500 parts on each side, 125 unread files and 125 unread folders of 1,000 parts: 500,000.
   const parts = {
-    links: Array.from({ length: 500 }, (_, i) => ({ path: deep(`l${i}`, 500), target: deep(`t${i}`, 500) })),
-    unreadFiles: Array.from({ length: 250 }, (_, i) => deep(`f${i}`, 1000)),
-    unreadFolders: Array.from({ length: 250 }, (_, i) => deep(`d${i}`, 1000)),
+    links: Array.from({ length: 250 }, (_, i) => ({ path: deep(`l${i}`, 500), target: deep(`t${i}`, 500) })),
+    unreadFiles: Array.from({ length: 125 }, (_, i) => deep(`f${i}`, 1000)),
+    unreadFolders: Array.from({ length: 125 }, (_, i) => deep(`d${i}`, 1000)),
   };
   const long = "é".repeat(2048);
   const at: [string, BundleContents][] = [
-    ["1,000,000 parts", withPaths(parts)],
+    ["500,000 parts", withPaths(parts)],
     ["4,096 bytes", withPaths({ unreadFiles: [long], unreadFolders: [`${long.slice(1)}/b`], links: [{ path: long, target: long }] })],
     ["a projectPath of 100 parts", withPaths({}, deep("p", 100))],
   ];
