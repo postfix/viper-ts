@@ -38,8 +38,18 @@ function folder(t: TestContext, files: Record<string, string> = {}): string {
   return dir;
 }
 
+/**
+ * At the test's limit, ends the compilers: `api.close()` in an `after` hook
+ * waits for an answer that a stuck compiler never gives. This kills every child
+ * of the process, so the tests of this file must run one after another.
+ */
+function killOnTimeout(t: TestContext): void {
+  t.signal.addEventListener("abort", () => compilers().forEach(kill), { once: true });
+}
+
 function client(t: TestContext, options: Exclude<APIOptions, { transport: unknown }>): API {
   const api = new API({ runExternalCode: false, ...options });
+  killOnTimeout(t);
   t.after(() => api.close());
   return api;
 }
@@ -554,19 +564,24 @@ test("a content mapper's program runs only with runExternalCode", LIMIT, async (
     "src/b.foo": "text\n",
   });
   const run = async (runExternalCode: boolean) => {
-    const { program } = await open(client(t, { cwd: dir, runExternalCode }), join(dir, "tsconfig.json"));
-    return codes(program, "getProgramDiagnostics");
+    const api = client(t, { cwd: dir, runExternalCode });
+    const { program } = await open(api, join(dir, "tsconfig.json"));
+    const found = await codes(program, "getProgramDiagnostics");
+    // Each pass of the loop below would otherwise leave one more compiler.
+    await api.close();
+    return found;
   };
   assert.deepEqual(await run(false), [18068]);
   assert.equal(existsSync(join(dir, "marker")), false);
   // The control: the same project does start the program. It only writes the
   // marker and does not speak the protocol, hence 18099. The compiler gives a
   // mapper about 5 seconds to start and reports 18099 also when it gave up, so
-  // the control is repeated until the program has run. A machine that can never
-  // start a shell script in that time reaches the test's limit.
-  do {
+  // the control is repeated until the program has run, at most 5 times.
+  for (let pass = 1; !existsSync(join(dir, "marker")); pass++) {
+    assert.ok(pass <= 5, "the content mapper's program did not run in 5 attempts");
+    if (pass > 1) await sleep(1000, undefined, { signal: t.signal });
     assert.deepEqual(await run(true), [18099]);
-  } while (!existsSync(join(dir, "marker")));
+  }
   assert.equal(readFileSync(join(dir, "marker"), "utf8"), "ran");
 });
 
@@ -617,6 +632,7 @@ test("a compiler that exits at once fails the request, at the latest when the cl
   const started = join(dir, "started");
   writeFileSync(join(dir, "compiler"), `#!/bin/sh\n: > '${started}'\nexit 1\n`, { mode: 0o755 });
   const api = new API({ cwd: dir, tsserverPath: join(dir, "compiler") });
+  killOnTimeout(t);
   let ended = false;
   const request = api.createSnapshot().then(() => "resolved", () => "rejected").finally(() => (ended = true));
   while (!existsSync(started) && !ended) await sleep(25, undefined, { signal: t.signal });
@@ -630,6 +646,7 @@ test("a compiler that exits at once fails the request, at the latest when the cl
 test("a compiler that dies during a request leaves it pending until the client is closed", LIMIT, async (t) => {
   const dir = folder(t, { "a.ts": "export {};\n" });
   const api = new API({ cwd: dir, runExternalCode: false });
+  killOnTimeout(t);
   const pid = await start(api);
   t.after(() => kill(pid));
   await stop(pid, t.signal);
@@ -652,6 +669,7 @@ test("a compiler that dies during a request leaves it pending until the client i
 
 test("after the compiler died while idle, requests and close() reject", LIMIT, async (t) => {
   const api = new API({ cwd: folder(t), runExternalCode: false });
+  killOnTimeout(t);
   const pid = await start(api);
   process.kill(pid, "SIGKILL");
   await gone(pid, t.signal);

@@ -1,7 +1,7 @@
 // Run by typescript-api.test.ts: asks for an analysis of <dir>/big.ts and leaves on SIGTERM.
 // The compiler is stopped before the request, so no machine is fast enough to
 // finish the analysis before the signal; a blocked main thread would never see it.
-import { readFileSync, readdirSync, writeSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { API } from "typescript/async";
 
@@ -16,6 +16,8 @@ process.on("SIGTERM", async () => {
   writeSync(1, "signal\n");
   process.kill(compiler!, "SIGCONT");
   await api.close();
+  // Exiting would end the compiler too, so first see that close() did.
+  while (existsSync(`/proc/${compiler}`)) await sleep(10);
   process.exit(143);
 });
 
