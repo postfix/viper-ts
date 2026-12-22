@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { gone } from "./helpers/gone.ts";
 import { loadSchema } from "../../src/json.ts";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
@@ -223,7 +224,7 @@ test("SIGTERM during a check gives exit code 143, no output, and leaves nothing"
   assert.deepEqual([exitCode, stdout], [143, ""]);
   assert.deepEqual(readdirSync(s.at("tmp")), []);
   const pid = Number(readFileSync(f.at("seen"), "utf8").split("\n")[0]);
-  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  assert.ok(await gone(pid), "the engine still runs");
 });
 
 // An engine that answers as Podman does. `run` prints what the harness would print.

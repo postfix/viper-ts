@@ -12,6 +12,7 @@ import { parseClauses } from "../../src/frontend/contracts.ts";
 import { loadSchema } from "../../src/json.ts";
 import { installedPrograms } from "../../src/toolchain.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
+import { gone } from "./helpers/gone.ts";
 
 // Each run starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: 600_000 };
@@ -498,6 +499,14 @@ test("SIGTERM during the analysis gives exit code 143, no output, no bundle, no 
   const { runner: _, ...options } = s.options;
   const child = spawn(process.execPath, [INTERRUPT, JSON.stringify({ ...options, compiler })], { stdio: ["ignore", "pipe", "inherit"] });
   t.after(() => void child.kill("SIGKILL"));
+  // So that a compiler which verify does not kill does not outlive a failed test.
+  t.after(() => {
+    try {
+      process.kill(Number(readFileSync(s.at("pid"), "utf8")), "SIGKILL");
+    } catch {
+      // It was killed, as the test expects.
+    }
+  });
   let stdout = "";
   child.stdout.on("data", (data) => (stdout += data));
   const ended = new Promise<number | null>((done) => child.on("close", done));
@@ -506,7 +515,7 @@ test("SIGTERM during the analysis gives exit code 143, no output, no bundle, no 
   assert.deepEqual([await ended, stdout], [143, ""]);
   assert.deepEqual(readdirSync(s.at("work")), []);
   assert.ok(!existsSync(s.at("out")));
-  assert.throws(() => process.kill(Number(readFileSync(s.at("pid"), "utf8")), 0), { code: "ESRCH" });
+  assert.ok(await gone(Number(readFileSync(s.at("pid"), "utf8"))), "the compiler still runs");
 });
 
 const tsc = () => join(installedPrograms().typescriptPlatform, "lib", "tsc");
@@ -551,7 +560,7 @@ test("a compiler that dies between two targets ends the run for both", LIMIT, as
       // Only the compiler of the project still runs: the one that read the clauses has ended.
       const pids = readFileSync(s.at("pids"), "utf8").trim().split("\n").map(Number).filter(alive);
       for (const pid of pids) process.kill(pid, "SIGKILL");
-      while (pids.some(alive)) await new Promise((done) => setTimeout(done, 20));
+      for (const pid of pids) assert.ok(await gone(pid));
       return runner(input);
     },
   });
@@ -590,9 +599,13 @@ test("a work folder that cannot be removed is named, and the result stays", LIMI
   let kept = "";
   let stderr = "";
   t.mock.method(process.stderr, "write", (text: string) => ((stderr += text), true));
+  // The message names the folder: its characters must not reach the terminal as they are.
+  const workDir = s.at("work\u001b\u009b");
+  mkdirSync(workDir);
   try {
     const result = await run({
       ...s.options,
+      workDir,
       runner: async (input) => {
         kept = join(input.workDir, "kept");
         mkdirSync(kept);
@@ -602,7 +615,8 @@ test("a work folder that cannot be removed is named, and the result stays", LIMI
       },
     });
     assert.deepEqual([result.output.status, result.receipt!.status], ["PROVED", "PROVED"]);
-    assert.ok(stderr.includes(dirname(kept)), stderr);
+    assert.ok(stderr.includes("work\\u001b\\u009b/verify-"), stderr);
+    assert.doesNotMatch(stderr, /[\x1b\x9b]/);
   } finally {
     chmodSync(kept, 0o755);
   }
@@ -647,4 +661,21 @@ test("link/../c.json is the c.json beside the link, as the path is written", LIM
   symlinkSync(s.at("private/sub"), s.at("app/link"));
   const { output } = await run({ ...s.options, contracts: `${s.at("app")}/link/../c.json` });
   assert.equal(output.status, "PROVED");
+});
+
+test("an error with a reason code that is none of the design's is an internal error", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const runner = standIn();
+  t.mock.method(process.stderr, "write", () => true);
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      // Also a name that every object has.
+      if (readFileSync(input.programPath, "utf8").includes("m_other")) throw Object.assign(new Error("odd"), { reasonCode: "toString" });
+      return runner(input);
+    },
+  });
+  const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
+  // The finished target keeps its results, which the bare receipt after an invalid one would not have.
+  assert.deepEqual(receipt.targets[0]!.obligations.map((o) => o.state), ["PROVED"]);
 });
