@@ -258,6 +258,34 @@ test("a proof that ran out of time or memory in one run is a resource_limit diff
   }), [item(0, "resource_limit")]);
 });
 
+// Silicon stops at its own limit, with a result file, or at the process limit, without one.
+test("an honest bundle whose proof ran out in both runs, in either way, has no false difference", async () => {
+  const result = JSON.parse(made.files.get("targets/0/runner-result.json")!.toString());
+  const main = (file: boolean) => (bundle: Bundle) => {
+    const of = target(bundle);
+    of.status = "INCONCLUSIVE";
+    of.reasonCode = "TIMEOUT";
+    of.backend!.decision = "timeout";
+    of.backend!.exitCode = file ? 0 : null;
+    of.backend!.observedMembers = file ? of.backend!.selectedMembers : [];
+    if (file) bundle.files.set("targets/0/runner-result.json", json({ ...result, outcome: "timeout" }));
+    else bundle.files.delete("targets/0/runner-result.json");
+  };
+  for (const [a, b] of [[true, false], [false, true], [true, true]]) assert.deepEqual(await found(main(a!), main(b!)), [], `${a} ${b}`);
+
+  const precondition = (outcome?: string) => (bundle: Bundle) => {
+    bundle.files.set("targets/0/precondition.vpr", Buffer.from("p")).set("targets/0/precondition-log.txt", Buffer.from("log"));
+    if (outcome) bundle.files.set("targets/0/precondition-result.json", json({ outcome }));
+  };
+  const finished = precondition("verification_failure");
+  for (const ran of [precondition(), precondition("timeout"), precondition("out_of_memory")]) {
+    assert.deepEqual(await found(finished, ran), [item(0, "resource_limit")]);
+    assert.deepEqual(await found(ran, finished), [item(0, "resource_limit")]);
+  }
+  assert.deepEqual(await found(precondition(), precondition("timeout")), []);
+  assert.deepEqual(await found(precondition("timeout"), precondition("out_of_memory")), []);
+});
+
 test("the result: a difference of this computer alone is undecided", () => {
   const of = (...items: Difference["item"][]) => resultOf(items.map((name) => item(0, name)));
   assert.deepEqual(of(), { result: "match", exitCode: 0 });

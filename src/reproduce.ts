@@ -64,16 +64,22 @@ function replayDiffers({ replay: a }: TargetResult, { replay: b }: TargetResult)
   return lacking(a.status) !== lacking(b.status);
 }
 
-// Without the time limit and the paths of this computer.
-const backendOf = (backend: Backend | undefined) => backend && {
+// Without the time limit and the paths of this computer. When both proofs ran out, also without what
+// depends on the way it happened.
+const backendOf = (backend: Backend | undefined, ranOut: boolean) => backend && {
   selectedMembers: backend.selectedMembers,
-  observedMembers: backend.observedMembers,
   decision: backend.decision,
-  exitCode: backend.exitCode,
+  ...(!ranOut && { observedMembers: backend.observedMembers, exitCode: backend.exitCode }),
   options: backend.options.map((option) => option.replace(/^(--(?:timeout|z3Exe|tempDirectory)=)[\s\S]*/, "$1")),
 };
 
 interface Result { outcome?: unknown; checkedMembers?: unknown }
+
+// Silicon stops at its own limit, with a result file, or at the process limit, without one.
+const preconditionRanOut = (bytes: Buffer | undefined) => {
+  const outcome = read<Result | null>(bytes)?.outcome;
+  return bytes === undefined || outcome === "timeout" || outcome === "out_of_memory";
+};
 
 const sameResult = (a: Buffer, b: Buffer) => {
   const [first, second] = [read<Result>(a), read<Result>(b)];
@@ -105,10 +111,12 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   const bothHave = (name: string) => (old(name) === undefined) === (now(name) === undefined);
 
   const ranPrecondition = old("precondition-log.txt") !== undefined && now("precondition-log.txt") !== undefined;
-  // Silicon gives no result file when it runs out of time or memory.
-  const noPreconditionResult = ranPrecondition && !bothHave("precondition-result.json");
+  const oldRanOut = preconditionRanOut(old("precondition-result.json"));
+  const nowRanOut = preconditionRanOut(now("precondition-result.json"));
   const replay = replayDiffers(a, b);
-  const limit = limitOf(a) !== limitOf(b) || noPreconditionResult;
+  const limit = limitOf(a) !== limitOf(b) || (ranPrecondition && oldRanOut !== nowRanOut);
+  // The same limit in both runs.
+  const ranOut = !limit && limitOf(a) !== undefined;
 
   differ("replay", replay && !limit);
   differ("resource_limit", limit);
@@ -125,7 +133,7 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
 
   // The text of a replay problem is a diagnostic without a position.
   const messages = ({ diagnostics }: TargetResult) => spans(diagnostics).filter((span) => !replay || span !== null);
-  differ("receipt", !isDeepStrictEqual(messages(a), messages(b)) || !isDeepStrictEqual(backendOf(a.backend), backendOf(b.backend)));
+  differ("receipt", !isDeepStrictEqual(messages(a), messages(b)) || !isDeepStrictEqual(backendOf(a.backend, ranOut), backendOf(b.backend, ranOut)));
 
   // The recorded witness is tried first. When it is found again, how it was found the first time does not matter.
   const known = a.nonVacuity?.status === "witness_found" && b.nonVacuity?.status === "witness_found" &&
@@ -138,12 +146,12 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
     differ("receipt", !bothHave("replay.json") || (first !== undefined && second !== undefined && !sameRuns(first, second)));
   }
 
-  differ("receipt", !bothHave("log.txt") || !bothHave("runner-result.json"));
+  differ("receipt", !bothHave("log.txt") || (!ranOut && !bothHave("runner-result.json")));
   const result = (name: string) => {
     const [first, second] = [old(name), now(name)];
     return first !== undefined && second !== undefined && !sameResult(first, second);
   };
-  differ("receipt", result("runner-result.json") || result("precondition-result.json"));
+  differ("receipt", (!ranOut && result("runner-result.json")) || (!(ranPrecondition && oldRanOut) && result("precondition-result.json")));
   if (!ranPrecondition) {
     // The recorded input of Silicon is tried first, so the precondition program does not run again.
     const skipped = a.nonVacuity?.method === "silicon" && now("precondition-log.txt") === undefined;
