@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { SyntaxKind } from 'typescript/ast';
+import { checkClauses, ContractError, parseClauses, readContracts, type TargetContract } from '../../src/frontend/contracts.ts';
+import type { Parameter } from '../../src/frontend/subset.ts';
+
+const target = (more: object = {}) =>
+  ({ file: 'src/abs.ts', symbol: 'abs', requires: [], ensures: [], effects: [], invariants: [], ...more });
+const read = (targets: unknown[], top: object = {}) =>
+  readContracts(Buffer.from(JSON.stringify({ schemaVersion: 1, targets, ...top })));
+const refused = (reasonCode: string) => (error: unknown) => error instanceof ContractError && error.reasonCode === reasonCode;
+
+test('reads the targets in order, with an ID and a position for each clause', async () => {
+  const targets = await read([
+    target({ requires: ['x > 0n'], ensures: ['result >= 0n', 'result === x'] }),
+    target({ symbol: 'other' }),
+  ]);
+  assert.deepEqual(targets.map((t) => [t.file, t.symbol]), [['src/abs.ts', 'abs'], ['src/abs.ts', 'other']]);
+  assert.deepEqual([...targets[0]!.requires, ...targets[0]!.ensures].map((c) => [c.id, c.text]),
+    [['requires[0]', 'x > 0n'], ['ensures[0]', 'result >= 0n'], ['ensures[1]', 'result === x']]);
+});
+
+test('a position covers the whole JSON string, in bytes and in UTF-16 units', async () => {
+  // "é" is 2 bytes and 1 unit; the clause has escaped characters and a key is escaped too.
+  const text = '{ "schemaVersion": 1, "targets": [ { "file": "é.ts", "symbol": "[\\"{", "requires": [],\n' +
+    '  "\\u0065nsures": ["result === \\"a\\\\\\u0062\\"", "é || \\n true"], "effects": [], "invariants": [] } ] }';
+  const [contract] = await readContracts(Buffer.from(text));
+  assert.deepEqual(contract!.ensures.map((c) => c.text), ['result === "a\\b"', 'é || \n true']);
+  for (const clause of contract!.ensures) {
+    const { file, startUtf16, endUtf16, startByte, endByte } = clause.span;
+    assert.equal(file, 'contracts.json');
+    assert.equal(JSON.parse(text.slice(startUtf16, endUtf16)), clause.text);
+    assert.equal(JSON.parse(Buffer.from(text).subarray(startByte, endByte).toString()), clause.text);
+  }
+});
+
+test('the file format allows effects and invariants', async () => {
+  const effects = [{ root: 'a', field: 'value', mode: 'write' }];
+  const invariants = [{ loop: { startByte: 0, endByte: 5 }, clauses: ['true'] }];
+  const [contract] = await read([target({ effects, invariants })]);
+  assert.deepEqual([contract!.effects, contract!.invariants], [effects, invariants]);
+});
+
+test('a broken format is INVALID_CONTRACT', async () => {
+  const cases: [string, unknown[], object?][] = [
+    ['no targets', []],
+    ['missing field', [{ file: 'a.ts', symbol: 'f', requires: [], ensures: [], effects: [] }]],
+    ['unknown field', [target({ assume: ['false'] })]],
+    ['unknown top field', [target()], { viper: 'inhale false' }],
+    ['other version', [target()], { schemaVersion: 2 }],
+    ['clause that is not text', [target({ ensures: [true] })]],
+    ['empty symbol', [target({ symbol: '' })]],
+    ['effect mode', [target({ effects: [{ root: 'a', field: 'b', mode: 'own' }] })]],
+    ['same target twice', [target(), target({ ensures: ['true'] })]],
+    ...['/abs.ts', './src/abs.ts', 'src/./abs.ts', '../abs.ts', 'src/..', 'src//abs.ts', 'src/', '', '.', 'src\\abs.ts', 'a\nb.ts', 'a\u0000.ts']
+      .map((file): [string, unknown[]] => [`path ${JSON.stringify(file)}`, [target({ file })]]),
+  ];
+  for (const [name, targets, top] of cases) {
+    await assert.rejects(read(targets, top), refused('INVALID_CONTRACT'), name);
+  }
+  for (const text of ['', '{"schemaVersion":1,"targets":[],}', '\uFEFF{}', '// c\n{}']) {
+    await assert.rejects(readContracts(Buffer.from(text)), refused('INVALID_CONTRACT'), text);
+  }
+  const twice = JSON.stringify({ schemaVersion: 1, targets: [target()] }).replace('"symbol"', '"symbol":"x","symbol"');
+  await assert.rejects(readContracts(Buffer.from(twice)), refused('INVALID_CONTRACT'), 'duplicate key');
+  // Dots inside a name are fine.
+  await read([target({ file: '.config/a..b/..x.ts' })]);
+});
+
+test('too large a file, or more than 100 targets, is INPUT_TOO_LARGE', async () => {
+  const many = (count: number) => Array.from({ length: count }, (_, i) => target({ symbol: `f${i}` }));
+  assert.equal((await read(many(100))).length, 100);
+  await assert.rejects(read(many(101)), refused('INPUT_TOO_LARGE'));
+  await assert.rejects(readContracts(Buffer.alloc((1 << 20) + 1, ' ')), refused('INPUT_TOO_LARGE'));
+});
+
+const LIMIT = { timeout: 600_000 };
+const PARAMETERS: Parameter[] = [{ name: 'x', type: 'bigint' }, { name: 'p', type: 'boolean' }];
+
+async function contract(requires: string[], ensures: string[]): Promise<TargetContract> {
+  return (await read([target({ requires, ensures })]))[0]!;
+}
+
+// The function returns a bigint. One program holds all clauses of a test.
+async function check(requires: string[], ensures: string[], parameters = PARAMETERS) {
+  const found = await contract(requires, ensures);
+  const parsed = await parseClauses([...found.requires, ...found.ensures]);
+  return { ...checkClauses(found, { parameters, returnType: 'bigint' }, parsed), contract: found, parsed };
+}
+
+test('accepts boolean expressions over parameters, result and old, and gives their rules', LIMIT, async () => {
+  const found = await check(
+    ['x > 0n || p', '  !(x === 0n)\n', '(x / x) % x === 1n /* inside */ || true'],
+    ['result >= 0n', 'result === x || result === -x', 'old(x + 1n) === x + 1n', 'result === (p ? old(x) : -x)', 'p === old(p)'],
+  );
+  assert.deepEqual(found.rejections, []);
+  assert.deepEqual(found.rules, ['add', 'conditional', 'divide', 'equal', 'greater', 'greater-equal', 'literal-bigint',
+    'literal-boolean', 'negate', 'not', 'or', 'remainder']);
+  const last = found.parsed.get(found.contract.ensures[4]!)!;
+  assert.ok('expression' in last && last.expression.kind === SyntaxKind.BinaryExpression);
+});
+
+async function refusedClauses(list: 'requires' | 'ensures', texts: string[]) {
+  const found = list === 'requires' ? await check(texts, []) : await check([], texts);
+  const rejected = new Set(found.rejections.map((r) => r.clause?.id));
+  assert.deepEqual(texts.filter((_, i) => !rejected.has(`${list}[${i}]`)), []);
+  return found;
+}
+
+test('a text that is not exactly one expression is refused', LIMIT, async () => {
+  await refusedClauses('ensures', ['(p', 'p)', 'p) || (p', 'p; p', 'p;', 'p // c', '/* c */ p', 'p /* c */', '', ' ',
+    'const q = true', '{ p }', 'function () {}', '#!/bin/sh\np', '\uFEFFp', 'p\n;', ';', 'if (p) p', 'p, p p']);
+});
+
+test('names and calls', LIMIT, async () => {
+  await refusedClauses('ensures', ['y > 0n', 'undefined === undefined', 'f(x) > 0n', 'old(result) === x', 'old(old(x)) === x',
+    'old() === x', 'old(x, x) === x', 'old(...x) === x', 'old<bigint>(x) === x', 'old?.(x) === x', '(old)(x) === x',
+    'new old(x) === x', 'old === old', 'abs(x) === x', 'x.toString() === x', 'arguments === x']);
+  await refusedClauses('requires', ['result > 0n', 'old(x) > 0n', 'old(p)']);
+});
+
+test('text that tries to add Viper code, or JavaScript that does something', LIMIT, async () => {
+  await refusedClauses('ensures', ['p ==> false', 'forall i: Int :: true', 'assume false', 'true) ensures (false', 'acc(x.value)',
+    'x = 0n', 'p || (x += 1n) > 0n', 'x++ > 0n', 'eval("1") === x', 'x as any', '(() => true)()', 'import("a") === x',
+    'x ** x === x', 'x == x', 'typeof x === "bigint"', 'x === 1', 'x === null', '+x === x', 'x?.y === x']);
+});
+
+test('types are checked by rule, and a clause is boolean', LIMIT, async () => {
+  await refusedClauses('ensures', ['x', 'x + 1n', 'result', 'x === p', 'x && p', '!x', '-p === p', 'x ? p : p', 'p < p',
+    'p ? x : p', 'old(x)']);
+});
+
+test('a parameter named result or old', LIMIT, async () => {
+  for (const name of ['result', 'old']) {
+    for (const ensures of [[], [`${name} === 0n`, 'true']]) {
+      const found = await check([], ensures, [{ name, type: 'bigint' }]);
+      assert.deepEqual(found.rejections.map((r) => r.clause), [null], `${name} ${ensures.length}`);
+    }
+  }
+});
+
+test('nesting, length and unpaired surrogates', LIMIT, async () => {
+  const negated = (levels: number) => `${'!'.repeat(levels)}p`;
+  const parentheses = (pairs: number) => `${'('.repeat(pairs)}p${')'.repeat(pairs)}`;
+  assert.deepEqual((await check([negated(200), parentheses(4999)], [])).rejections, []);
+  await refusedClauses('requires', [negated(201), negated(9999), parentheses(5000), `p${' '.repeat(10_000)}`]);
+  // These two crashed the compiler in a test, so it must not see them.
+  const found = await refusedClauses('requires', ['\ud800', 'p || "\udc00"', parentheses(500_000)]);
+  assert.deepEqual(found.rejections.map((r) => /surrogate|10000/.test(r.message)), [true, true, true]);
+});
+
+test('a compiler that crashes ends the parsing with COMPILER_FAILED', LIMIT, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'viper-ts-contracts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const compiler = join(dir, 'compiler');
+  writeFileSync(compiler, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const found = await contract([], ['true']);
+  await assert.rejects(parseClauses(found.ensures, compiler),
+    (error: unknown) => (error as { reasonCode?: string }).reasonCode === 'COMPILER_FAILED');
+});
