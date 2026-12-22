@@ -7,7 +7,7 @@ import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { JsonInputError, loadSchema, parseProjectJson } from '../json.ts';
 import { watched } from './project.ts';
 import type { SourcePosition } from './snapshot.ts';
-import { checkExpression, only, type ExpressionContext, type Parameter, type ValueType } from './subset.ts';
+import { checkExpression, listed, only, type ExpressionContext, type Parameter, type ValueType } from './subset.ts';
 
 export type ContractReasonCode = 'INVALID_CONTRACT' | 'INPUT_TOO_LARGE';
 
@@ -155,7 +155,7 @@ export async function parseClauses(clauses: Clause[], compiler?: string, limitMs
   return parsed;
 }
 
-/** `clause` is null when the cause is a parameter's name. */
+/** `clause` is null when the cause is a parameter's name, and in the entry that counts the rejections not listed. */
 export interface ClauseRejection { clause: Clause | null; message: string }
 
 /** The content rules. Every rejection is INVALID_CONTRACT for the target. */
@@ -178,7 +178,8 @@ export function checkClauses(
       else checkClause(found.expression, list === 'ensures', reject);
     }
   }
-  return { rejections, rules: [...used].sort() };
+  const last = (more: number): ClauseRejection => ({ clause: null, message: `${more} more rejections are not listed` });
+  return { rejections: listed(rejections, last), rules: [...used].sort() };
 
   function checkClause(expression: Expression, ensures: boolean, reject: (message: string) => void): void {
     const context = (insideOld: boolean): ExpressionContext => ({

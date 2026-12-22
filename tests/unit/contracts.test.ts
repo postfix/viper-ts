@@ -182,3 +182,18 @@ test('the time limit that the caller gives ends the parsing', { timeout: 120_000
   await assert.rejects(parseClauses(found.ensures, compiler, 100),
     (error: unknown) => (error as { reasonCode?: string }).reasonCode === 'COMPILER_FAILED');
 });
+
+test('at most 100 rejections are listed for the clauses of a target', LIMIT, async () => {
+  // Two unknown names and no type: two rejections for each clause.
+  const clauses = (count: number) => Array<string>(count).fill('y === z');
+  assert.equal((await check(clauses(50), [])).rejections.length, 100);
+  for (const [requires, ensures, more] of [[clauses(50), ['y'], 1], [clauses(2000), clauses(1), 3902]] as const) {
+    const { rejections } = await check([...requires], [...ensures]);
+    assert.equal(rejections.length, 101);
+    assert.equal(rejections[100]!.clause, null);
+    assert.match(rejections[100]!.message, new RegExp(`${more} more`));
+  }
+  // One clause can give more than 100 by itself.
+  const one = await check([Array<string>(150).fill('y').join(' && ')], []);
+  assert.match(one.rejections[100]!.message, /50 more/);
+});
