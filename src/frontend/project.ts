@@ -137,6 +137,13 @@ function diagnostic(snapshot: SourceSnapshot, { fileName, pos, end, code, text }
   return { message: `${fileName}: ${message}`, span: null };
 }
 
+// Design limit "compiler errors listed for a run", which also holds for the refused paths.
+function listed100<T>(found: T[], write: (item: T) => Diagnostic, what: string): Diagnostic[] {
+  const listed = found.slice(0, 100).map(write);
+  if (found.length > 100) listed.push({ message: `${found.length - 100} more ${what}`, span: null });
+  return listed;
+}
+
 const OPTION_CALLS = ["getConfigFileParsingDiagnostics", "getProgramDiagnostics"] as const;
 const SOURCE_CALLS = ["getSyntacticDiagnostics", "getBindDiagnostics", "getSemanticDiagnostics", "getGlobalDiagnostics"] as const;
 
@@ -181,7 +188,7 @@ async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<voi
     // A file that exists but cannot be read is missing from the program without a diagnostic.
     snapshot.check();
     if (found.length === 0) return;
-    const diagnostics = found.map((d) => diagnostic(snapshot, d));
+    const diagnostics = listed100(found, (d) => diagnostic(snapshot, d), "errors");
     throw new ProjectError(reasonCode, diagnostics[0]!.message, { diagnostics });
   };
   await refuse(["getConfigFileParsingDiagnostics"], "INVALID_PROJECT");
@@ -371,8 +378,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   });
   const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS);
   const projects: Project[] = [];
-  const refused = () => snapshot.refusedPaths()
-    .map((path): Diagnostic => ({ message: `Not read, outside the project: ${relative(snapshot.root, path)}`, span: null }));
+  const refused = () => listed100(snapshot.refusedPaths(),
+    (path) => ({ message: `Not read, outside the project: ${relative(snapshot.root, path)}`, span: null }), "paths were not read");
   const read = () => record(snapshot, basename(config), projects[0]?.program.getCompilerOptions());
   try {
     await compiler.run(async () => {

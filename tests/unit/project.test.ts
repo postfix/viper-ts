@@ -879,11 +879,38 @@ test("over the limit for references, none of them is looked up", LIMIT, async (t
   assert.equal(looked, 0);
 });
 
-test("200,000 errors give TYPE_ERROR", LIMIT, async (t) => {
-  const error = { category: DiagnosticCategory.Error, pos: 0, end: 0, code: 1, text: "wrong" };
-  t.mock.method(Program.prototype, "getSemanticDiagnostics", async () => Array.from({ length: 200_000 }, () => error));
-  await assert.rejects(open(t, folder(t, { "tsconfig.json": "{}", "a.ts": "" }).at("tsconfig.json")),
-    (found: ProjectError) => found.reasonCode === "TYPE_ERROR" && found.diagnostics.length === 200_000);
+test("at most 100 compiler errors are listed, and the rest are counted", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", "a.ts": "" });
+  for (const [call, reasonCode] of [["getSemanticDiagnostics", "TYPE_ERROR"], ["getProgramDiagnostics", "INVALID_PROJECT"]] as const) {
+    for (const count of [100, 101, 200_000]) {
+      const mock = t.mock.method(Program.prototype, call, async () => Array.from({ length: count },
+        (_, i) => ({ category: DiagnosticCategory.Error, pos: 0, end: 0, code: 1, text: `wrong ${i}` })));
+      await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+        assert.equal(error.reasonCode, reasonCode);
+        const messages = error.diagnostics.map((d) => d.message);
+        assert.equal(messages[99], "TS1: wrong 99");
+        assert.deepEqual(messages.slice(100), count === 100 ? [] : [`${count - 100} more errors`]);
+        return true;
+      });
+      mock.mock.restore();
+    }
+  }
+});
+
+test("at most 100 refused paths are listed, and the rest are counted", LIMIT, async (t) => {
+  const fallbacks = Array.from({ length: 150 }, (_, i) => `../shared${i}/t.ts`);
+  const p = folder(t, {
+    "tsconfig.json": config({ paths: { t: [...fallbacks, "./t.ts"] } }, { files: ["a.ts"] }),
+    "a.ts": 'import type { T } from "t";\n',
+    "t.ts": bigintT,
+  });
+  const project = await open(t, p.at("tsconfig.json"));
+  const all = project.refusedPaths().length;
+  assert.ok(all >= 150);
+  const messages = project.diagnostics().map((d) => d.message);
+  assert.equal(messages.length, 101);
+  assert.match(messages[99]!, /^Not read, outside the project: \.\.\//);
+  assert.equal(messages[100], `${all - 100} more paths were not read`);
 });
 
 test("no message names the folders above the project", LIMIT, async (t) => {
@@ -998,4 +1025,18 @@ test("the contract's path is a second name that the referenced project lists too
     await assert.rejects(project.target(contract, "l"), twoNames, contract);
     await project.target(mainName, "l");
   }
+});
+
+test("an imported alias, with other files beside the project folder: no path is refused", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": "{}",
+    "package.json": "{}",
+    "types.ts": bigintT,
+    "a.ts": 'import type { T } from "./types.js";\nexport function f(x: T): T { return x; }\n',
+    "../other/b.ts": bigintT,
+    "../notes.txt": "",
+  });
+  const project = await open(t, p.at("tsconfig.json"));
+  await project.target("a.ts", "f");
+  assert.deepEqual(project.refusedPaths(), []);
 });
