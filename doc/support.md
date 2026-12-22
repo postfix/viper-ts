@@ -64,7 +64,7 @@ The bundle sets the proof time, up to an hour for each solver run. To stop soone
 
 If the compiler crashes, it can write unescaped text to the terminal. Only standard output and the exit code give the result. For a bundle or project that you do not trust, send standard error to a file (`2>errors.txt`) and do not print that file directly to the terminal.
 
-A project whose `tsconfig.json` names its own folders by absolute paths can be verified, but `reproduce` reports a difference for it. Use relative paths.
+A project whose `tsconfig.json` names its own folders by absolute paths can be verified, but `reproduce` reports a difference for it. Use relative paths. `reproduce` also reports a difference for a run in which a contract names a link to a file outside the project (`PATH_NOT_ALLOWED`), because the bundle does not record that link.
 
 ## What is supported
 
