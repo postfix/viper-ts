@@ -25,13 +25,16 @@ class MainTest extends AnyFunSuite {
     path
   }
 
-  private def start(folder: Path, input: Path, config: String): Process = {
+  private def start(folder: Path, input: Path, config: String): Process =
+    launch(folder, input, file(folder, "config.json", config), folder.resolve("result.json"))
+
+  private def launch(folder: Path, input: Path, config: Path, output: Path): Process = {
     val java = Path.of(System.getProperty("java.home"), "bin", "java").toString
     new ProcessBuilder(java, "-Xss128m", "-XX:-UsePerfData", s"-Djava.io.tmpdir=$folder",
       "-cp", System.getProperty("java.class.path"), "viperts.runner.Main",
       "--input", input.toString,
-      "--config", file(folder, "config.json", config).toString,
-      "--output", folder.resolve("result.json").toString)
+      "--config", config.toString,
+      "--output", output.toString)
       .redirectOutput(folder.resolve("stdout").toFile)
       .redirectError(folder.resolve("stderr").toFile)
       .start()
@@ -79,12 +82,33 @@ class MainTest extends AnyFunSuite {
     }
   }
 
+  test("an output that is the input or the configuration, also through a link, is refused and nothing is deleted") {
+    withFolder { folder =>
+      val text = "method m() {}"
+      val configText = """{"schemaVersion": 1, "siliconOptions": []}"""
+      val input = file(folder, "p.vpr", text)
+      val config = file(folder, "config.json", configText)
+      def link(name: String, target: Path): Path = Files.createSymbolicLink(folder.resolve(name), target)
+      val cases = Seq(
+        (input, input),
+        (input, link("to-input", input)),
+        (link("input-link", input), input),
+        (input, Files.createLink(folder.resolve("hard-input"), input)),
+        (input, config),
+        (input, link("to-config", config)))
+      for ((in, out) <- cases) {
+        assert(exitCode(launch(folder, in, config, out)) == 1, s"--input $in --output $out")
+        assert(Files.exists(out) && Files.readString(input) == text && Files.readString(config) == configText)
+      }
+    }
+  }
+
   test("nothing reaches standard output when Z3 dies while giving a model") {
-    assume(sys.env.contains("Z3_EXE"), "Z3_EXE names the pinned Z3")
+    val pinned = PinnedZ3.path
     withFolder { folder =>
       val input = file(folder, "p.vpr", "method m(x: Int) ensures x > 0 {}")
       val z3 = executable(folder, "z3",
-        s"""while IFS= read -r line; do case $$line in "(get-model"*) exit ;; esac; printf '%s\\n' "$$line"; done | "${sys.env("Z3_EXE")}" "$$@"""")
+        s"""while IFS= read -r line; do case $$line in "(get-model"*) exit ;; esac; printf '%s\\n' "$$line"; done | "$pinned" "$$@"""")
       val process = start(folder, input,
         s"""{"schemaVersion": 1, "siliconOptions": ["--counterexample=variables", "--exhaleMode=1", "--z3Exe=$z3"]}""")
       assert(exitCode(process) == 0)
