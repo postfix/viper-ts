@@ -1,6 +1,6 @@
 // Opens a project with the approved compiler and finds its targets (design "Scope" and "Compiler options and errors").
 import type { ChildProcess } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { API, DiagnosticCategory, ModuleKind, ScriptTarget, type Checker, type CompilerOptions, type Project } from "typescript/async";
 import { SyntaxKind, type FunctionDeclaration, type Node } from "typescript/ast";
@@ -11,7 +11,7 @@ import { stableStringify } from "../json.ts";
 import { isInterrupted, onInterrupt } from "../process.ts";
 import { installedPrograms, type Pin } from "../toolchain.ts";
 import { checkProjectCompiler, CompilerError } from "./compiler.ts";
-import { shortPath, SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
+import { kernelPath, shortPath, SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
 
 export type ProjectReasonCode =
   | "UNSUPPORTED_COMPILER_VERSION" | "UNSUPPORTED_COMPILER_OPTIONS" | "INVALID_PROJECT" | "TYPE_ERROR"
@@ -240,12 +240,17 @@ function clean(root: string, library: string, error: unknown): unknown {
   });
 }
 
-// True when the path exists and is a link to a place outside the folder.
+// True when the path exists and is not known to lead to a place inside the folder.
 function leads(path: string, folder: string): boolean {
   try {
-    return outside(folder, realpathSync(path));
+    statSync(path);
   } catch {
     return false;
+  }
+  try {
+    return outside(folder, kernelPath(path));
+  } catch {
+    return true;
   }
 }
 

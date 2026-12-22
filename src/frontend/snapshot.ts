@@ -40,22 +40,14 @@ const ABSENT = ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ENAMETOOLONG']
 // A saved source has no error codes.
 const passing = (error: unknown) => !ABSENT.includes((error as NodeJS.ErrnoException).code ?? 'ENOENT');
 
-// The kernel, and so tsc, can follow a short path through links to a file whose real path is too
-// long for realpath. Such a path is not missing.
-function opens(path: string, error: unknown): boolean {
-  if ((error as NodeJS.ErrnoException).code !== 'ENAMETOOLONG') return false;
-  try {
-    statSync(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 // The extensions that the compiler reads as source or configuration.
 const extension = (path: string) => /\.(?:[cm]?[jt]s|[jt]sx|json)$/.exec(path)?.[0];
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
+
+// The real path as the kernel goes: through a link before a ".." that follows it, which
+// realpathSync reads as text. Throws also for a path whose real path is not valid UTF-8.
+export const kernelPath = (path: string) => utf8.decode(realpathSync.native(path, { encoding: 'buffer' }));
 
 // The bytes of a file that was checked under this real path. Whatever has taken its place since
 // is not read: it is not followed as a link, not waited for as a pipe, and not accepted elsewhere.
@@ -100,7 +92,7 @@ interface Source {
 }
 
 const disk: Source = {
-  real: (path) => realpathSync(path),
+  real: (path) => kernelPath(path),
   stat: (_, real) => {
     const stats = statSync(real);
     // A pipe or a device would block or never end, so it counts as missing.
@@ -171,12 +163,12 @@ export class SourceSnapshot {
   // With saved, only the compiler's library is read from disk. projectRoot then is the folder
   // projectPath inside any base folder, which stands for source/ and need not exist.
   constructor(projectRoot: string, compilerLibDir: string, saved?: SavedSource) {
-    this.root = saved ? resolve(projectRoot) : realpathSync(projectRoot);
+    this.root = saved ? resolve(projectRoot) : kernelPath(projectRoot);
     if (saved) {
       const up = saved.projectPath.split('/').filter((part) => part !== '.').map(() => '..');
       this.#saved = savedSource(resolve(this.root, ...up), saved);
     }
-    this.#libs = [resolve(compilerLibDir), realpathSync(compilerLibDir)];
+    this.#libs = [resolve(compilerLibDir), kernelPath(compilerLibDir)];
   }
 
   // The callbacks never throw, because the compiler process cannot report the reason. See check().
@@ -382,8 +374,19 @@ export class SourceSnapshot {
   #probe(path: string, asked: boolean): Found | undefined {
     if (this.#isParent(path)) return { real: path, directory: true, size: 0 };
     if (this.#allowed(path)) {
+      const source = this.#from(path);
+      // On the disk the kernel says first whether the path exists, as it does for tsc. realpath
+      // differs: it has its own limits for links and length, and loses names that are not UTF-8.
+      if (source === disk) {
+        try {
+          statSync(path);
+        } catch (error) {
+          // A name with this mark lost bytes on its way, so what it stood for may exist.
+          if (passing(error) || path.includes('\uFFFD')) this.#refuse(path);
+          return undefined;
+        }
+      }
       try {
-        const source = this.#from(path);
         const real = source.real(path);
         if (this.#allowed(real) || this.#isParent(real)) {
           const stats = source.stat(path, real);
@@ -392,7 +395,8 @@ export class SourceSnapshot {
           return stats && { real, ...stats };
         }
       } catch (error) {
-        if (passing(error) || opens(path, error)) this.#refuse(path);
+        // What the kernel found but cannot be named is refused. A saved source has no such path.
+        if (source === disk) this.#refuse(path);
         return undefined;
       }
     }

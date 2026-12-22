@@ -1304,3 +1304,103 @@ test("a file whose real path is too long for realpath is refused, not taken for 
     for (const p of [paths, installed]) rmSync(p.at(`middle/${"b".repeat(240)}`), { recursive: true, force: true });
   }
 });
+
+test("a link whose target is not valid UTF-8 is refused, not taken for missing", LIMIT, async (t) => {
+  const source = 'import type { T } from "t";\nexport function f(x: T): T { return x; }\n';
+  // realpathSync cannot name the folder behind the link; the kernel and tsc open it.
+  function odd(p: ReturnType<typeof folder>, name: string, file: string) {
+    const target = Buffer.concat([Buffer.from(p.at("odd-")), Buffer.from([0xff])]);
+    mkdirSync(target);
+    writeFileSync(Buffer.concat([target, Buffer.from(`/${file}`)]), "export type T = boolean;\n");
+    mkdirSync(dirname(p.at(name)), { recursive: true });
+    symlinkSync(target, p.at(name));
+  }
+  const paths = folder(t, {
+    "tsconfig.json": config({ paths: { t: ["./l/t.ts", "./t.ts"] } }, { files: ["a.ts"] }),
+    "a.ts": source,
+    "t.ts": bigintT,
+  });
+  const installed = folder(t, {
+    "tsconfig.json": '{"files":["a.ts"]}',
+    "a.ts": source,
+    "../node_modules/t/index.ts": bigintT,
+  });
+  odd(paths, "l", "t.ts");
+  odd(installed, "node_modules/t", "index.ts");
+  for (const p of [paths, installed]) {
+    await assert.rejects(open(t, p.at("tsconfig.json")), rejected("INVALID_PROJECT", /not read/), p === paths ? "paths" : "installed");
+  }
+});
+
+// l/.. is the folder of what l leads to for the kernel and tsc, and the folder of l for a path
+// that is only read as text.
+function behind(p: ReturnType<typeof folder>) {
+  mkdirSync(p.at("d/e"), { recursive: true });
+  p.link("l", "d/e");
+}
+
+test("a link with .. after a linked folder leads where the kernel goes: an import and a target", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({}, { files: ["a.ts", "d/t.ts", "t.ts"] }),
+    "a.ts": 'import type { T } from "./k.js";\nexport const x: T = true;\n' + f("here"),
+    "d/t.ts": "export type T = boolean;\n" + f("kernel"),
+    "t.ts": bigintT + f("text"),
+  });
+  behind(p);
+  p.link("k.ts", "l/../t.ts");
+  const project = await open(t, p.at("tsconfig.json"));
+  assert.match((await project.target("k.ts", "kernel")).javascript!, /function kernel/);
+  project.snapshot.verifyUnchanged();
+});
+
+test("a link with .. after a linked folder leads where the kernel goes: package.json and extends", LIMIT, async (t) => {
+  const module = folder(t, {
+    "tsconfig.json": config({ module: "nodenext" }, { files: ["a.ts"] }),
+    "a.ts": "export const url = import.meta.url;\n" + f("f"),
+    "d/p.json": '{"type":"module"}',
+    "p.json": '{"type":"commonjs"}',
+  });
+  behind(module);
+  module.link("package.json", "l/../p.json");
+  const extended = folder(t, {
+    "tsconfig.json": '{"extends":"./base.json","files":["a.ts"]}',
+    "a.ts": "export function f(x: number) { const unused = 1; return x; }\n",
+    "d/b.json": '{"compilerOptions":{"noUnusedLocals":false}}',
+    "b.json": '{"compilerOptions":{"noUnusedLocals":true}}',
+  });
+  behind(extended);
+  extended.link("base.json", "l/../b.json");
+  for (const p of [module, extended]) {
+    const project = await open(t, p.at("tsconfig.json"));
+    await project.target("a.ts", "f");
+    project.snapshot.verifyUnchanged();
+  }
+});
+
+test("a project folder behind a link with .. is the folder that the kernel opens", LIMIT, async (t) => {
+  const p = folder(t, {
+    "d/sub/tsconfig.json": '{"files":["a.ts"]}',
+    "d/sub/a.ts": f("kernel"),
+    "sub/tsconfig.json": '{"files":["a.ts"]}',
+    "sub/a.ts": f("text"),
+  });
+  behind(p);
+  p.link("proj", "l/../sub");
+  const project = await open(t, p.at("proj/tsconfig.json"));
+  assert.match((await project.target("a.ts", "kernel")).javascript!, /function kernel/);
+});
+
+test("a target that exists and cannot be named is not inside the project", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": '{"files":["a.ts"]}', "a.ts": f("f") });
+  const target = Buffer.concat([Buffer.from(p.at("odd-")), Buffer.from([0xff])]);
+  writeFileSync(target, f("g"));
+  symlinkSync(target, p.at("k.ts"));
+  const project = await open(t, p.at("tsconfig.json"));
+  await assert.rejects(project.target("k.ts", "g"), rejected("PATH_NOT_ALLOWED", /leads outside/));
+});
+
+test("only compiler.ts asks for a real path without the C library, to compare it with Node's loader", () => {
+  const sources = new URL("../../src/frontend/", import.meta.url);
+  const plain = readdirSync(sources).filter((name) => /\brealpathSync\(/.test(readFileSync(new URL(name, sources), "utf8")));
+  assert.deepEqual(plain, ["compiler.ts"]);
+});

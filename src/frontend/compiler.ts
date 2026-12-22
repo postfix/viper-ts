@@ -3,6 +3,7 @@
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { PROJECT_LIMIT, typescriptDigest, type Pin } from "../toolchain.ts";
+import { kernelPath } from "./snapshot.ts";
 
 export class CompilerError extends Error {
   readonly reasonCode = "UNSUPPORTED_COMPILER_VERSION";
@@ -89,12 +90,15 @@ function find(root: string, from: string, name: string): { folder: string; versi
     }
   }
   if (folder === undefined) throw new CompilerError(`The project has no ${name} package`);
-  let real;
+  let real, loaded;
   try {
-    real = realpathSync(folder);
+    real = kernelPath(folder);
+    // Node's loader, and so npx tsc, takes this answer: it reads a ".." in a link as text.
+    loaded = realpathSync(folder);
   } catch {
     throw new CompilerError(`The project has no ${name} package`);
   }
+  if (real !== loaded) throw new CompilerError(`The project's ${name} package is behind a link that Node and TypeScript read differently`);
   // Also refuses a folder without package.json.
   return { folder: real, version: manifest(join(real, "package.json"), root).version };
 }
