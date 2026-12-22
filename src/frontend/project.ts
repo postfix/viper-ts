@@ -490,8 +490,15 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     const held = unread ? name : path;
     snapshot.check();
     const contents = snapshot.contents();
-    const saved = join(contents.projectPath, relative(snapshot.root, held));
-    const sourceSha256 = contents.files.find((entry) => entry.path === saved)!.sha256;
+    const savedAs = (used: string) => join(contents.projectPath, relative(snapshot.root, used));
+    const hashOf = (used: string) => contents.files.find((entry) => entry.path === savedAs(used))?.sha256;
+    const sourceSha256 = hashOf(held)!;
+    // The proof is of the file under the compiler's name, and the receipt names the contract's. On a disk
+    // only a change during the run makes them differ; a saved source can be forged so.
+    if (sourceSha256 !== hashOf(name)) {
+      options.source?.missed([savedAs(held)]);
+      throw new ProjectError("SOURCE_CHANGED", `${file}: the compiler's name of the file has other contents`);
+    }
     const position = (of: Node) => snapshot.position(held, of.getStart(source), of.end);
     const span = position(node);
     const refuse = (reasonCode: ProjectReasonCode, why: string) =>

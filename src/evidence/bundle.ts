@@ -190,6 +190,55 @@ async function readSmall(path: string): Promise<Buffer> {
   return readFile(path);
 }
 
+// A part of a path, and where its link leads when there is one.
+interface Folder { next: Map<string, Folder>; to?: string[] }
+
+// The real path that the recorded links give a saved path: the snapshot's answer for a link, and for a
+// path inside a linked folder what a disk would answer. A chain of links is followed to its end.
+function realPaths(links: Links["links"]): (path: string) => string {
+  const root: Folder = { next: new Map() };
+  const parts = (path: string) => (path === "." ? [] : path.split("/"));
+  for (const { path, target } of links) {
+    let folder = root;
+    for (const name of parts(path)) {
+      let next = folder.next.get(name);
+      if (!next) folder.next.set(name, (next = { next: new Map() }));
+      folder = next;
+    }
+    folder.to = parts(target);
+  }
+  return (path) => {
+    let at = parts(path);
+    // As many links as Linux follows. More is a cycle.
+    for (let followed = 0; followed <= 40; followed++) {
+      let folder: Folder | undefined = root;
+      let link: { to: string[]; rest: number } | undefined;
+      for (let i = 0; folder; folder = folder.next.get(at[i++]!)) {
+        if (folder.to) link = { to: folder.to, rest: i };
+        if (i === at.length) break;
+      }
+      if (!link) return at.join("/");
+      at = [...link.to, ...at.slice(link.rest)];
+      // No real path is longer.
+      if (at.join("/").length > 4096) break;
+    }
+    throw new BundleError("bundle", `links that lead to no real path: ${path}`);
+  };
+}
+
+// On a disk a link and its target have the same contents. A forged bundle could show the proof of one
+// file as that of another, so all saved files with one real path must have the same bytes.
+function checkRealPaths(links: Links["links"], files: Map<string, Buffer>): void {
+  const real = realPaths(links);
+  const first = new Map<string, Buffer>();
+  for (const [path, bytes] of files) {
+    const at = real(path);
+    const other = first.get(at);
+    if (other === undefined) first.set(at, bytes);
+    else if (!other.equals(bytes)) throw new BundleError("bundle", `not the bytes of the file that it links to: ${path}`);
+  }
+}
+
 // The bundle can come from another person: nothing in it is used before every path and hash is checked.
 export async function readBundle(folder: string): Promise<Bundle> {
   try {
@@ -217,6 +266,7 @@ export async function readBundle(folder: string): Promise<Bundle> {
       }
     }
     if (found.size > 0) throw new BundleError("bundle", `not listed in the receipt: ${[...found.keys()][0]}`);
+    if (bundle.links) checkRealPaths(bundle.links.links, bundle.source);
     return bundle;
   } catch (error) {
     if (error instanceof BundleError) throw error;

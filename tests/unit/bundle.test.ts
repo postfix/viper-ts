@@ -496,3 +496,45 @@ test("readBundle refuses an unreadable file", { skip: process.getuid!() === 0 },
   chmodSync(join(out, "contracts.json"), 0);
   await assert.rejects(readBundle(out), code("bundle"));
 });
+
+// A bundle that the writer makes from any files and links, with every hash right.
+async function linked(files: Record<string, string>, links: [string, string][]): Promise<string> {
+  const out = join(folder(), "run");
+  const input = contents();
+  input.source = {
+    projectPath: ".",
+    files: Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text), sha256: sha256(text) })),
+    links: links.map(([path, target]) => ({ path, target })),
+    unreadFiles: [],
+    unreadFolders: [],
+  };
+  delete input.receipt.inputs.projectPath;
+  await writeBundle(out, input);
+  return out;
+}
+
+test("readBundle refuses files that lead to one real path and have different bytes", async () => {
+  const forged: [string, Record<string, string>, [string, string][]][] = [
+    ["a file link", { "src/a.ts": "1", "src/b.ts": "2" }, [["src/a.ts", "src/b.ts"]]],
+    ["a folder link", { "src/dir/a.ts": "1", "src/other/a.ts": "2" }, [["src/dir", "src/other"]]],
+    ["two links to a file that is not saved", { "src/a.ts": "1", "src/evil.ts": "2" }, [["src/a.ts", "src/real.ts"], ["src/evil.ts", "src/real.ts"]]],
+    ["two linked folders to one that is not saved", { "d/a.ts": "1", "e/a.ts": "2" }, [["d", "r"], ["e", "r"]]],
+    ["a chain", { "a.ts": "1", "c.ts": "2" }, [["a.ts", "b.ts"], ["b.ts", "c.ts"]]],
+    ["a file link inside a linked folder", { "d/a.ts": "1", "evil.ts": "2" }, [["d", "r"], ["d/a.ts", "evil.ts"]]],
+    ["a link to the root", { "self/a.ts": "1", "a.ts": "2" }, [["self", "."]]],
+  ];
+  for (const [name, files, links] of forged) {
+    await assert.rejects(readBundle(await linked(files, links)), code("bundle"), name);
+  }
+  // No real path has a cycle.
+  await assert.rejects(readBundle(await linked({ "a/x.ts": "1" }, [["a", "a/b"]])), code("bundle"));
+  await assert.rejects(readBundle(await linked({ "a.ts": "1" }, [["a.ts", "b.ts"], ["b.ts", "a.ts"]])), code("bundle"));
+});
+
+test("readBundle accepts linked files and packages with the bytes of their target", async () => {
+  const out = await linked(
+    { "src/a.ts": "1", "src/b.ts": "1", "node_modules/p/i.ts": "2", "store/p/i.ts": "2", "node_modules/self/a.ts": "3", "a.ts": "3" },
+    [["src/a.ts", "src/b.ts"], ["node_modules/p", "store/p"], ["node_modules/self", "."]],
+  );
+  assert.equal((await readBundle(out)).source.size, 6);
+});

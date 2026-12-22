@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { readBundle, type Bundle } from "../../src/evidence/bundle.ts";
 import type { TargetResult } from "../../src/evidence/receipt.ts";
+import { openProject } from "../../src/frontend/project.ts";
 import { differences, reproduce, resultOf, type Difference, type ReproduceOptions } from "../../src/reproduce.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
 
@@ -385,4 +386,29 @@ test("a links.json that names a path twice is refused", { timeout: 600_000 }, as
     writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
     assert.deepEqual((await reproduce(repeat)).output, { result: "mismatch", differences: [{ target: null, item: "bundle" }] }, text);
   }
+});
+
+test("a target whose bytes under the contract's name and under the compiler's name differ is refused", async (t) => {
+  const dir = mkdtempSync(join(root, "g-"));
+  const text = (body: string) => Buffer.from(`export function f(x: bigint): bigint {\n  return ${body};\n}\n`);
+  const missed: string[] = [];
+  const project = await openProject({
+    projectFile: join(dir, "tsconfig.json"),
+    projectCompiler: "skip",
+    source: {
+      projectPath: ".",
+      files: [
+        { path: "src/a.ts", bytes: text("x ") },
+        { path: "src/b.ts", bytes: text("0n") },
+        { path: "tsconfig.json", bytes: Buffer.from('{"files":["src/b.ts"]}') },
+      ],
+      links: [{ path: "src/a.ts", target: "src/b.ts" }],
+      unreadFiles: [],
+      unreadFolders: [],
+      missed: (paths) => missed.push(...paths),
+    },
+  });
+  t.after(() => project.close());
+  await assert.rejects(project.target("src/a.ts", "f"), { reasonCode: "SOURCE_CHANGED" });
+  assert.deepEqual(missed, ["src/a.ts"]);
 });
