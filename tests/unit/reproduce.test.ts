@@ -355,3 +355,43 @@ test("a path that the compiler was refused is named as not read", { timeout: 600
   assert.equal(output.status, "PROVED");
   assert.ok(output.diagnostics.some(({ message }) => message.startsWith("Not read: ")), JSON.stringify(output.diagnostics));
 });
+
+test("a recorded witness with another number of values or another type is not passed on", { timeout: 600_000 }, async () => {
+  const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [contract("abs", ["result > 0n"])]);
+  const rejecting = standIn((program) => {
+    const found = /^method (\w+)/m.exec(program);
+    return program.includes("assert false") || !found ? {} : { outcome: "timeout" };
+  });
+  const value = { type: "bigint" as const, value: "-7" };
+  const cases = [[[value], [value]], [[value, value], undefined], [[], undefined], [[{ type: "boolean" as const, value: true }], undefined]] as const;
+  for (const [i, [recorded, expected]] of cases.entries()) {
+    let passed: unknown = "replay did not run";
+    const replay: VerifyOptions["replay"] = async (given) => {
+      passed = given.recorded;
+      return { replay: { status: "no_violation_found" } };
+    };
+    await verify({ ...options, out: `${options.out}-${i}`, runner: rejecting, replay, recorded: [{ replayWitness: [...recorded] }] });
+    assert.deepEqual(passed, expected, JSON.stringify(recorded));
+  }
+});
+
+test("a links.json that names a path twice is refused", { timeout: 600_000 }, async () => {
+  const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [contract("abs", ["result === x"])]);
+  await verify(options);
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() };
+  const pristine = readFileSync(join(out, "receipt.json"), "utf8");
+  const links = JSON.parse(readFileSync(join(out, "links.json"), "utf8"));
+  const link = { path: "a", target: "b" };
+  for (const twice of [{ links: [link, { ...link, target: "c" }] }, { unreadFiles: ["a", "a"] }, { unreadFiles: ["a"], unreadFolders: ["a"] }]) {
+    const text = JSON.stringify({ ...links, ...twice });
+    writeFileSync(join(out, "links.json"), text);
+    const receipt = JSON.parse(pristine);
+    Object.assign(receipt.artifacts.find((entry: { relativePath: string }) => entry.relativePath === "links.json"),
+      { sha256: h(text), sizeBytes: Buffer.byteLength(text) });
+    writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
+    assert.deepEqual((await reproduce(repeat)).output, { result: "mismatch", differences: [{ target: null, item: "bundle" }] }, text);
+  }
+});

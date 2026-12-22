@@ -136,7 +136,7 @@ test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t)
       r.targets[0].claim.inputDomain[0].type = "boolean";
       r.targets[0].nonVacuity.witness = [{ type: "boolean", value: true }];
     }), mismatch("receipt", 0)],
-    ["a witness too long to read", (folder) => edit(folder, (r) => { r.targets[0].nonVacuity.witness[0].value = "1".repeat(200_000); }), mismatch("receipt", 0)],
+    ["a witness too long to read", (folder) => edit(folder, (r) => { r.targets[0].nonVacuity.witness[0].value = "1".repeat(400_000); }), mismatch("receipt", 0)],
     ["a changed tool hash", (folder) => edit(folder, (r) => { r.toolchain.z3.sha256 = "0".repeat(64); }), undecided("toolchain")],
     ["another replay image", (folder) => edit(folder, (r) => { r.toolchain.replayImage = `docker.io/library/node@sha256:${"0".repeat(64)}`; }), undecided("toolchain")],
     ["a path that leaves the bundle", (folder) => edit(folder, (r) => { r.artifacts[0].relativePath = "../escape"; }), mismatch("bundle")],

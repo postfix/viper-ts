@@ -231,9 +231,9 @@ async function installedToolchain(lock: LockFile, options: ReproduceOptions): Pr
   }
 }
 
-// Longer than any literal of a source file or a clause gives. The time to read a number grows faster
-// than its length, and the bundle can name one of any length.
-const MAX_WITNESS_LENGTH = 100_000;
+// The digits of the size limit of evaluate.ts, 1,048,576 bits, and a sign. The time to read a number
+// grows faster than its length, and the bundle can name one of any length.
+const MAX_WITNESS_LENGTH = Math.ceil(1_048_576 * Math.log10(2)) + 1;
 const short = (input: Value[] | undefined) =>
   input?.every(({ value }) => String(value).length <= MAX_WITNESS_LENGTH) ? input : undefined;
 
@@ -272,6 +272,8 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   const contracts = files.get("contracts.json");
   // Without a proof, or without what one needs, there is nothing to repeat.
   if (receipt.scope === "run" || !links || !contracts || projectPath === undefined || projectFile === undefined) return only("bundle");
+  const twice = (paths: string[]) => new Set(paths).size !== paths.length;
+  if (twice(links.links.map(({ path }) => path)) || twice([...links.unreadFiles, ...links.unreadFolders])) return only("bundle");
   const { containerEngine: _, ...then } = receipt.toolchain;
   if (!isDeepStrictEqual(then, installed)) return only("toolchain");
 
