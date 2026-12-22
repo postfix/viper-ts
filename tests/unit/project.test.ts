@@ -1304,3 +1304,30 @@ test("a file whose real path is too long for realpath is refused, not taken for 
     for (const p of [paths, installed]) rmSync(p.at(`middle/${"b".repeat(240)}`), { recursive: true, force: true });
   }
 });
+
+test("a link whose target is not valid UTF-8 is refused, not taken for missing", LIMIT, async (t) => {
+  const source = 'import type { T } from "t";\nexport function f(x: T): T { return x; }\n';
+  // realpathSync cannot name the folder behind the link; the kernel and tsc open it.
+  function odd(p: ReturnType<typeof folder>, name: string, file: string) {
+    const target = Buffer.concat([Buffer.from(p.at("odd-")), Buffer.from([0xff])]);
+    mkdirSync(target);
+    writeFileSync(Buffer.concat([target, Buffer.from(`/${file}`)]), "export type T = boolean;\n");
+    mkdirSync(dirname(p.at(name)), { recursive: true });
+    symlinkSync(target, p.at(name));
+  }
+  const paths = folder(t, {
+    "tsconfig.json": config({ paths: { t: ["./l/t.ts", "./t.ts"] } }, { files: ["a.ts"] }),
+    "a.ts": source,
+    "t.ts": bigintT,
+  });
+  const installed = folder(t, {
+    "tsconfig.json": '{"files":["a.ts"]}',
+    "a.ts": source,
+    "../node_modules/t/index.ts": bigintT,
+  });
+  odd(paths, "l", "t.ts");
+  odd(installed, "node_modules/t", "index.ts");
+  for (const p of [paths, installed]) {
+    await assert.rejects(open(t, p.at("tsconfig.json")), rejected("INVALID_PROJECT", /not read/), p === paths ? "paths" : "installed");
+  }
+});

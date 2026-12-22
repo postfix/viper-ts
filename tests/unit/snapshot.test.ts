@@ -865,13 +865,13 @@ test('gives a bundle link no bytes that were saved only under its target', (t) =
 });
 
 // Exchanges a file right after it was looked at, before it is opened.
-function exchangeAfterStat(t: TestContext, file: string, exchange: () => void) {
+// call: which question about the file the exchange follows.
+function exchangeAfterStat(t: TestContext, file: string, exchange: () => void, call = 1) {
   const stat = fs.statSync;
-  let done = false;
+  let seen = 0;
   patch(t, 'statSync', (path: string) => {
     const stats = stat(path);
-    if (!done && path === file) {
-      done = true;
+    if (path === file && ++seen === call) {
       exchange();
     }
     return stats;
@@ -889,7 +889,8 @@ const exchanges: [string, (p: ReturnType<typeof project>) => void][] = [
 for (const [name, exchange] of exchanges) {
   test(`gives no text of a file exchanged for ${name} before the read`, (t) => {
     const p = project(t, { 'app/d/a.ts': 'A', 'outside.ts': 'S', 'away/a.ts': 'S' });
-    exchangeAfterStat(t, p.at('app/d/a.ts'), () => exchange(p));
+    // The second question is the one about the real path, just before the read.
+    exchangeAfterStat(t, p.at('app/d/a.ts'), () => exchange(p), 2);
     assert.equal(p.fs.readFile(p.at('app/d/a.ts')), undefined);
     assert.deepEqual(p.snapshot.contents().files, []);
     assert.throws(() => p.snapshot.check(), reason('SOURCE_CHANGED'));
@@ -1063,9 +1064,9 @@ test('counts as refused: a pipe asked by name, a name that is not UTF-8, a passi
   assert.deepEqual(p.snapshot.refusedPaths(), [p.at('app/d/pipe.ts'), p.at('app/e/\uFFFD.ts')]);
 
   const faulty = project(t, { 'app/a.ts': '', 'app/b.ts': '' });
-  const real = fs.realpathSync;
+  const real = fs.statSync;
   for (const [name, code] of [['app/a.ts', 'EIO'], ['app/b.ts', 'EACCES']] as const) {
-    const mock = t.mock.method(fs, 'realpathSync', () => {
+    const mock = t.mock.method(fs, 'statSync', () => {
       throw Object.assign(new Error('fault'), { code });
     });
     syncBuiltinESMExports();
@@ -1073,8 +1074,27 @@ test('counts as refused: a pipe asked by name, a name that is not UTF-8, a passi
     mock.mock.restore();
     syncBuiltinESMExports();
   }
-  assert.equal(fs.realpathSync, real);
+  assert.equal(fs.statSync, real);
   assert.deepEqual(faulty.snapshot.refusedPaths(), [faulty.at('app/a.ts')]);
+});
+
+test('the kernel decides whether a path exists', (t) => {
+  const p = project(t, { 'app/end/f.ts': '', 'app/dir/x.ts': '' });
+  // Two chains of 30 links: realpath resolves the whole path, the kernel stops at 40 links.
+  for (let i = 0; i < 30; i++) {
+    symlinkSync(i < 29 ? `a${i + 1}` : 'dir', p.at(`app/a${i}`));
+    symlinkSync(i < 29 ? `b${i + 1}` : '../end', p.at(`app/dir/b${i}`));
+  }
+  symlinkSync('nowhere.ts', p.at('app/dangling.ts'));
+  assert.equal(p.fs.fileExists(p.at('app/a0/x.ts')), true);
+  assert.equal(p.fs.fileExists(p.at('app/dir/b0/f.ts')), true);
+  for (const name of ['app/a0/b0/f.ts', 'app/dangling.ts', 'app/none.ts']) {
+    assert.equal(p.fs.fileExists(p.at(name)), false, name);
+  }
+  assert.deepEqual(p.snapshot.refusedPaths(), []);
+  // A name that lost bytes on its way: what it stood for may exist.
+  assert.equal(p.fs.fileExists(p.at('app/\uFFFD.ts')), false);
+  assert.deepEqual(p.snapshot.refusedPaths(), [p.at('app/\uFFFD.ts')]);
 });
 
 test('keeps at most 10,000 refused paths of at most 4,096 bytes, and fails instead', (t) => {

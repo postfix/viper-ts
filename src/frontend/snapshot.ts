@@ -40,18 +40,6 @@ const ABSENT = ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ENAMETOOLONG']
 // A saved source has no error codes.
 const passing = (error: unknown) => !ABSENT.includes((error as NodeJS.ErrnoException).code ?? 'ENOENT');
 
-// The kernel, and so tsc, can follow a short path through links to a file whose real path is too
-// long for realpath. Such a path is not missing.
-function opens(path: string, error: unknown): boolean {
-  if ((error as NodeJS.ErrnoException).code !== 'ENAMETOOLONG') return false;
-  try {
-    statSync(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 // The extensions that the compiler reads as source or configuration.
 const extension = (path: string) => /\.(?:[cm]?[jt]s|[jt]sx|json)$/.exec(path)?.[0];
 
@@ -382,8 +370,19 @@ export class SourceSnapshot {
   #probe(path: string, asked: boolean): Found | undefined {
     if (this.#isParent(path)) return { real: path, directory: true, size: 0 };
     if (this.#allowed(path)) {
+      const source = this.#from(path);
+      // On the disk the kernel says first whether the path exists, as it does for tsc. realpath
+      // differs: it has its own limits for links and length, and loses names that are not UTF-8.
+      if (source === disk) {
+        try {
+          statSync(path);
+        } catch (error) {
+          // A name with this mark lost bytes on its way, so what it stood for may exist.
+          if (passing(error) || path.includes('\uFFFD')) this.#refuse(path);
+          return undefined;
+        }
+      }
       try {
-        const source = this.#from(path);
         const real = source.real(path);
         if (this.#allowed(real) || this.#isParent(real)) {
           const stats = source.stat(path, real);
@@ -392,7 +391,8 @@ export class SourceSnapshot {
           return stats && { real, ...stats };
         }
       } catch (error) {
-        if (passing(error) || opens(path, error)) this.#refuse(path);
+        // What the kernel found but cannot be named is refused. A saved source has no such path.
+        if (source === disk) this.#refuse(path);
         return undefined;
       }
     }
