@@ -376,3 +376,15 @@ test("a run target whose status does not fit its reason code is an internal erro
     is(runDecision([target]), "TOOL_ERROR", "INTERNAL_ERROR");
   }
 });
+
+// Java can run out of memory after the result file is written. The receipt allows PROVED with exit code 0 only.
+test("a success from a runner that did not end with exit code 0 is inconsistent", () => {
+  const ended = (program: { run: RunnerRun; members: string[] }, exitCode: number | null) =>
+    ({ ...program, run: { ...program.run, exitCode } });
+  for (const exitCode of [3, 1, null]) {
+    is(decide(facts({ main: ended(main("success"), exitCode) })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+    assert.equal(readPrecondition(ended(pre("success"), exitCode)).kind, "tool_error");
+  }
+  // Exit code 3 takes nothing from a result that claims no proof.
+  is(decide(facts({ main: ended(main("verification_failure", [rejected]), 3) })), "NOT_PROVED", "OBLIGATION_REJECTED");
+});
