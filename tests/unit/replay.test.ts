@@ -307,6 +307,10 @@ test("a recorded witness is tried first", LIMIT, async () => {
   const stand = container();
   await replay({ run: stand.run, recorded: [big(33n)], counterexamples: [{ v0_x: "5" }, { v0_x: "33" }] });
   assert.deepEqual(values(stand.calls[0]!).slice(0, 2), [33n, 5n]);
+  assert.equal(values(stand.calls[0]!).filter((value) => value === 33n).length, 1);
+  // A bundle can come from another person: a recorded witness must satisfy the preconditions too.
+  await replay({ run: stand.run, recorded: [big(-3n)] });
+  assert.ok(!values(stand.calls[1]!).includes(-3n));
 });
 
 // A signal handler runs from the event loop, as an immediate does.
