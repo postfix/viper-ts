@@ -38,6 +38,7 @@ export interface VerifyOptions {
   configPath?: string;
   compiler?: string;
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
+  replay?: typeof replayTarget;
   skipProjectCompiler?: boolean;
 }
 
@@ -425,7 +426,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     const available = await container();
     const replayFolder = join(folder, "replay");
     await mkdir(replayFolder);
-    const report = await replayTarget({
+    const report = await (options.replay ?? replayTarget)({
       fn: ir,
       target: found,
       counterexamples: proof.counterexamples,
@@ -433,6 +434,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
       witness: search.nonVacuity.witness,
       userInputs,
       folder: replayFolder,
+      analysisLimitMs: project.analysisLeftMs(),
       compiler: options.compiler,
       ...("run" in available && { run: available.run }),
     });

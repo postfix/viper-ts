@@ -377,6 +377,21 @@ test("a rejected obligation without a container program is NOT_PROVED, with repl
   assert.ok(!bundle!.files.has("targets/0/replay.json"));
 });
 
+test("replay gets only the analysis time that the run has left", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ ensures: ["result > 0n"] }] });
+  const given: (number | undefined)[] = [];
+  await run({
+    ...s.options,
+    runner: refusing,
+    replay: async ({ analysisLimitMs }) => {
+      given.push(analysisLimitMs);
+      return { replay: { status: "unavailable" } };
+    },
+  });
+  const [left] = given;
+  assert.ok(left !== undefined && left > 0 && left < 600_000, `analysisLimitMs ${left}`);
+});
+
 test("a failing input found by replay gives VIOLATION and replay.json", LIMIT, async (t) => {
   const s = withEngine(t);
   const { output, exitCode, receipt, bundle } = await run({ ...s.options, runner: refusing });
