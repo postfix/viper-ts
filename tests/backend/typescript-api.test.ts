@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -447,47 +447,68 @@ async function start(api: API): Promise<number> {
   return pid;
 }
 
-function state(promise: Promise<unknown>): { value: string } {
-  const result = { value: "pending" };
-  promise.then(() => (result.value = "resolved"), (error: Error) => (result.value = error.message));
-  return result;
+// No time limits here: a slow machine must not turn a wait into a failure.
+async function gone(pid: number): Promise<void> {
+  while (existsSync(`/proc/${pid}`)) await sleep(25);
 }
 
-async function gone(pid: number): Promise<boolean> {
-  for (let i = 0; i < 200 && existsSync(`/proc/${pid}`); i++) await sleep(25);
-  return !existsSync(`/proc/${pid}`);
+/** Stops the process, so that it cannot answer a request sent afterwards. */
+async function stop(pid: number): Promise<void> {
+  process.kill(pid, "SIGSTOP");
+  const stopped = () => readdirSync(`/proc/${pid}/task`)
+    .every((task) => readFileSync(`/proc/${pid}/task/${task}/stat`, "utf8").includes(") T "));
+  while (!stopped()) await sleep(1);
 }
 
-test("a compiler that exits at once fails the request", async (t) => {
-  const dir = folder(t, { compiler: "#!/bin/sh\nexit 1\n" });
-  chmodSync(join(dir, "compiler"), 0o755);
+function kill(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // Already gone.
+  }
+}
+
+test("a compiler that exits at once fails the request, at the latest when the client is closed", async (t) => {
+  const dir = folder(t);
+  const started = join(dir, "started");
+  writeFileSync(join(dir, "compiler"), `#!/bin/sh\n: > '${started}'\nexit 1\n`, { mode: 0o755 });
   const api = new API({ cwd: dir, tsserverPath: join(dir, "compiler") });
-  t.after(() => api.close());
-  await assert.rejects(api.createSnapshot(), Error);
+  const request = api.createSnapshot().then(() => "resolved", () => "rejected");
+  while (!existsSync(started)) await sleep(25);
+  // Whether the request fails by itself depends on whether it was written before
+  // or after the exit, so only close() is certain to end it.
+  await api.close().catch(() => {});
+  assert.equal(await request, "rejected");
 });
 
 test("a compiler that dies during a request leaves it pending until the client is closed", async (t) => {
-  const dir = folder(t, { "big.ts": bigSource });
+  const dir = folder(t, { "a.ts": "export {};\n" });
   const api = new API({ cwd: dir, runExternalCode: false });
   const pid = await start(api);
-  const request = state(api.createProgram([join(dir, "big.ts")], {}));
-  await sleep(100);
-  assert.equal(request.value, "pending");
+  t.after(() => kill(pid));
+  await stop(pid);
+  let outcome = "pending";
+  const request = api.createProgram([join(dir, "a.ts")], {})
+    .then(() => (outcome = "resolved"), (error: Error) => (outcome = error.message));
+  // The request is written in a setImmediate queued from a microtask. A kill
+  // before the write would reject it with EPIPE.
+  await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
   process.kill(pid, "SIGKILL");
+  await gone(pid);
+  // No rejection and no event: only the caller's time limit ends the wait. A
+  // slow machine cannot fail this, since it asserts that nothing happens.
   await sleep(1000);
-  // No rejection and no event: only the caller's time limit ends the wait.
-  assert.equal(request.value, "pending");
+  assert.equal(outcome, "pending");
   // close() itself rejects here, and it still settles the pending request.
   await assert.rejects(api.close(), /Connection is closed/);
-  await sleep(0);
-  assert.match(request.value, /connection got disposed/);
+  assert.match(await request, /connection got disposed/);
 });
 
 test("after the compiler died while idle, requests and close() reject", async (t) => {
   const api = new API({ cwd: folder(t), runExternalCode: false });
   const pid = await start(api);
   process.kill(pid, "SIGKILL");
-  assert.equal(await gone(pid), true);
+  await gone(pid);
   await assert.rejects(api.createSnapshot(), /Connection is closed/);
   await assert.rejects(api.close(), /Connection is closed/);
 });
@@ -496,19 +517,22 @@ test("SIGTERM is handled during an analysis, and closing the client ends the com
   const dir = folder(t, { "big.ts": bigSource, "empty.ts": "export {};\n" });
   const script = fileURLToPath(new URL("./fixtures/typescript/interrupt.ts", import.meta.url));
   const child = spawn(process.execPath, [script, dir], { stdio: ["ignore", "pipe", "inherit"] });
-  t.after(() => child.kill("SIGKILL"));
   let output = "";
-  const started = new Promise<void>((resolve) => child.stdout.on("data", (data) => {
-    output += data;
-    if (output.includes("compiler")) resolve();
-  }));
+  const compiler = () => Number(/^compiler (\d+)\n/.exec(output)?.[1]);
+  t.after(() => {
+    child.kill("SIGKILL");
+    if (compiler()) kill(compiler());
+  });
   const exit = new Promise<number | null>((resolve) => child.on("close", resolve));
-  await started;
-  await sleep(200);
+  const sent = new Promise<void>((resolve) => child.stdout.on("data", (data) => {
+    output += data;
+    if (output.includes("sent\n")) resolve();
+  }));
+  await Promise.race([sent, exit]);
   child.kill("SIGTERM");
-  assert.equal(await exit, 143);
-  const [, pid] = /^compiler (\d+)\n/.exec(output)!;
-  // The handler ran while the analysis was still going.
-  assert.equal(output, `compiler ${pid}\nsignal\n`);
-  assert.equal(await gone(Number(pid)), true);
+  assert.equal(await exit, 143, output);
+  // The handler ran while the request was unanswered. The analysis may finish
+  // while the client closes, after the handler.
+  assert.ok(output.startsWith(`compiler ${compiler()}\nsent\nsignal\n`), output);
+  await gone(compiler());
 });
