@@ -6,7 +6,8 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { openProject, ProjectError, type OpenOptions, type OpenProject } from "../../src/frontend/project.ts";
+import { API } from "typescript/async";
+import { openProject, ProjectError, watched, type OpenOptions, type OpenProject } from "../../src/frontend/project.ts";
 import { sha256 } from "../../src/hash.ts";
 
 // Each test starts a compiler, which on a busy machine takes long.
@@ -205,11 +206,13 @@ test("TARGET_NOT_FOUND: no file, not in the project, or not exactly one top-leve
       "function twice(x: bigint): void;",
       "function twice(x: boolean): void;",
       "function twice(x: bigint | boolean) {}",
+      "function merged() {}",
+      "namespace merged { export const k = 1n; }",
     ].join("\n"),
     "other.ts": f("g"),
   });
   const project = await open(t, p.at("tsconfig.json"));
-  const cases = [["a.ts", "none"], ["a.ts", "nested"], ["a.ts", "inner"], ["a.ts", "arrow"], ["a.ts", "twice"],
+  const cases = [["a.ts", "none"], ["a.ts", "nested"], ["a.ts", "inner"], ["a.ts", "arrow"], ["a.ts", "twice"], ["a.ts", "merged"],
     ["none.ts", "f"], ["other.ts", "g"], [".", "f"]] as const;
   for (const [file, symbol] of cases) {
     await assert.rejects(project.target(file, symbol), rejected("TARGET_NOT_FOUND"), `${file} ${symbol}`);
@@ -232,9 +235,10 @@ test("a .js, .tsx or .d.ts target is unsupported syntax and keeps its position",
     "a.js": "export function js(x) { return x; }\n",
     "b.tsx": f("tsx"),
     "c.d.ts": "export declare function dts(x: bigint): bigint;\n",
+    "d.d.mts": "export declare function dmts(x: bigint): bigint;\n",
   });
   const project = await open(t, p.at("tsconfig.json"));
-  for (const [file, symbol] of [["a.js", "js"], ["b.tsx", "tsx"], ["c.d.ts", "dts"]] as const) {
+  for (const [file, symbol] of [["a.js", "js"], ["b.tsx", "tsx"], ["c.d.ts", "dts"], ["d.d.mts", "dmts"]] as const) {
     await assert.rejects(project.target(file, symbol), (error: ProjectError) => {
       assert.equal(error.reasonCode, "UNSUPPORTED_SYNTAX", file);
       assert.equal(error.found!.span.file, file);
@@ -446,4 +450,29 @@ test("diagnostics list the paths that the compiler was refused, also with an err
     assert.ok(error.diagnostics.some((d) => d.span === null && d.message.includes("outside the project") && d.message.endsWith("other.ts")));
     return true;
   });
+});
+
+test("watched: a client of another step gets the same watch, and is closed afterwards", LIMIT, async (t) => {
+  const p = folder(t, {});
+  const before = new Set(children());
+  const started: number[] = [];
+  const api = new API({ cwd: p.at("."), runExternalCode: false });
+  const result = await watched(api, async () => {
+    await api.createSnapshot();
+    started.push(...children().filter((child) => !before.has(child)));
+    return 7;
+  });
+  assert.equal(result, 7);
+  assert.equal(started.length, 1);
+  await gone(t, started[0]!);
+
+  const hangs = standIn(t, p, "exec sleep 1000");
+  const stuck = new API({ cwd: p.at("."), tsserverPath: hangs.script });
+  await assert.rejects(watched(stuck, () => stuck.createSnapshot(), 5_000), rejected("COMPILER_FAILED", /time/));
+  if (hangs.pid() !== undefined) await gone(t, hangs.pid()!);
+
+  // A refusal of the step itself is not a failure of the compiler.
+  const own = Object.assign(new Error("a bad clause"), { reasonCode: "INVALID_CONTRACT" });
+  const other = new API({ cwd: p.at("."), runExternalCode: false });
+  await assert.rejects(watched(other, async () => { throw own; }), (error) => error === own);
 });

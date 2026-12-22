@@ -77,7 +77,8 @@ export interface OpenProject {
 
 export interface OpenOptions {
   projectFile: string;
-  // The approved TypeScript. "skip" is for reproduce, whose saved source has no typescript package.
+  // The approved TypeScript. "skip" is only for reproduce, whose saved source has no typescript
+  // package. The command line of verify must never be able to reach it.
   projectCompiler: Pin | "skip";
   // The compiler program and the analysis time limit. Only tests pass others.
   compiler?: string;
@@ -197,6 +198,8 @@ interface Client {
 const isFault = (error: unknown) => error instanceof TypeError || error instanceof ReferenceError
   || error instanceof RangeError || error instanceof SyntaxError;
 
+const hasReason = (error: unknown) => error instanceof Error && "reasonCode" in error;
+
 // A compiler that has died during a request never answers it, so each use of the compiler waits
 // for its process and for the time limit too. Only the time inside run() counts.
 function watch(api: API, limitMs: number) {
@@ -235,7 +238,8 @@ function watch(api: API, limitMs: number) {
     } catch (error) {
       if (isInterrupted()) return never();
       if (error instanceof SnapshotError) throw new ProjectError(error.reasonCode, error.message);
-      if (error instanceof ProjectError || (isFault(error) && !ended())) throw error;
+      // A refusal by the work itself, or a fault of Viper-TS.
+      if (error instanceof ProjectError || ((isFault(error) || hasReason(error)) && !ended())) throw error;
       throw fail(ended() ? "the compiler process ended" : (error as Error).message);
     } finally {
       clearTimeout(timer);
@@ -249,6 +253,18 @@ function watch(api: API, limitMs: number) {
     await stop();
   };
   return { run, close };
+}
+
+// The same watch for a client that another step starts, such as the one that parses the clauses:
+// COMPILER_FAILED when the compiler dies or the limit passes. The client is closed afterwards.
+// An error that carries its own reasonCode passes through.
+export async function watched<T>(api: API, work: () => Promise<T>, limitMs = ANALYSIS_LIMIT_MS): Promise<T> {
+  const compiler = watch(api, limitMs);
+  try {
+    return await compiler.run(work);
+  } finally {
+    await compiler.close();
+  }
 }
 
 // Nothing when a recorded path has a line feed: such a bundle has no source.
@@ -349,8 +365,11 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     const found = source.statements.filter((statement): statement is FunctionDeclaration =>
       statement.kind === SyntaxKind.FunctionDeclaration && (statement as FunctionDeclaration).name?.text === symbol);
     const node = found[0];
-    if (node === undefined || found.length > 1) {
-      throw missing(`${found.length} function declarations named ${symbol} at its top level`);
+    // A namespace or class of the same name merges with the function: no part stands for the whole.
+    const merged = source.statements.some((statement) => (statement.kind === SyntaxKind.ModuleDeclaration
+      || statement.kind === SyntaxKind.ClassDeclaration) && (statement as { name?: { text?: string } }).name?.text === symbol);
+    if (node === undefined || found.length > 1 || merged) {
+      throw missing(`not exactly one declaration, a function, named ${symbol} at its top level`);
     }
     // Saved under the contract's name too, which the receipt records.
     files.readFile(path);
