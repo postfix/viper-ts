@@ -583,7 +583,7 @@ For each `bigint` parameter the order is literals from `requires`, literals from
 
 #### Replay eligibility
 
-Replay runs only if the target is exported, its file contains only function declarations, type declarations, `import type` declarations and export lists without `from`, and the compiled JavaScript contains no import. In any other file, code could run at load time, so replay is `unavailable`. A target counts as exported when it has `export` or is in an export list of its own file. The harness uses the first exported name, which `as` can change.
+Replay runs only if the target is exported, its file contains only function declarations, type declarations, `import type` declarations and export lists without `from`, and the compiled JavaScript contains no import. In any other file, code could run at load time, so replay is `unavailable`. A target counts as exported when it has `export` or is in an export list of its own file. The harness uses the first exported name, which `as` can change. That name comes from the syntax tree of the source file, and a file with `import(...)` or `import.meta` anywhere is not eligible. The compiled JavaScript is checked only for an import or load-time code that the compiler itself added. It is never used to choose the function: in a trial, valid JavaScript such as `a < b > /re/` was read as a call with type arguments, and text inside the regular expression then looked like an export of another function.
 
 ### Interfaces
 
