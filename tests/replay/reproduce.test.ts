@@ -226,7 +226,7 @@ test("a match needs the saved witness file, or a witness that Silicon found", LI
   assert.ok(files.has("witnesses.json") && files.has("targets/1/precondition.vpr"));
 });
 
-test("projects of other shapes repeat", { ...LIMIT, concurrency: true }, async (t) => {
+test("projects of other shapes repeat", { ...LIMIT, concurrency: 2 }, async (t) => {
   await t.test("a configuration with another name next to tsconfig.json", async (t) => {
     const s = setup(t, { files: { "tsconfig.json": "{ broken", "tsconfig.build.json": "{}" }, projectFile: "tsconfig.build.json" });
     await roundTrip(s, "PROVED");
