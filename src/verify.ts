@@ -1,8 +1,8 @@
 // Runs the steps of `verify` in the design's order and writes the receipt and the bundle.
 import { randomUUID } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { constants, lstatSync, realpathSync } from "node:fs";
+import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runRunner, type RunnerInput, type RunnerRun } from "./backend/runner.ts";
 import { decide, readMainProof, runDecision, statusOf, type Decision, type ProgramRun } from "./decision.ts";
@@ -129,21 +129,54 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
   return conclude(options, gathered, failure);
 }
 
-async function readInput(path: string, reasonCode: ReasonCode): Promise<Buffer> {
+// Whether opening the path looks something up in the folder while the file itself is elsewhere.
+function leavesProject(path: string, root: string): boolean {
+  const inside = (one: string) => one === root || one.startsWith(join(root, sep));
+  const parts = path.split("/");
+  // The system resolves each beginning of the path as it does when it opens it, also a ".." after a link.
+  const passes = parts.slice(1).some((_, i) => inside(realpathSync.native(parts.slice(0, i + 2).join("/"))));
+  return passes && !inside(realpathSync.native(path));
+}
+
+// An input file goes into the bundle as it is. A project must not be able to choose a private file of the
+// user for it, so the file must not be a link, and a way through the project must end in the project.
+async function readInput(path: string, projectRoot: string | undefined, reasonCode: ReasonCode): Promise<Buffer> {
   const tooLarge = () => new Refusal("INPUT_TOO_LARGE", `${path} is larger than ${MAX_INPUT_BYTES} bytes`);
-  let bytes;
+  // Not resolve(), which would drop a ".." together with the link before it. Only the leading ones are taken
+  // from the current folder, which is a real path: they look nothing up in the folder that they leave.
+  let base = process.cwd();
+  let rest = path;
+  for (; rest.startsWith("../"); rest = rest.slice(3)) base = dirname(base);
+  const absolute = isAbsolute(path) ? path : join(base, "/") + rest;
+  let file;
   try {
-    // Checked before the read: a pipe or a device would never end.
-    const found = await stat(path);
+    if (projectRoot !== undefined && leavesProject(absolute, projectRoot)) {
+      throw new Error("it leads through the project to a file outside");
+    }
+    // Without O_NONBLOCK, opening a pipe waits for a writer.
+    file = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const found = await file.stat();
     if (!found.isFile()) throw new Error("not a file");
     if (found.size > MAX_INPUT_BYTES) throw tooLarge();
-    bytes = await readFile(path);
+    const bytes = await file.readFile();
+    if (bytes.length > MAX_INPUT_BYTES) throw tooLarge();
+    return bytes;
   } catch (error) {
     if (error instanceof Refusal) throw error;
-    throw new Refusal(reasonCode, `${path} cannot be read: ${(error as Error).message}`);
+    const { code, message } = error as NodeJS.ErrnoException;
+    throw new Refusal(reasonCode, `${path} cannot be read: ${code === "ELOOP" ? "it is a link" : message}`);
+  } finally {
+    await file?.close();
   }
-  if (bytes.length > MAX_INPUT_BYTES) throw tooLarge();
-  return bytes;
+}
+
+// The real project folder. Undefined when there is none: openProject reports that in its turn.
+function projectRootOf(projectFile: string): string | undefined {
+  try {
+    return realpathSync.native(dirname(resolve(projectFile)));
+  } catch {
+    return undefined;
+  }
 }
 
 interface Tools {
@@ -158,13 +191,7 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
   gathered.toolchain = toolchainUsed({ semanticsDigest });
   const lock = loadLockFile(options.lockPath);
   gathered.toolchain = toolchainUsed({ lock, semanticsDigest });
-  let root;
-  try {
-    root = realpathSync(dirname(resolve(options.projectFile)));
-  } catch {
-    // There is no project folder to hold a tool. openProject reports it in its turn.
-  }
-  const config = loadHostConfig(options.configPath ?? hostConfigPath(options.host), root);
+  const config = loadHostConfig(options.configPath ?? hostConfigPath(options.host), projectRootOf(options.projectFile));
   const found = await checkTools(lock, config);
   gathered.toolchain = toolchainUsed({ lock, tools: found, semanticsDigest });
   requireTools(found);
@@ -195,7 +222,8 @@ async function steps(options: VerifyOptions, work: string, gathered: Gathered): 
   const { files, targets } = gathered;
   const { lock, tools, container } = await checkToolchain(options, gathered);
 
-  const contractBytes = await readInput(options.contracts, "INVALID_CONTRACT");
+  const root = projectRootOf(options.projectFile);
+  const contractBytes = await readInput(options.contracts, root, "INVALID_CONTRACT");
   files.set("contracts.json", contractBytes);
   gathered.contractDigest = sha256(contractBytes);
   const contracts = await readContracts(contractBytes);
@@ -206,7 +234,7 @@ async function steps(options: VerifyOptions, work: string, gathered: Gathered): 
 
   let witnesses: Value[][][] = contracts.map(() => []);
   if (options.witnesses !== undefined) {
-    const bytes = await readInput(options.witnesses, "INVALID_WITNESS_FILE");
+    const bytes = await readInput(options.witnesses, root, "INVALID_WITNESS_FILE");
     files.set("witnesses.json", bytes);
     witnesses = await readWitnesses(bytes, contracts);
   }

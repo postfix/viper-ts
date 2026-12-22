@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -202,6 +202,52 @@ test("a contract file that cannot be read, or breaks its format or size", LIMIT,
   result = await run({ ...s.options, out: s.at("out/large") });
   ended(result, "INPUT_ERROR", "INPUT_TOO_LARGE", 0);
   assert.ok(!result.bundle!.files.has("contracts.json"));
+});
+
+for (const [option, reasonCode] of [["contracts", "INVALID_CONTRACT"], ["witnesses", "INVALID_WITNESS_FILE"]] as const) {
+  test(`${option}: a link, a pipe and a way through the project to a file outside are refused unread`, LIMIT, async (t) => {
+    const s = setup(t);
+    s.write("private/secret.json", "TOP-SECRET-TEXT");
+    symlinkSync(s.at("private/secret.json"), s.at("app/link.json"));
+    symlinkSync(s.at("private"), s.at("app/folder"));
+    // A way that only passes through the project.
+    symlinkSync(s.at("app"), s.at("alias"));
+    execFileSync("mkfifo", [s.at("app/pipe.json")]);
+    const paths = ["app/link.json", "app/folder/secret.json", "alias/folder/secret.json", "app/src/../folder/secret.json", "app/pipe.json"];
+    for (const [i, path] of paths.entries()) {
+      const out = s.at(`out/${i}`);
+      const result = await run({ ...s.options, [option]: `${s.dir}/${path}`, out });
+      assert.deepEqual([result.output.status, result.output.reasonCode], ["INPUT_ERROR", reasonCode], path);
+      assert.ok(!result.bundle!.files.has(`${option}.json`), path);
+      const written = [JSON.stringify(result.output), JSON.stringify(result.receipt), ...[...result.bundle!.files.values()].map(String)];
+      assert.doesNotMatch(written.join(), /TOP-SECRET/, path);
+    }
+  });
+}
+
+test("a relative path is judged from the current folder, also inside the project", LIMIT, async (t) => {
+  const s = setup(t);
+  s.write("elsewhere/contracts.json", readFileSync(s.options.contracts, "utf8"));
+  s.write("private/secret.json", "TOP-SECRET-TEXT");
+  symlinkSync(s.at("private"), s.at("app/folder"));
+  const before = process.cwd();
+  t.after(() => process.chdir(before));
+  process.chdir(s.at("app"));
+  const through = await run({ ...s.options, contracts: "folder/secret.json" });
+  assert.equal(through.output.reasonCode, "INVALID_CONTRACT");
+  assert.ok(!through.bundle!.files.has("contracts.json"));
+  const above = await run({ ...s.options, contracts: "../elsewhere/contracts.json", out: s.at("out/above") });
+  assert.equal(above.output.status, "PROVED");
+});
+
+test("input files outside the project, and links that stay inside it, work", LIMIT, async (t) => {
+  const s = setup(t);
+  const contracts = s.write("elsewhere/contracts.json", readFileSync(s.options.contracts, "utf8"));
+  assert.equal((await run({ ...s.options, contracts })).output.status, "PROVED");
+  mkdirSync(s.at("app/in"));
+  symlinkSync(s.at("app/in"), s.at("app/inner"));
+  s.write("app/in/contracts.json", readFileSync(contracts, "utf8"));
+  assert.equal((await run({ ...s.options, contracts: s.at("app/inner/contracts.json"), out: s.at("out/inner") })).output.status, "PROVED");
 });
 
 test("a witness file that is missing or wrong ends the run, after the contracts", LIMIT, async (t) => {
