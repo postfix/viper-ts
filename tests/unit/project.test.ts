@@ -1231,3 +1231,19 @@ test("the folders above the project are replaced only where a path begins", LIMI
     throw new Error(`"${root}" "${root}/a.ts" "${sibling}" x${root}/n.ts .${root}`);
   }), { message: `TypeScript failed: "." "a.ts" "../a+b (1).bak/x" x${root}/n.ts .${root}` });
 });
+
+test("a commonjs package.json that is a link outside does not let the walk pass on to the next one", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ module: "esnext" }, { files: ["src/i.ts"] }),
+    "package.json": '{"type":"module"}',
+    "node_modules/p/i.ts": f("i"),
+    "../p.json": '{"name":"p","type":"commonjs"}',
+  });
+  p.link("node_modules/p/package.json", "../../../p.json");
+  p.link("src/i.ts", "../node_modules/p/i.ts");
+  await assert.rejects(async () => {
+    const project = await open(t, p.at("tsconfig.json"));
+    await project.target("src/i.ts", "i");
+    project.snapshot.verifyUnchanged();
+  }, { reasonCode: "INVALID_PROJECT" });
+});
