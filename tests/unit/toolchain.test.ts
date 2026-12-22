@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { test, type TestContext } from "node:test";
 import { loadSchema } from "../../src/json.ts";
 import {
@@ -416,6 +416,41 @@ test("installedPrograms names the installed TypeScript packages and the running 
     typescriptPlatform: join(modules, "@typescript/typescript-linux-x64"),
     node: process.execPath,
   });
+});
+
+// A layout with links, as pnpm makes it: the program sees a link to a package in a
+// store. TypeScript itself looks for its platform package beside the real folder first.
+function linked(t: TestContext) {
+  const s = installation(t);
+  const manifest = (name: string) => JSON.stringify({ name, version: "7.1.2" });
+  const platform = "@typescript/typescript-linux-x64";
+  s.write("app/store/typescript/node_modules/typescript/package.json", manifest("typescript"));
+  s.write(`app/store/typescript/node_modules/${platform}/package.json`, manifest(platform));
+  s.write(`app/store/typescript/node_modules/${platform}/lib/tsc`, "tsc");
+  mkdirSync(s.at("app/node_modules"));
+  symlinkSync(s.at("app/store/typescript/node_modules/typescript"), s.at("app/node_modules/typescript"));
+  s.lock.tools.typescript.sha256 = digest(
+    [`${platform}/lib/tsc`, "tsc"], [`${platform}/package.json`, manifest(platform)],
+    ["typescript/package.json", manifest("typescript")],
+  );
+  const check = async () => {
+    const installed = installedPrograms(pathToFileURL(s.at("app/main.js")));
+    return (await checkTools(s.lock, s.config, installed))[0]!.state;
+  };
+  return { ...s, platform, manifest, check };
+}
+
+test("installedPrograms finds the platform package beside the real TypeScript folder", async (t) => {
+  assert.equal(await linked(t).check(), "ok");
+});
+
+test("installedPrograms takes the platform package that TypeScript runs, not another copy", async (t) => {
+  const s = linked(t);
+  // The approved copy where a search from the link would end, and a changed one that runs.
+  s.write(`app/node_modules/${s.platform}/package.json`, s.manifest(s.platform));
+  s.write(`app/node_modules/${s.platform}/lib/tsc`, "tsc");
+  s.write(`app/store/typescript/node_modules/${s.platform}/lib/tsc`, "changed");
+  assert.equal(await s.check(), "mismatch");
 });
 
 test("LOCK_PATH is the lock file of this package", () => {

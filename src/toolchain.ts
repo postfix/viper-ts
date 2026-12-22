@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { createReadStream, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { lstat, opendir, readlink, realpath, stat } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { findPackageJSON } from "node:module";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { fileListDigest, sha256 } from "./hash.ts";
 import { loadSchema, parseJson } from "./json.ts";
 import { run, type HostEnvironment } from "./process.ts";
@@ -147,18 +147,21 @@ export interface Installed {
 const PLATFORM_PACKAGE = "@typescript/typescript-linux-x64";
 
 // The TypeScript packages that this process itself loads, and the Node that runs it.
-export function installedPrograms(): Installed {
-  const find = (from: string, name: string) => {
+// Only tests pass `from`: every caller in the program uses its own location.
+export function installedPrograms(from: string | URL = import.meta.url): Installed {
+  // The rules of import, which do not search NODE_PATH. The real path, as TypeScript
+  // searches for its platform package from the real folder of its own.
+  const find = (from: string | URL, name: string) => {
     try {
-      return createRequire(from).resolve(`${name}/package.json`);
+      return realpathSync(findPackageJSON(name, from)!);
     } catch {
       return "/nonexistent/package.json";
     }
   };
-  const typescript = find(import.meta.url, "typescript");
+  const typescript = find(from, "typescript");
   return {
     typescript: dirname(typescript),
-    typescriptPlatform: dirname(find(typescript, PLATFORM_PACKAGE)),
+    typescriptPlatform: dirname(find(pathToFileURL(typescript), PLATFORM_PACKAGE)),
     node: process.execPath,
   };
 }
