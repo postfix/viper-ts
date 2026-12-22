@@ -209,8 +209,9 @@ Only the proof time is a setting.
 - The names, not the contents, of other files in folders that the compiler listed, such as `.env`.
 - The names of folders above the project, when the compiler found something there.
 - Your contracts, witness inputs and the inputs that were run.
+- Full paths of your computer, including your user name. `targets/<n>/runner-result.json`, `precondition-result.json` and the logs are the unchanged output of the tools and can hold them.
 
-Messages and paths in a receipt name your home folder as `~`, not by its name.
+In the receipt (`receipt.json`), messages and paths write your home folder as `~`.
 
 Removing files from a bundle makes `reproduce` refuse it.
 
