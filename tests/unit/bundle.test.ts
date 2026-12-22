@@ -586,6 +586,8 @@ test("writeBundle and readBundle accept paths exactly at the limits and refuse o
     ["a long link target", withPaths({ links: [{ path: "x", target: `${long}b` }] })],
     ["a projectPath of 101 parts", withPaths({}, deep("p", 101))],
     ["a folder of 250 bytes in projectPath", withPaths({}, "é".repeat(125))],
+    // 17 folders of 248 bytes: within the limits for parts and folders, over that of a path.
+    ["a projectPath of 4,232 bytes", withPaths({}, Array.from({ length: 17 }, () => "é".repeat(124)).join("/"))],
   ];
   for (const [name, input] of at) {
     const out = join(folder(), "run");

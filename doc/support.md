@@ -52,7 +52,7 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 |---|---|
 | `check-env` | Says whether the tools are installed and match the pinned versions. |
 | `verify --project <tsconfig.json> --contracts <file> --out <folder>` | Checks the targets. Optional: `--witnesses <file>`, `--timeout-ms <n>`. `--out` must not exist yet. |
-| `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), `mismatch` (1) or `undecided` (2: the difference comes from this computer). |
+| `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), `mismatch` (1) or `undecided` (2: neither confirmed nor refuted). |
 
 ### Checking someone else's result
 
@@ -65,6 +65,8 @@ The bundle sets the proof time, up to an hour for each solver run. To stop soone
 If the compiler crashes, it can write unescaped text to the terminal. Only standard output and the exit code give the result. For a bundle or project that you do not trust, send standard error to a file (`2>errors.txt`) and do not print that file directly to the terminal.
 
 A project whose `tsconfig.json` names its own folders by absolute paths can be verified, but `reproduce` reports a difference for it. Use relative paths. `reproduce` also reports a difference for a run in which a contract names a link to a file outside the project (`PATH_NOT_ALLOWED`), because the bundle does not record that link.
+
+`undecided` does not confirm the result. Treat it as unproven. It can come from this computer, for example when a proof runs out of time or a tool differs, but the sender can also cause it, for example with a very short time limit or a changed tool hash in the receipt. When the output names `resource_limit`, try again with a longer `--timeout-ms`.
 
 ## What is supported
 
