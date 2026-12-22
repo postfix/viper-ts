@@ -3,6 +3,7 @@
 // file imports no module that reaches it. Those are loaded with analysis.ts, after requireTools.
 import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { mkdtemp } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,9 +68,25 @@ interface Failure {
   diagnostics: Diagnostic[];
 }
 
+// A message goes into the receipt, which is made to be passed on: the home folder is written as ~, so that
+// the user still finds a file there.
+function withoutHome(text: string, home: string): string {
+  let shortened = text;
+  // As given, and as it is when its links are followed. "/" as a home folder would replace every separator.
+  for (const folder of [home, projectRootOf(join(home, "x"))]) {
+    if (folder !== undefined && folder.length > 1) shortened = shortened.split(join(folder, "/")).join("~/");
+  }
+  return shortened;
+}
+
 // An error that carries a reason code is recognised by it, not by its class: the classes come with
 // modules that this file must not import.
-function failureOf(error: unknown): Failure {
+function failureOf(error: unknown, home: string): Failure {
+  const { reasonCode, diagnostics } = describe(error);
+  return { reasonCode, diagnostics: diagnostics.map((one) => ({ ...one, message: withoutHome(one.message, home) })) };
+}
+
+function describe(error: unknown): Failure {
   const { reasonCode, message, diagnostics } = (error ?? {}) as { reasonCode?: ReasonCode; message: string; diagnostics?: Diagnostic[] };
   if (typeof reasonCode === "string" && typeof statusOf(reasonCode) === "string") {
     return { reasonCode, diagnostics: diagnostics ?? [{ message, span: null }] };
@@ -80,6 +97,8 @@ function failureOf(error: unknown): Failure {
   const text = `Viper-TS failed, which says nothing about the code. ${what}`;
   return { reasonCode: "INTERNAL_ERROR", diagnostics: [{ message: text, span: null }] };
 }
+
+const homeOf = ({ host }: VerifyOptions) => host.HOME || homedir();
 
 function exists(path: string): boolean {
   try {
@@ -121,7 +140,7 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
     const { analyse } = await import("./analysis.ts");
     await analyse(options, work, gathered, checked);
   } catch (error) {
-    failure = failureOf(error);
+    failure = failureOf(error, homeOf(options));
     // A project that could not be opened brings what it had read.
     gathered.record ??= (error as { record?: ProjectRecord }).record;
   } finally {
@@ -131,8 +150,8 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
   return conclude(options, gathered, failure);
 }
 
-// The real project folder. Undefined when there is none: openProject reports that in its turn.
-function projectRootOf(projectFile: string): string | undefined {
+// The real folder of the file, such as the project folder. Undefined when there is none: openProject reports that in its turn.
+export function projectRootOf(projectFile: string): string | undefined {
   try {
     return realpathSync.native(dirname(resolve(projectFile)));
   } catch {
@@ -241,7 +260,7 @@ async function conclude(options: VerifyOptions, gathered: Gathered, failure: Fai
       targets: gathered.targets.map(({ target: { relativePath, symbol } }) =>
         ({ target: { relativePath, symbol }, status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] })),
     };
-    const internal = failureOf(error);
+    const internal = failureOf(error, homeOf(options));
     try {
       return await write(options, bare, internal);
     } catch {

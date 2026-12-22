@@ -10,11 +10,12 @@ import {
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
 import { brokenClause, isDivisionByZero } from "../evaluate.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
+import { sha256 } from "../hash.ts";
 import type { FunctionIr } from "../lower/ir.ts";
 import type { Outcome, ReplayRequest, ReplayResult } from "./container.ts";
 import { readCounterexample } from "./model.ts";
 import type { Replay, Value } from "./receipt.ts";
-import { candidates, satisfiesInTurns } from "./witness.ts";
+import { candidates, inputText, isTooLarge, satisfiesInTurns } from "./witness.ts";
 
 type Eligibility = { exportName: string } | { reason: string };
 
@@ -100,6 +101,9 @@ export interface CheckOptions {
   compiler?: string;
 }
 
+// The checks below walk the whole file on the main thread without a pause, and at this length they take seconds.
+const MAX_FILE_LENGTH = 1024 * 1024;
+
 // Whether loading the target's file runs no code of the project, and how the harness can call the target.
 // The source tree, from which the compiler writes the JavaScript, decides what the project wrote and which
 // name the target has. A compiler that fails gives a ProjectError with COMPILER_FAILED.
@@ -107,7 +111,8 @@ export async function eligibility(
   { node, javascript, symbol }: Pick<ProjectTarget, "node" | "javascript" | "symbol">,
   options: CheckOptions = {},
 ): Promise<Eligibility> {
-  const { statements } = node.getSourceFile();
+  const { statements, text } = node.getSourceFile();
+  if (text.length > MAX_FILE_LENGTH) return { reason: "the file is longer than 1,048,576 UTF-16 units" };
   if (!statements.every(loadsNothing)) return { reason: "the file has more than functions and types" };
   // An `import type` declaration runs nothing; every other statement is searched.
   if (statements.some((statement) => statement.kind !== SyntaxKind.ImportDeclaration && imports(statement))) {
@@ -154,8 +159,17 @@ export interface ReplayReport {
   problem?: string;
 }
 
-// The inputs to run, in order: each once, and only those that satisfy the preconditions.
-async function inputsOf({ fn, recorded, counterexamples, viperNames, witness, userInputs }: ReplayOptions): Promise<Value[][]> {
+// Design "Limits": the text of all inputs of a target, counted as for one input.
+const MAX_INPUT_TEXT = 8 * 1024 * 1024;
+const MAX_RETURNED_TEXT = 128 * 1024;
+const LEFT_OUT = "Some replay inputs were left out: together their text is longer than 8 MiB";
+const SKIPPED = "Replay inputs longer than 128 KiB were skipped";
+
+// The inputs to run, in order: each once, and only those that satisfy the preconditions, until one no longer fits.
+// An input that is too long by itself is skipped. `notes` says what is missing.
+async function inputsOf(
+  { fn, recorded, counterexamples, viperNames, witness, userInputs }: ReplayOptions,
+): Promise<{ inputs: Value[][]; notes: string[] }> {
   const model = fn.parameters.map(({ type }, i) => ({ name: viperNames[i]!, type }));
   const suggested = counterexamples.flatMap((counterexample) => {
     const input = readCounterexample(counterexample, model);
@@ -163,14 +177,27 @@ async function inputsOf({ fn, recorded, counterexamples, viperNames, witness, us
   });
   const seen = new Set<string>();
   const inputs: Value[][] = [];
+  let room = MAX_INPUT_TEXT;
+  const notes = new Set<string>();
   for (const list of [recorded ? [recorded] : [], suggested, witness ? [witness] : [], userInputs, candidates(fn)]) {
     for (const input of list) {
-      const key = input.map(({ value }) => String(value)).join();
-      if (!seen.has(key) && (await satisfiesInTurns(fn.requires, input))) inputs.push(input);
+      // Counted before the text is joined, which for many long values is itself too much.
+      if (isTooLarge(input)) {
+        notes.add(SKIPPED);
+        continue;
+      }
+      const size = inputText(input);
+      if (size > room) return { inputs, notes: [...notes, LEFT_OUT] };
+      // Only the hash is kept: an input that does not run takes no room, but its text can be megabytes.
+      const key = sha256(input.map(({ value }) => String(value)).join());
+      if (!seen.has(key) && (await satisfiesInTurns(fn.requires, input))) {
+        inputs.push(input);
+        room -= size;
+      }
       seen.add(key);
     }
   }
-  return inputs;
+  return { inputs, notes: [...notes] };
 }
 
 // What one input did. `violates` is undefined when it cannot be judged.
@@ -180,7 +207,8 @@ async function judge(fn: FunctionIr, input: Value[], outcome: Outcome): Promise<
     return isDivisionByZero(outcome.threw) ? "division-by-zero" : undefined;
   }
   const { returned } = outcome;
-  if (returned.type !== fn.returnType) return undefined;
+  // Design "Limits": a longer value is not written into the receipt.
+  if (returned.type !== fn.returnType || String((returned as Value).value).length > MAX_RETURNED_TEXT) return undefined;
   // Clause by clause, each after a turn of the event loop, as in the search.
   for (const clause of fn.ensures) {
     await setImmediate();
@@ -197,14 +225,18 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   if (!run) return unavailable("Replay needs a container program and its image");
   const eligible = await eligibility(options.target, options);
   if ("reason" in eligible) return unavailable(`Replay does not run this file: ${eligible.reason}`);
-  const inputs = await inputsOf(options);
-  if (inputs.length === 0) return { replay: { status: "no_violation_found" } };
+  const { inputs, notes } = await inputsOf(options);
+  const noted = (report: ReplayReport): ReplayReport => {
+    const problem = [report.problem, ...notes].filter(Boolean).join(". ");
+    return problem ? { ...report, problem } : report;
+  };
+  if (inputs.length === 0) return noted({ replay: { status: "no_violation_found" } });
 
   let ran: ReplayResult;
   try {
     ran = await run({ folder, module: Buffer.from(options.target.javascript!), export: eligible.exportName, inputs });
   } catch (error) {
-    return failed(`Replay could not run: ${(error as Error).message}`);
+    return noted(failed(`Replay could not run: ${(error as Error).message}`));
   }
 
   let unjudged = 0;
@@ -229,11 +261,11 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
       clauseId: first.threw ? null : first.violates,
       executionIdentity: ran.identity,
     };
-    return { replay, record };
+    return noted({ replay, record });
   }
   if (ran.failure !== null || unjudged > 0) {
     const why = ran.failure ?? "a result that cannot be judged";
-    return { ...failed(`Replay did not finish: ${why} (${unjudged} of ${inputs.length} inputs without a usable result)`), record };
+    return noted({ ...failed(`Replay did not finish: ${why} (${unjudged} of ${inputs.length} inputs without a usable result)`), record });
   }
-  return { replay: { status: "no_violation_found" }, record };
+  return noted({ replay: { status: "no_violation_found" }, record });
 }

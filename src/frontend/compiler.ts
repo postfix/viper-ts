@@ -1,7 +1,7 @@
 // The project must use the approved compiler (design "Compiler versions"). Its packages are
 // only read and hashed, never run, so they may be outside the project.
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { PROJECT_LIMIT, typescriptDigest, type Pin } from "../toolchain.ts";
 
 export class CompilerError extends Error {
@@ -22,7 +22,9 @@ interface Manifest {
 
 // The project decides what its package.json files are. A device or a pipe would never end, so the
 // file is opened without waiting and checked on the open file, and the read has a limit.
-function manifest(path: string): Manifest {
+function manifest(path: string, root: string): Manifest {
+  // Messages name the file from the project root, also when it is outside.
+  const name = relative(root, path);
   let text;
   try {
     const file = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
@@ -37,9 +39,9 @@ function manifest(path: string): Manifest {
       closeSync(file);
     }
   } catch (error) {
-    throw new CompilerError(`${path} cannot be read: ${(error as Error).message}`);
+    throw new CompilerError(`${name} cannot be read: ${(error as NodeJS.ErrnoException).code}`);
   }
-  if (text === undefined) throw new CompilerError(`${path} is not a file of at most 1 MiB`);
+  if (text === undefined) throw new CompilerError(`${name} is not a file of at most 1 MiB`);
   try {
     return Object(JSON.parse(text.replace(/^\uFEFF/, ""))) as Manifest;
   } catch {
@@ -66,13 +68,13 @@ function* parents(folder: string): Generator<string> {
 // The folder of a package, as import finds it from a folder. Not with Node's own functions: they
 // read package.json files to their end, whatever these are. "exports" and NODE_PATH have no
 // influence. The real path, as TypeScript searches for its platform package from there.
-function find(from: string, name: string): { folder: string; version: unknown } {
+function find(root: string, from: string, name: string): { folder: string; version: unknown } {
   // A package can import itself by its name, when its package.json has "exports".
   let folder;
   for (const parent of parents(from)) {
     const own = join(parent, "package.json");
     if (stats(own) === undefined) continue;
-    const { name: named, exports } = manifest(own);
+    const { name: named, exports } = manifest(own, root);
     if (named === name && exports !== undefined) folder = parent;
     break;
   }
@@ -94,7 +96,7 @@ function find(from: string, name: string): { folder: string; version: unknown } 
     throw new CompilerError(`The project has no ${name} package`);
   }
   // Also refuses a folder without package.json.
-  return { folder: real, version: manifest(join(real, "package.json")).version };
+  return { folder: real, version: manifest(join(real, "package.json"), root).version };
 }
 
 // The project decides what its version is, so only a short string is printed.
@@ -102,15 +104,17 @@ const shown = (version: unknown) =>
   typeof version === "string" && version.length <= 64 ? `is version ${JSON.stringify(version)}` : "version is not readable";
 
 export async function checkProjectCompiler(projectRoot: string, pin: Pin): Promise<void> {
-  const typescript = find(projectRoot, "typescript");
-  const platform = find(typescript.folder, "@typescript/typescript-linux-x64");
+  const typescript = find(projectRoot, projectRoot, "typescript");
+  const platform = find(projectRoot, typescript.folder, "@typescript/typescript-linux-x64");
   let found;
   try {
     found = await typescriptDigest(typescript.folder, platform.folder, PROJECT_LIMIT);
   } catch (error) {
     // A file system error has a code. Anything else is a fault of Viper-TS.
     if (!(error instanceof Error && "code" in error)) throw error;
-    throw new CompilerError(`The project's TypeScript packages cannot be read: ${error.message}`);
+    // The text of the limit says what it is. Another error names the path, so only its code is given.
+    const { code, message } = error as NodeJS.ErrnoException;
+    throw new CompilerError(`The project's TypeScript packages cannot be read: ${code === "EFBIG" ? message : code}`);
   }
   if (found === pin.sha256) return;
   const { version } = typescript;

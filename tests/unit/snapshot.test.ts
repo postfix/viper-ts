@@ -87,7 +87,8 @@ test('reads the project, parent node_modules, parent package.json and the compil
   // Parent folders exist for the compiler, but show only what it may read.
   assert.equal(p.fs.directoryExists(p.dir), true);
   assert.deepEqual(p.fs.getAccessibleEntries(p.dir), { files: ['package.json'], directories: ['node_modules'], symlinks: [] });
-  assert.deepEqual(p.snapshot.refusedPaths(), []);
+  // A listing that hides names counts as refused: a pattern could have matched one of them.
+  assert.deepEqual(p.snapshot.refusedPaths(), [p.dir]);
   assert.deepEqual(p.snapshot.contents().files.map((f) => f.path), ['node_modules/dep/index.d.ts', 'package.json']);
 });
 
@@ -496,7 +497,7 @@ test('a link to a parent folder shows no more than the parent folder itself does
   // Two levels up is the parent of this project's temporary folder.
   const above = p.fs.getAccessibleEntries(p.at('app/up'));
   assert.ok([...above.files, ...above.directories].every((name) => name === 'package.json' || name === 'node_modules'));
-  assert.deepEqual(p.snapshot.refusedPaths(), []);
+  assert.deepEqual(p.snapshot.refusedPaths(), ['app/direct', 'app/node_modules/out', 'app/up'].map(p.at));
   const { files, links, unreadFiles, unreadFolders } = p.snapshot.contents();
   const recorded = [...files.map((f) => f.path), ...links.flatMap((l) => [l.path, l.target]), ...unreadFiles, ...unreadFolders];
   assert.deepEqual(recorded.filter((path) => /private-client-name|passwords/.test(path)), []);

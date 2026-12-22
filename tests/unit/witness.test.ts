@@ -5,7 +5,7 @@ import { satisfies } from "../../src/evaluate.ts";
 import type { Outcome, RunnerError, RunnerRun } from "../../src/backend/runner.ts";
 import type { Value } from "../../src/evidence/receipt.ts";
 import type { BinaryOperator, Expression, FunctionIr, Statement, ValueType, Variable } from "../../src/lower/ir.ts";
-import { candidates, checkWitnesses, findInput, readWitnesses, WitnessError } from "../../src/evidence/witness.ts";
+import { candidates, checkWitnesses, findInput, inputText, isTooLarge, readWitnesses, WitnessError } from "../../src/evidence/witness.ts";
 
 const span = { file: "src/f.ts", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
 const lit = (value: bigint | boolean): Expression => ({ kind: "literal", value, type: typeof value === "bigint" ? "bigint" : "boolean", span });
@@ -305,5 +305,54 @@ test("a number in the witness file has at most 10,000 characters, with its sign"
   }
   for (const value of ["9".repeat(10_001), `-${"9".repeat(10_000)}`]) {
     await assert.rejects(readWitnesses(of(value), CONTRACTS), refused("INVALID_WITNESS_FILE"));
+  }
+});
+
+// Design "Limits": 128 KiB for one input, where each value counts its text and 100 bytes.
+const ONE = 128 * 1024;
+const nines = (size: number): Value => ({ type: "bigint", value: "9".repeat(size - 100) });
+
+test("an input of the witness file that is longer than the limit is refused", () => {
+  const two = [{ name: "a", type: "bigint" as const }, { name: "b", type: "bigint" as const }];
+  assert.equal(checkWitnesses([[nines(ONE)]], [two[0]!]), null);
+  assert.match(checkWitnesses([[big(1n)], [nines(ONE + 1)]], [two[0]!])!, /inputs\[1\] is longer than 128 KiB/);
+  assert.equal(checkWitnesses([[nines(ONE / 2), nines(ONE / 2)]], two), null);
+  assert.match(checkWitnesses([[nines(ONE / 2), nines(ONE / 2 + 1)]], two)!, /128 KiB/);
+});
+
+test("a generated input that is longer than the limit is skipped", async () => {
+  for (const [size, fits] of [[ONE, true], [ONE + 1, false]] as const) {
+    const literal = 5n * 10n ** BigInt(size - 101);
+    const fn = func(["bigint"], { body: [{ kind: "return", value: lit(literal), span }] });
+    const got = await findInput(fn, [], MODEL, runner("success").run);
+    assert.deepEqual(got.nonVacuity.witness, [big(fits ? literal : 0n)]);
+  }
+});
+
+test("an input from Silicon that is longer than the limit cannot be used", async () => {
+  for (const [size, status] of [[ONE, "witness_found"], [ONE + 1, "unknown"]] as const) {
+    // No candidate is the product of the two literals.
+    const digits = size - 101;
+    const left = 10n ** BigInt(digits >> 1);
+    const right = 10n ** BigInt(digits - (digits >> 1));
+    const silicon = runner("verification_failure", [error("assert.failed", String(left * right))]);
+    const got = await findInput(func(["bigint"], { requires: [bin("===", X, bin("*", lit(left), lit(right)))] }), [], MODEL, silicon.run);
+    assert.equal(got.nonVacuity.status, status);
+    assert.equal(got.proveMain, true);
+  }
+});
+
+test("the inputs of 100 targets, each of the worst size, stay under the limit of one bundle file", () => {
+  // The values that take the most room in the receipt for what they count, as many as one input may have.
+  for (const value of [big(0n), bool(false), nines(ONE)]) {
+    const count = Math.floor(ONE / inputText([value]));
+    assert.equal(isTooLarge(Array(count).fill(value)), false);
+    assert.equal(isTooLarge(Array(count + 1).fill(value)), true);
+    const witness = Array<Value>(count).fill(value);
+    // A receipt keeps the input of the search, the input of replay and the value that replay returned, of at
+    // most 128 KiB, written as verify writes it.
+    const replay = { witness, concreteOutcome: { returned: { type: "bigint", value: "9".repeat(ONE) } } };
+    const bytes = Buffer.byteLength(JSON.stringify({ targets: [{ nonVacuity: { witness }, replay }] }, null, 2));
+    assert.ok(100 * bytes < 64 * 1024 * 1024, `${value.type}: ${100 * bytes}`);
   }
 });

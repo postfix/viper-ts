@@ -69,7 +69,10 @@ after(() => api.close());
 async function check(
   source: string,
   contract: { effects: unknown[]; invariants: unknown[] } = { effects: [], invariants: [] },
-  { files = {}, wrap = (fn: FunctionDeclaration) => fn }: { files?: Record<string, string>; wrap?: (fn: FunctionDeclaration) => FunctionDeclaration } = {},
+  { files = {}, wrap = (fn: FunctionDeclaration) => fn, asked = [] }: {
+    files?: Record<string, string>; wrap?: (fn: FunctionDeclaration) => FunctionDeclaration;
+    asked?: string[];
+  } = {},
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'viper-ts-subset-')));
   try {
@@ -83,17 +86,18 @@ async function check(
     const fn = file.statements.find((s) => s.kind === SyntaxKind.FunctionDeclaration) as FunctionDeclaration;
     // A stand-in that notes each question. A question about a type would make the client convert
     // literal types, so only symbols may be asked for.
-    const asked = new Set<string>();
     const spy = new Proxy(checker, {
       get(target, property) {
         const value: unknown = Reflect.get(target, property, target);
         if (typeof value !== 'function') return value;
-        asked.add(String(property));
-        return value.bind(target);
+        return (...args: unknown[]) => {
+          asked.push(String(property));
+          return value.apply(target, args);
+        };
       },
     });
     const found = await checkFunction(file, wrap(fn), spy, contract);
-    assert.deepEqual([...asked].filter((name) => name !== 'getSymbolAtLocation' && name !== 'getAliasedSymbol'), [], source.slice(0, 200));
+    assert.deepEqual(asked.filter((name) => name !== 'getSymbolAtLocation' && name !== 'getAliasedSymbol'), [], source.slice(0, 200));
     return found;
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -387,8 +391,9 @@ test('the return check reads all the nesting that the limit allows', LIMIT, asyn
   }
 });
 
-// A result, not a time: a lookup that grows with the list would not finish within the limit. The
-// lists are about as long as the limit on a function's length allows.
+// Catches a stack overflow, from a list passed as arguments. A lookup that grows with the list only
+// makes the test slower, so it goes unnoticed here. The lists are about as long as the limit on a
+// function's length allows.
 test('long lists of statements, declarators and parameters are no problem', LIMIT, async () => {
   const many = (count: number, item: (i: number) => string, join = '') => Array.from({ length: count }, (_, i) => item(i)).join(join);
   await accepted(fn(`${many(131_000, () => '{}')} return x;`));
@@ -483,6 +488,56 @@ for (const [name, [source, files]] of Object.entries(NOT_WRITTEN)) {
     assert.ok(found.rejections.some((r) => r.reasonCode === 'UNSUPPORTED_TYPE'), JSON.stringify(found.rejections).slice(0, 300));
   });
 }
+
+// `uses` parameters of type T, where T is imported and reaches the keyword through `chain` aliases.
+const manyUses = (uses: number, last = 'bigint', chain = 50) => ({
+  source: `import { T } from './b';\nexport function f(${Array.from({ length: uses }, (_, i) => `p${i}: T`).join(', ')}): T { return p0; }`,
+  files: { 'b.ts': `export ${Array.from({ length: chain }, (_, i) => `type ${i ? `A${i}` : 'T'} = ${i + 1 < chain ? `A${i + 1}` : last};`).join('\n')}` },
+});
+
+test('an alias is followed once, however often it is used', LIMIT, async () => {
+  // One question for each use, one for each further alias of the chain, and one for the import.
+  for (const [last, reasonCode] of [['bigint', null], ['string', 'UNSUPPORTED_TYPE']] as const) {
+    const { source, files } = manyUses(200, last);
+    const asked: string[] = [];
+    const found = await check(source, undefined, { files, asked });
+    assert.equal(found.reasonCode, reasonCode);
+    assert.deepEqual([asked.filter((name) => name === 'getSymbolAtLocation').length,
+      asked.filter((name) => name === 'getAliasedSymbol').length], [201 + 49, 1]);
+  }
+});
+
+test('a kept answer still counts the aliases before it', LIMIT, async () => {
+  const chained = (count: number) => Array.from({ length: count }, (_, i) => `type A${i} = ${i + 1 < count ? `A${i + 1}` : 'bigint'};`).join('\n');
+  // A1 is read first, with 100 aliases, and then A0, with 101.
+  const source = `${chained(101)}\nexport function f(x: A1, y: A0, z: A1): bigint { return x; }`;
+  const found = await rejected(source, 'UNSUPPORTED_TYPE');
+  assert.deepEqual(found.rejections.map((r) => source.slice(r.range!.start, r.range!.end)), ['A0']);
+  // The other order: the failure of A0 says nothing about the aliases behind it.
+  const reversed = `${chained(101)}\nexport function f(y: A0, x: A1): bigint { return x; }`;
+  assert.equal((await rejected(reversed, 'UNSUPPORTED_TYPE')).rejections.length, 1);
+});
+
+test('at most 100 rejections are listed, and a last one counts the others', LIMIT, async () => {
+  // Each unary plus is one rejection of the syntax check.
+  const source = (count: number) => fn(`${'x = +x; '.repeat(count)}return x;`);
+  assert.equal((await rejected(source(100), 'UNSUPPORTED_SYNTAX')).rejections.length, 100);
+  for (const count of [101, 20_000]) {
+    const text = source(count);
+    const { rejections } = await rejected(text, 'UNSUPPORTED_SYNTAX');
+    assert.equal(rejections.length, 101);
+    assert.match(rejections[100]!.message, new RegExp(`${count - 100} more`));
+    assert.deepEqual(rejections[100]!.range, { start: text.indexOf('export'), end: text.lastIndexOf('}') + 1 });
+    assert.equal(rejections[99]!.range!.start, text.indexOf('+x') + 99 * 'x = +x; '.length);
+  }
+});
+
+test('the first check still gives the reason when its rejection comes late in the source', LIMIT, async () => {
+  const found = await rejected(fn(`${'x = true; '.repeat(300)}return +x;`), 'UNSUPPORTED_SYNTAX');
+  assert.equal(found.rejections.length, 101);
+  assert.equal(found.rejections[0]!.reasonCode, 'UNSUPPORTED_SYNTAX');
+  assert.equal(found.rejections[100]!.reasonCode, 'UNSUPPORTED_SYNTAX');
+});
 
 const MAX_FUNCTION = 262_144;
 // A function of exactly this many UTF-16 units from `export` to the closing brace.
