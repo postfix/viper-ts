@@ -82,6 +82,19 @@ cp runner/target/scala-2.13/viper-ts-runner.jar "$PREFIX/"
 
 A second build of the same source can give different bytes. A JAR that you build therefore does not match a published hash, and a `check-env` run against a lock file without a `runner` entry reports the runner as missing.
 
+### What the runner build checks, and what it does not
+
+[`runner/licenses/LIBRARIES`](../runner/licenses/LIBRARIES) lists the SHA-256 of every library that goes into the JAR, and the build stops before it writes the JAR when one differs. The hashes of the Maven libraries match the `.sha1` files on Maven Central. The Z3 Java library from `sosy-lab.org` is byte-identical to `bin/com.microsoft.z3.jar` in `z3-4.16.0-x64-glibc-2.39.zip` of the official Z3 release, for which GitHub lists the archive's SHA-256.
+
+Not pinned by any hash:
+
+*   what sbt downloads for itself: sbt 1.13.2 and its dependencies, the Scala 2.13.18 compiler and the compiler bridge;
+*   the build plugins `sbt-assembly` 2.5.0 and `sbt-buildinfo` 0.11.0 and their dependencies.
+
+Their versions are fixed, their bytes are not. They run during the build and can change what goes into the JAR. The library check also comes late: Silver and Silicon are compiled first, and some libraries run code at compile time (macros). A changed library is caught before the JAR exists, but not before it has run on the build computer.
+
+The smallest change that would notice a changed download: commit a list with the SHA-256 of every JAR that a release build downloads, and compare it in `runner-release.yml` before the JAR is uploaded. That stops the release but not code that has already run. Stopping the code too needs the downloads checked before sbt starts, which means fetching them with a separate tool.
+
 ## Replay image
 
 Replay needs Podman or Docker. Viper-TS starts the image with `--pull=never`, so pull it once:
@@ -133,4 +146,4 @@ All paths are absolute and outside the verified project. `javaPath` must lead to
 
 ## Changing a pinned version
 
-If a pinned version does not work, choose another one, run all M0 checks again, update `toolchain.lock.json` and record the reason here.
+If a pinned version does not work, choose another one, run all M0 checks again, update `toolchain.lock.json` and record the reason here. The CI and release workflows repeat the SHA-256 of the Node, JDK, sbt and Z3 archives; change them in the same commit. For a new library version, change `runner/licenses/LIBRARIES` and its license texts.
