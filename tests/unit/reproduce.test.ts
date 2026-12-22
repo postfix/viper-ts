@@ -440,3 +440,49 @@ test("a recorded witness longer than an input may be is not tried", { timeout: 6
   assert.deepEqual(await run(128 * 1024 - 99), { result: "mismatch", differences: [{ target: 0, item: "receipt" }] });
   assert.deepEqual(readdirSync(at("work")), []);
 });
+
+// A package that node_modules links to. The include patterns list its folder, so links.json has the link
+// of the folder and that of the imported file in it. Under its real name the file imports x/t.ts.
+test("a linked folder repeats, and without the pair of a file inside it there is a mismatch", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({
+    "tsconfig.json": '{"include":["src","node_modules/pkg"]}',
+    "src/abs.ts": 'import "pkg/f.ts";\nexport function abs(x: bigint): bigint {\n  return x;\n}\n',
+    "x/y/f.ts": 'import "../t.ts";\n',
+    "x/t.ts": "export {};\n",
+    "node_modules/t.ts": "export {};\n",
+  }, [contract("abs", ["result === x"])]);
+  symlinkSync("../x/y", at("app/node_modules/pkg"));
+  const { output } = await verify(options);
+  assert.equal(output.status, "PROVED", JSON.stringify(output));
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() };
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+
+  const links = JSON.parse(readFileSync(join(out, "links.json"), "utf8"));
+  const kept = links.links.filter(({ path }: { path: string }) => !path.endsWith("/pkg/f.ts"));
+  assert.equal(kept.length, links.links.length - 1);
+  // Without the files under x/, the folder is one that no saved file shows.
+  const x = kept[0].target.replace(/\/y$/, "");
+  const text = JSON.stringify({ ...links, links: kept, unreadFolders: [x] });
+  writeFileSync(join(out, "links.json"), text);
+  const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
+  Object.assign(receipt.artifacts.find((entry: { relativePath: string }) => entry.relativePath === "links.json"),
+    { sha256: h(text), sizeBytes: Buffer.byteLength(text) });
+  // What was read through the pair is left out too: the file under its real name and its import.
+  const through = /\/x\/(y\/f|t)\.ts\.saved$/;
+  const gone = receipt.artifacts.filter((entry: { relativePath: string }) => through.test(entry.relativePath));
+  assert.equal(gone.length, 2);
+  for (const { relativePath } of gone) rmSync(join(out, relativePath));
+  rmSync(join(out, gone[0].relativePath.replace(/\/x\/.*/, "/x")), { recursive: true });
+  receipt.artifacts = receipt.artifacts.filter((entry: object) => !gone.includes(entry));
+  receipt.inputs.snapshotDigest = h(receipt.artifacts
+    .flatMap((entry: { relativePath: string; sha256: string }) => {
+      const path = /^source\/(.*)\.saved$/.exec(entry.relativePath)?.[1];
+      return path === undefined ? [] : [{ path, line: `${entry.sha256} ${path}\n` }];
+    })
+    .sort((a: { path: string }, b: { path: string }) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)))
+    .map(({ line }: { line: string }) => line)
+    .join(""));
+  writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
+  assert.equal((await reproduce(repeat)).exitCode, 1);
+});

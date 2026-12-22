@@ -2,6 +2,8 @@
 import { lstatSync, renameSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, opendir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { setImmediate as turn } from "node:timers/promises";
+import { linked } from "../frontend/links.ts";
 import { sha256 } from "../hash.ts";
 import { loadSchema, parseProjectJson } from "../json.ts";
 import { interrupted, isInterrupted, onInterrupt } from "../process.ts";
@@ -87,9 +89,9 @@ export function pathsProblem(projectPath: string | undefined, files: string[], l
     for (const path of paths) {
       if (Buffer.byteLength(path) > MAX_PATH_BYTES) return "a path is over the length limit";
       parts += path.split("/").length;
+      if (parts > MAX_PARTS) return "the parts of the paths are over the limit";
     }
   }
-  if (parts > MAX_PARTS) return "the parts of the paths are over the limit";
   if (projectPath !== undefined && (Buffer.byteLength(projectPath) > MAX_PATH_BYTES || projectPath.split("/").length > MAX_PROJECT_PARTS)) {
     return "projectPath is over the limit";
   }
@@ -227,49 +229,21 @@ async function readSmall(path: string): Promise<Buffer> {
   return readFile(path);
 }
 
-// A part of a path, and where its link leads when there is one.
-interface Folder { next: Map<string, Folder>; to?: string[] }
-
-// The real path that the recorded links give a saved path: the snapshot's answer for a link, and for a
-// path inside a linked folder what a disk would answer. A chain of links is followed to its end.
-function realPaths(links: Links["links"]): (path: string) => string {
-  const root: Folder = { next: new Map() };
-  const parts = (path: string) => (path === "." ? [] : path.split("/"));
-  for (const { path, target } of links) {
-    let folder = root;
-    for (const name of parts(path)) {
-      let next = folder.next.get(name);
-      if (!next) folder.next.set(name, (next = { next: new Map() }));
-      folder = next;
-    }
-    folder.to = parts(target);
-  }
-  return (path) => {
-    let at = parts(path);
-    // As many links as Linux follows. More is a cycle.
-    for (let followed = 0; followed <= 40; followed++) {
-      let folder: Folder | undefined = root;
-      let link: { to: string[]; rest: number } | undefined;
-      for (let i = 0; folder; folder = folder.next.get(at[i++]!)) {
-        if (folder.to) link = { to: folder.to, rest: i };
-        if (i === at.length) break;
-      }
-      if (!link) return at.join("/");
-      at = [...link.to, ...at.slice(link.rest)];
-      // No real path is longer.
-      if (at.join("/").length > 4096) break;
-    }
-    throw new BundleError("bundle", `links that lead to no real path: ${path}`);
-  };
-}
-
 // On a disk a link and its target have the same contents. A forged bundle could show the proof of one
 // file as that of another, so all saved files with one real path must have the same bytes.
-function checkRealPaths(links: Links["links"], files: Map<string, Buffer>): void {
-  const real = realPaths(links);
+async function checkRealPaths(links: Links["links"], files: Map<string, Buffer>): Promise<void> {
+  const absolute = (path: string) => (path === "." ? "/" : `/${path}`);
+  const real = linked(links.map(({ path, target }) => [absolute(path), absolute(target)] as const));
+  // A target is a real path, and a real path leads through no link.
+  for (const { target } of links) {
+    if (real(absolute(target)) !== absolute(target)) throw new BundleError("bundle", `a target that leads through a link: ${target}`);
+  }
   const first = new Map<string, Buffer>();
+  let count = 0;
   for (const [path, bytes] of files) {
-    const at = real(path);
+    // A signal is handled from the event loop.
+    if (++count % 1000 === 0) await turn();
+    const at = real(absolute(path));
     const other = first.get(at);
     if (other === undefined) first.set(at, bytes);
     else if (!other.equals(bytes)) throw new BundleError("bundle", `not the bytes of the file that it links to: ${path}`);
@@ -306,7 +280,7 @@ export async function readBundle(folder: string): Promise<Bundle> {
     const over = pathsProblem(receipt.inputs.projectPath, [...bundle.source.keys()],
       bundle.links ?? { schemaVersion: 1, links: [], unreadFiles: [], unreadFolders: [] });
     if (over !== undefined) throw new BundleError("bundle", over);
-    if (bundle.links) checkRealPaths(bundle.links.links, bundle.source);
+    if (bundle.links) await checkRealPaths(bundle.links.links, bundle.source);
     return bundle;
   } catch (error) {
     if (error instanceof BundleError) throw error;

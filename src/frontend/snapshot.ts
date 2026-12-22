@@ -2,6 +2,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, read
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { sha256 } from '../hash.ts';
+import { linked } from './links.ts';
 
 export type SnapshotReasonCode = 'INVALID_PROJECT' | 'INPUT_TOO_LARGE' | 'SOURCE_CHANGED';
 
@@ -114,11 +115,12 @@ function savedSource(base: string, saved: SavedSource): Source {
     const names = children.get(dirname(path)) ?? new Set();
     children.set(dirname(path), names.add(basename(path)));
   }
+  const follow = linked(links);
   return {
+    // Also inside a linked folder, as a disk answers, so that a bundle cannot leave such a pair out unseen.
     real: (path) => {
-      const target = links.get(path);
-      if (target === undefined && !present.has(path) && !folders.has(path)) throw new Error('not saved');
-      return target ?? path;
+      if (!links.has(path) && !present.has(path) && !folders.has(path)) throw new Error('not saved');
+      return follow(path);
     },
     stat: (path, real) => ({ directory: folders.has(path) || (!present.has(path) && folders.has(real)), size: files.get(path)?.length ?? 0 }),
     names: (path) => [...(children.get(path) ?? [])],

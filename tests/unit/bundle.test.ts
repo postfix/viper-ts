@@ -521,16 +521,25 @@ test("readBundle refuses files that lead to one real path and have different byt
     ["a folder link", { "src/dir/a.ts": "1", "src/other/a.ts": "2" }, [["src/dir", "src/other"]]],
     ["two links to a file that is not saved", { "src/a.ts": "1", "src/evil.ts": "2" }, [["src/a.ts", "src/real.ts"], ["src/evil.ts", "src/real.ts"]]],
     ["two linked folders to one that is not saved", { "d/a.ts": "1", "e/a.ts": "2" }, [["d", "r"], ["e", "r"]]],
-    ["a chain", { "a.ts": "1", "c.ts": "2" }, [["a.ts", "b.ts"], ["b.ts", "c.ts"]]],
     ["a file link inside a linked folder", { "d/a.ts": "1", "evil.ts": "2" }, [["d", "r"], ["d/a.ts", "evil.ts"]]],
     ["a link to the root", { "self/a.ts": "1", "a.ts": "2" }, [["self", "."]]],
   ];
   for (const [name, files, links] of forged) {
     await assert.rejects(readBundle(await linked(files, links)), code("bundle"), name);
   }
-  // No real path has a cycle.
-  await assert.rejects(readBundle(await linked({ "a/x.ts": "1" }, [["a", "a/b"]])), code("bundle"));
-  await assert.rejects(readBundle(await linked({ "a.ts": "1" }, [["a.ts", "b.ts"], ["b.ts", "a.ts"]])), code("bundle"));
+});
+
+// A target is a real path, which leads through no link.
+test("readBundle refuses a target that leads through a link, also when all bytes are equal", async () => {
+  const forged: [string, [string, string][]][] = [
+    ["a chain", [["a.ts", "b.ts"], ["b.ts", "c.ts"]]],
+    ["a target inside a linked folder", [["a.ts", "d/b.ts"], ["d", "e"]]],
+    ["a cycle", [["a.ts", "b.ts"], ["b.ts", "a.ts"]]],
+    ["a folder that leads into itself", [["d", "d/b"]]],
+  ];
+  for (const [name, links] of forged) {
+    await assert.rejects(readBundle(await linked({ "a.ts": "1", "c.ts": "1" }, links)), code("bundle"), name);
+  }
 });
 
 test("readBundle accepts linked files and packages with the bytes of their target", async () => {
