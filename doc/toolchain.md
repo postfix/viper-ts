@@ -76,8 +76,8 @@ For development, build it from source with sbt 1.13.2 and the JDK above. The bui
   tar -xzf sbt-1.13.2.tgz -C "$PREFIX")
 
 git submodule update --init --recursive
-(cd runner && JAVA_HOME="$PREFIX/jdk" Z3_EXE="$PREFIX/z3/bin/z3" "$PREFIX/sbt/bin/sbt" test assembly)
-cp runner/target/scala-2.13/viper-ts-runner.jar "$PREFIX/"
+(cd runner && JAVA_HOME="$PREFIX/jdk" Z3_EXE="$PREFIX/z3/bin/z3" "$PREFIX/sbt/bin/sbt" "Compile / managedResources" test assembly) &&
+  cp runner/target/scala-2.13/viper-ts-runner.jar "$PREFIX/"
 ```
 
 A second build of the same source can give different bytes. A JAR that you build therefore does not match a published hash, and a `check-env` run against a lock file without a `runner` entry reports the runner as missing.
@@ -89,11 +89,11 @@ A second build of the same source can give different bytes. A JAR that you build
 Not pinned by any hash:
 
 *   what sbt downloads for itself: sbt 1.13.2 and its dependencies, the Scala 2.13.18 compiler and the compiler bridge;
-*   the build plugins `sbt-assembly` 2.5.0 and `sbt-buildinfo` 0.11.0 and their dependencies.
+*   the build plugins `sbt-assembly` 2.5.0 and `sbt-buildinfo` 0.11.0, `sbt-assembly` 1.0.0 in the builds of Silicon and Silver, and their dependencies.
 
-Their versions are fixed, their bytes are not. They run during the build and can change what goes into the JAR. The library check also comes late: Silver and Silicon are compiled first, and some libraries run code at compile time (macros). A changed library is caught before the JAR exists, but not before it has run on the build computer.
+Their versions are fixed, their bytes are not. They run during the build and can change what goes into the JAR. The libraries themselves are different: some run code at compile time (macros), so the first task in the command above, `Compile / managedResources`, checks them before anything is compiled. Without that task the check comes only after Silver and Silicon are compiled.
 
-The smallest change that would notice a changed download: commit a list with the SHA-256 of every JAR that a release build downloads, and compare it in `runner-release.yml` before the JAR is uploaded. That stops the release but not code that has already run. Stopping the code too needs the downloads checked before sbt starts, which means fetching them with a separate tool.
+The smallest change that would notice a changed download: commit a list with the SHA-256 of every JAR that a release build downloads, and compare it in `runner-release.yml` before the JAR is uploaded. That stops the release but not code that has already run. Stopping the code of sbt, the compiler and the plugins too needs these downloads checked before sbt starts, which means fetching them with a separate tool.
 
 ## Replay image
 

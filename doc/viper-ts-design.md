@@ -959,6 +959,8 @@ The receipt is compared field by field with a newly made one, so an edited preco
 | `src/evidence/witness.ts` | Create (M1) | Finds an input that satisfies the preconditions, using `src/evaluate.ts` to check each candidate. Searches as described under "Witness search". |
 | `src/evidence/replay.ts` | Create (M1) | After a rejected obligation or when the main proof ran out of time or memory, runs these inputs in one container: Silicon's counterexamples from the main proof, the input that the witness search found, user witnesses, then the first 1,000 candidates in the order of `witness.ts`, also those after the point where the witness search stopped. An input that appears twice runs once. Only inputs that satisfy the preconditions are used. The host evaluates the contract on each result. Applies the rules under "Replay eligibility". |
 | `src/decision.ts` | Create (M1) | Applies the table under "How a status is chosen" to one target, then finds the status of the whole run. A pure function, so every row can be unit tested. |
+| `src/terminal.ts` | Create (M1) | Escapes control and direction characters in output, and removes a temporary folder. The text of a stack goes only to standard error. |
+| `src/analysis.ts` | Create (M1) | The part of `verify` after the tool check: input files, project and targets. It is a file of its own, loaded with `import()` after the check, because it imports the `typescript` package, and nothing of that package may run before its hash is checked. |
 | `src/verify.ts` | Create (M1) | Exports a function that runs the steps in order and always produces a receipt when the arguments are valid and the output directory can be written. The function also takes the paths of the lock file, the host configuration and the compiler program. `cli.ts` always passes the normal ones; only tests pass others, and no option or environment variable can change them. |
 | `src/reproduce.ts` | Create (M1) | Takes the same internal paths as `verify.ts`. Checks the hashes in a bundle, repeats the run from its saved source, and compares the results and the receipt as described under "`reproduce`". |
 
@@ -1140,7 +1142,7 @@ Each schema is written in the step that first reads its format. Steps 4 and 5 ca
 
 ### Verification Plan
 
-*   **Build**: `npm run build`, and `sbt test assembly` in `runner/`.
+*   **Build**: `npm run build`, and `sbt "Compile / managedResources" test assembly` in `runner/`.
 *   **Fast tests**: `npm run test:unit`.
 *   **Tests with real tools**: `npm run test:backend`, `npm run test:replay` and `npm run test:corpus`. A missing tool fails these tests; it does not skip them.
 *   **No false proofs**: no corpus case with a false contract or unsupported code may return `PROVED`. One such result blocks M1.

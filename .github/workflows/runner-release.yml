@@ -67,7 +67,8 @@ jobs:
           echo "JAVA_HOME=$RUNNER_TEMP/jdk" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/jdk/bin" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/sbt/bin" >> "$GITHUB_PATH"
-      - run: sbt --batch test assembly
+      # The first task checks the hash of every library before anything is compiled, because some run code at compile time.
+      - run: sbt --batch "Compile / managedResources" test assembly
         working-directory: runner
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
