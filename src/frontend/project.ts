@@ -349,12 +349,18 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const main = projects[0]!;
   const files = snapshot.callbacks as unknown as Files;
 
-  // The name under which the program holds the file, which can be another one through a link.
-  async function programName(path: string): Promise<string | undefined> {
-    const names: readonly string[] = await main.program.getSourceFileNames();
-    if (names.includes(path)) return path;
+  // The entry of a list of files that stands for the target. One file can be listed under several
+  // names, through links, and the types and the module format can differ between them. So it is
+  // the entry with exactly the target's name, or else the only one with the same real path.
+  function entryFor(entries: readonly string[], path: string): string | undefined {
+    if (entries.includes(path)) return path;
     const real = files.realpath(path);
-    return names.includes(real) ? real : names.find((name) => files.realpath(name) === real);
+    const same = entries.filter((entry) => files.realpath(entry) === real);
+    if (same.length > 1) {
+      const why = `${relative(snapshot.root, path)}: the file is listed under several names, and none is this one`;
+      throw new ProjectError("UNSUPPORTED_COMPILER_OPTIONS", why);
+    }
+    return same[0];
   }
 
   async function find(file: string, symbol: string): Promise<ProjectTarget> {
@@ -363,15 +369,15 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       throw new ProjectError("PATH_NOT_ALLOWED", `${file} leads outside the project`);
     }
     const missing = (why: string) => new ProjectError("TARGET_NOT_FOUND", `${file}: ${why}`);
-    const name = await programName(path);
+    const name = entryFor(await main.program.getSourceFileNames(), path);
     if (name === undefined) throw missing("not a file of the project");
     // A referenced project that lists the file compiles it, also when the main project lists it too.
-    const real = files.realpath(name);
-    const listed = (project: Project) => (project.parsedCommandLine.fileNames as readonly string[])
-      .find((entry) => entry === name || files.realpath(entry) === real);
-    const listing = projects.slice(1).filter((project) => listed(project) !== undefined);
-    const own = listing[0] ?? main;
-    const ownName = listing[0] === undefined ? name : listed(own)!;
+    const listing = projects.slice(1).flatMap((project) => {
+      const entry = entryFor(project.parsedCommandLine.fileNames, path);
+      return entry === undefined ? [] : [{ project, entry }];
+    });
+    const own = listing[0]?.project ?? main;
+    const ownName = listing[0]?.entry ?? name;
     const source = (await own.program.getSourceFile(ownName))!;
     const found = source.statements.filter((statement): statement is FunctionDeclaration =>
       statement.kind === SyntaxKind.FunctionDeclaration && (statement as FunctionDeclaration).name?.text === symbol);

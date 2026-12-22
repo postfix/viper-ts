@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { API } from "typescript/async";
-import { openProject, ProjectError, watched, type OpenOptions, type OpenProject } from "../../src/frontend/project.ts";
+import { openProject, ProjectError, watched, type OpenOptions, type OpenProject, type ProjectTarget } from "../../src/frontend/project.ts";
 import { sha256 } from "../../src/hash.ts";
 import { SnapshotError } from "../../src/frontend/snapshot.ts";
 
@@ -664,4 +664,62 @@ test("a change that the compiler meets while it writes the JavaScript ends the t
     check();
   });
   await assert.rejects(project.target("a.ts", "a"), rejected("SOURCE_CHANGED"));
+});
+
+// The type of the first parameter, as the target's own checker has it.
+async function parameterType(project: OpenProject, { checker, node }: ProjectTarget) {
+  return project.analyze(async () => checker.typeToString(await checker.getTypeAtLocation(node.parameters[0]!)));
+}
+
+const referencingLib = config({ module: "esnext" }, { references: [{ path: "./lib" }], files: ["main.ts"] });
+
+test("a referenced project that lists a file under two names: the target's own name gives the types", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": referencingLib,
+    "main.ts": 'import { l } from "./lib/z/deep/l.js";\nexport const m = l;\n',
+    // Both names are listed, the link first, and "../t.js" means another file from each.
+    "lib/tsconfig.json": config({ composite: true }, { files: ["a/l.ts", "z/deep/l.ts", "t.ts", "z/t.ts"] }),
+    "lib/z/deep/l.ts": 'import type { T } from "../t.js";\nexport function l(x: T): T { return x; }\n',
+    "lib/z/t.ts": "export type T = boolean;\n",
+    "lib/t.ts": "export type T = bigint;\n",
+  });
+  p.link("lib/a", "z/deep");
+  const project = await open(t, p.at("tsconfig.json"));
+  const target = await project.target("lib/z/deep/l.ts", "l");
+  assert.equal(await parameterType(project, target), "boolean");
+  assert.equal(target.node.getSourceFile().fileName, p.at("lib/z/deep/l.ts"));
+});
+
+test("a referenced project that lists a file under two names: the target's own name gives the format", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": referencingLib,
+    "main.ts": 'import { f } from "./lib/b.js";\nexport const m = f;\n',
+    "package.json": "{}",
+    "lib/tsconfig.json": config({ composite: true, module: "nodenext" }, { files: ["a.mts", "b.ts"] }),
+    "lib/b.ts": f("f"),
+  });
+  p.link("lib/a.mts", "b.ts");
+  const project = await open(t, p.at("tsconfig.json"));
+  await assert.rejects(project.target("lib/b.ts", "f"), rejected("UNSUPPORTED_COMPILER_OPTIONS", /package\.json/));
+});
+
+test("several names of the same file and none is the target's: refused, in each project", LIMIT, async (t) => {
+  const refusedAsSeveral = rejected("UNSUPPORTED_COMPILER_OPTIONS", /several names/);
+  const p = folder(t, {
+    "tsconfig.json": referencingLib,
+    "main.ts": 'import { f } from "./lib/b.js";\nexport const m = f;\n',
+    "lib/tsconfig.json": config({ composite: true }, { files: ["c.ts", "d.ts"] }),
+    "lib/b.ts": f("f"),
+  });
+  p.link("lib/c.ts", "b.ts");
+  p.link("lib/d.ts", "b.ts");
+  const project = await open(t, p.at("tsconfig.json"));
+  await assert.rejects(project.target("lib/b.ts", "f"), refusedAsSeveral);
+
+  const main = folder(t, { "tsconfig.json": '{"files":["c.ts","d.ts"]}', "b.ts": f("f") });
+  main.link("c.ts", "b.ts");
+  main.link("d.ts", "b.ts");
+  const own = await open(t, main.at("tsconfig.json"));
+  await assert.rejects(own.target("b.ts", "f"), refusedAsSeveral);
+  assert.equal((await own.target("c.ts", "f")).node.getSourceFile().fileName, main.at("c.ts"));
 });
