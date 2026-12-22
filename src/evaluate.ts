@@ -5,10 +5,18 @@ import type { BinaryOperator, Clause, Expression, Variable } from "./lower/ir.ts
 
 export type Concrete = bigint | boolean;
 
+// Of the errors that a replayed function can throw, only this one is a violation (design "Replay"):
+// others, such as Node's limit on the size of a bigint, are not modeled by the proof.
+export const isDivisionByZero = ({ name, message }: { name: string; message: string }) =>
+  name === "RangeError" && message === "Division by zero";
+
 const MAX_BITS = 1_048_576;
 const BOUND = 1n << BigInt(MAX_BITS);
 
-const bounded = (value: bigint) => (value < BOUND && value > -BOUND ? value : undefined);
+// Both ends are made once: each is 128 KiB.
+const LOW = -BOUND;
+
+const bounded = (value: bigint) => (value < BOUND && value > LOW ? value : undefined);
 
 function bits(value: bigint): number {
   const hex = (value < 0n ? -value : value).toString(16);

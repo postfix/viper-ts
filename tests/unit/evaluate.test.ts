@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { GCProfiler } from "node:v8";
 import type { Value } from "../../src/evidence/receipt.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "../../src/lower/ir.ts";
-import { brokenClause, evaluate, satisfies, type Concrete } from "../../src/evaluate.ts";
+import { brokenClause, evaluate, isDivisionByZero, satisfies, type Concrete } from "../../src/evaluate.ts";
 
 const span = { file: "contracts.json", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
 const typeOf = (value: Concrete) => (typeof value === "bigint" ? "bigint" : "boolean");
@@ -141,4 +142,33 @@ test("an input that does not fit the clause is a defect of the caller, not a val
   assert.throws(() => evaluate(R, []));
   assert.throws(() => evaluate(read(variable("local", 1)), [1n, 1n]));
   assert.throws(() => evaluate(X, [true]));
+  assert.throws(() => evaluate(read(variable("local", 1)), [1n, 1n], 1n));
+});
+
+test("a literal over the limit is undefined", () => {
+  assert.equal(evaluate(lit(1n << LIMIT), []), undefined);
+});
+
+// The bound has 128 KiB. Made again for each value, these evaluations would allocate 2 GiB, which
+// takes many garbage collections; counting them does not depend on how fast the machine is.
+test("evaluating small values allocates no large ones", () => {
+  let sum: Expression = bin("<=", X, bin("+", X, lit(1n)));
+  for (let level = 0; level < 3; level += 1) sum = bin("&&", sum, sum);
+  const profiler = new GCProfiler();
+  profiler.start();
+  for (let i = 0n; i < 1_000n; i += 1n) assert.equal(evaluate(sum, [i]), true);
+  const collections = profiler.stop().statistics.length;
+  assert.ok(collections < 50, `${collections} garbage collections`);
+});
+
+test("only Node's own error for a division by zero is one", () => {
+  let thrown: unknown;
+  try {
+    (1n / (0n as bigint));
+  } catch (error) {
+    thrown = error;
+  }
+  assert.equal(isDivisionByZero(thrown as Error), true);
+  assert.equal(isDivisionByZero({ name: "RangeError", message: "Maximum BigInt size exceeded" }), false);
+  assert.equal(isDivisionByZero({ name: "TypeError", message: "Division by zero" }), false);
 });
