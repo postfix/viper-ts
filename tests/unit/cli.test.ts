@@ -223,6 +223,61 @@ test("SIGTERM during a check gives exit code 143, no output, and leaves nothing"
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });
 
+// An engine that answers as Podman does. `run` prints what the harness would print.
+function replayEngine(f: ReturnType<typeof folder>, { inspect = "exit 0", run = "" }) {
+  const script = `#!/bin/sh
+echo "$@" >> ${f.at("calls")}
+case "$1" in
+  --version) echo "podman version 1" ;;
+  image) ${inspect} ;;
+  run) ${run} ;;
+esac
+`;
+  return { containerPath: f.write("engine", script, 0o755), containerEngine: "podman" };
+}
+
+const line = (value: string) => `echo '{"index":0,"returned":{"type":"bigint","value":"${value}"}}'`;
+
+test("check-env reports what the image and harness checks of the engine give", async (t) => {
+  const cases: [Parameters<typeof replayEngine>[1], string, string | undefined][] = [
+    [{ inspect: "exit 1" }, "unavailable", "image_missing"],
+    [{ run: line("8") }, "unavailable", "test_run_failed"],
+    [{ run: line("7") }, "available", undefined],
+  ];
+  for (const [behavior, replay, reason] of cases) {
+    const f = folder(t);
+    const s = setup(t, replayEngine(f, behavior));
+    const { exitCode, value } = await output(["check-env"], s.env, program(s));
+    assert.deepEqual([exitCode, value.ready, value.replay, value.replayReason], [0, true, replay, reason]);
+    assert.deepEqual(readdirSync(s.at("tmp")), []);
+  }
+});
+
+test("SIGTERM during the test run removes the container and every folder", async (t) => {
+  let started = "";
+  t.after(() => {
+    try {
+      process.kill(Number(readFileSync(started, "utf8")), "SIGKILL");
+    } catch {
+      // It was stopped, as the test expects.
+    }
+  });
+  const f = folder(t);
+  started = f.at("started");
+  const s = setup(t, replayEngine(f, { run: `echo $$ > ${f.at("pid")}; mv ${f.at("pid")} ${started}; exec sleep 60` }));
+  const { child, ended } = start(["check-env"], s.env);
+  while (!existsSync(started) && child.exitCode === null && child.signalCode === null) {
+    await new Promise((done) => setTimeout(done, 20));
+  }
+  child.kill("SIGTERM");
+  const { exitCode, stdout } = await ended;
+  assert.deepEqual([exitCode, stdout], [143, ""]);
+  assert.deepEqual(readdirSync(s.at("tmp")), []);
+  const calls = readFileSync(f.at("calls"), "utf8");
+  const [, name] = /^run .*--name=(\S+)/m.exec(calls)!;
+  assert.match(calls, new RegExp(`^rm --force --time=0 ${name}$`, "m"));
+});
+
 // Stand-ins for toolchain.ts, for what no real input can bring about.
 const toolchain = (body: string) => ({
   "src/toolchain.ts": `import { isInterrupted, onInterrupt } from "./process.ts";

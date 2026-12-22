@@ -251,7 +251,11 @@ describe("replay container", { concurrency: 2 }, () => {
   });
 
   slow("a missing image and a failed test run are reported", async () => {
-    assert.equal(await probeReplay(engine, noImage, LIMIT), "image_missing");
+    const started = performance.now();
+    const reason = await probeReplay(engine, noImage, LIMIT);
+    // The inspection always has 30 seconds. Past them it has given no answer.
+    const unanswered = reason === "test_run_failed" && performance.now() - started >= 30_000;
+    assert.ok(reason === "image_missing" || unanswered, `${reason}`);
     // No container starts within a millisecond.
     assert.equal(await probeReplay(engine, image, 1), "test_run_failed");
   });
@@ -318,21 +322,28 @@ describe("replay container", { concurrency: 2 }, () => {
 
   test("a module that stops the limit inside does not outlive the limit outside", { timeout: 900_000 }, async (t) => {
     if (engine.name !== "podman") return t.skip("Docker has no time limit from outside the container");
+    // With Yama, only 0 lets the module trace PID 1, which is not its child. Without the file there is no Yama.
+    const yama = "/proc/sys/kernel/yama/ptrace_scope";
+    const scope = existsSync(yama) ? readFileSync(yama, "utf8").trim() : "0";
+    if (scope !== "0") {
+      return t.skip(`ptrace is not allowed here: ${yama} is ${scope}. Ubuntu sets 1, so CI on Ubuntu skips this test`);
+    }
     const folder = newFolder();
     const child = client(folder, 120_000, engine, ["stop", "stop"]);
     let printed = "";
     child.stdout!.on("data", (data) => (printed += data));
+    let closed = false;
+    child.on("close", () => (closed = true));
     const name = await running(folder);
-    const stopped = await until("PID 1 is stopped, or the module gave up", LIMIT, async () => {
-      // The module returns only when it may not trace PID 1.
-      if (child.exitCode !== null) return false;
+    await until("PID 1 is stopped", LIMIT, async () => {
+      // The module never returns once it has stopped PID 1.
+      if (closed) assert.fail(`the replay ended before PID 1 was stopped: ${printed}`);
       try {
         return /^State:\s+t/m.test(await command("exec", name, "cat", "/proc/1/status")) ? true : undefined;
       } catch {
         return undefined;
       }
     });
-    if (!stopped) return t.skip(`ptrace is not allowed here: ${printed}`);
     await killed(child, folder, name);
   });
 
@@ -406,6 +417,12 @@ test("stand-in: output without any line feed is not parsed", async () => {
 test("stand-in: a line cannot replace a result or come before an earlier one", async () => {
   const { outcomes, failure } = await printed(line(1) + line(1, int(5)) + line(0), 2);
   assert.deepEqual(outcomes, [null, returned(1)]);
+  assert.equal(failure, "invalid_output");
+});
+
+test("stand-in: a line for an input that does not exist is refused", async () => {
+  const { outcomes, failure } = await printed(line(2) + line(0), 2);
+  assert.deepEqual(outcomes, [returned(0), null]);
   assert.equal(failure, "invalid_output");
 });
 

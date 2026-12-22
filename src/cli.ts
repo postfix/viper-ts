@@ -3,12 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { probeReplay } from "./evidence/container.ts";
 import { interrupted, isInterrupted, onInterrupt, saveAndCleanEnvironment } from "./process.ts";
-import { checkEnv, LOCK_PATH, type CheckEnvOptions } from "./toolchain.ts";
+import { checkEnv, LOCK_PATH } from "./toolchain.ts";
 import type { VerifyOptions } from "./verify.ts";
-
-// ponytail: replay is reported as unavailable until evidence/container.ts exports probeReplay.
-const probeReplay: CheckEnvOptions["probeReplay"] = async () => "test_run_failed";
 
 let printed = false;
 
