@@ -595,7 +595,7 @@ The folder that holds the configuration file given with `--project`. The file ca
 
 #### Temporary files
 
-Each run creates one private folder with `mkdtemp` in the system's temporary folder (`os.tmpdir()`, read before the environment is cleaned). Its subfolders are used for `TMPDIR`, Silicon's `--tempDirectory` and the replay work folder. It is deleted when the run ends, also after an error.
+Each run creates one private folder with `mkdtemp` in the system's temporary folder (`os.tmpdir()`, read before the environment is cleaned). Its subfolders are used for `TMPDIR`, Java's `java.io.tmpdir`, Silicon's `--tempDirectory` and the replay work folder. Java ignores `TMPDIR`, and without `-XX:-UsePerfData` it always writes a file to `/tmp`. It is deleted when the run ends, also after an error.
 
 #### Tool checks
 
@@ -637,7 +637,7 @@ CI also builds the runner from source on every change, to show that it still com
 
 #### Runner
 
-Called as `java -Xss128m -Xmx4g -XX:+ExitOnOutOfMemoryError -jar viper-ts-runner.jar --input <file.vpr> --config <config.json> --output <result.json>`. Both JSON files have `schemaVersion`. The configuration has one other field, `siliconOptions`: the complete list of options, which the runner passes on unchanged. Viper-TS keeps the runner's standard input open and sends nothing. A background thread in the runner reads it and stops the process when it closes. The result has these fields:
+Called as `java -Xss128m -Xmx4g -XX:+ExitOnOutOfMemoryError -XX:-UsePerfData -Djava.io.tmpdir=<folder> -jar viper-ts-runner.jar --input <file.vpr> --config <config.json> --output <result.json>`. Both JSON files have `schemaVersion`. The configuration has one other field, `siliconOptions`: the complete list of options, which the runner passes on unchanged. Viper-TS keeps the runner's standard input open and sends nothing. A background thread in the runner reads it and stops the process when it closes. The result has these fields:
 
 | Field | Meaning |
 |---|---|
