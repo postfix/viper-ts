@@ -76,6 +76,9 @@ export function hostConfigPath(host: HostEnvironment): string {
   return join(base, "viper-ts", "config.json");
 }
 
+// A byte order mark is part of a link target.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
 // Every location that opening the path looks up, in the way the system does it: one
 // part at a time, so that ".." after a link leaves the folder that the link names.
 function* lookups(path: string): Generator<string> {
@@ -92,9 +95,15 @@ function* lookups(path: string): Generator<string> {
     yield next;
     let target;
     try {
-      target = readlinkSync(next);
-    } catch {
-      current = next; // Not a link, or not there.
+      // As text, only if the bytes are valid UTF-8: otherwise another name would be looked up.
+      target = utf8.decode(readlinkSync(next, "buffer"));
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      // Any other error means "not a link, or not there". These two can hide one.
+      if (code === "ENAMETOOLONG" || code === "ERR_ENCODING_INVALID_ENCODED_DATA") {
+        throw new ToolError("INVALID_HOST_CONFIG", `${path}: ${next} cannot be checked`);
+      }
+      current = next;
       continue;
     }
     links++;
@@ -175,8 +184,9 @@ async function listFiles(folder: string, prefix: string): Promise<{ path: string
   for (const entry of await readdir(folder, { withFileTypes: true })) {
     const file = join(folder, entry.name);
     const path = prefix + entry.name;
-    // Such a name would make the hashed text ambiguous.
-    if (path.includes("\n")) files.push({ path: JSON.stringify(path), sha256: UNHASHABLE });
+    // A line feed makes the hashed text ambiguous. U+FFFD stands for bytes that are not
+    // UTF-8, so the name would open another file or none.
+    if (/[\n\uFFFD]/.test(path)) files.push({ path: JSON.stringify(path), sha256: UNHASHABLE });
     else if (entry.isDirectory()) files.push(...(await listFiles(file, `${path}/`)));
     else if (entry.isFile()) files.push({ path, sha256: await fileDigest(file) });
     else if (entry.isSymbolicLink()) {

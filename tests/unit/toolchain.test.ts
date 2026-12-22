@@ -485,8 +485,15 @@ test("checkTools reports a pipe or socket in the Java or TypeScript folders as a
   const s = installation(t);
   execFileSync("mkfifo", [s.at("jdk/a/pipe")]);
   const server = createServer();
-  await new Promise<void>((done) => server.listen(s.at("nm/typescript/lib/socket"), done));
   t.after(() => server.close());
+  // A socket address holds about 107 bytes, so the name is given relative to its folder.
+  const cwd = process.cwd();
+  process.chdir(s.at("nm/typescript/lib"));
+  try {
+    await new Promise<void>((done, failed) => server.once("error", failed).listen("socket", done));
+  } finally {
+    process.chdir(cwd);
+  }
   assert.deepEqual(await states(s), { ...allOk, typescript: "mismatch", java: "mismatch" });
 });
 
@@ -558,4 +565,62 @@ test("checkTools reads nothing of a Java folder without the file lib/modules", a
     assert.deepEqual(java, { name: "java", state: "mismatch", version: "21", path: s.config.javaPath });
     assert.equal(readInJdk(), 0);
   }
+});
+
+test("loadHostConfig refuses a link whose target is not valid UTF-8", (t) => {
+  const f = folder(t);
+  f.write("app/sub/keep", "");
+  f.write("app/podman", "in the project");
+  const named = Buffer.concat([Buffer.from(`${f.dir}/`), Buffer.from([0xff])]);
+  symlinkSync(f.at("app/sub"), named);
+  symlinkSync(Buffer.concat([Buffer.from([0xff]), Buffer.from("/../podman")]), f.at("hop"));
+  const config = { ...hostConfig(), containerPath: f.at("hop"), containerEngine: "podman" };
+  const path = f.write("config.json", JSON.stringify(config));
+  assert.throws(() => loadHostConfig(path, f.at("app")), fails("INVALID_HOST_CONFIG"));
+});
+
+test("loadHostConfig refuses a location that is too long to look up", (t) => {
+  const f = folder(t);
+  f.write("app/podman", "in the project");
+  // Two short links, each about 2500 bytes deeper, so that the resolved folder passes the limit of 4096.
+  const down = Array(10).fill("d".repeat(250)).join("/");
+  let short = f.at("deep");
+  for (let i = 0; i < 2; i++) {
+    mkdirSync(`${short}/${down}`, { recursive: true });
+    symlinkSync(down, `${short}/s`);
+    short += "/s";
+  }
+  symlinkSync(f.at("app"), `${short}/in`);
+  const config = { ...hostConfig(), containerPath: `${short}/in/podman`, containerEngine: "podman" };
+  const path = f.write("config.json", JSON.stringify(config));
+  assert.throws(() => loadHostConfig(path, f.at("app")), fails("INVALID_HOST_CONFIG"));
+});
+
+test("loadHostConfig resolves the project root as the system does", (t) => {
+  const f = folder(t);
+  f.write("app/sub/keep", "");
+  symlinkSync(f.at("app/sub"), f.at("into"));
+  // "into/.." is app. Read as text it is the parent of app, which also holds this tool.
+  const path = f.write("config.json", JSON.stringify({ ...hostConfig(), z3Path: f.at("tool") }));
+  assert.equal(loadHostConfig(path, `${f.dir}/into/..`).z3Path, f.at("tool"));
+});
+
+test("loadHostConfig follows as many links as the system does", (t) => {
+  const f = folder(t);
+  f.write("app/keep", "");
+  symlinkSync(f.at("app/keep"), f.at("40"));
+  for (let i = 39; i > 0; i--) symlinkSync(f.at(`${i + 1}`), f.at(`${i}`));
+  assert.equal(readFileSync(f.at("1"), "utf8"), "");
+  const path = f.write("config.json", JSON.stringify({ ...hostConfig(), z3Path: f.at("1") }));
+  assert.throws(() => loadHostConfig(path, f.at("app")), fails("INVALID_HOST_CONFIG"));
+});
+
+// Node reads such a byte as U+FFFD, and so would open the empty folder that really has that name.
+test("checkTools reports a name in the Java folder that is not valid UTF-8 as a mismatch", async (t) => {
+  const s = installation(t);
+  mkdirSync(s.at("jdk/lib/\ufffd"));
+  const hidden = Buffer.concat([Buffer.from(`${s.at("jdk/lib")}/`), Buffer.from([0xff])]);
+  mkdirSync(hidden);
+  writeFileSync(Buffer.concat([hidden, Buffer.from("/evil.so")]), "evil");
+  assert.deepEqual(await states(s), { ...allOk, java: "mismatch" });
 });
