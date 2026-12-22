@@ -58,7 +58,7 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 
 `reproduce` proves the source that is inside the bundle, not yours. To know that the result is about your file, compare `sourceSha256` in the receipt (under the target) with the output of `sha256sum` for your file.
 
-`match` does not confirm message texts, logs or the solver's counterexamples. It holds for the saved files only. It does not show that the sender's project, or yours, has no other file that the compiler would take first.
+`match` does not confirm message texts, logs or the solver's counterexamples. It holds for the saved files only. It does not show that the sender's project, or yours, has no other file that the compiler would take first, or that a path which the bundle shows as an ordinary file or folder is not a link there.
 
 The bundle sets the proof time, up to an hour for each solver run. To stop sooner, press Ctrl+C or give `--timeout-ms`.
 
@@ -125,7 +125,7 @@ Each target gets its own status and reason code.
 
 Only `PROVED` is a proof. The messages that explain a result are in `diagnostics`, in the printed object or in the receipt under the target.
 
-Exit codes: 0 all proved; 1 a `VIOLATION` or `NOT_PROVED`; 2 an `UNSUPPORTED`, `INCONCLUSIVE` or `INPUT_ERROR`; 3 a `TOOL_ERROR`. With mixed targets, 3 wins over 2, and 2 over 1. After Ctrl+C the exit code is 130, and the command prints and writes nothing. Closing the terminal stops a run too, also under `nohup`.
+Exit codes: 0 all proved; 1 a `VIOLATION` or `NOT_PROVED`; 2 an `UNSUPPORTED`, `INCONCLUSIVE` or `INPUT_ERROR`; 3 a `TOOL_ERROR`. With mixed targets, 3 wins over 2, and 2 over 1. After Ctrl+C the exit code is 130, and the command prints and writes nothing. On a very large function, Ctrl+C can take some seconds to act. Closing the terminal stops a run too, also under `nohup`.
 
 ### When a failing input can be shown
 
