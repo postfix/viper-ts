@@ -130,12 +130,14 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   // The recorded witness is tried first. When it is found again, how it was found the first time does not matter.
   const known = a.nonVacuity?.status === "witness_found" && b.nonVacuity?.status === "witness_found" &&
     isDeepStrictEqual(a.nonVacuity.witness, b.nonVacuity.witness);
-  differ("status", [a.status, b.status].sort().join() === "PROVED,VIOLATION");
+  const violated = b.status === "VIOLATION";
+  differ("status", [a.status, b.status].sort().join() === "PROVED,VIOLATION" || (a.backend?.decision === "success" && violated));
   differ("receipt", a.nonVacuity?.status === "witness_found" && !known);
   differ("receipt", a.replay?.status === "violation_found" && !lacking(b.replay?.status) && !isDeepStrictEqual(a.replay, b.replay));
-  differ("receipt", a.nonVacuity?.status === "impossible" && b.nonVacuity?.status === "witness_found");
-  const proved = (target: TargetResult) => target.backend !== undefined && limitOf(target) === undefined;
-  differ("obligations", proved(a) && proved(b) && !isDeepStrictEqual(a.obligations, b.obligations));
+  differ("receipt", a.nonVacuity?.status === "impossible" && (b.nonVacuity?.status === "witness_found" || violated));
+  // A crashed runner did not finish its proof.
+  const finished = ({ backend }: TargetResult) => backend?.decision === "success" || backend?.decision === "verification_failure";
+  differ("obligations", finished(a) && finished(b) && !isDeepStrictEqual(a.obligations, b.obligations));
   if (limit) return order(found);
 
   differ("status", !replay && a.status !== b.status);
