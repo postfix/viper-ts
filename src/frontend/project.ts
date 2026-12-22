@@ -70,6 +70,7 @@ export interface OpenProject {
   // A failure of the compiler is a ProjectError with COMPILER_FAILED.
   analyze<T>(work: () => Promise<T>): Promise<T>;
   // What is left of the analysis time of the run, for a step with its own client (see watched).
+  // It does not change while analyze() runs, so it is exact only between two calls of analyze().
   analysisLeftMs(): number;
   // Call after the last target: it holds every file read until then. Nothing when a recorded path
   // has a line feed.
@@ -363,6 +364,22 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     return same[0];
   }
 
+  // The "type" of the nearest package.json. The compiler reports none for a file that it holds
+  // under a name outside node_modules.
+  function packageType(path: string): unknown {
+    for (let at = dirname(path); ; at = dirname(at)) {
+      const manifest = join(at, "package.json");
+      if (files.fileExists(manifest)) {
+        try {
+          return JSON.parse(files.readFile(manifest)!.replace(/^\uFEFF/, ""))?.type;
+        } catch {
+          return "commonjs"; // Not JSON, so the format is unknown: refuse.
+        }
+      }
+      if (at === dirname(at)) return undefined;
+    }
+  }
+
   async function find(file: string, symbol: string): Promise<ProjectTarget> {
     const path = resolve(snapshot.root, file);
     if (outside(snapshot.root, path) || leads(path, snapshot.root)) {
@@ -417,13 +434,13 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }
     const { module } = own.program.getCompilerOptions();
     const byPackage = module !== undefined && NODE_MODULES.includes(module) && !ownName.endsWith(".mts");
-    const installed = names.some((used) => used.split(sep).includes("node_modules"));
-    const type = byPackage || installed ? (await own.program.getSourceFileMetadata(ownName))?.packageJsonType : undefined;
-    if (byPackage && type !== "module") {
+    const real = files.realpath(path);
+    const installed = [...names, real].some((used) => used.split(sep).includes("node_modules"));
+    if (byPackage && (await own.program.getSourceFileMetadata(ownName))?.packageJsonType !== "module") {
       throw refuse("UNSUPPORTED_COMPILER_OPTIONS", 'under this module option the nearest package.json needs "type": "module"');
     }
     // The compiler writes CommonJS for such a file also under esnext and preserve.
-    if (installed && type === "commonjs") {
+    if (installed && packageType(real) === "commonjs") {
       throw refuse("UNSUPPORTED_COMPILER_OPTIONS", 'a file in node_modules with "type": "commonjs" is compiled to CommonJS');
     }
     const { outputFiles } = await own.program.getJavaScriptEmit([ownName]);

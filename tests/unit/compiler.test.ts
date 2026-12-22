@@ -135,3 +135,15 @@ test("a project that names itself typescript is not given the one in its node_mo
   writeFileSync(join(dir, "package.json"), '{"name":"typescript","exports":{}}');
   await assert.rejects(checkProjectCompiler(dir, pin), refused(/./));
 });
+
+test("a linked package.json does not lead the check to an approved copy", async (t) => {
+  // The package, and another of its files, which differs from the approved one.
+  for (const [name, other] of [[TS, "other"], [PLATFORM, "lib/tsc"]] as const) {
+    const { dir, pin } = await standIn(t);
+    const approved = await standIn(t);
+    writeFileSync(join(dir, name, other), "fake");
+    rmSync(join(dir, name, "package.json"));
+    symlinkSync(join(approved.dir, name, "package.json"), join(dir, name, "package.json"));
+    await assert.rejects(checkProjectCompiler(dir, pin), refused(/not the approved files/), name);
+  }
+});

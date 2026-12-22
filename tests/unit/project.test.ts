@@ -723,3 +723,51 @@ test("several names of the same file and none is the target's: refused, in each 
   await assert.rejects(own.target("b.ts", "f"), refusedAsSeveral);
   assert.equal((await own.target("c.ts", "f")).node.getSourceFile().fileName, main.at("c.ts"));
 });
+
+test("a referenced project that lists the target's file only through a link still gives the options", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ module: "esnext" }, { references: [{ path: "./lib" }], files: ["main.ts", "src/l.ts"] }),
+    "main.ts": "export {};\n",
+    "package.json": "{}",
+    "src/l.ts": f("l"),
+    "lib/tsconfig.json": config({ composite: true, module: "nodenext", rootDir: ".." }, { files: ["../linked/l.ts"] }),
+  });
+  p.link("linked", "src");
+  const project = await open(t, p.at("tsconfig.json"));
+  await assert.rejects(project.target("src/l.ts", "l"), rejected("UNSUPPORTED_COMPILER_OPTIONS", /package\.json/));
+});
+
+test("the commonjs rule holds for every name and the real path, with the package.json next to the real file", LIMIT, async (t) => {
+  for (const module of ["preserve", "esnext"]) {
+    const imported = folder(t, {
+      "tsconfig.json": config({ module }, { files: ["main.ts"] }),
+      "main.ts": 'import { p } from "p";\nexport const m = p;\n',
+      "s/p/i.ts": f("p"),
+      "s/p/package.json": '{"name":"p","type":"commonjs","exports":"./i.ts"}',
+    });
+    imported.link("node_modules/p", "../s/p");
+    const other = await open(t, imported.at("tsconfig.json"));
+    await assert.rejects(other.target("node_modules/p/i.ts", "p"), rejected("UNSUPPORTED_COMPILER_OPTIONS", /commonjs/), module);
+    const p = folder(t, {
+      // The default include holds s/p/i.ts as a file of the project's own.
+      "tsconfig.json": config({ module }),
+      "package.json": "{}",
+      "main.ts": 'import { p } from "p";\nimport { q } from "q";\nexport const m = [p, q];\n',
+      "s/p/i.ts": f("p"),
+      "s/p/package.json": '{"name":"p","type":"commonjs","exports":"./i.ts"}',
+      "s/q/i.ts": f("q"),
+      "s/q/package.json": '{"name":"q","type":"module","exports":"./i.ts"}',
+      "s/r/i.ts": f("r"),
+      "s/r/package.json": "not JSON",
+    });
+    p.link("node_modules/r", "../s/r");
+    p.link("node_modules/p", "../s/p");
+    p.link("node_modules/q", "../s/q");
+    const project = await open(t, p.at("tsconfig.json"));
+    await assert.rejects(project.target("node_modules/p/i.ts", "p"), rejected("UNSUPPORTED_COMPILER_OPTIONS", /commonjs/), module);
+    // Outside every node_modules folder the compiler writes an ES module.
+    await project.target("s/p/i.ts", "p");
+    await assert.rejects(project.target("node_modules/r/i.ts", "r"), rejected("UNSUPPORTED_COMPILER_OPTIONS", /commonjs/), module);
+    assert.match((await project.target("node_modules/q/i.ts", "q")).javascript!, /export function q/);
+  }
+});
