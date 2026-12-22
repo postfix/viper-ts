@@ -62,6 +62,8 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 
 The bundle sets the proof time, up to an hour for each solver run. To stop sooner, press Ctrl+C or give `--timeout-ms`.
 
+If the compiler crashes, it can write unescaped text to the terminal. Only standard output and the exit code give the result. For a bundle or project that you do not trust, send standard error to a file (`2>errors.txt`) and do not print that file directly to the terminal.
+
 ## What is supported
 
 A **target** is a function declaration at the top level of a `.ts` or `.mts` file, with or without `export`. It can contain:
