@@ -8,10 +8,10 @@ import { fileURLToPath } from "node:url";
 import { runRunner, type RunnerInput, type RunnerRun } from "./backend/runner.ts";
 import { decide, readMainProof, runDecision, statusOf, type ProgramRun } from "./decision.ts";
 import { BundleError, writeBundle } from "./evidence/bundle.ts";
-import { exitCode, type Claim, type Diagnostic, type Receipt, type ReasonCode, type Replay, type Status, type TargetResult } from "./evidence/receipt.ts";
-import { findInput, readWitnesses, WitnessError } from "./evidence/witness.ts";
+import { exitCode, type Claim, type Diagnostic, type Receipt, type ReasonCode, type Replay, type SourcePosition, type Status, type TargetResult, type Value } from "./evidence/receipt.ts";
+import { checkWitnesses, findInput, readWitnesses, WitnessError } from "./evidence/witness.ts";
 import { checkClauses, ContractError, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
-import { openProject, ProjectError, type OpenProject, type ProjectRecord } from "./frontend/project.ts";
+import { openProject, ProjectError, type OpenProject, type ProjectRecord, type ProjectTarget } from "./frontend/project.ts";
 import { SnapshotError } from "./frontend/snapshot.ts";
 import { checkFunction } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
@@ -178,10 +178,11 @@ async function steps(options: VerifyOptions, work: string, gathered: Gathered): 
     targets.push({ target: { relativePath: file, symbol }, status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
   }
 
+  let witnesses: Value[][][] = contracts.map(() => []);
   if (options.witnesses !== undefined) {
     const bytes = await readInput(options.witnesses, "INVALID_WITNESS_FILE");
     files.set("witnesses.json", bytes);
-    await readWitnesses(bytes, contracts);
+    witnesses = await readWitnesses(bytes, contracts);
   }
 
   const project = await openProject({
@@ -195,7 +196,8 @@ async function steps(options: VerifyOptions, work: string, gathered: Gathered): 
     let parsed: Map<Clause, ParsedClause> | undefined;
     const parse = async () => (parsed ??= await project.analyze(() => parseClauses(clauses, compiler)));
     for (const [index, contract] of contracts.entries()) {
-      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, parse });
+      const userInputs = witnesses[index]!;
+      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, userInputs, parse });
     }
     // After the last target, so that a change during any of them is seen.
     project.snapshot.verifyUnchanged();
@@ -292,22 +294,53 @@ interface TargetRun {
   files: Map<string, Uint8Array>;
   index: number;
   contract: TargetContract;
+  userInputs: Value[][];
   parse: () => Promise<Map<Clause, ParsedClause>>;
 }
 
-async function verifyTarget({ options, project, tools, work, files, index, contract, parse }: TargetRun): Promise<TargetResult> {
-  const found = await project.target(contract.file, contract.symbol);
-  const { node, checker, span } = found;
-  const target = {
-    relativePath: contract.file,
-    symbol: contract.symbol,
-    sourceSha256: found.sourceSha256,
-    utf16Span: { start: span.startUtf16, end: span.endUtf16 },
-    byteSpan: { start: span.startByte, end: span.endByte },
-  };
+// The reasons of openProject().target() that end only their target.
+const TARGET_REASONS: ReasonCode[] = [
+  "PATH_NOT_ALLOWED", "TARGET_NOT_FOUND", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_COMPILER_OPTIONS",
+];
+
+// A target that ends at a check before the Viper program is written.
+const rejected = (target: TargetResult["target"], reasonCode: ReasonCode, diagnostics: Diagnostic[]): TargetResult =>
+  ({ target, status: statusOf(reasonCode), reasonCode, diagnostics, obligations: [] });
+
+const spanned = (relativePath: string, symbol: string, sourceSha256: string, span: SourcePosition) => ({
+  relativePath,
+  symbol,
+  sourceSha256,
+  utf16Span: { start: span.startUtf16, end: span.endUtf16 },
+  byteSpan: { start: span.startByte, end: span.endByte },
+});
+
+async function verifyTarget({ options, project, tools, work, files, index, contract, userInputs, parse }: TargetRun): Promise<TargetResult> {
+  const { file, symbol } = contract;
+  let found: ProjectTarget;
+  try {
+    found = await project.target(file, symbol);
+  } catch (error) {
+    if (!(error instanceof ProjectError && TARGET_REASONS.includes(error.reasonCode))) throw error;
+    const target = error.found ? spanned(file, symbol, error.found.sourceSha256, error.found.span) : { relativePath: file, symbol };
+    return rejected(target, error.reasonCode, error.diagnostics);
+  }
+  const { node, checker } = found;
+  const target = spanned(file, symbol, found.sourceSha256, found.span);
   const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract));
+  if (check.reasonCode !== null) {
+    const path = resolve(project.snapshot.root, file);
+    return rejected(target, check.reasonCode, check.rejections.map(({ message, range }) =>
+      ({ message, span: range && project.snapshot.position(path, range.start, range.end) })));
+  }
   const parsed = await parse();
   const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType! }, parsed);
+  if (clauseCheck.rejections.length > 0) {
+    return rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
+      ({ message, span: clause?.span ?? null })));
+  }
+  const problem = checkWitnesses(userInputs, check.parameters);
+  if (problem !== null) return rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]);
   const signature = { parameters: check.parameters, returnType: check.returnType! };
   const ir = await project.analyze(() => lowerFunction(found, contract, signature, parsed));
   const program = emitProgram(ir);
@@ -341,7 +374,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   };
 
   const precondition = emitPrecondition(ir);
-  const search = await findInput(ir, [], ir.parameters.map(viperName), () =>
+  const search = await findInput(ir, userInputs, ir.parameters.map(viperName), () =>
     prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", precondition.text, precondition.members));
   const facts = {
     method,

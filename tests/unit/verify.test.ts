@@ -258,3 +258,52 @@ test("a source file that changes after the first target gives SOURCE_CHANGED", L
   const receipt = ended(result, "INPUT_ERROR", "SOURCE_CHANGED", 2);
   assert.deepEqual(receipt.targets.map((target) => target.obligations.map((o) => o.state)), [["PROVED"], ["PROVED"]]);
 });
+
+test("a target that cannot be judged ends alone, with the source of each rejection", LIMIT, async (t) => {
+  const source = `${ABS}export function loop(x: bigint): bigint { while (x > 0n) { x = x - 1n; } return x; }
+export function text(x: string): string { return x; }
+export function fall(x: bigint): bigint { if (true) { return x; } }
+`;
+  const cases: [Target, string, string][] = [
+    [{}, "PROVED", "null"],
+    [{ symbol: "none" }, "INPUT_ERROR", "TARGET_NOT_FOUND"],
+    [{ file: "src/none.ts" }, "INPUT_ERROR", "TARGET_NOT_FOUND"],
+    [{ symbol: "loop" }, "UNSUPPORTED", "UNSUPPORTED_SYNTAX"],
+    [{ symbol: "text" }, "UNSUPPORTED", "UNSUPPORTED_TYPE"],
+    [{ symbol: "fall", ensures: ["nothing"] }, "UNSUPPORTED", "MISSING_RETURN"],
+    [{ ensures: ["result >= zz", "result + 1n"] }, "INPUT_ERROR", "INVALID_CONTRACT"],
+    [{ effects: [{ root: "x", field: "v", mode: "read" }] }, "UNSUPPORTED", "UNSUPPORTED_SYNTAX"],
+  ];
+  // One contract file cannot list a function twice.
+  const s = setup(t, { files: { "src/abs.ts": source, "src/b.ts": ABS, "src/c.ts": ABS } });
+  cases[6]![0].file = "src/b.ts";
+  cases[7]![0].file = "src/c.ts";
+  writeFileSync(s.options.contracts, JSON.stringify({ schemaVersion: 1, targets: cases.map(([target]) => contractOf(target)) }));
+  const { output, exitCode, receipt } = await run(s.options);
+  assert.deepEqual(output.targets.map((one) => [one.status, String(one.reasonCode)]), cases.map(([, status, reason]) => [status, reason]));
+  assert.deepEqual([exitCode, output.status, output.reasonCode, receipt!.scope], [2, "INPUT_ERROR", "TARGET_NOT_FOUND", "targets"]);
+  const [, missing, , loop, , , clause] = receipt!.targets;
+  assert.equal(missing!.target.sourceSha256, undefined);
+  assert.equal(loop!.target.sourceSha256, h(source));
+  assert.equal(loop!.claim, undefined);
+  const [rejection] = loop!.diagnostics;
+  assert.equal(source.slice(rejection!.span!.startUtf16, rejection!.span!.endUtf16), "while (x > 0n) { x = x - 1n; }");
+  assert.equal(rejection!.span!.file, "src/abs.ts");
+  assert.deepEqual(clause!.diagnostics.map(({ span }) => span!.file), ["contracts.json", "contracts.json"]);
+});
+
+test("witness values are judged for each target, after its clauses", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const witnesses = s.write("witnesses.json", JSON.stringify({
+    schemaVersion: 1,
+    targets: [
+      { file: "src/abs.ts", symbol: "abs", inputs: [[{ type: "bigint", value: "-7" }]] },
+      { file: "src/abs.ts", symbol: "other", inputs: [[{ type: "boolean", value: true }]] },
+    ],
+  }));
+  const { output, receipt, bundle } = await run({ ...s.options, witnesses });
+  assert.deepEqual(output.targets.map((one) => one.reasonCode), [null, "INVALID_WITNESS_FILE"]);
+  assert.deepEqual(receipt!.targets[0]!.nonVacuity, { method: "user", status: "witness_found", witness: [{ type: "bigint", value: "-7" }], limitReached: false });
+  assert.match(receipt!.targets[1]!.diagnostics[0]!.message, /needs a bigint for x/);
+  assert.ok(bundle!.files.has("witnesses.json"));
+});
