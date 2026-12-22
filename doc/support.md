@@ -218,6 +218,6 @@ Removing files from a bundle makes `reproduce` refuse it.
 
 - **Long chains of `if` statements** can run out of time.
 - **Multiplication or division of two variables** can run out of time even for a true contract. One contract with `x / result` did.
-- **Monorepo packages** that link to a sibling package cannot be checked from their own folder: the run ends with `INVALID_PROJECT`. TODO(coordinator): advice.
+- **Monorepo packages** that link to a sibling package cannot be checked from their own folder: the run ends with `INVALID_PROJECT`. Give `--project` a `tsconfig.json` in the root folder of the monorepo, whose own `include` contains the target, for example `"include": ["packages/*/src"]`; the paths in the contract file are then relative to the root. A root file with `"files": []` and only `references` does not work: the result is `TARGET_NOT_FOUND`.
 - **A very large contract file with extreme targets** can end with `EVIDENCE_WRITE_FAILED` and no receipt. Use smaller contract files.
 - **The runner JAR is not published.** You build it yourself and add its hash to `toolchain.lock.json`, as [README.md](../README.md) shows.
