@@ -625,3 +625,49 @@ ${JAVA.slice(JAVA.indexOf("\n") + 1)}}
   assert.deepEqual([exitCode, stdout], [143, ""]);
   assert.deepEqual(readdirSync(s.at("tmp")), []);
 });
+
+test("reproduce loads nothing of an altered TypeScript package", { timeout: 600_000 }, async (t) => {
+  const s = setup(t, {}, JAVA);
+  const root = program(s, {}, JAVA);
+  project(s);
+  rmSync(join(root, "node_modules"));
+  mkdirSync(join(root, "node_modules"));
+  for (const name of readdirSync(join(REPOSITORY, "node_modules"))) {
+    if (name !== "typescript") symlinkSync(join(REPOSITORY, "node_modules", name), join(root, "node_modules", name));
+  }
+  cpSync(join(REPOSITORY, "node_modules/typescript"), join(root, "node_modules/typescript"), { recursive: true });
+  await output(VERIFY, s.env, root, s.dir);
+  appendFileSync(join(root, "node_modules/typescript/dist/api/async/api.js"), "\n// changed\n");
+  const hook = s.write("watch.mjs", WATCH);
+  const { exitCode, stdout, stderr } = await start(["reproduce", "--bundle", "out"], s.env, root, s.dir, ["--import", hook]).ended;
+  assert.doesNotMatch(stderr, /LOADED/);
+  assert.deepEqual([exitCode, JSON.parse(stdout)],
+    [2, { result: "undecided", differences: [{ target: null, item: "toolchain" }] }], stderr);
+});
+
+test("reproduce keeps its result when a temporary folder cannot be removed", { timeout: 600_000 }, async (t) => {
+  // Java leaves a folder with a file in the private folder of the repeat, above that of its verify.
+  const java = JAVA + `const { mkdirSync, chmodSync } = require("node:fs");
+const kept = value("--input").replace(/\\/verify-[^/]+\\/.*$/, "/kept");
+if (kept.includes("/reproduce-")) {
+  mkdirSync(kept);
+  writeFileSync(kept + "/file", "");
+  chmodSync(kept, 0o555);
+}
+`;
+  const s = setup(t, {}, java);
+  const root = program(s, {}, java);
+  project(s);
+  await output(VERIFY, s.env, root, s.dir);
+  try {
+    const { exitCode, stdout, stderr } = await start(["reproduce", "--bundle", "out"], s.env, root, s.dir).ended;
+    assert.deepEqual([exitCode, JSON.parse(stdout)], [0, { result: "match", differences: [] }], stderr);
+    assert.ok(stderr.includes(s.at("tmp/viper-ts-")), stderr);
+  } finally {
+    for (const name of readdirSync(s.at("tmp"))) {
+      for (const run of readdirSync(s.at(`tmp/${name}`))) {
+        if (existsSync(s.at(`tmp/${name}/${run}/kept`))) chmodSync(s.at(`tmp/${name}/${run}/kept`), 0o755);
+      }
+    }
+  }
+});

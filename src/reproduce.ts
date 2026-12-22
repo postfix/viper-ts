@@ -1,6 +1,6 @@
 // Repeats the run of a bundle and compares the two (design "`reproduce`"). A bundle can come from another
 // person: nothing in it chooses a program or an option, and nothing is written but into the temporary folder.
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setImmediate as turn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,7 @@ import { BundleError, readBundle, type Bundle } from "./evidence/bundle.ts";
 import type { Backend, Diagnostic, ReasonCode, TargetResult, Toolchain, Value } from "./evidence/receipt.ts";
 import { loadSchema } from "./json.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
+import { removeFolderOrName } from "./terminal.ts";
 import {
   checkPlatform, checkTools, folderDigest, hostConfigPath, loadHostConfig, loadLockFile, requireTools, ToolError,
   toolchainUsed, type LockFile,
@@ -215,18 +216,17 @@ function ended(found: Difference[]): Reproduced {
 const only = (item: Item) => ended([{ target: null, item }]);
 const failure = (reasonCode: ReasonCode): Reproduced => ({ output: { status: "TOOL_ERROR", reasonCode }, exitCode: 3 });
 
-// The recorded tools must be those of the lock file, and those that are installed. The container program
-// does not affect a proof.
-async function sameToolchain(recorded: Toolchain, lock: LockFile, options: ReproduceOptions): Promise<boolean> {
+// What this computer would record, or nothing when a tool is not the one of the lock file. The container
+// program does not affect a proof.
+async function installedToolchain(lock: LockFile, options: ReproduceOptions): Promise<Toolchain | undefined> {
   try {
     const tools = await checkTools(lock, loadHostConfig(options.configPath ?? hostConfigPath(options.host)));
     requireTools(tools);
     const semanticsDigest = await folderDigest(fileURLToPath(new URL("../semantics", import.meta.url)));
     const { schemaVersion: _, ...used } = toolchainUsed({ lock, tools, semanticsDigest });
-    const { containerEngine: __, ...then } = recorded;
-    return isDeepStrictEqual(then, used);
+    return used;
   } catch (error) {
-    if (error instanceof ToolError) return false;
+    if (error instanceof ToolError) return undefined;
     throw error;
   }
 }
@@ -257,6 +257,9 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
     if (error instanceof ToolError) return failure(error.reasonCode);
     throw error;
   }
+  // Reading a bundle parses its JSON with the TypeScript package, which runs only once its hash is checked.
+  const installed = await installedToolchain(lock, options);
+  if (!installed) return only("toolchain");
   let recorded: Bundle;
   try {
     recorded = await readBundle(options.bundle);
@@ -269,11 +272,12 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   const contracts = files.get("contracts.json");
   // Without a proof, or without what one needs, there is nothing to repeat.
   if (receipt.scope === "run" || !links || !contracts || projectPath === undefined || projectFile === undefined) return only("bundle");
-  if (!(await sameToolchain(receipt.toolchain, lock, options))) return only("toolchain");
+  const { containerEngine: _, ...then } = receipt.toolchain;
+  if (!isDeepStrictEqual(then, installed)) return only("toolchain");
 
   let work: string | undefined;
   const removeWork = async () => {
-    if (work !== undefined) await rm(work, { recursive: true, force: true });
+    if (work !== undefined) removeFolderOrName(work);
   };
   // Before anything else, so that it runs after the cleanups of all that uses the folder.
   const forget = onInterrupt(removeWork);
