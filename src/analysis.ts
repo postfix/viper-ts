@@ -15,7 +15,7 @@ import { sha256 } from "./hash.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
 import { emitPrecondition, emitProgram, viperName } from "./silver/emit.ts";
 import { installedPrograms, type LockFile } from "./toolchain.ts";
-import { json, projectRootOf, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
+import { homeOf, json, projectRootOf, withoutHome, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
 const ASSUMPTIONS: Claim["assumptions"] = ["typed-callers", "termination-not-proved", "resource-limits-not-modeled", "trusted-tools"];
 
@@ -267,7 +267,8 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
       elapsedMs: run.elapsedMs,
       budget: run.budget,
       logDigests: [sha256(run.log)],
-      options: run.options,
+      // Only here: the runner was started with the paths as they are.
+      options: run.options.map((option) => withoutHome(option, homeOf(options))),
     },
     replay,
   };

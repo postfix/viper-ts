@@ -518,6 +518,20 @@ test('a kept answer still counts the aliases before it', LIMIT, async () => {
   assert.equal((await rejected(reversed, 'UNSUPPORTED_TYPE')).rejections.length, 1);
 });
 
+// The count kept for a name inside a chain decides whether a later chain that joins it is too long.
+test('a chain that joins an earlier one in the middle counts the aliases from there on', LIMIT, async () => {
+  const chain = (prefix: string, count: number, last: string) =>
+    Array.from({ length: count }, (_, i) => `type ${prefix}${i} = ${i + 1 < count ? `${prefix}${i + 1}` : last};`).join('\n');
+  // A0 is 100 aliases long, so A50 is 50. B0 adds 50 to them and C0 adds 51.
+  const types = `${chain('A', 100, 'bigint')}\n${chain('B', 50, 'A50')}\n${chain('C', 51, 'A50')}`;
+  // The kept count of A50 comes from the walk that started at A0, or from one that started at A50.
+  for (const first of ['A0', 'A50']) {
+    const source = `${types}\nexport function f(x: ${first}, y: B0, z: C0): bigint { return x; }`;
+    const found = await rejected(source, 'UNSUPPORTED_TYPE');
+    assert.deepEqual(found.rejections.map((r) => source.slice(r.range!.start, r.range!.end)), ['C0'], first);
+  }
+});
+
 test('at most 100 rejections are listed, and a last one counts the others', LIMIT, async () => {
   // Each unary plus is one rejection of the syntax check.
   const source = (count: number) => fn(`${'x = +x; '.repeat(count)}return x;`);
