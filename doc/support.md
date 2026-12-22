@@ -54,6 +54,14 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 | `verify --project <tsconfig.json> --contracts <file> --out <folder>` | Checks the targets. Optional: `--witnesses <file>`, `--timeout-ms <n>`. `--out` must not exist yet. |
 | `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), `mismatch` (1) or `undecided` (2: the difference comes from this computer). |
 
+### Checking someone else's result
+
+`reproduce` proves the source that is inside the bundle, not yours. To know that the result is about your file, compare `sourceSha256` in the receipt (under the target) with the output of `sha256sum` for your file.
+
+`match` does not confirm message texts, logs or the solver's counterexamples.
+
+The bundle sets the proof time, up to an hour for each solver run. To stop sooner, press Ctrl+C or give `--timeout-ms`.
+
 ## What is supported
 
 A **target** is a function declaration at the top level of a `.ts` or `.mts` file, with or without `export`. It can contain:
@@ -67,7 +75,7 @@ A **target** is a function declaration at the top level of a `.ts` or `.mts` fil
 
 It can use only its own parameters and local variables, each after its declaration.
 
-A type alias of `bigint` or `boolean` works, also an imported one and an alias of an alias. An alias is refused when the compiler asked for a file that Viper-TS does not read, for example one outside the project. The message names the paths. Write `bigint` or `boolean` directly then.
+A type alias of `bigint` or `boolean` works, also an imported one and an alias of an alias.
 
 ### Project settings
 
@@ -75,6 +83,7 @@ A type alias of `bigint` or `boolean` works, also an imported one and an alias o
 - `target` ES2020 or later.
 - `module` `es2020`, `es2022`, `esnext` or `preserve`. `node16`, `node18`, `node20` and `nodenext` work only for `.mts` files, or `.ts` files under a `package.json` with `"type": "module"`.
 - No type errors in the project.
+- The compiler must need nothing that Viper-TS does not read. If it asks for a file, a folder listing or a package outside the project folder, also through `paths`, `extends` or a link, the whole run ends with `INPUT_ERROR` / `INVALID_PROJECT` and names the paths, even if the project compiles. The reason: the compiler is told that the path is missing, and it could silently take another file with other types. `node_modules` folders and `package.json` files in parent folders are read. An ordinary npm or pnpm project has no such path.
 - No `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` in a file that holds a target.
 - If you set `outDir`, set `rootDir` too. Without it TypeScript 7.1.2 can report `TS5011`, and the result is `INVALID_PROJECT`.
 
@@ -155,7 +164,7 @@ A proof is about the files and settings that were read in that run. It does not 
 | Optional, default and rest parameters | Required parameters. |
 | `async`, generators, type parameters, `export default`, `declare`, `this`, `arguments`, `await` as a name | A plain named function. |
 | `.js`, `.jsx`, `.tsx`, `.cts`, `.d.ts` files | A `.ts` or `.mts` source file. |
-| Files outside the project folder | Only `node_modules` folders (and `package.json` files) in parent folders are read. |
+| Files outside the project folder, also reached through `paths`, `extends` or a link | Keep them inside the folder of `tsconfig.json`. Otherwise the run ends with `INVALID_PROJECT`, see "Project settings". |
 
 Viper-TS also does not protect against untyped callers, supports only one TypeScript version, and has no server, plugin or result cache.
 
@@ -174,6 +183,7 @@ Only the proof time is a setting.
 | Targets in one run | 100 | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
 | Contract file, witness file | 1 MiB each | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
 | Referenced projects | 1,000 | `INVALID_PROJECT` |
+| Rejections listed for a target, compiler errors listed for a run | 100 each | A last line says how many more there are |
 | Target function | 262,144 UTF-16 units | `UNSUPPORTED` |
 | `bigint` literal in a target | 10,000 UTF-16 units | `UNSUPPORTED` |
 | Clause | 10,000 UTF-16 units | `INVALID_CONTRACT` |
@@ -184,7 +194,8 @@ Only the proof time is a setting.
 | Inputs that are generated | first 1,000 combinations | The search ends |
 | Value while a clause is evaluated on an input | 1,048,576 bits | The clause has no value for that input |
 | Replay container | 30 seconds, 512 MiB, 64 processes | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
-| All files of a bundle | 512 MiB | `EVIDENCE_WRITE_FAILED` |
+| All files of a bundle | 512 MiB. Reading such a bundle can need more than 512 MiB of memory. | `EVIDENCE_WRITE_FAILED` |
+| Paths in a bundle | 100,000 files; 4,096 bytes for a path | `EVIDENCE_WRITE_FAILED` |
 
 ## Before you share a bundle
 
@@ -197,12 +208,14 @@ Only the proof time is a setting.
 - The names of folders above the project, when the compiler found something there.
 - Your contracts, witness inputs and the inputs that were run.
 
+Messages and paths in a receipt name your home folder as `~`, not by its name.
+
 Removing files from a bundle makes `reproduce` refuse it.
 
 ## Known problems
 
 - **Long chains of `if` statements** can run out of time.
 - **Multiplication or division of two variables** can run out of time even for a true contract. One contract with `x / result` did.
-- **Monorepo packages** that link to a sibling package cannot be checked from their own folder. TODO(coordinator): advice.
+- **Monorepo packages** that link to a sibling package cannot be checked from their own folder: the run ends with `INVALID_PROJECT`. TODO(coordinator): advice.
 - **A very large contract file with extreme targets** can end with `EVIDENCE_WRITE_FAILED` and no receipt. Use smaller contract files.
 - **The runner JAR is not published.** You build it yourself and add its hash to `toolchain.lock.json`, as [README.md](../README.md) shows.
