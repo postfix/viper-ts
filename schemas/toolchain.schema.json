@@ -1,0 +1,54 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "toolchain.lock.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "platform", "tools", "sources", "replayImage"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "platform": { "const": "linux-x64" },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["typescript", "node", "java", "z3"],
+      "properties": {
+        "typescript": { "$ref": "#/definitions/installed" },
+        "node": { "$ref": "#/definitions/installed" },
+        "java": { "$ref": "#/definitions/installed" },
+        "runner": { "$ref": "#/definitions/downloaded" },
+        "z3": { "$ref": "#/definitions/downloaded" }
+      }
+    },
+    "sources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["silicon", "silver"],
+      "properties": {
+        "silicon": { "$ref": "#/definitions/commit" },
+        "silver": { "$ref": "#/definitions/commit" }
+      }
+    },
+    "replayImage": { "type": "string", "pattern": "^docker\\.io/library/node@sha256:[0-9a-f]{64}$" }
+  },
+  "definitions": {
+    "version": { "type": "string", "minLength": 1 },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "installed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "sha256"],
+      "properties": { "version": { "$ref": "#/definitions/version" }, "sha256": { "$ref": "#/definitions/sha256" } }
+    },
+    "downloaded": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "sha256", "url"],
+      "properties": {
+        "version": { "$ref": "#/definitions/version" },
+        "sha256": { "$ref": "#/definitions/sha256" },
+        "url": { "type": "string", "pattern": "^https://" }
+      }
+    }
+  }
+}

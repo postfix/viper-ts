@@ -1,0 +1,21 @@
+{
+  "name": "viper-ts",
+  "version": "0.1.0",
+  "description": "Checks that a TypeScript function meets a written contract, using Viper, Silicon and Z3",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "24.24.0" },
+  "bin": { "viper-ts": "dist/cli.js" },
+  "files": ["dist", "schemas", "semantics", "toolchain.lock.json", "NOTICE"],
+  "scripts": {
+    "build": "tsc -p tsconfig.test.json && tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "ajv": "8.20.0",
+    "typescript": "7.1.2"
+  },
+  "devDependencies": {
+    "@types/node": "24.9.2"
+  }
+}

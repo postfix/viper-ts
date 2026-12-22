@@ -1,0 +1,3 @@
+[submodule "runner/silicon"]
+	path = runner/silicon
+	url = https://github.com/viperproject/silicon.git
