@@ -92,9 +92,12 @@ export function pathsProblem(projectPath: string | undefined, files: string[], l
       if (parts > MAX_PARTS) return "the parts of the paths are over the limit";
     }
   }
-  const folders = projectPath?.split("/") ?? [];
+  if (projectPath === undefined) return undefined;
+  // The length first, so that a huge text is not split.
+  if (Buffer.byteLength(projectPath) > MAX_PATH_BYTES) return "projectPath is over the limit";
+  const folders = projectPath.split("/");
   // A saved file has ".saved" behind its name, and reproduce makes the folders of projectPath.
-  if (folders.length > MAX_PROJECT_PARTS || folders.some((part) => Buffer.byteLength(part) > 249) || Buffer.byteLength(projectPath ?? "") > MAX_PATH_BYTES) {
+  if (folders.length > MAX_PROJECT_PARTS || folders.some((part) => Buffer.byteLength(part) > 249)) {
     return "projectPath is over the limit";
   }
   return undefined;
