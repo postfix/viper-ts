@@ -33,7 +33,7 @@ function baseEnvironment(tmpdir: string | undefined): Record<string, string> {
 const DRAIN_MS = 1000;
 
 // A cleanup that has not ended by then is left, and the next one starts.
-const CLEANUP_MS = 10_000;
+const CLEANUP_MS = 30_000;
 
 // A negative ID addresses the whole process group that the program leads.
 function killGroup(pid: number | undefined): void {
@@ -65,7 +65,7 @@ export function saveAndCleanEnvironment(tmpdir: string): HostEnvironment {
 
 interface Job {
   pid: number | undefined;
-  // Set on SIGINT or SIGTERM. The caller of run() then never gets an answer.
+  // Set on SIGINT, SIGTERM or SIGHUP. The caller of run() then never gets an answer.
   abandoned: boolean;
   closed: Promise<void>;
 }
@@ -75,7 +75,7 @@ const cleanups = new Set<() => Promise<void>>();
 let watching = false;
 let interruptCode: number | undefined;
 
-// True from SIGINT or SIGTERM on. Code that prints or renames without calling
+// True from SIGINT, SIGTERM or SIGHUP on. Code that prints or renames without calling
 // run() asks this first. The caller must also not call process.exit() then: that
 // would skip the cleanups. An uncaught error skips them too, and a signal can make
 // pending work fail: the last error handler of cli.ts asks this first, and if it
@@ -127,6 +127,8 @@ function watchSignals(): void {
   // Not "once": a second signal must not end the process during the cleanups.
   process.on("SIGINT", () => void interrupt(130));
   process.on("SIGTERM", () => void interrupt(143));
+  // The terminal was closed.
+  process.on("SIGHUP", () => void interrupt(129));
   process.on("exit", () => {
     // Detached groups would otherwise outlive a process that exits for another reason.
     for (const job of jobs) killGroup(job.pid);
@@ -144,7 +146,7 @@ export function onInterrupt(cleanup: (run: (options: RunOptions) => Promise<RunR
   return () => void cleanups.delete(entry);
 }
 
-// After SIGINT or SIGTERM this starts nothing and never settles, so that no
+// After SIGINT, SIGTERM or SIGHUP this starts nothing and never settles, so that no
 // interrupted command goes on to print a result.
 export function run(options: RunOptions): Promise<RunResult> {
   watchSignals();
