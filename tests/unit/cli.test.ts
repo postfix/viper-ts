@@ -305,6 +305,26 @@ test("a check that ends or fails after a signal prints nothing", LIMIT, async (t
   }
 });
 
+test("an error during the cleanups lets them finish", LIMIT, async (t) => {
+  const s = setup(t);
+  const done = s.at("cleaned");
+  // The error comes while the cleanup runs. The cleanup counts turns of the event loop and no time: the
+  // error handler needs only a few, so it would end the process long before the last one.
+  const root = program(s, toolchain(`
+    const { writeFileSync } = await import("node:fs");
+    onInterrupt(async () => {
+      setImmediate(() => { throw new Error("during the cleanups"); });
+      for (let turn = 0; turn < 100; turn++) await new Promise((next) => setImmediate(next));
+      writeFileSync(${JSON.stringify(done)}, "");
+    });
+    process.kill(process.pid, "SIGTERM");
+    // So that Node does not end before the signal arrives.
+    setInterval(() => {}, 1000);
+    return new Promise(() => {});`));
+  const { exitCode, stdout } = await start(["check-env"], s.env, root).ended;
+  assert.deepEqual([exitCode, stdout, existsSync(done)], [143, "", true]);
+});
+
 test("a signal just before a check ends or fails is not lost", LIMIT, async (t) => {
   const report = '{ report: { ready: false, reasonCode: "INTERNAL_ERROR" }, exitCode: 3 }';
   const kill = 'process.kill(process.pid, "SIGTERM");';
