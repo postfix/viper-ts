@@ -177,7 +177,7 @@ Only the proof time is a setting.
 | What | Limit | When it is exceeded |
 |---|---|---|
 | Proof time, for each solver run | `--timeout-ms`: default 60,000; 1,000 to 3,600,000 | `INCONCLUSIVE` / `TIMEOUT` |
-| `if` statements in a row that are proved in the default time | TODO(coordinator) | `INCONCLUSIVE` / `TIMEOUT` |
+| `if` statements in a row that are proved in the default time | about 300, depending on the contract and the computer | `INCONCLUSIVE` / `TIMEOUT` |
 | Memory for a proof | up to about 12 GiB: 4 GiB Java and 4 GiB for each of two Z3 processes | `INCONCLUSIVE` / `OUT_OF_MEMORY` |
 | TypeScript analysis of a run | 10 minutes | `TOOL_ERROR` / `COMPILER_FAILED` |
 | TypeScript packages of the project | 512 MiB and 20,000 entries | `UNSUPPORTED` / `UNSUPPORTED_COMPILER_VERSION` |
@@ -217,7 +217,7 @@ Removing files from a bundle makes `reproduce` refuse it.
 
 ## Known problems
 
-- **Long chains of `if` statements** can run out of time.
+- **More than about 300 `if` statements in a row** can run out of time. A longer `--timeout-ms` or splitting the function can help.
 - **Multiplication or division of two variables** can run out of time even for a true contract. One contract with `x / result` did.
 - **Monorepo packages** that link to a sibling package cannot be checked from their own folder: the run ends with `INVALID_PROJECT`. Give `--project` a `tsconfig.json` in the root folder of the monorepo, whose own `include` contains the target, for example `"include": ["packages/*/src"]`; the paths in the contract file are then relative to the root. A root file with `"files": []` and only `references` does not work: the result is `TARGET_NOT_FOUND`.
 - **A very large contract file with extreme targets** can end with `EVIDENCE_WRITE_FAILED` and no receipt. Use smaller contract files.
