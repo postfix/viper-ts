@@ -1190,3 +1190,13 @@ test("listed links outside that are no source files do not refuse the project, a
   q.link("src/z.ts", "../../z.ts");
   await assert.rejects(open(t, q.at("tsconfig.json")), notRead("src/z.ts"));
 });
+
+test("a file of the compiler's library is named by its file name", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", "a.ts": "interface Array<A, B> {}\n" });
+  await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+    const messages = [error.message, ...error.diagnostics.map((d) => d.message)];
+    assert.ok(messages.some((m) => /^lib\.[\w.]+\.d\.ts: TS/.test(m)), messages.join("\n"));
+    assert.ok(messages.every((m) => !m.includes("typescript-linux-x64")), messages.join("\n"));
+    return error.reasonCode === "TYPE_ERROR";
+  });
+});

@@ -210,7 +210,9 @@ async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<voi
 
 // A receipt is made to be passed on, so no message names the folders above the project: a path
 // below one of them is written relative to the project root. The compiler's texts have such paths too.
-function unrooted(root: string, text: string): string {
+// A file of the compiler's library, which can be anywhere, is named by its file name.
+function unrooted(root: string, library: string, text: string): string {
+  text = text.replaceAll(`${library}/`, "");
   let up = "";
   for (let folder = root; folder !== dirname(folder); folder = dirname(folder), up += "../") {
     text = text.replaceAll(`${folder}/`, up).replace(new RegExp(`${folder.replace(/[$()*+.?[\\\]^{|}]/g, "\\$&")}(?![\\w.-])`, "g"), up.slice(0, -1) || ".");
@@ -219,11 +221,11 @@ function unrooted(root: string, text: string): string {
 }
 
 // Any other error is a fault of Viper-TS and stays as it is.
-function clean(root: string, error: unknown): unknown {
+function clean(root: string, library: string, error: unknown): unknown {
   if (!(error instanceof ProjectError)) return error;
   const { reasonCode, message, diagnostics, found, record } = error;
-  return new ProjectError(reasonCode, unrooted(root, message), {
-    diagnostics: diagnostics.map((d) => ({ ...d, message: unrooted(root, d.message) })),
+  return new ProjectError(reasonCode, unrooted(root, library, message), {
+    diagnostics: diagnostics.map((d) => ({ ...d, message: unrooted(root, library, d.message) })),
     found,
     record,
   });
@@ -354,10 +356,11 @@ function record(snapshot: SourceSnapshot, projectFile: string, options?: Compile
 
 export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const approved = installedPrograms().typescriptPlatform;
+  const library = join(approved, "lib");
   const asked = resolve(options.projectFile);
   let snapshot: SourceSnapshot;
   try {
-    snapshot = new SourceSnapshot(dirname(asked), join(approved, "lib"));
+    snapshot = new SourceSnapshot(dirname(asked), library);
   } catch (error) {
     throw new ProjectError("INVALID_PROJECT", `The project folder cannot be opened: ${(error as NodeJS.ErrnoException).code}`);
   }
@@ -367,7 +370,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     try {
       await checkProjectCompiler(snapshot.root, options.projectCompiler);
     } catch (error) {
-      if (error instanceof CompilerError) throw clean(snapshot.root, new ProjectError(error.reasonCode, error.message));
+      if (error instanceof CompilerError) throw clean(snapshot.root, library, new ProjectError(error.reasonCode, error.message));
       throw error;
     }
   }
@@ -394,7 +397,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     await compiler.close();
     if (!(error instanceof ProjectError)) throw error;
     const found = read();
-    throw clean(snapshot.root, new ProjectError(error.reasonCode, error.message, {
+    throw clean(snapshot.root, library, new ProjectError(error.reasonCode, error.message, {
       diagnostics: [...error.diagnostics, ...refused()],
       ...(found && { record: found }),
     }));
@@ -529,7 +532,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   }
 
   const run = <T>(work: () => Promise<T>) => compiler.run(work).catch((error) => {
-    throw clean(snapshot.root, error);
+    throw clean(snapshot.root, library, error);
   });
 
   return {
