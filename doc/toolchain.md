@@ -2,7 +2,7 @@
 
 Viper-TS runs on Linux x64 only. It does not download tools: you install them outside any project that you verify, and name them in a host configuration file. [`toolchain.lock.json`](../toolchain.lock.json) pins the versions and SHA-256 hashes. In the design, `viper-ts check-env` (M0) compares each tool with that file.
 
-The examples install into `/opt/viper-ts`. Any other folder outside the projects you verify works. Run the commands from the root of a Viper-TS checkout.
+The examples install into `/opt/viper-ts`. Any other folder outside the projects you verify works. Run the command blocks in this order, in one shell, from the root of a Viper-TS checkout. The first block sets `PREFIX`, which later blocks use. No block leaves you in another folder.
 
 ## Memory
 
@@ -26,27 +26,26 @@ You need `curl`, `tar`, `xz`, `unzip`, `sha256sum` and `jq`.
 ```sh
 PREFIX=/opt/viper-ts
 sudo install -d -o "$USER" "$PREFIX" "$PREFIX/downloads" "$PREFIX/node" "$PREFIX/jdk"
-cd "$PREFIX/downloads"
 
-curl -fLO https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz
-curl -fLO https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz
-curl -fLO https://github.com/Z3Prover/z3/releases/download/z3-4.13.3/z3-4.13.3-x64-glibc-2.35.zip
-
+(cd "$PREFIX/downloads" &&
+curl -fLO https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz &&
+curl -fLO https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz &&
+curl -fLO https://github.com/Z3Prover/z3/releases/download/z3-4.13.3/z3-4.13.3-x64-glibc-2.35.zip &&
 sha256sum -c - <<'SUMS'
 e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17  node-v24.24.0-linux-x64.tar.xz
 bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e  OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz
 32c7377026733c9d7b33c21cd77a68f50ba682367207b031a6bfd80140a8722f  z3-4.13.3-x64-glibc-2.35.zip
 SUMS
+)
 ```
 
 Continue only if all three lines say `OK`. The Node hash is the one in Node's `SHASUMS256.txt` for this release, and the JDK hash is the one in Adoptium's `.sha256.txt` file. The Z3 release page gives no hash: the Z3 archive hash above was computed from the download, and the next step checks the program in it against the lock file.
 
 ```sh
-tar -xJf node-v24.24.0-linux-x64.tar.xz -C "$PREFIX/node" --strip-components=1
-tar -xzf OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz -C "$PREFIX/jdk" --strip-components=1
-unzip -q z3-4.13.3-x64-glibc-2.35.zip -d "$PREFIX"
+tar -xJf "$PREFIX/downloads/node-v24.24.0-linux-x64.tar.xz" -C "$PREFIX/node" --strip-components=1
+tar -xzf "$PREFIX/downloads/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz" -C "$PREFIX/jdk" --strip-components=1
+unzip -q "$PREFIX/downloads/z3-4.13.3-x64-glibc-2.35.zip" -d "$PREFIX"
 mv "$PREFIX/z3-4.13.3-x64-glibc-2.35" "$PREFIX/z3"
-cd -
 
 echo "$(jq -r .tools.node.sha256 toolchain.lock.json)  $PREFIX/node/bin/node" | sha256sum -c -
 echo "$(jq -r .tools.z3.sha256 toolchain.lock.json)  $PREFIX/z3/bin/z3" | sha256sum -c -

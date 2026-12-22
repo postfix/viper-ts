@@ -31,6 +31,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test:unit
+      # Needs no runner JAR, so it runs also while the lock file has no runner entry.
+      - run: node --test tests/backend/typescript-api.test.ts
 
   runner-source:
     name: Build the runner from source
