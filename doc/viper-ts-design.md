@@ -605,7 +605,7 @@ Each tool is compared with `toolchain.lock.json`:
 |---|---|
 | Runner JAR, Z3 | The file |
 | TypeScript | Every file in the `typescript` package and its Linux x64 package |
-| Java | Every file in the Java folder. `javaPath` must be `<folder>/bin/java`, after links are resolved. Links inside the folder are skipped. |
+| Java | Every file in the Java folder. `javaPath` must be `<folder>/bin/java`, after links are resolved. A link inside the folder is not followed. It counts with the SHA-256 of the text `link:` followed by its target as written, because Java would run a library that an added link points to. The official build has 205 links, all to license files in the same folder. Anything that is not a file, folder or link, and a name with a line feed, gives a wrong hash. |
 | Node | The program that runs Viper-TS |
 | Replay image | Not hashed by Viper-TS. The image is named by its registry digest for Linux x64, `docker.io/library/node@sha256:<digest>`, and started with `--pull=never`. |
 

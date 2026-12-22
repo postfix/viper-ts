@@ -12,7 +12,7 @@
     },
     "java": {
       "version": "21.0.13.1+2",
-      "sha256": "753d72ce92d00dcccd18cd54c1be2a0b3036aeace9517f81fedb3b1ba4ab52b7"
+      "sha256": "63ef2b703cf0773f72621921ca3c6a1f3d8744a1d072558235adcfaa66f61fa8"
     },
     "z3": {
       "version": "4.13.3",
