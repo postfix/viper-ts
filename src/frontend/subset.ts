@@ -319,14 +319,18 @@ function returns(statements: Iterable<Statement>, depth = 0): boolean {
 
 /** A written type that is accepted, and the number of aliases it goes through. */
 interface Written { type: ValueType; aliases: number }
-/** The answer for each name followed in one function, so that no chain is followed twice. */
-type Known = Map<Symbol['id'], Written | undefined>;
+/**
+ * The answer for each name followed in one function, so that no chain is followed twice. The key is
+ * the symbol object, which the client keeps while the project is open: it promises no id that is
+ * unique over files.
+ */
+type Known = Map<Symbol, Written | undefined>;
 
 // Read from the syntax and the symbols only: asked for a type, the compiler's client would convert the
 // text of a literal type on the main thread.
 async function writtenType(node: TypeNode, checker: Checker, known: Known): Promise<ValueType | undefined> {
   // The names passed on the way, each of which gets the answer.
-  const passed: Symbol['id'][] = [];
+  const passed: Symbol[] = [];
   let end: Written | undefined;
   for (;;) {
     while (node.kind === SyntaxKind.ParenthesizedType) node = (node as ParenthesizedTypeNode).type;
@@ -338,8 +342,8 @@ async function writtenType(node: TypeNode, checker: Checker, known: Known): Prom
     if (typeArguments || typeName.kind !== SyntaxKind.Identifier) break;
     let symbol = await checker.getSymbolAtLocation(typeName);
     if (!symbol) break;
-    if (known.has(symbol.id)) {
-      end = known.get(symbol.id);
+    if (known.has(symbol)) {
+      end = known.get(symbol);
       break;
     }
     if (passed.length >= MAX_ALIASES) {
@@ -347,7 +351,7 @@ async function writtenType(node: TypeNode, checker: Checker, known: Known): Prom
       known.set(passed[0]!, undefined);
       return undefined;
     }
-    passed.push(symbol.id);
+    passed.push(symbol);
     if (symbol.flags & SymbolFlags.Alias) {
       // An import. Its own name must not be merged with anything either.
       if (symbol.declarations?.length !== 1) break;
@@ -361,7 +365,7 @@ async function writtenType(node: TypeNode, checker: Checker, known: Known): Prom
     node = alias.type;
   }
   const aliases = passed.length + (end?.aliases ?? 0);
-  passed.forEach((id, i) => known.set(id, end && { type: end.type, aliases: aliases - i }));
+  passed.forEach((name, i) => known.set(name, end && { type: end.type, aliases: aliases - i }));
   return aliases <= MAX_ALIASES ? end?.type : undefined;
 }
 
