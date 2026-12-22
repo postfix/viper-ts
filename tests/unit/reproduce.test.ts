@@ -839,3 +839,17 @@ test("obligations.json is compared as bytes", async () => {
   assert.deepEqual(await found((b) => { b.files.set("targets/0/obligations.json", Buffer.from(saved.replace("{", '{"obligations":[],'))); }),
     [item(0, "obligations")]);
 });
+
+test("replay.json: a run has one of a value, an error and noResult, and noResult breaks no clause", () => {
+  const check = loadSchema("replay");
+  const of = (run: object) => check(JSON.parse(replayFile([{ input: input("1"), ...run }]).toString()));
+  const returned = { type: "bigint", value: "1" };
+  assert.equal(of({ noResult: true, violates: null }), null);
+  for (const run of [
+    { noResult: true, violates: "ensures[0]" },
+    { noResult: true, returned, violates: null },
+    { noResult: true, returned, violates: "ensures[0]" },
+    { noResult: true, threw: { name: "E", message: "" }, violates: "ensures[0]" },
+    { violates: null },
+  ]) assert.notEqual(of(run), null, JSON.stringify(run));
+});
