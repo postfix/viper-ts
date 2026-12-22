@@ -44,7 +44,7 @@ function readInput(path: string, root: string | undefined, reasonCode: ReasonCod
   } catch (error) {
     const { reasonCode: found, code } = error as { reasonCode?: ReasonCode; code?: string };
     if (found === "INPUT_TOO_LARGE") throw new Refusal(found, `${name} is larger than ${MAX_INPUT_BYTES} bytes`);
-    const why = found === "SOURCE_CHANGED" ? "it is missing, is not a regular file, or its path leads through a link" : code;
+    const why = found === "SOURCE_CHANGED" ? "it is missing, is not a regular file, changed while it was read, or its path leads through a link" : code;
     throw new Refusal(reasonCode, `${name} cannot be read: ${why}`);
   }
 }

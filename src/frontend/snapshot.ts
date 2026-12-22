@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { sha256 } from '../hash.ts';
@@ -66,7 +66,13 @@ export function readChecked(real: string, limit = Infinity): Buffer {
     // The descriptor's own path shows a link that replaced a folder above the file.
     if (!stats.isFile() || readlinkSync(`/proc/self/fd/${fd}`) !== real) throw exchanged();
     if (stats.size > limit) throw new SnapshotError('INPUT_TOO_LARGE', `${real} is larger than ${limit} bytes`);
-    return readFileSync(fd);
+    // Not readFileSync, which asks for the size again and follows a file that grew to any length.
+    // One byte more shows that it did.
+    const bytes = Buffer.alloc(stats.size + 1);
+    let length = 0;
+    for (let read; (read = readSync(fd, bytes, length, bytes.length - length, null)) > 0; ) length += read;
+    if (length !== stats.size) throw exchanged();
+    return bytes.subarray(0, length);
   } finally {
     closeSync(fd);
   }

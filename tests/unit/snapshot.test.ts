@@ -37,7 +37,7 @@ function project(t: TestContext, files: Record<string, string | Uint8Array>) {
 }
 
 // Replaces a node:fs function, also for modules that imported it by name.
-function patch(t: TestContext, name: 'statSync' | 'lstatSync' | 'readFileSync' | 'fstatSync', replacement: (path: string) => unknown) {
+function patch(t: TestContext, name: 'statSync' | 'lstatSync' | 'readSync' | 'fstatSync', replacement: (path: string) => unknown) {
   const mocked = t.mock.method(fs, name, replacement);
   syncBuiltinESMExports();
   t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
@@ -166,7 +166,7 @@ test('allows 64 MiB of saved files in total, counting every path and no library 
   assert.throws(() => p.snapshot.check(), reason('INPUT_TOO_LARGE'));
 });
 
-test('applies the size limit to the bytes read, when a file grew after its size was taken', (t) => {
+test('does not read on in a file that grew after its size was taken, however large it is', (t) => {
   const p = project(t, { 'app/big.ts': '' });
   truncateSync(p.at('app/big.ts'), 64 * 1024 * 1024 + 1);
   const stat = fs.statSync;
@@ -174,7 +174,7 @@ test('applies the size limit to the bytes read, when a file grew after its size 
   const fstat = fs.fstatSync;
   patch(t, 'fstatSync', (fd: any) => Object.assign(fstat(fd), { size: 0 }));
   assert.equal(p.fs.readFile(p.at('app/big.ts')), undefined);
-  assert.throws(() => p.snapshot.check(), reason('INPUT_TOO_LARGE'));
+  assert.throws(() => p.snapshot.check(), reason('SOURCE_CHANGED'));
 });
 
 test('finds a file that changed, disappeared or was linked elsewhere during the run', (t) => {
@@ -551,7 +551,7 @@ test('does not load a file that is over the limit', (t) => {
   const p = project(t, { 'app/big.ts': '' });
   truncateSync(p.at('app/big.ts'), 64 * 1024 * 1024 + 1);
   let reads = 0;
-  patch(t, 'readFileSync', () => { reads += 1; return Buffer.alloc(0); });
+  patch(t, 'readSync', () => { reads += 1; return 0; });
   assert.equal(p.fs.readFile(p.at('app/big.ts')), undefined);
   assert.throws(() => p.snapshot.check(), reason('INPUT_TOO_LARGE'));
   assert.equal(reads, 0);
@@ -912,6 +912,40 @@ test('reads a checked file, and refuses what is not that file', (t) => {
   assert.equal(readChecked(p.at('app/a.ts'), 3).toString(), 'ABC');
   assert.throws(() => readChecked(p.at('app/a.ts'), 2), reason('INPUT_TOO_LARGE'));
   for (const path of ['app/l.ts', 'app/pipe', 'app/none', 'app']) assert.throws(() => readChecked(p.at(path)), reason('SOURCE_CHANGED'), path);
+});
+
+// The size is taken once: what is read is exactly that, or the run is refused.
+for (const [name, first, then] of [
+  ['grows', 4096, 8192], ['grows from empty', 0, 8192], ['shrinks', 4096, 100],
+] as const) {
+  test(`refuses a file that ${name} between the size check and the read`, (t) => {
+    const p = project(t, { 'app/a.ts': 'x'.repeat(first) });
+    const fstat = fs.fstatSync;
+    patch(t, 'fstatSync', (fd: any) => {
+      const stats = fstat(fd);
+      writeFileSync(p.at('app/a.ts'), 'x'.repeat(then));
+      return stats;
+    });
+    let read = 0;
+    const readSync = fs.readSync;
+    const mock = t.mock.method(fs, 'readSync', (...args: Parameters<typeof readSync>) => {
+      const count = readSync(...args);
+      read += count;
+      return count;
+    });
+    syncBuiltinESMExports();
+    t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+    assert.throws(() => readChecked(p.at('app/a.ts')), reason('SOURCE_CHANGED'));
+    assert.equal(read, Math.min(then, first + 1));
+  });
+}
+
+test('reads an empty file and one of exactly the limit, into a buffer of its own size', (t) => {
+  const p = project(t, { 'app/empty.ts': '', 'app/a.ts': 'ABC' });
+  assert.equal(readChecked(p.at('app/empty.ts'), 0).length, 0);
+  const bytes = readChecked(p.at('app/a.ts'), 3);
+  assert.equal(bytes.toString(), 'ABC');
+  assert.ok(bytes.buffer.byteLength <= 4, `${bytes.buffer.byteLength}`);
 });
 
 test('refuses a recorded path that a bundle cannot hold', (t) => {
