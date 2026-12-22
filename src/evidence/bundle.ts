@@ -1,0 +1,207 @@
+// Writes and reads the proof bundle (design "Bundle"). A bundle is complete or does not exist.
+import { lstatSync, renameSync } from "node:fs";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
+import { sha256 } from "../hash.ts";
+import { parseProjectJson } from "../json.ts";
+import { onInterrupt } from "../process.ts";
+import { validateReceipt, type Artifact, type Receipt } from "./receipt.ts";
+
+export interface Links {
+  schemaVersion: 1;
+  links: { path: string; target: string }[];
+  unreadFiles: string[];
+  unreadFolders: string[];
+}
+
+// What the source snapshot returns. All paths are relative to the folder that source/ stands for.
+export interface SnapshotContents extends Omit<Links, "schemaVersion"> {
+  projectPath: string;
+  files: { path: string; bytes: Uint8Array; sha256: string }[];
+}
+
+export interface BundleContents {
+  receipt: Omit<Receipt, "artifacts">;
+  // Everything but receipt.json, links.json and source/, which the writer makes itself.
+  files: { path: string; bytes: Uint8Array }[];
+  source?: SnapshotContents;
+}
+
+export interface Bundle {
+  receipt: Receipt;
+  files: Map<string, Buffer>;
+  // Saved source by its recorded path, without the suffix.
+  source: Map<string, Buffer>;
+  links?: Links;
+}
+
+export class BundleError extends Error {
+  readonly reasonCode: "OUTPUT_EXISTS" | "EVIDENCE_WRITE_FAILED" | "bundle";
+  constructor(reasonCode: BundleError["reasonCode"], message: string) {
+    super(message);
+    this.reasonCode = reasonCode;
+  }
+}
+
+// Design limit "JSON files read from a bundle". No other file of a run can be larger.
+const MAX_FILE_BYTES = 64 * 1024 * 1024;
+const SUFFIX = ".saved";
+
+// Relative, with no empty, "." or ".." part: the same rule as "path" in the receipt schema.
+const safe = (path: unknown): boolean => typeof path === "string" && /^(?![\s\S]*(^|\/)\.{0,2}(\/|$))[^\0]*$/.test(path);
+// A link or a folder can be the base folder itself.
+const safeOrBase = (path: unknown) => path === "." || safe(path);
+
+function checkLinks(value: unknown): string | null {
+  const object = (item: unknown, keys: string): item is Record<string, unknown> =>
+    typeof item === "object" && item !== null && Object.keys(item).sort().join() === keys;
+  const list = (items: unknown, check: (item: unknown) => boolean) => Array.isArray(items) && items.every(check);
+  const fine =
+    object(value, "links,schemaVersion,unreadFiles,unreadFolders") &&
+    value.schemaVersion === 1 &&
+    list(value.links, (link) => object(link, "path,target") && safeOrBase(link.path) && safeOrBase(link.target)) &&
+    list(value.unreadFiles, safe) &&
+    list(value.unreadFolders, safeOrBase);
+  return fine ? null : "links.json has another shape, or a path that leaves the source folder";
+}
+
+function exists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+function layOut({ receipt, files, source }: BundleContents): { receipt: Receipt; entries: BundleContents["files"] } {
+  const reserved = (path: string) => /^(receipt\.json$|links\.json$|source(\/|$))/.test(path);
+  const entries = files.map(({ path, bytes }) => {
+    if (!safe(path) || reserved(path)) throw new Error(`not a path of a bundle file: ${JSON.stringify(path)}`);
+    return { path, bytes };
+  });
+  if (source !== undefined) {
+    const links: Links = { schemaVersion: 1, links: source.links, unreadFiles: source.unreadFiles, unreadFolders: source.unreadFolders };
+    const problem = checkLinks(links);
+    if (problem !== null) throw new Error(problem);
+    entries.push({ path: "links.json", bytes: Buffer.from(`${JSON.stringify(links, null, 2)}\n`) });
+    for (const { path, bytes } of source.files) {
+      if (!safe(path)) throw new Error(`not a source path: ${JSON.stringify(path)}`);
+      entries.push({ path: `source/${path}${SUFFIX}`, bytes });
+    }
+  }
+  entries.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
+  const artifacts = entries.map(({ path, bytes }): Artifact => ({
+    relativePath: path,
+    sha256: sha256(bytes),
+    sizeBytes: bytes.length,
+    mediaType: path.endsWith(".json") ? "application/json" : "text/plain",
+  }));
+  const complete = { ...receipt, artifacts };
+  const problem = validateReceipt(complete);
+  if (problem !== null) throw new Error(`invalid receipt: ${problem}`);
+  return { receipt: complete, entries };
+}
+
+export async function writeBundle(out: string, contents: BundleContents): Promise<Receipt> {
+  const target = resolve(out);
+  let interrupted = false;
+  let done: Promise<Receipt> | undefined;
+  // The cleanup waits for the writer to stop, so that nothing is created after the folder is removed.
+  const release = onInterrupt(async () => {
+    interrupted = true;
+    await done?.catch(() => {});
+  });
+  const stopIfInterrupted = () => {
+    if (interrupted) throw new Error("interrupted");
+  };
+  const refuseExisting = () => {
+    if (exists(target)) throw new BundleError("OUTPUT_EXISTS", `${target} exists`);
+  };
+
+  const write = async (): Promise<Receipt> => {
+    const { receipt, entries } = layOut(contents);
+    entries.push({ path: "receipt.json", bytes: Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`) });
+    let staging: string | undefined;
+    try {
+      await mkdir(dirname(target), { recursive: true });
+      refuseExisting();
+      // Next to the target, so that the rename stays on one file system. mkdtemp makes it private.
+      staging = await mkdtemp(join(dirname(target), `.${basename(target)}.staging-`));
+      for (const { path, bytes } of entries) {
+        stopIfInterrupted();
+        await mkdir(dirname(join(staging, path)), { recursive: true, mode: 0o700 });
+        await writeFile(join(staging, path), bytes, { flag: "wx", mode: 0o600 });
+      }
+      stopIfInterrupted();
+      // ponytail: rename replaces an empty folder made between these two lines; Node has no RENAME_NOREPLACE.
+      refuseExisting();
+      renameSync(staging, target);
+      return receipt;
+    } catch (error) {
+      if (staging !== undefined) await rm(staging, { recursive: true, force: true });
+      if (error instanceof BundleError) throw error;
+      throw new BundleError("EVIDENCE_WRITE_FAILED", (error as Error).message);
+    }
+  };
+
+  try {
+    done = write();
+    return await done;
+  } finally {
+    // As with run(): after an interruption the caller gets no answer, because the process is ending.
+    if (interrupted) await new Promise(() => {});
+    release();
+  }
+}
+
+// Every file below the folder. A link, a pipe or a device is refused and never followed.
+async function filesBelow(folder: string, prefix = ""): Promise<string[]> {
+  const found: string[] = [];
+  for (const entry of await readdir(join(folder, prefix), { withFileTypes: true })) {
+    const path = prefix + entry.name;
+    if (entry.isDirectory()) found.push(...(await filesBelow(folder, `${path}/`)));
+    else if (entry.isFile()) found.push(path);
+    else throw new BundleError("bundle", `not a file or folder: ${path}`);
+  }
+  return found;
+}
+
+async function readSmall(path: string): Promise<Buffer> {
+  const stats = await lstat(path);
+  if (!stats.isFile() || stats.size > MAX_FILE_BYTES) throw new BundleError("bundle", `not a file within the size limit: ${path}`);
+  return readFile(path);
+}
+
+// The bundle can come from another person: nothing in it is used before every path and hash is checked.
+export async function readBundle(folder: string): Promise<Bundle> {
+  try {
+    const found = new Set(await filesBelow(folder));
+    if (!found.delete("receipt.json")) throw new BundleError("bundle", "no receipt.json");
+    const receipt = await parseProjectJson<Receipt>(await readSmall(join(folder, "receipt.json")), {
+      maxBytes: MAX_FILE_BYTES,
+      validate: validateReceipt,
+    });
+    const bundle: Bundle = { receipt, files: new Map(), source: new Map() };
+    for (const { relativePath, sha256: hash } of receipt.artifacts) {
+      if (!found.delete(relativePath)) throw new BundleError("bundle", `missing: ${relativePath}`);
+      const bytes = await readSmall(join(folder, relativePath));
+      if (sha256(bytes) !== hash) throw new BundleError("bundle", `changed: ${relativePath}`);
+      if (relativePath === "links.json") {
+        bundle.links = await parseProjectJson<Links>(bytes, { maxBytes: MAX_FILE_BYTES, validate: checkLinks });
+      } else if (relativePath.startsWith("source/")) {
+        const name = relativePath.slice("source/".length, -SUFFIX.length);
+        if (!relativePath.endsWith(SUFFIX) || !safe(name)) throw new BundleError("bundle", `not a saved source file: ${relativePath}`);
+        bundle.source.set(name, bytes);
+      } else {
+        bundle.files.set(relativePath, bytes);
+      }
+    }
+    if (found.size > 0) throw new BundleError("bundle", `not listed in the receipt: ${[...found][0]}`);
+    return bundle;
+  } catch (error) {
+    if (error instanceof BundleError) throw error;
+    throw new BundleError("bundle", (error as Error).message);
+  }
+}
