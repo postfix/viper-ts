@@ -1,8 +1,8 @@
 // The project must use the approved compiler (design "Compiler versions"). Its packages are
 // only read and hashed, never run, so they may be outside the project.
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { typescriptDigest, type Pin } from "../toolchain.ts";
+import { basename, dirname, join } from "node:path";
+import { PROJECT_LIMIT, typescriptDigest, type Pin } from "../toolchain.ts";
 
 export class CompilerError extends Error {
   readonly reasonCode = "UNSUPPORTED_COMPILER_VERSION";
@@ -41,7 +41,7 @@ function manifest(path: string): Manifest {
   }
   if (text === undefined) throw new CompilerError(`${path} is not a file of at most 1 MiB`);
   try {
-    return Object(JSON.parse(text)) as Manifest;
+    return Object(JSON.parse(text.replace(/^\uFEFF/, ""))) as Manifest;
   } catch {
     return {};
   }
@@ -78,6 +78,8 @@ function find(from: string, name: string): { folder: string; version: unknown } 
   }
   if (folder === undefined) {
     for (const parent of parents(from)) {
+      // A node_modules folder has no node_modules of its own to search.
+      if (basename(parent) === "node_modules") continue;
       const candidate = join(parent, "node_modules", name);
       if (!stats(candidate)?.isDirectory()) continue;
       folder = candidate;
@@ -95,12 +97,16 @@ function find(from: string, name: string): { folder: string; version: unknown } 
   return { folder: real, version: manifest(join(real, "package.json")).version };
 }
 
+// The project decides what its version is, so only a short string is printed.
+const shown = (version: unknown) =>
+  typeof version === "string" && version.length <= 64 ? `is version ${JSON.stringify(version)}` : "version is not readable";
+
 export async function checkProjectCompiler(projectRoot: string, pin: Pin): Promise<void> {
   const typescript = find(projectRoot, "typescript");
   const platform = find(typescript.folder, "@typescript/typescript-linux-x64");
   let found;
   try {
-    found = await typescriptDigest(typescript.folder, platform.folder);
+    found = await typescriptDigest(typescript.folder, platform.folder, PROJECT_LIMIT);
   } catch (error) {
     // A file system error has a code. Anything else is a fault of Viper-TS.
     if (!(error instanceof Error && "code" in error)) throw error;
@@ -111,6 +117,6 @@ export async function checkProjectCompiler(projectRoot: string, pin: Pin): Promi
   throw new CompilerError(
     version === pin.version
       ? `The project's TypeScript ${pin.version} has not the approved files`
-      : `The project's TypeScript is version ${JSON.stringify(version)}, not the approved ${pin.version}`,
+      : `The project's TypeScript ${shown(version)}, not the approved ${pin.version}`,
   );
 }

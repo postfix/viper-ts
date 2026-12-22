@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -146,4 +146,49 @@ test("a linked package.json does not lead the check to an approved copy", async 
     symlinkSync(join(approved.dir, name, "package.json"), join(dir, name, "package.json"));
     await assert.rejects(checkProjectCompiler(dir, pin), refused(/not the approved files/), name);
   }
+});
+
+test("a node_modules folder's own node_modules is not searched, as Node and TypeScript do not", async (t) => {
+  const { dir, pin } = await standIn(t);
+  // TypeScript searches for its platform package from its own folder, and loads the other one.
+  const nested = join(dir, "node_modules", PLATFORM);
+  mkdirSync(dirname(nested), { recursive: true });
+  cpSync(join(dir, PLATFORM), nested, { recursive: true });
+  writeFileSync(join(dir, PLATFORM, "lib/tsc"), "another program");
+  await assert.rejects(checkProjectCompiler(dir, pin), refused(/not the approved files/));
+});
+
+test("refuses packages that are too large to hash", async (t) => {
+  const { dir, pin } = await standIn(t);
+  // Sparse: it takes no disk space.
+  const large = join(dir, TS, "large");
+  writeFileSync(large, "");
+  truncateSync(large, 2 ** 32);
+  await assert.rejects(checkProjectCompiler(dir, pin), refused(/more than 512 MiB/));
+});
+
+test("a version that is not a short string is not printed", async (t) => {
+  const { pin } = await standIn(t);
+  for (const version of ["9".repeat(100_000), { deep: "x".repeat(1000) }, undefined]) {
+    const dir = (await standIn(t)).dir;
+    writeFileSync(join(dir, TS, "package.json"), JSON.stringify({ name: "typescript", version }));
+    await assert.rejects(checkProjectCompiler(dir, pin), (error: Error) => {
+      assert.match(error.message, /version is not readable/);
+      return error.message.length < 200;
+    });
+  }
+});
+
+test("a byte order mark in package.json is ignored", async (t) => {
+  const { dir, pin } = await standIn(t);
+  writeFileSync(join(dir, TS, "package.json"), `\uFEFF${JSON.stringify({ name: "typescript", version: "7.0.0" })}`);
+  await assert.rejects(checkProjectCompiler(dir, pin), refused(/version "7\.0\.0"/));
+});
+
+test("a file in the place of a package's folder is passed over", async (t) => {
+  const { dir, pin } = await standIn(t);
+  const app = join(dir, "app");
+  mkdirSync(join(app, "node_modules"));
+  writeFileSync(join(app, TS), "");
+  await checkProjectCompiler(app, pin);
 });
