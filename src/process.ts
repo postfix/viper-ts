@@ -33,7 +33,7 @@ function baseEnvironment(tmpdir: string | undefined): Record<string, string> {
 const DRAIN_MS = 1000;
 
 // A cleanup that has not ended by then is left, and the next one starts.
-const CLEANUP_MS = 10_000;
+const CLEANUP_MS = 30_000;
 
 // A negative ID addresses the whole process group that the program leads.
 function killGroup(pid: number | undefined): void {
