@@ -58,11 +58,13 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 
 `reproduce` proves the source that is inside the bundle, not yours. To know that the result is about your file, compare `sourceSha256` in the receipt (under the target) with the output of `sha256sum` for your file.
 
-`match` does not confirm message texts, logs or the solver's counterexamples. It holds for the saved files only. It does not show that the sender's project, or yours, has no other file that the compiler would take first, or that a path which the bundle shows as an ordinary file or folder is not a link there.
+`match` does not confirm message texts, logs, the solver's counterexamples, or inputs in `replay.json` that only one of the two runs has. It holds for the saved files only. It does not show that the sender's project, or yours, has no other file that the compiler would take first, or that a path which the bundle shows as an ordinary file or folder is not a link there.
 
 The bundle sets the proof time, up to an hour for each solver run. To stop sooner, press Ctrl+C or give `--timeout-ms`.
 
 If the compiler crashes, it can write unescaped text to the terminal. Only standard output and the exit code give the result. For a bundle or project that you do not trust, send standard error to a file (`2>errors.txt`) and do not print that file directly to the terminal.
+
+A project whose `tsconfig.json` names its own folders by absolute paths can be verified, but `reproduce` reports a difference for it. Use relative paths. `reproduce` also reports a difference for a run in which a contract names a link to a file outside the project (`PATH_NOT_ALLOWED`), because the bundle does not record that link.
 
 ## What is supported
 
