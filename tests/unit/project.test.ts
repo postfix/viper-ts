@@ -1175,3 +1175,18 @@ test("a content mapper that extends brings is refused, also from a package, and 
     assert.equal(existsSync(p.at("marker")), false);
   }
 });
+
+test("listed links outside that are no source files do not refuse the project, a link to a source does", LIMIT, async (t) => {
+  const files = { "a.ts": f("f"), "src/b.ts": "export {};\n", "../README.md": "x", "../env": "X=1", "../z.ts": bigintT };
+  const p = folder(t, { "tsconfig.json": '{"include":["src","a.ts"]}', ...files });
+  for (const [link, target] of [["README.md", "../README.md"], ["LICENSE", "../README.md"], [".env", "../env"], ["src/logo.png", "../../README.md"]] as const) {
+    p.link(link, target);
+  }
+  const project = await open(t, p.at("tsconfig.json"));
+  await project.target("a.ts", "f");
+  project.snapshot.verifyUnchanged();
+
+  const q = folder(t, { "tsconfig.json": '{"include":["src","a.ts"]}', ...files });
+  q.link("src/z.ts", "../../z.ts");
+  await assert.rejects(open(t, q.at("tsconfig.json")), notRead("src/z.ts"));
+});

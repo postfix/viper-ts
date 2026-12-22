@@ -436,6 +436,18 @@ export class SourceSnapshot {
     }
   }
 
+  // Such a link, for example README.md -> ../README.md, is left out of a listing: the compiler
+  // can read no file of that name. It is refused only when the compiler asks for it by name.
+  #leadsToFileOutside(path: string): boolean {
+    try {
+      const source = this.#from(path);
+      const real = source.real(path);
+      return !this.#allowed(real) && !this.#isParent(real) && source.stat(path, real)?.directory === false;
+    } catch {
+      return false;
+    }
+  }
+
   #list(path: string) {
     const files: string[] = [];
     const directories: string[] = [];
@@ -462,6 +474,7 @@ export class SourceSnapshot {
       }
       for (const name of names) {
         const child = join(path, name);
+        if (extension(child) === undefined && this.#leadsToFileOutside(child)) continue;
         const kind = this.#answer(this.#told, child, this.#lookup(child, false)?.directory);
         if (kind === undefined) {
           // A name that is not valid UTF-8 comes back with this mark, and then nothing opens it.
