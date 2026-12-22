@@ -1090,3 +1090,24 @@ test("watched leaves out the compiler's text, which can name any folder", LIMIT,
   await assert.rejects(watched(api, async () => { throw new Error("cannot open /home/someone/x"); }),
     { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: a request failed" });
 });
+
+test("a workspace root that includes its packages is accepted, with a sibling linked inside the root", LIMIT, async (t) => {
+  const options = { composite: true, module: "esnext", moduleResolution: "bundler", rootDir: "src", outDir: "dist" };
+  const pkg = (name: string, more: object = {}) => JSON.stringify({ name, type: "module", ...more });
+  const p = folder(t, {
+    "package.json": JSON.stringify({ private: true, workspaces: ["packages/*"] }),
+    "tsconfig.json": config({ module: "esnext", moduleResolution: "bundler" },
+      { include: ["packages/*/src"], references: [{ path: "./packages/b" }, { path: "./packages/a" }] }),
+    "packages/b/package.json": pkg("b", { exports: "./src/index.ts" }),
+    "packages/b/tsconfig.json": JSON.stringify({ compilerOptions: options, include: ["src"] }),
+    "packages/b/src/index.ts": bigintT,
+    "packages/a/package.json": pkg("a"),
+    "packages/a/tsconfig.json": JSON.stringify({ compilerOptions: options, include: ["src"], references: [{ path: "../b" }] }),
+    "packages/a/src/a.ts": 'import type { T } from "b";\nexport function f(x: T): T { return x; }\n',
+  });
+  p.link("node_modules/b", "../packages/b");
+  const project = await open(t, p.at("tsconfig.json"));
+  const target = await project.target("packages/a/src/a.ts", "f");
+  assert.equal(await parameterType(project, target), "bigint");
+  project.snapshot.verifyUnchanged();
+});
