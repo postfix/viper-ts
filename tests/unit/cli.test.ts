@@ -520,3 +520,14 @@ for (const [what, change] of [
     assert.deepEqual([exitCode, value.reasonCode, value.receipt], [3, "TOOL_HASH_MISMATCH", s.at("out/receipt.json")], stderr);
   });
 }
+
+test("a program that uses a rule that is not enabled is not PROVED", LIMIT, async (t) => {
+  const s = setup(t, {}, JAVA);
+  const rules = readFileSync(join(REPOSITORY, "src/lower/lower.ts"), "utf8")
+    .replace("export const { rules }", "const { rules }")
+    + "const enabled = rules.filter((rule) => rule.id !== 'negate');\nexport { enabled as rules };\n";
+  const root = program(s, { "src/lower/lower.ts": rules }, JAVA);
+  project(s);
+  const { value } = await output(VERIFY, s.env, root, s.dir);
+  assert.deepEqual([value.status, value.reasonCode], ["TOOL_ERROR", "RESULT_INCONSISTENT"]);
+});

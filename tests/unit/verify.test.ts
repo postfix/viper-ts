@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { readBundle } from "../../src/evidence/bundle.ts";
 import { loadSchema } from "../../src/json.ts";
+import { installedPrograms } from "../../src/toolchain.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
 
 // Each run starts a compiler, which on a busy machine takes long.
@@ -485,4 +486,79 @@ test("SIGTERM during the analysis gives exit code 143, no output, no bundle, no 
   assert.deepEqual(readdirSync(s.at("work")), []);
   assert.ok(!existsSync(s.at("out")));
   assert.throws(() => process.kill(Number(readFileSync(s.at("pid"), "utf8")), 0), { code: "ESRCH" });
+});
+
+const tsc = () => join(installedPrograms().typescriptPlatform, "lib", "tsc");
+
+test("a project with another TypeScript version is refused", LIMIT, async (t) => {
+  const files = { "node_modules/typescript/package.json": '{"name":"typescript","version":"5.0.0"}' };
+  const s = setup(t, { files });
+  const { output } = await run(s.options);
+  assert.deepEqual([output.status, output.reasonCode], ["UNSUPPORTED", "UNSUPPORTED_COMPILER_VERSION"]);
+});
+
+test("a success that leaves out a member of the program is not accepted", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x / 2n;\n}\n" }, targets: [{ ensures: ["true"] }] });
+  const runner = standIn();
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      const answer = await runner(input);
+      const checked = answer.result!.checkedMembers;
+      assert.ok(checked.length > 1, checked.join());
+      return { ...answer, result: { ...answer.result!, checkedMembers: checked.filter((name) => name.startsWith("m_")) } };
+    },
+  });
+  assert.deepEqual([result.output.status, result.output.reasonCode], ["TOOL_ERROR", "RESULT_INCONSISTENT"]);
+});
+
+test("a compiler that dies between two targets ends the run for both", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const compiler = s.write("tsc.sh", `#!/bin/sh\necho $$ >> ${s.at("pids")}\nexec ${tsc()} "$@"\n`, 0o755);
+  const alive = (pid: number) => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+  const runner = standIn();
+  const result = await run({
+    ...s.options,
+    compiler,
+    runner: async (input) => {
+      // Only the compiler of the project still runs: the one that read the clauses has ended.
+      const pids = readFileSync(s.at("pids"), "utf8").trim().split("\n").map(Number).filter(alive);
+      for (const pid of pids) process.kill(pid, "SIGKILL");
+      while (pids.some(alive)) await new Promise((done) => setTimeout(done, 20));
+      return runner(input);
+    },
+  });
+  assert.equal(result.receipt!.scope, "run");
+  assert.deepEqual(result.output.targets.map((target) => target.reasonCode), ["COMPILER_FAILED", "COMPILER_FAILED"]);
+});
+
+test("a tool that is inside the project is refused", LIMIT, async (t) => {
+  const s = setup(t);
+  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+  s.write("config.json", JSON.stringify({ ...config, z3Path: s.write("app/z3", "z3") }));
+  const { output } = await run(s.options);
+  assert.deepEqual([output.status, output.reasonCode], ["TOOL_ERROR", "INVALID_HOST_CONFIG"]);
+});
+
+test("a result that no valid receipt can hold gives a receipt with INTERNAL_ERROR", LIMIT, async (t) => {
+  const s = setup(t);
+  const runner = standIn();
+  t.mock.method(process.stderr, "write", () => true);
+  const result = await run({ ...s.options, runner: async (input) => ({ ...(await runner(input)), elapsedMs: -1 }) });
+  assert.deepEqual([result.output.status, result.output.reasonCode], ["TOOL_ERROR", "INTERNAL_ERROR"]);
+  assert.equal(result.receipt?.reasonCode, "INTERNAL_ERROR");
+});
+
+test("the receipt names what the compiler was not allowed to read", LIMIT, async (t) => {
+  const s = setup(t, { files: { "tsconfig.json": '{"include":["src","../elsewhere"]}' } });
+  s.write("elsewhere/out.ts", ABS);
+  const { receipt } = await run(s.options);
+  assert.equal(receipt!.scope, "targets");
+  assert.ok(receipt!.diagnostics.some(({ message }) => message.includes("elsewhere")), JSON.stringify(receipt!.diagnostics));
 });
