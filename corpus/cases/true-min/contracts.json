@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "min",
+      "requires": [],
+      "ensures": [
+        "result <= a && result <= b",
+        "result === a || result === b"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}
