@@ -10,6 +10,9 @@ export interface RunOptions {
   stdin?: Uint8Array | "open";
 }
 
+// A program in another session can hold its output open after it has ended. The
+// output is then closed DRAIN_MS later and may be incomplete, although `ended`
+// is "exit". Nothing in the result marks this.
 export interface RunResult {
   exitCode: number | null;
   signal: string | null;
@@ -58,8 +61,7 @@ export function saveAndCleanEnvironment(tmpdir: string): HostEnvironment {
 
 interface Job {
   pid: number | undefined;
-  // Set on SIGINT or SIGTERM. The caller of run() then never gets an answer, so
-  // that no interrupted command goes on to print a result.
+  // Set on SIGINT or SIGTERM. The caller of run() then never gets an answer.
   abandoned: boolean;
   closed: Promise<void>;
 }
@@ -67,11 +69,20 @@ interface Job {
 const jobs = new Set<Job>();
 const cleanups = new Set<() => Promise<void>>();
 let watching = false;
-let interrupted = false;
+let interruptCode: number | undefined;
+
+// True from SIGINT or SIGTERM on. Code that prints or renames without calling
+// run() asks this first. The caller must also not call process.exit() then: that
+// would skip the cleanups.
+export function isInterrupted(): boolean {
+  return interruptCode !== undefined;
+}
 
 async function interrupt(exitCode: number): Promise<void> {
-  if (interrupted) return;
-  interrupted = true;
+  if (isInterrupted()) return;
+  interruptCode = exitCode;
+  // Also the exit code if the event loop runs out of work before the cleanups end.
+  process.exitCode = exitCode;
   const stopped = [...jobs];
   for (const job of stopped) {
     job.abandoned = true;
@@ -96,21 +107,31 @@ function watchSignals(): void {
   // Not "once": a second signal must not end the process during the cleanups.
   process.on("SIGINT", () => void interrupt(130));
   process.on("SIGTERM", () => void interrupt(143));
-  // Detached groups would otherwise outlive a process that exits for another reason.
   process.on("exit", () => {
+    // Detached groups would otherwise outlive a process that exits for another reason.
     for (const job of jobs) killGroup(job.pid);
+    // Also after a caller's process.exit(0): an interrupted command has not succeeded.
+    if (interruptCode !== undefined) process.exitCode = interruptCode;
   });
 }
 
-export function onInterrupt(cleanup: () => Promise<void>): () => void {
+// The cleanup starts programs with the function that it receives, because run()
+// does nothing after a signal.
+export function onInterrupt(cleanup: (run: (options: RunOptions) => Promise<RunResult>) => Promise<void>): () => void {
   watchSignals();
-  const entry = () => cleanup();
+  const entry = () => cleanup(start);
   cleanups.add(entry);
   return () => void cleanups.delete(entry);
 }
 
+// After SIGINT or SIGTERM this starts nothing and never settles, so that no
+// interrupted command goes on to print a result.
 export function run(options: RunOptions): Promise<RunResult> {
   watchSignals();
+  return isInterrupted() ? new Promise<never>(() => {}) : start(options);
+}
+
+function start(options: RunOptions): Promise<RunResult> {
   const { stdin } = options;
   return new Promise((resolve, reject) => {
     const started = performance.now();
@@ -121,6 +142,9 @@ export function run(options: RunOptions): Promise<RunResult> {
       detached: true,
       stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     });
+    child.on("error", reject);
+    // A program that did not start has no process ID, and may have no streams either.
+    if (child.pid === undefined) return;
     let close!: () => void;
     const closed = new Promise<void>((done) => (close = done));
     const job: Job = { pid: child.pid, abandoned: false, closed };
@@ -154,13 +178,15 @@ export function run(options: RunOptions): Promise<RunResult> {
     // A program may exit without reading all of its input.
     child.stdin?.on("error", () => {});
     if (stdin instanceof Uint8Array) child.stdin!.end(stdin);
-    child.on("error", reject);
     child.on("close", (exitCode, signal) => {
       clearTimeout(timer);
       clearTimeout(drain);
       jobs.delete(job);
       close();
       if (job.abandoned) return;
+      // Programs are stopped with SIGKILL, which leaves no exit code. With one, the
+      // program ended by itself, and only the handling of its end came too late.
+      if (ended === "timeout" && exitCode !== null) ended = "exit";
       resolve({
         exitCode,
         signal,
