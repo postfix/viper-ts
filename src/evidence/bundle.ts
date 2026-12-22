@@ -4,7 +4,7 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs
 import { dirname, join, resolve } from "node:path";
 import { sha256 } from "../hash.ts";
 import { parseProjectJson } from "../json.ts";
-import { onInterrupt } from "../process.ts";
+import { isInterrupted, onInterrupt } from "../process.ts";
 import { validateReceipt, type Artifact, type Receipt } from "./receipt.ts";
 
 export interface Links {
@@ -120,15 +120,16 @@ function layOut({ receipt, files, source }: BundleContents): { receipt: Receipt;
 
 export async function writeBundle(out: string, contents: BundleContents): Promise<Receipt> {
   const target = resolve(out);
-  let interrupted = false;
+  // As with run(): after a signal nothing starts and the caller gets no answer, because the process is ending.
+  const never = () => new Promise<never>(() => {});
+  if (isInterrupted()) return never();
   let done: Promise<Receipt> | undefined;
   // The cleanup waits for the writer to stop, so that nothing is created after the folder is removed.
   const release = onInterrupt(async () => {
-    interrupted = true;
     await done?.catch(() => {});
   });
   const stopIfInterrupted = () => {
-    if (interrupted) throw new Error("interrupted");
+    if (isInterrupted()) throw new Error("interrupted");
   };
   const refuseExisting = () => {
     if (exists(target)) throw new BundleError("OUTPUT_EXISTS", `${target} exists`);
@@ -165,8 +166,7 @@ export async function writeBundle(out: string, contents: BundleContents): Promis
     done = write();
     return await done;
   } finally {
-    // As with run(): after an interruption the caller gets no answer, because the process is ending.
-    if (interrupted) await new Promise(() => {});
+    if (isInterrupted()) await never();
     release();
   }
 }

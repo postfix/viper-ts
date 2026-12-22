@@ -184,6 +184,35 @@ test("an interrupted write leaves no folder, and the caller gets no answer", asy
   }
 });
 
+test("writeBundle does not start after a signal, also while an earlier cleanup still runs", async () => {
+  const parent = folder();
+  const other = folder();
+  const from = (path: string) => JSON.stringify(fileURLToPath(new URL(`../../src/${path}`, import.meta.url)));
+  const { receipt, files } = contents();
+  const input = { receipt, files: files.map(({ path }) => ({ path, bytes: [] })) };
+  // The cleanup calls writeBundle and then writes far more files than a bundle of two needs.
+  const script = `
+    import { writeFile } from "node:fs/promises";
+    import { writeBundle } from ${from("evidence/bundle.ts")};
+    import { onInterrupt } from ${from("process.ts")};
+    const input = ${JSON.stringify(input)};
+    for (const file of input.files) file.bytes = new Uint8Array(1);
+    onInterrupt(async () => {
+      writeBundle(${JSON.stringify(join(parent, "new/run"))}, input).finally(() => console.log("answered"));
+      for (let i = 0; i < 300; i++) await writeFile(${JSON.stringify(other)} + "/" + i, "x");
+    });
+    setInterval(() => {}, 1000);
+    process.kill(process.pid, "SIGTERM");
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", script], { timeout: 20000 });
+  let output = "";
+  child.stdout.on("data", (data) => (output += data));
+  assert.deepEqual(await once(child, "close"), [143, null]);
+  assert.equal(output, "");
+  assert.equal(readdirSync(other).length, 300);
+  assert.deepEqual(listing(parent), []);
+});
+
 test("a target that appears during the write is left alone", async () => {
   const parent = folder();
   const out = join(parent, "run");
