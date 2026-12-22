@@ -11,7 +11,7 @@ import { stableStringify } from "../json.ts";
 import { isInterrupted, onInterrupt } from "../process.ts";
 import { installedPrograms, type Pin } from "../toolchain.ts";
 import { checkProjectCompiler, CompilerError } from "./compiler.ts";
-import { SnapshotError, SourceSnapshot, type SavedSource } from "./snapshot.ts";
+import { SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
 
 export type ProjectReasonCode =
   | "UNSUPPORTED_COMPILER_VERSION" | "UNSUPPORTED_COMPILER_OPTIONS" | "INVALID_PROJECT" | "TYPE_ERROR"
@@ -72,8 +72,8 @@ export interface OpenProject {
   // What is left of the analysis time of the run, for a step with its own client (see watched).
   // It does not change while analyze() runs, so it is exact only between two calls of analyze().
   analysisLeftMs(): number;
-  // Call after the last target: it holds every file read until then. Nothing when a recorded path
-  // has a line feed.
+  // Call after the last target: it holds every file read until then. Nothing when a bundle cannot
+  // hold one of the recorded paths.
   record(): ProjectRecord | undefined;
   close(): Promise<void>;
 }
@@ -281,12 +281,11 @@ export async function watched<T>(api: API, work: () => Promise<T>, limitMs = ANA
   }
 }
 
-// Nothing when a recorded path has a line feed: such a bundle has no source.
+// Nothing when a bundle cannot hold one of the recorded paths: it then has no source.
 function record(snapshot: SourceSnapshot, projectFile: string, options?: CompilerOptions): ProjectRecord | undefined {
   const source = snapshot.contents();
-  const { projectPath, files, links, unreadFiles, unreadFolders } = source;
-  const paths = [projectPath, ...files.map((file) => file.path), ...links.flatMap((link) => [link.path, link.target]), ...unreadFiles, ...unreadFolders];
-  if (paths.some((path) => path.includes("\n"))) return undefined;
+  const { projectPath, files } = source;
+  if (unsaveablePath(source) !== undefined) return undefined;
   // The folder that source/ stands for.
   const base = resolve(snapshot.root, ...projectPath.split("/").filter((part) => part !== ".").map(() => ".."));
   const relate = (value: unknown): unknown => {
@@ -342,7 +341,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   };
   const projects: Project[] = [];
   const refused = () => snapshot.refusedPaths()
-    .map((path): Diagnostic => ({ message: `Not read, outside the project: ${path}`, span: null }));
+    .map((path): Diagnostic => ({ message: `Not read: ${path}`, span: null }));
   const read = () => record(snapshot, basename(config), projects[0]?.program.getCompilerOptions());
   try {
     await compiler.run(async () => {

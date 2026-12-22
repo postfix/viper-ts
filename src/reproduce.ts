@@ -58,7 +58,7 @@ const spans = (diagnostics: Diagnostic[]) => diagnostics.map(({ span }) => span)
 // A refused path says what the first computer had beside the project. The bundle does not hold it,
 // so the repeat cannot be refused it too.
 const runSpans = (diagnostics: Diagnostic[]) =>
-  spans(diagnostics.filter(({ message }) => !message.startsWith("Not read, outside the project: ")));
+  spans(diagnostics.filter(({ message }) => !message.startsWith("Not read: ")));
 
 const limitOf = ({ reasonCode, backend }: TargetResult): string | undefined => {
   if (backend?.decision === "timeout" || backend?.decision === "out_of_memory") return backend.decision;

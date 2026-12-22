@@ -120,7 +120,7 @@ test("what may differ is not a difference", async () => {
   assert.deepEqual(await found((bundle) => {
     const { receipt } = bundle;
     // What the first computer refused to read is not in the bundle, so the repeat cannot refuse it.
-    receipt.diagnostics.push({ message: "Not read, outside the project: /x", span: null });
+    receipt.diagnostics.push({ message: "Not read: /x", span: null });
     receipt.requestId = "0f8fad5b-d9cb-469f-a165-70867728950e";
     receipt.options.timeoutMs = 5000;
     receipt.toolchain.containerEngine = { name: "docker", version: "1" };
@@ -332,4 +332,28 @@ test("a removed precondition program of a witness from Silicon is noticed", { ti
   rmSync(join(out, "targets/0/precondition.vpr"));
   writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
   assert.deepEqual((await reproduce(repeat)).output, { result: "mismatch", differences: [{ target: 0, item: "program" }] });
+});
+
+test("a path that a bundle cannot hold gives INVALID_PROJECT and a receipt without source", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({
+    "tsconfig.json": "{}",
+    "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n",
+    "src/x.saved/other.ts": "export {};\n",
+    "src/link.ts": "export {};\n",
+  }, [contract("abs", ["result === x"])]);
+  const { output } = await verify(options);
+  assert.equal(output.reasonCode, "INVALID_PROJECT", JSON.stringify(output));
+  const bundle = await readBundle(at("out/run"));
+  assert.equal(bundle.source.size, 0);
+  assert.equal(bundle.links, undefined);
+});
+
+test("a path that the compiler was refused is named as not read", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [contract("abs", ["result === x"])]);
+  writeFileSync(at("outside.ts"), "export {};\n");
+  symlinkSync(at("outside.ts"), at("app/src/linked.ts"));
+  const { output } = await verify(options);
+  assert.equal(output.status, "PROVED");
+  assert.ok(output.diagnostics.some(({ message }) => message.startsWith("Not read: ")), JSON.stringify(output.diagnostics));
 });
