@@ -887,7 +887,7 @@ For a target with a `replay` difference, its status, reason and `replay` are not
 
 The receipt is compared field by field with a newly made one, so an edited precondition, assumption or `scope` is found. These fields may differ: `requestId`, `artifacts`, `toolchain.containerEngine`, `options.timeoutMs`, message texts in `diagnostics`, and in `backend` the values `elapsedMs`, `budget`, `logDigests` and the time limit and paths in `options`. A recorded witness does not have to be found again. It is tried first instead. A `nonVacuity` witness that satisfies the preconditions counts as the known input, and `method` and `limitReached` are then not compared. A `replay` witness must cause the same violation: the same clause, or a division by zero. A recorded witness that fails its check is a `receipt` difference.
 
-A project whose `tsconfig.json` names its own folders by absolute paths can be verified, but not repeated: in the temporary folder these paths lead elsewhere, so `reproduce` reports a difference.
+A project whose `tsconfig.json` names its own folders by absolute paths can be verified, but not repeated: in the temporary folder these paths lead elsewhere, so `reproduce` reports a difference. The same holds for a run in which a contract names a link to a file outside the project (`PATH_NOT_ALLOWED`): the bundle does not record such a link, so the repeated run gives `TARGET_NOT_FOUND`.
 
 ### Target Files to Create/Modify
 
