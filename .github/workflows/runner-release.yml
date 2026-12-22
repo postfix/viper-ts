@@ -1,0 +1,83 @@
+name: Runner release
+
+on:
+  push:
+    tags: ['runner-v*']
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build the runner JAR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    env:
+      JDK_URL: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz
+      JDK_SHA256: bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e
+      SBT_URL: https://github.com/sbt/sbt/releases/download/v1.13.2/sbt-1.13.2.tgz
+      SBT_SHA256: 074d603e6ffded274e59d90e717de785c6912538b477e84f2443124eecb65025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Check that the tag names the version in build.sbt
+        id: version
+        run: |
+          tag="runner-v$(sed -n 's/^ *version := "\([0-9.]*\)",$/\1/p' runner/build.sbt)"
+          if [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::The pushed tag is not $tag, the version in runner/build.sbt."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Check the submodule commits against the lock file
+        run: |
+          test "$(git -C runner/silicon rev-parse HEAD)" = "$(jq -r .sources.silicon toolchain.lock.json)"
+          test "$(git -C runner/silicon/silver rev-parse HEAD)" = "$(jq -r .sources.silver toolchain.lock.json)"
+      - name: Install the JDK and sbt
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o jdk.tar.gz "$JDK_URL"
+          curl -fsSL -o sbt.tgz "$SBT_URL"
+          printf '%s  %s\n' "$JDK_SHA256" jdk.tar.gz "$SBT_SHA256" sbt.tgz | sha256sum -c -
+          mkdir jdk
+          tar -xzf jdk.tar.gz -C jdk --strip-components=1
+          tar -xzf sbt.tgz
+          echo "JAVA_HOME=$RUNNER_TEMP/jdk" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/jdk/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/sbt/bin" >> "$GITHUB_PATH"
+      - run: sbt --batch test assembly
+        working-directory: runner
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: viper-ts-runner
+          path: runner/target/scala-2.13/viper-ts-runner.jar
+          if-no-files-found: error
+
+  draft:
+    name: Attest the JAR and create a draft release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the draft release
+      id-token: write # sign the attestation
+      attestations: write # store the attestation
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: viper-ts-runner
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: viper-ts-runner.jar
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          gh release create "$TAG" viper-ts-runner.jar --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "$TAG" --notes "Runner JAR built from tag $TAG. The author approves it by publishing this draft."

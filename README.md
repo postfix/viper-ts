@@ -5,7 +5,7 @@ Viper-ts is a prototype verifier for TypeScript programs, based on the Viper ver
 
 Viper-TS is designed to make formal verification practical for ordinary TypeScript functions. It translates a supported subset of TypeScript into the [Viper](https://www.pm.inf.ethz.ch/research/viper.html) intermediate verification language, then uses [Silicon](https://github.com/viperproject/silicon) and Z3 to check preconditions, postconditions, loop invariants, and heap effects against the actual source implementation.
 
-> **Project status: specification and source-audit stage.** The CLI and capabilities shown below describe the intended interface. Native TypeScript 7.1 and selected Gobra components have been reviewed as implementation foundations; no working release or qualified proof backend is claimed yet. See [SPEC.md](SPEC.md) for the implementation requirements and release gates.
+> **Project status: specification and source-audit stage.** The CLI and capabilities shown below describe the intended interface. Native TypeScript 7.1 and selected Gobra components have been reviewed as implementation foundations; no working release or qualified proof backend is claimed yet. See [doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) for the implementation requirements and release gates.
 
 ## Why Viper-TS?
 
@@ -119,7 +119,7 @@ Proofs have explicit runtime input domains, environmental assumptions, and effec
 
 ## Development specification
 
-[SPEC.md](SPEC.md) defines the supported language, contract format, semantics, trust boundaries, receipt format, milestone tests and release acceptance gates. Section 3.1 contains the commit-pinned Gobra source audit, reuse/rejection decisions and initial upstream regression ports. Toolchain versions and installation commands will be published when a real supported configuration has been qualified. Repository ownership and licensing, including notices for adapted code, are to be reviewed before the initial public release.
+[doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) defines the supported language, contract format, semantics, trust boundaries, receipt format, milestone tests and release acceptance gates. The [Gobra audit](doc/gobra-audit.md) records, for a pinned Gobra commit, what is reused and what is rejected. Toolchain versions and installation commands will be published when a real supported configuration has been qualified. Repository ownership and licensing, including notices for adapted code, are to be reviewed before the initial public release.
 
 ## Related projects
 
