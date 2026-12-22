@@ -1,7 +1,7 @@
 // The list of allowed syntax for M1. A node passes only when a case below names its kind and every
 // one of its children; anything else is rejected.
 import { readFileSync } from 'node:fs';
-import { SymbolFlags, type Checker } from 'typescript/async';
+import { SymbolFlags, type Checker, type Symbol } from 'typescript/async';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
   type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ParenthesizedExpression, type ParenthesizedTypeNode,
@@ -42,6 +42,13 @@ const MAX_FUNCTION_LENGTH = 262_144;
 const MAX_ALIASES = 100;
 // How many refused paths a message names.
 const SHOWN_PATHS = 3;
+// Design limit "Rejections listed for one target": a receipt could not hold hundreds of thousands.
+const MAX_REJECTIONS = 100;
+
+/** The first rejections, and `last` to say how many more there are. */
+export function listed<T>(all: T[], last: (more: number) => T): T[] {
+  return all.length > MAX_REJECTIONS ? [...all.slice(0, MAX_REJECTIONS), last(all.length - MAX_REJECTIONS)] : all;
+}
 // Design limit "Length of a bigint literal", in UTF-16 units of the source text.
 const MAX_LITERAL_LENGTH = 10_000;
 
@@ -312,31 +319,52 @@ function returns(statements: Iterable<Statement>, depth = 0): boolean {
   });
 }
 
+/** A written type that is accepted, and the number of aliases it goes through. */
+interface Written { type: ValueType; aliases: number }
+/** The answer for each name followed in one function, so that no chain is followed twice. */
+type Known = Map<Symbol['id'], Written | undefined>;
+
 // Read from the syntax and the symbols only: asked for a type, the compiler's client would convert the
 // text of a literal type on the main thread.
-async function writtenType(
-  node: TypeNode, checker: Checker,
-): Promise<{ type: ValueType; throughAlias: boolean } | undefined> {
-  for (let aliases = 0; ; aliases++) {
+async function writtenType(node: TypeNode, checker: Checker, known: Known): Promise<Written | undefined> {
+  // The names passed on the way, each of which gets the answer.
+  const passed: Symbol['id'][] = [];
+  let end: Written | undefined;
+  for (;;) {
     while (node.kind === SyntaxKind.ParenthesizedType) node = (node as ParenthesizedTypeNode).type;
-    if (node.kind === SyntaxKind.BigIntKeyword) return { type: 'bigint', throughAlias: aliases > 0 };
-    if (node.kind === SyntaxKind.BooleanKeyword) return { type: 'boolean', throughAlias: aliases > 0 };
+    if (node.kind === SyntaxKind.BigIntKeyword) end = { type: 'bigint', aliases: 0 };
+    if (node.kind === SyntaxKind.BooleanKeyword) end = { type: 'boolean', aliases: 0 };
     // Otherwise only the plain name of an alias.
-    if (node.kind !== SyntaxKind.TypeReference || aliases >= MAX_ALIASES) return undefined;
+    if (node.kind !== SyntaxKind.TypeReference) break;
     const { typeName, typeArguments } = node as TypeReferenceNode;
-    if (typeArguments || typeName.kind !== SyntaxKind.Identifier) return undefined;
+    if (typeArguments || typeName.kind !== SyntaxKind.Identifier) break;
     let symbol = await checker.getSymbolAtLocation(typeName);
-    if (symbol && symbol.flags & SymbolFlags.Alias) {
-      // An import. Its own name must not be merged with anything either.
-      symbol = symbol.declarations?.length === 1 ? await checker.getAliasedSymbol(symbol) : undefined;
+    if (!symbol) break;
+    if (known.has(symbol.id)) {
+      end = known.get(symbol.id);
+      break;
     }
-    if (symbol?.declarations?.length !== 1) return undefined;
+    if (passed.length >= MAX_ALIASES) {
+      // Too long from the first name. The names behind it may still be short enough.
+      known.set(passed[0]!, undefined);
+      return undefined;
+    }
+    passed.push(symbol.id);
+    if (symbol.flags & SymbolFlags.Alias) {
+      // An import. Its own name must not be merged with anything either.
+      if (symbol.declarations?.length !== 1) break;
+      symbol = await checker.getAliasedSymbol(symbol);
+    }
+    if (symbol?.declarations?.length !== 1) break;
     const declaration = await symbol.declarations[0]!.resolve();
-    if (declaration?.kind !== SyntaxKind.TypeAliasDeclaration) return undefined;
+    if (declaration?.kind !== SyntaxKind.TypeAliasDeclaration) break;
     const alias = declaration as TypeAliasDeclaration;
-    if (alias.typeParameters) return undefined;
+    if (alias.typeParameters) break;
     node = alias.type;
   }
+  const aliases = passed.length + (end?.aliases ?? 0);
+  passed.forEach((id, i) => known.set(id, end && { type: end.type, aliases: aliases - i }));
+  return end && aliases <= MAX_ALIASES ? { type: end.type, aliases } : undefined;
 }
 
 export async function checkFunction(
@@ -355,15 +383,16 @@ export async function checkFunction(
     const rejections: Rejection[] = [{ reasonCode: 'UNSUPPORTED_SYNTAX', message, range: { start, end: fn.end } }];
     return { reasonCode: 'UNSUPPORTED_SYNTAX', rejections, rules: [], parameters: [], returnType: null };
   }
+  const known: Known = new Map();
   const walk: Walk = {
     reject: reject(1, 'UNSUPPORTED_SYNTAX'),
     rejectName: reject(2, 'UNSUPPORTED_SYNTAX'),
     rejectType: reject(3, 'UNSUPPORTED_TYPE'),
     typeOf: async (node) => {
-      const written = await writtenType(node, checker);
+      const written = await writtenType(node, checker, known);
       if (!written) walk.rejectType(node, 'the type must be bigint or boolean, or an alias of one');
       // The compiler takes such a path for missing and can silently choose another file for the name.
-      else if (written.throughAlias && refusedPaths.length > 0) {
+      else if (written.aliases > 0 && refusedPaths.length > 0) {
         const more = refusedPaths.length - SHOWN_PATHS;
         walk.rejectType(node, `an alias is not accepted when a path was not read: ${
           refusedPaths.slice(0, SHOWN_PATHS).join(', ')}${more > 0 ? ` and ${more} more` : ''}`);
@@ -412,10 +441,13 @@ export async function checkFunction(
     if (!returns((body as Block).statements)) reject(4, 'MISSING_RETURN')(fn, 'a path can reach the end without a value');
   } else walk.reject(fn, 'a function without a body is not supported');
 
-  const rejections = found.sort((a, b) => a.check - b.check || (a.range?.start ?? 0) - (b.range?.start ?? 0))
+  const sorted = found.sort((a, b) => a.check - b.check || (a.range?.start ?? 0) - (b.range?.start ?? 0))
     .map(({ reasonCode, message, range }) => ({ reasonCode, message, range }));
+  const reasonCode = sorted[0]?.reasonCode ?? null;
+  const rejections = listed<Rejection>(sorted, (more) =>
+    ({ reasonCode: reasonCode!, message: `${more} more rejections are not listed`, range: { start, end: fn.end } }));
   return {
-    reasonCode: rejections[0]?.reasonCode ?? null,
+    reasonCode,
     rejections,
     rules: [...walk.used].sort(),
     parameters: signature,

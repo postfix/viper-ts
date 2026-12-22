@@ -69,8 +69,10 @@ after(() => api.close());
 async function check(
   source: string,
   contract: { effects: unknown[]; invariants: unknown[] } = { effects: [], invariants: [] },
-  { files = {}, wrap = (fn: FunctionDeclaration) => fn, refusedPaths = [] }:
-    { files?: Record<string, string>; wrap?: (fn: FunctionDeclaration) => FunctionDeclaration; refusedPaths?: string[] } = {},
+  { files = {}, wrap = (fn: FunctionDeclaration) => fn, refusedPaths = [], asked = [] }: {
+    files?: Record<string, string>; wrap?: (fn: FunctionDeclaration) => FunctionDeclaration;
+    refusedPaths?: string[]; asked?: string[];
+  } = {},
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'viper-ts-subset-')));
   try {
@@ -84,17 +86,18 @@ async function check(
     const fn = file.statements.find((s) => s.kind === SyntaxKind.FunctionDeclaration) as FunctionDeclaration;
     // A stand-in that notes each question. A question about a type would make the client convert
     // literal types, so only symbols may be asked for.
-    const asked = new Set<string>();
     const spy = new Proxy(checker, {
       get(target, property) {
         const value: unknown = Reflect.get(target, property, target);
         if (typeof value !== 'function') return value;
-        asked.add(String(property));
-        return value.bind(target);
+        return (...args: unknown[]) => {
+          asked.push(String(property));
+          return value.apply(target, args);
+        };
       },
     });
     const found = await checkFunction(file, wrap(fn), spy, contract, refusedPaths);
-    assert.deepEqual([...asked].filter((name) => name !== 'getSymbolAtLocation' && name !== 'getAliasedSymbol'), [], source.slice(0, 200));
+    assert.deepEqual(asked.filter((name) => name !== 'getSymbolAtLocation' && name !== 'getAliasedSymbol'), [], source.slice(0, 200));
     return found;
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -513,6 +516,56 @@ test('the message names the first refused paths and counts the others', LIMIT, a
   const { rejections } = await check(source, undefined, { refusedPaths });
   assert.equal(rejections.length, 1);
   assert.match(rejections[0]!.message, /\/outside\/0\.ts, \/outside\/1\.ts, \/outside\/2\.ts and 997 more$/);
+});
+
+// `uses` parameters of type T, where T is imported and reaches the keyword through `chain` aliases.
+const manyUses = (uses: number, last = 'bigint', chain = 50) => ({
+  source: `import { T } from './b';\nexport function f(${Array.from({ length: uses }, (_, i) => `p${i}: T`).join(', ')}): T { return p0; }`,
+  files: { 'b.ts': `export ${Array.from({ length: chain }, (_, i) => `type ${i ? `A${i}` : 'T'} = ${i + 1 < chain ? `A${i + 1}` : last};`).join('\n')}` },
+});
+
+test('an alias is followed once, however often it is used', LIMIT, async () => {
+  // One question for each use, one for each further alias of the chain, and one for the import.
+  for (const [last, reasonCode] of [['bigint', null], ['string', 'UNSUPPORTED_TYPE']] as const) {
+    const { source, files } = manyUses(200, last);
+    const asked: string[] = [];
+    const found = await check(source, undefined, { files, asked });
+    assert.equal(found.reasonCode, reasonCode);
+    assert.deepEqual([asked.filter((name) => name === 'getSymbolAtLocation').length,
+      asked.filter((name) => name === 'getAliasedSymbol').length], [201 + 49, 1]);
+  }
+});
+
+test('a kept answer still counts the aliases before it', LIMIT, async () => {
+  const chained = (count: number) => Array.from({ length: count }, (_, i) => `type A${i} = ${i + 1 < count ? `A${i + 1}` : 'bigint'};`).join('\n');
+  // A1 is read first, with 100 aliases, and then A0, with 101.
+  const source = `${chained(101)}\nexport function f(x: A1, y: A0, z: A1): bigint { return x; }`;
+  const found = await rejected(source, 'UNSUPPORTED_TYPE');
+  assert.deepEqual(found.rejections.map((r) => source.slice(r.range!.start, r.range!.end)), ['A0']);
+  // The other order: the failure of A0 says nothing about the aliases behind it.
+  const reversed = `${chained(101)}\nexport function f(y: A0, x: A1): bigint { return x; }`;
+  assert.equal((await rejected(reversed, 'UNSUPPORTED_TYPE')).rejections.length, 1);
+});
+
+test('at most 100 rejections are listed, and a last one counts the others', LIMIT, async () => {
+  // Each unary plus is one rejection of the syntax check.
+  const source = (count: number) => fn(`${'x = +x; '.repeat(count)}return x;`);
+  assert.equal((await rejected(source(100), 'UNSUPPORTED_SYNTAX')).rejections.length, 100);
+  for (const count of [101, 20_000]) {
+    const text = source(count);
+    const { rejections } = await rejected(text, 'UNSUPPORTED_SYNTAX');
+    assert.equal(rejections.length, 101);
+    assert.match(rejections[100]!.message, new RegExp(`${count - 100} more`));
+    assert.deepEqual(rejections[100]!.range, { start: text.indexOf('export'), end: text.lastIndexOf('}') + 1 });
+    assert.equal(rejections[99]!.range!.start, text.indexOf('+x') + 99 * 'x = +x; '.length);
+  }
+});
+
+test('the first check still gives the reason when its rejection comes late in the source', LIMIT, async () => {
+  const found = await rejected(fn(`${'x = true; '.repeat(300)}return +x;`), 'UNSUPPORTED_SYNTAX');
+  assert.equal(found.rejections.length, 101);
+  assert.equal(found.rejections[0]!.reasonCode, 'UNSUPPORTED_SYNTAX');
+  assert.equal(found.rejections[100]!.reasonCode, 'UNSUPPORTED_SYNTAX');
 });
 
 const MAX_FUNCTION = 262_144;
