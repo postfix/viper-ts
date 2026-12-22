@@ -286,6 +286,39 @@ test("an honest bundle whose proof ran out in both runs, in either way, has no f
   assert.deepEqual(await found(precondition("timeout"), precondition("out_of_memory")), []);
 });
 
+const IDENTITY = { image: "i", moduleSha256: "0".repeat(64) };
+const input = (value: string) => [{ type: "bigint", value }];
+const ran = (value: string) => ({ input: input(value), returned: { type: "bigint", value }, violates: null });
+const stopped = (value: string) => ({ input: input(value), noResult: true, violates: null });
+const replayFile = (runs: object[], executionIdentity = IDENTITY) => json({ schemaVersion: 1, executionIdentity, runs });
+const replayed = (replay: TargetResult["replay"], file?: Buffer) => (bundle: Bundle) => {
+  rejected(bundle, replay);
+  if (file) bundle.files.set("targets/0/replay.json", file);
+};
+const NONE: TargetResult["replay"] = { status: "no_violation_found" };
+
+test("an input without a result in one run, and replay.json of replays that did not finish, say nothing", async () => {
+  const same = async (a: (b: Bundle) => void, b: (b: Bundle) => void) => assert.deepEqual(await found(a, b), []);
+  await same(replayed(NONE, replayFile([ran("1"), stopped("2")])), replayed(NONE, replayFile([ran("1"), ran("2")])));
+  await same(replayed(NONE, replayFile([ran("1"), ran("2")])), replayed(NONE, replayFile([stopped("1"), ran("2")])));
+  const failed: TargetResult["replay"] = { status: "failed" };
+  await same(replayed(failed, replayFile([stopped("1"), ran("2")])), replayed(failed, replayFile([ran("1"), stopped("2")])));
+  await same(replayed(failed, replayFile([stopped("1")])), replayed({ status: "unavailable" }));
+  await same(replayed({ status: "unavailable" }), replayed(failed, replayFile([stopped("1")])));
+});
+
+test("replay.json is compared: its form, what ran, and what an input of both runs did", async () => {
+  const good = replayFile([ran("1"), ran("2")]);
+  const differs = async (file?: Buffer) =>
+    assert.deepEqual(await found(replayed(NONE, good), replayed(NONE, file)), [item(0, "receipt")], String(file));
+  await differs();
+  await differs(json({}));
+  await differs(replayFile([ran("1"), ran("2")], { ...IDENTITY, moduleSha256: "1".repeat(64) }));
+  await differs(replayFile([{ ...ran("1"), returned: { type: "bigint", value: "5" } }]));
+  // Inputs that only one run has can differ.
+  assert.deepEqual(await found(replayed(NONE, good), replayed(NONE, replayFile([ran("1"), ran("3")]))), []);
+});
+
 test("the result: a difference of this computer alone is undecided", () => {
   const of = (...items: Difference["item"][]) => resultOf(items.map((name) => item(0, name)));
   assert.deepEqual(of(), { result: "match", exitCode: 0 });

@@ -87,16 +87,17 @@ const sameResult = (a: Buffer, b: Buffer) => {
     first.outcome === second.outcome && isDeepStrictEqual(first.checkedMembers, second.checkedMembers);
 };
 
-interface ReplayFile { executionIdentity: unknown; runs: { input: unknown }[] }
+interface ReplayFile { executionIdentity: unknown; runs: { input: unknown; noResult?: true }[] }
 
-// The inputs can differ by Silicon's suggestions. An input that both runs have did the same in both.
+// The inputs can differ by Silicon's suggestions. An input that both runs have did the same in both, unless one
+// run stopped before its result.
 function sameRuns(a: Buffer, b: Buffer): boolean {
   const [first, second] = [read<ReplayFile>(a, checkReplay), read<ReplayFile>(b, checkReplay)];
   if (!first || !second || !isDeepStrictEqual(first.executionIdentity, second.executionIdentity)) return false;
   const runs = new Map(second.runs.map((run) => [JSON.stringify(run.input), run]));
   return first.runs.every((run) => {
     const other = runs.get(JSON.stringify(run.input));
-    return other === undefined || isDeepStrictEqual(run, other);
+    return other === undefined || run.noResult || other.noResult || isDeepStrictEqual(run, other);
   });
 }
 
@@ -143,7 +144,9 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
     const bare = (status: TargetResult["replay"]) => (status && lacking(status.status) ? { status: "lacking" } : status);
     differ("receipt", !isDeepStrictEqual(bare(a.replay), bare(b.replay)));
     const [first, second] = [old("replay.json"), now("replay.json")];
-    differ("receipt", !bothHave("replay.json") || (first !== undefined && second !== undefined && !sameRuns(first, second)));
+    // A replay that did not finish can have stopped before it saved anything.
+    const unfinished = lacking(a.replay?.status) && lacking(b.replay?.status);
+    differ("receipt", (!unfinished && !bothHave("replay.json")) || (first !== undefined && second !== undefined && !sameRuns(first, second)));
   }
 
   differ("receipt", !bothHave("log.txt") || (!ranOut && !bothHave("runner-result.json")));
