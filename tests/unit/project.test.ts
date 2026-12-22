@@ -1,0 +1,449 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { openProject, ProjectError, type OpenOptions, type OpenProject } from "../../src/frontend/project.ts";
+import { sha256 } from "../../src/hash.ts";
+
+// Each test starts a compiler, which on a busy machine takes long.
+const LIMIT = { timeout: 300_000 };
+
+// The paths under which the snapshot holds the files of the project. It names them from the lowest
+// folder that contains all files read, which can be above <dir> when a parent folder has a package.json.
+function savedFiles(project: OpenProject) {
+  const { files, projectPath, links } = project.snapshot.contents();
+  const name = (path: string) => join(projectPath, path);
+  return {
+    hash: (path: string) => files.find((saved) => saved.path === name(path))?.sha256,
+    linked: (path: string, target: string) => links.some((link) => link.path === name(path) && link.target === name(target)),
+  };
+}
+
+// A project in <dir>/app.
+function folder(t: TestContext, files: Record<string, string>) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-project-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const at = (path: string) => join(dir, "app", path);
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(at(path)), { recursive: true });
+    writeFileSync(at(path), content);
+  }
+  mkdirSync(at("."), { recursive: true });
+  const link = (path: string, target: string) => {
+    mkdirSync(dirname(at(path)), { recursive: true });
+    symlinkSync(target, at(path));
+  };
+  return { at, link };
+}
+
+async function open(t: TestContext, projectFile: string, options: Partial<OpenOptions> = {}) {
+  const project = await openProject({ projectFile, projectCompiler: "skip", ...options });
+  t.after(() => project.close());
+  return project;
+}
+
+const ABS = "export function abs(x: bigint): bigint {\n  return x < 0n ? -x : x;\n}";
+
+test("finds a function: its node, checker, span without the comment before it, and JavaScript", LIMIT, async (t) => {
+  const before = "\uFEFF// é\n/** doc */\n";
+  const source = `${before}${ABS}\n`;
+  const p = folder(t, { "tsconfig.json": '{"compilerOptions":{"noEmit":true}}', "src/abs.ts": source });
+  const project = await open(t, p.at("tsconfig.json"));
+  const target = await project.target("src/abs.ts", "abs");
+  // Without the byte order mark in UTF-16 units; with it (3 bytes, and é takes 2) in bytes.
+  const start = before.length - 1;
+  const span = {
+    file: "src/abs.ts", startUtf16: start, endUtf16: start + ABS.length,
+    startByte: start + 4, endByte: start + 4 + ABS.length,
+  };
+  assert.deepEqual(target.span, span);
+  assert.deepEqual(target.position(target.node), span);
+  assert.equal(target.sourceSha256, sha256(source));
+  assert.equal(target.relativePath, "src/abs.ts");
+  assert.match(target.javascript!, /export function abs\(x\) \{/);
+  const type = await project.analyze(async () => {
+    const signature = await target.checker.getSignatureFromDeclaration(target.node);
+    return target.checker.typeToString(await target.checker.getReturnTypeOfSignature(signature));
+  });
+  assert.equal(type, "bigint");
+  project.snapshot.check();
+  assert.deepEqual(project.diagnostics(), []);
+});
+
+const config = (compilerOptions: object, more: object = {}) => JSON.stringify({ compilerOptions, ...more });
+const OK = { "a.ts": "export {};\n" };
+
+const rejected = (reasonCode: string, message?: RegExp) => (error: unknown) => {
+  assert.ok(error instanceof ProjectError, String(error));
+  assert.equal(error.reasonCode, reasonCode, error.message);
+  if (message) assert.match(error.message, message);
+  return true;
+};
+
+async function refused(t: TestContext, files: Record<string, string>, reasonCode: string, message?: RegExp, name?: string) {
+  const p = folder(t, files);
+  await assert.rejects(open(t, p.at("tsconfig.json")), rejected(reasonCode, message), name);
+}
+
+test("accepts a configuration without strict, target and module, and each allowed module", LIMIT, async (t) => {
+  for (const options of [{}, { module: "es2020", target: "es2020" }, { module: "es2022" }, { module: "preserve" }, { module: "nodenext" }]) {
+    const p = folder(t, { "tsconfig.json": config(options), ...OK });
+    await open(t, p.at("tsconfig.json"));
+  }
+});
+
+test("refuses each compiler option that the rules do not allow", LIMIT, async (t) => {
+  const cases: [object, RegExp][] = [
+    [{ strict: false }, /strict/], [{ strictNullChecks: false }, /strictNullChecks/], [{ noImplicitAny: false }, /noImplicitAny/],
+    [{ noCheck: true }, /noCheck/], [{ target: "es2019" }, /target/], [{ module: "commonjs" }, /module/],
+    [{ module: "es2015" }, /module/],
+  ];
+  for (const [options, message] of cases) {
+    const files = { "tsconfig.json": config(options), ...OK };
+    await refused(t, files, "UNSUPPORTED_COMPILER_OPTIONS", message, JSON.stringify(options));
+  }
+  // Also when the option comes from a file that the configuration extends.
+  await refused(t, { "base.json": config({ strict: false }), "tsconfig.json": '{"extends":"./base.json"}', ...OK },
+    "UNSUPPORTED_COMPILER_OPTIONS", /strict/);
+});
+
+test("refuses a missing or broken tsconfig.json and errors in the options", LIMIT, async (t) => {
+  await refused(t, { ...OK }, "INVALID_PROJECT", /tsconfig\.json/);
+  await refused(t, { "tsconfig.json": '{"compilerOptions":{},, }', ...OK }, "INVALID_PROJECT");
+  await refused(t, { "tsconfig.json": config({ foo: 1 }), ...OK }, "INVALID_PROJECT");
+  await refused(t, { "tsconfig.json": config({ emitDeclarationOnly: true }), ...OK }, "INVALID_PROJECT");
+  // TypeScript 7 has no such option to turn off: the compiler itself refuses it.
+  await refused(t, { "tsconfig.json": config({ alwaysStrict: false }), ...OK }, "INVALID_PROJECT");
+  const p = folder(t, {});
+  await assert.rejects(open(t, p.at("none/tsconfig.json")), rejected("INVALID_PROJECT"));
+});
+
+test("refuses an error from each diagnostics call for the sources, with its position", LIMIT, async (t) => {
+  const cases: [string, object, string][] = [
+    ["syntax", {}, "export const = ;\n"],
+    ["bind and semantic", {}, "export {};\nlet a = 1; let a = 2;\n"],
+    ["semantic", {}, "export const s: bigint = true;\n"],
+    ["global", { noLib: true }, "export {};\n"],
+  ];
+  for (const [name, options, source] of cases) {
+    await refused(t, { "tsconfig.json": config(options), "a.ts": source }, "TYPE_ERROR", undefined, name);
+  }
+  const p = folder(t, { "tsconfig.json": "{}", "src/a.ts": "export const s: bigint = true;\n" });
+  await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+    const span = { file: "src/a.ts", startByte: 13, endByte: 14, startUtf16: 13, endUtf16: 14 };
+    assert.deepEqual(error.diagnostics.map((d) => d.span), [span]);
+    assert.match(error.diagnostics[0]!.message, /not assignable/);
+    return true;
+  });
+});
+
+test("an error in a file outside the project root has no span and names the file", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", "a.ts": 'import { n } from "dep";\nexport const m = n;\n' });
+  p.link("node_modules/.keep", "none");
+  const dep = join(p.at(".."), "node_modules/dep");
+  mkdirSync(dep, { recursive: true });
+  writeFileSync(join(dep, "index.ts"), "export const n: bigint = true;\n");
+  await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+    assert.equal(error.reasonCode, "TYPE_ERROR");
+    assert.equal(error.diagnostics[0]!.span, null);
+    assert.match(error.diagnostics[0]!.message, /node_modules\/dep\/index\.ts/);
+    return true;
+  });
+});
+
+test("applies the rules to every referenced project, also an indirect one", LIMIT, async (t) => {
+  const referencing = (path: string) => config({}, { references: [{ path }], files: ["main.ts"] });
+  const lib = (options: object, more: object = {}) => config({ composite: true, ...options }, { files: ["l.ts"], ...more });
+  const main = 'import { L } from "./lib/l.js";\nexport const m: bigint = L;\n';
+  const files = (libOptions: object, source: string) => ({
+    "tsconfig.json": referencing("./lib"), "main.ts": main,
+    "lib/tsconfig.json": lib(libOptions), "lib/l.ts": source,
+  });
+  const good = "export const L = 2n;\n";
+  const bad = `${good}export const bad: bigint = true;\n`;
+  const p = folder(t, files({}, good));
+  await open(t, p.at("tsconfig.json"));
+  await refused(t, files({}, bad), "TYPE_ERROR");
+  await refused(t, files({ strict: false }, good), "UNSUPPORTED_COMPILER_OPTIONS", /strict/);
+  // Through a second project, named by its file.
+  const indirect = (libOptions: object, source: string) => ({
+    ...files({}, good),
+    "lib/tsconfig.json": lib({}, { references: [{ path: "../base/tsconfig.base.json" }] }),
+    "base/tsconfig.base.json": config({ composite: true, ...libOptions }, { files: ["b.ts"] }),
+    "base/b.ts": source,
+  });
+  await refused(t, indirect({}, "export const b: bigint = true;\n"), "TYPE_ERROR");
+  await refused(t, indirect({ noCheck: true }, "export const b = 1n;\n"), "UNSUPPORTED_COMPILER_OPTIONS", /noCheck/);
+});
+
+test("does not believe diagnostics when a file of the project cannot be read", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": '{"files":["a.ts","b.ts"]}', "a.ts": "export {};\n" });
+  writeFileSync(p.at("b.ts"), Buffer.from([0x2f, 0x2f, 0xff]));
+  await assert.rejects(open(t, p.at("tsconfig.json")), rejected("INVALID_PROJECT", /UTF-8/));
+});
+
+test("refuses a configuration file that is a link out of the project", LIMIT, async (t) => {
+  const p = folder(t, { ...OK });
+  writeFileSync(join(p.at(".."), "tsconfig.json"), "{}");
+  p.link("tsconfig.json", "../tsconfig.json");
+  await assert.rejects(open(t, p.at("tsconfig.json")), rejected("PATH_NOT_ALLOWED"));
+});
+
+const f = (name: string) => `export function ${name}(x: bigint): bigint { return x; }\n`;
+
+test("TARGET_NOT_FOUND: no file, not in the project, or not exactly one top-level function", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": '{"files":["a.ts"]}',
+    "a.ts": [
+      `namespace n { ${f("nested")} }`,
+      "export function outer(): void { function inner(): void {} inner(); }",
+      "export const arrow = (x: bigint) => x;",
+      "function twice(x: bigint): void;",
+      "function twice(x: boolean): void;",
+      "function twice(x: bigint | boolean) {}",
+    ].join("\n"),
+    "other.ts": f("g"),
+  });
+  const project = await open(t, p.at("tsconfig.json"));
+  const cases = [["a.ts", "none"], ["a.ts", "nested"], ["a.ts", "inner"], ["a.ts", "arrow"], ["a.ts", "twice"],
+    ["none.ts", "f"], ["other.ts", "g"], [".", "f"]] as const;
+  for (const [file, symbol] of cases) {
+    await assert.rejects(project.target(file, symbol), rejected("TARGET_NOT_FOUND"), `${file} ${symbol}`);
+  }
+});
+
+test("PATH_NOT_ALLOWED: a file that leads outside the project, also through a link", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", ...OK });
+  writeFileSync(join(p.at(".."), "secret.ts"), f("g"));
+  p.link("link.ts", "../secret.ts");
+  const project = await open(t, p.at("tsconfig.json"));
+  for (const file of ["../secret.ts", "link.ts"]) {
+    await assert.rejects(project.target(file, "g"), rejected("PATH_NOT_ALLOWED"), file);
+  }
+});
+
+test("a .js, .tsx or .d.ts target is unsupported syntax and keeps its position", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ allowJs: true, jsx: "preserve", outDir: "out" }),
+    "a.js": "export function js(x) { return x; }\n",
+    "b.tsx": f("tsx"),
+    "c.d.ts": "export declare function dts(x: bigint): bigint;\n",
+  });
+  const project = await open(t, p.at("tsconfig.json"));
+  for (const [file, symbol] of [["a.js", "js"], ["b.tsx", "tsx"], ["c.d.ts", "dts"]] as const) {
+    await assert.rejects(project.target(file, symbol), (error: ProjectError) => {
+      assert.equal(error.reasonCode, "UNSUPPORTED_SYNTAX", file);
+      assert.equal(error.found!.span.file, file);
+      assert.match(error.found!.sourceSha256, /^[0-9a-f]{64}$/);
+      return true;
+    });
+  }
+});
+
+test("the module format: .cts is refused, and a Node format needs .mts or type module", LIMIT, async (t) => {
+  const files = { "a.ts": f("a"), "b.mts": f("b"), "c.cts": f("c"), "esm/d.ts": f("d"), "esm/package.json": '{"type":"module"}' };
+  const targets = [["a.ts", "a"], ["b.mts", "b"], ["c.cts", "c"], ["esm/d.ts", "d"]] as const;
+  for (const [module, refusedFiles] of [["nodenext", ["a.ts", "c.cts"]], ["node16", ["a.ts", "c.cts"]], ["esnext", ["c.cts"]]] as const) {
+    const p = folder(t, { "tsconfig.json": config({ module }), ...files });
+    const project = await open(t, p.at("tsconfig.json"));
+    for (const [file, symbol] of targets) {
+      if ((refusedFiles as readonly string[]).includes(file)) {
+        await assert.rejects(project.target(file, symbol), rejected("UNSUPPORTED_COMPILER_OPTIONS"), `${module} ${file}`);
+      } else {
+        assert.match((await project.target(file, symbol)).javascript!, /export function/, `${module} ${file}`);
+      }
+    }
+  }
+});
+
+test("a target in a referenced project is judged and compiled by that project's options", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ module: "esnext" }, { references: [{ path: "./lib" }], files: ["main.ts"] }),
+    "main.ts": 'import { l } from "./lib/l.js";\nexport const m = l(1n);\n',
+    "lib/tsconfig.json": config({ composite: true, outDir: "out", rootDir: "." }, { files: ["l.ts", "n.ts"] }),
+    "lib/l.ts": f("l"),
+    "lib/n.ts": f("n"),
+  });
+  const project = await open(t, p.at("tsconfig.json"));
+  assert.match((await project.target("lib/l.ts", "l")).javascript!, /export function l/);
+  // Not imported, so it is not part of the project that was given.
+  await assert.rejects(project.target("lib/n.ts", "n"), rejected("TARGET_NOT_FOUND"));
+});
+
+test("a file reached through a link and a linked package: the saved path is the target's path", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": '{"files":["main.ts"]}',
+    "main.ts": 'import { a } from "./real/a.js";\nimport { b } from "pkg";\nexport const s = a(1n) + b(1n);\n',
+    "real/a.ts": f("a"),
+    "store/pkg/index.ts": f("b"),
+    "store/pkg/package.json": '{"name":"pkg","type":"module","exports":"./index.ts"}',
+  });
+  p.link("linked", "real");
+  p.link("node_modules/pkg", "../store/pkg");
+  const project = await open(t, p.at("tsconfig.json"));
+  for (const [file, symbol] of [["linked/a.ts", "a"], ["node_modules/pkg/index.ts", "b"], ["real/a.ts", "a"]] as const) {
+    const target = await project.target(file, symbol);
+    assert.equal(target.relativePath, file);
+    assert.equal(target.span.file, file);
+    const saved = savedFiles(project);
+    assert.equal(saved.hash(file), target.sourceSha256, file);
+    // The bundle must lead reproduce from the contract's path to the program's file.
+    if (file === "linked/a.ts") assert.ok(saved.linked("linked/a.ts", "real/a.ts"));
+  }
+});
+
+test("a file that the program holds only through a link is found under its real name", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": '{"include":["linked"]}', "real/a.ts": f("a") });
+  p.link("linked", "real");
+  const project = await open(t, p.at("tsconfig.json"));
+  const target = await project.target("real/a.ts", "a");
+  assert.equal(target.node.getSourceFile().fileName, p.at("linked/a.ts"));
+  assert.equal(savedFiles(project).hash("real/a.ts"), target.sourceSha256);
+});
+
+// A script that stands in for the compiler. It writes its process ID and never answers.
+function standIn(t: TestContext, p: ReturnType<typeof folder>, last: string) {
+  const script = p.at("compiler");
+  const pidFile = p.at("compiler.pid");
+  writeFileSync(script, `#!/bin/sh\necho $$ > '${pidFile}.new' && mv '${pidFile}.new' '${pidFile}'\n${last}\n`, { mode: 0o755 });
+  const pid = () => (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : undefined);
+  // Also when the test fails, so that no stand-in outlives it. The file is read before the folder goes.
+  let last_: number | undefined;
+  t.signal.addEventListener("abort", () => kill(last_ ?? pid()), { once: true });
+  return { script, pid: () => (last_ = pid() ?? last_) };
+}
+
+function kill(pid: number | undefined) {
+  if (pid !== undefined && existsSync(`/proc/${pid}`)) process.kill(pid, "SIGKILL");
+}
+
+async function gone(t: TestContext, pid: number) {
+  while (existsSync(`/proc/${pid}`)) await sleep(25, undefined, { signal: t.signal });
+}
+
+const children = () => readdirSync("/proc/self/task")
+  .flatMap((task) => readFileSync(`/proc/self/task/${task}/children`, "utf8").split(" "))
+  .filter(Boolean).map(Number);
+
+test("the project's compiler is checked before anything is opened", LIMIT, async (t) => {
+  const p = folder(t, {});
+  const pin = { version: "7.1.2", sha256: "0".repeat(64) };
+  await assert.rejects(open(t, p.at("tsconfig.json"), { projectCompiler: pin }), rejected("UNSUPPORTED_COMPILER_VERSION"));
+});
+
+test("COMPILER_FAILED: a compiler that exits, and one that does not answer in the analysis time", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", ...OK });
+  const exits = standIn(t, p, "exit 1");
+  await assert.rejects(open(t, p.at("tsconfig.json"), { compiler: exits.script }), rejected("COMPILER_FAILED", /ended/));
+  await assert.rejects(open(t, p.at("tsconfig.json"), { compiler: p.at("none") }), rejected("COMPILER_FAILED"));
+  const hangs = standIn(t, p, "exec sleep 1000");
+  rmSync(p.at("compiler.pid"));
+  // Long enough for the script to start, so that the test sees that it is stopped.
+  await assert.rejects(open(t, p.at("tsconfig.json"), { compiler: hangs.script, analysisLimitMs: 5_000 }),
+    rejected("COMPILER_FAILED", /time/));
+  if (hangs.pid() !== undefined) await gone(t, hangs.pid()!);
+});
+
+test("COMPILER_FAILED: a compiler that dies during a later request, which would stay open forever", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", "a.ts": f("a") });
+  const before = new Set(children());
+  const project = await open(t, p.at("tsconfig.json"));
+  const target = await project.target("a.ts", "a");
+  const [pid] = children().filter((child) => !before.has(child));
+  process.kill(pid!, "SIGSTOP");
+  const request = project.analyze(() => target.checker.getSignatureFromDeclaration(target.node));
+  // The request is written in a setImmediate queued from a microtask.
+  await new Promise((done) => setImmediate(() => setImmediate(done)));
+  process.kill(pid!, "SIGKILL");
+  await assert.rejects(request, rejected("COMPILER_FAILED", /ended/));
+  await assert.rejects(project.analyze(async () => 1), rejected("COMPILER_FAILED"));
+  await assert.rejects(project.target("a.ts", "a"), rejected("COMPILER_FAILED"));
+});
+
+test("analyze turns an API error into COMPILER_FAILED and passes a fault of Viper-TS on", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", ...OK });
+  const project = await open(t, p.at("tsconfig.json"));
+  await assert.rejects(project.analyze(async () => { throw new TypeError("a bug"); }), TypeError);
+  assert.equal(await project.analyze(async () => 1), 1);
+  await assert.rejects(project.analyze(async () => { throw new Error("api: no such node"); }), rejected("COMPILER_FAILED", /no such node/));
+});
+
+test("SIGTERM during a request ends with 143, prints nothing and leaves no compiler", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", ...OK });
+  const hangs = standIn(t, p, "exec sleep 1000");
+  const script = fileURLToPath(new URL("./fixtures/project/interrupt.ts", import.meta.url));
+  const child = spawn(process.execPath, [script, p.at("tsconfig.json"), hangs.script], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => {
+    child.kill("SIGKILL");
+    kill(hangs.pid());
+  });
+  let output = "";
+  child.stdout.on("data", (data) => (output += data));
+  const exit = new Promise<[number | null, string | null]>((done) => child.on("close", (...end) => done(end)));
+  while (hangs.pid() === undefined) await sleep(25, undefined, { signal: t.signal });
+  child.kill("SIGTERM");
+  assert.deepEqual(await exit, [143, null], output);
+  assert.equal(output, "");
+  await gone(t, hangs.pid()!);
+});
+
+test("record: the files read, their digests, and the options with paths relative to source/", LIMIT, async (t) => {
+  const dep = "export declare const d: bigint;\n";
+  const options = { outDir: "out", paths: { "@m/*": ["./lib/*"] } };
+  const files = {
+    "tsconfig.build.json": config(options, { files: ["a.ts"] }),
+    "a.ts": 'import { d } from "dep";\nexport const a = d;\n',
+    "node_modules/dep/package.json": '{"name":"dep","types":"index.d.ts"}',
+    "node_modules/dep/index.d.ts": dep,
+  };
+  const p = folder(t, files);
+  const project = await open(t, p.at("tsconfig.build.json"));
+  const { inputs, source } = project.record()!;
+  assert.deepEqual(source, project.snapshot.contents());
+  const { projectPath } = source;
+  const name = (path: string) => join(projectPath, path);
+  assert.equal(inputs.projectPath, projectPath);
+  assert.equal(inputs.projectFile, "tsconfig.build.json");
+  // Written out by hand: sorted keys, no spaces, no absolute path.
+  const effective = `{"configFilePath":"${name("tsconfig.build.json")}","outDir":"${name("out")}",`
+    + `"paths":{"@m/*":["./lib/*"]},"pathsBasePath":"${projectPath}"}`;
+  assert.equal(inputs.effectiveConfigDigest, sha256(effective));
+  const depFiles = ["index.d.ts", "package.json"].map((file) => name(`node_modules/dep/${file}`));
+  assert.deepEqual(inputs.dependencyDigests.map((found) => found.path), depFiles);
+  assert.equal(inputs.dependencyDigests[0]!.sha256, sha256(dep));
+  const lines = source.files.map((file) => `${file.sha256} ${file.path}\n`)
+    .sort((a, b) => Buffer.compare(Buffer.from(a.slice(65)), Buffer.from(b.slice(65))));
+  assert.equal(inputs.snapshotDigest, sha256(lines.join("")));
+  assert.ok(source.files.some((file) => file.path === name("a.ts")));
+});
+
+test("an error from openProject keeps what was read, unless a path has a line feed", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", "a.ts": "export const s: bigint = true;\n" });
+  await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+    assert.equal(error.reasonCode, "TYPE_ERROR");
+    const { source, inputs } = error.record!;
+    assert.ok(source.files.some((file) => file.path === join(source.projectPath, "a.ts")));
+    assert.match(inputs.effectiveConfigDigest!, /^[0-9a-f]{64}$/);
+    return true;
+  });
+  const bad = folder(t, { "tsconfig.json": "{}", "a\nb.ts": "export {};\n" });
+  await assert.rejects(open(t, bad.at("tsconfig.json")), (error: ProjectError) => {
+    assert.equal(error.reasonCode, "INVALID_PROJECT", error.message);
+    assert.equal(error.record, undefined);
+    return true;
+  });
+});
+
+test("diagnostics list the paths that the compiler was refused, also with an error", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", "a.ts": 'import { o } from "../other.js";\nexport const a = o;\n' });
+  writeFileSync(join(p.at(".."), "other.ts"), "export const o = 1n;\n");
+  await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+    assert.equal(error.reasonCode, "TYPE_ERROR");
+    assert.ok(error.diagnostics.some((d) => d.span === null && d.message.includes("outside the project") && d.message.endsWith("other.ts")));
+    return true;
+  });
+});
