@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
 import { loadSchema } from "../../src/json.ts";
 import {
-  checkContainerEngine, checkEnv, checkTools, containerEnvironment, hostConfigPath, loadHostConfig, loadLockFile,
-  requireTools, toolchainUsed,
+  checkContainerEngine, checkEnv, checkPlatform, checkTools, containerEnvironment, hostConfigPath, installedPrograms,
+  loadHostConfig, loadLockFile, LOCK_PATH, requireTools, toolchainUsed,
 } from "../../src/toolchain.ts";
 import type { CheckEnvOptions, HostConfig, LockFile } from "../../src/toolchain.ts";
 
@@ -141,7 +143,13 @@ function installation(t: TestContext) {
         sha256: digest(["@typescript/typescript-linux-x64/lib/tsc", "tsc"], ["typescript/lib/x.js", "x"], ["typescript/package.json", "p"]),
       },
       node: { version: "24.24.0", sha256: h("node") },
-      java: { version: "21", sha256: digest(["B", "upper"], ["a.txt", "dot"], ["a/b", "slash"], ["bin/java", "java"]) },
+      java: {
+        version: "21",
+        sha256: digest(
+          ["B", "upper"], ["a.txt", "dot"], ["a/b", "slash"], ["bin/java", "java"],
+          ["link", `link:${f.at("outside")}`], ["linked-folder", `link:${f.at("jdk/a")}`],
+        ),
+      },
       runner: { version: "0.1.0", sha256: h("runner"), url: "https://example.invalid/r" },
       z3: { version: "4.13.3", sha256: h("z3"), url: "https://example.invalid/z3" },
     },
@@ -204,7 +212,7 @@ test("checkTools reports a folder or a named pipe in place of a file as missing"
 
 test("checkTools refuses a javaPath that is not <folder>/bin/java after links", async (t) => {
   const s = installation(t);
-  for (const javaPath of [s.config.z3Path, s.write("jdk/java", "java")]) {
+  for (const javaPath of [s.config.z3Path, s.write("jdk/java", "java"), s.write("jdk/bin/other", "java")]) {
     await assert.rejects(checkTools(s.lock, { ...s.config, javaPath }, s.installed), fails("INVALID_HOST_CONFIG"));
   }
 });
@@ -363,4 +371,165 @@ test("toolchainUsed records the tools that were reached, in the form of its sche
   for (const bad of [{ ...full, extra: 1 }, { ...full, z3: { version: "1" } }, { ...full, schemaVersion: 2 }]) {
     assert.notEqual(validate(bad), null);
   }
+});
+
+test("loadHostConfig resolves .. after a link as the system does", (t) => {
+  const f = folder(t);
+  f.write("app/sub/keep", "");
+  f.write("app/tool", "in the project");
+  f.write("tool", "outside");
+  symlinkSync(f.at("app/sub"), f.at("into"));
+  // Opens app/tool, although the text without "into/.." names the file outside.
+  const tool = `${f.dir}/into/../tool`;
+  for (const fields of [{ z3Path: tool }, { containerPath: tool, containerEngine: "podman" }]) {
+    const path = f.write("config.json", JSON.stringify({ ...hostConfig(), ...fields }));
+    assert.throws(() => loadHostConfig(path, f.at("app")), fails("INVALID_HOST_CONFIG"));
+    assert.throws(() => loadHostConfig(path, `${f.dir}/into/..`), fails("INVALID_HOST_CONFIG"));
+  }
+});
+
+test("loadHostConfig refuses a path whose links pass through the project or dangle into it", (t) => {
+  const f = folder(t);
+  f.write("app/keep", "");
+  f.write("tool", "outside");
+  f.write("other/keep", "");
+  symlinkSync(f.at("tool"), f.at("app/leads-out"));
+  symlinkSync(f.at("app/leads-out"), f.at("hop"));
+  symlinkSync("app/later", f.at("dangling"));
+  symlinkSync(f.at("app/sub"), f.at("to-missing"));
+  symlinkSync(f.at("loop"), f.at("loop"));
+  const load = (z3Path: string) =>
+    loadHostConfig(f.write("config.json", JSON.stringify({ ...hostConfig(), z3Path })), f.at("app"));
+  for (const name of ["app/leads-out", "hop", "dangling", "to-missing/z3", "app/../tool", "other/../app/keep"]) {
+    assert.throws(() => load(`${f.dir}/${name}`), fails("INVALID_HOST_CONFIG"), name);
+  }
+  for (const name of ["other/../tool", "loop"]) assert.ok(load(`${f.dir}/${name}`), name);
+});
+
+test("installedPrograms names the installed TypeScript packages and the running Node", () => {
+  const modules = fileURLToPath(new URL("../../node_modules/", import.meta.url));
+  assert.deepEqual(installedPrograms(), {
+    typescript: join(modules, "typescript"),
+    typescriptPlatform: join(modules, "@typescript/typescript-linux-x64"),
+    node: process.execPath,
+  });
+});
+
+test("LOCK_PATH is the lock file of this package", () => {
+  assert.equal(LOCK_PATH, fileURLToPath(new URL("../../toolchain.lock.json", import.meta.url)));
+});
+
+test("checkPlatform looks at the computer it runs on", (t) => {
+  checkPlatform();
+  for (const [key, value] of [["platform", "darwin"], ["arch", "arm64"]] as const) {
+    const real = Object.getOwnPropertyDescriptor(process, key)!;
+    Object.defineProperty(process, key, { ...real, value });
+    try {
+      assert.throws(() => checkPlatform(), fails("UNSUPPORTED_PLATFORM"), key);
+    } finally {
+      Object.defineProperty(process, key, real);
+    }
+  }
+});
+
+// A child process, because reading a pipe without a writer never returns.
+test("loadLockFile and loadHostConfig do not open a named pipe", (t) => {
+  const f = folder(t);
+  execFileSync("mkfifo", [f.at("pipe")]);
+  const module = new URL("../../src/toolchain.ts", import.meta.url).href;
+  const script = `import { loadHostConfig, loadLockFile } from ${JSON.stringify(module)};
+    for (const load of [loadLockFile, loadHostConfig]) {
+      try { load(process.argv[1]); } catch (error) { console.log(error.reasonCode); }
+    }`;
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script, f.at("pipe")], { timeout: 10_000 });
+  assert.equal(out.toString(), "INVALID_LOCK_FILE\nINVALID_HOST_CONFIG\n");
+});
+
+test("checkTools gives the resolved path of a linked Node, runner or Z3", async (t) => {
+  const s = installation(t);
+  for (const name of ["node", "runner", "z3"]) symlinkSync(s.at(name === "runner" ? "runner.jar" : name), s.at(`${name}-link`));
+  const tools = await checkTools(
+    s.lock,
+    { ...s.config, runnerJarPath: s.at("runner-link"), z3Path: s.at("z3-link") },
+    { ...s.installed, node: s.at("node-link") },
+  );
+  assert.deepEqual([tools[1]!.path, tools[3]!.path, tools[4]!.path], [s.at("node"), s.at("runner.jar"), s.at("z3")]);
+});
+
+test("checkTools takes a folder named bin/java for no Java", async (t) => {
+  const s = installation(t);
+  s.write("other/bin/java/file", "x");
+  const java = (await checkTools(s.lock, { ...s.config, javaPath: s.at("other/bin/java") }, s.installed))[2]!;
+  assert.equal(java.state, "missing");
+});
+
+test("checkTools counts every change of a link in the Java folder", async (t) => {
+  for (const change of [
+    (s: ReturnType<typeof installation>) => symlinkSync("/usr/lib", s.at("jdk/a/added")),
+    (s: ReturnType<typeof installation>) => {
+      rmSync(s.at("jdk/link"));
+      symlinkSync(s.at("jdk/B"), s.at("jdk/link"));
+    },
+    (s: ReturnType<typeof installation>) => rmSync(s.at("jdk/link")),
+  ]) {
+    const s = installation(t);
+    change(s);
+    assert.deepEqual(await states(s), { ...allOk, java: "mismatch" });
+  }
+});
+
+test("checkTools reports a pipe or socket in the Java or TypeScript folders as a mismatch", async (t) => {
+  const s = installation(t);
+  execFileSync("mkfifo", [s.at("jdk/a/pipe")]);
+  const server = createServer();
+  await new Promise<void>((done) => server.listen(s.at("nm/typescript/lib/socket"), done));
+  t.after(() => server.close());
+  assert.deepEqual(await states(s), { ...allOk, typescript: "mismatch", java: "mismatch" });
+});
+
+test("checkTools reports a link in the Linux TypeScript package as a mismatch", async (t) => {
+  const s = installation(t);
+  symlinkSync(s.at("outside"), s.at("nm/@typescript/typescript-linux-x64/lib/linked"));
+  assert.deepEqual(await states(s), { ...allOk, typescript: "mismatch" });
+});
+
+// One name that holds a whole line of the hashed text: without the rule, the two files
+// "a.txt" and "a/b" could be gone while the hash stays the same.
+test("checkTools reports a name with a line feed as a mismatch", async (t) => {
+  const s = installation(t);
+  rmSync(s.at("jdk/a.txt"));
+  rmSync(s.at("jdk/a/b"));
+  s.write(`jdk/a.txt\n${h("slash")} a/b`, "dot");
+  s.write("nm/typescript/lib/x\ny", "x");
+  assert.deepEqual(await states(s), { ...allOk, typescript: "mismatch", java: "mismatch" });
+});
+
+test("checkTools reports a tool that cannot be read completely as a mismatch", async (t) => {
+  const s = installation(t);
+  const closed = [s.at("z3"), s.write("jdk/secret", "s"), s.at("nm/typescript/lib")];
+  for (const path of closed) chmodSync(path, 0);
+  let tools;
+  try {
+    tools = await checkTools(s.lock, s.config, s.installed);
+  } finally {
+    // Before the folder is removed.
+    chmodSync(closed[2]!, 0o755);
+  }
+  assert.deepEqual(tools.map((tool) => tool.state), ["mismatch", "ok", "mismatch", "ok", "mismatch"]);
+  assert.deepEqual(tools[4], { name: "z3", state: "mismatch", version: "4.13.3", path: s.at("z3") });
+});
+
+test("checkContainerEngine runs the program in / and refuses one that writes too much", async (t) => {
+  const s = installation(t);
+  const check = (script: string) =>
+    checkContainerEngine(
+      { ...s.config, containerPath: s.write("engine", `#!/bin/sh\n${script}\n`, 0o755), containerEngine: "podman" },
+      {},
+    );
+  const found = await check('echo "podman version $(pwd)"');
+  assert.ok("engine" in found);
+  assert.equal(found.engine.version, "/");
+  // The writer leaves the process group, so the program itself still ends with exit code 0.
+  const flood = "echo podman version 1\nsetsid sh -c 'sleep 0.3; head -c 2000000 /dev/zero' &\nsleep 0.1";
+  assert.deepEqual(await check(flood), { reason: "wrong_engine" });
 });

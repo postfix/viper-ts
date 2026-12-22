@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { createReadStream, readFileSync, realpathSync, statSync } from "node:fs";
-import { readdir, realpath, stat } from "node:fs/promises";
+import { createReadStream, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { readdir, readlink, realpath, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fileListDigest } from "./hash.ts";
+import { fileListDigest, sha256 } from "./hash.ts";
 import { loadSchema, parseJson } from "./json.ts";
 import { run, type HostEnvironment } from "./process.ts";
 
@@ -76,26 +76,41 @@ export function hostConfigPath(host: HostEnvironment): string {
   return join(base, "viper-ts", "config.json");
 }
 
-// The path with links resolved, as far as it exists.
-function realPath(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    const parent = dirname(path);
-    return parent === path ? path : join(realPath(parent), basename(path));
+// Every location that opening the path looks up, in the way the system does it: one
+// part at a time, so that ".." after a link leaves the folder that the link names.
+function* lookups(path: string): Generator<string> {
+  let current = "/";
+  const parts = path.split("/");
+  // 40 is the limit of Linux, after which the path cannot be opened at all.
+  for (let links = 0, part; links <= 40 && (part = parts.shift()) !== undefined; ) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      current = dirname(current);
+      continue;
+    }
+    const next = join(current, part);
+    yield next;
+    let target;
+    try {
+      target = readlinkSync(next);
+    } catch {
+      current = next; // Not a link, or not there.
+      continue;
+    }
+    links++;
+    if (isAbsolute(target)) current = "/";
+    parts.unshift(...target.split("/"));
   }
 }
-
-const inside = (path: string, folder: string) => path === folder || path.startsWith(join(folder, sep));
 
 export function loadHostConfig(path: string, projectRoot?: string): HostConfig {
   const config = load<HostConfig>(path, "host-config", "INVALID_HOST_CONFIG");
   if (projectRoot === undefined) return config;
-  const roots = [resolve(projectRoot), realPath(resolve(projectRoot))];
+  const root = realpathSync.native(projectRoot);
   for (const tool of [config.javaPath, config.runnerJarPath, config.z3Path, config.containerPath]) {
     if (tool === undefined) continue;
-    // Both spellings: a link inside the project, and a link that leads into it.
-    if ([resolve(tool), realPath(tool)].some((spelled) => roots.some((root) => inside(spelled, root)))) {
+    // A path that only passes through the project is refused too: the project decides where it leads.
+    if ([...lookups(tool)].some((found) => found === root || found.startsWith(join(root, sep)))) {
       throw new ToolError("INVALID_HOST_CONFIG", `${tool} is inside the project`);
     }
   }
@@ -150,69 +165,103 @@ async function fileDigest(path: string): Promise<string> {
   return hash.digest("hex");
 }
 
-// Links are never followed. "skip" leaves them out; "record" lists them, so that a
-// folder which may not have any gets another hash.
-async function listFiles(folder: string, prefix: string, links: "skip" | "record"): Promise<{ path: string; sha256: string }[]> {
+// A line that no readable file can give, so that the folder's hash cannot be the locked one.
+const UNHASHABLE = "unhashable";
+
+// A link is never followed and counts with its target. The locked TypeScript packages
+// have no links, so there a link always gives a mismatch.
+async function listFiles(folder: string, prefix: string): Promise<{ path: string; sha256: string }[]> {
   const files: { path: string; sha256: string }[] = [];
   for (const entry of await readdir(folder, { withFileTypes: true })) {
     const file = join(folder, entry.name);
     const path = prefix + entry.name;
-    if (entry.isDirectory()) files.push(...(await listFiles(file, `${path}/`, links)));
+    // Such a name would make the hashed text ambiguous.
+    if (path.includes("\n")) files.push({ path: JSON.stringify(path), sha256: UNHASHABLE });
+    else if (entry.isDirectory()) files.push(...(await listFiles(file, `${path}/`)));
     else if (entry.isFile()) files.push({ path, sha256: await fileDigest(file) });
-    else if (links === "record") files.push({ path, sha256: "link" });
+    else if (entry.isSymbolicLink()) {
+      const target = await readlink(file, "buffer");
+      files.push({ path, sha256: sha256(Buffer.concat([Buffer.from("link:"), target])) });
+    } else files.push({ path, sha256: UNHASHABLE });
   }
   return files;
 }
 
-// The hash over all regular files of a folder, with paths relative to it.
+// The hash over all files of a folder, with paths relative to it.
 export async function folderDigest(folder: string): Promise<string> {
-  return fileListDigest(await listFiles(folder, "", "skip"));
+  return fileListDigest(await listFiles(folder, ""));
 }
 
 export async function typescriptDigest(typescript: string, platform: string): Promise<string> {
   return fileListDigest([
-    ...(await listFiles(await realpath(typescript), "typescript/", "record")),
-    ...(await listFiles(await realpath(platform), `${PLATFORM_PACKAGE}/`, "record")),
+    ...(await listFiles(await realpath(typescript), "typescript/")),
+    ...(await listFiles(await realpath(platform), `${PLATFORM_PACKAGE}/`)),
   ]);
 }
 
-async function checkTool(
-  name: ToolName,
-  pin: Pin | undefined,
-  find: () => Promise<{ sha256: string; path?: string }>,
-): Promise<ToolState> {
+interface Located {
+  // The resolved file to run.
+  path?: string;
+  hash: () => Promise<string>;
+}
+
+// A file system error, which has a code. Anything else is a fault of Viper-TS.
+function fileError(error: unknown): void {
+  if (!(error instanceof Error && "code" in error)) throw error;
+}
+
+async function checkTool(name: ToolName, pin: Pin | undefined, locate: () => Promise<Located>): Promise<ToolState> {
   // Without a pin nothing is approved, so there is nothing that could be present.
   if (pin === undefined) return { name, state: "missing" };
+  const { version } = pin;
+  let located: Located;
   try {
-    const found = await find();
-    return { name, state: found.sha256 === pin.sha256 ? "ok" : "mismatch", version: pin.version, ...found };
+    located = await locate();
   } catch (error) {
-    // Only a file system error, which has a code, means that the tool cannot be read.
-    if (!(error instanceof Error && "code" in error)) throw error;
-    return { name, state: "missing", version: pin.version };
+    fileError(error);
+    return { name, state: "missing", version };
+  }
+  const { path, hash } = located;
+  const at = path === undefined ? {} : { path };
+  try {
+    const found = await hash();
+    return { name, state: found === pin.sha256 ? "ok" : "mismatch", version, sha256: found, ...at };
+  } catch (error) {
+    // The tool is there, but what it consists of cannot be shown.
+    fileError(error);
+    return { name, state: "mismatch", version, ...at };
   }
 }
 
-async function file(path: string): Promise<{ sha256: string; path: string }> {
+async function regularFile(path: string): Promise<string> {
   const real = await realpath(path);
-  return { sha256: await fileDigest(real), path: real };
+  if (!(await stat(real)).isFile()) throw notAFile(real);
+  return real;
 }
 
-async function java(javaPath: string): Promise<{ sha256: string; path: string }> {
-  const path = await realpath(javaPath);
-  if (basename(path) !== "java" || basename(dirname(path)) !== "bin") {
+async function file(configured: string): Promise<Located> {
+  const path = await regularFile(configured);
+  return { path, hash: () => fileDigest(path) };
+}
+
+async function java(javaPath: string): Promise<Located> {
+  const real = await realpath(javaPath);
+  if (basename(real) !== "java" || basename(dirname(real)) !== "bin") {
     throw new ToolError("INVALID_HOST_CONFIG", `${javaPath} is not <folder>/bin/java`);
   }
-  if (!(await stat(path)).isFile()) throw notAFile(path);
-  return { sha256: await folderDigest(dirname(dirname(path))), path };
+  const path = await regularFile(real);
+  return { path, hash: () => folderDigest(dirname(dirname(path))) };
+}
+
+async function packages(typescript: string, platform: string): Promise<Located> {
+  for (const folder of [typescript, platform]) await stat(folder);
+  return { hash: () => typescriptDigest(typescript, platform) };
 }
 
 export async function checkTools(lock: LockFile, config: HostConfig, installed = installedPrograms()): Promise<ToolState[]> {
   const { tools } = lock;
   return [
-    await checkTool("typescript", tools.typescript, async () => ({
-      sha256: await typescriptDigest(installed.typescript, installed.typescriptPlatform),
-    })),
+    await checkTool("typescript", tools.typescript, () => packages(installed.typescript, installed.typescriptPlatform)),
     await checkTool("node", tools.node, () => file(installed.node)),
     await checkTool("java", tools.java, () => java(config.javaPath)),
     await checkTool("runner", tools.runner, () => file(config.runnerJarPath)),
