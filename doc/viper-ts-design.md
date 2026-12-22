@@ -697,7 +697,7 @@ The precondition program is read differently. `assert.failed` or `application.pr
 *   A clause ID is its list and index, for example `ensures[0]`.
 *   A source position has `file`, `startByte`, `endByte`, `startUtf16` and `endUtf16`, all counted from 0 with the end excluded. For an obligation from a clause, also a division inside it, `file` is `contracts.json` and the position covers the clause's whole JSON string, including the quotes. For a division in the source, it covers the division expression. Byte offsets count from the start of the file, including a byte order mark. UTF-16 offsets are those of TypeScript, which does not count the mark. The span of a function goes from its first keyword, such as `export`, to its closing brace, without comments before it.
 *   A Viper position has `startLine`, `startColumn`, `endLine` and `endColumn`, counted from 1 with the end excluded.
-*   A hash over several files is the SHA-256 of a UTF-8 text with one line per file, `<sha256> <path>` followed by a line feed, sorted by the bytes of the path. A path that contains a line feed would make this text ambiguous, so a project with such a file, folder or link that the compiler uses gives `INVALID_PROJECT`. The bundle of such a run has no `source/` and no `links.json`.
+*   A hash over several files is the SHA-256 of a UTF-8 text with one line per file, `<sha256> <path>` followed by a line feed, sorted by the bytes of the path. A path that contains a line feed would make this text ambiguous, so a project with such a file, folder or link that the compiler uses gives `INVALID_PROJECT`. A bundle of a project with such a path has no `source/` and no `links.json`, whatever the reason code is.
 
 #### Receipt
 
@@ -778,7 +778,7 @@ Unused §8 fields are left out, never filled with placeholder values. Which part
 
 `reasonCode` is `null` exactly when the status is `PROVED`.
 
-Targets are independent: each has its own Viper program and Silicon run, and a rejected target does not stop the others. Reason codes with scope "run" give every target the same status and reason. If such a failure comes after some targets have finished, for example `SOURCE_CHANGED`, their obligations and other results stay in the receipt as a record. A target that had started but not finished keeps only its `target`, status, reason and diagnostics. When the format of `contracts.json` is wrong or was not checked yet, `targets` is empty. A contract file must list at least one target.
+Targets are independent: each has its own Viper program and Silicon run, and a rejected target does not stop the others. Reason codes with scope "run" give every target the same status and reason. If such a failure comes after some targets have finished, for example `SOURCE_CHANGED`, their obligations and other results stay in the receipt as a record. A target that had started but not finished keeps only its `target`, status, reason and diagnostics. When the format of `contracts.json` is wrong or was not checked yet, or it lists more targets than allowed, `targets` is empty. A contract file must list at least one target.
 
 | Status | Reason code | Scope | When |
 |---|---|---|---|
@@ -909,7 +909,7 @@ The receipt is compared field by field with a newly made one, so an edited preco
 | `schemas/receipt.schema.json` | Create (M0) | Receipt parts, statuses and reason codes, with one entry for each target. Requires complete evidence for `PROVED`. |
 | `schemas/runner-result.schema.json` | Create (M0) | Checks the runner's output before use. |
 | `schemas/toolchain.schema.json` | Create (M0) | Format of `toolchain.lock.json`. |
-| `schemas/toolchain-used.schema.json` | Create (M0) | Format of `toolchain.json` and of the receipt's `toolchain` part. |
+| `schemas/toolchain-used.schema.json` | Create (M0) | Format of `toolchain.json`. The receipt's `toolchain` part has the same fields without `schemaVersion`, and `receipt.schema.json` refers to the definitions in this file. |
 | `schemas/host-config.schema.json` | Create (M0) | Format of the host configuration. |
 | `schemas/runner-config.schema.json` | Create (M0) | Format of the runner configuration. |
 | `schemas/replay.schema.json` | Create (M0) | Replay input, harness output lines and `replay.json`. |
