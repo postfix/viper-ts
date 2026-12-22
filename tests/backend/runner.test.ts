@@ -24,12 +24,17 @@ const answer = {
   schemaVersion: 1,
   outcome: "success",
   siliconVersion: "1.1-SNAPSHOT",
-  options: [] as string[],
   checkedMembers: ["good"],
   errors: [] as unknown[],
   elapsedMs: 5,
 };
-const writes = (value: unknown) => `fs.writeFileSync(output, ${JSON.stringify(JSON.stringify(value))});`;
+// The stand-in writes `value` and, unless `value` has its own, the options from its configuration.
+const writes = (value: object) => `{
+const sent = JSON.parse(fs.readFileSync(args[args.indexOf("--config") + 1], "utf8")).siliconOptions;
+fs.writeFileSync(output, JSON.stringify({ options: sent, ...${JSON.stringify(value)} }));
+}`;
+const failure = { ...answer, outcome: "verification_failure" };
+const error = { kind: "postcondition.violated", reason: null, member: "good", start: null, end: null, message: "m" };
 
 test("starts Java with the fixed flags and options and keeps its input open", async () => {
   const seen = join(folder, "seen.json");
@@ -58,8 +63,8 @@ setTimeout(() => {
   assert.deepEqual(got.options, config.siliconOptions);
   assert.equal(got.budget, 2);
   assert.equal(got.outcome, "success");
-  assert.deepEqual(got.result, answer);
-  assert.equal(got.resultBytes?.toString(), JSON.stringify(answer));
+  assert.deepEqual(got.result, { ...answer, options: got.options });
+  assert.deepEqual(JSON.parse(got.resultBytes!.toString()), got.result);
   assert.equal(got.failure, null);
   assert.equal(got.exitCode, 0);
   assert.ok(got.elapsedMs > 0);
@@ -73,6 +78,7 @@ const invalid = async (name: string, body: string, outcome: string, exitCode: nu
   assert.equal(got.result, null, name);
   assert.equal(typeof got.failure, "string", name);
   assert.equal(got.exitCode, exitCode, name);
+  assert.deepEqual(readdirSync(work), [], name);
   return got;
 };
 
@@ -83,11 +89,32 @@ test("a missing or invalid result file is an internal error", async () => {
   assert.equal(garbage.resultBytes?.toString(), "{");
   await invalid("schema", writes({ ...answer, outcome: "proved" }), "internal_error", 0);
   await invalid("unknown-field", writes({ ...answer, extra: 1 }), "internal_error", 0);
-  await invalid("too-large", `${writes(answer)} fs.truncateSync(output, 64 * 1024 * 1024 + 1);`, "internal_error", 0);
+  await invalid("too-large", `${writes(answer)} fs.appendFileSync(output, " ".repeat(64 * 1024 * 1024));`, "internal_error", 0);
+});
+
+test("a result that contradicts itself or names other options is invalid", async () => {
+  await invalid("other-options", writes({ ...answer, options: ["--exhaleMode=0"] }), "internal_error", 0);
+  await invalid("success-with-errors", writes({ ...answer, errors: [error] }), "internal_error", 0);
+  await invalid("failure-without-errors", writes(failure), "internal_error", 0);
+});
+
+test("a runner that failed before it read the options may list none", async () => {
+  const got = await run(java("no-options", writes({ ...answer, outcome: "internal_error", options: [] })), "/p/a.vpr");
+  assert.equal(got.failure, null);
+  assert.deepEqual(got.result?.options, []);
 });
 
 test("Java that runs out of memory without a result file is out_of_memory", async () => {
   await invalid("heap", "process.exit(3);", "out_of_memory", 3);
+});
+
+test("after exit code 3 a complete result counts and a partial one does not", async () => {
+  const body = `${writes({ ...failure, errors: [error] })} process.exit(3);`;
+  const got = await run(java("heap-complete", body), "/p/program.vpr");
+  assert.equal(got.outcome, "verification_failure");
+  assert.deepEqual(got.result?.errors, [error]);
+  assert.equal(got.exitCode, 3);
+  await invalid("heap-partial", `fs.writeFileSync(output, '{"schemaVersion":1,'); process.exit(3);`, "internal_error", 3);
 });
 
 test("a result is not used when the runner crashed or wrote too much", async () => {
@@ -103,6 +130,7 @@ test("Java that cannot start is an internal error", async () => {
   assert.equal(got.outcome, "internal_error");
   assert.equal(got.exitCode, null);
   assert.match(got.failure!, /ENOENT/);
+  assert.deepEqual(readdirSync(work), []);
 });
 
 test("a runner that reaches the process limit is stopped and gives timeout", async () => {
@@ -112,6 +140,7 @@ test("a runner that reaches the process limit is stopped and gives timeout", asy
   assert.equal(got.result, null);
   assert.equal(got.exitCode, null);
   assert.ok(got.elapsedMs >= 31_000);
+  assert.deepEqual(readdirSync(work), []);
 });
 
 // From here on the real Java, runner and Z3. A proof can take long on a busy computer.
@@ -162,6 +191,10 @@ test("16 if statements in a row are proved, and a false contract gives one error
 test("a missing Z3 is an internal error", async () => {
   const got = await real("ok.vpr", undefined, { ...hostTools(), z3Path: join(folder, "no-z3") });
   assert.equal(got.outcome, "internal_error", got.log.toString());
+  // The runner itself reports it: a crash of the runner would leave no result.
+  assert.equal(got.exitCode, 0);
+  assert.deepEqual(got.result?.errors.map((error) => error.kind), ["external.tool.error"]);
+  assert.match(got.result!.errors[0].message, /no-z3/);
 });
 
 // A stand-in for Z3 that starts the real one with other arguments or less input.
