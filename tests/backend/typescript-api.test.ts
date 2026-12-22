@@ -39,18 +39,18 @@ function folder(t: TestContext, files: Record<string, string> = {}): string {
 }
 
 /**
- * At the test's limit, ends the compilers: `api.close()` in an `after` hook
- * waits for an answer that a stuck compiler never gives. This kills every child
- * of the process, so the tests of this file must run one after another.
+ * After the test, also one that reached its limit, kills the compilers. No hook
+ * calls `api.close()` or another request: a stuck or just killed compiler may
+ * never answer, and the run would hang. This kills every child of the process,
+ * so the tests of this file must run one after another.
  */
-function killOnTimeout(t: TestContext): void {
-  t.signal.addEventListener("abort", () => compilers().forEach(kill), { once: true });
+function killAfter(t: TestContext): void {
+  t.after(() => compilers().forEach(kill));
 }
 
 function client(t: TestContext, options: Exclude<APIOptions, { transport: unknown }>): API {
   const api = new API({ runExternalCode: false, ...options });
-  killOnTimeout(t);
-  t.after(() => api.close());
+  killAfter(t);
   return api;
 }
 
@@ -547,7 +547,6 @@ test("a clause with 5,000 nested pairs of parentheses is parsed", LIMIT, async (
 
 test("the JSON syntax tree keeps duplicate keys", LIMIT, async (t) => {
   const json = await client(t, { cwd: tmpdir() }).createSourceFile("x.json", '{"a":1,"a":2}');
-  t.after(() => json.dispose());
   const statement = json.sourceFile.statements[0] as unknown as { expression: { properties: { name: { text: string } }[] } };
   assert.deepEqual(statement.expression.properties.map((p) => p.name.text), ["a", "a"]);
 });
@@ -632,7 +631,7 @@ test("a compiler that exits at once fails the request, at the latest when the cl
   const started = join(dir, "started");
   writeFileSync(join(dir, "compiler"), `#!/bin/sh\n: > '${started}'\nexit 1\n`, { mode: 0o755 });
   const api = new API({ cwd: dir, tsserverPath: join(dir, "compiler") });
-  killOnTimeout(t);
+  killAfter(t);
   let ended = false;
   const request = api.createSnapshot().then(() => "resolved", () => "rejected").finally(() => (ended = true));
   while (!existsSync(started) && !ended) await sleep(25, undefined, { signal: t.signal });
@@ -646,7 +645,7 @@ test("a compiler that exits at once fails the request, at the latest when the cl
 test("a compiler that dies during a request leaves it pending until the client is closed", LIMIT, async (t) => {
   const dir = folder(t, { "a.ts": "export {};\n" });
   const api = new API({ cwd: dir, runExternalCode: false });
-  killOnTimeout(t);
+  killAfter(t);
   const pid = await start(api);
   t.after(() => kill(pid));
   await stop(pid, t.signal);
@@ -669,7 +668,7 @@ test("a compiler that dies during a request leaves it pending until the client i
 
 test("after the compiler died while idle, requests and close() reject", LIMIT, async (t) => {
   const api = new API({ cwd: folder(t), runExternalCode: false });
-  killOnTimeout(t);
+  killAfter(t);
   const pid = await start(api);
   process.kill(pid, "SIGKILL");
   await gone(pid, t.signal);
