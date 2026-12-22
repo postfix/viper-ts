@@ -883,7 +883,7 @@ The receipt is compared field by field with a newly made one, so an edited preco
 | `.gitmodules` | Create | Registers the Silicon submodule at `runner/silicon`. |
 | `runner/silicon` | Create | The submodule itself, at the commit under "Fixed choices". Its own Silver submodule must be initialized too. |
 | `.gitignore` | Modify | Adds `node_modules/`, `dist/`, `target/` and `.bsp/`. |
-| `.github/workflows/ci.yml` | Create | On Linux x64: downloads the pinned tools and runs the test scripts. Each script is added in the step that creates its first test, because `node --test` fails when it finds no file. A second job builds the runner from source and runs `sbt test`. |
+| `.github/workflows/ci.yml` | Create | On Linux x64: downloads the pinned tools and runs the test scripts. Each script is added in the step that creates its first test, because `node --test` fails when it finds no file. `typescript-api.test.ts` needs no runner JAR, so it runs in the first job, also while the JAR is not published. A second job builds the runner from source and runs `sbt test`. |
 | `.github/workflows/runner-release.yml` | Create | Builds, attests and publishes the runner JAR from a tag, as described under "Runner JAR". |
 | `NOTICE` | Create | Lists adapted Gobra files, their source commit and the MPL-2.0 license. |
 
@@ -1105,7 +1105,7 @@ In `rules.json`, `syntax` is the operator for unary and binary operators and `nu
 
 | File | Action | What and why |
 |---|---|---|
-| `README.md` | Modify | Point both `SPEC.md` links to `doc/SPEC-DRAFT.md`, remove the claim about section 3.1, and link to the Gobra audit. At the end of M1, add working setup steps. |
+| `README.md` | Modify | Point both `SPEC.md` links to `doc/SPEC-DRAFT.md`, remove the claim about section 3.1, link to the Gobra audit, and remove the plan to adapt Gobra's error dispatch, which the audit rejects. At the end of M1, add working setup steps. |
 | `doc/SPEC-DRAFT.md` | Modify | Apply the replacements listed under "Decisions", so the two documents agree. |
 | `doc/gobra-audit.md` | Create (M0) | For each reused part: commit, file, license, what is kept, what is rejected and which tests cover it. |
 | `doc/toolchain.md` | Create (M0) | How to install the pinned tools, get the replay image, allow user namespaces for Podman without root, and write the host configuration. |
