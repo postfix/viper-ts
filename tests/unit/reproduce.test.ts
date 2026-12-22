@@ -253,7 +253,10 @@ test("a proof that ran out of time or memory in one run is a resource_limit diff
   const ran = (bundle: Bundle) => {
     bundle.files.set("targets/0/precondition.vpr", Buffer.from("p")).set("targets/0/precondition-log.txt", Buffer.from("log"));
   };
-  assert.deepEqual(await found(ran, (bundle) => {
+  assert.deepEqual(await found((bundle) => {
+    ran(bundle);
+    target(bundle).nonVacuity!.status = "unknown";
+  }, (bundle) => {
     ran(bundle);
     bundle.files.set("targets/0/precondition-result.json", json({}));
   }), [item(0, "resource_limit")]);
@@ -274,7 +277,9 @@ test("an honest bundle whose proof ran out in both runs, in either way, has no f
   };
   for (const [a, b] of [[true, false], [false, true], [true, true]]) assert.deepEqual(await found(main(a!), main(b!)), [], `${a} ${b}`);
 
+  // A run whose program ran out has no witness from it: nonVacuity is unknown.
   const precondition = (outcome?: string) => (bundle: Bundle) => {
+    if (outcome !== "verification_failure") target(bundle).nonVacuity!.status = "unknown";
     bundle.files.set("targets/0/precondition.vpr", Buffer.from("p")).set("targets/0/precondition-log.txt", Buffer.from("log"));
     if (outcome) bundle.files.set("targets/0/precondition-result.json", json({ outcome }));
   };
@@ -317,8 +322,47 @@ test("replay.json is compared: its form, what ran, and what an input of both run
   await differs(json({ schemaVersion: 1, executionIdentity: IDENTITY }));
   await differs(replayFile([ran("1"), ran("2")], { ...IDENTITY, moduleSha256: "1".repeat(64) }));
   await differs(replayFile([{ ...ran("1"), returned: { type: "bigint", value: "5" } }]));
+  // An input without a result cannot break a clause: the run would hide what it says.
+  await differs(replayFile([ran("1"), { ...stopped("2"), violates: "ensures[0]" }]));
   // Inputs that only one run has can differ.
   assert.deepEqual(await found(replayed(NONE, good), replayed(NONE, replayFile([ran("1"), ran("3")]))), []);
+});
+
+// No time limit makes a proof of one run and a violation of the other. A sender can set a very short one.
+test("PROVED on one side and VIOLATION on the other is a status difference, also when a proof ran out", async () => {
+  const late = (bundle: Bundle) => {
+    const of = target(bundle);
+    rejected(bundle, violation);
+    of.status = "VIOLATION";
+    of.reasonCode = "POSTCONDITION_VIOLATED";
+    of.backend!.decision = "timeout";
+  };
+  const expected = [item(0, "resource_limit"), item(0, "status")];
+  assert.deepEqual(await found(undefined, late), expected);
+  assert.deepEqual(await found(late), expected);
+  // PROVED against a proof that only ran out says nothing.
+  assert.deepEqual(await found(undefined, (bundle) => {
+    const of = target(bundle);
+    of.status = "INCONCLUSIVE";
+    of.reasonCode = "TIMEOUT";
+    of.backend!.decision = "timeout";
+  }), [item(0, "resource_limit")]);
+});
+
+test("a missing precondition result beside a witness does not make the target undecided", async () => {
+  const impossible = (bundle: Bundle) => {
+    target(bundle).nonVacuity = { method: "silicon", status: "impossible", limitReached: false };
+    bundle.files.set("targets/0/precondition.vpr", Buffer.from("p")).set("targets/0/precondition-log.txt", Buffer.from("log"))
+      .set("targets/0/precondition-result.json", json({ outcome: "success" }));
+  };
+  for (const [method, result] of [["candidate", undefined], ["silicon", "timeout"], ["silicon", undefined]] as const) {
+    const items = await found((bundle) => {
+      target(bundle).nonVacuity!.method = method;
+      bundle.files.set("targets/0/precondition.vpr", Buffer.from("p")).set("targets/0/precondition-log.txt", Buffer.from("log"));
+      if (result) bundle.files.set("targets/0/precondition-result.json", json({ outcome: result }));
+    }, impossible);
+    assert.equal(resultOf(items).result, "mismatch", `${method} ${result} ${JSON.stringify(items)}`);
+  }
 });
 
 test("the result: a difference of this computer alone is undecided", () => {
