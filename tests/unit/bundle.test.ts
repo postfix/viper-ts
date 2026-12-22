@@ -170,7 +170,7 @@ async function writing(parent: string): Promise<void> {
 }
 
 test("an interrupted write leaves no folder, and the caller gets no answer", async () => {
-  for (const [signal, exit] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+  for (const [signal, exit] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const) {
     const parent = folder();
     const child = spawn(process.execPath, ["--input-type=module", "--eval", writer(join(parent, "run"))]);
     let output = "";
