@@ -305,7 +305,7 @@ test("a target in a referenced project is judged and compiled by that project's 
 });
 
 test("a link does not change the kind of a file: the name in the contract and the compiler's both count", LIMIT, async (t) => {
-  const real = ["y.js", "v.jsx", "w.tsx", "y.cts", "y.d.ts"];
+  const real = ["y.js", "v.jsx", "w.tsx", "y.cts", "y.d.ts", "y.mts"];
   const p = folder(t, {
     "tsconfig.json": config({ allowJs: true, jsx: "preserve", outDir: "out", module: "esnext" }, { files: [...real, "z.ts"] }),
     "y.js": "export function js(x) { return x; }\n",
@@ -313,10 +313,13 @@ test("a link does not change the kind of a file: the name in the contract and th
     "w.tsx": f("tsx"),
     "y.cts": f("cts"),
     "y.d.ts": "export declare function dts(x: bigint): bigint;\n",
+    "y.mts": f("mts"),
     "z.ts": f("z"),
   });
   const cases = [["y.js", "js", "UNSUPPORTED_SYNTAX"], ["v.jsx", "jsx", "UNSUPPORTED_SYNTAX"], ["w.tsx", "tsx", "UNSUPPORTED_SYNTAX"],
-    ["y.cts", "cts", "UNSUPPORTED_COMPILER_OPTIONS"], ["y.d.ts", "dts", "UNSUPPORTED_SYNTAX"]] as const;
+    ["y.cts", "cts", "UNSUPPORTED_COMPILER_OPTIONS"], ["y.d.ts", "dts", "UNSUPPORTED_SYNTAX"],
+    // The extensions differ, so the snapshot does not read the file under the link.
+    ["y.mts", "mts", "UNSUPPORTED_SYNTAX"]] as const;
   for (const [file, symbol] of cases) p.link(`${symbol}.ts`, file);
   // The other way: the compiler holds a .ts file and the contract names a link of another kind.
   p.link("z.js", "z.ts");
@@ -390,8 +393,7 @@ test("a program that the project's configuration names is not run", LIMIT, async
     "src/a.ts": "export {};\n",
     "src/b.foo": "text\n",
   });
-  // 18068 is the compiler's refusal to run it.
-  await assert.rejects(open(t, p.at("tsconfig.json")), rejected("INVALID_PROJECT", /TS18068/));
+  await assert.rejects(open(t, p.at("tsconfig.json")), rejected("INVALID_PROJECT", /content mapper/));
   assert.equal(existsSync(p.at("marker")), false);
 });
 

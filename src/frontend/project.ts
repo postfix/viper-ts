@@ -176,6 +176,11 @@ async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<voi
       throw new ProjectError("UNSUPPORTED_COMPILER_OPTIONS", `${relative(snapshot.root, project.configFileName!)}: ${problem}`);
     }
   }
+  // The compiler reports a content mapper only when it can read a file of it, which the
+  // snapshot does not allow for an extension of its own.
+  if (projects.some((project) => (project.parsedCommandLine?.raw as { contentMappers?: unknown } | undefined)?.contentMappers !== undefined)) {
+    throw new ProjectError("INVALID_PROJECT", "a content mapper is a program that is not run");
+  }
   await refuse(["getProgramDiagnostics"], "INVALID_PROJECT");
   await refuse(SOURCE_CALLS, "TYPE_ERROR");
 }
@@ -415,13 +420,15 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     if (node === undefined || found.length > 1 || merged) {
       throw missing(`not exactly one declaration, a function, named ${symbol} at its top level`);
     }
-    // Saved under the contract's name too, which the receipt records.
-    files.readFile(path);
+    // Saved under the contract's name too, which the receipt records. The snapshot does not read
+    // through a link to a file with another extension; then only the compiler's name has contents.
+    const unread = files.readFile(path) === undefined;
+    const held = unread ? name : path;
     snapshot.check();
     const contents = snapshot.contents();
-    const saved = join(contents.projectPath, relative(snapshot.root, path));
+    const saved = join(contents.projectPath, relative(snapshot.root, held));
     const sourceSha256 = contents.files.find((entry) => entry.path === saved)!.sha256;
-    const position = (of: Node) => snapshot.position(path, of.getStart(source), of.end);
+    const position = (of: Node) => snapshot.position(held, of.getStart(source), of.end);
     const span = position(node);
     const refuse = (reasonCode: ProjectReasonCode, why: string) =>
       new ProjectError(reasonCode, `${file}: ${why}`, { found: { sourceSha256, span } });
@@ -438,6 +445,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     if (source.isDeclarationFile || names.some((used) => !/\.m?ts$/.test(used) || DECLARATION.test(used))) {
       throw refuse("UNSUPPORTED_SYNTAX", "a target must be in a .ts or .mts file that is not a declaration file");
     }
+    if (unread) throw refuse("UNSUPPORTED_SYNTAX", "a link to a file with another extension is not read");
     const { module } = own.program.getCompilerOptions();
     const byPackage = module !== undefined && NODE_MODULES.includes(module) && !name.endsWith(".mts");
     const installed = [...names, real].some((used) => used.split(sep).includes("node_modules"));
