@@ -25,6 +25,9 @@ interface Found { real: string; directory: boolean; size: number }
 
 const inside = (path: string, folder: string) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
 
+// The extensions that the compiler reads as source or configuration.
+const extension = (path: string) => /\.(?:[cm]?[jt]s|[jt]sx|json)$/.exec(path)?.[0];
+
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
 export class SourceSnapshot {
@@ -208,6 +211,13 @@ export class SourceSnapshot {
     if (known) return known;
     const found = this.#lookup(path);
     if (!found || found.directory) return undefined;
+    // Contents only of a file that really is what was asked for. Otherwise a link such as src/x.ts to
+    // ../.env, or "extends": "./.env", would put the user's secrets into the bundle.
+    const asked = extension(path);
+    if (asked === undefined || extension(found.real) !== asked) {
+      this.#refused.add(path);
+      return undefined;
+    }
     const counted = !this.#inLibrary(path);
     // Checked before the read, so an oversized file is never held in memory, and after it, in case the file grew.
     if (counted && !this.#fits(found.size, path)) return undefined;

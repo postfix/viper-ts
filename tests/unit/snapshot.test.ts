@@ -588,20 +588,20 @@ test('reads a library folder that is given through a link, under both paths', (t
 test('reports an answer that contradicts an earlier one, also when the path is back afterwards', (t) => {
   type Project = ReturnType<typeof project>;
   const cases: [string, (p: Project) => void, (p: Project) => void][] = [
-    ['file, then no text', (p) => p.fs.fileExists(p.at('app/d/x')), (p) => p.fs.readFile(p.at('app/d/x'))],
+    ['file, then no text', (p) => p.fs.fileExists(p.at('app/d/x.ts')), (p) => p.fs.readFile(p.at('app/d/x.ts'))],
     ['folder, then not listed', (p) => p.fs.directoryExists(p.at('app/d')), (p) => p.fs.getAccessibleEntries(p.at('app/d'))],
-    ['file, then no real path', (p) => p.fs.fileExists(p.at('app/d/x')), (p) => p.fs.realpath(p.at('app/d/x'))],
-    ['text, then no file', (p) => p.fs.readFile(p.at('app/d/x')), (p) => p.fs.fileExists(p.at('app/d/x'))],
-    ['real path, then no file', (p) => p.fs.realpath(p.at('app/d/x')), (p) => p.fs.fileExists(p.at('app/d/x'))],
+    ['file, then no real path', (p) => p.fs.fileExists(p.at('app/d/x.ts')), (p) => p.fs.realpath(p.at('app/d/x.ts'))],
+    ['text, then no file', (p) => p.fs.readFile(p.at('app/d/x.ts')), (p) => p.fs.fileExists(p.at('app/d/x.ts'))],
+    ['real path, then no file', (p) => p.fs.realpath(p.at('app/d/x.ts')), (p) => p.fs.fileExists(p.at('app/d/x.ts'))],
     ['listed, then listed without it', (p) => p.fs.getAccessibleEntries(p.at('app/d')), (p) => p.fs.getAccessibleEntries(p.at('app/d'))],
   ];
   for (const [name, first, later] of cases) {
-    const p = project(t, { 'app/d/x': '' });
+    const p = project(t, { 'app/d/x.ts': '' });
     first(p);
     p.snapshot.check();
-    rmSync(p.at(name.startsWith('folder') ? 'app/d' : 'app/d/x'), { recursive: true });
+    rmSync(p.at(name.startsWith('folder') ? 'app/d' : 'app/d/x.ts'), { recursive: true });
     later(p);
-    p.write('app/d/x', '');
+    p.write('app/d/x.ts', '');
     assert.throws(() => p.snapshot.verifyUnchanged(), reason('SOURCE_CHANGED'), name);
   }
 });
@@ -621,5 +621,116 @@ test('shows no name inside a parent folder called package.json', (t) => {
   const empty = { files: [], directories: [], symlinks: [] };
   assert.deepEqual(p.fs.getAccessibleEntries(p.at('package.json')), empty);
   assert.deepEqual(p.fs.getAccessibleEntries(p.at('app/up/package.json')), empty);
+  assert.deepEqual(p.snapshot.refusedPaths(), []);
+});
+
+const SECRET = 'API_TOKEN=hunter2-secret';
+
+// Everything that leaves the snapshot or the compiler, as one text.
+function shown(p: ReturnType<typeof project>, extra: unknown = []) {
+  const { files, ...rest } = p.snapshot.contents();
+  return JSON.stringify([files.map((f) => [f.path, f.bytes.toString()]), rest, p.snapshot.refusedPaths(), extra]);
+}
+
+test('gives contents only of a file whose real name has the extension asked for', (t) => {
+  const p = project(t, {
+    'app/.env': SECRET, 'app/.git/config': SECRET, 'app/data.json': SECRET, 'app/real.ts': 'export {};',
+    'app/store/pkg/index.d.ts': 'D', 'app/store/file.d.ts': 'F', 'app/notes.txt': SECRET, 'app/x.env': SECRET,
+  });
+  p.link('app/src/env.ts', '../.env');
+  p.link('app/src/git.ts', '../.git/config');
+  p.link('app/src/json.ts', '../data.json');
+  p.link('app/src/text.json', '../notes.txt');
+  p.link('app/src/ok.ts', '../real.ts');
+  p.link('app/node_modules/pkg', '../store/pkg');
+  p.link('app/node_modules/f/index.d.ts', '../../store/file.d.ts');
+  const refused = ['app/src/env.ts', 'app/src/git.ts', 'app/src/json.ts', 'app/src/text.json', 'app/.env', 'app/.git/config', 'app/notes.txt', 'app/x.env'];
+  for (const path of refused) assert.equal(p.fs.readFile(p.at(path)), undefined, path);
+  assert.equal(p.fs.readFile(p.at('app/src/ok.ts')), 'export {};');
+  assert.equal(p.fs.readFile(p.at('app/node_modules/pkg/index.d.ts')), 'D');
+  assert.equal(p.fs.readFile(p.at('app/node_modules/f/index.d.ts')), 'F');
+  assert.deepEqual(p.snapshot.refusedPaths(), refused.map(p.at).sort());
+  assert.ok(!shown(p).includes('hunter2'));
+  p.snapshot.check();
+  p.snapshot.verifyUnchanged();
+});
+
+test('reads every extension that the compiler reads as source or configuration', (t) => {
+  const names = ['a.ts', 'a.tsx', 'a.mts', 'a.cts', 'a.js', 'a.jsx', 'a.mjs', 'a.cjs', 'a.json', 'a.d.ts'];
+  const p = project(t, Object.fromEntries(names.map((name) => [`app/${name}`, name])));
+  for (const name of names) assert.equal(p.fs.readFile(p.at(`app/${name}`)), name);
+});
+
+async function allDiagnostics(t: TestContext, p: ReturnType<typeof project>) {
+  const program = await open(t, p);
+  const found = [
+    ...(await program.getConfigFileParsingDiagnostics()), ...(await program.getProgramDiagnostics()),
+    ...(await program.getSyntacticDiagnostics()), ...(await program.getBindDiagnostics()),
+    ...(await program.getSemanticDiagnostics()), ...(await program.getGlobalDiagnostics()),
+  ];
+  return found.map((d) => [d.code, d.fileName, d.text]);
+}
+
+test('the compiler gets no secret through a link, an extends or an import', async (t) => {
+  const projects: [string, object, Record<string, string>][] = [
+    ['.env', {}, { 'src/x.ts': '../.env' }],
+    ['.git/config', {}, { 'src/x.ts': '../.git/config' }],
+    ['.json', {}, { 'src/x.ts': '../data.json' }],
+    ['extends', { extends: './.env' }, {}],
+    ['extends a link', { extends: './base.json' }, { 'base.json': '.env' }],
+  ];
+  for (const [name, extra, links] of projects) {
+    const p = project(t, {
+      'app/package.json': '{"type":"module"}', 'app/tsconfig.json': config(extra),
+      'app/src/main.ts': Object.keys(links).includes('src/x.ts') ? 'import { x } from "./x.js";\nexport const y = x;\n' : 'export {};',
+      'app/.env': SECRET, 'app/.git/config': SECRET, 'app/data.json': `{"${SECRET}": 1}`,
+    });
+    for (const [path, target] of Object.entries(links)) p.link(`app/${path}`, target);
+    const diagnostics = await allDiagnostics(t, p);
+    assert.ok(diagnostics.length > 0, name);
+    assert.ok(!shown(p, diagnostics).includes('hunter2'), `${name}: ${shown(p, diagnostics)}`);
+    assert.notDeepEqual(p.snapshot.refusedPaths(), [], name);
+  }
+});
+
+for (const option of ['incremental', 'composite']) {
+  test(`a project with ${option} and build information from an earlier build still opens`, async (t) => {
+    const p = project(t, {
+      'app/package.json': '{"type":"module"}',
+      'app/tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, target: 'es2022', module: 'esnext', [option]: true, outDir: 'out', rootDir: 'src' }, include: ['src'] }),
+      'app/src/main.ts': 'export const x = 1n;\n',
+    });
+    execFileSync(join(LIB, 'tsc'), ['-p', p.at('app/tsconfig.json')]);
+    assert.ok(fs.existsSync(p.at('app/out/tsconfig.tsbuildinfo')) || fs.existsSync(p.at('app/tsconfig.tsbuildinfo')));
+    // The compiler never asks for the build information, so no rule for its extension is needed.
+    const asked: string[] = [];
+    const readFile = p.fs.readFile;
+    p.fs.readFile = (path: string) => { asked.push(path); return readFile(path); };
+    const program = await open(t, p);
+    assert.deepEqual([...(await program.getProgramDiagnostics()), ...(await program.getSemanticDiagnostics())], []);
+    await program.getJavaScriptEmit([p.at('app/src/main.ts')]);
+    assert.ok(asked.includes(p.at('app/src/main.ts')));
+    assert.deepEqual(asked.filter((path) => path.endsWith('.tsbuildinfo')), []);
+    assert.deepEqual(p.snapshot.refusedPaths(), []);
+    assert.ok(!p.snapshot.contents().files.some((f) => f.path.endsWith('.tsbuildinfo')));
+    p.snapshot.check();
+    p.snapshot.verifyUnchanged();
+  });
+}
+
+test('the compiler reads a package store that uses linked folders and linked files', async (t) => {
+  const p = project(t, {
+    'app/package.json': '{"type":"module"}',
+    'app/tsconfig.json': config({}),
+    'app/src/main.ts': 'import { a } from "folder";\nimport { b } from "file";\nexport const x: bigint = a + b;\n',
+    'app/node_modules/.store/folder@1/node_modules/folder/package.json': '{"name":"folder","types":"index.d.ts"}',
+    'app/node_modules/.store/folder@1/node_modules/folder/index.d.ts': 'export declare const a: bigint;\n',
+    'app/node_modules/.store/file@1/package.json': '{"name":"file","types":"index.d.ts"}',
+    'app/node_modules/.store/file@1/index.d.ts': 'export declare const b: bigint;\n',
+  });
+  p.link('app/node_modules/folder', '.store/folder@1/node_modules/folder');
+  p.link('app/node_modules/file/package.json', '../.store/file@1/package.json');
+  p.link('app/node_modules/file/index.d.ts', '../.store/file@1/index.d.ts');
+  assert.deepEqual(await allDiagnostics(t, p), []);
   assert.deepEqual(p.snapshot.refusedPaths(), []);
 });
