@@ -98,6 +98,12 @@ test("a result that contradicts itself or names other options is invalid", async
   await invalid("failure-without-errors", writes(failure), "internal_error", 0);
 });
 
+// The receipt refuses an empty name, so the result that has one must be refused first.
+test("a result with an empty member name is invalid", async () => {
+  const got = await run(java("empty-name", `${writes({ ...answer, outcome: "timeout", checkedMembers: [""] })}`), "/p/program.vpr");
+  assert.deepEqual([got.outcome, got.result], ["internal_error", null]);
+});
+
 test("a runner that failed before it read the options may list none", async () => {
   const got = await run(java("no-options", writes({ ...answer, outcome: "internal_error", options: [] })), "/p/a.vpr");
   assert.equal(got.failure, null);

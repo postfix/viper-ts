@@ -57,6 +57,8 @@ function unusable({ run, members }: ProgramRun): ToolFailure | null {
   if (outcome === "timeout" || outcome === "out_of_memory") return null;
   if (outcome !== "success" && outcome !== "verification_failure") return inconsistent(`Unknown outcome ${String(outcome)}`);
   if (result === null) return inconsistent("There is no result file");
+  // The result file can be whole although the runner then failed, as when Java runs out of memory.
+  if (outcome === "success" && run.exitCode !== 0) return inconsistent("The runner reported success and did not end with exit code 0");
   const checked = new Set(result.checkedMembers);
   const expected = new Set(members);
   if (expected.size === 0 || checked.size !== expected.size || !members.every((member) => checked.has(member))) {
