@@ -10,6 +10,7 @@ import {
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
 import { brokenClause, isDivisionByZero } from "../evaluate.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
+import { sha256 } from "../hash.ts";
 import type { FunctionIr } from "../lower/ir.ts";
 import type { Outcome, ReplayRequest, ReplayResult } from "./container.ts";
 import { readCounterexample } from "./model.ts";
@@ -154,8 +155,15 @@ export interface ReplayReport {
   problem?: string;
 }
 
-// The inputs to run, in order: each once, and only those that satisfy the preconditions.
-async function inputsOf({ fn, recorded, counterexamples, viperNames, witness, userInputs }: ReplayOptions): Promise<Value[][]> {
+// Design "Limits": the text of all inputs of a target, where each value counts its text and these bytes.
+const MAX_INPUT_TEXT = 8 * 1024 * 1024;
+const VALUE_BYTES = 100;
+const LEFT_OUT = "Some replay inputs were left out: together their text is longer than 8 MiB";
+
+// The inputs to run, in order: each once, and only those that satisfy the preconditions, until one no longer fits.
+async function inputsOf(
+  { fn, recorded, counterexamples, viperNames, witness, userInputs }: ReplayOptions,
+): Promise<{ inputs: Value[][]; leftOut: boolean }> {
   const model = fn.parameters.map(({ type }, i) => ({ name: viperNames[i]!, type }));
   const suggested = counterexamples.flatMap((counterexample) => {
     const input = readCounterexample(counterexample, model);
@@ -163,14 +171,22 @@ async function inputsOf({ fn, recorded, counterexamples, viperNames, witness, us
   });
   const seen = new Set<string>();
   const inputs: Value[][] = [];
+  let room = MAX_INPUT_TEXT;
   for (const list of [recorded ? [recorded] : [], suggested, witness ? [witness] : [], userInputs, candidates(fn)]) {
     for (const input of list) {
-      const key = input.map(({ value }) => String(value)).join();
-      if (!seen.has(key) && (await satisfiesInTurns(fn.requires, input))) inputs.push(input);
+      // Counted before the text is joined, which for many long values is itself too much.
+      const size = input.reduce((sum, { value }) => sum + String(value).length + VALUE_BYTES, 0);
+      if (size > room) return { inputs, leftOut: true };
+      // Only the hash is kept: an input that does not run takes no room, but its text can be megabytes.
+      const key = sha256(input.map(({ value }) => String(value)).join());
+      if (!seen.has(key) && (await satisfiesInTurns(fn.requires, input))) {
+        inputs.push(input);
+        room -= size;
+      }
       seen.add(key);
     }
   }
-  return inputs;
+  return { inputs, leftOut: false };
 }
 
 // What one input did. `violates` is undefined when it cannot be judged.
@@ -197,14 +213,16 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   if (!run) return unavailable("Replay needs a container program and its image");
   const eligible = await eligibility(options.target, options);
   if ("reason" in eligible) return unavailable(`Replay does not run this file: ${eligible.reason}`);
-  const inputs = await inputsOf(options);
-  if (inputs.length === 0) return { replay: { status: "no_violation_found" } };
+  const { inputs, leftOut } = await inputsOf(options);
+  const noted = (report: ReplayReport): ReplayReport =>
+    leftOut ? { ...report, problem: report.problem ? `${report.problem}. ${LEFT_OUT}` : LEFT_OUT } : report;
+  if (inputs.length === 0) return noted({ replay: { status: "no_violation_found" } });
 
   let ran: ReplayResult;
   try {
     ran = await run({ folder, module: Buffer.from(options.target.javascript!), export: eligible.exportName, inputs });
   } catch (error) {
-    return failed(`Replay could not run: ${(error as Error).message}`);
+    return noted(failed(`Replay could not run: ${(error as Error).message}`));
   }
 
   let unjudged = 0;
@@ -229,11 +247,11 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
       clauseId: first.threw ? null : first.violates,
       executionIdentity: ran.identity,
     };
-    return { replay, record };
+    return noted({ replay, record });
   }
   if (ran.failure !== null || unjudged > 0) {
     const why = ran.failure ?? "a result that cannot be judged";
-    return { ...failed(`Replay did not finish: ${why} (${unjudged} of ${inputs.length} inputs without a usable result)`), record };
+    return noted({ ...failed(`Replay did not finish: ${why} (${unjudged} of ${inputs.length} inputs without a usable result)`), record });
   }
-  return { replay: { status: "no_violation_found" }, record };
+  return noted({ replay: { status: "no_violation_found" }, record });
 }

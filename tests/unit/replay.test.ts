@@ -366,3 +366,80 @@ test("the event loop gets a turn between the clauses of one input and of one res
   clearImmediate(next);
   assert.ok(seen.every((turns) => turns >= 49), String(seen));
 });
+
+// Design "Limits": 8 MiB for all inputs of a target together, each value counting its text and 100 bytes.
+const TEXT_LIMIT = 8 * 1024 * 1024;
+const textOf = (inputs: ReplayRequest["inputs"]) =>
+  inputs.reduce((sum, input) => sum + input.reduce((of, { value }) => of + String(value).length + 100, 0), 0);
+const many = (count: number, literal: bigint): FunctionIr => ({
+  ...fn, requires: [], ensures: [],
+  parameters: Array.from({ length: count }, (_, index) => ({ kind: "parameter", index, name: `p${index}`, type: "bigint" })),
+  body: [{ kind: "return", value: lit(literal), span }],
+});
+const names = (count: number) => Array.from({ length: count }, (_, i) => `v${i}_p${i}`);
+const ones = (count: number) => Object.fromEntries(names(count).map((name) => [name, "1"]));
+const LEFT_OUT = /inputs were left out/;
+
+test("1,000 parameters with a long literal stay under the limit, after Silicon's input", LIMIT, async () => {
+  const stand = container((value) => returned(value));
+  const got = await replay({
+    run: stand.run, fn: many(1000, BigInt("7".repeat(10_000))), viperNames: names(1000), counterexamples: [ones(1000)],
+  });
+  const [request] = stand.calls;
+  assert.ok(textOf(request!.inputs) <= TEXT_LIMIT);
+  assert.deepEqual(request!.inputs[0], Array(1000).fill(big(1n)));
+  assert.match(got.problem!, LEFT_OUT);
+});
+
+test("950 parameters with small values give a record that can be saved", LIMIT, async () => {
+  const stand = container((value) => returned(value));
+  const got = await replay({ run: stand.run, fn: many(950, 7n) });
+  assert.ok(textOf(stand.calls[0]!.inputs) <= TEXT_LIMIT);
+  assert.ok(stand.calls[0]!.inputs.length > 50);
+  assert.ok(Buffer.byteLength(JSON.stringify(got.record)) < 64 * 1024 * 1024);
+  assert.deepEqual(got.replay, { status: "no_violation_found" });
+  assert.match(got.problem!, LEFT_OUT);
+});
+
+// One parameter and a value of `size` minus the 100 bytes that each value counts.
+const sized = (size: number, digit = "9") => [{ type: "bigint" as const, value: digit.repeat(size - 100) }];
+const free: FunctionIr = { ...fn, requires: [], ensures: [] };
+
+test("an input that fills the limit runs, and one byte more is left out, also as the only one", LIMIT, async () => {
+  const full = container(() => returned(1n));
+  const got = await replay({ run: full.run, fn: free, userInputs: [sized(TEXT_LIMIT)] });
+  assert.equal(full.calls[0]!.inputs.length, 1);
+  assert.match(got.problem!, LEFT_OUT);
+  const over = container();
+  const none = await replay({ run: over.run, fn: free, userInputs: [sized(TEXT_LIMIT + 1)] });
+  assert.equal(over.calls.length, 0);
+  assert.deepEqual(none.replay, { status: "no_violation_found" });
+  assert.match(none.problem!, LEFT_OUT);
+});
+
+test("no input is added after the first that does not fit", LIMIT, async () => {
+  const stand = container(() => returned(1n));
+  await replay({ run: stand.run, fn: free, userInputs: [sized(TEXT_LIMIT - 200), sized(300), sized(101)] });
+  assert.equal(stand.calls[0]!.inputs.length, 1);
+});
+
+test("a repeat and an input that breaks a precondition take no room", LIMIT, async () => {
+  const stand = container(() => returned(1n));
+  const second: Variable = { ...x, index: 1, name: "y" };
+  const positive: FunctionIr = {
+    ...free, parameters: [x, second],
+    requires: [{ id: "requires[0]", expression: bin(">", { kind: "variable", variable: second, type: "bigint", span }, lit(0n)), span }],
+  };
+  const tall = (digit: string, y: bigint) => [{ type: "bigint" as const, value: digit.repeat(TEXT_LIMIT * 0.4) }, big(y)];
+  await replay({ run: stand.run, fn: positive, viperNames: ["v0_x", "v1_y"], userInputs: [tall("1", 1n), tall("1", 1n), tall("2", -1n), tall("3", 1n)] });
+  assert.deepEqual(stand.calls[0]!.inputs.slice(0, 2), [tall("1", 1n), tall("3", 1n)]);
+});
+
+test("a violation counts although inputs were left out", LIMIT, async () => {
+  const got = await replay({
+    run: container((value) => returned(value + 1n)).run, fn: { ...free, ensures: [fn.ensures[1]!] },
+    userInputs: [[big(5n)], sized(TEXT_LIMIT)],
+  });
+  assert.equal(got.replay.status, "violation_found");
+  assert.match(got.problem!, LEFT_OUT);
+});
