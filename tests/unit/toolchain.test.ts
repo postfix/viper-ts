@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,7 +12,7 @@ import { test, type TestContext } from "node:test";
 import { loadSchema } from "../../src/json.ts";
 import {
   checkContainerEngine, checkEnv, checkPlatform, checkTools, containerEnvironment, hostConfigPath, installedPrograms,
-  loadHostConfig, loadLockFile, LOCK_PATH, requireTools, toolchainUsed,
+  loadHostConfig, loadLockFile, LOCK_PATH, requireTools, toolchainUsed, typescriptDigest,
 } from "../../src/toolchain.ts";
 import type { CheckEnvOptions, HostConfig, LockFile } from "../../src/toolchain.ts";
 
@@ -658,4 +658,40 @@ test("checkTools reports a name in the Java folder that is not valid UTF-8 as a 
   mkdirSync(hidden);
   writeFileSync(Buffer.concat([hidden, Buffer.from("/evil.so")]), "evil");
   assert.deepEqual(await states(s), { ...allOk, java: "mismatch" });
+});
+
+test("typescriptDigest with a limit counts the entries and bytes of both folders together", async (t) => {
+  const s = installation(t);
+  const { typescript, typescriptPlatform } = s.installed;
+  // lib, lib/x.js, package.json and lib, lib/tsc: 5 entries with 5 bytes.
+  const digest = (bytes: number, entries: number) => typescriptDigest(typescript, typescriptPlatform, { bytes, entries });
+  const over = { code: "EFBIG", message: /more than .* MiB or .* files, folders and links/ };
+  assert.equal(await digest(5, 5), s.lock.tools.typescript.sha256);
+  await assert.rejects(digest(4, 5), over);
+  await assert.rejects(digest(5, 4), over);
+});
+
+test("typescriptDigest stops at the limit for a file that grows while it is read", async (t) => {
+  const s = installation(t);
+  const { typescript, typescriptPlatform } = s.installed;
+  // As if every file had grown since its size was asked.
+  const stat = fs.promises.stat;
+  const mock = t.mock.method(fs.promises, "stat", async (path: string) =>
+    Object.assign(await stat(path), { size: 0 }));
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+  await assert.rejects(typescriptDigest(typescript, typescriptPlatform, { bytes: 4, entries: 5 }), { code: "EFBIG" });
+});
+
+test("checkTools hashes our own packages without a limit", async (t) => {
+  const s = installation(t);
+  const large = s.at("nm/typescript/large");
+  writeFileSync(large, "");
+  truncateSync(large, (1 << 29) + 1);
+  const [typescript] = await checkTools(s.lock, s.config, s.installed);
+  assert.equal(typescript!.state, "mismatch");
+  assert.match(typescript!.sha256!, /^[0-9a-f]{64}$/);
 });
