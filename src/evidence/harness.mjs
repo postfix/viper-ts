@@ -26,13 +26,23 @@ function print(line) {
   }
 }
 
+// A thrown value can be anything, also one whose name or message cannot be read
+// as text. The fixed name is not RangeError, which could count as a violation.
+function describe(error) {
+  try {
+    return { name: String(error?.name), message: String(error?.message) };
+  } catch {
+    return { name: "Error", message: "The thrown value cannot be described" };
+  }
+}
+
 const request = JSON.parse(await text(process.stdin));
 for (const [index, args] of request.inputs.entries()) {
   let line;
   try {
     line = { index, returned: encode(module[request.export](...args.map(decode))) };
   } catch (error) {
-    line = { index, threw: { name: String(error?.name), message: String(error?.message) } };
+    line = { index, threw: describe(error) };
   }
   print(JSON.stringify(line));
 }

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { setImmediate as turn } from "node:timers/promises";
 
 export interface RunOptions {
   program: string;
@@ -81,6 +82,15 @@ let interruptCode: number | undefined;
 // is true it neither prints nor exits.
 export function isInterrupted(): boolean {
   return interruptCode !== undefined;
+}
+
+// isInterrupted() after the event loop has turned, for the moment before an output
+// or a rename: Node calls signal handlers only from the loop. Two turns, because
+// the wait for signals of the first one may be over already.
+export async function interrupted(): Promise<boolean> {
+  await turn();
+  await turn();
+  return isInterrupted();
 }
 
 async function interrupt(exitCode: number): Promise<void> {

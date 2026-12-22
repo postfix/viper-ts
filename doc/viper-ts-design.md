@@ -384,7 +384,7 @@ This plan covers M0 (tools and evidence) and M1 (`boolean` and `bigint` function
 
 Operands must also have the types listed for the operator in `semantics/rules.json`, and a condition must be `boolean`. JavaScript allows `!x` or `x && y` on `bigint` values; M1 rejects them with `UNSUPPORTED_TYPE`. For this check, a literal type is first converted to its base type, so `0n` counts as `bigint`, and a variable always has its declared type, also where the compiler has narrowed it.
 
-**M1 rejects everything else** with status `UNSUPPORTED`, including `export default`, `declare`, `async` and generator functions, type parameters, calls, loops, objects, `number`, default or rest parameters, `this`, `arguments`, `**`, bitwise operators, compound assignment, assignment inside an expression, and loose equality. The check is a list of allowed syntax kinds, declaration keywords, modifiers and operators. Anything that is not on the list is rejected, for example `var`, `using` and unary `+`, which share a syntax kind with accepted code.
+**M1 rejects everything else** with status `UNSUPPORTED`, including `export default`, `declare`, `async` and generator functions, type parameters, calls, loops, objects, `number`, default or rest parameters, `this`, `arguments`, `await` as a name, `**`, bitwise operators, compound assignment, assignment inside an expression, and loose equality. The check is a list of allowed syntax kinds, declaration keywords, modifiers and operators. Anything that is not on the list is rejected, for example `var`, `using` and unary `+`, which share a syntax kind with accepted code. TypeScript 7.1.2 reports nothing for a parameter or variable named `await`, but Node cannot load a module that has one.
 
 **Order of checks.** The first check that fails gives the reason code.
 
@@ -437,6 +437,7 @@ These are constants, not settings, except the proof time.
 | Size of an intermediate value when a clause is evaluated | 1,048,576 bits | The clause is undefined for that input |
 | Nesting of expressions and statements | 200 levels in a target function or a clause. A level is one operator, conditional expression, block or `if` inside another; an `else if` counts as an `if` inside the `else`. Parentheses do not count. In a trial of nesting only, Silicon handled generated programs with 200 levels in about 3 seconds or less. | `UNSUPPORTED` / `UNSUPPORTED_SYNTAX` for the function, `INPUT_ERROR` / `INVALID_CONTRACT` for a clause |
 | Length of a clause | 10,000 UTF-16 units. Checked before the compiler sees the clause, together with a check for unpaired surrogates such as `\ud800`. In a test, 500,000 nested parentheses or an unpaired surrogate crashed the compiler. | `INPUT_ERROR` / `INVALID_CONTRACT` |
+| Length of a `bigint` literal in a target function | 10,000 UTF-16 units, with its prefix, separators and `n`. The time to convert a number between text and value grows faster than its length: one conversion of 10 million digits blocked the main thread for 2.5 to 5.6 seconds. | `UNSUPPORTED` / `UNSUPPORTED_SYNTAX` for the target |
 | Targets in one run | 100 | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
 | Output of a child process | 16 MiB | `TOOL_ERROR` / `RUNNER_FAILED`, or replay `failed` |
 | Replay container | 30 seconds, 512 MiB memory, 64 processes | The container is removed by name. Replay `failed`; the status stays `NOT_PROVED` or `INCONCLUSIVE` |
@@ -510,7 +511,7 @@ The small typed form has these nodes. Every node has a source location, and ever
   "signatures": [ { "operands": ["bigint", "bigint"], "result": "bigint" } ],
   "viper": "js_bigint_div({0}, {1})", "helper": "js_bigint_div",
   "cases": { "true": ["true-negative-divisor"], "false": ["false-division-floor"] } },
-{ "id": "literal-bigint", "syntax": null, "ecmascript": "sec-numeric-literals",
+{ "id": "literal-bigint", "syntax": null, "ecmascript": "sec-literals-numeric-literals",
   "signatures": [ { "operands": [], "result": "bigint" } ],
   "viper": "{0}", "helper": null,
   "cases": { "true": ["true-sign"], "false": ["false-remainder-sign"] } }
@@ -582,7 +583,7 @@ For each `bigint` parameter the order is literals from `requires`, literals from
 
 #### Replay eligibility
 
-Replay runs only if the target is exported, its file contains only function declarations, type declarations, `import type` declarations and export lists without `from`, and the compiled JavaScript contains no import. In any other file, code could run at load time, so replay is `unavailable`. A target counts as exported when it has `export` or is in an export list of its own file. The harness uses the first exported name, which `as` can change.
+Replay runs only if the target is exported, its file contains only function declarations, type declarations, `import type` declarations and export lists without `from`, and the compiled JavaScript contains no import. In any other file, code could run at load time, so replay is `unavailable`. A target counts as exported when it has `export` or is in an export list of its own file. The harness uses the first exported name, which `as` can change. That name comes from the syntax tree of the source file, and a file with `import(...)` or `import.meta` anywhere is not eligible. The compiled JavaScript is checked only for an import or load-time code that the compiler itself added. It is never used to choose the function: in a trial, valid JavaScript such as `a < b > /re/` was read as a call with type arguments, and text inside the regular expression then looked like an export of another function.
 
 ### Interfaces
 
