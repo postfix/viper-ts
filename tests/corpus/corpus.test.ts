@@ -16,7 +16,10 @@ const manifest = parseJson<Manifest>(read("corpus/manifest.json"), { maxBytes: 1
 const rules: Rule[] = JSON.parse(read("semantics/rules.json").toString()).rules;
 const folders = readdirSync(join(root, "corpus/cases"));
 const workspace = createWorkspace(root);
-after(() => workspace.remove());
+// VIPER_TS_CORPUS_KEEP keeps the copied cases and their bundles, to look into a difference.
+after(() => {
+  if (!process.env.VIPER_TS_CORPUS_KEEP) workspace.remove();
+});
 
 // Starting a process takes long on a busy machine.
 const LIMIT = { timeout: 300_000 };
@@ -148,7 +151,8 @@ test("the manifest has every case, and each rule has its cases", () => {
 });
 
 // Two cases at a time, so that at most two provers run.
-describe("corpus", { concurrency: 2 }, () => {
+// Its own limit, so that a --test-timeout for single tests does not cancel the whole group.
+describe("corpus", { concurrency: 2, timeout: 86_400_000 }, () => {
   let command: string[];
   before(() => {
     command = viperTs(workspace, { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME });
@@ -156,7 +160,10 @@ describe("corpus", { concurrency: 2 }, () => {
   for (const c of manifest.cases) {
     // A proof may take its whole time limit, and then a second time in reproduce.
     test(c.id, { timeout: 3_600_000 }, async (t) => {
+      const start = Date.now();
       const problems = await runCase(c, workspace, command, t.signal);
+      // Printed at once: a false proof must not wait for the end of the run.
+      console.log(`${c.id} ${Math.round((Date.now() - start) / 1000)}s ${problems[0]?.split("\n")[0] ?? "as expected"}`);
       if (problems.length > 0) assert.fail(problems.join("\n"));
     });
   }

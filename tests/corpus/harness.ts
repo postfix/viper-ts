@@ -158,7 +158,7 @@ export async function runCase(c: CorpusCase, workspace: Workspace, command: stri
     }
   }
   if (problems.length > 0) {
-    problems.push(`command: exit ${run.exit}\nstdout: ${run.stdout.slice(0, 2000)}\nstderr: ${run.stderr.slice(-2000)}`);
+    problems.push(`bundle: ${out}\ncommand: exit ${run.exit}\nstdout: ${run.stdout.slice(0, 2000)}\nstderr: ${run.stderr.slice(-2000)}`);
   }
   return problems;
 }
