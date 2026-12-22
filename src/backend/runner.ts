@@ -102,6 +102,7 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
     const config = join(folder, "config.json");
     const output = join(folder, "result.json");
     const temp = join(folder, "silicon");
+    const javaTemp = join(folder, "java");
     const budget = Math.ceil(input.timeoutMs / 1000);
     const options = [
       "--exhaleMode=1",
@@ -116,13 +117,16 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
       "--disableDefaultPlugins",
     ];
     await mkdir(temp);
+    await mkdir(javaTemp);
     await writeFile(config, JSON.stringify({ schemaVersion: 1, siliconOptions: options }));
     const started = performance.now();
     let ran: RunResult;
     try {
       ran = await run({
         program: input.javaPath,
-        args: ["-Xss128m", "-Xmx4g", "-XX:+ExitOnOutOfMemoryError", "-jar", input.runnerJarPath,
+        // Java ignores TMPDIR, and writes performance data to /tmp unless it is turned off.
+        args: ["-Xss128m", "-Xmx4g", "-XX:+ExitOnOutOfMemoryError", "-XX:-UsePerfData",
+          `-Djava.io.tmpdir=${javaTemp}`, "-jar", input.runnerJarPath,
           "--input", resolve(input.programPath), "--config", config, "--output", output],
         cwd: folder,
         timeoutMs: input.timeoutMs + STOP_AFTER_MS,

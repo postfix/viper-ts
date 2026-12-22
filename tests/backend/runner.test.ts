@@ -36,22 +36,25 @@ test("starts Java with the fixed flags and options and keeps its input open", as
   const tools = java("record", `let open = true; process.stdin.on("end", () => (open = false)).resume();
 setTimeout(() => {
   const config = JSON.parse(fs.readFileSync(args[args.indexOf("--config") + 1], "utf8"));
-  fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args, config, open }));
+  const javaTempExists = fs.existsSync(args[4].slice("-Djava.io.tmpdir=".length));
+  fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args, config, open, javaTempExists }));
   ${writes(answer)}
   console.log("to stdout"); console.error("to stderr");
   process.exit(0);
 }, 200);`);
   const got = await run(tools, "/p/program.vpr", 1001);
-  const { args, config, open } = JSON.parse(readFileSync(seen, "utf8"));
-  const [configPath, outputPath] = [args[8], args[10]];
-  assert.deepEqual(args, ["-Xss128m", "-Xmx4g", "-XX:+ExitOnOutOfMemoryError", "-jar", "/jar/viper-ts-runner.jar",
+  const { args, config, open, javaTempExists } = JSON.parse(readFileSync(seen, "utf8"));
+  const [javaTemp, configPath, outputPath] = [args[4].slice("-Djava.io.tmpdir=".length), args[10], args[12]];
+  assert.deepEqual(args, ["-Xss128m", "-Xmx4g", "-XX:+ExitOnOutOfMemoryError", "-XX:-UsePerfData",
+    `-Djava.io.tmpdir=${javaTemp}`, "-jar", "/jar/viper-ts-runner.jar",
     "--input", "/p/program.vpr", "--config", configPath, "--output", outputPath]);
   const temp = config.siliconOptions[7].slice("--tempDirectory=".length);
   assert.deepEqual(config, { schemaVersion: 1, siliconOptions: ["--exhaleMode=1", "--moreJoins=2",
     "--numberOfParallelVerifiers=1", "--numberOfErrorsToReport=0", "--counterexample=variables", "--z3Exe=/z3/bin/z3",
     "--timeout=2", `--tempDirectory=${temp}`, "--proverArgs=-memory:4096", "--disableDefaultPlugins"] });
-  for (const path of [configPath, outputPath, temp]) assert.ok(path.startsWith(work + "/"), path);
+  for (const path of [javaTemp, configPath, outputPath, temp]) assert.ok(path.startsWith(work + "/"), path);
   assert.equal(open, true);
+  assert.equal(javaTempExists, true);
   assert.deepEqual(got.options, config.siliconOptions);
   assert.equal(got.budget, 2);
   assert.equal(got.outcome, "success");
@@ -170,6 +173,31 @@ const args = process.argv.slice(2);
 const start = (more, input) => spawn(real, more, { stdio: [input, "inherit", "inherit"] })
   .on("exit", (code) => process.exit(code ?? 1));
 ${body}`),
+});
+
+test("Java has no file in the shared /tmp folder", async () => {
+  // While Silicon waits for Z3, the stand-in looks at the Java process that started it.
+  const seen = join(folder, "java-files.json");
+  const looks = z3("z3-looks", `const fs = require("node:fs");
+const java = "/proc/" + process.ppid;
+if (!args.some((arg) => arg.includes("version"))) {
+  const open = fs.readdirSync(java + "/fd").flatMap((fd) => {
+    try { return [fs.readlinkSync(java + "/fd/" + fd)]; } catch { return []; }
+  });
+  const mapped = fs.readFileSync(java + "/maps", "utf8").split("\\n").map((line) => line.slice(line.indexOf("/")));
+  const perf = "/tmp/hsperfdata_" + require("node:os").userInfo().username + "/" + process.ppid;
+  fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({
+    command: fs.readFileSync(java + "/cmdline", "utf8"),
+    shared: [...open, ...mapped, ...(fs.existsSync(perf) ? [perf] : [])]
+      .filter((path) => path.startsWith("/tmp/") && !path.startsWith(${JSON.stringify(work + "/")})),
+  }));
+}
+start(args, "inherit");`);
+  const got = await real("ok.vpr", undefined, looks);
+  assert.equal(got.outcome, "success", got.log.toString());
+  const { command, shared } = JSON.parse(readFileSync(seen, "utf8"));
+  assert.match(command, /viper-ts-runner\.jar/);
+  assert.deepEqual(shared, []);
 });
 
 test("a Z3 that reaches its memory limit gives out_of_memory", async () => {
