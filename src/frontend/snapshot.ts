@@ -1,5 +1,5 @@
-import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { sha256 } from '../hash.ts';
 
@@ -14,7 +14,8 @@ export class SnapshotError extends Error {
   }
 }
 
-interface Entry { bytes: Buffer; sha256: string; text: string }
+// mark is the length of the byte order mark. at is the last position that was converted.
+interface Entry { bytes: Buffer; sha256: string; text: string; mark: number; at: { utf16: number; byte: number } }
 
 export interface SourcePosition { file: string; startByte: number; endByte: number; startUtf16: number; endUtf16: number }
 
@@ -25,11 +26,108 @@ interface Found { real: string; directory: boolean; size: number }
 
 const inside = (path: string, folder: string) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
 
+// The extensions that the compiler reads as source or configuration.
+const extension = (path: string) => /\.(?:[cm]?[jt]s|[jt]sx|json)$/.exec(path)?.[0];
+
 const utf8 = new TextDecoder('utf-8', { fatal: true });
+
+// The bytes of a file that was checked under this real path. Whatever has taken its place since
+// is not read: it is not followed as a link, not waited for as a pipe, and not accepted elsewhere.
+export function readChecked(real: string, limit = Infinity): Buffer {
+  const exchanged = () => new SnapshotError('SOURCE_CHANGED', `changed during the run: ${real}`);
+  let fd;
+  try {
+    fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    // A link, nothing, or a socket where the file was.
+    if (['ELOOP', 'ENOENT', 'ENOTDIR', 'ENXIO'].includes((error as NodeJS.ErrnoException).code!)) throw exchanged();
+    throw error;
+  }
+  try {
+    const stats = fstatSync(fd);
+    // The descriptor's own path shows a link that replaced a folder above the file.
+    if (!stats.isFile() || readlinkSync(`/proc/self/fd/${fd}`) !== real) throw exchanged();
+    if (stats.size > limit) throw new SnapshotError('INPUT_TOO_LARGE', `${real} is larger than ${limit} bytes`);
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// What a bundle saved: source/, links.json and inputs.projectPath. SnapshotContents fits.
+export interface SavedSource {
+  projectPath: string;
+  files: { path: string; bytes: Uint8Array }[];
+  links: { path: string; target: string }[];
+  unreadFiles: string[];
+  unreadFolders: string[];
+}
+
+// Where the answers come from. Each may throw for a path that is not there.
+interface Source {
+  real(path: string): string;
+  stat(path: string, real: string): { directory: boolean; size: number } | undefined;
+  names(path: string, real: string): string[];
+  isLink(path: string): boolean;
+  // Nothing when there is no saved content.
+  read(path: string, real: string, limit: number): Buffer | undefined;
+}
+
+const disk: Source = {
+  real: (path) => realpathSync(path),
+  stat: (_, real) => {
+    const stats = statSync(real);
+    // A pipe or a device would block or never end, so it counts as missing.
+    return stats.isFile() || stats.isDirectory() ? { directory: stats.isDirectory(), size: stats.size } : undefined;
+  },
+  names: (_, real) => readdirSync(real),
+  isLink: (path) => lstatSync(path).isSymbolicLink(),
+  read: (_, real, limit) => readChecked(real, limit),
+};
+
+// The same answers from a bundle whose source/ stands for the folder base. Nothing exists on disk for it.
+function savedSource(base: string, saved: SavedSource): Source {
+  const at = (path: string) => resolve(base, path);
+  const files = new Map(saved.files.map((file) => [at(file.path), Buffer.from(file.bytes)]));
+  const links = new Map(saved.links.map((link) => [at(link.path), at(link.target)]));
+  const present = new Set([...files.keys(), ...saved.unreadFiles.map(at)]);
+  const folders = new Set(saved.unreadFolders.map(at));
+  // A folder also exists when something recorded lies in it.
+  for (const path of [...present, ...folders, ...links.keys(), ...links.values()]) {
+    for (let folder = dirname(path); !folders.has(folder) && folder !== dirname(folder); folder = dirname(folder)) folders.add(folder);
+  }
+  const children = new Map<string, Set<string>>();
+  for (const path of [...present, ...folders, ...links.keys()]) {
+    const names = children.get(dirname(path)) ?? new Set();
+    children.set(dirname(path), names.add(basename(path)));
+  }
+  return {
+    real: (path) => {
+      const target = links.get(path);
+      if (target === undefined && !present.has(path) && !folders.has(path)) throw new Error('not saved');
+      return target ?? path;
+    },
+    stat: (path, real) => ({ directory: folders.has(path) || (!present.has(path) && folders.has(real)), size: files.get(path)?.length ?? 0 }),
+    names: (path) => [...(children.get(path) ?? [])],
+    isLink: (path) => links.has(path),
+    read: (path) => files.get(path),
+  };
+}
+
+// The first recorded path that a bundle cannot hold. A saved file gets ".saved" added to its name,
+// and a line feed would make the text of a hash over several files ambiguous.
+export function unsaveablePath({ projectPath, files, links, unreadFiles, unreadFolders }: SavedSource): string | undefined {
+  const bad = (path: string, folder: boolean) => path.includes('\n') || !path.isWellFormed() || path.split('/').some((part, i, parts) =>
+    Buffer.byteLength(part) > 249 || ((folder || i < parts.length - 1) && part.endsWith('.saved')));
+  const others = [...files.map((file) => file.path), ...links.flatMap((link) => [link.path, link.target]), ...unreadFiles];
+  return [projectPath, ...unreadFolders].find((path) => bad(path, true)) ?? others.find((path) => bad(path, false));
+}
 
 export class SourceSnapshot {
   readonly root: string;
   #libs: string[];
+  #saved: Source | undefined;
+  #missed = new Set<string>();
   #files = new Map<string, Entry>();
   #realFiles = new Map<string, Entry>();
   #sourceBytes = 0;
@@ -42,8 +140,14 @@ export class SourceSnapshot {
   #refused = new Set<string>();
   #failure: SnapshotError | undefined;
 
-  constructor(projectRoot: string, compilerLibDir: string) {
-    this.root = realpathSync(projectRoot);
+  // With saved, only the compiler's library is read from disk. projectRoot then is the folder
+  // projectPath inside any base folder, which stands for source/ and need not exist.
+  constructor(projectRoot: string, compilerLibDir: string, saved?: SavedSource) {
+    this.root = saved ? resolve(projectRoot) : realpathSync(projectRoot);
+    if (saved) {
+      const up = saved.projectPath.split('/').filter((part) => part !== '.').map(() => '..');
+      this.#saved = savedSource(resolve(this.root, ...up), saved);
+    }
     this.#libs = [resolve(compilerLibDir), realpathSync(compilerLibDir)];
   }
 
@@ -65,11 +169,13 @@ export class SourceSnapshot {
 
   check(): void {
     if (this.#failure) throw this.#failure;
-    // A line feed would make the text of a hash over several files ambiguous.
-    const { projectPath, files, links, unreadFiles, unreadFolders } = this.contents();
-    const recorded = [projectPath, ...files.map((file) => file.path), ...links.flatMap((link) => [link.path, link.target]), ...unreadFiles, ...unreadFolders];
-    const bad = recorded.find((path) => path.includes('\n'));
-    if (bad !== undefined) throw new SnapshotError('INVALID_PROJECT', `line feed in a path: ${JSON.stringify(bad)}`);
+    const bad = unsaveablePath(this.contents());
+    if (bad !== undefined) throw new SnapshotError('INVALID_PROJECT', `a bundle cannot hold the path ${JSON.stringify(bad)}`);
+  }
+
+  // Paths whose contents were asked for and are not in the bundle: a `bundle` difference.
+  missingReads(): string[] {
+    return [...this.#missed].sort();
   }
 
   refusedPaths(): string[] {
@@ -81,10 +187,23 @@ export class SourceSnapshot {
     if (!entry || !(0 <= startUtf16 && startUtf16 <= endUtf16 && endUtf16 <= entry.text.length)) {
       throw new RangeError(`no range ${startUtf16}..${endUtf16} in ${path}`);
     }
-    // The decoder drops a byte order mark, so the difference in length is the mark.
-    const mark = entry.bytes.length - Buffer.byteLength(entry.text);
-    const byte = (offset: number) => mark + Buffer.byteLength(entry.text.slice(0, offset));
-    return { file: relative(this.root, resolve(path)), startByte: byte(startUtf16), endByte: byte(endUtf16), startUtf16, endUtf16 };
+    const start = this.#byte(entry, startUtf16);
+    const end = this.#byte(entry, endUtf16);
+    return { file: relative(this.root, resolve(path)), startByte: start, endByte: end, startUtf16, endUtf16 };
+  }
+
+  // Counts from the last converted position, or from the start when that is nearer, so that the
+  // nodes behind a long comment do not count it again and again.
+  #byte(entry: Entry, offset: number): number {
+    const { text, mark } = entry;
+    // Between the halves of a surrogate pair, the first half counts as the 3 bytes of U+FFFD.
+    if ((text.charCodeAt(offset - 1) & 0xfc00) === 0xd800 && (text.charCodeAt(offset) & 0xfc00) === 0xdc00) {
+      return this.#byte(entry, offset - 1) + 3;
+    }
+    const { utf16, byte } = offset < Math.abs(offset - entry.at.utf16) ? { utf16: 0, byte: mark } : entry.at;
+    const between = Buffer.byteLength(text.slice(Math.min(utf16, offset), Math.max(utf16, offset)));
+    entry.at = { utf16: offset, byte: offset < utf16 ? byte - between : byte + between };
+    return entry.at.byte;
   }
 
   // Reads every file again and looks up every link and path again. Call it after the last target.
@@ -96,7 +215,7 @@ export class SourceSnapshot {
       if (!found || found.directory || found.size !== entry.bytes.length) throw changed(path);
       let hash;
       try {
-        hash = sha256(readFileSync(found.real));
+        hash = sha256(this.#from(path).read(path, found.real, entry.bytes.length)!);
       } catch {
         throw changed(path);
       }
@@ -128,10 +247,12 @@ export class SourceSnapshot {
     }
     const name = (path: string) => relative(base, path) || '.';
     const names = (folders: boolean) => unread.filter(([, directory]) => directory === folders).map(([path]) => name(path)).sort();
+    // Sorted, because the compiler reads side by side and so in an order that differs from run to run.
+    const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : 1);
     return {
       projectPath: name(this.root),
-      files: files.map(([path, { bytes, sha256 }]) => ({ path: name(path), bytes, sha256 })),
-      links: links.map(([path, target]) => ({ path: name(path), target: name(target) })),
+      files: files.map(([path, { bytes, sha256 }]) => ({ path: name(path), bytes, sha256 })).sort(byPath),
+      links: links.map(([path, target]) => ({ path: name(path), target: name(target) })).sort(byPath),
       unreadFiles: names(false),
       unreadFolders: names(true),
     };
@@ -171,6 +292,10 @@ export class SourceSnapshot {
     return false;
   }
 
+  #from(path: string): Source {
+    return this.#saved && !this.#inLibrary(path) ? this.#saved : disk;
+  }
+
   // Every callback asks here, so each sees when the disk no longer agrees with an earlier answer.
   // A path that was only ever missing is not remembered.
   #lookup(path: string): Found | undefined {
@@ -181,17 +306,17 @@ export class SourceSnapshot {
     return found;
   }
 
-  // The only place that asks the disk what a path is. Nothing outside the allowed folders is looked at
+  // The only place that asks what a path is. Nothing outside the allowed folders is looked at
   // unless a link inside them leads there, and then only to refuse it.
   #probe(path: string): Found | undefined {
     if (this.#isParent(path)) return { real: path, directory: true, size: 0 };
     if (this.#allowed(path)) {
       try {
-        const real = realpathSync(path);
+        const source = this.#from(path);
+        const real = source.real(path);
         if (this.#allowed(real) || this.#isParent(real)) {
-          const stats = statSync(real);
-          // A pipe or a device would block or never end, so it counts as missing.
-          return stats.isFile() || stats.isDirectory() ? { real, directory: stats.isDirectory(), size: stats.size } : undefined;
+          const stats = source.stat(path, real);
+          return stats && { real, ...stats };
         }
       } catch {
         return undefined;
@@ -204,14 +329,31 @@ export class SourceSnapshot {
   // A file is read once, also when the compiler asks for it under two paths through a link.
   // Each path is saved, so each counts against the limit.
   #read(path: string): Entry | undefined {
+    const entry = this.#entry(path);
+    if (!entry && this.#saved && !this.#inLibrary(path)) this.#missed.add(path);
+    return entry;
+  }
+
+  #entry(path: string): Entry | undefined {
     const known = this.#files.get(path);
     if (known) return known;
     const found = this.#lookup(path);
     if (!found || found.directory) return undefined;
+    // Contents only of a file that really is what was asked for. Otherwise a link such as src/x.ts to
+    // ../.env, or "extends": "./.env", would put the user's secrets into the bundle.
+    const asked = extension(path);
+    if (asked === undefined || extension(found.real) !== asked) {
+      this.#refused.add(path);
+      return undefined;
+    }
     const counted = !this.#inLibrary(path);
     // Checked before the read, so an oversized file is never held in memory, and after it, in case the file grew.
     if (counted && !this.#fits(found.size, path)) return undefined;
-    const entry = this.#realFiles.get(found.real) ?? this.#load(found.real);
+    // A bundle holds the bytes under each path that was read, not under the real path.
+    const source = this.#from(path);
+    const key = source === disk ? found.real : path;
+    const limit = counted ? MAX_SOURCE_BYTES - this.#sourceBytes : Infinity;
+    const entry = this.#realFiles.get(key) ?? this.#load(source, path, found.real, key, limit);
     if (!entry || (counted && !this.#fits(entry.bytes.length, path))) return undefined;
     if (counted) this.#sourceBytes += entry.bytes.length;
     this.#files.set(path, entry);
@@ -224,17 +366,22 @@ export class SourceSnapshot {
     return false;
   }
 
-  #load(real: string): Entry | undefined {
+  #load(source: Source, path: string, real: string, key: string, limit: number): Entry | undefined {
     let bytes;
     try {
-      bytes = readFileSync(real);
+      bytes = source.read(path, real, limit);
     } catch (error) {
-      this.#failure ??= new SnapshotError('INVALID_PROJECT', `cannot read ${real}: ${(error as NodeJS.ErrnoException).code}`);
+      this.#failure ??= error instanceof SnapshotError
+        ? error
+        : new SnapshotError('INVALID_PROJECT', `cannot read ${real}: ${(error as NodeJS.ErrnoException).code}`);
       return undefined;
     }
+    if (!bytes) return undefined;
     try {
-      const entry = { bytes, sha256: sha256(bytes), text: utf8.decode(bytes) };
-      this.#realFiles.set(real, entry);
+      // The decoder drops a byte order mark.
+      const mark = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+      const entry = { bytes, sha256: sha256(bytes), text: utf8.decode(bytes), mark, at: { utf16: 0, byte: mark } };
+      this.#realFiles.set(key, entry);
       return entry;
     } catch {
       this.#failure ??= new SnapshotError('INVALID_PROJECT', `not valid UTF-8: ${real}`);
@@ -254,7 +401,7 @@ export class SourceSnapshot {
       if (!this.#isParent(folder.real)) {
         try {
           // Only names that may be read, for example none inside a parent folder called package.json.
-          names = readdirSync(folder.real).filter((name) => this.#allowed(join(folder.real, name))).sort();
+          names = this.#from(path).names(path, folder.real).filter((name) => this.#allowed(join(folder.real, name))).sort();
         } catch {
           names = []; // A folder that cannot be listed counts as empty.
         }
@@ -265,7 +412,7 @@ export class SourceSnapshot {
         if (kind === undefined) continue;
         (kind ? directories : files).push(name);
         try {
-          if (lstatSync(child).isSymbolicLink()) symlinks.push(name);
+          if (this.#from(child).isLink(child)) symlinks.push(name);
         } catch {
           // Gone since the lookup.
         }

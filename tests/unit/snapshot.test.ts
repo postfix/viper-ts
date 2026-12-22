@@ -4,13 +4,14 @@ import fs from 'node:fs';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
+import { createServer } from 'node:net';
 import { basename, dirname, join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { Ajv } from 'ajv';
 import { API } from 'typescript/async';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { sha256 } from '../../src/hash.ts';
-import { SnapshotError, SourceSnapshot } from '../../src/frontend/snapshot.ts';
+import { readChecked, SnapshotError, SourceSnapshot, unsaveablePath } from '../../src/frontend/snapshot.ts';
 
 const LIB = join(import.meta.dirname, '../../node_modules/@typescript/typescript-linux-x64/lib');
 
@@ -36,7 +37,7 @@ function project(t: TestContext, files: Record<string, string | Uint8Array>) {
 }
 
 // Replaces a node:fs function, also for modules that imported it by name.
-function patch(t: TestContext, name: 'statSync' | 'lstatSync' | 'readFileSync', replacement: (path: string) => unknown) {
+function patch(t: TestContext, name: 'statSync' | 'lstatSync' | 'readFileSync' | 'fstatSync', replacement: (path: string) => unknown) {
   const mocked = t.mock.method(fs, name, replacement);
   syncBuiltinESMExports();
   t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
@@ -87,7 +88,7 @@ test('reads the project, parent node_modules, parent package.json and the compil
   assert.equal(p.fs.directoryExists(p.dir), true);
   assert.deepEqual(p.fs.getAccessibleEntries(p.dir), { files: ['package.json'], directories: ['node_modules'], symlinks: [] });
   assert.deepEqual(p.snapshot.refusedPaths(), []);
-  assert.deepEqual(p.snapshot.contents().files.map((f) => f.path), ['package.json', 'node_modules/dep/index.d.ts']);
+  assert.deepEqual(p.snapshot.contents().files.map((f) => f.path), ['node_modules/dep/index.d.ts', 'package.json']);
 });
 
 test('reports every other path as not found and records it', (t) => {
@@ -169,6 +170,8 @@ test('applies the size limit to the bytes read, when a file grew after its size 
   truncateSync(p.at('app/big.ts'), 64 * 1024 * 1024 + 1);
   const stat = fs.statSync;
   patch(t, 'statSync', (path: string) => Object.assign(stat(path), { size: 0 }));
+  const fstat = fs.fstatSync;
+  patch(t, 'fstatSync', (fd: any) => Object.assign(fstat(fd), { size: 0 }));
   assert.equal(p.fs.readFile(p.at('app/big.ts')), undefined);
   assert.throws(() => p.snapshot.check(), reason('INPUT_TOO_LARGE'));
 });
@@ -588,20 +591,20 @@ test('reads a library folder that is given through a link, under both paths', (t
 test('reports an answer that contradicts an earlier one, also when the path is back afterwards', (t) => {
   type Project = ReturnType<typeof project>;
   const cases: [string, (p: Project) => void, (p: Project) => void][] = [
-    ['file, then no text', (p) => p.fs.fileExists(p.at('app/d/x')), (p) => p.fs.readFile(p.at('app/d/x'))],
+    ['file, then no text', (p) => p.fs.fileExists(p.at('app/d/x.ts')), (p) => p.fs.readFile(p.at('app/d/x.ts'))],
     ['folder, then not listed', (p) => p.fs.directoryExists(p.at('app/d')), (p) => p.fs.getAccessibleEntries(p.at('app/d'))],
-    ['file, then no real path', (p) => p.fs.fileExists(p.at('app/d/x')), (p) => p.fs.realpath(p.at('app/d/x'))],
-    ['text, then no file', (p) => p.fs.readFile(p.at('app/d/x')), (p) => p.fs.fileExists(p.at('app/d/x'))],
-    ['real path, then no file', (p) => p.fs.realpath(p.at('app/d/x')), (p) => p.fs.fileExists(p.at('app/d/x'))],
+    ['file, then no real path', (p) => p.fs.fileExists(p.at('app/d/x.ts')), (p) => p.fs.realpath(p.at('app/d/x.ts'))],
+    ['text, then no file', (p) => p.fs.readFile(p.at('app/d/x.ts')), (p) => p.fs.fileExists(p.at('app/d/x.ts'))],
+    ['real path, then no file', (p) => p.fs.realpath(p.at('app/d/x.ts')), (p) => p.fs.fileExists(p.at('app/d/x.ts'))],
     ['listed, then listed without it', (p) => p.fs.getAccessibleEntries(p.at('app/d')), (p) => p.fs.getAccessibleEntries(p.at('app/d'))],
   ];
   for (const [name, first, later] of cases) {
-    const p = project(t, { 'app/d/x': '' });
+    const p = project(t, { 'app/d/x.ts': '' });
     first(p);
     p.snapshot.check();
-    rmSync(p.at(name.startsWith('folder') ? 'app/d' : 'app/d/x'), { recursive: true });
+    rmSync(p.at(name.startsWith('folder') ? 'app/d' : 'app/d/x.ts'), { recursive: true });
     later(p);
-    p.write('app/d/x', '');
+    p.write('app/d/x.ts', '');
     assert.throws(() => p.snapshot.verifyUnchanged(), reason('SOURCE_CHANGED'), name);
   }
 });
@@ -622,4 +625,425 @@ test('shows no name inside a parent folder called package.json', (t) => {
   assert.deepEqual(p.fs.getAccessibleEntries(p.at('package.json')), empty);
   assert.deepEqual(p.fs.getAccessibleEntries(p.at('app/up/package.json')), empty);
   assert.deepEqual(p.snapshot.refusedPaths(), []);
+});
+
+const SECRET = 'API_TOKEN=hunter2-secret';
+
+// Everything that leaves the snapshot or the compiler, as one text.
+function shown(p: ReturnType<typeof project>, extra: unknown = []) {
+  const { files, ...rest } = p.snapshot.contents();
+  return JSON.stringify([files.map((f) => [f.path, f.bytes.toString()]), rest, p.snapshot.refusedPaths(), extra]);
+}
+
+test('gives contents only of a file whose real name has the extension asked for', (t) => {
+  const p = project(t, {
+    'app/.env': SECRET, 'app/.git/config': SECRET, 'app/data.json': SECRET, 'app/real.ts': 'export {};',
+    'app/store/pkg/index.d.ts': 'D', 'app/store/file.d.ts': 'F', 'app/notes.txt': SECRET, 'app/x.env': SECRET,
+  });
+  p.link('app/src/env.ts', '../.env');
+  p.link('app/src/git.ts', '../.git/config');
+  p.link('app/src/json.ts', '../data.json');
+  p.link('app/src/text.json', '../notes.txt');
+  p.link('app/src/ok.ts', '../real.ts');
+  p.link('app/node_modules/pkg', '../store/pkg');
+  p.link('app/node_modules/f/index.d.ts', '../../store/file.d.ts');
+  const refused = ['app/src/env.ts', 'app/src/git.ts', 'app/src/json.ts', 'app/src/text.json', 'app/.env', 'app/.git/config', 'app/notes.txt', 'app/x.env'];
+  for (const path of refused) assert.equal(p.fs.readFile(p.at(path)), undefined, path);
+  assert.equal(p.fs.readFile(p.at('app/src/ok.ts')), 'export {};');
+  assert.equal(p.fs.readFile(p.at('app/node_modules/pkg/index.d.ts')), 'D');
+  assert.equal(p.fs.readFile(p.at('app/node_modules/f/index.d.ts')), 'F');
+  assert.deepEqual(p.snapshot.refusedPaths(), refused.map(p.at).sort());
+  assert.ok(!shown(p).includes('hunter2'));
+  p.snapshot.check();
+  p.snapshot.verifyUnchanged();
+});
+
+test('reads every extension that the compiler reads as source or configuration', (t) => {
+  const names = ['a.ts', 'a.tsx', 'a.mts', 'a.cts', 'a.js', 'a.jsx', 'a.mjs', 'a.cjs', 'a.json', 'a.d.ts'];
+  const p = project(t, Object.fromEntries(names.map((name) => [`app/${name}`, name])));
+  for (const name of names) assert.equal(p.fs.readFile(p.at(`app/${name}`)), name);
+});
+
+async function allDiagnostics(t: TestContext, p: ReturnType<typeof project>) {
+  const program = await open(t, p);
+  const found = [
+    ...(await program.getConfigFileParsingDiagnostics()), ...(await program.getProgramDiagnostics()),
+    ...(await program.getSyntacticDiagnostics()), ...(await program.getBindDiagnostics()),
+    ...(await program.getSemanticDiagnostics()), ...(await program.getGlobalDiagnostics()),
+  ];
+  return found.map((d) => [d.code, d.fileName, d.text]);
+}
+
+test('the compiler gets no secret through a link, an extends or an import', async (t) => {
+  const projects: [string, object, Record<string, string>][] = [
+    ['.env', {}, { 'src/x.ts': '../.env' }],
+    ['.git/config', {}, { 'src/x.ts': '../.git/config' }],
+    ['.json', {}, { 'src/x.ts': '../data.json' }],
+    ['extends', { extends: './.env' }, {}],
+    ['extends a link', { extends: './base.json' }, { 'base.json': '.env' }],
+  ];
+  for (const [name, extra, links] of projects) {
+    const p = project(t, {
+      'app/package.json': '{"type":"module"}', 'app/tsconfig.json': config(extra),
+      'app/src/main.ts': Object.keys(links).includes('src/x.ts') ? 'import { x } from "./x.js";\nexport const y = x;\n' : 'export {};',
+      'app/.env': SECRET, 'app/.git/config': SECRET, 'app/data.json': `{"${SECRET}": 1}`,
+    });
+    for (const [path, target] of Object.entries(links)) p.link(`app/${path}`, target);
+    const diagnostics = await allDiagnostics(t, p);
+    assert.ok(diagnostics.length > 0, name);
+    assert.ok(!shown(p, diagnostics).includes('hunter2'), `${name}: ${shown(p, diagnostics)}`);
+    assert.notDeepEqual(p.snapshot.refusedPaths(), [], name);
+  }
+});
+
+for (const option of ['incremental', 'composite']) {
+  test(`a project with ${option} and build information from an earlier build still opens`, async (t) => {
+    const p = project(t, {
+      'app/package.json': '{"type":"module"}',
+      'app/tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, target: 'es2022', module: 'esnext', [option]: true, outDir: 'out', rootDir: 'src' }, include: ['src'] }),
+      'app/src/main.ts': 'export const x = 1n;\n',
+    });
+    execFileSync(join(LIB, 'tsc'), ['-p', p.at('app/tsconfig.json')]);
+    assert.ok(fs.existsSync(p.at('app/out/tsconfig.tsbuildinfo')) || fs.existsSync(p.at('app/tsconfig.tsbuildinfo')));
+    // The compiler never asks for the build information, so no rule for its extension is needed.
+    const asked: string[] = [];
+    const readFile = p.fs.readFile;
+    p.fs.readFile = (path: string) => { asked.push(path); return readFile(path); };
+    const program = await open(t, p);
+    assert.deepEqual([...(await program.getProgramDiagnostics()), ...(await program.getSemanticDiagnostics())], []);
+    await program.getJavaScriptEmit([p.at('app/src/main.ts')]);
+    assert.ok(asked.includes(p.at('app/src/main.ts')));
+    assert.deepEqual(asked.filter((path) => path.endsWith('.tsbuildinfo')), []);
+    assert.deepEqual(p.snapshot.refusedPaths(), []);
+    assert.ok(!p.snapshot.contents().files.some((f) => f.path.endsWith('.tsbuildinfo')));
+    p.snapshot.check();
+    p.snapshot.verifyUnchanged();
+  });
+}
+
+test('the compiler reads a package store that uses linked folders and linked files', async (t) => {
+  const p = project(t, {
+    'app/package.json': '{"type":"module"}',
+    'app/tsconfig.json': config({}),
+    'app/src/main.ts': 'import { a } from "folder";\nimport { b } from "file";\nexport const x: bigint = a + b;\n',
+    'app/node_modules/.store/folder@1/node_modules/folder/package.json': '{"name":"folder","types":"index.d.ts"}',
+    'app/node_modules/.store/folder@1/node_modules/folder/index.d.ts': 'export declare const a: bigint;\n',
+    'app/node_modules/.store/file@1/package.json': '{"name":"file","types":"index.d.ts"}',
+    'app/node_modules/.store/file@1/index.d.ts': 'export declare const b: bigint;\n',
+  });
+  p.link('app/node_modules/folder', '.store/folder@1/node_modules/folder');
+  p.link('app/node_modules/file/package.json', '../.store/file@1/package.json');
+  p.link('app/node_modules/file/index.d.ts', '../.store/file@1/index.d.ts');
+  assert.deepEqual(await allDiagnostics(t, p), []);
+  assert.deepEqual(p.snapshot.refusedPaths(), []);
+});
+
+type Callbacks = ReturnType<typeof project>['fs'];
+const QUESTIONS = ['readFile', 'fileExists', 'directoryExists', 'getAccessibleEntries', 'realpath'] as const;
+
+// Callbacks that also write down every question with its answer.
+function recording(callbacks: Callbacks) {
+  const asked: [(typeof QUESTIONS)[number], string, unknown][] = [];
+  const wrapped = { ...callbacks };
+  for (const name of QUESTIONS) {
+    wrapped[name] = (path: string) => {
+      const answer = callbacks[name](path);
+      asked.push([name, path, answer]);
+      return answer;
+    };
+  }
+  return { wrapped, asked };
+}
+
+async function compile(t: TestContext, root: string, callbacks: Callbacks) {
+  const api = new API({ cwd: root, runExternalCode: false, fs: callbacks });
+  t.after(() => api.close());
+  const program = (await api.createSnapshot({ openProjects: [join(root, 'tsconfig.json')] })).getProjects()[0]!.program;
+  const found = [...(await program.getProgramDiagnostics()), ...(await program.getSemanticDiagnostics())];
+  const { outputFiles } = await program.getJavaScriptEmit([join(root, 'src/main.ts')]);
+  return { diagnostics: found.map((d) => [d.code, d.fileName, d.pos, d.text]), javascript: [...outputFiles].map(([, file]) => file.text) };
+}
+
+test('a saved bundle answers every question as the disk did, with the project deleted', async (t) => {
+  const p = project(t, {
+    'package.json': '{"type":"module"}',
+    'node_modules/up/package.json': '{"name":"up","types":"index.d.ts"}',
+    'node_modules/up/index.d.ts': '\uFEFFexport declare const three: bigint;\n',
+    'app/package.json': '{"type":"module"}',
+    'app/base.json': '{"compilerOptions":{"strict":true,"target":"es2022","module":"esnext"}}',
+    'app/tsconfig.json': '{"extends":"./base.json","include":["src"]}',
+    'app/src/main.ts': 'import "./setup.js";\nimport raw from "raw";\nimport { two } from "dep";\nimport { one } from "file";\nimport { three } from "up";\nimport { z } from "./b/x.js";\nexport const x = [raw, one, two, three, z];\n',
+    'app/src/setup.js': 'globalThis.ready = true;\n',
+    'app/src/notes.txt': 'not read',
+    'app/src/empty/y.css': '',
+    'app/src/z/x.ts': 'export const z = 1n;\n',
+    'app/node_modules/raw/package.json': '{"name":"raw","type":"module","main":"index.js"}',
+    'app/node_modules/raw/index.js': 'export default 1n;\n',
+    'app/node_modules/file/package.json': '{"name":"file","types":"index.d.ts"}',
+    'app/store/one.d.ts': 'export declare const one: bigint;\n',
+    'app/packages/dep/package.json': '{"name":"dep","types":"index.d.ts"}',
+    'app/packages/dep/index.d.ts': 'export declare const two: bigint;\n',
+  });
+  p.link('app/node_modules/dep', '../packages/dep');
+  p.link('app/node_modules/file/index.d.ts', '../../store/one.d.ts');
+  p.link('app/src/b', 'z');
+  const first = recording(p.fs);
+  const result = await compile(t, p.at('app'), first.wrapped);
+  p.snapshot.check();
+  const saved = p.snapshot.contents();
+  assert.ok(first.asked.length > 50 && saved.links.length > 0 && saved.unreadFiles.length > 0);
+  // The base folder of the bundle can be anywhere, and nothing needs to exist there.
+  const base = join(p.dir, 'elsewhere', 'source');
+  const root = join(base, saved.projectPath);
+  const original = resolve(p.at('app'), ...saved.projectPath.split('/').filter((part) => part !== '.').map(() => '..'));
+  // The library stays where it is, also when the base folder lies above it.
+  const moved = (value: unknown): unknown => JSON.parse(JSON.stringify(value ?? null), (_, text) => {
+    if (typeof text !== 'string' || text.startsWith(LIB)) return text;
+    return text === original ? base : text.replaceAll(original + '/', base + '/');
+  });
+  rmSync(p.at('app'), { recursive: true });
+  rmSync(p.at('node_modules'), { recursive: true });
+  rmSync(p.at('package.json'));
+
+  const asked = new SourceSnapshot(root, LIB, saved);
+  const fsAgain = asked.callbacks as Callbacks;
+  for (const [name, path, answer] of first.asked) {
+    const there = moved(path) as string;
+    assert.deepEqual(fsAgain[name](there) ?? null, moved(answer), `${name} ${path}`);
+  }
+  assert.deepEqual(asked.missingReads(), []);
+  asked.verifyUnchanged();
+  assert.deepEqual(asked.contents(), saved);
+
+  // And the compiler itself, on a fresh snapshot of the same bundle.
+  const fresh = new SourceSnapshot(root, LIB, saved);
+  const again = await compile(t, root, fresh.callbacks as Callbacks);
+  assert.deepEqual(again, moved(result));
+  assert.deepEqual(fresh.missingReads(), []);
+  // The compiler reads files side by side, in an order that differs from run to run.
+  assert.deepEqual(fresh.contents(), saved);
+});
+
+test('shows every read of contents that the bundle does not have', (t) => {
+  const p = project(t, { 'app/on-disk.ts': 'must not be read' });
+  const root = p.at('nowhere/app');
+  const snapshot = new SourceSnapshot(root, LIB, {
+    projectPath: 'app',
+    files: [{ path: 'app/a.ts', bytes: Buffer.from('A') }],
+    links: [], unreadFiles: ['app/setup.js'], unreadFolders: [],
+  });
+  const fs = snapshot.callbacks as Callbacks;
+  assert.equal(snapshot.root, root);
+  assert.equal(fs.readFile(join(root, 'a.ts')), 'A');
+  assert.match(fs.readFile(join(LIB, 'lib.es5.d.ts')), /interface Array/);
+  assert.equal(fs.fileExists(join(root, 'none.ts')), false);
+  assert.deepEqual(snapshot.missingReads(), []);
+  assert.equal(fs.fileExists(join(root, 'setup.js')), true);
+  assert.equal(fs.readFile(join(root, 'setup.js')), undefined);
+  assert.equal(fs.readFile(join(root, 'none.ts')), undefined);
+  assert.equal(fs.readFile(p.at('app/on-disk.ts')), undefined);
+  assert.equal(fs.readFile(join(root, '../secret.ts')), undefined);
+  assert.deepEqual(snapshot.missingReads(), [p.at('app/on-disk.ts'), join(root, '../secret.ts'), join(root, 'none.ts'), join(root, 'setup.js')].sort());
+  snapshot.check();
+  assert.deepEqual(p.snapshot.missingReads(), []);
+});
+
+test('gives a bundle link no bytes that were saved only under its target', (t) => {
+  const p = project(t, {});
+  const root = p.at('nowhere');
+  const snapshot = new SourceSnapshot(root, LIB, {
+    projectPath: '.',
+    files: [{ path: 'real.ts', bytes: Buffer.from('R') }],
+    links: [{ path: 'link.ts', target: 'real.ts' }], unreadFiles: ['link.ts'], unreadFolders: [],
+  });
+  const fs = snapshot.callbacks as Callbacks;
+  assert.equal(fs.readFile(join(root, 'real.ts')), 'R');
+  assert.equal(fs.readFile(join(root, 'link.ts')), undefined);
+  assert.deepEqual(snapshot.missingReads(), [join(root, 'link.ts')]);
+});
+
+// Exchanges a file right after it was looked at, before it is opened.
+function exchangeAfterStat(t: TestContext, file: string, exchange: () => void) {
+  const stat = fs.statSync;
+  let done = false;
+  patch(t, 'statSync', (path: string) => {
+    const stats = stat(path);
+    if (!done && path === file) {
+      done = true;
+      exchange();
+    }
+    return stats;
+  });
+}
+
+const exchanges: [string, (p: ReturnType<typeof project>) => void][] = [
+  ['a link that leads outside', (p) => { rmSync(p.at('app/d/a.ts')); p.link('app/d/a.ts', '../../outside.ts'); }],
+  ['a pipe', (p) => { rmSync(p.at('app/d/a.ts')); execFileSync('/usr/bin/mkfifo', [p.at('app/d/a.ts')]); }],
+  ['a folder', (p) => { rmSync(p.at('app/d/a.ts')); mkdirSync(p.at('app/d/a.ts')); }],
+  ['nothing', (p) => rmSync(p.at('app/d/a.ts'))],
+  ['a link in place of its folder', (p) => { rmSync(p.at('app/d'), { recursive: true }); p.link('app/d', '../away'); }],
+];
+
+for (const [name, exchange] of exchanges) {
+  test(`gives no text of a file exchanged for ${name} before the read`, (t) => {
+    const p = project(t, { 'app/d/a.ts': 'A', 'outside.ts': 'S', 'away/a.ts': 'S' });
+    exchangeAfterStat(t, p.at('app/d/a.ts'), () => exchange(p));
+    assert.equal(p.fs.readFile(p.at('app/d/a.ts')), undefined);
+    assert.deepEqual(p.snapshot.contents().files, []);
+    assert.throws(() => p.snapshot.check(), reason('SOURCE_CHANGED'));
+  });
+}
+
+test('does not take a file exchanged during the last comparison, even with the same bytes', (t) => {
+  const p = project(t, { 'app/a.ts': 'A', 'outside.ts': 'A' });
+  p.fs.readFile(p.at('app/a.ts'));
+  exchangeAfterStat(t, p.at('app/a.ts'), () => { rmSync(p.at('app/a.ts')); p.link('app/a.ts', '../outside.ts'); });
+  assert.throws(() => p.snapshot.verifyUnchanged(), reason('SOURCE_CHANGED'));
+});
+
+test('reads a checked file, and refuses what is not that file', (t) => {
+  const p = project(t, { 'app/a.ts': 'ABC' });
+  p.link('app/l.ts', 'a.ts');
+  execFileSync('/usr/bin/mkfifo', [p.at('app/pipe')]);
+  assert.equal(readChecked(p.at('app/a.ts')).toString(), 'ABC');
+  assert.equal(readChecked(p.at('app/a.ts'), 3).toString(), 'ABC');
+  assert.throws(() => readChecked(p.at('app/a.ts'), 2), reason('INPUT_TOO_LARGE'));
+  for (const path of ['app/l.ts', 'app/pipe', 'app/none', 'app']) assert.throws(() => readChecked(p.at(path)), reason('SOURCE_CHANGED'), path);
+});
+
+test('refuses a recorded path that a bundle cannot hold', (t) => {
+  const long = 'n'.repeat(247) + '.ts';
+  const uses: [string, string, 'readFile' | 'fileExists' | 'directoryExists'][] = [
+    ['saved file in a .saved folder', 'app/x.saved/a.ts', 'readFile'],
+    ['unread file in a .saved folder', 'app/x.saved/a.ts', 'fileExists'],
+    ['unread folder called .saved', 'app/x.saved', 'directoryExists'],
+    ['long name', `app/${long}`, 'fileExists'],
+    ['long folder name', `app/${'d'.repeat(250)}/a.ts`, 'readFile'],
+    ['250 bytes in 125 characters', `app/${'é'.repeat(125)}`, 'fileExists'],
+    ['text that is not Unicode', 'app/a\uD800.ts', 'fileExists'],
+  ];
+  for (const [name, path, question] of uses) {
+    // Node writes a lone surrogate as U+FFFD, so this file answers for both names.
+    const p = project(t, { [question === 'directoryExists' ? `${path}/f` : path.replace('\uD800', '\uFFFD')]: '' });
+    p.snapshot.check();
+    p.fs[question](p.at(path));
+    assert.throws(() => p.snapshot.check(), reason('INVALID_PROJECT'), name);
+    assert.notEqual(unsaveablePath(p.snapshot.contents()), undefined, name);
+  }
+});
+
+test('accepts a file called .saved and a name of 249 bytes', (t) => {
+  const p = project(t, { 'app/a.saved': '', [`app/${'é'.repeat(123)}.ts`]: '' });
+  p.fs.fileExists(p.at('app/a.saved'));
+  p.fs.readFile(p.at(`app/${'é'.repeat(123)}.ts`));
+  p.snapshot.check();
+  assert.equal(unsaveablePath(p.snapshot.contents()), undefined);
+});
+
+// Counts the characters that are measured in bytes.
+function countScanned(t: TestContext) {
+  let count = 0;
+  const byteLength = Buffer.byteLength;
+  t.mock.method(Buffer, 'byteLength', (text: string) => { count += text.length; return byteLength(text); });
+  return () => count;
+}
+
+test('counts byte offsets as a count from the start would, in any order', (t) => {
+  const parts = ['a', 'é', '€', '😀', '\r\n', '\uFEFF', ' '];
+  // A fixed sequence, so a failure can be repeated.
+  let seed = 1;
+  const random = (limit: number) => (seed = (seed * 48271) % 2147483647) % limit;
+  for (const mark of ['', '\uFEFF']) {
+    const text = 'x' + Array.from({ length: 2000 }, () => parts[random(parts.length)]).join('') + '😀';
+    const p = project(t, { 'app/a.ts': mark + text });
+    p.fs.readFile(p.at('app/a.ts'));
+    const bytes = (offset: number) => Buffer.byteLength(mark) + Buffer.byteLength(text.slice(0, offset));
+    const forward = Array.from({ length: text.length + 1 }, (_, i) => i);
+    const jumps = Array.from({ length: 3000 }, () => random(text.length + 1));
+    for (const offset of [...forward, ...forward.toReversed(), ...jumps]) {
+      const position = p.snapshot.position(p.at('app/a.ts'), offset, offset);
+      assert.deepEqual([position.startByte, position.endByte], [bytes(offset), bytes(offset)], `offset ${offset}`);
+    }
+  }
+});
+
+test('does not count a long comment again for every node behind it', (t) => {
+  const comment = `/*${'é'.repeat(100_000)}*/`;
+  const text = comment + 'x;'.repeat(1000);
+  const p = project(t, { 'app/a.ts': text });
+  p.fs.readFile(p.at('app/a.ts'));
+  const scanned = countScanned(t);
+  for (let i = 0; i < 1000; i++) p.snapshot.position(p.at('app/a.ts'), comment.length + 2 * i, comment.length + 2 * i + 2);
+  // Also going back, as to the parent of a node.
+  for (let i = 999; i >= 0; i--) p.snapshot.position(p.at('app/a.ts'), comment.length + 2 * i, text.length);
+  assert.ok(scanned() < 5_000_000, `scanned ${scanned()}`);
+});
+
+test('lists files and links sorted by path, in whatever order they were asked for', (t) => {
+  const p = project(t, { 'app/a.ts': '', 'app/b.ts': '' });
+  p.link('app/k.ts', 'a.ts');
+  p.link('app/l.ts', 'b.ts');
+  for (const path of ['app/b.ts', 'app/a.ts']) p.fs.readFile(p.at(path));
+  for (const path of ['app/l.ts', 'app/k.ts']) p.fs.realpath(p.at(path));
+  const { files, links } = p.snapshot.contents();
+  assert.deepEqual(files.map((f) => f.path), ['a.ts', 'b.ts']);
+  assert.deepEqual(links.map((l) => l.path), ['k.ts', 'l.ts']);
+});
+
+test('gives no contents of a name that only contains a listed extension', (t) => {
+  const p = project(t, { 'app/a.json.bak': SECRET, 'app/b.ts~': SECRET });
+  for (const path of ['app/a.json.bak', 'app/b.ts~']) assert.equal(p.fs.readFile(p.at(path)), undefined, path);
+});
+
+test('leaves no descriptor open, after a read or a refusal', (t) => {
+  const p = project(t, { 'app/a.ts': 'A' });
+  execFileSync('/usr/bin/mkfifo', [p.at('app/pipe')]);
+  const open = () => fs.readdirSync('/proc/self/fd').length;
+  const before = open();
+  for (let i = 0; i < 20; i++) {
+    readChecked(p.at('app/a.ts'));
+    assert.throws(() => readChecked(p.at('app/pipe')), reason('SOURCE_CHANGED'));
+  }
+  assert.equal(open(), before);
+});
+
+test('takes a socket, or a file in place of a folder, for an exchange', async (t) => {
+  const p = project(t, { 'app/a.ts': '' });
+  // The address of a socket is short, so it is made from inside its folder.
+  const server = createServer();
+  t.after(() => server.close());
+  const cwd = process.cwd();
+  process.chdir(p.at('app'));
+  try {
+    await new Promise<void>((done) => server.listen('socket', done));
+  } finally {
+    process.chdir(cwd);
+  }
+  for (const path of ['app/socket', 'app/a.ts/x']) assert.throws(() => readChecked(p.at(path)), reason('SOURCE_CHANGED'), path);
+});
+
+test('a bundle knows the folders and kinds that only its links show', (t) => {
+  const root = project(t, {}).at('nowhere');
+  const snapshot = new SourceSnapshot(root, LIB, {
+    projectPath: '.',
+    files: [],
+    links: [{ path: 'deep/link', target: 'other/place/dir' }, { path: 'to-folder', target: 'empty' }],
+    unreadFiles: [],
+    unreadFolders: ['empty'],
+  });
+  const fs = snapshot.callbacks as Callbacks;
+  // Folders above a link and above its target, also listed.
+  for (const path of ['deep', 'other', 'other/place']) assert.equal(fs.directoryExists(join(root, path)), true, path);
+  assert.deepEqual(fs.getAccessibleEntries(join(root, 'deep')).files, ['link']);
+  // A link to a known folder is a folder.
+  assert.equal(fs.directoryExists(join(root, 'to-folder')), true);
+});
+
+test('counts no missing read for the library, or without a bundle', (t) => {
+  const p = project(t, {});
+  const snapshot = new SourceSnapshot(p.at('nowhere'), LIB, { projectPath: '.', files: [], links: [], unreadFiles: [], unreadFolders: [] });
+  (snapshot.callbacks as Callbacks).readFile(join(LIB, 'lib.none.d.ts'));
+  assert.deepEqual(snapshot.missingReads(), []);
+  p.fs.readFile(p.at('app/none.ts'));
+  assert.deepEqual(p.snapshot.missingReads(), []);
 });
