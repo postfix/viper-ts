@@ -419,7 +419,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       const manifest = join(at, "package.json");
       if (files.fileExists(manifest)) {
         try {
-          return JSON.parse(files.readFile(manifest)!.replace(/^\uFEFF/, ""))?.type;
+          return JSON.parse(files.readFile(manifest)!)?.type;
         } catch {
           return "commonjs"; // Not JSON, so the format is unknown: refuse.
         }
@@ -443,7 +443,10 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     const listing = projects.slice(1).flatMap((project) => {
       const entries = (project.parsedCommandLine.fileNames as readonly string[])
         .filter((entry) => realOf(entry) === real);
-      return entries.length === 0 ? [] : [{ project, sameName: entries.includes(name) }];
+      if (entries.length === 0) return [];
+      // The contract's path, listed beside the main project's name: its types can differ, and
+      // nobody would notice which were used.
+      return [{ project, sameName: entries.includes(name), both: path !== name && entries.includes(path) }];
     });
     const renamed = listing.some(({ sameName }) => !sameName);
     const own = renamed ? main : listing[0]?.project ?? main;
@@ -485,6 +488,9 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     if (renamed) {
       throw refuse("UNSUPPORTED_COMPILER_OPTIONS", "a referenced project lists the file only under another name");
     }
+    if (listing.some(({ both }) => both)) {
+      throw refuse("UNSUPPORTED_COMPILER_OPTIONS", "a referenced project lists the file under two names");
+    }
     if (names.some((used) => used.endsWith(".cts"))) throw refuse("UNSUPPORTED_COMPILER_OPTIONS", "a .cts file is compiled to CommonJS");
     if (source.isDeclarationFile || names.some((used) => !/\.m?ts$/.test(used) || DECLARATION.test(used))) {
       throw refuse("UNSUPPORTED_SYNTAX", "a target must be in a .ts or .mts file that is not a declaration file");
@@ -497,7 +503,9 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       throw refuse("UNSUPPORTED_COMPILER_OPTIONS", 'under this module option the nearest package.json needs "type": "module"');
     }
     // The compiler writes CommonJS for such a file also under esnext and preserve.
-    if (installed && packageType(real) === "commonjs") {
+    // The compiler reads the package.json next to its own name, which can be another one than that of
+    // the real file. Either one refuses.
+    if (installed && [name, real].some((used) => packageType(used) === "commonjs")) {
       throw refuse("UNSUPPORTED_COMPILER_OPTIONS", 'a file in node_modules with "type": "commonjs" is compiled to CommonJS');
     }
     const { outputFiles } = await own.program.getJavaScriptEmit([name]);

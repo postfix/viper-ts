@@ -695,3 +695,18 @@ test("checkTools hashes our own packages without a limit", async (t) => {
   assert.equal(typescript!.state, "mismatch");
   assert.match(typescript!.sha256!, /^[0-9a-f]{64}$/);
 });
+
+test("typescriptDigest reads nothing of a file that is over the limit", async (t) => {
+  const s = installation(t);
+  const large = s.at("nm/typescript/large");
+  writeFileSync(large, "");
+  truncateSync(large, 1 << 20);
+  const read = t.mock.method(fs, "createReadStream");
+  syncBuiltinESMExports();
+  t.after(() => {
+    read.mock.restore();
+    syncBuiltinESMExports();
+  });
+  await assert.rejects(typescriptDigest(s.installed.typescript, s.installed.typescriptPlatform, { bytes: 100, entries: 20 }), { code: "EFBIG" });
+  assert.ok(read.mock.calls.every((call) => String(call.arguments[0]) !== large));
+});

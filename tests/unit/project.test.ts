@@ -941,3 +941,61 @@ test("no message names the folders above the project", LIMIT, async (t) => {
   for (const code of ["TYPE_ERROR", "INVALID_PROJECT", "INPUT_TOO_LARGE", "UNSUPPORTED_COMPILER_VERSION", "PATH_NOT_ALLOWED",
     "TARGET_NOT_FOUND", "COMPILER_FAILED", "SOURCE_CHANGED"]) assert.ok(codes.has(code), `${code} in ${[...codes].join()}`);
 });
+
+test("a linked file or folder of a commonjs package is judged by that package.json too", LIMIT, async (t) => {
+  const commonjs = rejected("UNSUPPORTED_COMPILER_OPTIONS", /commonjs/);
+  for (const module of ["esnext", "es2022"]) {
+    for (const [listed, link, target] of [["node_modules/p/i.ts", "node_modules/p/i.ts", "../../src/i.ts"], ["node_modules/p/d/i.ts", "node_modules/p/d", "../../src"]] as const) {
+      const p = folder(t, {
+        "tsconfig.json": config({ module, moduleResolution: "bundler" }, { files: [listed] }),
+        "package.json": '{"type":"module"}',
+        "src/i.ts": f("i"),
+        "node_modules/p/package.json": '{"name":"p","type":"commonjs"}',
+      });
+      p.link(link, target);
+      const project = await open(t, p.at("tsconfig.json"));
+      for (const file of [listed, "src/i.ts"]) await assert.rejects(project.target(file, "i"), commonjs, `${module} ${file}`);
+    }
+  }
+});
+
+test("a name outside node_modules for a file of a commonjs package is refused by its real path", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ module: "esnext" }, { files: ["src/i.ts"] }),
+    "package.json": '{"type":"module"}',
+    "node_modules/p/i.ts": f("i"),
+    "node_modules/p/package.json": '{"name":"p","type":"commonjs"}',
+  });
+  p.link("src/i.ts", "../node_modules/p/i.ts");
+  const project = await open(t, p.at("tsconfig.json"));
+  await assert.rejects(project.target("src/i.ts", "i"), rejected("UNSUPPORTED_COMPILER_OPTIONS", /commonjs/));
+});
+
+test("a byte order mark in the package.json of a file in node_modules is ignored", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ module: "esnext" }, { files: ["node_modules/m/i.ts"] }),
+    "node_modules/m/i.ts": f("m"),
+    "node_modules/m/package.json": '\uFEFF{"name":"m","type":"module"}',
+  });
+  const project = await open(t, p.at("tsconfig.json"));
+  assert.match((await project.target("node_modules/m/i.ts", "m")).javascript!, /export function m/);
+});
+
+test("the contract's path is a second name that the referenced project lists too: refused", LIMIT, async (t) => {
+  const twoNames = rejected("UNSUPPORTED_COMPILER_OPTIONS", /under two names/);
+  // The same file has a bigint parameter under lib/a and a boolean one under lib/z/deep.
+  for (const [mainName, contract, source] of [["lib/z/deep/l.ts", "lib/a/l.ts", 'import "./lib/z/deep/l.js";\n'], ["lib/a/l.ts", "lib/z/deep/l.ts", 'import "./lib/a/l.js";\n']] as const) {
+    const p = folder(t, {
+      "tsconfig.json": referencingLib,
+      "main.ts": source,
+      "lib/tsconfig.json": config({ composite: true }, { files: ["a/l.ts", "z/deep/l.ts", "t.ts", "z/t.ts"] }),
+      "lib/z/deep/l.ts": 'import type { T } from "../t.js";\nexport function l(x: T): T { return x; }\n',
+      "lib/z/t.ts": "export type T = boolean;\n",
+      "lib/t.ts": "export type T = bigint;\n",
+    });
+    p.link("lib/a", "z/deep");
+    const project = await open(t, p.at("tsconfig.json"));
+    await assert.rejects(project.target(contract, "l"), twoNames, contract);
+    await project.target(mainName, "l");
+  }
+});
