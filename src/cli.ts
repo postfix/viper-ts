@@ -5,18 +5,11 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { probeReplay } from "./evidence/container.ts";
 import { interrupted, isInterrupted, onInterrupt, saveAndCleanEnvironment } from "./process.ts";
+import { escaped, printStack, TERMINAL } from "./terminal.ts";
 import { checkEnv, LOCK_PATH } from "./toolchain.ts";
 import type { VerifyOptions } from "./verify.ts";
 
 let printed = false;
-
-// Project text could control the terminal: C1 controls and DEL, and what changes the direction of text.
-const TERMINAL = /[\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-// Also the other controls, except line feed and tab. JSON.stringify has escaped these in the output.
-const CONTROLS = /[\x00-\x08\x0b-\x1f]/g;
-// In JSON this leaves the value the same.
-const escaped = (text: string, pattern: RegExp) =>
-  text.replace(pattern, (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 // Every final output goes through here.
 async function finish(value: unknown, exitCode: number): Promise<void> {
@@ -116,7 +109,7 @@ process.on("uncaughtException", async (error) => {
   await finish(internalError(), 3);
   // A signal can make pending work fail. The cleanups of process.ts then still run.
   if (isInterrupted()) return;
-  process.stderr.write(`${escaped(escaped(String(error.stack ?? error), CONTROLS), TERMINAL)}\n`);
+  printStack(error);
   process.exitCode = 3;
   try {
     removeFolder();

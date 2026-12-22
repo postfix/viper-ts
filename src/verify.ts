@@ -18,6 +18,7 @@ import { checkFunction } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
+import { printStack } from "./terminal.ts";
 import { emitPrecondition, emitProgram, viperName } from "./silver/emit.ts";
 import {
   checkContainerEngine, checkPlatform, checkTools, folderDigest, hostConfigPath, installedPrograms, loadHostConfig, loadLockFile,
@@ -74,7 +75,8 @@ function failureOf(error: unknown): Failure {
   const known = [Refusal, ToolError, ContractError, WitnessError, ProjectError, SnapshotError].some((type) => error instanceof type);
   if (!known) {
     // The message says that the tool failed, so that it does not read as a statement about the code.
-    const what = error instanceof Error ? (error.stack ?? error.message) : String(error);
+    const what = error instanceof Error ? error.message : String(error);
+    printStack(error);
     const message = `Viper-TS failed, which says nothing about the code. ${what}`;
     return { reasonCode: "INTERNAL_ERROR", diagnostics: [{ message, span: null }] };
   }
@@ -251,7 +253,7 @@ async function steps(options: VerifyOptions, work: string, gathered: Gathered): 
     const parse = async () => (parsed ??= await project.analyze(() => parseClauses(clauses, compiler)));
     for (const [index, contract] of contracts.entries()) {
       const userInputs = witnesses[index]!;
-      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, userInputs, container, parse });
+      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, userInputs, container, parse, compiler });
     }
     // After the last target, so that a change during any of them is seen.
     project.snapshot.verifyUnchanged();
@@ -348,6 +350,8 @@ interface TargetRun {
   userInputs: Value[][];
   container: Container;
   parse: () => Promise<Map<Clause, ParsedClause>>;
+  // The program that reads the clauses. The replay parses with the same one.
+  compiler: string;
 }
 
 // The reasons of openProject().target() that end only their target.
@@ -367,7 +371,7 @@ const spanned = (relativePath: string, symbol: string, sourceSha256: string, spa
   byteSpan: { start: span.startByte, end: span.endByte },
 });
 
-async function verifyTarget({ options, project, tools, work, files, index, contract, userInputs, container, parse }: TargetRun): Promise<TargetResult> {
+async function verifyTarget({ options, project, tools, work, files, index, contract, userInputs, container, parse, compiler }: TargetRun): Promise<TargetResult> {
   const { file, symbol } = contract;
   let found: ProjectTarget;
   try {
@@ -463,7 +467,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
       userInputs,
       folder: replayFolder,
       analysisLimitMs: project.analysisLeftMs(),
-      compiler: options.compiler,
+      compiler,
       ...("run" in available && { run: available.run }),
     });
     replay = report.replay;

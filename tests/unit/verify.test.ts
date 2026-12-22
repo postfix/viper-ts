@@ -276,13 +276,19 @@ test("a type error ends the run for every target, with the source in the bundle"
 test("an unexpected exception gives INTERNAL_ERROR and keeps the targets that had finished", LIMIT, async (t) => {
   const s = setup(t, { files: TWO, targets: two });
   const runner = standIn();
+  let stderr = "";
+  t.mock.method(process.stderr, "write", (text: string) => ((stderr += text), true));
   const result = await run({
     ...s.options,
     runner: async (input) => {
-      if (readFileSync(input.programPath, "utf8").includes("m_other")) throw new Error("broken");
+      if (readFileSync(input.programPath, "utf8").includes("m_other")) throw new Error("broken \u001b\u009b");
       return runner(input);
     },
   });
+  // The stack names folders of this computer, so it is only for the terminal.
+  const installation = fileURLToPath(new URL("../..", import.meta.url));
+  assert.ok(!JSON.stringify([result.receipt, result.output]).includes(installation));
+  assert.match(stderr, /^Error: broken \\u001b\\u009b\n +at .*verify\.test\.ts/);
   const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
   assert.match(receipt.diagnostics[0]!.message, /says nothing about the code.*broken/s);
   const [first, second] = receipt.targets;
@@ -426,16 +432,20 @@ test("a rejected obligation without a container program is NOT_PROVED, with repl
 test("replay gets only the analysis time that the run has left", LIMIT, async (t) => {
   const s = setup(t, { targets: [{ ensures: ["result > 0n"] }] });
   const given: (number | undefined)[] = [];
+  const compilers: (string | undefined)[] = [];
   await run({
     ...s.options,
     runner: refusing,
-    replay: async ({ analysisLimitMs }) => {
+    replay: async ({ analysisLimitMs, compiler }) => {
       given.push(analysisLimitMs);
+      compilers.push(compiler);
       return { replay: { status: "unavailable" } };
     },
   });
   const [left] = given;
   assert.ok(left !== undefined && left > 0 && left < 600_000, `analysisLimitMs ${left}`);
+  // The same program that reads the clauses, named explicitly.
+  assert.match(compilers[0] ?? "none", /[/\\]lib[/\\]tsc$/);
 });
 
 test("a failing input found by replay gives VIOLATION and replay.json", LIMIT, async (t) => {
