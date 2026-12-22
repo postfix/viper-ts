@@ -13,6 +13,8 @@ const TIME_LIMIT_MS = 30_000;
 // How much longer the limit inside the container is. It ends a container that nothing is left to remove.
 const INSIDE_EXTRA_SECONDS = 10;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+// The output limit counts bytes. Each refused line costs time on the main thread.
+const MAX_REFUSED_LINES = 100;
 // The constant module of the test run that shows that replay works.
 const ID_MODULE = "export function id(x) { return x; }\n";
 
@@ -65,11 +67,14 @@ async function remove(engine: ContainerEngine, folder: string, name: string, sta
 }
 
 function containerArguments(engine: ContainerEngine, image: string, folder: string, name: string, seconds: number): string[] {
+  // Podman enforces --timeout from outside: code in the container can stop the
+  // "timeout" program that is its first process. Docker has no such option.
+  const outside = engine.name === "podman" ? [`--timeout=${seconds}`, "--no-hosts"] : [];
   return [
     "run", "--rm", "--interactive", "--pull=never", `--name=${name}`, "--network=none",
     "--read-only", ...(engine.name === "podman" ? ["--read-only-tmpfs=false"] : []), "--cap-drop=ALL",
     "--security-opt=no-new-privileges", "--ipc=none", "--user=65534:65534", "--memory=512m",
-    "--memory-swap=512m", "--pids-limit=64", "--log-driver=none",
+    "--memory-swap=512m", "--pids-limit=64", "--log-driver=none", ...outside,
     `--mount=type=bind,src=${folder},dst=/work,readonly`, "--workdir=/work",
     "--entrypoint=timeout", image, "--signal=KILL", String(seconds), "node", "/work/harness.mjs",
   ];
@@ -90,25 +95,25 @@ function writeWorkFolder(folder: string, module: Uint8Array): void {
 // that match the schema and name a later input are taken.
 function readLines(stdout: Buffer, count: number): { outcomes: (Outcome | null)[]; valid: boolean } {
   const outcomes: (Outcome | null)[] = Array(count).fill(null);
-  let valid = true;
+  let refused = 0;
   let next = 0;
   let start = 0;
-  for (let end; (end = stdout.indexOf("\n", start)) !== -1; start = end + 1) {
+  for (let end; refused < MAX_REFUSED_LINES && (end = stdout.indexOf("\n", start)) !== -1; start = end + 1) {
     try {
       const { index, ...outcome } = parseJson<Outcome & { index: number }>(stdout.subarray(start, end), {
         maxBytes: MAX_OUTPUT_BYTES,
         validate: (value) => (isLine(value) ? null : "not a harness line"),
       });
-      if (index < next || index >= count) valid = false;
+      if (index < next || index >= count) refused++;
       else {
         outcomes[index] = outcome as Outcome;
         next = index + 1;
       }
     } catch {
-      valid = false;
+      refused++;
     }
   }
-  return { outcomes, valid: valid && start === stdout.length };
+  return { outcomes, valid: refused === 0 && start === stdout.length };
 }
 
 export async function replayInContainer(engine: ContainerEngine, image: string, request: ReplayRequest): Promise<ReplayResult> {
@@ -149,6 +154,8 @@ export async function probeReplay(
   const forget = onInterrupt(async () => deleteFolder());
   try {
     const inspected = await run(command(engine, folder, ["image", "inspect", image]));
+    // No exit code: it was stopped at a limit, so it gave no answer about the image.
+    if (inspected.exitCode === null) return "test_run_failed";
     if (inspected.exitCode !== 0) return "image_missing";
     const seven: Value = { type: "bigint", value: "7" };
     const module = Buffer.from(ID_MODULE);
