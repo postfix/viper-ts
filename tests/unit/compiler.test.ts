@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
-import { checkProjectCompiler } from "../../src/frontend/compiler.ts";
+import { checkProjectCompiler, loaderPath } from "../../src/frontend/compiler.ts";
 import { loadLockFile, LOCK_PATH, typescriptDigest, type Pin } from "../../src/toolchain.ts";
 
 function folder(t: TestContext, files: Record<string, string> = {}): string {
@@ -92,11 +92,11 @@ test("NODE_PATH does not give a project a compiler", async (t) => {
 
 // In a process of its own: a check that reads a device never returns. The time limit is far
 // above what the check needs, so only such a read reaches it.
-function inChild(root: string, pin: Pin) {
+function inChild(root: string, pin: Pin, timeout = 120_000) {
   const check = `import { checkProjectCompiler } from ${JSON.stringify(join(import.meta.dirname, "../../src/frontend/compiler.ts"))};
     await checkProjectCompiler(process.argv[1], ${JSON.stringify(pin)}).then(() => console.log("accepted"), (e) => console.log(e.reasonCode, e.message));`;
   return spawnSync(process.execPath, ["--input-type=module-typescript", "-e", check, root],
-    { encoding: "utf8", timeout: 120_000, killSignal: "SIGKILL" });
+    { encoding: "utf8", timeout, killSignal: "SIGKILL" });
 }
 
 for (const [place, name] of [["the project", "package.json"], ["TypeScript", `${TS}/package.json`], ["the platform package", `${PLATFORM}/package.json`]] as const) {
@@ -209,3 +209,44 @@ for (const name of [TS, PLATFORM]) {
     await assert.rejects(checkProjectCompiler(dir, pin), { reasonCode: "UNSUPPORTED_COMPILER_VERSION", message: /read differently/ });
   });
 }
+
+// Read as text, such a link leads to itself, and realpathSync never ends. The kernel goes through l
+// first and finds the package. In a child, as nothing but SIGKILL ends such a call.
+for (const name of [TS, PLATFORM]) {
+  test(`refuses ${name} behind a link that leads to itself when read as text`, async (t) => {
+    const { dir, pin } = await standIn(t);
+    const [here, last] = [join(dir, dirname(name)), name.slice(name.lastIndexOf("/") + 1)];
+    mkdirSync(join(dir, "s/e"), { recursive: true });
+    renameSync(join(dir, name), join(dir, "s", last));
+    symlinkSync(relative(here, join(dir, "s/e")), join(here, "l"));
+    symlinkSync(`l/../${last}`, join(dir, name));
+    const run = inChild(dir, pin, 10_000);
+    assert.match(run.stdout, /^UNSUPPORTED_COMPILER_VERSION .*read differently/, `${run.signal} ${run.stderr}`);
+  });
+}
+
+test("finds a package behind a chain of links", async (t) => {
+  const { dir, pin } = await standIn(t);
+  mkdirSync(join(dir, "store"));
+  renameSync(join(dir, TS), join(dir, "store/typescript"));
+  symlinkSync("../store/typescript", join(dir, "node_modules/.hop"));
+  symlinkSync(".hop", join(dir, TS));
+  await checkProjectCompiler(dir, pin);
+});
+
+test("loaderPath gives the answer of realpathSync where that one ends", (t) => {
+  const dir = folder(t, { "a/b/f": "", "d/e/g": "", "d/t": "", t: "" });
+  const links: [string, string][] = [
+    ["relative", "a/b"], ["absolute", join(dir, "a")], ["chain", "relative"], ["a/up", "../d"],
+    // l/.. is d for the kernel and the folder of l as text.
+    ["l", "d/e"], ["k", "l/../t"], ["deep", "chain/../l"],
+  ];
+  for (const [name, target] of links) symlinkSync(target, join(dir, name));
+  for (const path of ["a/b/f", "relative/f", "absolute/b/f", "chain/f", "a/up/e/g", "l/g", "k", "l/../t"]) {
+    assert.equal(loaderPath(`${dir}/${path}`), realpathSync(`${dir}/${path}`), path);
+  }
+  // Nothing there; and a link that the kernel cannot follow, although its text leads somewhere.
+  for (const path of ["none", "deep/g"]) {
+    for (const real of [loaderPath, realpathSync]) assert.throws(() => real(join(dir, path)), { code: "ENOENT" }, path);
+  }
+});

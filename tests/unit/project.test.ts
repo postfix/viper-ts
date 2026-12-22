@@ -1399,8 +1399,8 @@ test("a target that exists and cannot be named is not inside the project", LIMIT
   await assert.rejects(project.target("k.ts", "g"), rejected("PATH_NOT_ALLOWED", /leads outside/));
 });
 
-test("only compiler.ts asks for a real path without the C library, to compare it with Node's loader", () => {
+test("nothing in src/frontend asks for a real path without the C library", () => {
   const sources = new URL("../../src/frontend/", import.meta.url);
   const plain = readdirSync(sources).filter((name) => /\brealpathSync\(/.test(readFileSync(new URL(name, sources), "utf8")));
-  assert.deepEqual(plain, ["compiler.ts"]);
+  assert.deepEqual(plain, []);
 });
