@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BundleError, readBundle, writeBundle, type BundleContents } from "../../src/evidence/bundle.ts";
+import {
+  BundleError, filesBelow, pathsProblem, readBundle, writeBundle, type BundleContents, type Links, type SnapshotContents,
+} from "../../src/evidence/bundle.ts";
 import { fileListDigest, sha256 } from "../../src/hash.ts";
 
 const root = mkdtempSync(join(tmpdir(), "viper-ts-bundle-"));
@@ -537,4 +539,79 @@ test("readBundle accepts linked files and packages with the bytes of their targe
     [["src/a.ts", "src/b.ts"], ["node_modules/p", "store/p"], ["node_modules/self", "."]],
   );
   assert.equal((await readBundle(out)).source.size, 6);
+});
+
+// Design "Limits", "Paths in a bundle".
+const empty = sha256("");
+function withPaths(paths: Partial<Omit<SnapshotContents, "projectPath">>, projectPath = "."): BundleContents {
+  const input = contents();
+  input.source = { projectPath, files: [], links: [], unreadFiles: [], unreadFolders: [], ...paths };
+  input.receipt.inputs.projectPath = projectPath;
+  return input;
+}
+
+// The same path of `count` parts, made different by its first one.
+const deep = (first: string, count: number) => [first, ...Array.from({ length: count - 1 }, () => "a")].join("/");
+
+test("writeBundle and readBundle accept paths exactly at the limits and refuse one over", async () => {
+  // 500 links of 500 parts on each side, 250 unread files and 250 unread folders of 1,000 parts: 1,000,000.
+  const parts = {
+    links: Array.from({ length: 500 }, (_, i) => ({ path: deep(`l${i}`, 500), target: deep(`t${i}`, 500) })),
+    unreadFiles: Array.from({ length: 250 }, (_, i) => deep(`f${i}`, 1000)),
+    unreadFolders: Array.from({ length: 250 }, (_, i) => deep(`d${i}`, 1000)),
+  };
+  const long = "é".repeat(2048);
+  const at: [string, BundleContents][] = [
+    ["1,000,000 parts", withPaths(parts)],
+    ["4,096 bytes", withPaths({ unreadFiles: [long], unreadFolders: [`${long.slice(1)}/b`], links: [{ path: long, target: long }] })],
+    ["a projectPath of 100 parts", withPaths({}, deep("p", 100))],
+  ];
+  const one = { links: [{ path: "x", target: "." }] };
+  const over: [string, BundleContents][] = [
+    ["parts of an unread file", withPaths({ ...parts, unreadFiles: [...parts.unreadFiles, "x"] })],
+    ["parts of a link", withPaths({ ...parts, links: [...parts.links, ...one.links] })],
+    ["a long unread file", withPaths({ unreadFiles: [`${long}b`] })],
+    ["a long unread folder", withPaths({ unreadFolders: [`${long}b`] })],
+    ["a long link path", withPaths({ links: [{ path: `${long}b`, target: "x" }] })],
+    ["a long link target", withPaths({ links: [{ path: "x", target: `${long}b` }] })],
+    ["a projectPath of 101 parts", withPaths({}, deep("p", 101))],
+  ];
+  for (const [name, input] of at) {
+    const out = join(folder(), "run");
+    await writeBundle(out, input);
+    assert.equal((await readBundle(out)).links?.links.length, input.source!.links.length, name);
+  }
+  for (const [name, input] of over) {
+    const parent = folder();
+    await assert.rejects(writeBundle(join(parent, "run"), input), code("EVIDENCE_WRITE_FAILED"), name);
+    assert.deepEqual(listing(parent), [], name);
+  }
+  // The same paths in a bundle from another person.
+  for (const [name, input] of over) {
+    const { links, unreadFiles, unreadFolders, projectPath } = input.source!;
+    const out = await forged((receipt, saved) => {
+      receipt.inputs.projectPath = projectPath;
+      Object.assign(saved, { links, unreadFiles, unreadFolders });
+    });
+    await assert.rejects(readBundle(out), (error) => code("bundle")(error) && /limit/.test((error as Error).message), name);
+  }
+});
+
+// Writing 100,000 files takes minutes on a busy machine, so the count at the limit is checked without them.
+test("a bundle holds at most 100,000 saved files, and the writer and the listing stop there", async () => {
+  const files = Array.from({ length: 100_000 }, (_, i) => `f${i}`);
+  const none: Links = { schemaVersion: 1, links: [], unreadFiles: [], unreadFolders: [] };
+  assert.equal(pathsProblem(".", files, none), undefined);
+  assert.match(pathsProblem(".", [...files, "one"], none)!, /limit/);
+
+  const parent = folder();
+  const over = [...files, "one"].map((path) => ({ path, bytes: new Uint8Array(0), sha256: empty }));
+  await assert.rejects(writeBundle(join(parent, "run"), withPaths({ files: over })), code("EVIDENCE_WRITE_FAILED"));
+  assert.deepEqual(listing(parent), []);
+
+  const out = join(parent, "run");
+  await writeBundle(out, contents());
+  const count = (await filesBelow(out)).size;
+  assert.equal((await filesBelow(out, count)).size, count);
+  await assert.rejects(filesBelow(out, count - 1), code("bundle"));
 });

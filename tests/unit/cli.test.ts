@@ -627,6 +627,33 @@ ${JAVA.slice(JAVA.indexOf("\n") + 1)}}
   assert.deepEqual(readdirSync(s.at("tmp")), []);
 });
 
+// Sends the process SIGTERM when it reads the first saved file of a bundle, so that the rest is read under it.
+const SIGNAL_AT_SOURCE = `const fs = require("node:fs");
+const read = fs.promises.readFile;
+let sent = false;
+fs.promises.readFile = (path, ...rest) => {
+  if (!sent && String(path).endsWith(".saved")) {
+    sent = true;
+    process.stderr.write("SIGNALLED\\n");
+    process.kill(process.pid, "SIGTERM");
+  }
+  return read(path, ...rest);
+};
+require("node:module").syncBuiltinESMExports();
+`;
+
+test("SIGTERM while reproduce reads a bundle gives exit code 143, no output, and leaves nothing", LIMIT, async (t) => {
+  const s = setup(t, {}, JAVA);
+  const root = program(s, {}, JAVA);
+  project(s);
+  await output(VERIFY, s.env, root, s.dir);
+  const hook = s.write("signal.cjs", SIGNAL_AT_SOURCE);
+  const { exitCode, stdout, stderr } = await start(["reproduce", "--bundle", "out"], s.env, root, s.dir, ["--require", hook]).ended;
+  assert.match(stderr, /SIGNALLED/);
+  assert.deepEqual([exitCode, stdout], [143, ""], stderr);
+  assert.deepEqual(readdirSync(s.at("tmp")), []);
+});
+
 test("reproduce loads nothing of an altered TypeScript package", { timeout: 600_000 }, async (t) => {
   const s = setup(t, {}, JAVA);
   const root = program(s, {}, JAVA);
