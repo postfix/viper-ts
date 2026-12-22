@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, beforeEach, mock, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { run } from "../../src/process.ts";
 
 // No time limit and no drain time of run() passes unless a test says so with tick().
@@ -318,4 +319,29 @@ test("saveAndCleanEnvironment keeps the host values and removes everything else"
 
 test("saveAndCleanEnvironment leaves out what the host does not have", () => {
   assert.deepEqual(clean({ HOME: "/h" }), { host: { HOME: "/h" }, env: cleaned });
+});
+
+test("leave() kills the programs that still run, and ends with the given exit code", async () => {
+  const seen = join(folder, "left");
+  const script = `
+    import { existsSync } from "node:fs";
+    import { leave, run } from ${JSON.stringify(new URL("../../src/process.ts", import.meta.url).href)};
+    void run({ program: "/bin/sh", args: ["-c", "echo $$ > ${seen}.tmp; mv ${seen}.tmp ${seen}; exec sleep 600"],
+      cwd: "/", timeoutMs: 600_000, maxOutputBytes: 1 });
+    while (!existsSync(${JSON.stringify(seen)})) await new Promise((done) => setTimeout(done, 20));
+    leave(7);
+  `;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], { ...guard, encoding: "utf8" });
+  const pid = Number(readFileSync(seen, "utf8"));
+  started.push(pid);
+  assert.deepEqual([child.status, child.signal, child.stderr], [7, null, ""]);
+  await gone([pid]);
+});
+
+test("nothing in src ends the process with process.exit()", () => {
+  // In Node 24 it can hang: it waits for V8's background threads, and one can wait for the main thread.
+  const src = fileURLToPath(new URL("../../src/", import.meta.url));
+  const calls = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((name) =>
+    name.endsWith(".ts") && readFileSync(join(src, name), "utf8").includes("process.exit("));
+  assert.deepEqual(calls, []);
 });
