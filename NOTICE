@@ -8,6 +8,7 @@ License, version 2.0 (see runner/LICENSE), and keep their notices.
   runner/src/main/scala/viperts/runner/SiliconRun.scala
     from src/main/scala/viper/gobra/backend/Silicon.scala
   semantics/bigint.vpr
+  tests/backend/fixtures/bigint-division.vpr
     from src/main/scala/viper/gobra/translator/encodings/IntEncoding.scala
 
 The released runner JAR, viper-ts-runner.jar, also contains Silicon and Silver
