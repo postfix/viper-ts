@@ -54,7 +54,7 @@ This audit lists the parts of [Gobra](https://github.com/viperproject/gobra) tha
 **Tests:**
 
 *   `tests/backend/fixtures/bigint-division.vpr` claims the results for `-7 / 2`, `7 / -2`, `-7 % 2` and `7 % -2`, and has one false claim. These are the two sign combinations with different signs.
-*   `tests/backend/rules.test.ts` (design, M0; not written when this audit was made) runs that file and compares all four sign combinations and exact division with Node.
+*   `tests/backend/rules.test.ts` runs that file and compares all four sign combinations and exact division with Node.
 *   The rules are not enabled until those tests pass.
 
 ## Rejected
