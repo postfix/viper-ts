@@ -1,0 +1,205 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { Outcome, RunnerError, RunnerRun } from "../../src/backend/runner.ts";
+import type { Value } from "../../src/evidence/receipt.ts";
+import type { BinaryOperator, Expression, FunctionIr, Statement, ValueType, Variable } from "../../src/lower/ir.ts";
+import { candidates, checkWitnesses, findInput, readWitnesses, WitnessError } from "../../src/evidence/witness.ts";
+
+const span = { file: "src/f.ts", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
+const lit = (value: bigint | boolean): Expression => ({ kind: "literal", value, type: typeof value === "bigint" ? "bigint" : "boolean", span });
+const parameter = (index: number, type: ValueType = "bigint"): Variable => ({ kind: "parameter", index, name: `p${index}`, type });
+const read = (v: Variable): Expression => ({ kind: "variable", variable: v, type: v.type, span });
+const bin = (operator: BinaryOperator, left: Expression, right: Expression): Expression => ({
+  kind: "binary", operator, left, right, span, type: ["+", "-", "*", "/", "%"].includes(operator) ? "bigint" : "boolean",
+});
+const minus = (operand: Expression): Expression => ({ kind: "unary", operator: "-", operand, type: "bigint", span });
+const X = read(parameter(0));
+
+function func(types: ValueType[], extra: { requires?: Expression[]; ensures?: Expression[]; body?: Statement[] } = {}): FunctionIr {
+  const clauses = (list: string, expressions: Expression[] = []) =>
+    expressions.map((expression, i) => ({ id: `${list}[${i}]`, expression, span }));
+  return {
+    name: "f", span, parameters: types.map((type, i) => parameter(i, type)), locals: [], returnType: "bigint",
+    requires: clauses("requires", extra.requires), ensures: clauses("ensures", extra.ensures), body: extra.body ?? [],
+  };
+}
+
+const big = (value: bigint): Value => ({ type: "bigint", value: String(value) });
+const bool = (value: boolean): Value => ({ type: "boolean", value });
+const plain = (input: Value[]) => input.map((v) => (v.type === "bigint" ? BigInt(v.value) : v.value));
+const all = (fn: FunctionIr) => [...candidates(fn)].map(plain);
+
+const FIXED = [0n, 1n, -1n, 2n, -2n, 2n ** 31n, -(2n ** 31n), 2n ** 53n, -(2n ** 53n), 2n ** 64n, -(2n ** 64n)];
+
+test("one bigint parameter: the fixed values in their order", () => {
+  assert.deepEqual(all(func(["bigint"])), FIXED.map((v) => [v]));
+});
+
+test("literals come first: requires, ensures, body, each from left to right with its neighbours", () => {
+  const body: Statement[] = [
+    { kind: "assign", variable: { kind: "local", index: 1, name: "y", type: "bigint" }, value: lit(400n), span },
+    {
+      kind: "if", span, condition: bin(">", X, lit(500n)),
+      thenBody: [{ kind: "return", value: bin("-", X, lit(600n)), span }],
+      elseBody: [{ kind: "return", value: { kind: "conditional", condition: lit(true), whenTrue: lit(700n), whenFalse: lit(800n), type: "bigint", span }, span }],
+    },
+    { kind: "return", value: lit(900n), span },
+  ];
+  const fn = func(["bigint"], {
+    requires: [bin(">", bin("+", lit(100n), X), minus(lit(200n))), bin(">", X, lit(101n))],
+    // The minus of a subtraction does not belong to the literal; a repeated value is kept once.
+    ensures: [bin("===", minus(minus(lit(300n))), lit(2n))],
+    body,
+  });
+  const literals = [100n, 99n, 101n, -200n, -201n, -199n, 102n, -300n, -301n, -299n, 2n, 1n, 3n,
+    ...[400n, 500n, 600n, 700n, 800n, 900n].flatMap((n) => [n, n - 1n, n + 1n])];
+  // minus(minus(300)): the inner minus belongs to the literal, the outer one does not.
+  const got = all(fn).map(([v]) => v);
+  assert.deepEqual(got, [...literals, ...FIXED.filter((v) => !literals.includes(v))]);
+});
+
+test("a boolean parameter is true then false, and boolean literals add nothing", () => {
+  assert.deepEqual(all(func(["boolean", "boolean"], { requires: [lit(false)] })),
+    [[true, true], [true, false], [false, true], [false, false]]);
+  assert.deepEqual(all(func([])), [[]]);
+});
+
+test("combinations go by the sum of the positions, then by the first parameter's position", () => {
+  const types: ValueType[] = ["bigint", "boolean", "bigint"];
+  const lists = [FIXED, [true, false], FIXED];
+  const every: number[][] = [];
+  for (let a = 0; a < 11; a++) for (let b = 0; b < 2; b++) for (let c = 0; c < 11; c++) every.push([a, b, c]);
+  const sum = (p: number[]) => p[0]! + p[1]! + p[2]!;
+  every.sort((p, q) => sum(p) - sum(q) || p[0]! - q[0]! || p[1]! - q[1]! || p[2]! - q[2]!);
+  assert.deepEqual(all(func(types)), every.map((p) => p.map((position, i) => lists[i]![position])));
+});
+
+test("no more than 1,000 combinations, with eight parameters and with thousands", () => {
+  const eight = all(func(Array<ValueType>(8).fill("bigint")));
+  assert.equal(eight.length, 1000);
+  assert.equal(new Set(eight.map(String)).size, 1000);
+  assert.deepEqual(eight[0], Array(8).fill(0n));
+  assert.deepEqual(eight[1], [0n, 0n, 0n, 0n, 0n, 0n, 0n, 1n]);
+  assert.deepEqual(eight[8], [1n, 0n, 0n, 0n, 0n, 0n, 0n, 0n]);
+  assert.equal(all(func(Array<ValueType>(20_000).fill("boolean"))).length, 1000);
+});
+
+const MODEL = ["v0_x"];
+const error = (kind: string, value?: string): RunnerError => ({
+  kind, reason: null, member: "m_f", start: null, end: null, message: kind,
+  ...(value !== undefined && { counterexample: { v0_x: value } }),
+});
+
+// The stand-in runner: a chosen result for the precondition program.
+function runner(outcome: Outcome, errors: RunnerError[] = [], checkedMembers = ["m_f"]) {
+  const run: RunnerRun = {
+    outcome,
+    result: { schemaVersion: 1, outcome, siliconVersion: "1", options: [], checkedMembers, errors, elapsedMs: 1 },
+    resultBytes: null, failure: null, exitCode: 0, elapsedMs: 1, budget: 60, options: [], log: Buffer.alloc(0),
+  };
+  const program = { run, members: ["m_f"] };
+  const calls = { count: 0 };
+  return { calls, program, run: () => { calls.count += 1; return Promise.resolve(program); } };
+}
+
+const above = (n: bigint) => func(["bigint"], { requires: [bin(">", X, lit(n))] });
+// No candidate satisfies x * x === 1000000.
+const square = func(["bigint"], { requires: [bin("===", bin("*", X, X), bin("*", lit(31n), lit(37n)))] });
+
+test("a user witness comes first, and one that does not satisfy is skipped", async () => {
+  const none = runner("success");
+  const got = await findInput(above(5n), [[big(1n)], [big(77n)], [big(88n)]], MODEL, none.run);
+  assert.deepEqual(got, { nonVacuity: { method: "user", status: "witness_found", witness: [big(77n)], limitReached: false }, proveMain: true });
+  assert.equal(none.calls.count, 0);
+});
+
+test("otherwise the first candidate that satisfies the preconditions", async () => {
+  const none = runner("success");
+  const got = await findInput(above(5n), [[big(1n)]], MODEL, none.run);
+  assert.deepEqual(got, { nonVacuity: { method: "candidate", status: "witness_found", witness: [big(6n)], limitReached: false }, proveMain: true });
+  assert.equal(none.calls.count, 0);
+});
+
+test("Silicon's counterexamples count only when they satisfy the preconditions", async () => {
+  const silicon = runner("verification_failure", [
+    error("assert.failed", "5"), error("application.precondition"), error("assert.failed", "x@1"), error("assert.failed", "1000"),
+  ]);
+  const fn = func(["bigint"], { requires: [bin("===", bin("*", X, X), bin("*", lit(1000n), lit(1000n)))] });
+  const exact = func(["bigint"], { requires: [bin("===", X, bin("*", lit(1000n), lit(1000n)))] });
+  // The literal 1000 is a candidate that satisfies the first, so the program does not run.
+  assert.equal((await findInput(fn, [], MODEL, silicon.run)).nonVacuity.method, "candidate");
+  const hit = runner("verification_failure", [error("assert.failed", "5"), error("assert.failed", "1000000")]);
+  assert.deepEqual(await findInput(exact, [], MODEL, hit.run), {
+    nonVacuity: { method: "silicon", status: "witness_found", witness: [big(1_000_000n)], limitReached: false },
+    precondition: hit.program, proveMain: true,
+  });
+  assert.equal(hit.calls.count, 1);
+  assert.deepEqual(await findInput(exact, [], MODEL, silicon.run), {
+    nonVacuity: { method: "none", status: "unknown", limitReached: false }, precondition: silicon.program, proveMain: true,
+  });
+});
+
+test("only Silicon can say that no input exists", async () => {
+  const proved = runner("success");
+  assert.deepEqual(await findInput(square, [], MODEL, proved.run), {
+    nonVacuity: { method: "silicon", status: "impossible", limitReached: false }, precondition: proved.program, proveMain: false,
+  });
+  for (const outcome of ["timeout", "out_of_memory"] as const) {
+    const limited = runner(outcome);
+    assert.deepEqual(await findInput(square, [], MODEL, limited.run), {
+      nonVacuity: { method: "none", status: "unknown", limitReached: false }, precondition: limited.program, proveMain: true,
+    });
+  }
+});
+
+test("a tool error in the precondition program ends the target", async () => {
+  for (const broken of [runner("internal_error"), runner("input_error"), runner("success", [], []),
+    runner("verification_failure", [error("exceptional.error", "1000000")])]) {
+    assert.deepEqual(await findInput(square, [], MODEL, broken.run), {
+      nonVacuity: { method: "none", status: "unknown", limitReached: false }, precondition: broken.program, proveMain: false,
+    });
+  }
+});
+
+test("limitReached says that 1,000 candidates were tried", async () => {
+  const fn = func(Array<ValueType>(8).fill("bigint"), { requires: [lit(false)] });
+  const got = await findInput(fn, [], [], runner("timeout").run);
+  assert.equal(got.nonVacuity.limitReached, true);
+});
+
+const file = (targets: unknown, top: object = {}) => Buffer.from(JSON.stringify({ schemaVersion: 1, targets, ...top }));
+const CONTRACTS = [{ file: "src/a.ts", symbol: "f" }, { file: "src/a.ts", symbol: "g" }, { file: "src/b.ts", symbol: "f" }];
+const entry = (symbol: string, inputs: unknown[] = [], name = "src/a.ts") => ({ file: name, symbol, inputs });
+const refused = (reasonCode: string) => (e: unknown) => e instanceof WitnessError && e.reasonCode === reasonCode;
+
+test("the witness file gives each target its inputs, in contract order", async () => {
+  const got = await readWitnesses(file([entry("f", [[big(-7n)]], "src/b.ts"), entry("g", [[bool(true), big(0n)], []])]), CONTRACTS);
+  assert.deepEqual(got, [[], [[bool(true), big(0n)], []], [[big(-7n)]]]);
+  assert.deepEqual(await readWitnesses(file([]), CONTRACTS), [[], [], []]);
+});
+
+test("a witness file that breaks its format is refused", async () => {
+  const bad = [
+    Buffer.from("{"), Buffer.from('{"schemaVersion":1,"targets":[],"targets":[]}'), Buffer.from('\uFEFF{"schemaVersion":1,"targets":[]}'),
+    Buffer.from([0x22, 0xff, 0x22]), file([], { schemaVersion: 2 }), file([], { other: 1 }), file(undefined),
+    file([{ file: "src/a.ts", symbol: "f" }]), file([{ ...entry("f"), other: 1 }]), file([entry("f", [], "./src/a.ts")]),
+    file([entry("h")]), file([entry("f", [], "src/c.ts")]), file([entry("f"), entry("f")]),
+    file([entry("f", [{}])]), file([entry("f", [[5]])]), file([entry("f", [[{ type: "number", value: "1" }]])]),
+    ...["1.0", "-0", "007", "0x1", "", " 1"].map((value) => file([entry("f", [[{ type: "bigint", value }]])])),
+    file([entry("f", [[{ type: "bigint", value: 1 }]])]), file([entry("f", [[{ type: "boolean", value: "true" }]])]),
+    file([entry("f", [[{ type: "bigint", value: "1", other: 1 }]])]),
+  ];
+  for (const [i, bytes] of bad.entries()) {
+    await assert.rejects(readWitnesses(bytes, CONTRACTS), refused("INVALID_WITNESS_FILE"), `case ${i}`);
+  }
+  await assert.rejects(readWitnesses(Buffer.alloc((1 << 20) + 1, " "), CONTRACTS), refused("INPUT_TOO_LARGE"));
+});
+
+test("values are checked against the parameters of one target", () => {
+  const types = [parameter(0), parameter(1, "boolean")];
+  assert.equal(checkWitnesses([], types), null);
+  assert.equal(checkWitnesses([[big(1n), bool(true)], [big(2n), bool(false)]], types), null);
+  assert.match(checkWitnesses([[big(1n)]], types)!, /inputs\[0\]/);
+  assert.match(checkWitnesses([[big(1n), bool(true), bool(true)]], types)!, /inputs\[0\]/);
+  assert.match(checkWitnesses([[big(1n), bool(true)], [bool(true), bool(true)]], types)!, /inputs\[1\]/);
+});
