@@ -33,6 +33,8 @@ object Main {
 
   private def verify(input: Path, config: Path, output: Path): Unit = {
     val start = System.nanoTime()
+    // A run that ends early must not leave an older result behind. A device such as /dev/full stays.
+    if (Files.isRegularFile(output)) Files.delete(output)
     var options = Seq.empty[String]
     def write(report: SiliconRun.Report): Unit = {
       val elapsedMs = (System.nanoTime() - start) / 1000000

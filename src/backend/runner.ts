@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { loadSchema, parseJson } from "../json.ts";
 import { run, type RunResult } from "../process.ts";
 
@@ -69,7 +70,16 @@ interface ResultFile {
   problem: string | null;
 }
 
-async function readResult(path: string): Promise<ResultFile> {
+// What the schema cannot say. A runner that failed before it read the options lists none.
+function contradiction(result: RunnerResult, sent: string[]): string | null {
+  const { outcome, errors, options } = result;
+  if (outcome !== "internal_error" && !isDeepStrictEqual(options, sent)) return "The result lists other options";
+  if (outcome === "success" && errors.length > 0) return "The result reports success with errors";
+  if (outcome === "verification_failure" && errors.length === 0) return "The result reports a failure without errors";
+  return null;
+}
+
+async function readResult(path: string, options: string[]): Promise<ResultFile> {
   const maxBytes = 64 * MiB;
   let bytes: Buffer | null = null;
   try {
@@ -77,7 +87,8 @@ async function readResult(path: string): Promise<ResultFile> {
     if ((await stat(path)).size > maxBytes) throw new Error(`The result file is larger than ${maxBytes} bytes`);
     bytes = await readFile(path);
     const result = parseJson<RunnerResult>(bytes, { maxBytes, validate: loadSchema("runner-result") });
-    return { bytes, result, problem: null };
+    const problem = contradiction(result, options);
+    return { bytes, result: problem === null ? result : null, problem };
   } catch (error) {
     return { bytes, result: null, problem: (error as Error).message };
   }
@@ -140,7 +151,7 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
         exitCode: null, elapsedMs: Math.round(performance.now() - started), budget, options, log: Buffer.alloc(0),
       };
     }
-    const file = await readResult(output);
+    const file = await readResult(output, options);
     return {
       ...judge(ran, file),
       resultBytes: file.bytes,

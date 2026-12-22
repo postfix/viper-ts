@@ -12,12 +12,16 @@
         "additionalProperties": false,
         "required": ["path", "target"],
         "properties": {
-          "path": { "type": "string", "minLength": 1 },
-          "target": { "type": "string", "minLength": 1 }
+          "path": { "$ref": "#/definitions/pathOrBase" },
+          "target": { "$ref": "#/definitions/pathOrBase" }
         }
       }
     },
-    "unreadFiles": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-    "unreadFolders": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+    "unreadFiles": { "type": "array", "items": { "$ref": "#/definitions/path" } },
+    "unreadFolders": { "type": "array", "items": { "$ref": "#/definitions/pathOrBase" } }
+  },
+  "definitions": {
+    "path": { "type": "string", "pattern": "^(?![\\s\\S]*(^|/)\\.{0,2}(/|$))[^\\u0000\\n]*$" },
+    "pathOrBase": { "anyOf": [{ "const": "." }, { "$ref": "#/definitions/path" }] }
   }
 }

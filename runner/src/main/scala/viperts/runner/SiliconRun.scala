@@ -6,7 +6,7 @@
 //
 // Adapted from Gobra, src/main/scala/viper/gobra/backend/Silicon.scala,
 // commit baa53cceb32035d0edf36bad9f132a92a16d8d06. Changes for Viper-TS:
-// reads a .vpr file, collects the checked members, keeps every error.
+// reads a .vpr file, collects the checked members that have a body, keeps every error.
 
 package viperts.runner
 
@@ -20,7 +20,7 @@ import viper.silicon.reporting.SiliconException
 import viper.silver.ast
 import viper.silver.frontend.{ViperAstProvider, ViperFrontendAPI}
 import viper.silver.logger.ViperStdOutLogger
-import viper.silver.reporter.{EntityFailureMessage, EntitySuccessMessage, Message, NoopReporter, Reporter}
+import viper.silver.reporter.{Entity, EntityFailureMessage, EntitySuccessMessage, Message, NoopReporter, Reporter}
 import viper.silver.verifier._
 
 /** A failure of the runner or of a tool that Silver and Silicon do not describe themselves. */
@@ -40,7 +40,10 @@ object SiliconRun {
     provider.execute(Seq(input))
     provider.result match {
       case Success => verify(provider.translationResult, options)(write)
-      case Failure(errors) => write(Report(inputOutcome(errors), Nil, errors))
+      case Failure(errors) =>
+        // Silver reports nothing at all for a file that it cannot read.
+        val reported = if (errors.isEmpty) Seq(RunnerError(s"cannot read the input file $input")) else errors
+        write(Report(inputOutcome(reported), Nil, reported))
     }
   }
 
@@ -56,8 +59,15 @@ object SiliconRun {
     val reporter = new Reporter {
       val name = "viperts"
       def report(message: Message): Unit = message match {
-        case m: EntitySuccessMessage => checked.add(m.concerning.name); ()
-        case m: EntityFailureMessage => checked.add(m.concerning.name); ()
+        case m: EntitySuccessMessage => add(m.concerning)
+        case m: EntityFailureMessage => add(m.concerning)
+        case _ =>
+      }
+
+      // Silicon also reports success for a member without a body, whose postcondition it only assumes.
+      private def add(member: Entity): Unit = member match {
+        case m: ast.Method if m.body.isDefined => checked.add(m.name); ()
+        case f: ast.Function if f.body.isDefined => checked.add(f.name); ()
         case _ =>
       }
     }
