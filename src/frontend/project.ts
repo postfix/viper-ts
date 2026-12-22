@@ -448,12 +448,14 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       throw new ProjectError("PATH_NOT_ALLOWED", `${file} leads outside the project`);
     }
     const missing = (why: string) => new ProjectError("TARGET_NOT_FOUND", `${file}: ${why}`);
-    const name = programName(await main.program.getSourceFileNames(), path);
+    // These questions are ours, not the compiler's: a refused path ends only this target.
+    const programFiles = await main.program.getSourceFileNames();
+    const name = snapshot.own(() => programName(programFiles, path));
     if (name === undefined) throw missing("not a file of the project");
     // A referenced project that lists the file compiles it, also when the main project lists it too.
     // The types and the module format can differ between the names of a file, so a referenced
     // project must list it under the name that the main project uses.
-    const real = files.realpath(path);
+    const real = snapshot.own(() => files.realpath(path));
     const listing = projects.slice(1).flatMap((project) => {
       const entries = (project.parsedCommandLine.fileNames as readonly string[])
         .filter((entry) => realOf(entry) === real);
@@ -483,7 +485,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }
     // Saved under the contract's name too, which the receipt records. The snapshot does not read
     // through a link to a file with another extension; then only the compiler's name has contents.
-    const unread = files.readFile(path) === undefined;
+    const unread = snapshot.own(() => files.readFile(path) === undefined);
     const held = unread ? name : path;
     snapshot.check();
     const contents = snapshot.contents();
@@ -519,7 +521,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     // The compiler writes CommonJS for such a file also under esnext and preserve.
     // The compiler reads the package.json next to its own name, which can be another one than that of
     // the real file. Either one refuses.
-    if (installed && [name, real].some((used) => packageType(used) === "commonjs")) {
+    if (installed && snapshot.own(() => [name, real].some((used) => packageType(used) === "commonjs"))) {
       throw refuse("UNSUPPORTED_COMPILER_OPTIONS", 'a file in node_modules with "type": "commonjs" is compiled to CommonJS');
     }
     const { outputFiles } = await own.program.getJavaScriptEmit([name]);

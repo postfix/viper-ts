@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1199,4 +1199,21 @@ test("a file of the compiler's library is named by its file name", LIMIT, async 
     assert.ok(messages.every((m) => !m.includes("typescript-linux-x64")), messages.join("\n"));
     return error.reasonCode === "TYPE_ERROR";
   });
+});
+
+test("an odd target gets its own reason and does not refuse the run", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ allowJs: true, outDir: "out" }, { files: ["a.ts", "src/j.js"] }),
+    "a.ts": f("f"),
+    "src/j.js": "export function f(x) { return x; }\n",
+  });
+  execFileSync("mkfifo", [p.at("p.ts")]);
+  p.link("k.ts", "src/j.js");
+  const project = await open(t, p.at("tsconfig.json"));
+  for (const [file, reasonCode] of [["p.ts", "TARGET_NOT_FOUND"], ["k.ts", "UNSUPPORTED_SYNTAX"], ["n\0.ts", "TARGET_NOT_FOUND"],
+    [`${"x".repeat(300)}.ts`, "TARGET_NOT_FOUND"]] as const) {
+    await assert.rejects(project.target(file, "f"), rejected(reasonCode), file);
+  }
+  await project.target("a.ts", "f");
+  project.snapshot.verifyUnchanged();
 });
