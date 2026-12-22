@@ -6,9 +6,11 @@ import { dirname, join, resolve } from "node:path";
 import { setImmediate as turn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { runRunner, type RunnerInput, type RunnerRun } from "./backend/runner.ts";
-import { decide, readMainProof, runDecision, statusOf, type ProgramRun } from "./decision.ts";
+import { decide, readMainProof, runDecision, statusOf, type Decision, type ProgramRun } from "./decision.ts";
 import { BundleError, writeBundle } from "./evidence/bundle.ts";
+import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import { exitCode, type Claim, type Diagnostic, type Receipt, type ReasonCode, type Replay, type SourcePosition, type Status, type TargetResult, type Value } from "./evidence/receipt.ts";
+import { replayTarget } from "./evidence/replay.ts";
 import { checkWitnesses, findInput, readWitnesses, WitnessError } from "./evidence/witness.ts";
 import { checkClauses, ContractError, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectRecord, type ProjectTarget } from "./frontend/project.ts";
@@ -19,8 +21,8 @@ import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
 import { isInterrupted, type HostEnvironment } from "./process.ts";
 import { emitPrecondition, emitProgram, viperName } from "./silver/emit.ts";
 import {
-  checkPlatform, checkTools, folderDigest, hostConfigPath, installedPrograms, loadHostConfig, loadLockFile,
-  requireTools, ToolError, toolchainUsed, type ToolchainUsed,
+  checkContainerEngine, checkPlatform, checkTools, folderDigest, hostConfigPath, installedPrograms, loadHostConfig, loadLockFile,
+  requireTools, ToolError, toolchainUsed, type ReplayReason, type ToolchainUsed,
 } from "./toolchain.ts";
 
 export interface VerifyOptions {
@@ -160,14 +162,32 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
   const found = await checkTools(lock, config);
   gathered.toolchain = toolchainUsed({ lock, tools: found, semanticsDigest });
   requireTools(found);
+  // Recorded also when nothing is replayed. It does not affect a proof.
+  const answer = await checkContainerEngine(config, options.host);
+  if ("engine" in answer) gathered.toolchain = toolchainUsed({ lock, tools: found, engine: answer.engine, semanticsDigest });
   const path = (name: string) => found.find((tool) => tool.name === name)!.path!;
   const tools: Tools = { javaPath: path("java"), runnerJarPath: path("runner"), z3Path: path("z3") };
-  return { lock, tools };
+  return { lock, tools, container: containerFor(answer, lock.replayImage) };
+}
+
+type Container = () => Promise<{ run: (request: ReplayRequest) => Promise<ReplayResult> } | { reason: ReplayReason }>;
+
+// Looks at the image and tries it only when the first replay needs it.
+function containerFor(answer: Awaited<ReturnType<typeof checkContainerEngine>>, image: string): Container {
+  let probed: Promise<ReplayReason | undefined> | undefined;
+  return async () => {
+    if ("reason" in answer) return answer;
+    const { engine } = answer;
+    // Replay never decides whether proofs can run.
+    probed ??= probeReplay(engine, image).catch((): ReplayReason => "test_run_failed");
+    const reason = await probed;
+    return reason === undefined ? { run: (request) => replayInContainer(engine, image, request) } : { reason };
+  };
 }
 
 async function steps(options: VerifyOptions, work: string, gathered: Gathered): Promise<void> {
   const { files, targets } = gathered;
-  const { lock, tools } = await checkToolchain(options, gathered);
+  const { lock, tools, container } = await checkToolchain(options, gathered);
 
   const contractBytes = await readInput(options.contracts, "INVALID_CONTRACT");
   files.set("contracts.json", contractBytes);
@@ -197,7 +217,7 @@ async function steps(options: VerifyOptions, work: string, gathered: Gathered): 
     const parse = async () => (parsed ??= await project.analyze(() => parseClauses(clauses, compiler)));
     for (const [index, contract] of contracts.entries()) {
       const userInputs = witnesses[index]!;
-      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, userInputs, parse });
+      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, userInputs, container, parse });
     }
     // After the last target, so that a change during any of them is seen.
     project.snapshot.verifyUnchanged();
@@ -295,6 +315,7 @@ interface TargetRun {
   index: number;
   contract: TargetContract;
   userInputs: Value[][];
+  container: Container;
   parse: () => Promise<Map<Clause, ParsedClause>>;
 }
 
@@ -315,7 +336,7 @@ const spanned = (relativePath: string, symbol: string, sourceSha256: string, spa
   byteSpan: { start: span.startByte, end: span.endByte },
 });
 
-async function verifyTarget({ options, project, tools, work, files, index, contract, userInputs, parse }: TargetRun): Promise<TargetResult> {
+async function verifyTarget({ options, project, tools, work, files, index, contract, userInputs, container, parse }: TargetRun): Promise<TargetResult> {
   const { file, symbol } = contract;
   let found: ProjectTarget;
   try {
@@ -373,8 +394,9 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     return { run, members };
   };
 
+  const viperNames = ir.parameters.map(viperName);
   const precondition = emitPrecondition(ir);
-  const search = await findInput(ir, userInputs, ir.parameters.map(viperName), () =>
+  const search = await findInput(ir, userInputs, viperNames, () =>
     prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", precondition.text, precondition.members));
   const facts = {
     method,
@@ -385,20 +407,45 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     nonVacuity: search.nonVacuity,
     precondition: search.precondition,
   };
+  save("program.vpr", Buffer.from(program.text));
+  const ended = (decision: Decision): TargetResult => {
+    save("obligations.json", json({ schemaVersion: 1, obligations: decision.obligations }));
+    const { status, reasonCode, diagnostics } = decision;
+    return { target, status, reasonCode, diagnostics, claim, obligations: decision.obligations, nonVacuity: search.nonVacuity };
+  };
+  if (!search.proveMain) return ended(decide(facts));
 
-  const main: ProgramRun = await prove("program.vpr", "runner-result.json", "log.txt", program.text, program.members);
+  const main = await prove("program.vpr", "runner-result.json", "log.txt", program.text, program.members);
   const proof = readMainProof(main, obligations);
-  const replay: Replay = { status: "not_needed" };
+  let replay: Replay = { status: "not_needed" };
+  const problems: Diagnostic[] = [];
+  if (proof.replayDue) {
+    const available = await container();
+    const replayFolder = join(folder, "replay");
+    await mkdir(replayFolder);
+    const report = await replayTarget({
+      fn: ir,
+      target: found,
+      counterexamples: proof.counterexamples,
+      viperNames,
+      witness: search.nonVacuity.witness,
+      userInputs,
+      folder: replayFolder,
+      compiler: options.compiler,
+      ...("run" in available && { run: available.run }),
+    });
+    replay = report.replay;
+    if (report.record) save("replay.json", json(report.record));
+    if (report.problem !== undefined) {
+      const why = "reason" in available ? ` (${available.reason})` : "";
+      problems.push({ message: report.problem + why, span: null });
+    }
+  }
   const decision = decide({ ...facts, main, replay });
-  save("obligations.json", json({ schemaVersion: 1, obligations: decision.obligations }));
   const { run } = main;
   return {
-    target,
-    status: decision.status,
-    reasonCode: decision.reasonCode,
-    diagnostics: decision.diagnostics,
-    claim,
-    obligations: decision.obligations,
+    ...ended(decision),
+    diagnostics: [...decision.diagnostics, ...problems],
     backend: {
       selectedMembers: program.members,
       observedMembers: run.result?.checkedMembers ?? [],
@@ -409,7 +456,6 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
       logDigests: [sha256(run.log)],
       options: run.options,
     },
-    nonVacuity: search.nonVacuity,
     replay,
   };
 }

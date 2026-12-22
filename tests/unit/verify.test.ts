@@ -307,3 +307,92 @@ test("witness values are judged for each target, after its clauses", LIMIT, asyn
   assert.match(receipt!.targets[1]!.diagnostics[0]!.message, /needs a bigint for x/);
   assert.ok(bundle!.files.has("witnesses.json"));
 });
+
+// An error at each postcondition, at the position that Silicon gives: without the outermost parentheses.
+const refuseEnsures = (program: string): RunnerError[] => program.split("\n").flatMap((line, n) => (line.startsWith("  ensures (")
+  ? [{
+      kind: "postcondition.violated", reason: "assertion.false", member: "m_abs", message: "",
+      start: { line: n + 1, column: line.indexOf("(") + 2 }, end: { line: n + 1, column: line.length },
+    }]
+  : []));
+const refusing = standIn((program) => (program.includes("assert false") ? {} : { errors: refuseEnsures(program) }));
+
+// A container program that runs the module of the work folder with this process's Node.
+const ENGINE = `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === "--version") console.log("podman version 5.0.0");
+if (args[0] === "run") {
+  const folder = args.find((one) => one.startsWith("--mount=")).match(/src=([^,]+)/)[1];
+  const request = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  import(folder + "/module.mjs").then((module) => request.inputs.forEach((input, index) => {
+    const value = module[request.export](...input.map((one) => (one.type === "bigint" ? BigInt(one.value) : one.value)));
+    console.log(JSON.stringify({ index, returned: { type: typeof value, value: typeof value === "bigint" ? String(value) : value } }));
+  }));
+}
+`;
+
+function withEngine(t: TestContext, targets: Target[] = [{ ensures: ["result > 0n"] }]) {
+  const s = setup(t, { targets });
+  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+  writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", ENGINE, 0o755), containerEngine: "podman" }));
+  return s;
+}
+
+test("impossible preconditions give VACUOUS_CONTRACT without a main proof", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ requires: ["x > 0n", "x < 0n"] }] });
+  const runner = standIn((program) => (program.includes("assert false") ? { outcome: "success" } : {}));
+  const { output, exitCode, receipt, bundle } = await run({ ...s.options, runner });
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [2, "INPUT_ERROR", "VACUOUS_CONTRACT"]);
+  const [target] = receipt!.targets;
+  assert.deepEqual([target!.nonVacuity!.method, target!.nonVacuity!.status, target!.backend, target!.replay], ["silicon", "impossible", undefined, undefined]);
+  assert.deepEqual(target!.obligations.map((o) => o.state), ["NOT_RUN"]);
+  assert.deepEqual([...bundle!.files.keys()].filter((path) => path.startsWith("targets/")).sort(), [
+    "targets/0/obligations.json", "targets/0/precondition-log.txt", "targets/0/precondition-result.json",
+    "targets/0/precondition.vpr", "targets/0/program.vpr",
+  ]);
+});
+
+test("a precondition program that fails ends the target; one that runs out of time does not", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ requires: ["x * x === 2n"] }] });
+  const when = (outcome: Outcome) => standIn((program) => (program.includes("assert false") ? { outcome } : {}));
+  const failed = await run({ ...s.options, runner: when("internal_error") });
+  assert.deepEqual([failed.exitCode, failed.output.reasonCode], [3, "RUNNER_FAILED"]);
+  assert.equal(failed.receipt!.targets[0]!.backend, undefined);
+  const slow = await run({ ...s.options, out: s.at("out/slow"), runner: when("timeout") });
+  assert.deepEqual([slow.exitCode, slow.output.reasonCode], [2, "PRECONDITION_INHABITATION_UNKNOWN"]);
+  const [target] = slow.receipt!.targets;
+  assert.deepEqual([target!.nonVacuity!.status, target!.backend!.decision, target!.replay], ["unknown", "success", { status: "not_needed" }]);
+});
+
+test("a rejected obligation without a container program is NOT_PROVED, with replay unavailable", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ ensures: ["result > 0n"] }] });
+  const { output, exitCode, receipt, bundle } = await run({ ...s.options, runner: refusing });
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [1, "NOT_PROVED", "OBLIGATION_REJECTED"]);
+  const [target] = receipt!.targets;
+  assert.deepEqual(target!.replay, { status: "unavailable" });
+  assert.match(target!.diagnostics[0]!.message, /container program.*not_configured/);
+  assert.deepEqual(target!.obligations.map((o) => o.state), ["REJECTED"]);
+  assert.ok(!bundle!.files.has("targets/0/replay.json"));
+});
+
+test("a failing input found by replay gives VIOLATION and replay.json", LIMIT, async (t) => {
+  const s = withEngine(t);
+  const { output, exitCode, receipt, bundle } = await run({ ...s.options, runner: refusing });
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [1, "VIOLATION", "POSTCONDITION_VIOLATED"], JSON.stringify(receipt!.targets[0]));
+  const { replay, diagnostics } = receipt!.targets[0]!;
+  assert.deepEqual([replay!.status, replay!.witness, replay!.clauseId], ["violation_found", [{ type: "bigint", value: "0" }], "ensures[0]"]);
+  assert.equal(replay!.executionIdentity!.image, realLock.replayImage);
+  assert.deepEqual(diagnostics, []);
+  const recorded = JSON.parse(bundle!.files.get("targets/0/replay.json")!.toString());
+  assert.equal(recorded.runs[0].violates, "ensures[0]");
+  assert.deepEqual(receipt!.toolchain.containerEngine, { name: "podman", version: "5.0.0" });
+});
+
+test("a main proof that runs out of time replays, and is INCONCLUSIVE without a violation", LIMIT, async (t) => {
+  const s = withEngine(t, [{}]);
+  const { output, exitCode, receipt } = await run({ ...s.options, runner: standIn(() => ({ outcome: "timeout" })) });
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [2, "INCONCLUSIVE", "TIMEOUT"]);
+  const [target] = receipt!.targets;
+  assert.deepEqual(target!.replay, { status: "no_violation_found" });
+  assert.deepEqual([target!.backend!.exitCode, target!.backend!.observedMembers], [null, []]);
+});
