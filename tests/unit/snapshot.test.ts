@@ -439,3 +439,34 @@ test('the saved paths give the compiler the same result again', async (t) => {
   rmSync(p.at('app'), { recursive: true });
   assert.deepEqual(await diagnostics(replay(base, saved) as FileSystemCallbacks), first);
 });
+
+test('refuses a line feed in any path it would record', (t) => {
+  const uses: [string, (p: ReturnType<typeof project>) => void][] = [
+    ['saved file', (p) => p.fs.readFile(p.at('app/a\nb.ts'))],
+    ['unread file', (p) => p.fs.fileExists(p.at('app/a\nb.ts'))],
+    ['unread folder', (p) => p.fs.directoryExists(p.at('app/a\nb'))],
+    ['listed name', (p) => p.fs.getAccessibleEntries(p.at('app'))],
+    ['link', (p) => p.fs.realpath(p.at('app/l\nk'))],
+    ['link target', (p) => p.fs.realpath(p.at('app/clean'))],
+  ];
+  for (const [name, use] of uses) {
+    const p = project(t, { 'app/a\nb.ts': '', 'app/a\nb/c': '', 'app/t.ts': '' });
+    p.link('app/l\nk', 't.ts');
+    p.link('app/clean', 'a\nb.ts');
+    p.snapshot.check();
+    use(p);
+    assert.throws(() => p.snapshot.check(), reason('INVALID_PROJECT'), name);
+    assert.throws(() => p.snapshot.verifyUnchanged(), reason('INVALID_PROJECT'), name);
+  }
+});
+
+test('refuses a line feed in the project path only when the path is recorded', (t) => {
+  const p = project(t, { 'package.json': '{}', 'x\ny/a.ts': '' });
+  const snapshot = new SourceSnapshot(p.at('x\ny'), LIB);
+  const fs = snapshot.callbacks as typeof p.fs;
+  fs.readFile(p.at('x\ny/a.ts'));
+  // The base folder is the project folder, so its own name is in no recorded path.
+  snapshot.check();
+  fs.readFile(p.at('package.json'));
+  assert.throws(() => snapshot.check(), reason('INVALID_PROJECT'));
+});

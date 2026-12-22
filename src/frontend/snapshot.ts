@@ -64,6 +64,11 @@ export class SourceSnapshot {
 
   check(): void {
     if (this.#failure) throw this.#failure;
+    // A line feed would make the text of a hash over several files ambiguous.
+    const { projectPath, files, links, unreadFiles, unreadFolders } = this.contents();
+    const recorded = [projectPath, ...files.map((file) => file.path), ...links.flatMap((link) => [link.path, link.target]), ...unreadFiles, ...unreadFolders];
+    const bad = recorded.find((path) => path.includes('\n'));
+    if (bad !== undefined) throw new SnapshotError('INVALID_PROJECT', `line feed in a path: ${JSON.stringify(bad)}`);
   }
 
   refusedPaths(): string[] {
