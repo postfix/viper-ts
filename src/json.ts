@@ -1,0 +1,100 @@
+import { readFileSync } from "node:fs";
+import { Ajv } from "ajv";
+
+export class JsonInputError extends Error {
+  readonly kind: "too_large" | "invalid_utf8" | "syntax" | "duplicate_key" | "schema";
+  constructor(kind: JsonInputError["kind"], message: string) {
+    super(message);
+    this.name = "JsonInputError";
+    this.kind = kind;
+  }
+}
+
+export interface ParseOptions {
+  maxBytes: number;
+  validate: (value: unknown) => string | null;
+}
+
+// ignoreBOM keeps a byte order mark in the text, so that JSON.parse refuses it.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+function read(bytes: Uint8Array, maxBytes: number): { text: string; value: unknown } {
+  if (bytes.length > maxBytes) {
+    throw new JsonInputError("too_large", `Input is larger than ${maxBytes} bytes`);
+  }
+  let text: string;
+  try {
+    text = utf8.decode(bytes);
+  } catch {
+    throw new JsonInputError("invalid_utf8", "Input is not valid UTF-8");
+  }
+  try {
+    return { text, value: JSON.parse(text) };
+  } catch (error) {
+    throw new JsonInputError("syntax", (error as Error).message);
+  }
+}
+
+function check<T>(value: unknown, validate: ParseOptions["validate"]): T {
+  const problem = validate(value);
+  if (problem !== null) throw new JsonInputError("schema", problem);
+  return value as T;
+}
+
+export function parseJson<T>(bytes: Uint8Array, options: ParseOptions): T {
+  return check(read(bytes, options.maxBytes).value, options.validate);
+}
+
+// JSON.parse keeps the last of two equal keys without saying so. The scanner is
+// loaded here only, so that parseJson runs before the package has been checked.
+async function refuseDuplicateKeys(text: string): Promise<void> {
+  const { createScanner } = await import("typescript/ast/scanner");
+  const { SyntaxKind } = await import("typescript/ast");
+  const scanner = createScanner(true, undefined, text);
+  const objects: Set<string>[] = [];
+  let token = "";
+  // The text has already passed JSON.parse: a ":" always follows a key of the innermost object.
+  for (let kind = scanner.scan(); kind !== SyntaxKind.EndOfFile; kind = scanner.scan()) {
+    if (kind === SyntaxKind.OpenBraceToken) objects.push(new Set());
+    else if (kind === SyntaxKind.CloseBraceToken) objects.pop();
+    else if (kind === SyntaxKind.ColonToken) {
+      const key: string = JSON.parse(token);
+      const keys = objects.at(-1)!;
+      if (keys.has(key)) throw new JsonInputError("duplicate_key", `Duplicate key ${token}`);
+      keys.add(key);
+    }
+    token = scanner.getTokenText();
+  }
+}
+
+export async function parseProjectJson<T>(bytes: Uint8Array, options: ParseOptions): Promise<T> {
+  const { text, value } = read(bytes, options.maxBytes);
+  await refuseDuplicateKeys(text);
+  return check(value, options.validate);
+}
+
+export function loadSchema(name: string): (value: unknown) => string | null {
+  // src/ and dist/ are both one level below the folder that holds schemas/.
+  const file = new URL(`../schemas/${name}.schema.json`, import.meta.url);
+  const ajv = new Ajv();
+  const validate = ajv.compile(JSON.parse(readFileSync(file, "utf8")));
+  return (value) => {
+    if (validate(value)) return null;
+    const unknown = validate.errors?.[0]?.params.additionalProperty;
+    return ajv.errorsText(validate.errors) + (unknown === undefined ? "" : `: ${JSON.stringify(unknown)}`);
+  };
+}
+
+export function stableStringify(value: unknown): string {
+  // The first round trip applies the rules of JSON.stringify (undefined, toJSON).
+  return write(JSON.parse(JSON.stringify(value)));
+}
+
+// Written by hand: an object cannot keep keys such as "10" and "2" in sorted order.
+function write(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(write).join(",")}]`;
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  const object = value as Record<string, unknown>;
+  const members = Object.keys(object).sort().map((key) => `${JSON.stringify(key)}:${write(object[key])}`);
+  return `{${members.join(",")}}`;
+}
