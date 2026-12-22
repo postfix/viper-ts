@@ -1,20 +1,22 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { BundleError, readBundle, writeBundle, type BundleContents } from "../../src/evidence/bundle.ts";
-import { sha256 } from "../../src/hash.ts";
+import { fileListDigest, sha256 } from "../../src/hash.ts";
 
 const root = mkdtempSync(join(tmpdir(), "viper-ts-bundle-"));
 after(() => rmSync(root, { recursive: true, force: true }));
 let folders = 0;
 const folder = () => mkdtempSync(join(root, `${folders++}-`));
+
+const saved = (path: string, text: string) => ({ path, bytes: Buffer.from(text), sha256: sha256(text) });
 
 // A run that stopped with a type error: no target ran, and the files read so far are saved.
 function contents(): BundleContents {
@@ -22,17 +24,21 @@ function contents(): BundleContents {
     receipt: {
       schemaVersion: 1, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
       status: "INPUT_ERROR", reasonCode: "TYPE_ERROR", diagnostics: [], scope: "run",
-      inputs: {}, options: { timeoutMs: 60000 }, toolchain: { viperTs: "0.1.0" }, targets: [],
+      inputs: {}, options: { timeoutMs: 60000 }, toolchain: { viperTs: "0.1.0" },
+      targets: [{
+        target: { relativePath: "src/abs.ts", symbol: "abs" },
+        status: "INPUT_ERROR", reasonCode: "TYPE_ERROR", diagnostics: [], obligations: [],
+      }],
     },
     files: [
       { path: "contracts.json", bytes: Buffer.from("{ not even JSON") },
       { path: "targets/0/program.vpr", bytes: Buffer.from("method m()\n") },
     ],
     source: {
-      projectPath: "app",
+      projectPath: ".",
       files: [
-        { path: "app/src/abs.ts", bytes: Buffer.from("\ufeffexport {}\r\n"), sha256: "" },
-        { path: "node_modules/p/index.d.ts", bytes: Buffer.from("export {}"), sha256: "" },
+        saved("app/src/abs.ts", "\ufeffexport {}\r\n"),
+        saved("node_modules/p/index.d.ts", "export {}"),
       ],
       links: [{ path: "app/node_modules/p", target: "node_modules/p" }, { path: "app/up", target: "." }],
       unreadFiles: ["app/src/setup.js"],
@@ -142,24 +148,129 @@ test("a failure in the middle of writing leaves nothing", async () => {
   assert.deepEqual(listing(parent), ["file"]);
 });
 
-test("an interrupted write leaves no folder, and the caller gets no answer", async () => {
+// A script that writes a bundle of many files, to be stopped from outside while it writes.
+function writer(out: string): string {
   const module = fileURLToPath(new URL("../../src/evidence/bundle.ts", import.meta.url));
+  return `
+    import { writeBundle } from ${JSON.stringify(module)};
+    const input = ${JSON.stringify({ ...contents(), files: [], source: undefined })};
+    for (let i = 0; i < 3000; i++) input.files.push({ path: "f" + i, bytes: new Uint8Array(1) });
+    writeBundle(${JSON.stringify(out)}, input).finally(() => console.log("answered"));
+  `;
+}
+
+// Resolves when the staging folder beside the target holds a file, so the write has started.
+async function writing(parent: string): Promise<void> {
+  for (;;) {
+    const staging = readdirSync(parent).find((name) => name !== "run");
+    if (staging !== undefined && readdirSync(join(parent, staging)).length > 0) return;
+    assert.ok(!existsSync(join(parent, "run")), "the bundle was complete before it could be interrupted");
+    await new Promise(setImmediate);
+  }
+}
+
+test("an interrupted write leaves no folder, and the caller gets no answer", async () => {
   for (const [signal, exit] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
     const parent = folder();
-    // The signal is sent while the file in the middle is being taken, so files remain to be written.
-    const script = `
-      import { writeBundle } from ${JSON.stringify(module)};
-      const input = ${JSON.stringify({ ...contents(), files: [], source: undefined })};
-      for (let i = 0; i < 200; i++) input.files.push({ path: "f" + i, bytes: new Uint8Array(1) });
-      input.files.splice(100, 0, { path: "signal", get bytes() { process.kill(process.pid, "${signal}"); return new Uint8Array(1); } });
-      writeBundle(${JSON.stringify(join(parent, "run"))}, input).finally(() => console.log("answered"));
-    `;
-    const failure = await promisify(execFile)(process.execPath, ["--input-type=module", "--eval", script], { timeout: 20000 })
-      .then(() => assert.fail("the script ran to the end"), (error) => error);
-    assert.equal(failure.code, exit, failure.stderr);
-    assert.equal(failure.stdout, "");
+    const child = spawn(process.execPath, ["--input-type=module", "--eval", writer(join(parent, "run"))]);
+    let output = "";
+    child.stdout.on("data", (data) => (output += data));
+    const closed = once(child, "close");
+    await writing(parent);
+    child.kill(signal);
+    assert.deepEqual(await closed, [exit, null]);
+    assert.equal(output, "");
     assert.deepEqual(listing(parent), []);
   }
+});
+
+test("a target that appears during the write is left alone", async () => {
+  const parent = folder();
+  const out = join(parent, "run");
+  const input = contents();
+  for (let i = 0; i < 500; i++) input.files.push({ path: `f${i}`, bytes: new Uint8Array(1) });
+  const rejected = assert.rejects(writeBundle(out, input), code("OUTPUT_EXISTS"));
+  await writing(parent);
+  mkdirSync(out);
+  await rejected;
+  assert.deepEqual(listing(parent), ["run"]);
+});
+
+test("an existing target is reported before anything is written", async () => {
+  const parent = folder();
+  mkdirSync(join(parent, "run"));
+  const input = contents();
+  input.files.push({ path: "a", bytes: Buffer.from("x") }, { path: "a/b", bytes: Buffer.from("x") });
+  await assert.rejects(writeBundle(join(parent, "run"), input), code("OUTPUT_EXISTS"));
+});
+
+test("writeBundle accepts a long target name", async () => {
+  const out = join(folder(), "r".repeat(250));
+  await writeBundle(out, contents());
+  assert.ok(existsSync(join(out, "receipt.json")));
+});
+
+test("writeBundle compares what the snapshot says with the files and the receipt", async () => {
+  const edits: Record<string, (input: BundleContents) => void> = {
+    hash: (input) => (input.source!.files[0]!.sha256 = "0".repeat(64)),
+    projectPath: (input) => (input.receipt.inputs.projectPath = "app"),
+    snapshotDigest: (input) => (input.receipt.inputs.snapshotDigest = "0".repeat(64)),
+    "line feed in a path": (input) => input.source!.files.push(saved("a\nb.ts", "x")),
+    "line feed in a link": (input) => input.source!.links.push({ path: "a\nb", target: "app" }),
+  };
+  for (const [name, edit] of Object.entries(edits)) {
+    const parent = folder();
+    const input = contents();
+    edit(input);
+    await assert.rejects(writeBundle(join(parent, "run"), input), Error, name);
+    assert.deepEqual(listing(parent), [], name);
+  }
+  const input = contents();
+  input.receipt.inputs = { projectPath: ".", snapshotDigest: fileListDigest(input.source!.files) };
+  await writeBundle(join(folder(), "run"), input);
+});
+
+const MiB = 1024 * 1024;
+
+test("writeBundle refuses a file or a total over the limit, and writes nothing", async () => {
+  const large = new Uint8Array(64 * MiB);
+  for (const bytes of [Array.from({ length: 9 }, () => large), [new Uint8Array(64 * MiB + 1)]]) {
+    const parent = folder();
+    const input = contents();
+    bytes.forEach((b, i) => input.files.push({ path: `big${i}`, bytes: b }));
+    await assert.rejects(writeBundle(join(parent, "run"), input), code("EVIDENCE_WRITE_FAILED"));
+    assert.deepEqual(listing(parent), []);
+  }
+});
+
+test("readBundle refuses a total over the limit before it reads the files", async () => {
+  const out = join(folder(), "run");
+  await writeBundle(out, contents());
+  // Sparse files: they use almost no disk space.
+  for (let i = 0; i < 9; i++) {
+    writeFileSync(join(out, `big${i}`), "");
+    truncateSync(join(out, `big${i}`), 60 * MiB);
+  }
+  await assert.rejects(readBundle(out), (error: Error) => code("bundle")(error) && /together/.test(error.message));
+});
+
+test("readBundle refuses a listed file over the size limit", async () => {
+  const out = await forged((receipt) => {
+    Object.assign(receipt.artifacts.find((a: any) => a.relativePath === "contracts.json"), { sizeBytes: 64 * MiB + 1 });
+  });
+  truncateSync(join(out, "contracts.json"), 64 * MiB + 1);
+  await assert.rejects(readBundle(out), (error: Error) => code("bundle")(error) && /size limit/.test(error.message));
+});
+
+test("readBundle refuses a wrong size or media type, and a folder without a listed file", async () => {
+  for (const edit of [
+    (r: any) => (r.artifacts[0].sizeBytes = 999999),
+    (r: any) => (r.artifacts[0].mediaType = "text/plain"),
+  ]) await assert.rejects(readBundle(await forged(edit)), code("bundle"));
+  const out = join(folder(), "run");
+  await writeBundle(out, contents());
+  mkdirSync(join(out, "junk/deep"), { recursive: true });
+  await assert.rejects(readBundle(out), code("bundle"));
 });
 
 test("readBundle returns what was written", async () => {

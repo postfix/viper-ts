@@ -74,7 +74,7 @@
     "image": { "type": "string", "pattern": "^docker\\.io/library/node@sha256:[0-9a-f]{64}$" },
     "text": { "type": "string", "minLength": 1 },
     "texts": { "type": "array", "items": { "$ref": "#/definitions/text" } },
-    "path": { "type": "string", "pattern": "^(?![\\s\\S]*(^|/)\\.{0,2}(/|$))[^\\u0000]*$" },
+    "path": { "type": "string", "pattern": "^(?![\\s\\S]*(^|/)\\.{0,2}(/|$))[^\\u0000\\n]*$" },
     "offset": { "type": "integer", "minimum": 0 },
     "line": { "type": "integer", "minimum": 1 },
     "diagnostics": {
@@ -94,7 +94,7 @@
       "additionalProperties": false,
       "required": ["file", "startByte", "endByte", "startUtf16", "endUtf16"],
       "properties": {
-        "file": { "$ref": "#/definitions/text" },
+        "file": { "$ref": "#/definitions/path" },
         "startByte": { "$ref": "#/definitions/offset" },
         "endByte": { "$ref": "#/definitions/offset" },
         "startUtf16": { "$ref": "#/definitions/offset" },
@@ -135,7 +135,7 @@
           }
         },
         "projectPath": { "anyOf": [{ "const": "." }, { "$ref": "#/definitions/path" }] },
-        "projectFile": { "type": "string", "pattern": "^[^/\\u0000]+\\.json$" }
+        "projectFile": { "type": "string", "pattern": "^[^/\\u0000\\n]+\\.json$" }
       }
     },
     "tool": {
@@ -213,7 +213,7 @@
       "properties": {
         "kind": { "enum": ["functional", "safety-only"] },
         "profile": { "const": "m1" },
-        "features": { "$ref": "#/definitions/texts" },
+        "features": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/definitions/text" } },
         "inputDomain": {
           "type": "array",
           "items": {
@@ -260,7 +260,7 @@
         "elapsedMs": { "type": "number", "minimum": 0 },
         "budget": { "type": "integer", "minimum": 1 },
         "logDigests": { "type": "array", "items": { "$ref": "#/definitions/sha256" } },
-        "options": { "$ref": "#/definitions/texts" }
+        "options": { "type": "array", "items": { "$ref": "#/definitions/text" }, "contains": { "const": "--exhaleMode=1" } }
       }
     },
     "nonVacuity": {

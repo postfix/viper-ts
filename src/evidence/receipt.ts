@@ -1,5 +1,6 @@
 // The receipt (design "Receipt"). schemas/receipt.schema.json holds the rules for each part and the
 // fields that link to each other; this file adds the rules that compare one list with another.
+import { fileListDigest } from "../hash.ts";
 import { loadSchema } from "../json.ts";
 
 export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "UNSUPPORTED" | "INPUT_ERROR" | "TOOL_ERROR";
@@ -143,8 +144,8 @@ export function validateReceipt(value: unknown): string | null {
   const problem = schema(value);
   if (problem !== null) return problem;
   const receipt = value as Receipt;
-  return checkRun(receipt) ?? checkArtifacts(receipt) ?? first(receipt.targets, (target, i) => {
-    const found = checkTarget(target);
+  return checkRun(receipt) ?? checkSpans(receipt.diagnostics) ?? checkArtifacts(receipt) ?? first(receipt.targets, (target, i) => {
+    const found = checkTarget(target, receipt) ?? checkEvidence(target, i, receipt);
     return found === null ? null : `targets/${i}: ${found}`;
   });
 }
@@ -160,6 +161,8 @@ function first<T>(items: T[], check: (item: T, index: number) => string | null):
 // Design "Exit codes": the run's status comes from the first target with the highest exit code,
 // where 2 ranks above 1.
 function checkRun(receipt: Receipt): string | null {
+  // With these arguments no bundle is written, so there is no receipt.
+  if (receipt.reasonCode === "INVALID_ARGUMENTS") return "INVALID_ARGUMENTS has no receipt";
   const same = (target: TargetResult) => target.status === receipt.status && target.reasonCode === receipt.reasonCode;
   if (receipt.scope === "run") {
     return receipt.targets.every(same) ? null : "a reason with scope run must be the status and reason of every target";
@@ -168,36 +171,102 @@ function checkRun(receipt: Receipt): string | null {
   return same(worst) ? null : "the run's status and reason do not follow from the targets";
 }
 
-// A PROVED target needs the files that show it (R-EVD-01).
+const backwards = (span: { start: number; end: number }) => span.end < span.start;
+const reversed = (span: SourcePosition) => span.endByte < span.startByte || span.endUtf16 < span.startUtf16;
+
+function checkSpans(diagnostics: Diagnostic[]): string | null {
+  return diagnostics.some(({ span }) => span !== null && reversed(span)) ? "a span ends before it starts" : null;
+}
+
 function checkArtifacts(receipt: Receipt): string | null {
-  const hashes = new Map(receipt.artifacts.map((artifact) => [artifact.relativePath, artifact.sha256]));
-  if (hashes.size !== receipt.artifacts.length) return "an artifact is listed twice";
-  if (hashes.has("receipt.json")) return "receipt.json cannot list itself";
-  const contract = hashes.get("contracts.json");
-  if (contract !== undefined && receipt.inputs.contractDigest !== undefined && contract !== receipt.inputs.contractDigest) {
+  const hashes = new Set<string>();
+  const source: { path: string; sha256: string }[] = [];
+  for (const { relativePath, sha256, mediaType } of receipt.artifacts) {
+    if (hashes.has(relativePath)) return "an artifact is listed twice";
+    hashes.add(relativePath);
+    if (relativePath === "receipt.json") return "receipt.json cannot list itself";
+    if (mediaType !== (relativePath.endsWith(".json") ? "application/json" : "text/plain")) return `wrong media type: ${relativePath}`;
+    const target = /^targets\/(0|[1-9][0-9]*)\//.exec(relativePath);
+    if (relativePath.startsWith("targets/") && !(target !== null && Number(target[1]) < receipt.targets.length)) {
+      return `a file of no target: ${relativePath}`;
+    }
+    if (relativePath.startsWith("source/")) {
+      if (!relativePath.endsWith(".saved")) return `not a saved source file: ${relativePath}`;
+      source.push({ path: relativePath.slice("source/".length, -".saved".length), sha256 });
+    }
+  }
+  if (source.length > 0 && !hashes.has("links.json")) return "saved source without links.json";
+  const { snapshotDigest, contractDigest } = receipt.inputs;
+  if (snapshotDigest !== undefined && snapshotDigest !== fileListDigest(source)) return "snapshotDigest is not the hash of source/";
+  const contract = receipt.artifacts.find((artifact) => artifact.relativePath === "contracts.json");
+  if (contract !== undefined && contractDigest !== undefined && contract.sha256 !== contractDigest) {
     return "contractDigest is not the hash of contracts.json";
   }
-  return first(receipt.targets, (target, i) => {
-    if (target.status !== "PROVED") return null;
-    const needed = ["program.vpr", "obligations.json", "log.txt", "runner-result.json"].map((name) => `targets/${i}/${name}`);
-    const missing = ["contracts.json", "toolchain.json", ...needed].find((path) => !hashes.has(path));
-    return missing === undefined ? null : `PROVED without the artifact ${missing}`;
-  });
+  return null;
+}
+
+// What a target says about files must match the files, and a PROVED target needs all that show it (R-EVD-01).
+function checkEvidence({ target, status, backend, nonVacuity }: TargetResult, index: number, receipt: Receipt): string | null {
+  const hashes = new Map(receipt.artifacts.map((artifact) => [artifact.relativePath, artifact.sha256]));
+  const project = receipt.inputs.projectPath;
+  const saved = hashes.get(`source/${project === "." ? "" : `${project}/`}${target.relativePath}.saved`);
+  if (saved !== undefined && target.sourceSha256 !== undefined && saved !== target.sourceSha256) {
+    return "sourceSha256 is not the hash of the saved source";
+  }
+  const log = hashes.get(`targets/${index}/log.txt`);
+  if (backend !== undefined && log !== undefined && !backend.logDigests.includes(log)) return "logDigests lacks the hash of log.txt";
+  if (status !== "PROVED") return null;
+  if (saved === undefined) return "PROVED without the saved source of the target";
+  const own = (names: string[]) => names.map((name) => `targets/${index}/${name}`);
+  const needed = ["contracts.json", "toolchain.json", ...own(["program.vpr", "obligations.json", "log.txt", "runner-result.json"])];
+  if (nonVacuity!.method === "user") needed.push("witnesses.json");
+  if (nonVacuity!.method === "silicon") needed.push(...own(["precondition.vpr", "precondition-result.json", "precondition-log.txt"]));
+  const missing = needed.find((path) => !hashes.has(path));
+  return missing === undefined ? null : `PROVED without the artifact ${missing}`;
 }
 
 const KINDS = ["postcondition", "source_division", "contract_division"] as const;
 
-function checkTarget({ status, claim, obligations, backend, nonVacuity, replay }: TargetResult): string | null {
+// The rules for how a target ended that are shorter here than in the schema.
+function checkParts({ target, status, reasonCode, claim, obligations, backend, nonVacuity, replay }: TargetResult, scope: Receipt["scope"]): string | null {
+  if (claim !== undefined && target.sourceSha256 === undefined) return "a Viper program without the function's position";
+  if (reasonCode === "TARGET_NOT_FOUND" && target.sourceSha256 !== undefined) return "a position for a function that was not found";
+  if (reasonCode === "VACUOUS_CONTRACT" && nonVacuity?.method !== "silicon") return "only Silicon shows that no input exists";
+  if (claim !== undefined && backend === undefined && nonVacuity?.status === "witness_found") {
+    return "the precondition program runs only without a witness";
+  }
+  // With scope run the status no longer says how the target ended.
+  const replayDue =
+    backend?.decision === "timeout" || backend?.decision === "out_of_memory" || obligations.some((o) => o.state === "REJECTED");
+  if (scope === "targets" && status !== "TOOL_ERROR" && replayDue && replay?.status === "not_needed") {
+    return "replay follows a rejected obligation, a timeout and out of memory";
+  }
+  return null;
+}
+
+function checkTarget(result: TargetResult, { scope, options }: Receipt): string | null {
+  const { target, status, diagnostics, claim, obligations, backend, nonVacuity, replay } = result;
+  const parts = checkParts(result, scope) ?? checkSpans(diagnostics);
+  if (parts !== null) return parts;
+  if ((target.utf16Span && backwards(target.utf16Span)) || (target.byteSpan && backwards(target.byteSpan))) {
+    return "a span ends before it starts";
+  }
   if (claim === undefined) return null;
   const numbered = (clauses: Clause[], list: string) => clauses.every((clause, i) => clause.id === `${list}[${i}]`);
   if (!numbered(claim.preconditions, "requires") || !numbered(claim.postconditions, "ensures")) return "clause IDs are not in order";
+  if (claim.features.some((feature, i) => i > 0 && feature < claim.features[i - 1]!)) return "features are not sorted";
 
   const count = [0, 0, 0];
   let last = 0;
-  for (const { id, kind } of obligations) {
+  for (const { id, kind, clauseId, sourceSpan, viperSpan } of obligations) {
     const rank = KINDS.indexOf(kind);
     if (rank < last || id !== `${kind}:${count[rank]!++}`) return `obligation ${id} is not in order`;
     last = rank;
+    if (sourceSpan.file !== (clauseId === undefined ? target.relativePath : "contracts.json")) return `obligation ${id} names another file`;
+    const { startLine, startColumn, endLine, endColumn } = viperSpan;
+    if (reversed(sourceSpan) || endLine < startLine || (endLine === startLine && endColumn < startColumn)) {
+      return `obligation ${id}: a span ends before it starts`;
+    }
   }
   // One obligation for each ensures clause.
   const ensures = claim.postconditions.map((clause) => clause.id);
@@ -214,8 +283,10 @@ function checkTarget({ status, claim, obligations, backend, nonVacuity, replay }
   if (replay?.witness && !fits(replay.witness)) return "the replay witness does not fit the parameters";
   if (typeof replay?.clauseId === "string" && !ensures.includes(replay.clauseId)) return "replay names an unknown clause";
 
-  if (status === "PROVED" && !backend!.selectedMembers.every((member) => backend!.observedMembers.includes(member))) {
-    return "PROVED without a check of every member";
+  if (backend !== undefined && backend.budget !== Math.ceil(options.timeoutMs / 1000)) return "budget is not the proof time";
+  if (status === "PROVED") {
+    const observed = new Set(backend!.observedMembers);
+    if (!backend!.selectedMembers.every((member) => observed.has(member))) return "PROVED without a check of every member";
   }
   return null;
 }

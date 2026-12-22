@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { exitCode, validateReceipt, type Receipt, type TargetResult } from "../../src/evidence/receipt.ts";
+import { exitCode, validateReceipt, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
+import { fileListDigest } from "../../src/hash.ts";
 
 const hash = "a".repeat(64);
 const commit = "b".repeat(40);
@@ -38,7 +39,7 @@ function proved(): Receipt {
     schemaVersion: 1, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
     status: "PROVED", reasonCode: null, diagnostics: [], scope: "targets",
     inputs: {
-      snapshotDigest: hash, contractDigest: hash, effectiveConfigDigest: hash, dependencyDigests: [],
+      snapshotDigest: fileListDigest([{ path: "src/abs.ts", sha256: hash }]), contractDigest: hash, effectiveConfigDigest: hash, dependencyDigests: [],
       projectPath: ".", projectFile: "tsconfig.json",
     },
     options: { timeoutMs: 60000 },
@@ -47,7 +48,7 @@ function proved(): Receipt {
       silicon: commit, silver: commit, replayImage: image, semanticsDigest: hash,
     },
     artifacts: [
-      "contracts.json", "toolchain.json", "source/src/abs.ts.saved", "targets/0/program.vpr",
+      "contracts.json", "toolchain.json", "links.json", "source/src/abs.ts.saved", "targets/0/program.vpr",
       "targets/0/obligations.json", "targets/0/log.txt", "targets/0/runner-result.json",
     ].map(artifact),
     targets: [abs()],
@@ -101,6 +102,13 @@ function timeout(): TargetResult {
 const accepted = (receipt: unknown) => assert.equal(validateReceipt(receipt), null);
 const refused = (receipt: unknown, why: string) => assert.notEqual(validateReceipt(receipt), null, why);
 
+// A receipt for a changed copy of a target. The run's status follows the change, so only the target's rules can refuse.
+function endedAfter(target: TargetResult, edit: (target: any) => void): Receipt {
+  const copy = structuredClone(target);
+  edit(copy);
+  return ended(copy);
+}
+
 // Applies one change to a copy of a good receipt.
 function change(make: () => Receipt, edit: (receipt: any) => void): unknown {
   const receipt = structuredClone(make());
@@ -132,7 +140,7 @@ test("PROVED is refused when a required part is missing", () => {
   }
   for (const key of Object.keys(proved().inputs)) refused(change(proved, (r) => delete r.inputs[key]), key);
   for (const key of Object.keys(proved().toolchain)) refused(change(proved, (r) => delete r.toolchain[key]), key);
-  for (const { relativePath } of proved().artifacts.filter((a) => !a.relativePath.startsWith("source/"))) {
+  for (const { relativePath } of proved().artifacts) {
     refused(change(proved, (r) => (r.artifacts = r.artifacts.filter((a: any) => a.relativePath !== relativePath))), relativePath);
   }
   refused(change(proved, (r) => (r.targets = [])), "no targets");
@@ -201,8 +209,7 @@ test("the run's status follows from its scope and targets", () => {
 });
 
 test("each way a target ends has its own parts", () => {
-  const refuse = (make: () => TargetResult, why: string, edit: (t: any) => void) =>
-    refused(change(() => ended(make()), (r) => edit(r.targets[0])), why);
+  const refuse = (make: () => TargetResult, why: string, edit: (t: any) => void) => refused(endedAfter(make(), edit), why);
   const rejected = () => early("UNSUPPORTED", "UNSUPPORTED_SYNTAX");
 
   refuse(rejected, "obligations before the Viper program", (t) => (t.obligations = abs().obligations));
@@ -249,4 +256,200 @@ test("the schema compiles without warnings", () => {
     console.warn = warn;
   }
   assert.deepEqual(warnings, []);
+});
+
+const sourceSpan = { ...span, file: "src/abs.ts" };
+const division = (kind: "source_division" | "contract_division", state: "PROVED" | "REJECTED" | "UNKNOWN") => ({
+  id: `${kind}:0`, kind, viperSpan, state,
+  ...(kind === "source_division" ? { sourceSpan } : { sourceSpan: span, clauseId: "ensures[0]" }),
+});
+
+// The abs target with another end.
+function as(status: Status, reasonCode: ReasonCode, make: () => TargetResult, edit: (t: any) => void = () => {}): TargetResult {
+  const target: any = { ...structuredClone(make()), status, reasonCode };
+  edit(target);
+  return target;
+}
+
+// A target that ended at the precondition program.
+function atPrecondition(reasonCode: ReasonCode): TargetResult {
+  return as("TOOL_ERROR", reasonCode, vacuous, (t) => (t.nonVacuity = { method: "none", status: "unknown", limitReached: true }));
+}
+
+function inconclusive(reasonCode: ReasonCode, decision: string): TargetResult {
+  return as("INCONCLUSIVE", reasonCode, timeout, (t) => (t.backend.decision = decision));
+}
+
+const unknownWitness = { method: "none", status: "unknown", limitReached: true };
+
+// Design table "Status, reason code, scope, when": the ways a single target can end.
+const targetRows: Record<string, TargetResult> = {
+  options: early("UNSUPPORTED", "UNSUPPORTED_COMPILER_OPTIONS"),
+  syntax: early("UNSUPPORTED", "UNSUPPORTED_SYNTAX"),
+  type: early("UNSUPPORTED", "UNSUPPORTED_TYPE"),
+  missingReturn: early("UNSUPPORTED", "MISSING_RETURN"),
+  contract: early("INPUT_ERROR", "INVALID_CONTRACT"),
+  witnessFile: early("INPUT_ERROR", "INVALID_WITNESS_FILE"),
+  notFound: early("INPUT_ERROR", "TARGET_NOT_FOUND"),
+  path: early("INPUT_ERROR", "PATH_NOT_ALLOWED"),
+  vacuous: vacuous(),
+  postcondition: violation(),
+  runtime: as("VIOLATION", "RUNTIME_ERROR", violation, (t) => {
+    t.obligations = [{ ...t.obligations[0], state: "UNKNOWN" }, division("source_division", "REJECTED")];
+    t.replay.concreteOutcome = { threw: { name: "RangeError", message: "Division by zero" } };
+    t.replay.clauseId = null;
+  }),
+  violationAfterTimeout: as("VIOLATION", "POSTCONDITION_VIOLATED", violation, (t) => {
+    t.backend.decision = "timeout";
+    t.obligations[0].state = "UNKNOWN";
+  }),
+  notWellDefined: as("NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED", notProved, (t) =>
+    (t.obligations = [{ ...t.obligations[0], state: "UNKNOWN" }, division("contract_division", "REJECTED")])),
+  rejected: notProved(),
+  timeout: timeout(),
+  memory: inconclusive("OUT_OF_MEMORY", "out_of_memory"),
+  inhabitation: as("INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN", abs, (t) => (t.nonVacuity = unknownWitness)),
+  runnerFailed: as("TOOL_ERROR", "RUNNER_FAILED", timeout, (t) => {
+    t.backend.decision = "internal_error";
+    t.replay = { status: "not_needed" };
+  }),
+  runnerFailedEarly: atPrecondition("RUNNER_FAILED"),
+  inputError: as("TOOL_ERROR", "RESULT_INCONSISTENT", timeout, (t) => (t.backend.decision = "input_error")),
+  missingMember: as("TOOL_ERROR", "RESULT_INCONSISTENT", abs, (t) => (t.backend.observedMembers = [])),
+  unmatchedError: as("TOOL_ERROR", "RESULT_INCONSISTENT", timeout, (t) => {
+    t.backend.decision = "verification_failure";
+    t.replay = { status: "not_needed" };
+  }),
+  inconsistentEarly: atPrecondition("RESULT_INCONSISTENT"),
+};
+
+// The reasons with scope "run". INVALID_ARGUMENTS has no bundle, and so no receipt.
+const runRows: [Status, ReasonCode][] = [
+  ["UNSUPPORTED", "UNSUPPORTED_COMPILER_VERSION"], ["UNSUPPORTED", "UNSUPPORTED_COMPILER_OPTIONS"],
+  ["INPUT_ERROR", "INVALID_PROJECT"], ["INPUT_ERROR", "INVALID_CONTRACT"], ["INPUT_ERROR", "INVALID_WITNESS_FILE"],
+  ["INPUT_ERROR", "TYPE_ERROR"], ["INPUT_ERROR", "PATH_NOT_ALLOWED"], ["INPUT_ERROR", "SOURCE_CHANGED"],
+  ["INPUT_ERROR", "INPUT_TOO_LARGE"], ["INPUT_ERROR", "OUTPUT_EXISTS"],
+  ["TOOL_ERROR", "INVALID_HOST_CONFIG"], ["TOOL_ERROR", "UNSUPPORTED_PLATFORM"], ["TOOL_ERROR", "INVALID_LOCK_FILE"],
+  ["TOOL_ERROR", "TOOL_MISSING"], ["TOOL_ERROR", "TOOL_HASH_MISMATCH"], ["TOOL_ERROR", "COMPILER_FAILED"],
+  ["TOOL_ERROR", "INTERNAL_ERROR"], ["TOOL_ERROR", "EVIDENCE_WRITE_FAILED"],
+];
+
+test("each reason code of a target is accepted", () => {
+  for (const [name, target] of Object.entries(targetRows)) assert.equal(validateReceipt(ended(target)), null, name);
+});
+
+test("each reason code of a run is accepted, with targets that never started and with finished ones", () => {
+  for (const [status, reasonCode] of runRows) {
+    const run = { ...proved(), status, reasonCode, scope: "run" as const };
+    for (const targets of [[], [early(status, reasonCode)], [abs(), ...Object.values(targetRows)]]) {
+      const all = targets.map((target) => ({ ...target, status, reasonCode }));
+      // Without a target there is no folder of one.
+      const artifacts = run.artifacts.filter((a) => all.length > 0 || !a.relativePath.startsWith("targets/"));
+      assert.equal(validateReceipt({ ...run, artifacts, targets: all }), null, `${reasonCode} with ${all.length} targets`);
+    }
+  }
+  refused({ ...proved(), status: "INPUT_ERROR", reasonCode: "INVALID_ARGUMENTS", scope: "run", targets: [] }, "arguments");
+});
+
+test("the first target with the deciding exit code gives the run its status", () => {
+  const targets = [targetRows.syntax!, targetRows.type!];
+  accepted({ ...ended(targets[0]!), targets });
+  refused({ ...ended(targets[1]!), targets }, "the last one");
+});
+
+// Two proved targets, each with its files.
+function two(): Receipt {
+  const receipt = proved();
+  const second = { ...abs(), target: { ...abs().target, symbol: "abs2" } };
+  const files = ["program.vpr", "obligations.json", "log.txt", "runner-result.json"].map((f) => artifact(`targets/1/${f}`));
+  return { ...receipt, targets: [abs(), second], artifacts: [...receipt.artifacts, ...files] };
+}
+
+test("PROVED needs the files of every target, and the receipt must match them", () => {
+  accepted(two());
+  refused(change(two, (r) => (r.artifacts = r.artifacts.filter((a: any) => a.relativePath !== "targets/1/log.txt"))), "second target");
+  const other = "c".repeat(64);
+  const edits: Record<string, (r: any) => void> = {
+    "no saved source": (r) => (r.artifacts = r.artifacts.filter((a: any) => !a.relativePath.startsWith("source/"))),
+    "source of the target not saved": (r) => (r.targets[0].target.relativePath = "src/other.ts"),
+    "other source hash": (r) => (r.targets[0].target.sourceSha256 = other),
+    "snapshot digest": (r) => (r.inputs.snapshotDigest = other),
+    "source file beside the digest": (r) => r.artifacts.push(artifact("source/extra.ts.saved")),
+    "no log digest": (r) => (r.targets[0].backend.logDigests = []),
+    "other log digest": (r) => (r.targets[0].backend.logDigests = [other]),
+    "user witness without the file": (r) => (r.targets[0].nonVacuity.method = "user"),
+    "Silicon witness without its files": (r) => (r.targets[0].nonVacuity.method = "silicon"),
+    "listed twice": (r) => r.artifacts.push(r.artifacts[0]),
+    "lists itself": (r) => r.artifacts.push(artifact("receipt.json")),
+    "media type": (r) => (r.artifacts[0].mediaType = "text/plain"),
+    "files of no target": (r) => r.artifacts.push(artifact("targets/1/log.txt")),
+  };
+  for (const [why, edit] of Object.entries(edits)) refused(change(proved, edit), why);
+
+  const project = change(proved, (r) => {
+    r.inputs.projectPath = "app";
+    r.artifacts.find((a: any) => a.relativePath.startsWith("source/")).relativePath = "source/app/src/abs.ts.saved";
+    r.inputs.snapshotDigest = fileListDigest([{ path: "app/src/abs.ts", sha256: hash }]);
+  });
+  accepted(project);
+
+  for (const [method, names] of [["user", ["witnesses.json"]], ["silicon", ["targets/0/precondition.vpr", "targets/0/precondition-result.json", "targets/0/precondition-log.txt"]]] as const) {
+    accepted(change(proved, (r) => {
+      r.targets[0].nonVacuity.method = method;
+      r.artifacts.push(...names.map(artifact));
+    }));
+  }
+});
+
+test("source positions name the contract file or the target's file", () => {
+  const refuse = (target: TargetResult, why: string, edit: (t: any) => void) => refused(endedAfter(target, edit), why);
+  refuse(targetRows.rejected!, "clause in a source file", (t) => (t.obligations[0].sourceSpan.file = "src/abs.ts"));
+  refuse(targetRows.runtime!, "division in another file", (t) => (t.obligations[1].sourceSpan.file = "src/other.ts"));
+  for (const file of ["../../etc/passwd", "/etc/passwd", "a\nb"]) {
+    refuse(targetRows.syntax!, file, (t) => (t.diagnostics = [{ message: "m", span: { ...span, file } }]));
+    refused(change(proved, (r) => (r.diagnostics = [{ message: "m", span: { ...span, file } }])), file);
+  }
+});
+
+test("each way a target can end wrongly is refused", () => {
+  const rows: [string, TargetResult, (t: any) => void][] = [
+    ["rejected without replay", targetRows.rejected!, (t) => (t.replay = { status: "not_needed" })],
+    ["timeout without replay", targetRows.timeout!, (t) => (t.replay = { status: "not_needed" })],
+    ["memory without replay", targetRows.memory!, (t) => (t.replay = { status: "not_needed" })],
+    ["a proof without the function", targetRows.rejected!, (t) => (t.target = { relativePath: "src/abs.ts", symbol: "abs" })],
+    ["not found, but with spans", targetRows.notFound!, (t) => (t.target = abs().target)],
+    ["vacuous by a user witness", vacuous(), (t) => (t.nonVacuity.method = "user")],
+    ["precondition program after a witness", targetRows.inconsistentEarly!, (t) => (t.nonVacuity = abs().nonVacuity)],
+    ["TOOL_ERROR before the Viper program", targetRows.syntax!, (t) => Object.assign(t, { status: "TOOL_ERROR", reasonCode: "RUNNER_FAILED" })],
+    ["RUNNER_FAILED with a result", targetRows.runnerFailed!, (t) => (t.backend.decision = "timeout")],
+    ["unknown inhabitation after a timeout", targetRows.inhabitation!, (t) => ((t.backend.decision = "timeout"), (t.obligations[0].state = "UNKNOWN"), (t.replay.status = "failed"))],
+    ["unknown inhabitation with a witness", targetRows.inhabitation!, (t) => (t.nonVacuity = abs().nonVacuity)],
+    ["timeout reason for memory", targetRows.memory!, (t) => (t.reasonCode = "TIMEOUT")],
+    ["unknown clause", targetRows.notWellDefined!, (t) => (t.obligations[1].clauseId = "ensures[7]")],
+    ["replay witness of another type", targetRows.postcondition!, (t) => (t.replay.witness = [{ type: "boolean", value: true }])],
+    ["kinds out of order", targetRows.runtime!, (t) => t.obligations.reverse()],
+    ["bigint text", targetRows.postcondition!, (t) => (t.replay.witness[0].value = "007")],
+    ["hash format", targetRows.postcondition!, (t) => (t.replay.executionIdentity.moduleSha256 = "A".repeat(64))],
+    ["source span backwards", targetRows.rejected!, (t) => (t.obligations[0].sourceSpan.endByte = 0)],
+    ["UTF-16 span backwards", targetRows.rejected!, (t) => (t.obligations[0].sourceSpan.endUtf16 = 0)],
+    ["diagnostic span backwards", targetRows.syntax!, (t) => (t.diagnostics = [{ message: "m", span: { ...span, endByte: 0 } }])],
+    ["byte span backwards", targetRows.rejected!, (t) => (t.target.byteSpan = { start: 2, end: 1 })],
+    ["Viper lines backwards", targetRows.rejected!, (t) => (t.obligations[0].viperSpan.endLine = 1)],
+    ["Viper columns backwards", targetRows.rejected!, (t) => (t.obligations[0].viperSpan.endColumn = 1)],
+    ["budget", targetRows.rejected!, (t) => (t.backend.budget = 1)],
+    ["exhale mode", targetRows.rejected!, (t) => (t.backend.options = [])],
+    ["no features", targetRows.rejected!, (t) => (t.claim.features = [])],
+    ["features out of order", targetRows.rejected!, (t) => t.claim.features.reverse()],
+    ["a feature twice", targetRows.rejected!, (t) => (t.claim.features = ["negate", "negate"])],
+  ];
+  for (const [why, target, edit] of rows) refused(endedAfter(target, edit), why);
+});
+
+test("validation of many members takes linear time", { timeout: 5000 }, () => {
+  const receipt = proved();
+  const members = Array.from({ length: 200_000 }, (_, i) => `m_${i}`);
+  Object.assign(receipt.targets[0]!.backend!, { selectedMembers: members, observedMembers: [...members].reverse() });
+  const started = performance.now();
+  accepted(receipt);
+  assert.ok(performance.now() - started < 2000);
 });

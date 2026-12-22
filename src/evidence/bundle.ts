@@ -1,7 +1,7 @@
 // Writes and reads the proof bundle (design "Bundle"). A bundle is complete or does not exist.
 import { lstatSync, renameSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { sha256 } from "../hash.ts";
 import { parseProjectJson } from "../json.ts";
 import { onInterrupt } from "../process.ts";
@@ -43,12 +43,14 @@ export class BundleError extends Error {
   }
 }
 
-// Design limit "JSON files read from a bundle". No other file of a run can be larger.
+// Design limits "JSON files read from a bundle", which no other file of a run exceeds either,
+// and "All files of a bundle together".
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 const SUFFIX = ".saved";
 
 // Relative, with no empty, "." or ".." part: the same rule as "path" in the receipt schema.
-const safe = (path: unknown): boolean => typeof path === "string" && /^(?![\s\S]*(^|\/)\.{0,2}(\/|$))[^\0]*$/.test(path);
+const safe = (path: unknown): boolean => typeof path === "string" && /^(?![\s\S]*(^|\/)\.{0,2}(\/|$))[^\0\n]*$/.test(path);
 // A link or a folder can be the base folder itself.
 const safeOrBase = (path: unknown) => path === "." || safe(path);
 
@@ -75,6 +77,14 @@ function exists(path: string): boolean {
   }
 }
 
+// The writer and the reader apply the same limits, so that no bundle is written that cannot be read.
+function checkSizes(sizes: number[], reasonCode: BundleError["reasonCode"]): void {
+  if (sizes.some((size) => size > MAX_FILE_BYTES)) throw new BundleError(reasonCode, "a file is over the size limit");
+  if (sizes.reduce((sum, size) => sum + size, 0) > MAX_TOTAL_BYTES) {
+    throw new BundleError(reasonCode, `the files together are over ${MAX_TOTAL_BYTES} bytes`);
+  }
+}
+
 function layOut({ receipt, files, source }: BundleContents): { receipt: Receipt; entries: BundleContents["files"] } {
   const reserved = (path: string) => /^(receipt\.json$|links\.json$|source(\/|$))/.test(path);
   const entries = files.map(({ path, bytes }) => {
@@ -86,11 +96,15 @@ function layOut({ receipt, files, source }: BundleContents): { receipt: Receipt;
     const problem = checkLinks(links);
     if (problem !== null) throw new Error(problem);
     entries.push({ path: "links.json", bytes: Buffer.from(`${JSON.stringify(links, null, 2)}\n`) });
-    for (const { path, bytes } of source.files) {
+    const { projectPath } = receipt.inputs;
+    if (projectPath !== undefined && projectPath !== source.projectPath) throw new Error("projectPath is not the snapshot's");
+    for (const { path, bytes, sha256: recorded } of source.files) {
       if (!safe(path)) throw new Error(`not a source path: ${JSON.stringify(path)}`);
+      if (sha256(bytes) !== recorded) throw new Error(`the snapshot's hash of ${path} is not the hash of its bytes`);
       entries.push({ path: `source/${path}${SUFFIX}`, bytes });
     }
   }
+  checkSizes(entries.map(({ bytes }) => bytes.length), "EVIDENCE_WRITE_FAILED");
   entries.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
   const artifacts = entries.map(({ path, bytes }): Artifact => ({
     relativePath: path,
@@ -123,18 +137,19 @@ export async function writeBundle(out: string, contents: BundleContents): Promis
   const write = async (): Promise<Receipt> => {
     const { receipt, entries } = layOut(contents);
     entries.push({ path: "receipt.json", bytes: Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`) });
+    checkSizes(entries.map(({ bytes }) => bytes.length), "EVIDENCE_WRITE_FAILED");
     let staging: string | undefined;
     try {
       await mkdir(dirname(target), { recursive: true });
       refuseExisting();
       // Next to the target, so that the rename stays on one file system. mkdtemp makes it private.
-      staging = await mkdtemp(join(dirname(target), `.${basename(target)}.staging-`));
+      staging = await mkdtemp(join(dirname(target), ".viper-ts-staging-"));
       for (const { path, bytes } of entries) {
-        stopIfInterrupted();
         await mkdir(dirname(join(staging, path)), { recursive: true, mode: 0o700 });
         await writeFile(join(staging, path), bytes, { flag: "wx", mode: 0o600 });
+        // After the last file too, so that nothing is renamed after a signal.
+        stopIfInterrupted();
       }
-      stopIfInterrupted();
       // ponytail: rename replaces an empty folder made between these two lines; Node has no RENAME_NOREPLACE.
       refuseExisting();
       renameSync(staging, target);
@@ -156,13 +171,16 @@ export async function writeBundle(out: string, contents: BundleContents): Promis
   }
 }
 
-// Every file below the folder. A link, a pipe or a device is refused and never followed.
-async function filesBelow(folder: string, prefix = ""): Promise<string[]> {
-  const found: string[] = [];
+// The size of every file below the folder. A link, a pipe or a device is refused and never followed,
+// and so is a folder without a file, which no artifact names.
+async function filesBelow(folder: string, prefix = "", found = new Map<string, number>()): Promise<Map<string, number>> {
   for (const entry of await readdir(join(folder, prefix), { withFileTypes: true })) {
     const path = prefix + entry.name;
-    if (entry.isDirectory()) found.push(...(await filesBelow(folder, `${path}/`)));
-    else if (entry.isFile()) found.push(path);
+    if (entry.isDirectory()) {
+      const before = found.size;
+      await filesBelow(folder, `${path}/`, found);
+      if (found.size === before) throw new BundleError("bundle", `a folder without a file: ${path}`);
+    } else if (entry.isFile()) found.set(path, (await lstat(join(folder, path))).size);
     else throw new BundleError("bundle", `not a file or folder: ${path}`);
   }
   return found;
@@ -177,17 +195,19 @@ async function readSmall(path: string): Promise<Buffer> {
 // The bundle can come from another person: nothing in it is used before every path and hash is checked.
 export async function readBundle(folder: string): Promise<Bundle> {
   try {
-    const found = new Set(await filesBelow(folder));
+    const found = await filesBelow(folder);
+    // Before any file is read. Each file's own limit is checked when it is read.
+    checkSizes([...found.values()].map((size) => Math.min(size, MAX_FILE_BYTES)), "bundle");
     if (!found.delete("receipt.json")) throw new BundleError("bundle", "no receipt.json");
     const receipt = await parseProjectJson<Receipt>(await readSmall(join(folder, "receipt.json")), {
       maxBytes: MAX_FILE_BYTES,
       validate: validateReceipt,
     });
     const bundle: Bundle = { receipt, files: new Map(), source: new Map() };
-    for (const { relativePath, sha256: hash } of receipt.artifacts) {
+    for (const { relativePath, sha256: hash, sizeBytes } of receipt.artifacts) {
       if (!found.delete(relativePath)) throw new BundleError("bundle", `missing: ${relativePath}`);
       const bytes = await readSmall(join(folder, relativePath));
-      if (sha256(bytes) !== hash) throw new BundleError("bundle", `changed: ${relativePath}`);
+      if (bytes.length !== sizeBytes || sha256(bytes) !== hash) throw new BundleError("bundle", `changed: ${relativePath}`);
       if (relativePath === "links.json") {
         bundle.links = await parseProjectJson<Links>(bytes, { maxBytes: MAX_FILE_BYTES, validate: checkLinks });
       } else if (relativePath.startsWith("source/")) {
@@ -198,7 +218,7 @@ export async function readBundle(folder: string): Promise<Bundle> {
         bundle.files.set(relativePath, bytes);
       }
     }
-    if (found.size > 0) throw new BundleError("bundle", `not listed in the receipt: ${[...found][0]}`);
+    if (found.size > 0) throw new BundleError("bundle", `not listed in the receipt: ${[...found.keys()][0]}`);
     return bundle;
   } catch (error) {
     if (error instanceof BundleError) throw error;
