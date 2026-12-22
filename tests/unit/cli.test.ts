@@ -66,8 +66,15 @@ function program(f: ReturnType<typeof folder>, files: Record<string, string> = {
   return f.at("program");
 }
 
-function start(args: string[], env: Record<string, string>, root = REPOSITORY) {
-  const child = spawn(process.execPath, [join(root, "src/cli.ts"), ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
+function start(args: string[], env: Record<string, string>, root = REPOSITORY, cwd?: string) {
+  const child = spawn(process.execPath, [join(root, "src/cli.ts"), ...args], {
+    cwd,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    // So that a defect fails the test and leaves no process.
+    timeout: 30_000,
+    killSignal: "SIGKILL",
+  });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (data) => (stdout += data));
@@ -79,22 +86,31 @@ function start(args: string[], env: Record<string, string>, root = REPOSITORY) {
 }
 
 // The one line of output, which must match the schema.
-async function output(args: string[], env: Record<string, string>, root?: string) {
-  const { exitCode, stdout, stderr } = await start(args, env, root).ended;
+async function output(args: string[], env: Record<string, string>, root?: string, cwd?: string) {
+  const { exitCode, stdout, stderr } = await start(args, env, root, cwd).ended;
   assert.match(stdout, /^[^\n]+\n$/, stderr);
   const value = JSON.parse(stdout);
   assert.equal(validate(value), null, stdout);
   return { exitCode, value };
 }
 
-test("a wrong command line gives INVALID_ARGUMENTS and exit code 2", async (t) => {
+test("a wrong command line gives INVALID_ARGUMENTS, says what is wrong, and exits with 2", async (t) => {
   const f = folder(t);
-  const lines = [[], ["verify"], ["check-env", "x"], ["check-env", "--nope"], ["check-env", "--json=1"], ["--json"]];
+  const lines: [string[], string][] = [
+    [[], "Missing command"],
+    [["--json"], "Missing command"],
+    [["verify", "--project", "x"], "Unknown command: verify"],
+    [["check-env", "x"], "Unexpected argument: x"],
+    [["check-env", "--nope"], "Unknown option: --nope"],
+    [["-x", "check-env"], "Unknown option: -x"],
+    [["check-env", "--json=1"], "--json takes no value"],
+  ];
   await Promise.all(
-    lines.map(async (args) => {
-      const { exitCode, value } = await output(args, { TMPDIR: f.at("tmp") });
-      assert.equal(exitCode, 2, args.join(" "));
-      assert.deepEqual([value.status, value.reasonCode], ["INPUT_ERROR", "INVALID_ARGUMENTS"]);
+    lines.map(async ([args, message]) => {
+      assert.deepEqual(await output(args, { TMPDIR: f.at("tmp") }), {
+        exitCode: 2,
+        value: { status: "INPUT_ERROR", reasonCode: "INVALID_ARGUMENTS", message },
+      });
     }),
   );
 });
@@ -142,6 +158,20 @@ test("check-env gives INVALID_LOCK_FILE for a broken lock file", async (t) => {
   });
 });
 
+test("NODE_PATH does not decide where the TypeScript package is found", async (t) => {
+  const s = setup(t);
+  const root = program(s);
+  // Every installed package but TypeScript, which is then only where NODE_PATH points.
+  rmSync(join(root, "node_modules"));
+  mkdirSync(join(root, "node_modules"));
+  for (const name of readdirSync(join(REPOSITORY, "node_modules"))) {
+    if (name === "typescript" || name === "@typescript") continue;
+    symlinkSync(join(REPOSITORY, "node_modules", name), join(root, "node_modules", name));
+  }
+  const { value } = await output(["check-env"], { ...s.env, NODE_PATH: join(REPOSITORY, "node_modules") }, root);
+  assert.equal(value.tools[0].state, "missing");
+});
+
 // The engine writes what it got to a file, and then does what the test asks for.
 function engine(f: ReturnType<typeof folder>, then: string) {
   const script = `#!/bin/sh\n{ echo $$; env; } > ${f.at("seen.tmp")}\nmv ${f.at("seen.tmp")} ${f.at("seen")}\n${then}\n`;
@@ -161,11 +191,25 @@ test("check-env starts programs with a clean environment and its own temporary f
   });
 });
 
+test("a relative TMPDIR reaches programs as an absolute path", async (t) => {
+  const f = folder(t);
+  const s = setup(t, engine(f, "exit 1"));
+  await output(["check-env"], { ...s.env, TMPDIR: "tmp" }, undefined, s.dir);
+  assert.match(readFileSync(f.at("seen"), "utf8"), new RegExp(`^TMPDIR=${s.at("tmp")}/viper-ts-[^/]+/tmp$`, "m"));
+});
+
 test("SIGTERM during a check gives exit code 143, no output, and leaves nothing", async (t) => {
   const f = folder(t);
-  const s = setup(t, engine(f, "exec sleep 600"));
+  const s = setup(t, engine(f, "exec sleep 60"));
   const { child, ended } = start(["check-env"], s.env);
-  t.after(() => child.kill("SIGKILL"));
+  // The engine leads its own process group, which the time limit of the command does not reach.
+  t.after(() => {
+    try {
+      process.kill(Number(readFileSync(f.at("seen"), "utf8").split("\n")[0]), "SIGKILL");
+    } catch {
+      // It was stopped, as the test expects.
+    }
+  });
   while (!existsSync(f.at("seen")) && child.exitCode === null) await new Promise((done) => setTimeout(done, 20));
   child.kill("SIGTERM");
   const { exitCode, stdout } = await ended;
@@ -198,6 +242,33 @@ test("a check that ends or fails after a signal prints nothing", async (t) => {
   }
 });
 
+test("a signal just before a check ends or fails is not lost", async (t) => {
+  for (const end of ['return { report: { ready: false, reasonCode: "INTERNAL_ERROR" }, exitCode: 3 };', 'throw new Error("at once");']) {
+    const s = setup(t);
+    const root = program(s, toolchain(`process.kill(process.pid, "SIGTERM"); ${end}`));
+    const { exitCode, stdout } = await start(["check-env"], s.env, root).ended;
+    assert.deepEqual([exitCode, stdout], [143, ""], end);
+    assert.deepEqual(readdirSync(s.at("tmp")), []);
+  }
+});
+
+test("a failure after the output prints no second JSON object", async (t) => {
+  const s = setup(t);
+  const root = program(s, toolchain(`
+    const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = (text) => {
+      process.stdout.write = write;
+      setImmediate(() => { throw new Error("after the output"); });
+      return write(text);
+    };
+    setInterval(() => {}, 1000);
+    return { report: { ready: false, reasonCode: "INVALID_LOCK_FILE" }, exitCode: 3 };`));
+  assert.deepEqual(await output(["check-env"], s.env, root), {
+    exitCode: 3,
+    value: { ready: false, reasonCode: "INVALID_LOCK_FILE" },
+  });
+});
+
 test("an unexpected exception gives INTERNAL_ERROR and exit code 3", async (t) => {
   for (const body of [
     'throw new Error("broken");',
@@ -214,16 +285,25 @@ test("an unexpected exception gives INTERNAL_ERROR and exit code 3", async (t) =
 });
 
 test("the output schema refuses what check-env never prints", () => {
-  const tool = { name: "z3", state: "ok", version: "1", sha256: "0".repeat(64) };
-  const report = { ready: true, profile: "m1", replay: "available", tools: Array(5).fill(tool) };
+  const names = ["typescript", "node", "java", "runner", "z3"];
+  const tools = names.map((name) => ({ name, state: "ok", version: "1", sha256: "0".repeat(64) }));
+  const report = { ready: true, profile: "m1", replay: "available", tools };
+  const but = (index: number, tool: object) => tools.map((original, i) => (i === index ? tool : original));
+  const unpinned = { name: "runner", state: "missing" };
   assert.equal(validate(report), null);
+  assert.equal(validate({ ...report, ready: false, tools: but(3, unpinned) }), null);
   const bad = [
     { ...report, extra: 1 },
-    { ...report, tools: [tool] },
+    { ...report, tools: tools.slice(1) },
+    { ...report, tools: [...tools, tools[4]] },
+    { ...report, tools: Array(5).fill(tools[4]) },
     { ...report, replay: "unavailable" },
     { ...report, replayReason: "image_missing" },
-    { ...report, tools: Array(5).fill({ ...tool, state: "missing" }) },
-    { ...report, tools: Array(5).fill({ name: "z3", state: "ok", version: "1" }) },
+    { ...report, ready: false },
+    { ...report, tools: but(3, unpinned) },
+    { ...report, ready: false, tools: but(4, { name: "z3", state: "missing" }) },
+    { ...report, ready: false, tools: but(4, { name: "z3", state: "missing", version: "1", sha256: "0".repeat(64) }) },
+    { ...report, tools: but(4, { name: "z3", state: "ok", version: "1" }) },
     { ready: true, reasonCode: "INTERNAL_ERROR" },
     { ready: false, reasonCode: "TOOL_MISSING" },
     { status: "INPUT_ERROR", reasonCode: "INVALID_ARGUMENTS" },

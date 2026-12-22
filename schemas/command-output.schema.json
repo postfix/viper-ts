@@ -18,11 +18,40 @@
         "replayReason": {
           "enum": ["not_configured", "program_missing", "wrong_engine", "engine_not_supported", "image_missing", "test_run_failed"]
         },
-        "tools": { "type": "array", "minItems": 5, "maxItems": 5, "items": { "$ref": "#/definitions/tool" } }
+        "tools": {
+          "type": "array",
+          "minItems": 5,
+          "maxItems": 5,
+          "additionalItems": false,
+          "items": [
+            {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "typescript"}}, "required": ["version"]},
+            {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "node"}}, "required": ["version"]},
+            {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "java"}}, "required": ["version"]},
+            {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "runner"}}},
+            {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "z3"}}, "required": ["version"]}
+          ]
+        }
       },
       "if": { "type": "object", "properties": { "replay": { "const": "available" } } },
       "then": { "type": "object", "not": { "type": "object", "required": ["replayReason"] } },
-      "else": { "type": "object", "required": ["replayReason"] }
+      "else": { "type": "object", "required": ["replayReason"] },
+      "allOf": [
+        {
+          "if": { "type": "object", "properties": { "ready": { "const": true } } },
+          "then": {
+            "type": "object",
+            "properties": {
+              "tools": { "type": "array", "items": { "type": "object", "properties": { "state": { "const": "ok" } } } }
+            }
+          },
+          "else": {
+            "type": "object",
+            "properties": {
+              "tools": { "type": "array", "contains": { "type": "object", "properties": { "state": { "enum": ["missing", "mismatch"] } } } }
+            }
+          }
+        }
+      ]
     },
     "tool": {
       "type": "object",
