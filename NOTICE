@@ -14,6 +14,9 @@ License, version 2.0 (see runner/LICENSE), and keep their notices.
 The released runner JAR, viper-ts-runner.jar, also contains Silicon and Silver
 (Mozilla Public License 2.0, built unmodified from the runner/silicon
 submodule) and their library dependencies, each under its own license.
+runner/licenses/LIBRARIES lists each library with its version, license and
+source; the texts are in the same folder. The JAR holds these files under
+viper-ts/.
 
 Source code of the parts under the Mozilla Public License 2.0:
 

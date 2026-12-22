@@ -20,8 +20,7 @@ class SiliconRunTest extends AnyFunSuite {
   }
 
   private def proverOptions: Seq[String] = {
-    assume(sys.env.contains("Z3_EXE"), "Z3_EXE names the pinned Z3")
-    Seq("--disableDefaultPlugins", s"--z3Exe=${sys.env("Z3_EXE")}")
+    Seq("--disableDefaultPlugins", s"--z3Exe=${PinnedZ3.path}")
   }
 
   test("a type error in the input is input_error") {
