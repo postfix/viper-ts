@@ -1151,3 +1151,27 @@ test("the count of further errors is right over several projects", LIMIT, async 
     return true;
   });
 });
+
+test("a content mapper that extends brings is refused, also from a package, and runs nothing", LIMIT, async (t) => {
+  const base = JSON.stringify({ contentMappers: [{ package: "m", extensions: [".foo"] }] });
+  for (const [extended, at] of [["./base.json", "base.json"], ["base/tsconfig.json", "node_modules/base/tsconfig.json"]] as const) {
+    const p = folder(t, {
+      "tsconfig.json": JSON.stringify({ extends: extended, files: ["a.ts"], compilerOptions: { paths: { t: ["./b.foo", "./t.ts"] } } }),
+      [at]: base,
+      "node_modules/m/package.json": JSON.stringify({
+        name: "m", version: "1.0.0",
+        typescript: { contentMapper: { exec: ["/bin/sh", "./mapper.sh"], extensions: [".foo"] } },
+      }),
+      "node_modules/m/mapper.sh": 'printf ran > "$(dirname "$0")/../../marker"\n',
+      "a.ts": 'import type { T } from "t";\nexport function f(x: T): T { return x; }\n',
+      "b.foo": "text\n",
+      "t.ts": "export type T = boolean;\n",
+    });
+    await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+      assert.equal(error.reasonCode, "INVALID_PROJECT", `${at}: ${error.message}`);
+      assert.match(error.message, /content mapper/, at);
+      return true;
+    }, at);
+    assert.equal(existsSync(p.at("marker")), false);
+  }
+});

@@ -200,7 +200,7 @@ async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<voi
     }
   }
   // The compiler reports a content mapper only when it can read a file of it, which the
-  // snapshot does not allow for an extension of its own.
+  // snapshot does not allow for an extension of its own. `raw` holds what "extends" brings too.
   if (projects.some((project) => (project.parsedCommandLine?.raw as { contentMappers?: unknown } | undefined)?.contentMappers !== undefined)) {
     throw new ProjectError("INVALID_PROJECT", "a content mapper is a program that is not run");
   }
