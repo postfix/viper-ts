@@ -295,9 +295,12 @@ test("an unexpected exception gives INTERNAL_ERROR and keeps the targets that ha
   const [first, second] = receipt.targets;
   assert.deepEqual(first!.obligations.map((o) => o.state), ["PROVED"]);
   assert.ok(first!.backend);
-  assert.deepEqual(second, {
-    target: { relativePath: "src/abs.ts", symbol: "other" }, status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [],
-  });
+  // An unfinished target keeps only its `target`, and that with what was found: its position and hash.
+  const { target, ...rest } = second!;
+  assert.deepEqual(rest, { status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
+  const text = TWO["src/abs.ts"];
+  const span = { start: text.indexOf("export function other"), end: text.length - 1 };
+  assert.deepEqual(target, { relativePath: "src/abs.ts", symbol: "other", sourceSha256: h(text), utf16Span: span, byteSpan: span });
 });
 
 test("a source file that changes after the first target gives SOURCE_CHANGED", LIMIT, async (t) => {

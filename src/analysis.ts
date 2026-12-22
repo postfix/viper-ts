@@ -106,7 +106,7 @@ export async function analyse(
     const parse = async () => (parsed ??= await project.analyze(() => parseClauses(clauses, compiler)));
     for (const [index, contract] of contracts.entries()) {
       const userInputs = witnesses[index]!;
-      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, userInputs, container, parse, compiler });
+      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, entry: targets[index]!, userInputs, container, parse, compiler });
     }
     // After the last target, so that a change during any of them is seen.
     project.snapshot.verifyUnchanged();
@@ -129,6 +129,8 @@ interface TargetRun {
   files: Map<string, Uint8Array>;
   index: number;
   contract: TargetContract;
+  // What the receipt holds of the target if it does not finish.
+  entry: TargetResult;
   userInputs: Value[][];
   container: Container;
   parse: () => Promise<Map<Clause, ParsedClause>>;
@@ -153,7 +155,7 @@ const spanned = (relativePath: string, symbol: string, sourceSha256: string, spa
   byteSpan: { start: span.startByte, end: span.endByte },
 });
 
-async function verifyTarget({ options, project, tools, work, files, index, contract, userInputs, container, parse, compiler }: TargetRun): Promise<TargetResult> {
+async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler }: TargetRun): Promise<TargetResult> {
   const { file, symbol } = contract;
   let found: ProjectTarget;
   try {
@@ -165,6 +167,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   }
   const { node, checker } = found;
   const target = spanned(file, symbol, found.sourceSha256, found.span);
+  entry.target = target;
   const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract));
   if (check.reasonCode !== null) {
     const path = resolve(project.snapshot.root, file);
