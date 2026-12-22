@@ -7,6 +7,8 @@ import type { FunctionIr } from '../../src/lower/ir.ts';
 import { emitPrecondition, emitProgram } from '../../src/silver/emit.ts';
 import { judgeProof, preconditionErrors } from '../../src/silver/obligations.ts';
 import { lower, type Example } from '../unit/fixtures/lowered.ts';
+import { method, shapes } from './fixtures/shapes.ts';
+import { together } from './fixtures/together.ts';
 import { hostTools, temporaryFolder } from './helpers/tools.ts';
 
 const folder = temporaryFolder();
@@ -39,6 +41,29 @@ const CASES: [string, string, string, Omit<Example, 'symbol'>][] = [
   ['guarded_everywhere', 'a: bigint, b: bigint',
     'if (b !== 0n && a / b > 0n) { return b === 0n ? a % b : a / b; } return b === 0n || a % b === 0n ? 0n : 1n;',
     { requires: ['b === 0n || a / b === a / b'], ensures: ['b === 0n ? true : result >= 0n'] }],
+  // A comparison starts at its left operand without the brackets in front of it.
+  ['floor_false', 'a: bigint, b: bigint', 'return a / 2n;', { ensures: ['result * 2n <= a'] }],
+  // A branch with nothing in it, behind a negated condition, once crashed Silicon.
+  ...Object.entries({
+    empty_then: 'if (!(x > 0n)) { } x = 1n;',
+    empty_then_else: 'if (!(x > 0n)) { } else { x = 1n; } x = 1n;',
+    empty_then_else_if: 'if (!(x > 0n)) { } else if (x > 1n) { x = 1n; } x = 1n;',
+    empty_else: 'if (!(x > 0n)) { x = 1n; } else { } x = 1n;',
+    empty_both: 'if (!(x > 0n)) { } else { } x = 1n;',
+    empty_block: 'if (!(x > 0n)) { { } } else { x = 1n; } x = 1n;',
+    only_declaration: 'if (!(x > 0n)) { const y = 1n; } x = 1n;',
+    empty_nested: 'if (!(x > 0n)) { if (!(x > 1n)) { } } x = 1n;',
+    empty_unequal: 'if (x !== 0n) { } x = 1n;',
+  }).flatMap(([name, body]): typeof CASES => [
+    [name, 'x: bigint', `${body} return x;`, { ensures: ['result === 1n'] }],
+    [`${name}_false`, 'x: bigint', `${body} return x;`, { ensures: ['result === 2n'] }],
+  ]),
+  // Left operands in brackets, under a comparison: Silicon starts the clause at the operand itself.
+  ['left_sum', 'x: bigint', 'return x;', { ensures: ['x + 1n < result'] }],
+  ['left_minus', 'x: bigint', 'return x;', { ensures: ['-x < result'] }],
+  ['left_product', 'x: bigint', 'return x;', { ensures: ['result * 2n > x'] }],
+  ['left_conditional', 'x: bigint', 'return x;', { ensures: ['(x > 0n ? x : -x) > result'] }],
+  ['left_deep', 'x: bigint', 'return x;', { ensures: ['(x + 1n) * 2n - 3n > result'] }],
   ['late_false', 'x: bigint', 'if (x > 0n) { return 1n; } return 0n;', { ensures: ['result === 1n'] }],
 ];
 
@@ -86,6 +111,13 @@ expect('assigned_false', ['postcondition ensures[0]']);
 expect('assigned', []);
 expect('early_false', ['postcondition ensures[0]']);
 expect('late_false', ['postcondition ensures[0]']);
+for (const [name] of CASES.filter(([name]) => name.startsWith('empty_') || name.startsWith('only_'))) {
+  expect(name, name.endsWith('_false') ? ['postcondition ensures[0]'] : []);
+}
+for (const name of ['left_sum', 'left_minus', 'left_product', 'left_conditional', 'left_deep']) {
+  expect(name, ['postcondition ensures[0]']);
+}
+expect('floor_false', ['postcondition ensures[0]']);
 expect('in_condition', ['source_division -']);
 expect('in_branch', ['source_division -']);
 expect('right_of_and', ['source_division -']);
@@ -93,9 +125,10 @@ expect('nested', ['source_division -']);
 expect('guarded_everywhere', []);
 
 test('the precondition program is proved only when no input satisfies the preconditions', LIMIT, async () => {
-  const [impossible, divides] = await lower(
-    'function f(x: bigint): bigint { return x; } function g(x: bigint): bigint { return x; }',
-    [{ symbol: 'f', requires: ['x > 0n', 'x < 0n'] }, { symbol: 'g', requires: ['1n / x === 0n'] }]);
+  const [impossible, divides, possible] = await lower(
+    ['f', 'g', 'h'].map((name) => `function ${name}(x: bigint): bigint { return x; }`).join(' '),
+    [{ symbol: 'f', requires: ['x > 0n', 'x < 0n'] }, { symbol: 'g', requires: ['1n / x === 0n'] },
+      { symbol: 'h', requires: ['x > 0n'] }]);
   const none = await prove(emitPrecondition(impossible!).text);
   assert.equal(none.outcome, 'success', none.log.toString());
   assert.deepEqual(none.result!.checkedMembers, ['m_f']);
@@ -104,4 +137,29 @@ test('the precondition program is proved only when no input satisfies the precon
   assert.deepEqual(preconditionErrors(some.result!.errors), []);
   // Witnesses come from this: the parameter's name in the program.
   assert.ok(some.result!.errors.some((e) => e.counterexample?.['v0_x'] !== undefined), JSON.stringify(some.result!.errors));
+  // Only here does the failure come from the assert: `1n / x` above can fail by itself.
+  const plain = await prove(emitPrecondition(possible!).text);
+  assert.equal(plain.outcome, 'verification_failure', plain.log.toString());
 });
+
+// Where Silicon says that an expression starts depends on its form and on the forms at its left end.
+// Every form in every place of every form, and a sample of three deep; all of them take half an hour.
+const sample = shapes().map((shape, i) => ({ shape, i })).filter(({ shape, i }) => !/ (left|right) /.test(shape.name) || i % 40 === 0);
+
+for (const guarded of [true, false]) {
+  const name = guarded ? 'no division fails' : 'any divisor may be zero';
+  test(`each error is at exactly one obligation, when ${name}`, LIMIT, async () => {
+    const { text, obligations } = together(sample.map(({ shape, i }) => method(`s${i}`, shape, guarded)));
+    const got = await prove(text);
+    assert.equal(got.outcome, 'verification_failure', got.log.toString() + JSON.stringify(got.result?.errors.slice(0, 3)));
+    const lines = text.split('\n');
+    const stray = got.result!.errors.filter((error) => obligations.filter((o) =>
+      (o.kind === 'postcondition' ? 'postcondition.violated' : 'application.precondition') === error.kind &&
+      o.viperSpan.startLine === error.start!.line && o.viperSpan.startColumn === error.start!.column &&
+      o.viperSpan.endLine === error.end!.line && o.viperSpan.endColumn === error.end!.column).length !== 1);
+    assert.deepEqual(stray.map((e) => `${e.kind} ${e.start!.column}-${e.end!.column} ${lines[e.start!.line - 1]}`), []);
+    // Nearly every shape can be false; the others are true for every input.
+    assert.ok(got.result!.errors.length > sample.length * 0.8, `${got.result!.errors.length} errors`);
+    assert.deepEqual(judgeProof(obligations, got).unmatched, []);
+  });
+}
