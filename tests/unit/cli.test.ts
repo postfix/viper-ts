@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
-} from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -67,8 +65,8 @@ function program(f: ReturnType<typeof folder>, files: Record<string, string> = {
   return f.at("program");
 }
 
-function start(args: string[], env: Record<string, string>, root = REPOSITORY, cwd?: string) {
-  const child = spawn(process.execPath, [join(root, "src/cli.ts"), ...args], {
+function start(args: string[], env: Record<string, string>, root = REPOSITORY, cwd?: string, nodeArgs: string[] = []) {
+  const child = spawn(process.execPath, [...nodeArgs, join(root, "src/cli.ts"), ...args], {
     cwd,
     env,
     stdio: ["ignore", "pipe", "pipe"],
@@ -491,3 +489,34 @@ test("the stack of an unexpected error is printed with escapes, keeping its line
   assert.ok(stderr.includes("a\\u0000\\u0008\\u000b\\u000d\\u001b[2J\\u001f\\u007f"), stderr);
   assert.ok(stderr.includes("b\tc\n    at "), stderr);
 });
+
+// Reports every module of the TypeScript package that is looked up, however far down the imports.
+const WATCH = `import { registerHooks } from "node:module";
+registerHooks({ resolve(specifier, context, next) {
+  if (/^typescript(\\/|$)/.test(specifier)) process.stderr.write("LOADED " + specifier + "\\n");
+  return next(specifier, context);
+} });
+`;
+
+for (const [what, change] of [
+  ["an altered", (file: string) => appendFileSync(file, "\n// changed\n")],
+  ["an incomplete", (file: string) => rmSync(file)],
+] as const) {
+  test(`verify loads nothing of ${what} TypeScript package, and writes the receipt`, LIMIT, async (t) => {
+    const s = setup(t, {}, JAVA);
+    const root = program(s, {}, JAVA);
+    project(s);
+    rmSync(join(root, "node_modules"));
+    mkdirSync(join(root, "node_modules"));
+    for (const name of readdirSync(join(REPOSITORY, "node_modules"))) {
+      if (name !== "typescript") symlinkSync(join(REPOSITORY, "node_modules", name), join(root, "node_modules", name));
+    }
+    cpSync(join(REPOSITORY, "node_modules/typescript"), join(root, "node_modules/typescript"), { recursive: true });
+    change(join(root, "node_modules/typescript/dist/api/async/api.js"));
+    const hook = s.write("watch.mjs", WATCH);
+    const { exitCode, stdout, stderr } = await start(VERIFY, s.env, root, s.dir, ["--import", hook]).ended;
+    assert.doesNotMatch(stderr, /LOADED/);
+    const value = JSON.parse(stdout);
+    assert.deepEqual([exitCode, value.reasonCode, value.receipt], [3, "TOOL_HASH_MISMATCH", s.at("out/receipt.json")], stderr);
+  });
+}
