@@ -458,3 +458,72 @@ test("verify gives an exit code of 3 and its own result shape when something une
   assert.deepEqual([exitCode, value.status, value.reasonCode, value.receipt, value.targets], [3, "TOOL_ERROR", "INTERNAL_ERROR", null, []]);
   assert.deepEqual(readdirSync(s.at("tmp")), []);
 });
+
+test("a wrong reproduce command line gives INVALID_ARGUMENTS", async (t) => {
+  const f = folder(t);
+  const range = "--timeout-ms must be a whole number from 1000 to 3600000";
+  const lines: [string[], string][] = [
+    [["reproduce"], "--bundle is missing"],
+    [["reproduce", "out"], "Unexpected argument: out"],
+    [["reproduce", "--bundle"], "--bundle needs a value"],
+    [["reproduce", "--bundle", "a", "--bundle", "b"], "--bundle is given twice"],
+    [["reproduce", "--bundle", "a", "--lock-path", "x"], "Unknown option: --lock-path"],
+    [["reproduce", "--bundle", "a", "--timeout-ms", "999"], range],
+  ];
+  await Promise.all(
+    lines.map(async ([args, message]) => {
+      assert.deepEqual(await output(args, { TMPDIR: f.at("tmp") }, undefined, f.dir), {
+        exitCode: 2,
+        value: { status: "INPUT_ERROR", reasonCode: "INVALID_ARGUMENTS", message },
+      }, args.join(" "));
+    }),
+  );
+  assert.deepEqual(readdirSync(f.dir), ["tmp"]);
+});
+
+test("reproduce repeats the bundle of verify and prints a match, or the difference of a folder that is none", { timeout: 600_000 }, async (t) => {
+  const s = setup(t, {}, JAVA);
+  const root = program(s, {}, JAVA);
+  project(s);
+  await output(VERIFY, s.env, root, s.dir);
+  assert.deepEqual(await output(["reproduce", "--bundle", "out"], s.env, root, s.dir),
+    { exitCode: 0, value: { result: "match", differences: [] } });
+  assert.deepEqual(await output(["reproduce", "--bundle", "app", "--timeout-ms", "1000"], s.env, root, s.dir),
+    { exitCode: 1, value: { result: "mismatch", differences: [{ target: null, item: "bundle" }] } });
+  assert.deepEqual(readdirSync(s.at("tmp")), []);
+});
+
+test("reproduce gives an exit code of 3 and its own result shape when something unexpected happens", async (t) => {
+  const s = setup(t);
+  const root = program(s, { "src/reproduce.ts": 'export async function reproduce() { throw new Error("broken"); }\n' });
+  assert.deepEqual(await output(["reproduce", "--bundle", "x"], s.env, root, s.dir),
+    { exitCode: 3, value: { status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR" } });
+  assert.deepEqual(readdirSync(s.at("tmp")), []);
+});
+
+test("SIGTERM during reproduce gives exit code 143, no output, and leaves nothing", { timeout: 600_000 }, async (t) => {
+  const f = folder(t);
+  // Java hangs, and says so, once the file `hang` is there.
+  const java = `#!${process.execPath}
+const { existsSync, writeFileSync } = require("node:fs");
+if (existsSync(${JSON.stringify(f.at("hang"))})) {
+  writeFileSync(${JSON.stringify(f.at("hanging"))}, "");
+  setInterval(() => {}, 1000);
+} else {
+${JAVA.slice(JAVA.indexOf("\n") + 1)}}
+`;
+  const s = setup(t, {}, java);
+  const root = program(s, {}, java);
+  project(s);
+  await output(VERIFY, s.env, root, s.dir);
+  f.write("hang", "");
+  const { child, ended } = start(["reproduce", "--bundle", "out"], s.env, root, s.dir);
+  while (!existsSync(f.at("hanging"))) {
+    assert.equal(child.exitCode, null, "reproduce ended before the proof started");
+    await new Promise((done) => setTimeout(done, 20));
+  }
+  child.kill("SIGTERM");
+  const { exitCode, stdout } = await ended;
+  assert.deepEqual([exitCode, stdout], [143, ""]);
+  assert.deepEqual(readdirSync(s.at("tmp")), []);
+});

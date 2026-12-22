@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { probeReplay } from "./evidence/container.ts";
 import { interrupted, isInterrupted, onInterrupt, saveAndCleanEnvironment } from "./process.ts";
 import { checkEnv, LOCK_PATH } from "./toolchain.ts";
+import type { ReproduceOptions } from "./reproduce.ts";
 import type { VerifyOptions } from "./verify.ts";
 
 let printed = false;
@@ -47,10 +48,9 @@ async function checkEnvironment(): Promise<void> {
 
 type VerifyArguments = Pick<VerifyOptions, "projectFile" | "contracts" | "out" | "witnesses" | "timeoutMs">;
 
-// The arguments of verify, or what is wrong with them.
-function verifyArguments(args: string[]): VerifyArguments | string {
-  const string = { type: "string" } as const;
-  const options = { project: string, contracts: string, out: string, witnesses: string, "timeout-ms": string };
+// The values of options that each take one, or what is wrong with them.
+function valuesOf(args: string[], names: string[], required: string[]): Map<string, string> | string {
+  const options = Object.fromEntries(names.map((name) => [name, { type: "string" } as const]));
   const { tokens } = parseArgs({ args, options, strict: false, tokens: true });
   const given = new Map<string, string>();
   for (const token of tokens) {
@@ -63,15 +63,22 @@ function verifyArguments(args: string[]): VerifyArguments | string {
     if (given.has(name)) return `${rawName} is given twice`;
     given.set(name, value);
   }
-  const missing = ["project", "contracts", "out"].find((name) => !given.has(name));
+  const missing = required.find((name) => !given.has(name));
   if (missing !== undefined) return `--${missing} is missing`;
-  const projectFile = given.get("project")!;
-  if (!projectFile.endsWith(".json")) return "--project must name a file that ends in .json";
-  const time = given.get("timeout-ms") ?? "60000";
-  const timeoutMs = Number(time);
-  if (!/^[0-9]+$/.test(time) || timeoutMs < 1000 || timeoutMs > 3_600_000) {
+  const time = given.get("timeout-ms");
+  if (time !== undefined && !(/^[0-9]+$/.test(time) && Number(time) >= 1000 && Number(time) <= 3_600_000)) {
     return "--timeout-ms must be a whole number from 1000 to 3600000";
   }
+  return given;
+}
+
+// The arguments of verify, or what is wrong with them.
+function verifyArguments(args: string[]): VerifyArguments | string {
+  const given = valuesOf(args, ["project", "contracts", "out", "witnesses", "timeout-ms"], ["project", "contracts", "out"]);
+  if (typeof given === "string") return given;
+  const projectFile = given.get("project")!;
+  if (!projectFile.endsWith(".json")) return "--project must name a file that ends in .json";
+  const timeoutMs = Number(given.get("timeout-ms") ?? "60000");
   const witnesses = given.get("witnesses");
   return { projectFile, contracts: given.get("contracts")!, out: given.get("out")!, timeoutMs, ...(witnesses && { witnesses }) };
 }
@@ -82,6 +89,23 @@ async function runVerify(args: VerifyArguments): Promise<void> {
   const { folder, host } = prepare();
   // Only what the command line gives, and the normal lock file.
   const { output, exitCode } = await verify({ ...args, lockPath: LOCK_PATH, host, workDir: folder });
+  removeFolder();
+  await finish(output, exitCode);
+}
+
+type ReproduceArguments = Pick<ReproduceOptions, "bundle" | "timeoutMs">;
+
+function reproduceArguments(args: string[]): ReproduceArguments | string {
+  const given = valuesOf(args, ["bundle", "timeout-ms"], ["bundle"]);
+  if (typeof given === "string") return given;
+  const time = given.get("timeout-ms");
+  return { bundle: given.get("bundle")!, ...(time !== undefined && { timeoutMs: Number(time) }) };
+}
+
+async function runReproduce(args: ReproduceArguments): Promise<void> {
+  const { reproduce } = await import("./reproduce.ts");
+  const { folder, host } = prepare();
+  const { output, exitCode } = await reproduce({ ...args, lockPath: LOCK_PATH, host, workDir: folder });
   removeFolder();
   await finish(output, exitCode);
 }
@@ -126,6 +150,13 @@ if (command === "verify") {
   else {
     internalError = () => ({ status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], receipt: null, targets: [] });
     await runVerify(args);
+  }
+} else if (command === "reproduce") {
+  const args = reproduceArguments(rest);
+  if (typeof args === "string") await invalid(args);
+  else {
+    internalError = () => ({ status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR" });
+    await runReproduce(args);
   }
 } else {
   const message = usageError(process.argv.slice(2));
