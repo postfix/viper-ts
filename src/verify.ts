@@ -25,6 +25,15 @@ import {
   requireTools, ToolError, toolchainUsed, type ReplayReason, type ToolchainUsed,
 } from "./toolchain.ts";
 
+// What reproduce knows about a target from the bundle that it repeats.
+export interface Recorded {
+  // Tried before every other input.
+  witness?: Value[];
+  replayWitness?: Value[];
+  // The precondition program is saved also when the witness makes its run needless.
+  precondition?: boolean;
+}
+
 export interface VerifyOptions {
   projectFile: string;
   contracts: string;
@@ -35,11 +44,13 @@ export interface VerifyOptions {
   host: HostEnvironment;
   // The private folder of the run.
   workDir: string;
-  // Only tests pass these, and reproduce the last one. No option or environment variable may reach them.
+  // Only tests pass these, and reproduce the last two. No option or environment variable may reach them.
   configPath?: string;
   compiler?: string;
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
   skipProjectCompiler?: boolean;
+  // By the place of the target in contracts.json.
+  recorded?: readonly (Recorded | undefined)[];
 }
 
 export interface VerifyOutput {
@@ -403,8 +414,16 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
 
   const viperNames = ir.parameters.map(viperName);
   const precondition = emitPrecondition(ir);
-  const search = await findInput(ir, userInputs, viperNames, () =>
+  const recorded = options.recorded?.[index];
+  // A recorded value that no longer fits the parameters is left out.
+  const usable = (input?: Value[]) => (input && checkWitnesses([input], check.parameters) === null ? input : undefined);
+  const known = usable(recorded?.witness);
+  if (recorded?.precondition) save("precondition.vpr", Buffer.from(precondition.text));
+  const search = await findInput(ir, known ? [known, ...userInputs] : userInputs, viperNames, () =>
     prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", precondition.text, precondition.members));
+  // The receipt needs a witness file for "user", and this input need not come from one.
+  if (known && search.nonVacuity.witness === known) search.nonVacuity.method = "candidate";
+  const replayWitness = usable(recorded?.replayWitness);
   const facts = {
     method,
     obligations,
@@ -437,6 +456,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
       viperNames,
       witness: search.nonVacuity.witness,
       userInputs,
+      ...(replayWitness && { recorded: replayWitness }),
       folder: replayFolder,
       compiler: options.compiler,
       ...("run" in available && { run: available.run }),
