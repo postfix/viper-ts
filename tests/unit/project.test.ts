@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -1266,4 +1266,41 @@ test("a saved source answers for a link to a file of another kind as the disk di
   };
   await again(source);
   assert.deepEqual(missed, []);
+});
+
+// A short path through links whose real path is longer than the system takes: the kernel and
+// tsc open the file, realpath does not.
+function deep(t: TestContext, p: ReturnType<typeof folder>, name: string, files: Record<string, string>) {
+  const levels = (part: string) => Array.from({ length: 9 }, () => part.repeat(240)).join("/");
+  mkdirSync(p.at(levels("a")), { recursive: true });
+  p.link("middle", levels("a"));
+  const bottom = `middle/${levels("b")}`;
+  mkdirSync(p.at(bottom), { recursive: true });
+  for (const [file, text] of Object.entries(files)) writeFileSync(p.at(`${bottom}/${file}`), text);
+  p.link(name, join(relative(dirname(p.at(name)), p.at(".")), bottom));
+  // Removed through the short path first: the whole path is too long to remove.
+  t.after(() => rmSync(p.at(`middle/${"b".repeat(240)}`), { recursive: true, force: true }));
+}
+
+test("a file whose real path is too long for realpath is refused, not taken for missing", LIMIT, async (t) => {
+  const source = 'import type { T } from "t";\nexport function f(x: T): T { return x; }\n';
+  const paths = folder(t, {
+    "tsconfig.json": config({ paths: { t: ["./l/t.ts", "./t.ts"] } }, { files: ["a.ts"] }),
+    "a.ts": source,
+    "t.ts": bigintT,
+  });
+  const installed = folder(t, {
+    "tsconfig.json": '{"files":["a.ts"]}',
+    "a.ts": source,
+    "../node_modules/t/index.ts": bigintT,
+  });
+  try {
+    deep(t, paths, "l", { "t.ts": "export type T = boolean;\n" });
+    deep(t, installed, "node_modules/t", { "index.ts": "export type T = boolean;\n" });
+    for (const p of [paths, installed]) {
+      await assert.rejects(open(t, p.at("tsconfig.json")), rejected("INVALID_PROJECT", /not read/), p === paths ? "paths" : "installed");
+    }
+  } finally {
+    for (const p of [paths, installed]) rmSync(p.at(`middle/${"b".repeat(240)}`), { recursive: true, force: true });
+  }
 });
