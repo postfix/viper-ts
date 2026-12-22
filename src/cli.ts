@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { probeReplay } from "./evidence/container.ts";
-import { interrupted, isInterrupted, onInterrupt, saveAndCleanEnvironment } from "./process.ts";
+import { interrupted, isInterrupted, leave, onInterrupt, saveAndCleanEnvironment } from "./process.ts";
 import type { ReproduceOptions } from "./reproduce.ts";
 import { escaped, printStack, removeFolderOrName, TERMINAL } from "./terminal.ts";
 import { checkEnv, LOCK_PATH } from "./toolchain.ts";
@@ -136,12 +136,9 @@ process.on("uncaughtException", async (error) => {
   // A signal can make pending work fail. The cleanups of process.ts then still run.
   if (isInterrupted()) return;
   printStack(error);
-  process.exitCode = 3;
-  try {
-    removeFolder();
-  } finally {
-    process.exit();
-  }
+  // removeFolder() does not throw.
+  removeFolder();
+  leave(3);
 });
 
 const invalid = (message: string) => finish({ status: "INPUT_ERROR", reasonCode: "INVALID_ARGUMENTS", message }, 2);

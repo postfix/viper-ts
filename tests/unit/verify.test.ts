@@ -461,15 +461,19 @@ test("replay gets only the analysis time that the run has left", LIMIT, async (t
 test("the clauses are read within the analysis time that the run has left", LIMIT, async (t) => {
   const s = setup(t);
   const given: (number | undefined)[] = [];
+  const compilers: (string | undefined)[] = [];
   await run({
     ...s.options,
     parse: async (clauses, compiler, limitMs) => {
       given.push(limitMs);
+      compilers.push(compiler);
       return parseClauses(clauses, compiler, limitMs);
     },
   });
   const [left] = given;
   assert.ok(left !== undefined && left > 0 && left < 600_000, `limitMs ${left}`);
+  // The approved compiler, named: the client would choose one itself.
+  assert.match(compilers[0] ?? "none", /[/\\]lib[/\\]tsc$/);
 });
 
 test("a failing input found by replay gives VIOLATION and replay.json", LIMIT, async (t) => {
@@ -760,4 +764,27 @@ test("a path that is refused after the targets are done leaves no target PROVED"
     },
   });
   refusedProject(result, "late.ts", 2);
+});
+
+test("a message of a target writes the home folder as ~ too", LIMIT, async (t) => {
+  const s = withEngine(t);
+  // A replay cannot start in a folder with a comma in its path, and says which folder that is.
+  const workDir = s.at("w,k");
+  mkdirSync(workDir);
+  const { receipt } = await run({ ...s.options, host: { HOME: s.dir }, workDir, runner: refusing });
+  const messages = JSON.stringify(receipt!.targets[0]!.diagnostics);
+  assert.match(messages, /comma.*~\/w,k\//);
+  assert.ok(!JSON.stringify(receipt).includes(s.dir), messages);
+});
+
+test("the home folder is written as ~ also behind a link, and not at all when it is /", LIMIT, async (t) => {
+  const s = setup(t);
+  const configPath = s.write("real/config.json", "{");
+  symlinkSync(s.at("real"), s.at("linked"));
+  const message = async (HOME: string, out: string) =>
+    (await run({ ...s.options, configPath, host: { HOME }, out: s.at(out) })).output.diagnostics[0]!.message;
+  const behind = await message(s.at("linked"), "out/linked");
+  assert.ok(behind.includes("~/config.json") && !behind.includes(s.dir), behind);
+  const root = await message("/", "out/root");
+  assert.ok(root.includes(configPath) && !root.includes("~"), root);
 });

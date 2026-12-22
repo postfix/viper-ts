@@ -76,7 +76,7 @@ let watching = false;
 let interruptCode: number | undefined;
 
 // True from SIGINT, SIGTERM or SIGHUP on. Code that prints or renames without calling
-// run() asks this first. The caller must also not call process.exit() then: that
+// run() asks this first. The caller must also not end the process itself then: that
 // would skip the cleanups. An uncaught error skips them too, and a signal can make
 // pending work fail: the last error handler of cli.ts asks this first, and if it
 // is true it neither prints nor exits.
@@ -118,7 +118,16 @@ async function interrupt(exitCode: number): Promise<void> {
     }
     clearTimeout(timer);
   }
-  process.exit(exitCode);
+  leave(exitCode);
+}
+
+// Ends the process now. Not with process.exit: in Node 24 that waits for V8's background threads, and one
+// of them can wait for a garbage collection by the main thread, so that neither goes on (seen in 3 of 128
+// interrupted commands). The process is replaced by a shell that only exits. Node's "exit" event does not
+// come then, so the programs that still run are killed here. After a signal its exit code holds.
+export function leave(exitCode: number): void {
+  for (const job of jobs) killGroup(job.pid);
+  process.execve!("/bin/sh", ["sh", "-c", `exit ${interruptCode ?? exitCode}`], {});
 }
 
 function watchSignals(): void {
@@ -132,7 +141,7 @@ function watchSignals(): void {
   process.on("exit", () => {
     // Detached groups would otherwise outlive a process that exits for another reason.
     for (const job of jobs) killGroup(job.pid);
-    // Also after a caller's process.exit(0): an interrupted command has not succeeded.
+    // Also when the caller ended the process with code 0: an interrupted command has not succeeded.
     if (interruptCode !== undefined) process.exitCode = interruptCode;
   });
 }

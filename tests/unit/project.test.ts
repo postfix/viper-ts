@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -1230,4 +1230,77 @@ test("the folders above the project are replaced only where a path begins", LIMI
   await assert.rejects(project.analyze(async () => {
     throw new Error(`"${root}" "${root}/a.ts" "${sibling}" x${root}/n.ts .${root}`);
   }), { message: `TypeScript failed: "." "a.ts" "../a+b (1).bak/x" x${root}/n.ts .${root}` });
+});
+
+test("a commonjs package.json that is a link outside does not let the walk pass on to the next one", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ module: "esnext" }, { files: ["src/i.ts"] }),
+    "package.json": '{"type":"module"}',
+    "node_modules/p/i.ts": f("i"),
+    "../p.json": '{"name":"p","type":"commonjs"}',
+  });
+  p.link("node_modules/p/package.json", "../../../p.json");
+  p.link("src/i.ts", "../node_modules/p/i.ts");
+  await assert.rejects(async () => {
+    const project = await open(t, p.at("tsconfig.json"));
+    await project.target("src/i.ts", "i");
+    project.snapshot.verifyUnchanged();
+  }, { reasonCode: "INVALID_PROJECT" });
+});
+
+test("a saved source answers for a link to a file of another kind as the disk did, without a missed read", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ allowJs: true, outDir: "out" }, { files: ["a.ts", "src/j.js"] }),
+    "a.ts": f("f"),
+    "src/j.js": "export function f(x) { return x; }\n",
+  });
+  p.link("k.ts", "src/j.js");
+  const project = await open(t, p.at("tsconfig.json"));
+  await assert.rejects(project.target("k.ts", "f"), rejected("UNSUPPORTED_SYNTAX"));
+  const { source } = project.record()!;
+  const missed: string[] = [];
+  const again = async (saved: typeof source) => {
+    const repeated = await open(t, join(p.at("."), "tsconfig.json"), { source: { ...saved, missed: (paths) => missed.push(...paths) } });
+    await repeated.target("k.ts", "f").catch(() => {});
+    await repeated.close();
+  };
+  await again(source);
+  assert.deepEqual(missed, []);
+});
+
+// A short path through links whose real path is longer than the system takes: the kernel and
+// tsc open the file, realpath does not.
+function deep(t: TestContext, p: ReturnType<typeof folder>, name: string, files: Record<string, string>) {
+  const levels = (part: string) => Array.from({ length: 9 }, () => part.repeat(240)).join("/");
+  mkdirSync(p.at(levels("a")), { recursive: true });
+  p.link("middle", levels("a"));
+  const bottom = `middle/${levels("b")}`;
+  mkdirSync(p.at(bottom), { recursive: true });
+  for (const [file, text] of Object.entries(files)) writeFileSync(p.at(`${bottom}/${file}`), text);
+  p.link(name, join(relative(dirname(p.at(name)), p.at(".")), bottom));
+  // Removed through the short path first: the whole path is too long to remove.
+  t.after(() => rmSync(p.at(`middle/${"b".repeat(240)}`), { recursive: true, force: true }));
+}
+
+test("a file whose real path is too long for realpath is refused, not taken for missing", LIMIT, async (t) => {
+  const source = 'import type { T } from "t";\nexport function f(x: T): T { return x; }\n';
+  const paths = folder(t, {
+    "tsconfig.json": config({ paths: { t: ["./l/t.ts", "./t.ts"] } }, { files: ["a.ts"] }),
+    "a.ts": source,
+    "t.ts": bigintT,
+  });
+  const installed = folder(t, {
+    "tsconfig.json": '{"files":["a.ts"]}',
+    "a.ts": source,
+    "../node_modules/t/index.ts": bigintT,
+  });
+  try {
+    deep(t, paths, "l", { "t.ts": "export type T = boolean;\n" });
+    deep(t, installed, "node_modules/t", { "index.ts": "export type T = boolean;\n" });
+    for (const p of [paths, installed]) {
+      await assert.rejects(open(t, p.at("tsconfig.json")), rejected("INVALID_PROJECT", /not read/), p === paths ? "paths" : "installed");
+    }
+  } finally {
+    for (const p of [paths, installed]) rmSync(p.at(`middle/${"b".repeat(240)}`), { recursive: true, force: true });
+  }
 });

@@ -540,7 +540,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     // The compiler writes CommonJS for such a file also under esnext and preserve.
     // The compiler reads the package.json next to its own name, which can be another one than that of
     // the real file. Either one refuses.
-    if (installed && snapshot.own(() => [name, real].some((used) => packageType(used) === "commonjs"))) {
+    // Not as a question of our own: a package.json that is refused looks missing, and the walk goes on.
+    if (installed && [name, real].some((used) => packageType(used) === "commonjs")) {
       throw refuse("UNSUPPORTED_COMPILER_OPTIONS", 'a file in node_modules with "type": "commonjs" is compiled to CommonJS');
     }
     const { outputFiles } = await own.program.getJavaScriptEmit([name]);

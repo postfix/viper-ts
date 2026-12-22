@@ -40,6 +40,18 @@ const ABSENT = ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ENAMETOOLONG']
 // A saved source has no error codes.
 const passing = (error: unknown) => !ABSENT.includes((error as NodeJS.ErrnoException).code ?? 'ENOENT');
 
+// The kernel, and so tsc, can follow a short path through links to a file whose real path is too
+// long for realpath. Such a path is not missing.
+function opens(path: string, error: unknown): boolean {
+  if ((error as NodeJS.ErrnoException).code !== 'ENAMETOOLONG') return false;
+  try {
+    statSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // The extensions that the compiler reads as source or configuration.
 const extension = (path: string) => /\.(?:[cm]?[jt]s|[jt]sx|json)$/.exec(path)?.[0];
 
@@ -380,7 +392,7 @@ export class SourceSnapshot {
           return stats && { real, ...stats };
         }
       } catch (error) {
-        if (passing(error)) this.#refuse(path);
+        if (passing(error) || opens(path, error)) this.#refuse(path);
         return undefined;
       }
     }
@@ -392,11 +404,13 @@ export class SourceSnapshot {
   // Each path is saved, so each counts against the limit.
   #read(path: string): Entry | undefined {
     const entry = this.#entry(path);
-    if (!entry && this.#saved && !this.#inLibrary(path)) this.#missed.add(path);
-    return entry;
+    // Nothing is missing where a disk would not have read either.
+    if (entry === undefined && this.#saved && !this.#inLibrary(path)) this.#missed.add(path);
+    return entry ?? undefined;
   }
 
-  #entry(path: string): Entry | undefined {
+  // null: a file of another kind than the path asks for, which is never read.
+  #entry(path: string): Entry | null | undefined {
     const known = this.#files.get(path);
     if (known) return known;
     const found = this.#lookup(path);
@@ -406,7 +420,7 @@ export class SourceSnapshot {
     const asked = extension(path);
     if (asked === undefined || extension(found.real) !== asked) {
       this.#refuse(path);
-      return undefined;
+      return null;
     }
     const counted = !this.#inLibrary(path);
     // Checked before the read, so an oversized file is never held in memory, and after it, in case the file grew.
