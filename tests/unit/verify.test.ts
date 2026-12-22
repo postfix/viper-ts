@@ -8,6 +8,7 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { readBundle } from "../../src/evidence/bundle.ts";
+import { parseClauses } from "../../src/frontend/contracts.ts";
 import { loadSchema } from "../../src/json.ts";
 import { installedPrograms } from "../../src/toolchain.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
@@ -453,6 +454,20 @@ test("replay gets only the analysis time that the run has left", LIMIT, async (t
   assert.ok(left !== undefined && left > 0 && left < 600_000, `analysisLimitMs ${left}`);
   // The same program that reads the clauses, named explicitly.
   assert.match(compilers[0] ?? "none", /[/\\]lib[/\\]tsc$/);
+});
+
+test("the clauses are read within the analysis time that the run has left", LIMIT, async (t) => {
+  const s = setup(t);
+  const given: (number | undefined)[] = [];
+  await run({
+    ...s.options,
+    parse: async (clauses, compiler, limitMs) => {
+      given.push(limitMs);
+      return parseClauses(clauses, compiler, limitMs);
+    },
+  });
+  const [left] = given;
+  assert.ok(left !== undefined && left > 0 && left < 600_000, `limitMs ${left}`);
 });
 
 test("a failing input found by replay gives VIOLATION and replay.json", LIMIT, async (t) => {

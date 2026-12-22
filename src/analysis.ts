@@ -76,7 +76,11 @@ export async function analyse(
     const compiler = options.compiler ?? join(installedPrograms().typescriptPlatform, "lib", "tsc");
     const clauses = contracts.flatMap((contract) => [...contract.requires, ...contract.ensures]);
     let parsed: Map<Clause, ParsedClause> | undefined;
-    const parse = async () => (parsed ??= await project.analyze(() => parseClauses(clauses, compiler)));
+    const parse = async () => {
+      // Asked before analyze(), during which the time that is left does not change.
+      const left = project.analysisLeftMs();
+      return (parsed ??= await project.analyze(() => (options.parse ?? parseClauses)(clauses, compiler, left)));
+    };
     for (const [index, contract] of contracts.entries()) {
       const userInputs = witnesses[index]!;
       targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, entry: targets[index]!, userInputs, container, parse, compiler });

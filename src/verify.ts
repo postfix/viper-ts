@@ -12,6 +12,7 @@ import { BundleError, writeBundle } from "./evidence/bundle.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import { exitCode, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
 import type { replayTarget } from "./evidence/replay.ts";
+import type { parseClauses } from "./frontend/contracts.ts";
 import type { ProjectRecord } from "./frontend/project.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
 import { printStack, removeFolderOrName } from "./terminal.ts";
@@ -35,6 +36,7 @@ export interface VerifyOptions {
   compiler?: string;
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
   replay?: typeof replayTarget;
+  parse?: typeof parseClauses;
   skipProjectCompiler?: boolean;
 }
 
