@@ -458,3 +458,33 @@ test("verify gives an exit code of 3 and its own result shape when something une
   assert.deepEqual([exitCode, value.status, value.reasonCode, value.receipt, value.targets], [3, "TOOL_ERROR", "INTERNAL_ERROR", null, []]);
   assert.deepEqual(readdirSync(s.at("tmp")), []);
 });
+
+// Characters that could control a terminal: C1 controls and DEL, and those that change the direction of text.
+const CONTROLS = "\x7f\x80\x9b\x9f\u061c\u200e\u200f\u202a\u202e\u2066\u2069";
+const RAW = /[\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+
+test("characters that could control the terminal are printed as escapes, and the value is the same", { timeout: 600_000 }, async (t) => {
+  const s = setup(t, {}, JAVA);
+  const root = program(s, {}, JAVA);
+  project(s);
+  const file = `src/a${CONTROLS}.ts`;
+  const target = { file, symbol: "abs", requires: [], ensures: [], effects: [], invariants: [] };
+  s.write("app/contracts.json", JSON.stringify({ schemaVersion: 1, targets: [target] }));
+  const { exitCode, stdout } = await start(VERIFY, s.env, root, s.dir).ended;
+  assert.equal(exitCode, 2, stdout);
+  assert.doesNotMatch(stdout, RAW);
+  assert.ok(stdout.includes("\\u007f\\u0080\\u009b"), stdout);
+  assert.equal(JSON.parse(stdout).targets[0].file, file);
+});
+
+test("the stack of an unexpected error is printed with escapes, keeping its lines and tabs", async (t) => {
+  const s = setup(t);
+  const message = `a\x00\x08\x0b\r\x1b[2J\x1f${CONTROLS}b\tc`;
+  const root = program(s, toolchain(`throw new Error(${JSON.stringify(message)});`));
+  const { exitCode, stderr } = await start(["check-env"], s.env, root).ended;
+  assert.equal(exitCode, 3);
+  assert.doesNotMatch(stderr, RAW);
+  assert.doesNotMatch(stderr, /[\x00-\x08\x0b-\x1f]/);
+  assert.ok(stderr.includes("a\\u0000\\u0008\\u000b\\u000d\\u001b[2J\\u001f\\u007f"), stderr);
+  assert.ok(stderr.includes("b\tc\n    at "), stderr);
+});
