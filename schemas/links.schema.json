@@ -1,0 +1,23 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "links", "unreadFiles", "unreadFolders"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "links": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "target"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "target": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "unreadFiles": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "unreadFolders": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+  }
+}

@@ -1,0 +1,279 @@
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
+import { sha256 } from '../hash.ts';
+
+export type SnapshotReasonCode = 'INVALID_PROJECT' | 'INPUT_TOO_LARGE' | 'SOURCE_CHANGED';
+
+export class SnapshotError extends Error {
+  readonly reasonCode: SnapshotReasonCode;
+
+  constructor(reasonCode: SnapshotReasonCode, message: string) {
+    super(message);
+    this.reasonCode = reasonCode;
+  }
+}
+
+interface Entry { bytes: Buffer; sha256: string; text: string }
+
+export interface SourcePosition { file: string; startByte: number; endByte: number; startUtf16: number; endUtf16: number }
+
+// Design limit "Source files in the snapshot". The compiler's library files are not source files.
+const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
+
+interface Found { real: string; directory: boolean; size: number }
+
+const inside = (path: string, folder: string) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+
+const utf8 = new TextDecoder('utf-8', { fatal: true });
+
+export class SourceSnapshot {
+  readonly root: string;
+  #libs: string[];
+  #files = new Map<string, Entry>();
+  #realFiles = new Map<string, Entry>();
+  #sourceBytes = 0;
+  // The real path the compiler was given for each existing path, also when it is the path itself.
+  #realPaths = new Map<string, string>();
+  // Paths the compiler was told exist, and whether each is a folder.
+  #told = new Map<string, boolean>();
+  // What each listed folder showed, as JSON.
+  #listings = new Map<string, string>();
+  #refused = new Set<string>();
+  #failure: SnapshotError | undefined;
+
+  constructor(projectRoot: string, compilerLibDir: string) {
+    this.root = realpathSync(projectRoot);
+    this.#libs = [resolve(compilerLibDir), realpathSync(compilerLibDir)];
+  }
+
+  // The callbacks never throw, because the compiler process cannot report the reason. See check().
+  readonly callbacks: FileSystemCallbacks = {
+    readFile: (path) => this.#read(resolve(path))?.text,
+    fileExists: (path) => this.#tell(resolve(path), false),
+    directoryExists: (path) => this.#tell(resolve(path), true),
+    getAccessibleEntries: (path) => this.#list(resolve(path)),
+    realpath: (path) => {
+      const asked = resolve(path);
+      const real = this.#answer(this.#realPaths, asked, this.#lookup(asked)?.real);
+      return real === undefined || real === asked ? path : real;
+    },
+    stat: serverFS.fakeStat,
+    writeFile: serverFS.noop,
+    removeFile: serverFS.noop,
+  };
+
+  check(): void {
+    if (this.#failure) throw this.#failure;
+    // A line feed would make the text of a hash over several files ambiguous.
+    const { projectPath, files, links, unreadFiles, unreadFolders } = this.contents();
+    const recorded = [projectPath, ...files.map((file) => file.path), ...links.flatMap((link) => [link.path, link.target]), ...unreadFiles, ...unreadFolders];
+    const bad = recorded.find((path) => path.includes('\n'));
+    if (bad !== undefined) throw new SnapshotError('INVALID_PROJECT', `line feed in a path: ${JSON.stringify(bad)}`);
+  }
+
+  refusedPaths(): string[] {
+    return [...this.#refused].sort();
+  }
+
+  position(path: string, startUtf16: number, endUtf16: number): SourcePosition {
+    const entry = this.#files.get(resolve(path));
+    if (!entry || !(0 <= startUtf16 && startUtf16 <= endUtf16 && endUtf16 <= entry.text.length)) {
+      throw new RangeError(`no range ${startUtf16}..${endUtf16} in ${path}`);
+    }
+    // The decoder drops a byte order mark, so the difference in length is the mark.
+    const mark = entry.bytes.length - Buffer.byteLength(entry.text);
+    const byte = (offset: number) => mark + Buffer.byteLength(entry.text.slice(0, offset));
+    return { file: relative(this.root, resolve(path)), startByte: byte(startUtf16), endByte: byte(endUtf16), startUtf16, endUtf16 };
+  }
+
+  // Reads every file again and looks up every link and path again. Call it after the last target.
+  verifyUnchanged(): void {
+    this.check();
+    const changed = (path: string) => new SnapshotError('SOURCE_CHANGED', `changed during the run: ${path}`);
+    for (const [path, entry] of this.#files) {
+      const found = this.#lookup(path);
+      if (!found || found.directory || found.size !== entry.bytes.length) throw changed(path);
+      let hash;
+      try {
+        hash = sha256(readFileSync(found.real));
+      } catch {
+        throw changed(path);
+      }
+      if (hash !== entry.sha256) throw changed(path);
+    }
+    for (const [path, target] of this.#realPaths) {
+      if (this.#lookup(path)?.real !== target) throw changed(path);
+    }
+    for (const [path, directory] of this.#told) {
+      if (this.#lookup(path)?.directory !== directory) throw changed(path);
+    }
+  }
+
+  // What the bundle saves. Paths are relative to the lowest folder that contains all of them.
+  contents() {
+    const own = (path: string) => !this.#inLibrary(path);
+    const files = [...this.#files].filter(([path]) => own(path));
+    const links = [...this.#realPaths].filter(([path, target]) => path !== target && own(path) && own(target));
+    const shown = new Set<string>();
+    for (const [path] of files) {
+      for (let folder = dirname(path); !shown.has(folder) && folder !== dirname(folder); folder = dirname(folder)) shown.add(folder);
+    }
+    // Existing paths that no saved file shows. The project folder and its parents always exist.
+    const unread = [...this.#told].filter(([path, directory]) =>
+      own(path) && (directory ? !shown.has(path) && !inside(this.root, path) : !this.#files.has(path)));
+    let base = this.root;
+    for (const path of [...files.map(([path]) => path), ...links.flat(), ...unread.map(([path]) => path)]) {
+      while (!inside(path, base)) base = dirname(base);
+    }
+    const name = (path: string) => relative(base, path) || '.';
+    const names = (folders: boolean) => unread.filter(([, directory]) => directory === folders).map(([path]) => name(path)).sort();
+    return {
+      projectPath: name(this.root),
+      files: files.map(([path, { bytes, sha256 }]) => ({ path: name(path), bytes, sha256 })),
+      links: links.map(([path, target]) => ({ path: name(path), target: name(target) })),
+      unreadFiles: names(false),
+      unreadFolders: names(true),
+    };
+  }
+
+  #inLibrary(path: string): boolean {
+    return this.#libs.some((lib) => inside(path, lib));
+  }
+
+  #changed(path: string): void {
+    this.#failure ??= new SnapshotError('SOURCE_CHANGED', `changed during the run: ${path}`);
+  }
+
+  // The first answer about a path stays.
+  #answer<T>(answers: Map<string, T>, path: string, now: T | undefined): T | undefined {
+    const first = answers.get(path);
+    if (first === undefined && now !== undefined) answers.set(path, now);
+    return first ?? now;
+  }
+
+  // Answers an existence question and remembers a "yes".
+  #tell(path: string, directory: boolean): boolean {
+    return this.#answer(this.#told, path, this.#lookup(path)?.directory) === directory;
+  }
+
+  // A parent folder of the project. It exists for the compiler, but shows only what #allowed lets through.
+  #isParent(path: string): boolean {
+    return path !== this.root && inside(this.root, path);
+  }
+
+  #allowed(path: string): boolean {
+    if (inside(path, this.root) || this.#inLibrary(path)) return true;
+    for (let folder = this.root; folder !== dirname(folder); ) {
+      folder = dirname(folder);
+      if (inside(path, join(folder, 'node_modules')) || path === join(folder, 'package.json')) return true;
+    }
+    return false;
+  }
+
+  // Every callback asks here, so each sees when the disk no longer agrees with an earlier answer.
+  // A path that was only ever missing is not remembered.
+  #lookup(path: string): Found | undefined {
+    const found = this.#probe(path);
+    const directory = this.#told.get(path) ?? (this.#files.has(path) ? false : undefined);
+    const real = this.#realPaths.get(path);
+    if ((directory !== undefined && found?.directory !== directory) || (real !== undefined && found?.real !== real)) this.#changed(path);
+    return found;
+  }
+
+  // The only place that asks the disk what a path is. Nothing outside the allowed folders is looked at
+  // unless a link inside them leads there, and then only to refuse it.
+  #probe(path: string): Found | undefined {
+    if (this.#isParent(path)) return { real: path, directory: true, size: 0 };
+    if (this.#allowed(path)) {
+      try {
+        const real = realpathSync(path);
+        if (this.#allowed(real) || this.#isParent(real)) {
+          const stats = statSync(real);
+          // A pipe or a device would block or never end, so it counts as missing.
+          return stats.isFile() || stats.isDirectory() ? { real, directory: stats.isDirectory(), size: stats.size } : undefined;
+        }
+      } catch {
+        return undefined;
+      }
+    }
+    this.#refused.add(path);
+    return undefined;
+  }
+
+  // A file is read once, also when the compiler asks for it under two paths through a link.
+  // Each path is saved, so each counts against the limit.
+  #read(path: string): Entry | undefined {
+    const known = this.#files.get(path);
+    if (known) return known;
+    const found = this.#lookup(path);
+    if (!found || found.directory) return undefined;
+    const counted = !this.#inLibrary(path);
+    // Checked before the read, so an oversized file is never held in memory, and after it, in case the file grew.
+    if (counted && !this.#fits(found.size, path)) return undefined;
+    const entry = this.#realFiles.get(found.real) ?? this.#load(found.real);
+    if (!entry || (counted && !this.#fits(entry.bytes.length, path))) return undefined;
+    if (counted) this.#sourceBytes += entry.bytes.length;
+    this.#files.set(path, entry);
+    return entry;
+  }
+
+  #fits(size: number, path: string): boolean {
+    if (this.#sourceBytes + size <= MAX_SOURCE_BYTES) return true;
+    this.#failure ??= new SnapshotError('INPUT_TOO_LARGE', `source files exceed ${MAX_SOURCE_BYTES} bytes at ${path}`);
+    return false;
+  }
+
+  #load(real: string): Entry | undefined {
+    let bytes;
+    try {
+      bytes = readFileSync(real);
+    } catch (error) {
+      this.#failure ??= new SnapshotError('INVALID_PROJECT', `cannot read ${real}: ${(error as NodeJS.ErrnoException).code}`);
+      return undefined;
+    }
+    try {
+      const entry = { bytes, sha256: sha256(bytes), text: utf8.decode(bytes) };
+      this.#realFiles.set(real, entry);
+      return entry;
+    } catch {
+      this.#failure ??= new SnapshotError('INVALID_PROJECT', `not valid UTF-8: ${real}`);
+      return undefined;
+    }
+  }
+
+  #list(path: string) {
+    const files: string[] = [];
+    const directories: string[] = [];
+    const symlinks: string[] = [];
+    const folder = this.#lookup(path);
+    if (folder?.directory) {
+      this.#answer(this.#told, path, true);
+      let names = ['node_modules', 'package.json'];
+      // By the real folder, so that a link to a parent folder shows no more than the parent itself.
+      if (!this.#isParent(folder.real)) {
+        try {
+          // Only names that may be read, for example none inside a parent folder called package.json.
+          names = readdirSync(folder.real).filter((name) => this.#allowed(join(folder.real, name))).sort();
+        } catch {
+          names = []; // A folder that cannot be listed counts as empty.
+        }
+      }
+      for (const name of names) {
+        const child = join(path, name);
+        const kind = this.#answer(this.#told, child, this.#lookup(child)?.directory);
+        if (kind === undefined) continue;
+        (kind ? directories : files).push(name);
+        try {
+          if (lstatSync(child).isSymbolicLink()) symlinks.push(name);
+        } catch {
+          // Gone since the lookup.
+        }
+      }
+    }
+    const now = JSON.stringify({ files, directories, symlinks });
+    const first = this.#answer(this.#listings, path, now)!;
+    if (first !== now) this.#changed(path);
+    return JSON.parse(first) as { files: string[]; directories: string[]; symlinks: string[] };
+  }
+}
