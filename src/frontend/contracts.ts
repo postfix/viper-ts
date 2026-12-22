@@ -1,0 +1,212 @@
+// Reads contracts.json and checks its clauses. A clause is only parsed, never run.
+import { API } from 'typescript/async';
+import {
+  SyntaxKind, type CallExpression, type Expression, type ExpressionStatement, type Identifier, type SourceFile,
+} from 'typescript/ast';
+import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
+import { JsonInputError, loadSchema, parseProjectJson } from '../json.ts';
+import { watched } from './project.ts';
+import type { SourcePosition } from './snapshot.ts';
+import { checkExpression, listed, only, type ExpressionContext, type Parameter, type ValueType } from './subset.ts';
+
+export type ContractReasonCode = 'INVALID_CONTRACT' | 'INPUT_TOO_LARGE';
+
+export class ContractError extends Error {
+  readonly reasonCode: ContractReasonCode;
+
+  constructor(reasonCode: ContractReasonCode, message: string) {
+    super(message);
+    this.reasonCode = reasonCode;
+  }
+}
+
+/** `span` covers the clause's JSON string in contracts.json, with its quotes. */
+export interface Clause { id: string; text: string; span: SourcePosition }
+export interface TargetContract {
+  file: string;
+  symbol: string;
+  requires: Clause[];
+  ensures: Clause[];
+  effects: { root: string; field: string; mode: 'read' | 'write' }[];
+  invariants: { loop: { startByte: number; endByte: number }; clauses: string[] }[];
+}
+
+const MAX_BYTES = 1 << 20;
+const MAX_TARGETS = 100;
+const validate = loadSchema('contracts');
+
+type FileTarget = Omit<TargetContract, 'requires' | 'ensures'> & { requires: string[]; ensures: string[] };
+
+export async function readContracts(bytes: Uint8Array): Promise<TargetContract[]> {
+  let targets: FileTarget[];
+  try {
+    ({ targets } = await parseProjectJson<{ targets: FileTarget[] }>(bytes, { maxBytes: MAX_BYTES, validate }));
+  } catch (error) {
+    if (!(error instanceof JsonInputError)) throw error;
+    throw new ContractError(error.kind === 'too_large' ? 'INPUT_TOO_LARGE' : 'INVALID_CONTRACT', `contracts.json: ${error.message}`);
+  }
+  if (targets.length > MAX_TARGETS) throw new ContractError('INPUT_TOO_LARGE', `contracts.json: more than ${MAX_TARGETS} targets`);
+  const spans = stringSpans(Buffer.from(bytes).toString('utf8'));
+  const seen = new Set<string>();
+  return targets.map((target, i) => {
+    const key = JSON.stringify([target.file, target.symbol]);
+    if (seen.has(key)) throw new ContractError('INVALID_CONTRACT', `contracts.json: target ${key} is listed twice`);
+    seen.add(key);
+    const clauses = (list: 'requires' | 'ensures'): Clause[] =>
+      target[list].map((text, n) => ({ id: `${list}[${n}]`, text, span: spans.get(`targets.${i}.${list}.${n}`)! }));
+    return { ...target, requires: clauses('requires'), ensures: clauses('ensures') };
+  });
+}
+
+// The position of every string value, by its path. The text has already passed JSON.parse and the schema.
+function stringSpans(text: string): Map<string, SourcePosition> {
+  const spans = new Map<string, SourcePosition>();
+  const tokens = text.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]:,]|[^\s{}[\]:,"]+/g);
+  let byte = 0;
+  let utf16 = 0;
+  // Counts the bytes up to `offset`. Tokens come in order, so the text is counted once.
+  const byteAt = (offset: number) => {
+    byte += Buffer.byteLength(text.slice(utf16, offset));
+    utf16 = offset;
+    return byte;
+  };
+  const value = (path: string, found: RegExpExecArray): void => {
+    const token = found[0];
+    if (token === '{' || token === '[') {
+      for (let n = 0, item = tokens.next().value!; item[0] !== '}' && item[0] !== ']'; item = tokens.next().value!) {
+        if (item[0] === ',') continue;
+        if (token === '{') {
+          const key: string = JSON.parse(item[0]);
+          tokens.next(); // the colon
+          value(path ? `${path}.${key}` : key, tokens.next().value!);
+        } else value(`${path}.${n++}`, item);
+      }
+    } else if (token.startsWith('"')) {
+      const start = found.index;
+      const end = start + token.length;
+      spans.set(path, { file: 'contracts.json', startUtf16: start, startByte: byteAt(start), endUtf16: end, endByte: byteAt(end) });
+    }
+  };
+  value('', tokens.next().value!);
+  return spans;
+}
+
+// The compiler crashed on longer texts and on unpaired surrogates, so it never sees them.
+const MAX_CLAUSE_LENGTH = 10_000;
+// A folder that exists only for the compiler.
+const FOLDER = '/viper-ts-clauses';
+
+export type ParsedClause = { file: SourceFile; expression: Expression } | { problem: string };
+
+function unfit(text: string): string | undefined {
+  if (text.length > MAX_CLAUSE_LENGTH) return `longer than ${MAX_CLAUSE_LENGTH} UTF-16 units`;
+  if (!text.isWellFormed()) return 'contains an unpaired surrogate';
+  // The compiler would count positions from after the mark.
+  if (text.startsWith('\uFEFF')) return 'starts with a byte order mark';
+  return undefined;
+}
+
+function expressionOf(file: SourceFile, text: string): ParsedClause {
+  const [statement, second] = file.statements;
+  if (file.text !== text || !statement || second || statement.kind !== SyntaxKind.ExpressionStatement) {
+    return { problem: 'must be exactly one expression' };
+  }
+  const { expression } = statement as ExpressionStatement;
+  if (text.slice(0, expression.getStart(file)).trim() !== '' || text.slice(expression.end).trim() !== '') {
+    return { problem: 'only whitespace may come before and after the expression' };
+  }
+  return { file, expression };
+}
+
+/**
+ * Parses each clause as its own file of a program that holds only the clauses.
+ * A compiler that crashes or passes the time limit gives a ProjectError with COMPILER_FAILED.
+ * `limitMs` is the time left for the analysis of the run; without it, watched() gives the whole limit.
+ */
+export async function parseClauses(clauses: Clause[], compiler?: string, limitMs?: number): Promise<Map<Clause, ParsedClause>> {
+  const parsed = new Map<Clause, ParsedClause>();
+  const files = new Map<string, { clause: Clause; text: string }>();
+  for (const [i, clause] of clauses.entries()) {
+    const problem = unfit(clause.text);
+    if (problem) parsed.set(clause, { problem });
+    else files.set(`${FOLDER}/c${i}.ts`, { clause, text: clause.text });
+  }
+  if (files.size === 0) return parsed;
+  // Nothing on disk is read: every path that is not a clause is missing.
+  const fs: FileSystemCallbacks = {
+    readFile: (path) => files.get(path)?.text,
+    fileExists: (path) => files.has(path),
+    directoryExists: (path) => path === FOLDER,
+    getAccessibleEntries: () => ({ files: [], directories: [], symlinks: [] }),
+    realpath: serverFS.identity,
+    stat: serverFS.fakeStat,
+    writeFile: serverFS.noop,
+    removeFile: serverFS.noop,
+  };
+  const api = new API({ cwd: '/', fs, runExternalCode: false, ...(compiler && { tsserverPath: compiler }) });
+  await watched(api, async () => {
+    const program = await api.createProgram([...files.keys()], { noLib: true, noResolve: true });
+    for (const [name, { clause, text }] of files) {
+      const file = (await program.getSourceFile(name))!;
+      const errors = await program.getSyntacticDiagnostics(name);
+      parsed.set(clause, errors.length > 0 ? { problem: `TS${errors[0]!.code}: ${errors[0]!.text}` } : expressionOf(file, text));
+    }
+  }, limitMs);
+  return parsed;
+}
+
+/** `clause` is null when the cause is a parameter's name, and in the entry that counts the rejections not listed. */
+export interface ClauseRejection { clause: Clause | null; message: string }
+
+/** The content rules. Every rejection is INVALID_CONTRACT for the target. */
+export function checkClauses(
+  contract: TargetContract,
+  { parameters, returnType }: { parameters: Parameter[]; returnType: ValueType },
+  parsed: Map<Clause, ParsedClause>,
+): { rejections: ClauseRejection[]; rules: string[] } {
+  const rejections: ClauseRejection[] = [];
+  const used = new Set<string>();
+  const types = new Map(parameters.map(({ name, type }) => [name, type]));
+  // With such a parameter the two words are ambiguous, so no clause is read.
+  const reserved = ['result', 'old'].find((name) => types.has(name));
+  if (reserved) return { rejections: [{ clause: null, message: `a parameter cannot be named ${reserved}` }], rules: [] };
+  for (const list of ['requires', 'ensures'] as const) {
+    for (const clause of contract[list]) {
+      const reject = (message: string) => { rejections.push({ clause, message: `${clause.id}: ${message}` }); };
+      const found = parsed.get(clause)!;
+      if ('problem' in found) reject(found.problem);
+      else checkClause(found.expression, list === 'ensures', reject);
+    }
+  }
+  const last = (more: number): ClauseRejection => ({ clause: null, message: `${more} more rejections are not listed` });
+  return { rejections: listed(rejections, last), rules: [...used].sort() };
+
+  function checkClause(expression: Expression, ensures: boolean, reject: (message: string) => void): void {
+    const context = (insideOld: boolean): ExpressionContext => ({
+      used,
+      reject: (_, message) => reject(message),
+      rejectType: (_, message) => reject(message),
+      identifier(node: Identifier) {
+        const { text } = node;
+        if (text === 'result' && ensures && !insideOld) return returnType;
+        const type = types.get(text);
+        if (!type) reject(`${text} is not allowed here`);
+        return type;
+      },
+      call(node: CallExpression, depth: number) {
+        const { expression: callee, arguments: args } = node;
+        const [argument] = args;
+        if (!ensures || insideOld || callee.kind !== SyntaxKind.Identifier || (callee as Identifier).text !== 'old' ||
+          args.length !== 1) {
+          reject('the only call is old(expression), in ensures and not inside old');
+          return undefined;
+        }
+        // Refuses `?.` and type arguments.
+        only(this, node, [callee, argument]);
+        return checkExpression(context(true), argument!, depth);
+      },
+    });
+    const type = checkExpression(context(false), expression, 0);
+    if (type === 'bigint') reject('a clause must be boolean');
+  }
+}

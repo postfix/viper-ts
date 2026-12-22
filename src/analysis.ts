@@ -1,0 +1,265 @@
+// The part of `verify` that reads the input files and the project, and judges each target. It loads the
+// `typescript` package, so verify.ts loads it only after the tools have passed their check.
+import { mkdir, writeFile } from "node:fs/promises";
+import { basename, join, relative, resolve } from "node:path";
+import { runRunner } from "./backend/runner.ts";
+import { decide, readMainProof, statusOf, type Decision, type ProgramRun } from "./decision.ts";
+import type { Claim, Diagnostic, ReasonCode, Replay, SourcePosition, TargetResult, Value } from "./evidence/receipt.ts";
+import { replayTarget } from "./evidence/replay.ts";
+import { checkWitnesses, findInput, readWitnesses } from "./evidence/witness.ts";
+import { checkClauses, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
+import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
+import { readChecked } from "./frontend/snapshot.ts";
+import { checkFunction } from "./frontend/subset.ts";
+import { sha256 } from "./hash.ts";
+import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
+import { emitPrecondition, emitProgram, viperName } from "./silver/emit.ts";
+import { installedPrograms, type LockFile } from "./toolchain.ts";
+import { homeOf, json, projectRootOf, withoutHome, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
+
+const ASSUMPTIONS: Claim["assumptions"] = ["typed-callers", "termination-not-proved", "resource-limits-not-modeled", "trusted-tools"];
+
+// The design limit for contracts.json and the witness file.
+const MAX_INPUT_BYTES = 1 << 20;
+
+// A reason that this file finds itself.
+class Refusal extends Error {
+  readonly reasonCode: ReasonCode;
+  constructor(reasonCode: ReasonCode, message: string) {
+    super(message);
+    this.reasonCode = reasonCode;
+  }
+}
+
+// An input file goes into the bundle as it is. A project must not be able to choose a private file of the
+// user for it, so no link may be anywhere on the way. resolve() starts a relative path at the current folder,
+// which is a real path, and readChecked reads only the file that has exactly the resulting path.
+function readInput(path: string, root: string | undefined, reasonCode: ReasonCode): Buffer {
+  const file = resolve(path);
+  // The message goes into the receipt, which is made to be passed on: no absolute folder, and so not the
+  // message of Node, which has one.
+  const name = root === undefined ? basename(file) : relative(root, file);
+  try {
+    return readChecked(file, MAX_INPUT_BYTES);
+  } catch (error) {
+    const { reasonCode: found, code } = error as { reasonCode?: ReasonCode; code?: string };
+    if (found === "INPUT_TOO_LARGE") throw new Refusal(found, `${name} is larger than ${MAX_INPUT_BYTES} bytes`);
+    const why = found === "SOURCE_CHANGED" ? "it is missing, is not a regular file, or its path leads through a link" : code;
+    throw new Refusal(reasonCode, `${name} cannot be read: ${why}`);
+  }
+}
+
+// The steps after the tool check, in the design's order.
+export async function analyse(
+  options: VerifyOptions, work: string, gathered: Gathered,
+  { lock, tools, container }: { lock: LockFile; tools: Tools; container: Container },
+): Promise<void> {
+  const { files, targets } = gathered;
+  const root = projectRootOf(options.projectFile);
+  const contractBytes = readInput(options.contracts, root, "INVALID_CONTRACT");
+  files.set("contracts.json", contractBytes);
+  gathered.contractDigest = sha256(contractBytes);
+  const contracts = await readContracts(contractBytes);
+  for (const { file, symbol } of contracts) {
+    // conclude() replaces the status of a target that does not finish.
+    targets.push({ target: { relativePath: file, symbol }, status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
+  }
+
+  let witnesses: Value[][][] = contracts.map(() => []);
+  if (options.witnesses !== undefined) {
+    const bytes = readInput(options.witnesses, root, "INVALID_WITNESS_FILE");
+    files.set("witnesses.json", bytes);
+    witnesses = await readWitnesses(bytes, contracts);
+  }
+
+  const project = await openProject({
+    projectFile: options.projectFile,
+    projectCompiler: options.skipProjectCompiler ? "skip" : lock.tools.typescript,
+    compiler: options.compiler,
+  });
+  try {
+    const compiler = options.compiler ?? join(installedPrograms().typescriptPlatform, "lib", "tsc");
+    const clauses = contracts.flatMap((contract) => [...contract.requires, ...contract.ensures]);
+    let parsed: Map<Clause, ParsedClause> | undefined;
+    const parse = async () => {
+      // Asked before analyze(), during which the time that is left does not change.
+      const left = project.analysisLeftMs();
+      return (parsed ??= await project.analyze(() => (options.parse ?? parseClauses)(clauses, compiler, left)));
+    };
+    for (const [index, contract] of contracts.entries()) {
+      const userInputs = witnesses[index]!;
+      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, entry: targets[index]!, userInputs, container, parse, compiler });
+    }
+    // After the last target, so that a change during any of them is seen.
+    project.snapshot.verifyUnchanged();
+  } finally {
+    // Both hold every file read until here, also when the run has failed.
+    gathered.refused = project.diagnostics();
+    try {
+      gathered.record = project.record();
+    } finally {
+      await project.close();
+    }
+  }
+}
+
+interface TargetRun {
+  options: VerifyOptions;
+  project: OpenProject;
+  tools: Tools;
+  work: string;
+  files: Map<string, Uint8Array>;
+  index: number;
+  contract: TargetContract;
+  // What the receipt holds of the target if it does not finish.
+  entry: TargetResult;
+  userInputs: Value[][];
+  container: Container;
+  parse: () => Promise<Map<Clause, ParsedClause>>;
+  // The program that reads the clauses. The replay parses with the same one.
+  compiler: string;
+}
+
+// The reasons of openProject().target() that end only their target.
+const TARGET_REASONS: ReasonCode[] = [
+  "PATH_NOT_ALLOWED", "TARGET_NOT_FOUND", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_COMPILER_OPTIONS",
+];
+
+// A target that ends at a check before the Viper program is written.
+const rejected = (target: TargetResult["target"], reasonCode: ReasonCode, diagnostics: Diagnostic[]): TargetResult =>
+  ({ target, status: statusOf(reasonCode), reasonCode, diagnostics, obligations: [] });
+
+const spanned = (relativePath: string, symbol: string, sourceSha256: string, span: SourcePosition) => ({
+  relativePath,
+  symbol,
+  sourceSha256,
+  utf16Span: { start: span.startUtf16, end: span.endUtf16 },
+  byteSpan: { start: span.startByte, end: span.endByte },
+});
+
+async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler }: TargetRun): Promise<TargetResult> {
+  const { file, symbol } = contract;
+  let found: ProjectTarget;
+  try {
+    found = await project.target(file, symbol);
+  } catch (error) {
+    if (!(error instanceof ProjectError && TARGET_REASONS.includes(error.reasonCode))) throw error;
+    const target = error.found ? spanned(file, symbol, error.found.sourceSha256, error.found.span) : { relativePath: file, symbol };
+    return rejected(target, error.reasonCode, error.diagnostics);
+  }
+  const { node, checker } = found;
+  const target = spanned(file, symbol, found.sourceSha256, found.span);
+  entry.target = target;
+  const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract));
+  if (check.reasonCode !== null) {
+    const path = resolve(project.snapshot.root, file);
+    return rejected(target, check.reasonCode, check.rejections.map(({ message, range }) =>
+      ({ message, span: range && project.snapshot.position(path, range.start, range.end) })));
+  }
+  const parsed = await parse();
+  const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType! }, parsed);
+  if (clauseCheck.rejections.length > 0) {
+    return rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
+      ({ message, span: clause?.span ?? null })));
+  }
+  const problem = checkWitnesses(userInputs, check.parameters);
+  if (problem !== null) return rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]);
+  const signature = { parameters: check.parameters, returnType: check.returnType! };
+  const ir = await project.analyze(() => lowerFunction(found, contract, signature, parsed));
+  const program = emitProgram(ir);
+  const method = program.members.at(-1)!;
+  const obligations = program.obligations.map(({ state: _, ...obligation }) => obligation);
+  const texts = (clauses: Clause[]) => clauses.map(({ id, text }) => ({ id, text }));
+  const claim: Claim = {
+    kind: contract.ensures.length > 0 ? "functional" : "safety-only",
+    profile: "m1",
+    features: [...new Set([...check.rules, ...clauseCheck.rules])].sort(),
+    inputDomain: check.parameters,
+    assumptions: ASSUMPTIONS,
+    preconditions: texts(contract.requires),
+    postconditions: texts(contract.ensures),
+    effects: [],
+  };
+
+  const folder = join(work, String(index));
+  await mkdir(folder);
+  const save = (name: string, bytes: Uint8Array) => files.set(`targets/${index}/${name}`, bytes);
+  const runner = options.runner ?? runRunner;
+  // Writes a program and runs it. The files of the run are evidence also when it gives nothing.
+  const prove = async (name: string, resultName: string, logName: string, text: string, members: string[]) => {
+    const programPath = join(folder, name);
+    await writeFile(programPath, text);
+    save(name, Buffer.from(text));
+    const run = await runner({ ...tools, programPath, workDir: work, timeoutMs: options.timeoutMs });
+    save(logName, run.log);
+    if (run.resultBytes !== null) save(resultName, run.resultBytes);
+    return { run, members };
+  };
+
+  const viperNames = ir.parameters.map(viperName);
+  const precondition = emitPrecondition(ir);
+  const search = await findInput(ir, userInputs, viperNames, () =>
+    prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", precondition.text, precondition.members));
+  const facts = {
+    method,
+    obligations,
+    postconditions: contract.ensures.map(({ id }) => id),
+    rules: claim.features,
+    enabledRules: new Set(enabledRules.map(({ id }) => id)),
+    nonVacuity: search.nonVacuity,
+    precondition: search.precondition,
+  };
+  save("program.vpr", Buffer.from(program.text));
+  const ended = (decision: Decision): TargetResult => {
+    save("obligations.json", json({ schemaVersion: 1, obligations: decision.obligations }));
+    const { status, reasonCode, diagnostics } = decision;
+    return { target, status, reasonCode, diagnostics, claim, obligations: decision.obligations, nonVacuity: search.nonVacuity };
+  };
+  if (!search.proveMain) return ended(decide(facts));
+
+  const main = await prove("program.vpr", "runner-result.json", "log.txt", program.text, program.members);
+  const proof = readMainProof(main, obligations);
+  let replay: Replay = { status: "not_needed" };
+  const problems: Diagnostic[] = [];
+  if (proof.replayDue) {
+    const available = await container();
+    const replayFolder = join(folder, "replay");
+    await mkdir(replayFolder);
+    const report = await (options.replay ?? replayTarget)({
+      fn: ir,
+      target: found,
+      counterexamples: proof.counterexamples,
+      viperNames,
+      witness: search.nonVacuity.witness,
+      userInputs,
+      folder: replayFolder,
+      analysisLimitMs: project.analysisLeftMs(),
+      compiler,
+      ...("run" in available && { run: available.run }),
+    });
+    replay = report.replay;
+    if (report.record) save("replay.json", json(report.record));
+    if (report.problem !== undefined) {
+      const why = "reason" in available ? ` (${available.reason})` : "";
+      problems.push({ message: report.problem + why, span: null });
+    }
+  }
+  const decision = decide({ ...facts, main, replay });
+  const { run } = main;
+  return {
+    ...ended(decision),
+    diagnostics: [...decision.diagnostics, ...problems],
+    backend: {
+      selectedMembers: program.members,
+      observedMembers: run.result?.checkedMembers ?? [],
+      decision: run.outcome,
+      exitCode: run.exitCode,
+      elapsedMs: run.elapsedMs,
+      budget: run.budget,
+      logDigests: [sha256(run.log)],
+      // Only here: the runner was started with the paths as they are.
+      options: run.options.map((option) => withoutHome(option, homeOf(options))),
+    },
+    replay,
+  };
+}

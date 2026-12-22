@@ -1,0 +1,258 @@
+// Runs `verify`: the checks of the tools, then the analysis, then the receipt and the bundle.
+// Nothing of the `typescript` package may be loaded before the tools have passed their check, so this
+// file imports no module that reaches it. Those are loaded with analysis.ts, after requireTools.
+import { randomUUID } from "node:crypto";
+import { lstatSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { mkdtemp } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
+import { runDecision, statusOf } from "./decision.ts";
+import { BundleError, writeBundle } from "./evidence/bundle.ts";
+import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
+import { exitCode, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
+import type { replayTarget } from "./evidence/replay.ts";
+import type { parseClauses } from "./frontend/contracts.ts";
+import type { ProjectRecord } from "./frontend/project.ts";
+import { onInterrupt, type HostEnvironment } from "./process.ts";
+import { printStack, removeFolderOrName } from "./terminal.ts";
+import {
+  checkContainerEngine, checkPlatform, checkTools, folderDigest, hostConfigPath, loadHostConfig, loadLockFile,
+  requireTools, toolchainUsed, type ReplayReason, type ToolchainUsed,
+} from "./toolchain.ts";
+
+export interface VerifyOptions {
+  projectFile: string;
+  contracts: string;
+  out: string;
+  witnesses?: string;
+  timeoutMs: number;
+  lockPath: string;
+  host: HostEnvironment;
+  // The private folder of the run.
+  workDir: string;
+  // Only tests pass these, and reproduce the last one. No option or environment variable may reach them.
+  configPath?: string;
+  compiler?: string;
+  runner?: (input: RunnerInput) => Promise<RunnerRun>;
+  replay?: typeof replayTarget;
+  parse?: typeof parseClauses;
+  skipProjectCompiler?: boolean;
+}
+
+export interface VerifyOutput {
+  status: Status;
+  reasonCode: ReasonCode | null;
+  diagnostics: Receipt["diagnostics"];
+  receipt: string | null;
+  targets: { file: string; symbol: string; status: Status; reasonCode: ReasonCode | null }[];
+}
+
+export const json = (value: unknown) => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
+
+interface Failure {
+  reasonCode: ReasonCode;
+  diagnostics: Diagnostic[];
+}
+
+// For what goes into the receipt, which is made to be passed on: the home folder is written as ~, so that
+// the user still finds a file there.
+export function withoutHome(text: string, home: string): string {
+  let shortened = text;
+  // As given, and as it is when its links are followed. "/" as a home folder would replace every separator.
+  for (const folder of [home, projectRootOf(join(home, "x"))]) {
+    if (folder !== undefined && folder.length > 1) shortened = shortened.split(join(folder, "/")).join("~/");
+  }
+  return shortened;
+}
+
+// An error that carries a reason code is recognised by it, not by its class: the classes come with
+// modules that this file must not import.
+function failureOf(error: unknown, home: string): Failure {
+  const { reasonCode, diagnostics } = describe(error);
+  return { reasonCode, diagnostics: diagnostics.map((one) => ({ ...one, message: withoutHome(one.message, home) })) };
+}
+
+function describe(error: unknown): Failure {
+  const { reasonCode, message, diagnostics } = (error ?? {}) as { reasonCode?: ReasonCode; message: string; diagnostics?: Diagnostic[] };
+  if (typeof reasonCode === "string" && typeof statusOf(reasonCode) === "string") {
+    return { reasonCode, diagnostics: diagnostics ?? [{ message, span: null }] };
+  }
+  // The message says that the tool failed, so that it does not read as a statement about the code.
+  const what = error instanceof Error ? error.message : String(error);
+  printStack(error);
+  const text = `Viper-TS failed, which says nothing about the code. ${what}`;
+  return { reasonCode: "INTERNAL_ERROR", diagnostics: [{ message: text, span: null }] };
+}
+
+export const homeOf = ({ host }: VerifyOptions) => host.HOME || homedir();
+
+function exists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    // What else is wrong with the path shows when the bundle is written.
+    return false;
+  }
+}
+
+// What the run has gathered for the receipt and the bundle, as far as it got.
+export interface Gathered {
+  files: Map<string, Uint8Array>;
+  // One entry for each target of contracts.json. A target that has not finished is bare.
+  targets: TargetResult[];
+  toolchain: ToolchainUsed;
+  contractDigest?: string;
+  record?: ProjectRecord;
+  // The paths that the compiler was refused.
+  refused: Diagnostic[];
+}
+
+export async function verify(options: VerifyOptions): Promise<{ output: VerifyOutput; exitCode: 0 | 1 | 2 | 3 }> {
+  if (exists(options.out)) {
+    return without({ reasonCode: "OUTPUT_EXISTS", diagnostics: [{ message: `${options.out} exists`, span: null }] }, []);
+  }
+  const gathered: Gathered = { files: new Map(), targets: [], toolchain: toolchainUsed({}), refused: [] };
+  let failure: Failure | undefined;
+  let work: string | undefined;
+  const removeWork = async () => {
+    if (work !== undefined) removeFolderOrName(work);
+  };
+  // Before anything else, so that it runs after the cleanups of all that uses the folder.
+  const forget = onInterrupt(removeWork);
+  try {
+    work = await mkdtemp(join(resolve(options.workDir), "verify-"));
+    const checked = await checkToolchain(options, gathered);
+    const { analyse } = await import("./analysis.ts");
+    await analyse(options, work, gathered, checked);
+  } catch (error) {
+    failure = failureOf(error, homeOf(options));
+    // A project that could not be opened brings what it had read.
+    gathered.record ??= (error as { record?: ProjectRecord }).record;
+  } finally {
+    await removeWork();
+    forget();
+  }
+  return conclude(options, gathered, failure);
+}
+
+// The real folder of the file, such as the project folder. Undefined when there is none: openProject reports that in its turn.
+export function projectRootOf(projectFile: string): string | undefined {
+  try {
+    return realpathSync.native(dirname(resolve(projectFile)));
+  } catch {
+    return undefined;
+  }
+}
+
+export interface Tools {
+  javaPath: string;
+  runnerJarPath: string;
+  z3Path: string;
+}
+
+async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
+  checkPlatform();
+  const semanticsDigest = await folderDigest(fileURLToPath(new URL("../semantics", import.meta.url)));
+  gathered.toolchain = toolchainUsed({ semanticsDigest });
+  const lock = loadLockFile(options.lockPath);
+  gathered.toolchain = toolchainUsed({ lock, semanticsDigest });
+  const config = loadHostConfig(options.configPath ?? hostConfigPath(options.host), projectRootOf(options.projectFile));
+  const found = await checkTools(lock, config);
+  gathered.toolchain = toolchainUsed({ lock, tools: found, semanticsDigest });
+  requireTools(found);
+  // Recorded also when nothing is replayed. It does not affect a proof.
+  const answer = await checkContainerEngine(config, options.host);
+  if ("engine" in answer) gathered.toolchain = toolchainUsed({ lock, tools: found, engine: answer.engine, semanticsDigest });
+  const path = (name: string) => found.find((tool) => tool.name === name)!.path!;
+  const tools: Tools = { javaPath: path("java"), runnerJarPath: path("runner"), z3Path: path("z3") };
+  return { lock, tools, container: containerFor(answer, lock.replayImage) };
+}
+
+export type Container = () => Promise<{ run: (request: ReplayRequest) => Promise<ReplayResult> } | { reason: ReplayReason }>;
+
+// Looks at the image and tries it only when the first replay needs it.
+function containerFor(answer: Awaited<ReturnType<typeof checkContainerEngine>>, image: string): Container {
+  let probed: Promise<ReplayReason | undefined> | undefined;
+  return async () => {
+    if ("reason" in answer) return answer;
+    const { engine } = answer;
+    // Replay never decides whether proofs can run.
+    probed ??= probeReplay(engine, image).catch((): ReplayReason => "test_run_failed");
+    const reason = await probed;
+    return reason === undefined ? { run: (request) => replayInContainer(engine, image, request) } : { reason };
+  };
+}
+
+const summary = ({ target, status, reasonCode }: TargetResult) => ({ file: target.relativePath, symbol: target.symbol, status, reasonCode });
+
+// The result when there is no receipt.
+function without({ reasonCode, diagnostics }: Failure, targets: TargetResult[]) {
+  const status = statusOf(reasonCode);
+  const output: VerifyOutput = {
+    status, reasonCode, diagnostics, receipt: null,
+    targets: targets.map((target) => summary({ ...target, status, reasonCode })),
+  };
+  return { output, exitCode: exitCode(status) };
+}
+
+async function write(options: VerifyOptions, gathered: Gathered, failure: Failure | undefined) {
+  const { files, record, contractDigest } = gathered;
+  const { schemaVersion: _, ...used } = gathered.toolchain;
+  // A reason with scope run gives every target the same status and reason.
+  const reason = failure && { status: statusOf(failure.reasonCode), reasonCode: failure.reasonCode };
+  const targets = reason ? gathered.targets.map((target) => ({ ...target, ...reason })) : gathered.targets;
+  const run = reason ?? runDecision(targets);
+  const receipt: Omit<Receipt, "artifacts"> = {
+    schemaVersion: 1,
+    requestId: randomUUID(),
+    ...run,
+    // A project that could not be opened has its refused paths in the failure already.
+    diagnostics: [...(failure?.diagnostics ?? []), ...gathered.refused],
+    scope: failure ? "run" : "targets",
+    inputs: { ...record?.inputs, ...(contractDigest !== undefined && { contractDigest }) },
+    options: { timeoutMs: options.timeoutMs },
+    toolchain: used,
+    targets,
+  };
+  files.set("toolchain.json", json(gathered.toolchain));
+  await writeBundle(options.out, {
+    receipt,
+    files: [...files].map(([path, bytes]) => ({ path, bytes })),
+    source: record?.source,
+  });
+  const output: VerifyOutput = {
+    ...run,
+    diagnostics: receipt.diagnostics,
+    receipt: join(resolve(options.out), "receipt.json"),
+    targets: targets.map(summary),
+  };
+  return { output, exitCode: exitCode(run.status) };
+}
+
+async function conclude(options: VerifyOptions, gathered: Gathered, failure: Failure | undefined) {
+  try {
+    return await write(options, gathered, failure);
+  } catch (error) {
+    if (error instanceof BundleError) {
+      return without({ reasonCode: error.reasonCode as ReasonCode, diagnostics: [{ message: error.message, span: null }] }, gathered.targets);
+    }
+    // A receipt that cannot be made is a fault of Viper-TS. Another one, without the results, can still say so.
+    const bare: Gathered = {
+      ...gathered,
+      files: new Map(),
+      record: undefined,
+      contractDigest: undefined,
+      targets: gathered.targets.map(({ target: { relativePath, symbol } }) =>
+        ({ target: { relativePath, symbol }, status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] })),
+    };
+    const internal = failureOf(error, homeOf(options));
+    try {
+      return await write(options, bare, internal);
+    } catch {
+      return without(internal, bare.targets);
+    }
+  }
+}

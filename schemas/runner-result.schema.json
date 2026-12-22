@@ -11,7 +11,7 @@
     },
     "siliconVersion": { "type": "string" },
     "options": { "type": "array", "items": { "type": "string" } },
-    "checkedMembers": { "type": "array", "items": { "type": "string" } },
+    "checkedMembers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "errors": { "type": "array", "items": { "$ref": "#/definitions/error" } },
     "elapsedMs": { "type": "integer", "minimum": 0 }
   },

@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
-} from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { gone } from "./helpers/gone.ts";
 import { loadSchema } from "../../src/json.ts";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
@@ -29,11 +28,11 @@ function folder(t: TestContext) {
 }
 
 // Stand-in Java, Z3 and runner, and a host configuration that names them.
-function setup(t: TestContext, more: object = {}) {
+function setup(t: TestContext, more: object = {}, java = "java") {
   const f = folder(t);
   const config = {
     schemaVersion: 1,
-    javaPath: f.write("jdk/bin/java", "java"),
+    javaPath: f.write("jdk/bin/java", java, 0o755),
     runnerJarPath: f.write("runner.jar", "runner"),
     z3Path: f.write("z3", "z3"),
     ...more,
@@ -46,9 +45,10 @@ function setup(t: TestContext, more: object = {}) {
 
 // A copy of the program, for what the command line must not be able to change: the
 // lock file, which here pins the stand-in tools, and the modules.
-function program(f: ReturnType<typeof folder>, files: Record<string, string> = {}) {
+function program(f: ReturnType<typeof folder>, files: Record<string, string> = {}, java = "java") {
   cpSync(join(REPOSITORY, "src"), f.at("program/src"), { recursive: true });
   cpSync(join(REPOSITORY, "schemas"), f.at("program/schemas"), { recursive: true });
+  cpSync(join(REPOSITORY, "semantics"), f.at("program/semantics"), { recursive: true });
   cpSync(join(REPOSITORY, "package.json"), f.at("program/package.json"));
   symlinkSync(join(REPOSITORY, "node_modules"), f.at("program/node_modules"));
   const lock = {
@@ -56,7 +56,7 @@ function program(f: ReturnType<typeof folder>, files: Record<string, string> = {
     tools: {
       ...realLock.tools,
       // The design's rule for a folder, written out for the two files.
-      java: { version: "21", sha256: h(`${h("java")} bin/java\n${h("modules")} lib/modules\n`) },
+      java: { version: "21", sha256: h(`${h(java)} bin/java\n${h("modules")} lib/modules\n`) },
       runner: { version: "0.1.0", sha256: h("runner"), url: "https://example.invalid/r" },
       z3: { version: "4.13.3", sha256: h("z3"), url: "https://example.invalid/z3" },
     },
@@ -66,13 +66,13 @@ function program(f: ReturnType<typeof folder>, files: Record<string, string> = {
   return f.at("program");
 }
 
-function start(args: string[], env: Record<string, string>, root = REPOSITORY, cwd?: string) {
-  const child = spawn(process.execPath, [join(root, "src/cli.ts"), ...args], {
+function start(args: string[], env: Record<string, string>, root = REPOSITORY, cwd?: string, nodeArgs: string[] = []) {
+  const child = spawn(process.execPath, [...nodeArgs, join(root, "src/cli.ts"), ...args], {
     cwd,
     env,
     stdio: ["ignore", "pipe", "pipe"],
-    // So that a defect fails the test and leaves no process.
-    timeout: 30_000,
+    // So that a defect fails the test and leaves no process. Only a real hang reaches it, also on a busy machine.
+    timeout: 300_000,
     killSignal: "SIGKILL",
   });
   let stdout = "";
@@ -85,6 +85,9 @@ function start(args: string[], env: Record<string, string>, root = REPOSITORY, c
   return { child, ended };
 }
 
+// For the tests that start processes: longer than the limit of the command, so that a hang shows its output.
+const LIMIT = { timeout: 600_000 };
+
 // The one line of output, which must match the schema.
 async function output(args: string[], env: Record<string, string>, root?: string, cwd?: string) {
   const { exitCode, stdout, stderr } = await start(args, env, root, cwd).ended;
@@ -94,12 +97,14 @@ async function output(args: string[], env: Record<string, string>, root?: string
   return { exitCode, value };
 }
 
-test("a wrong command line gives INVALID_ARGUMENTS, says what is wrong, and exits with 2", async (t) => {
+test("a wrong command line gives INVALID_ARGUMENTS, says what is wrong, and exits with 2", LIMIT, async (t) => {
   const f = folder(t);
   const lines: [string[], string][] = [
     [[], "Missing command"],
     [["--json"], "Missing command"],
-    [["verify", "--project", "x"], "Unknown command: verify"],
+    [["prove", "--project", "x"], "Unknown command: prove"],
+    [["--timeout-ms", "5000", "verify"], "The command verify must come first"],
+    [["--json", "verify"], "The command verify must come first"],
     [["check-env", "x"], "Unexpected argument: x"],
     [["check-env", "--nope"], "Unknown option: --nope"],
     [["-x", "check-env"], "Unknown option: -x"],
@@ -115,7 +120,7 @@ test("a wrong command line gives INVALID_ARGUMENTS, says what is wrong, and exit
   );
 });
 
-test("check-env reports the tools with exit code 0, and --json changes nothing", async (t) => {
+test("check-env reports the tools with exit code 0, and --json changes nothing", LIMIT, async (t) => {
   const s = setup(t);
   const root = program(s);
   const first = await output(["check-env"], s.env, root);
@@ -130,7 +135,7 @@ test("check-env reports the tools with exit code 0, and --json changes nothing",
   assert.deepEqual(readdirSync(s.at("tmp")), []);
 });
 
-test("check-env gives exit code 3 for a tool with the wrong hash", async (t) => {
+test("check-env gives exit code 3 for a tool with the wrong hash", LIMIT, async (t) => {
   const s = setup(t);
   const root = program(s);
   s.write("z3", "other");
@@ -138,7 +143,7 @@ test("check-env gives exit code 3 for a tool with the wrong hash", async (t) => 
   assert.deepEqual([exitCode, value.ready, value.tools[4].state], [3, false, "mismatch"]);
 });
 
-test("check-env gives INVALID_HOST_CONFIG for a broken or missing host configuration", async (t) => {
+test("check-env gives INVALID_HOST_CONFIG for a broken or missing host configuration", LIMIT, async (t) => {
   const s = setup(t, { extra: true });
   for (const env of [s.env, { ...s.env, XDG_CONFIG_HOME: s.at("none") }]) {
     assert.deepEqual(await output(["check-env"], env), {
@@ -149,7 +154,7 @@ test("check-env gives INVALID_HOST_CONFIG for a broken or missing host configura
   assert.deepEqual(readdirSync(s.at("tmp")), []);
 });
 
-test("check-env gives INVALID_LOCK_FILE for a broken lock file", async (t) => {
+test("check-env gives INVALID_LOCK_FILE for a broken lock file", LIMIT, async (t) => {
   const s = setup(t);
   const root = program(s, { "toolchain.lock.json": "{}" });
   assert.deepEqual(await output(["check-env"], s.env, root), {
@@ -158,7 +163,7 @@ test("check-env gives INVALID_LOCK_FILE for a broken lock file", async (t) => {
   });
 });
 
-test("NODE_PATH does not decide where the TypeScript package is found", async (t) => {
+test("NODE_PATH does not decide where the TypeScript package is found", LIMIT, async (t) => {
   const s = setup(t);
   const root = program(s);
   // Every installed package but TypeScript, which is then only where NODE_PATH points.
@@ -178,7 +183,7 @@ function engine(f: ReturnType<typeof folder>, then: string) {
   return { containerPath: f.write("engine", script, 0o755), containerEngine: "podman" };
 }
 
-test("check-env starts programs with a clean environment and its own temporary folder", async (t) => {
+test("check-env starts programs with a clean environment and its own temporary folder", LIMIT, async (t) => {
   const f = folder(t);
   const s = setup(t, engine(f, "exit 1"));
   const { value } = await output(["check-env"], { ...s.env, XDG_RUNTIME_DIR: "/run/x", SECRET: "x" });
@@ -191,14 +196,14 @@ test("check-env starts programs with a clean environment and its own temporary f
   });
 });
 
-test("a relative TMPDIR reaches programs as an absolute path", async (t) => {
+test("a relative TMPDIR reaches programs as an absolute path", LIMIT, async (t) => {
   const f = folder(t);
   const s = setup(t, engine(f, "exit 1"));
   await output(["check-env"], { ...s.env, TMPDIR: "tmp" }, undefined, s.dir);
   assert.match(readFileSync(f.at("seen"), "utf8"), new RegExp(`^TMPDIR=${s.at("tmp")}/viper-ts-[^/]+/tmp$`, "m"));
 });
 
-test("SIGTERM during a check gives exit code 143, no output, and leaves nothing", async (t) => {
+test("SIGTERM during a check gives exit code 143, no output, and leaves nothing", LIMIT, async (t) => {
   // The engine leads its own process group, which the time limit of the command does
   // not reach. Registered before the folders, so that its ID can still be read.
   let seen = "";
@@ -219,7 +224,7 @@ test("SIGTERM during a check gives exit code 143, no output, and leaves nothing"
   assert.deepEqual([exitCode, stdout], [143, ""]);
   assert.deepEqual(readdirSync(s.at("tmp")), []);
   const pid = Number(readFileSync(f.at("seen"), "utf8").split("\n")[0]);
-  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  assert.ok(await gone(pid), "the engine still runs");
 });
 
 // An engine that answers as Podman does. `run` prints what the harness would print.
@@ -237,7 +242,7 @@ esac
 
 const line = (value: string) => `echo '{"index":0,"returned":{"type":"bigint","value":"${value}"}}'`;
 
-test("check-env reports what the image and harness checks of the engine give", async (t) => {
+test("check-env reports what the image and harness checks of the engine give", LIMIT, async (t) => {
   const cases: [Parameters<typeof replayEngine>[1], string, string | undefined][] = [
     [{ inspect: "exit 1" }, "unavailable", "image_missing"],
     [{ run: line("8") }, "unavailable", "test_run_failed"],
@@ -252,7 +257,7 @@ test("check-env reports what the image and harness checks of the engine give", a
   }
 });
 
-test("SIGTERM during the test run removes the container and every folder", async (t) => {
+test("SIGTERM during the test run removes the container and every folder", LIMIT, async (t) => {
   let started = "";
   t.after(() => {
     try {
@@ -285,7 +290,7 @@ export async function checkEnv() { ${body} }
 `,
 });
 
-test("a check that ends or fails after a signal prints nothing", async (t) => {
+test("a check that ends or fails after a signal prints nothing", LIMIT, async (t) => {
   for (const end of ['return { report: { ready: false, reasonCode: "INTERNAL_ERROR" }, exitCode: 3 };', 'throw new Error("late");']) {
     const s = setup(t);
     // The slow cleanup keeps the process alive while the check still goes on.
@@ -300,7 +305,7 @@ test("a check that ends or fails after a signal prints nothing", async (t) => {
   }
 });
 
-test("a signal just before a check ends or fails is not lost", async (t) => {
+test("a signal just before a check ends or fails is not lost", LIMIT, async (t) => {
   const report = '{ report: { ready: false, reasonCode: "INTERNAL_ERROR" }, exitCode: 3 }';
   const kill = 'process.kill(process.pid, "SIGTERM");';
   for (const end of [
@@ -319,7 +324,7 @@ test("a signal just before a check ends or fails is not lost", async (t) => {
   }
 });
 
-test("a failure after the output prints no second JSON object", async (t) => {
+test("a failure after the output prints no second JSON object", LIMIT, async (t) => {
   const s = setup(t);
   const root = program(s, toolchain(`
     const write = process.stdout.write.bind(process.stdout);
@@ -336,7 +341,7 @@ test("a failure after the output prints no second JSON object", async (t) => {
   });
 });
 
-test("a report that cannot be written as JSON gives INTERNAL_ERROR", async (t) => {
+test("a report that cannot be written as JSON gives INTERNAL_ERROR", LIMIT, async (t) => {
   const s = setup(t);
   assert.deepEqual(await output(["check-env"], s.env, program(s, toolchain("return { report: { ready: 1n }, exitCode: 0 };"))), {
     exitCode: 3,
@@ -344,7 +349,7 @@ test("a report that cannot be written as JSON gives INTERNAL_ERROR", async (t) =
   });
 });
 
-test("an unexpected exception gives INTERNAL_ERROR and exit code 3", async (t) => {
+test("an unexpected exception gives INTERNAL_ERROR and exit code 3", LIMIT, async (t) => {
   for (const body of [
     'throw new Error("broken");',
     // Thrown from a callback, while something else would keep the process alive.
@@ -384,4 +389,171 @@ test("the output schema refuses what check-env never prints", () => {
     { status: "INPUT_ERROR", reasonCode: "INVALID_ARGUMENTS" },
   ];
   for (const value of bad) assert.notEqual(validate(value), null, JSON.stringify(value));
+});
+
+const VERIFY = ["verify", "--project", "app/tsconfig.json", "--contracts", "app/contracts.json", "--out", "out"];
+
+test("a wrong verify command line gives INVALID_ARGUMENTS and writes nothing", LIMIT, async (t) => {
+  const f = folder(t);
+  const range = "--timeout-ms must be a whole number from 1000 to 3600000";
+  const lines: [string[], string][] = [
+    [["verify"], "--project is missing"],
+    [VERIFY.slice(0, 5), "--out is missing"],
+    [[...VERIFY, "x"], "Unexpected argument: x"],
+    [[...VERIFY, "--json"], "Unknown option: --json"],
+    [[...VERIFY, "--lock-path", "x"], "Unknown option: --lock-path"],
+    [[...VERIFY, "--witnesses"], "--witnesses needs a value"],
+    [[...VERIFY, "--witnesses", "--timeout-ms", "1000"], "--witnesses needs a value"],
+    [[...VERIFY, "--out=other"], "--out is given twice"],
+    [["verify", "--project", "app", ...VERIFY.slice(3)], "--project must name a file that ends in .json"],
+    ...["999", "3600001", "1000.5", "1e4", "-1", "x"].map((value): [string[], string] => [[...VERIFY, `--timeout-ms=${value}`], range]),
+  ];
+  await Promise.all(
+    lines.map(async ([args, message]) => {
+      assert.deepEqual(await output(args, { TMPDIR: f.at("tmp") }, undefined, f.dir), {
+        exitCode: 2,
+        value: { status: "INPUT_ERROR", reasonCode: "INVALID_ARGUMENTS", message },
+      }, args.join(" "));
+    }),
+  );
+  assert.deepEqual(readdirSync(f.dir), ["tmp"]);
+});
+
+// Stands for Java with the runner: it reports every method and function of the program as checked.
+const JAVA = `#!${process.execPath}
+const { readFileSync, writeFileSync } = require("node:fs");
+const value = (name) => process.argv[process.argv.indexOf(name) + 1];
+const checkedMembers = [...readFileSync(value("--input"), "utf8").matchAll(/^(?:method|function) (\\w+)/gm)].map((found) => found[1]);
+const { siliconOptions: options } = JSON.parse(readFileSync(value("--config"), "utf8"));
+writeFileSync(value("--output"), JSON.stringify(
+  { schemaVersion: 1, outcome: "success", siliconVersion: "1", options, checkedMembers, errors: [], elapsedMs: 1 }));
+`;
+
+function project(f: ReturnType<typeof folder>) {
+  f.write("app/tsconfig.json", "{}");
+  f.write("app/src/abs.ts", "export function abs(x: bigint): bigint {\n  return x < 0n ? -x : x;\n}\n");
+  const target = { file: "src/abs.ts", symbol: "abs", requires: [], ensures: ["result >= 0n"], effects: [], invariants: [] };
+  f.write("app/contracts.json", JSON.stringify({ schemaVersion: 1, targets: [target] }));
+  symlinkSync(join(REPOSITORY, "node_modules"), f.at("node_modules"));
+}
+
+test("verify prints the result, exits with 0, and leaves no temporary folder", LIMIT, async (t) => {
+  const s = setup(t, {}, JAVA);
+  const root = program(s, {}, JAVA);
+  project(s);
+  const first = await output([...VERIFY, "--timeout-ms", "1000"], s.env, root, s.dir);
+  assert.deepEqual(first, {
+    exitCode: 0,
+    value: {
+      status: "PROVED", reasonCode: null, diagnostics: [], receipt: s.at("out/receipt.json"),
+      targets: [{ file: "src/abs.ts", symbol: "abs", status: "PROVED", reasonCode: null }],
+    },
+  });
+  assert.deepEqual(JSON.parse(readFileSync(s.at("out/receipt.json"), "utf8")).options, { timeoutMs: 1000 });
+  const again = await output(VERIFY, s.env, root, s.dir);
+  assert.deepEqual([again.exitCode, again.value.reasonCode, again.value.receipt], [2, "OUTPUT_EXISTS", null]);
+  assert.deepEqual(readdirSync(s.at("tmp")), []);
+});
+
+test("verify gives an exit code of 3 and its own result shape when something unexpected happens", LIMIT, async (t) => {
+  const s = setup(t);
+  const root = program(s, { "src/verify.ts": 'export async function verify() { throw new Error("broken"); }\n' });
+  const { exitCode, value } = await output(VERIFY, s.env, root, s.dir);
+  assert.deepEqual([exitCode, value.status, value.reasonCode, value.receipt, value.targets], [3, "TOOL_ERROR", "INTERNAL_ERROR", null, []]);
+  assert.deepEqual(readdirSync(s.at("tmp")), []);
+});
+
+// Characters that could control a terminal: C1 controls and DEL, and those that change the direction of text.
+const CONTROLS = "\x7f\x80\x9b\x9f\u061c\u200e\u200f\u202a\u202e\u2066\u2069";
+const RAW = /[\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+
+test("characters that could control the terminal are printed as escapes, and the value is the same", LIMIT, async (t) => {
+  const s = setup(t, {}, JAVA);
+  const root = program(s, {}, JAVA);
+  project(s);
+  const file = `src/a${CONTROLS}.ts`;
+  const target = { file, symbol: "abs", requires: [], ensures: [], effects: [], invariants: [] };
+  s.write("app/contracts.json", JSON.stringify({ schemaVersion: 1, targets: [target] }));
+  const { exitCode, stdout } = await start(VERIFY, s.env, root, s.dir).ended;
+  assert.equal(exitCode, 2, stdout);
+  assert.doesNotMatch(stdout, RAW);
+  assert.ok(stdout.includes("\\u007f\\u0080\\u009b"), stdout);
+  assert.equal(JSON.parse(stdout).targets[0].file, file);
+});
+
+test("the stack of an unexpected error is printed with escapes, keeping its lines and tabs", LIMIT, async (t) => {
+  const s = setup(t);
+  const message = `a\x00\x08\x0b\r\x1b[2J\x1f${CONTROLS}b\tc`;
+  const root = program(s, toolchain(`throw new Error(${JSON.stringify(message)});`));
+  const { exitCode, stderr } = await start(["check-env"], s.env, root).ended;
+  assert.equal(exitCode, 3);
+  assert.doesNotMatch(stderr, RAW);
+  assert.doesNotMatch(stderr, /[\x00-\x08\x0b-\x1f]/);
+  assert.ok(stderr.includes("a\\u0000\\u0008\\u000b\\u000d\\u001b[2J\\u001f\\u007f"), stderr);
+  assert.ok(stderr.includes("b\tc\n    at "), stderr);
+});
+
+// Reports every module of the TypeScript package that is looked up, however far down the imports.
+const WATCH = `import { registerHooks } from "node:module";
+registerHooks({ resolve(specifier, context, next) {
+  if (/^typescript(\\/|$)/.test(specifier)) process.stderr.write("LOADED " + specifier + "\\n");
+  return next(specifier, context);
+} });
+`;
+
+for (const [what, change] of [
+  ["an altered", (file: string) => appendFileSync(file, "\n// changed\n")],
+  ["an incomplete", (file: string) => rmSync(file)],
+] as const) {
+  test(`verify loads nothing of ${what} TypeScript package, and writes the receipt`, LIMIT, async (t) => {
+    const s = setup(t, {}, JAVA);
+    const root = program(s, {}, JAVA);
+    project(s);
+    rmSync(join(root, "node_modules"));
+    mkdirSync(join(root, "node_modules"));
+    for (const name of readdirSync(join(REPOSITORY, "node_modules"))) {
+      if (name !== "typescript") symlinkSync(join(REPOSITORY, "node_modules", name), join(root, "node_modules", name));
+    }
+    cpSync(join(REPOSITORY, "node_modules/typescript"), join(root, "node_modules/typescript"), { recursive: true });
+    change(join(root, "node_modules/typescript/dist/api/async/api.js"));
+    const hook = s.write("watch.mjs", WATCH);
+    const { exitCode, stdout, stderr } = await start(VERIFY, s.env, root, s.dir, ["--import", hook]).ended;
+    assert.doesNotMatch(stderr, /LOADED/);
+    const value = JSON.parse(stdout);
+    assert.deepEqual([exitCode, value.reasonCode, value.receipt], [3, "TOOL_HASH_MISMATCH", s.at("out/receipt.json")], stderr);
+  });
+}
+
+test("a program that uses a rule that is not enabled is not PROVED", LIMIT, async (t) => {
+  const s = setup(t, {}, JAVA);
+  const rules = readFileSync(join(REPOSITORY, "src/lower/lower.ts"), "utf8")
+    .replace("export const { rules }", "const { rules }")
+    + "const enabled = rules.filter((rule) => rule.id !== 'negate');\nexport { enabled as rules };\n";
+  const root = program(s, { "src/lower/lower.ts": rules }, JAVA);
+  project(s);
+  const { value } = await output(VERIFY, s.env, root, s.dir);
+  assert.deepEqual([value.status, value.reasonCode], ["TOOL_ERROR", "RESULT_INCONSISTENT"]);
+});
+
+test("a temporary folder that cannot be removed is named, and the result stays", LIMIT, async (t) => {
+  // Java leaves a folder with a file in the private folder of the command, above its own.
+  const java = JAVA + `const { mkdirSync, chmodSync } = require("node:fs");
+const kept = value("--input").replace(/\\/verify-[^/]+\\/.*$/, "/kept");
+mkdirSync(kept);
+writeFileSync(kept + "/file", "");
+chmodSync(kept, 0o555);
+`;
+  const s = setup(t, {}, java);
+  const root = program(s, {}, java);
+  project(s);
+  const kept = () => readdirSync(s.at("tmp")).map((name) => s.at(`tmp/${name}/kept`));
+  try {
+    const { exitCode, stdout, stderr } = await start(VERIFY, s.env, root, s.dir).ended;
+    const value = JSON.parse(stdout);
+    assert.deepEqual([exitCode, value.status, value.receipt], [0, "PROVED", s.at("out/receipt.json")], stderr);
+    assert.equal(JSON.parse(readFileSync(s.at("out/receipt.json"), "utf8")).status, "PROVED");
+    assert.ok(stderr.includes(s.at("tmp/viper-ts-")), stderr);
+  } finally {
+    for (const path of kept()) chmodSync(path, 0o755);
+  }
 });

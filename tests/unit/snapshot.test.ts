@@ -87,7 +87,8 @@ test('reads the project, parent node_modules, parent package.json and the compil
   // Parent folders exist for the compiler, but show only what it may read.
   assert.equal(p.fs.directoryExists(p.dir), true);
   assert.deepEqual(p.fs.getAccessibleEntries(p.dir), { files: ['package.json'], directories: ['node_modules'], symlinks: [] });
-  assert.deepEqual(p.snapshot.refusedPaths(), []);
+  // A listing that hides names counts as refused: a pattern could have matched one of them.
+  assert.deepEqual(p.snapshot.refusedPaths(), [p.dir]);
   assert.deepEqual(p.snapshot.contents().files.map((f) => f.path), ['node_modules/dep/index.d.ts', 'package.json']);
 });
 
@@ -496,7 +497,7 @@ test('a link to a parent folder shows no more than the parent folder itself does
   // Two levels up is the parent of this project's temporary folder.
   const above = p.fs.getAccessibleEntries(p.at('app/up'));
   assert.ok([...above.files, ...above.directories].every((name) => name === 'package.json' || name === 'node_modules'));
-  assert.deepEqual(p.snapshot.refusedPaths(), []);
+  assert.deepEqual(p.snapshot.refusedPaths(), ['app/direct', 'app/node_modules/out', 'app/up'].map(p.at));
   const { files, links, unreadFiles, unreadFolders } = p.snapshot.contents();
   const recorded = [...files.map((f) => f.path), ...links.flatMap((l) => [l.path, l.target]), ...unreadFiles, ...unreadFolders];
   assert.deepEqual(recorded.filter((path) => /private-client-name|passwords/.test(path)), []);
@@ -624,7 +625,8 @@ test('shows no name inside a parent folder called package.json', (t) => {
   const empty = { files: [], directories: [], symlinks: [] };
   assert.deepEqual(p.fs.getAccessibleEntries(p.at('package.json')), empty);
   assert.deepEqual(p.fs.getAccessibleEntries(p.at('app/up/package.json')), empty);
-  assert.deepEqual(p.snapshot.refusedPaths(), []);
+  // A listing that drops names is refused: the folder only, never a name in it.
+  assert.deepEqual(p.snapshot.refusedPaths(), [p.at('app/up/package.json'), p.at('package.json')]);
 });
 
 const SECRET = 'API_TOKEN=hunter2-secret';
@@ -655,7 +657,7 @@ test('gives contents only of a file whose real name has the extension asked for'
   assert.deepEqual(p.snapshot.refusedPaths(), refused.map(p.at).sort());
   assert.ok(!shown(p).includes('hunter2'));
   p.snapshot.check();
-  p.snapshot.verifyUnchanged();
+  assert.throws(() => p.snapshot.verifyUnchanged(), reason('INVALID_PROJECT'));
 });
 
 test('reads every extension that the compiler reads as source or configuration', (t) => {
@@ -1046,4 +1048,69 @@ test('counts no missing read for the library, or without a bundle', (t) => {
   assert.deepEqual(snapshot.missingReads(), []);
   p.fs.readFile(p.at('app/none.ts'));
   assert.deepEqual(p.snapshot.missingReads(), []);
+});
+
+test('counts as refused: a pipe asked by name, a name that is not UTF-8, a passing fault; not a socket that is only listed', async (t) => {
+  const p = project(t, { 'app/d/a.ts': '', 'app/e/a.ts': '' });
+  execFileSync('mkfifo', [p.at('app/d/pipe.ts')]);
+  writeFileSync(Buffer.concat([Buffer.from(p.at('app/e/')), Buffer.from([0xff, 0x2e, 0x74, 0x73])]), '');
+  p.fs.getAccessibleEntries(p.at('app/d'));
+  assert.equal(p.fs.fileExists(p.at('app/d/none.ts')), false);
+  assert.deepEqual(p.snapshot.refusedPaths(), []);
+  assert.equal(p.fs.fileExists(p.at('app/d/pipe.ts')), false);
+  assert.deepEqual(p.snapshot.refusedPaths(), [p.at('app/d/pipe.ts')]);
+  p.fs.getAccessibleEntries(p.at('app/e'));
+  assert.deepEqual(p.snapshot.refusedPaths(), [p.at('app/d/pipe.ts'), p.at('app/e/\uFFFD.ts')]);
+
+  const faulty = project(t, { 'app/a.ts': '', 'app/b.ts': '' });
+  const real = fs.realpathSync;
+  for (const [name, code] of [['app/a.ts', 'EIO'], ['app/b.ts', 'EACCES']] as const) {
+    const mock = t.mock.method(fs, 'realpathSync', () => {
+      throw Object.assign(new Error('fault'), { code });
+    });
+    syncBuiltinESMExports();
+    assert.equal(faulty.fs.fileExists(faulty.at(name)), false);
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(fs.realpathSync, real);
+  assert.deepEqual(faulty.snapshot.refusedPaths(), [faulty.at('app/a.ts')]);
+});
+
+test('keeps at most 10,000 refused paths of at most 4,096 bytes, and fails instead', (t) => {
+  const many = project(t, { 'app/a.ts': '' });
+  for (let i = 0; i <= 10_000; i++) many.fs.fileExists(many.at(`x${i}.ts`));
+  assert.equal(many.snapshot.refusedPaths().length, 10_000);
+  assert.throws(() => many.snapshot.check(), { reasonCode: 'INVALID_PROJECT', message: /more than 10000 paths/ });
+  // A path that is known already does not count again.
+  const same = project(t, { 'app/a.ts': '' });
+  for (let i = 0; i <= 10_000; i++) same.fs.fileExists(same.at('x.ts'));
+  same.snapshot.check();
+
+  const long = project(t, { 'app/a.ts': '' });
+  for (let i = 0; i < 100; i++) long.fs.fileExists(long.at(`${i}${'x'.repeat(1_000_000)}`));
+  assert.deepEqual(long.snapshot.refusedPaths(), []);
+  assert.throws(() => long.snapshot.check(), (error: SnapshotError) => {
+    assert.match(error.message, /longer than 4096 bytes/);
+    return error.message.length < 300;
+  });
+});
+
+test('a path that is too long for the system is missing, as for the user', (t) => {
+  const p = project(t, { 'app/a.ts': '' });
+  assert.equal(p.fs.fileExists(p.at(`app/${'x'.repeat(300)}.ts`)), false);
+  assert.deepEqual(p.snapshot.refusedPaths(), []);
+});
+
+test('names a file with "$&" in its name as it is', (t) => {
+  const p = project(t, { 'app/$&.ts': Buffer.from([0xff]) });
+  p.fs.readFile(p.at('app/$&.ts'));
+  assert.throws(() => p.snapshot.check(), { message: 'not valid UTF-8: $&.ts' });
+  const large = project(t, { 'app/$&.ts': 'export {};' });
+  const mock = t.mock.method(fs, 'fstatSync', () => ({ isFile: () => true, size: 2 ** 30 }));
+  syncBuiltinESMExports();
+  large.fs.readFile(large.at('app/$&.ts'));
+  mock.mock.restore();
+  syncBuiltinESMExports();
+  assert.throws(() => large.snapshot.check(), (error: SnapshotError) => error.message.startsWith('$&.ts is larger than '));
 });

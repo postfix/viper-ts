@@ -1,10 +1,11 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Output of check-env, and the error objects",
+  "title": "Output of check-env and verify, and the error objects",
   "oneOf": [
     { "$ref": "#/definitions/report" },
     { "$ref": "#/definitions/notChecked" },
-    { "$ref": "#/definitions/invalidArguments" }
+    { "$ref": "#/definitions/invalidArguments" },
+    { "$ref": "#/definitions/verify" }
   ],
   "definitions": {
     "report": {
@@ -89,6 +90,32 @@
         "reasonCode": { "const": "INVALID_ARGUMENTS" },
         "message": { "type": "string", "minLength": 1 }
       }
-    }
+    },
+    "verify": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "reasonCode", "diagnostics", "receipt", "targets"],
+      "properties": {
+        "status": { "$ref": "#/definitions/status" },
+        "reasonCode": { "type": ["string", "null"] },
+        "diagnostics": { "type": "array", "items": { "type": "object" } },
+        "receipt": { "type": ["string", "null"] },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "symbol", "status", "reasonCode"],
+            "properties": {
+              "file": { "type": "string" },
+              "symbol": { "type": "string" },
+              "status": { "$ref": "#/definitions/status" },
+              "reasonCode": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "status": { "enum": ["PROVED", "VIOLATION", "NOT_PROVED", "INCONCLUSIVE", "UNSUPPORTED", "INPUT_ERROR", "TOOL_ERROR"] }
   }
 }

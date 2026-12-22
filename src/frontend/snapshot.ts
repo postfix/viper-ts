@@ -22,9 +22,22 @@ export interface SourcePosition { file: string; startByte: number; endByte: numb
 // Design limit "Source files in the snapshot". The compiler's library files are not source files.
 const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
 
+// Design limit "Paths that were not read, kept for one run".
+const MAX_REFUSED = 10_000;
+const MAX_REFUSED_BYTES = 4096;
+
+// A path in a message.
+export const shortPath = (path: string) => (path.length > 100 ? `...${path.slice(-100)}` : path);
+
 interface Found { real: string; directory: boolean; size: number }
 
 const inside = (path: string, folder: string) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+
+// Errors of a lookup or a listing that the user's own build would get too. Any other one could make
+// a passing fault of the disk look like a missing file.
+const ABSENT = ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ENAMETOOLONG'];
+// A saved source has no error codes.
+const passing = (error: unknown) => !ABSENT.includes((error as NodeJS.ErrnoException).code ?? 'ENOENT');
 
 // The extensions that the compiler reads as source or configuration.
 const extension = (path: string) => /\.(?:[cm]?[jt]s|[jt]sx|json)$/.exec(path)?.[0];
@@ -182,6 +195,16 @@ export class SourceSnapshot {
     return [...this.#refused].sort();
   }
 
+  // Design "Projects that need files outside their own folder": the compiler was told that such a
+  // path is missing, and can silently have taken another file.
+  checkRefused(): void {
+    const paths = this.refusedPaths();
+    if (paths.length === 0) return;
+    const more = paths.length > 3 ? ` and ${paths.length - 3} more` : '';
+    const shown = paths.slice(0, 3).map((path) => shortPath(this.#name(path))).join(', ');
+    throw new SnapshotError('INVALID_PROJECT', `the compiler asked for paths that are not read: ${shown}${more}`);
+  }
+
   position(path: string, startUtf16: number, endUtf16: number): SourcePosition {
     const entry = this.#files.get(resolve(path));
     if (!entry || !(0 <= startUtf16 && startUtf16 <= endUtf16 && endUtf16 <= entry.text.length)) {
@@ -207,9 +230,10 @@ export class SourceSnapshot {
   }
 
   // Reads every file again and looks up every link and path again. Call it after the last target.
+  // It also refuses the run for a path that was refused, which the compiler can ask for until then.
   verifyUnchanged(): void {
     this.check();
-    const changed = (path: string) => new SnapshotError('SOURCE_CHANGED', `changed during the run: ${path}`);
+    const changed = (path: string) => new SnapshotError('SOURCE_CHANGED', `changed during the run: ${this.#name(path)}`);
     for (const [path, entry] of this.#files) {
       const found = this.#lookup(path);
       if (!found || found.directory || found.size !== entry.bytes.length) throw changed(path);
@@ -227,6 +251,7 @@ export class SourceSnapshot {
     for (const [path, directory] of this.#told) {
       if (this.#lookup(path)?.directory !== directory) throw changed(path);
     }
+    this.checkRefused();
   }
 
   // What the bundle saves. Paths are relative to the lowest folder that contains all of them.
@@ -258,12 +283,30 @@ export class SourceSnapshot {
     };
   }
 
+  // The project chooses the paths, so only so many and so long ones are kept. Beyond that the run fails.
+  #refuse(path: string): void {
+    if (this.#refused.has(path)) return;
+    const long = Buffer.byteLength(path) > MAX_REFUSED_BYTES;
+    if (!long && this.#refused.size < MAX_REFUSED) {
+      this.#refused.add(path);
+      return;
+    }
+    this.#failure ??= new SnapshotError('INVALID_PROJECT', long
+      ? `a path longer than ${MAX_REFUSED_BYTES} bytes was not read: ${shortPath(this.#name(path))}`
+      : `more than ${MAX_REFUSED} paths were not read`);
+  }
+
+  // A path in a message, which must not name the folders above the project.
+  #name(path: string): string {
+    return relative(this.root, path) || '.';
+  }
+
   #inLibrary(path: string): boolean {
     return this.#libs.some((lib) => inside(path, lib));
   }
 
   #changed(path: string): void {
-    this.#failure ??= new SnapshotError('SOURCE_CHANGED', `changed during the run: ${path}`);
+    this.#failure ??= new SnapshotError('SOURCE_CHANGED', `changed during the run: ${this.#name(path)}`);
   }
 
   // The first answer about a path stays.
@@ -298,8 +341,8 @@ export class SourceSnapshot {
 
   // Every callback asks here, so each sees when the disk no longer agrees with an earlier answer.
   // A path that was only ever missing is not remembered.
-  #lookup(path: string): Found | undefined {
-    const found = this.#probe(path);
+  #lookup(path: string, asked = true): Found | undefined {
+    const found = this.#probe(path, asked);
     const directory = this.#told.get(path) ?? (this.#files.has(path) ? false : undefined);
     const real = this.#realPaths.get(path);
     if ((directory !== undefined && found?.directory !== directory) || (real !== undefined && found?.real !== real)) this.#changed(path);
@@ -308,7 +351,8 @@ export class SourceSnapshot {
 
   // The only place that asks what a path is. Nothing outside the allowed folders is looked at
   // unless a link inside them leads there, and then only to refuse it.
-  #probe(path: string): Found | undefined {
+  // asked: the compiler names the path, it does not only meet it in a listing.
+  #probe(path: string, asked: boolean): Found | undefined {
     if (this.#isParent(path)) return { real: path, directory: true, size: 0 };
     if (this.#allowed(path)) {
       try {
@@ -316,13 +360,16 @@ export class SourceSnapshot {
         const real = source.real(path);
         if (this.#allowed(real) || this.#isParent(real)) {
           const stats = source.stat(path, real);
+          // Something is there that is not read, such as a pipe.
+          if (!stats && asked) this.#refuse(path);
           return stats && { real, ...stats };
         }
-      } catch {
+      } catch (error) {
+        if (passing(error)) this.#refuse(path);
         return undefined;
       }
     }
-    this.#refused.add(path);
+    this.#refuse(path);
     return undefined;
   }
 
@@ -343,7 +390,7 @@ export class SourceSnapshot {
     // ../.env, or "extends": "./.env", would put the user's secrets into the bundle.
     const asked = extension(path);
     if (asked === undefined || extension(found.real) !== asked) {
-      this.#refused.add(path);
+      this.#refuse(path);
       return undefined;
     }
     const counted = !this.#inLibrary(path);
@@ -362,7 +409,7 @@ export class SourceSnapshot {
 
   #fits(size: number, path: string): boolean {
     if (this.#sourceBytes + size <= MAX_SOURCE_BYTES) return true;
-    this.#failure ??= new SnapshotError('INPUT_TOO_LARGE', `source files exceed ${MAX_SOURCE_BYTES} bytes at ${path}`);
+    this.#failure ??= new SnapshotError('INPUT_TOO_LARGE', `source files exceed ${MAX_SOURCE_BYTES} bytes at ${this.#name(path)}`);
     return false;
   }
 
@@ -372,8 +419,8 @@ export class SourceSnapshot {
       bytes = source.read(path, real, limit);
     } catch (error) {
       this.#failure ??= error instanceof SnapshotError
-        ? error
-        : new SnapshotError('INVALID_PROJECT', `cannot read ${real}: ${(error as NodeJS.ErrnoException).code}`);
+        ? new SnapshotError(error.reasonCode, error.message.replace(real, () => this.#name(real)))
+        : new SnapshotError('INVALID_PROJECT', `cannot read ${this.#name(real)}: ${(error as NodeJS.ErrnoException).code}`);
       return undefined;
     }
     if (!bytes) return undefined;
@@ -384,7 +431,7 @@ export class SourceSnapshot {
       this.#realFiles.set(key, entry);
       return entry;
     } catch {
-      this.#failure ??= new SnapshotError('INVALID_PROJECT', `not valid UTF-8: ${real}`);
+      this.#failure ??= new SnapshotError('INVALID_PROJECT', `not valid UTF-8: ${this.#name(real)}`);
       return undefined;
     }
   }
@@ -398,18 +445,29 @@ export class SourceSnapshot {
       this.#answer(this.#told, path, true);
       let names = ['node_modules', 'package.json'];
       // By the real folder, so that a link to a parent folder shows no more than the parent itself.
-      if (!this.#isParent(folder.real)) {
+      if (this.#isParent(folder.real)) {
+        // It hides the names, so a pattern such as "../*.ts" silently matches nothing.
+        this.#refuse(path);
+      } else {
         try {
           // Only names that may be read, for example none inside a parent folder called package.json.
-          names = this.#from(path).names(path, folder.real).filter((name) => this.#allowed(join(folder.real, name))).sort();
-        } catch {
+          const all = this.#from(path).names(path, folder.real);
+          names = all.filter((name) => this.#allowed(join(folder.real, name))).sort();
+          // The folder only, never a name that it hides.
+          if (names.length < all.length) this.#refuse(path);
+        } catch (error) {
           names = []; // A folder that cannot be listed counts as empty.
+          if (passing(error)) this.#refuse(path);
         }
       }
       for (const name of names) {
         const child = join(path, name);
-        const kind = this.#answer(this.#told, child, this.#lookup(child)?.directory);
-        if (kind === undefined) continue;
+        const kind = this.#answer(this.#told, child, this.#lookup(child, false)?.directory);
+        if (kind === undefined) {
+          // A name that is not valid UTF-8 comes back with this mark, and then nothing opens it.
+          if (name.includes('\uFFFD')) this.#refuse(child);
+          continue;
+        }
         (kind ? directories : files).push(name);
         try {
           if (this.#from(child).isLink(child)) symlinks.push(name);
