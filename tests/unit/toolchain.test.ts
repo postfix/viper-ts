@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -574,9 +574,29 @@ test("checkContainerEngine runs the program in / and refuses one that writes too
   const found = await check('echo "podman version $(pwd)"');
   assert.ok("engine" in found);
   assert.equal(found.engine.version, "/");
-  // The writer leaves the process group, so the program itself still ends with exit code 0.
-  const flood = "echo podman version 1\nsetsid sh -c 'sleep 0.3; head -c 2000000 /dev/zero' &\nsleep 0.1";
-  assert.deepEqual(await check(flood), { reason: "wrong_engine" });
+
+  // Exit code 0 together with too much output. The order follows from events: the
+  // program fills the limit exactly, and writes past it only while this process
+  // does not read, which it cannot do again before the program has ended.
+  const first = "podman version 1\n";
+  const result = check(
+    `echo "podman version 1"; head -c ${(1 << 20) - first.length} /dev/zero
+echo $$ > ${s.at("pid")}; mv ${s.at("pid")} ${s.at("full")}
+until [ -e ${s.at("go")} ]; do sleep 0.01; done
+echo past >&2`,
+  );
+  let settled = false;
+  void result.finally(() => (settled = true));
+  while (!existsSync(s.at("full")) && !settled) await new Promise((done) => setTimeout(done, 10));
+  const stat = `/proc/${Number(readFileSync(s.at("full"), "utf8"))}/stat`;
+  // No await up to the end of this loop. The ended program stays a zombie until then.
+  writeFileSync(s.at("go"), "");
+  const nothing = new Int32Array(new SharedArrayBuffer(4));
+  // The limit only keeps a defect from hanging the test.
+  for (const end = Date.now() + 30_000; !/\) Z /.test(readFileSync(stat, "utf8")) && Date.now() < end; ) {
+    Atomics.wait(nothing, 0, 0, 10);
+  }
+  assert.deepEqual(await result, { reason: "wrong_engine" });
 });
 
 // Without this file the folder is no Java installation: a script at ~/bin/java must not

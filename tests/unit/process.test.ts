@@ -233,7 +233,10 @@ function parent(mode: string) {
   const read = (name: string) => (existsSync(join(own, name)) ? readFileSync(join(own, name), "utf8") : "");
   const pids = async (): Promise<number[]> => {
     await until(() => read("a") !== "" && read("b") !== "", "the trees have started");
-    return [...JSON.parse(read("a")), ...JSON.parse(read("b"))];
+    const all = [...JSON.parse(read("a")), ...JSON.parse(read("b"))];
+    // Stopped after the test, also when the parent left them behind.
+    started.push(...all);
+    return all;
   };
   return { own, child, exit, read, pids };
 }
