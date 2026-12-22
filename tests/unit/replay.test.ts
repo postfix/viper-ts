@@ -379,6 +379,7 @@ const many = (count: number, literal: bigint): FunctionIr => ({
 const names = (count: number) => Array.from({ length: count }, (_, i) => `v${i}_p${i}`);
 const ones = (count: number) => Object.fromEntries(names(count).map((name) => [name, "1"]));
 const LEFT_OUT = /inputs were left out/;
+const SKIPPED = /longer than 128 KiB were skipped/;
 
 test("1,000 parameters with a long literal stay under the limit, after Silicon's input", LIMIT, async () => {
   const stand = container((value) => returned(value));
@@ -389,7 +390,7 @@ test("1,000 parameters with a long literal stay under the limit, after Silicon's
   assert.ok(textOf(request!.inputs) <= TEXT_LIMIT);
   // Every generated input holds the literal many times, and is too long for one input.
   assert.deepEqual(request!.inputs, [Array(1000).fill(big(1n))]);
-  assert.equal(got.problem, undefined);
+  assert.match(got.problem!, SKIPPED);
 });
 
 test("950 parameters with small values give a record that can be saved", LIMIT, async () => {
@@ -430,7 +431,8 @@ test("no input is added after the first that does not fit", LIMIT, async () => {
 test("one input of Silicon at the limit runs, and a longer one is skipped", LIMIT, async () => {
   for (const [size, runs] of [[ONE, true], [ONE + 1, false]] as const) {
     const stand = container(() => returned(1n));
-    await replay({ run: stand.run, fn: free, counterexamples: [{ v0_x: sized(size)[0]!.value }, { v0_x: "7" }] });
+    const got = await replay({ run: stand.run, fn: free, counterexamples: [{ v0_x: sized(size)[0]!.value }, { v0_x: "7" }] });
+    assert.equal(SKIPPED.test(got.problem ?? ""), !runs);
     assert.deepEqual(stand.calls[0]!.inputs.slice(0, runs ? 2 : 1), runs ? [sized(size), [big(7n)]] : [[big(7n)]]);
   }
 });
@@ -479,4 +481,36 @@ test("a returned value longer than 128 KiB is no usable result", LIMIT, async ()
   const stand = over(200n);
   const other = await replay({ run: stand.run, fn: bounded });
   assert.deepEqual([other.replay.status, other.replay.witness], ["violation_found", stand.calls[0]!.inputs[1]]);
+});
+
+// The checks walk the whole file on the main thread, so the file of the target has a limit for replay.
+test("a file longer than 1,048,576 UTF-16 units is not replayed", LIMIT, async (t) => {
+  const sized = (length: number) => `${EXPORTED}\n//${"x".repeat(length - EXPORTED.length - 3)}`;
+  const { found, close } = await targets([sized(1_048_576), sized(1_048_577)]);
+  t.after(close);
+  assert.deepEqual(await eligibility(found[0]!), { exportName: "f" });
+  assert.deepEqual(await eligibility(found[1]!), { reason: "the file is longer than 1,048,576 UTF-16 units" });
+});
+
+test("a skipped input is named also when no input is left to run", LIMIT, async () => {
+  const stand = container();
+  const long = sized(ONE + 1)[0]!.value;
+  // Only the value of Silicon's counterexample meets the precondition, and it is too long for one input.
+  const only: FunctionIr = { ...free, requires: [{ id: "requires[0]", expression: bin("===", X, lit(BigInt(long))), span }] };
+  const got = await replay({ run: stand.run, fn: only, counterexamples: [{ v0_x: long }] });
+  assert.equal(stand.calls.length, 0);
+  assert.deepEqual(got.replay, { status: "no_violation_found" });
+  assert.match(got.problem!, SKIPPED);
+});
+
+test("the notes on inputs follow the reason why replay failed", LIMIT, async () => {
+  const userInputs = [sized(ONE + 1), ...full(64)];
+  const limited = await replay({ run: container(() => returned(1n), "timeout").run, fn: free, userInputs });
+  const thrown = await replay({ run: () => Promise.reject(new Error("no engine")), fn: free, userInputs });
+  for (const [got, reason] of [[limited, /^Replay did not finish: .*timeout/], [thrown, /^Replay could not run: no engine/]] as const) {
+    assert.equal(got.replay.status, "failed");
+    assert.match(got.problem!, reason);
+    assert.match(got.problem!, SKIPPED);
+    assert.match(got.problem!, LEFT_OUT);
+  }
 });

@@ -101,6 +101,9 @@ export interface CheckOptions {
   compiler?: string;
 }
 
+// The checks below walk the whole file on the main thread without a pause, and at this length they take seconds.
+const MAX_FILE_LENGTH = 1024 * 1024;
+
 // Whether loading the target's file runs no code of the project, and how the harness can call the target.
 // The source tree, from which the compiler writes the JavaScript, decides what the project wrote and which
 // name the target has. A compiler that fails gives a ProjectError with COMPILER_FAILED.
@@ -108,7 +111,8 @@ export async function eligibility(
   { node, javascript, symbol }: Pick<ProjectTarget, "node" | "javascript" | "symbol">,
   options: CheckOptions = {},
 ): Promise<Eligibility> {
-  const { statements } = node.getSourceFile();
+  const { statements, text } = node.getSourceFile();
+  if (text.length > MAX_FILE_LENGTH) return { reason: "the file is longer than 1,048,576 UTF-16 units" };
   if (!statements.every(loadsNothing)) return { reason: "the file has more than functions and types" };
   // An `import type` declaration runs nothing; every other statement is searched.
   if (statements.some((statement) => statement.kind !== SyntaxKind.ImportDeclaration && imports(statement))) {
@@ -159,12 +163,13 @@ export interface ReplayReport {
 const MAX_INPUT_TEXT = 8 * 1024 * 1024;
 const MAX_RETURNED_TEXT = 128 * 1024;
 const LEFT_OUT = "Some replay inputs were left out: together their text is longer than 8 MiB";
+const SKIPPED = "Replay inputs longer than 128 KiB were skipped";
 
 // The inputs to run, in order: each once, and only those that satisfy the preconditions, until one no longer fits.
-// An input that is too long by itself is skipped.
+// An input that is too long by itself is skipped. `notes` says what is missing.
 async function inputsOf(
   { fn, recorded, counterexamples, viperNames, witness, userInputs }: ReplayOptions,
-): Promise<{ inputs: Value[][]; leftOut: boolean }> {
+): Promise<{ inputs: Value[][]; notes: string[] }> {
   const model = fn.parameters.map(({ type }, i) => ({ name: viperNames[i]!, type }));
   const suggested = counterexamples.flatMap((counterexample) => {
     const input = readCounterexample(counterexample, model);
@@ -173,12 +178,16 @@ async function inputsOf(
   const seen = new Set<string>();
   const inputs: Value[][] = [];
   let room = MAX_INPUT_TEXT;
+  const notes = new Set<string>();
   for (const list of [recorded ? [recorded] : [], suggested, witness ? [witness] : [], userInputs, candidates(fn)]) {
     for (const input of list) {
       // Counted before the text is joined, which for many long values is itself too much.
-      if (isTooLarge(input)) continue;
+      if (isTooLarge(input)) {
+        notes.add(SKIPPED);
+        continue;
+      }
       const size = inputText(input);
-      if (size > room) return { inputs, leftOut: true };
+      if (size > room) return { inputs, notes: [...notes, LEFT_OUT] };
       // Only the hash is kept: an input that does not run takes no room, but its text can be megabytes.
       const key = sha256(input.map(({ value }) => String(value)).join());
       if (!seen.has(key) && (await satisfiesInTurns(fn.requires, input))) {
@@ -188,7 +197,7 @@ async function inputsOf(
       seen.add(key);
     }
   }
-  return { inputs, leftOut: false };
+  return { inputs, notes: [...notes] };
 }
 
 // What one input did. `violates` is undefined when it cannot be judged.
@@ -216,9 +225,11 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   if (!run) return unavailable("Replay needs a container program and its image");
   const eligible = await eligibility(options.target, options);
   if ("reason" in eligible) return unavailable(`Replay does not run this file: ${eligible.reason}`);
-  const { inputs, leftOut } = await inputsOf(options);
-  const noted = (report: ReplayReport): ReplayReport =>
-    leftOut ? { ...report, problem: report.problem ? `${report.problem}. ${LEFT_OUT}` : LEFT_OUT } : report;
+  const { inputs, notes } = await inputsOf(options);
+  const noted = (report: ReplayReport): ReplayReport => {
+    const problem = [report.problem, ...notes].filter(Boolean).join(". ");
+    return problem ? { ...report, problem } : report;
+  };
   if (inputs.length === 0) return noted({ replay: { status: "no_violation_found" } });
 
   let ran: ReplayResult;

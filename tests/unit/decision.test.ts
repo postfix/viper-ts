@@ -321,12 +321,14 @@ test("every decision can be written to a receipt", () => {
     { main: main("success", [], ["m_f"]) }, { precondition: pre("success"), nonVacuity: impossible, main: undefined },
     { precondition: pre("internal_error"), nonVacuity: unknown, main: undefined },
     { main: failed, obligations: [POST, CLAUSE], replay: { status: "failed" } },
+    { main: main("verification_failure", [error("application.precondition", 3)]), obligations: [POST, CLAUSE], replay: due },
   ];
   const paths = ["contracts.json", "toolchain.json", "witnesses.json", "links.json", "source/src/f.ts.saved", "source/tsconfig.json.saved",
     ...["program.vpr", "obligations.json", "log.txt", "runner-result.json", "precondition.vpr", "precondition-result.json",
       "precondition-log.txt"].map((name) => `targets/0/${name}`)];
   const artifacts = paths.map((relativePath): Receipt["artifacts"][number] =>
     ({ relativePath, sha256: sha, sizeBytes: 1, mediaType: relativePath.endsWith(".json") ? "application/json" : "text/plain" }));
+  const reached = new Set<ReasonCode | null>();
   for (const [i, extra] of cases.entries()) {
     const given = facts(extra);
     const { status, reasonCode, obligations, diagnostics } = decide(given);
@@ -362,7 +364,13 @@ test("every decision can be written to a receipt", () => {
       }],
     };
     assert.equal(validateReceipt(receipt), null, `case ${i} ${status} ${reasonCode}`);
+    reached.add(reasonCode);
   }
+  // Every reason that decide() gives.
+  assert.deepEqual(reached, new Set<ReasonCode | null>([
+    null, "RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "TIMEOUT",
+    "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN", "VACUOUS_CONTRACT", "RUNNER_FAILED", "RESULT_INCONSISTENT",
+  ]));
 });
 
 // 1-4: each part of the position counts, and every obligation at it is rejected.
