@@ -37,6 +37,8 @@ export class SourceSnapshot {
   #realPaths = new Map<string, string>();
   // Paths the compiler was told exist, and whether each is a folder.
   #told = new Map<string, boolean>();
+  // What each listed folder showed, as JSON.
+  #listings = new Map<string, string>();
   #refused = new Set<string>();
   #failure: SnapshotError | undefined;
 
@@ -139,15 +141,15 @@ export class SourceSnapshot {
     return this.#libs.some((lib) => inside(path, lib));
   }
 
-  // The first answer about a path stays. A later, different one means that the project changed.
+  #changed(path: string): void {
+    this.#failure ??= new SnapshotError('SOURCE_CHANGED', `changed during the run: ${path}`);
+  }
+
+  // The first answer about a path stays.
   #answer<T>(answers: Map<string, T>, path: string, now: T | undefined): T | undefined {
     const first = answers.get(path);
-    if (first === undefined) {
-      if (now !== undefined) answers.set(path, now);
-      return now;
-    }
-    if (now !== first) this.#failure ??= new SnapshotError('SOURCE_CHANGED', `changed during the run: ${path}`);
-    return first;
+    if (first === undefined && now !== undefined) answers.set(path, now);
+    return first ?? now;
   }
 
   // Answers an existence question and remembers a "yes".
@@ -169,9 +171,19 @@ export class SourceSnapshot {
     return false;
   }
 
+  // Every callback asks here, so each sees when the disk no longer agrees with an earlier answer.
+  // A path that was only ever missing is not remembered.
+  #lookup(path: string): Found | undefined {
+    const found = this.#probe(path);
+    const directory = this.#told.get(path) ?? (this.#files.has(path) ? false : undefined);
+    const real = this.#realPaths.get(path);
+    if ((directory !== undefined && found?.directory !== directory) || (real !== undefined && found?.real !== real)) this.#changed(path);
+    return found;
+  }
+
   // The only place that asks the disk what a path is. Nothing outside the allowed folders is looked at
   // unless a link inside them leads there, and then only to refuse it.
-  #lookup(path: string): Found | undefined {
+  #probe(path: string): Found | undefined {
     if (this.#isParent(path)) return { real: path, directory: true, size: 0 };
     if (this.#allowed(path)) {
       try {
@@ -241,7 +253,8 @@ export class SourceSnapshot {
       // By the real folder, so that a link to a parent folder shows no more than the parent itself.
       if (!this.#isParent(folder.real)) {
         try {
-          names = readdirSync(folder.real).sort();
+          // Only names that may be read, for example none inside a parent folder called package.json.
+          names = readdirSync(folder.real).filter((name) => this.#allowed(join(folder.real, name))).sort();
         } catch {
           names = []; // A folder that cannot be listed counts as empty.
         }
@@ -258,6 +271,9 @@ export class SourceSnapshot {
         }
       }
     }
-    return { files, directories, symlinks };
+    const now = JSON.stringify({ files, directories, symlinks });
+    const first = this.#answer(this.#listings, path, now)!;
+    if (first !== now) this.#changed(path);
+    return JSON.parse(first) as { files: string[]; directories: string[]; symlinks: string[] };
   }
 }

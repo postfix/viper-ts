@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "viper-ts/config.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "javaPath", "runnerJarPath", "z3Path"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "javaPath": { "$ref": "#/definitions/path" },
+    "runnerJarPath": { "$ref": "#/definitions/path" },
+    "z3Path": { "$ref": "#/definitions/path" },
+    "containerPath": { "$ref": "#/definitions/path" },
+    "containerEngine": { "enum": ["podman", "docker"] }
+  },
+  "dependencies": { "containerPath": ["containerEngine"] },
+  "definitions": {
+    "path": { "type": "string", "pattern": "^/" }
+  }
+}

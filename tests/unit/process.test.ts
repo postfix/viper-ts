@@ -23,6 +23,10 @@ afterEach(() => {
   }
 });
 
+// Makes a defect that would hang a child program fail its test. SIGKILL, because
+// the programs that use process.ts handle SIGTERM themselves.
+const guard = { timeout: 60000, killSignal: "SIGKILL" } as const;
+
 const folder = mkdtempSync(join(tmpdir(), "viper-ts-process-"));
 after(() => rmSync(folder, { recursive: true }));
 
@@ -129,22 +133,39 @@ test("run stops the program and its children at the time limit", async () => {
   await gone(pids);
 });
 
+// No await: the event loop must not see the program end before the test goes on.
+function blockUntilEnded(pidFile: string): void {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  const ended = () =>
+    existsSync(pidFile) && /\) Z /.test(readFileSync(`/proc/${readFileSync(pidFile, "utf8").trim()}/stat`, "utf8"));
+  for (const deadline = Date.now() + 60000; !ended(); Atomics.wait(pause, 0, 0, 5)) assert.ok(Date.now() < deadline);
+}
+
 test("run reports a program that ended before the limit was handled as exit", async () => {
   const pidFile = join(folder, "ended");
   const done = run({
     program: "/bin/sh", args: ["-c", 'echo $$ > "$0.part"; mv "$0.part" "$0"; echo done', pidFile],
     cwd: folder, timeoutMs: 5000, maxOutputBytes: 100,
   });
-  // No await: the event loop must not see the program end before the limit passes.
-  const pause = new Int32Array(new SharedArrayBuffer(4));
-  const ended = () =>
-    existsSync(pidFile) && /\) Z /.test(readFileSync(`/proc/${readFileSync(pidFile, "utf8").trim()}/stat`, "utf8"));
-  for (const deadline = Date.now() + 60000; !ended(); Atomics.wait(pause, 0, 0, 5)) assert.ok(Date.now() < deadline);
+  blockUntilEnded(pidFile);
   mock.timers.tick(5000);
   const result = await done;
   assert.equal(result.ended, "exit");
   assert.equal(result.exitCode, 0);
   assert.equal(result.stdout.toString(), "done\n");
+});
+
+test("run reports cut output as output_limit, also when the limit was handled late", async () => {
+  const pidFile = join(folder, "cut");
+  const done = run({
+    program: "/bin/sh", args: ["-c", 'echo $$ > "$0.part"; mv "$0.part" "$0"; echo abcdef', pidFile],
+    cwd: folder, timeoutMs: 5000, maxOutputBytes: 3,
+  });
+  blockUntilEnded(pidFile);
+  mock.timers.tick(5000);
+  const result = await done;
+  assert.equal(result.stdout.toString(), "abc");
+  assert.equal(result.ended, "output_limit");
 });
 
 test("run stops the program and its children at the output limit", async () => {
@@ -198,7 +219,7 @@ test("run keeps output that arrives shortly after the program has ended", async 
 test("run rejects, and the process lives, when no file descriptor is free", () => {
   const output = execFileSync(
     "/bin/sh", ["-c", 'ulimit -n 64 && exec "$0" "$1"', process.execPath, fixture("emfile.ts")],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
+    { ...guard, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
   );
   assert.equal(output, "EMFILE 0");
 });
@@ -207,6 +228,8 @@ function parent(mode: string) {
   const own = mkdtempSync(join(folder, "parent-"));
   const child = spawn(process.execPath, [fixture("parent.ts"), own, mode], { stdio: "inherit" });
   const exit = new Promise<number | null>((resolve) => child.on("exit", resolve));
+  // Not the timeout option of spawn(): its timer is the mocked one here.
+  realSetTimeout(() => child.kill("SIGKILL"), guard.timeout).unref();
   const read = (name: string) => (existsSync(join(own, name)) ? readFileSync(join(own, name), "utf8") : "");
   const pids = async (): Promise<number[]> => {
     await until(() => read("a") !== "" && read("b") !== "", "the trees have started");
@@ -245,7 +268,7 @@ test("a parent that exits on its own leaves no program running", async () => {
 for (const [mode, ending] of [["end", "ends normally"], ["exit", "calls process.exit(0) after run()"]] as const) {
   test(`after a signal run() starts nothing and never settles, when the caller ${ending}`, () => {
     const own = mkdtempSync(join(folder, "late-"));
-    const result = spawnSync(process.execPath, [fixture("late.ts"), own, mode], { encoding: "utf8" });
+    const result = spawnSync(process.execPath, [fixture("late.ts"), own, mode], { ...guard, encoding: "utf8" });
     assert.equal(result.stdout, "");
     assert.equal(result.status, 143);
     assert.equal(readFileSync(join(own, "log"), "utf8"), "interrupted before: false\nstarted a program: false\ncleaned: result\n");
@@ -254,9 +277,23 @@ for (const [mode, ending] of [["end", "ends normally"], ["exit", "calls process.
 
 test("process.exit(0) during the cleanups still exits with the signal's code", () => {
   const own = mkdtempSync(join(folder, "late-"));
-  const result = spawnSync(process.execPath, [fixture("late.ts"), own, "exit-without-run"]);
+  const result = spawnSync(process.execPath, [fixture("late.ts"), own, "exit-without-run"], guard);
   assert.equal(result.status, 143);
 });
+
+for (const [mode, what] of [["program", "a program that runs on"], ["run", "the exported run()"]] as const) {
+  test(`a cleanup that waits for ${what} is left after 10 seconds`, async () => {
+    const own = mkdtempSync(join(folder, "stuck-"));
+    const result = spawnSync(process.execPath, [fixture("stuck.ts"), own, mode], guard);
+    const pidFile = join(own, "pids");
+    const pids: number[] = existsSync(pidFile) ? JSON.parse(readFileSync(pidFile, "utf8")) : [];
+    started.push(...pids);
+    assert.equal(result.status, 143);
+    assert.equal(readFileSync(join(own, "log"), "utf8"), "stuck cleanup\n9999 ms passed\nnext cleanup\n");
+    assert.equal(pids.length, mode === "program" ? 2 : 0);
+    await gone(pids);
+  });
+}
 
 function clean(env: Record<string, string>) {
   const script = `
@@ -264,7 +301,7 @@ function clean(env: Record<string, string>) {
     const host = saveAndCleanEnvironment("/own/tmp");
     process.stdout.write(JSON.stringify({ host, env: process.env }));
   `;
-  return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], { env, encoding: "utf8" }));
+  return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], { ...guard, env, encoding: "utf8" }));
 }
 
 const cleaned = { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TMPDIR: "/own/tmp" };
