@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { API } from "typescript/async";
+import { API, Program } from "typescript/async";
 import { openProject, ProjectError, watched, type OpenOptions, type OpenProject, type ProjectTarget } from "../../src/frontend/project.ts";
 import { sha256 } from "../../src/hash.ts";
 import { SnapshotError } from "../../src/frontend/snapshot.ts";
@@ -848,4 +848,33 @@ test("refusedPaths names what the compiler was not let to read or list, relative
   const linked = folder(t, { "tsconfig.json": '{"files":["a.ts"]}', "a.ts": 'import "dep";\n' + f("f"), "node_modules/dep/x.txt": "{}", "node_modules/dep/index.d.ts": "export {};\n" });
   linked.link("node_modules/dep/package.json", "x.txt");
   assert.deepEqual((await open(t, linked.at("tsconfig.json"))).refusedPaths(), ["node_modules/dep/package.json"]);
+});
+
+test("more than 1000 references in all, counted with repetitions, are refused", LIMIT, async (t) => {
+  const references = (count: number, path: string) => Array.from({ length: count }, () => ({ path }));
+  const files = (own: number, further: number) => ({
+    "tsconfig.json": config({}, { references: references(own, "./lib"), files: ["main.ts"] }),
+    "main.ts": "export {};\n",
+    "lib/tsconfig.json": config({ composite: true }, { references: references(further, "../other"), files: ["a.ts"] }),
+    "lib/a.ts": "export {};\n",
+    "other/tsconfig.json": config({ composite: true }, { files: ["b.ts"] }),
+    "other/b.ts": "export {};\n",
+  });
+  for (const [own, further] of [[1000, 0], [999, 1]] as const) await open(t, folder(t, files(own, further)).at("tsconfig.json"));
+  const tooMany = rejected("INVALID_PROJECT", /more than 1000 project references/);
+  for (const [own, further] of [[1001, 0], [999, 2]] as const) {
+    await assert.rejects(open(t, folder(t, files(own, further)).at("tsconfig.json")), tooMany, `${own} ${further}`);
+  }
+});
+
+test("over the limit for references, none of them is looked up", LIMIT, async (t) => {
+  let looked = 0;
+  t.mock.method(Program.prototype, "getProjectReferences", () => Array.from({ length: 1001 }, () => ({
+    get path() {
+      looked++;
+      return "/nonexistent";
+    },
+  })));
+  await assert.rejects(open(t, folder(t, { "tsconfig.json": "{}", "a.ts": "" }).at("tsconfig.json")), rejected("INVALID_PROJECT", /1000/));
+  assert.equal(looked, 0);
 });

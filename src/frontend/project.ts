@@ -140,10 +140,14 @@ function diagnostic(snapshot: SourceSnapshot, { fileName, pos, end, code, text }
 const OPTION_CALLS = ["getConfigFileParsingDiagnostics", "getProgramDiagnostics"] as const;
 const SOURCE_CALLS = ["getSyntacticDiagnostics", "getBindDiagnostics", "getSemanticDiagnostics", "getGlobalDiagnostics"] as const;
 
+const MAX_REFERENCES = 1000;
+
 // Opens the project and every project that it references, directly or not.
 async function openAll(api: API, snapshot: SourceSnapshot, config: string, projects: Project[]): Promise<void> {
   const files = snapshot.callbacks as unknown as Files;
   const configs = [config];
+  // Design limit "Referenced projects", with repetitions.
+  let listed = 0;
   for (const next of configs) {
     const read = files.readFile(next);
     snapshot.check();
@@ -152,7 +156,12 @@ async function openAll(api: API, snapshot: SourceSnapshot, config: string, proje
       : (await api.createSnapshot({ openProjects: [next] })).getConfiguredProject(next);
     if (project === undefined) throw new ProjectError("INVALID_PROJECT", `${relative(snapshot.root, next)} cannot be opened`);
     projects.push(project);
-    for (const { path } of project.program.getProjectReferences() ?? []) {
+    const references = project.program.getProjectReferences() ?? [];
+    listed += references.length;
+    if (listed > MAX_REFERENCES) {
+      throw new ProjectError("INVALID_PROJECT", `more than ${MAX_REFERENCES} project references`);
+    }
+    for (const { path } of references) {
       const referenced = files.fileExists(path) ? path : join(path, "tsconfig.json");
       if (!configs.includes(referenced)) configs.push(referenced);
     }
@@ -358,12 +367,20 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const main = projects[0]!;
   const files = snapshot.callbacks as unknown as Files;
 
+  // The programs' files are the same for every target, so each real path is asked once.
+  const realPaths = new Map<string, string>();
+  function realOf(path: string): string {
+    let real = realPaths.get(path);
+    if (real === undefined) realPaths.set(path, real = files.realpath(path));
+    return real;
+  }
+
   // The name under which the main project's program holds the target's file. A file can be held
   // under several names, through links: the target's own, or else the only one with its real path.
   function programName(names: readonly string[], path: string): string | undefined {
     if (names.includes(path)) return path;
     const real = files.realpath(path);
-    const same = names.filter((name) => files.realpath(name) === real);
+    const same = names.filter((name) => realOf(name) === real);
     if (same.length > 1) {
       const why = `${relative(snapshot.root, path)}: the file is listed under several names, and none is this one`;
       throw new ProjectError("UNSUPPORTED_COMPILER_OPTIONS", why);
@@ -401,7 +418,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     const real = files.realpath(path);
     const listing = projects.slice(1).flatMap((project) => {
       const entries = (project.parsedCommandLine.fileNames as readonly string[])
-        .filter((entry) => files.realpath(entry) === real);
+        .filter((entry) => realOf(entry) === real);
       return entries.length === 0 ? [] : [{ project, sameName: entries.includes(name) }];
     });
     const renamed = listing.some(({ sameName }) => !sameName);
