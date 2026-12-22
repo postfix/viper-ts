@@ -795,7 +795,7 @@ Targets are independent: each has its own Viper program and Silicon run, and a r
 | | `INVALID_PROJECT` | Run | `tsconfig.json` is missing or invalid, the compiler reports an error in the options, or a source file is not valid UTF-8 |
 | | `INVALID_CONTRACT` | Run for the file's format; target for its clauses and names | The contract file is missing or cannot be read, or the file or a clause breaks its format, name, syntax or type rules |
 | | `INVALID_WITNESS_FILE` | Run for the file's format; target for its values | The witness file is missing or cannot be read, breaks its format, or a value has the wrong type |
-| | `TARGET_NOT_FOUND` | Target | The file does not exist or is not part of the project, or no function declaration at its top level, or more than one, has the target's name |
+| | `TARGET_NOT_FOUND` | Target | The file does not exist or is not part of the project, or no function declaration at its top level, or more than one, has the target's name, or a class or namespace with the same name merges with it |
 | | `TYPE_ERROR` | Run | The compiler reports an error in the source files |
 | | `VACUOUS_CONTRACT` | Target | Status table row 2 |
 | | `PATH_NOT_ALLOWED` | Run for `--project`; target for `file` | `--project`, or a `file` in the contract, leads outside the project root, also through a link |
