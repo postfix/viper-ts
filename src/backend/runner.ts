@@ -1,0 +1,152 @@
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { loadSchema, parseJson } from "../json.ts";
+import { run, type RunResult } from "../process.ts";
+
+export interface RunnerInput {
+  javaPath: string;
+  runnerJarPath: string;
+  z3Path: string;
+  programPath: string;
+  // The temporary folder of the run. Each call makes its own subfolder and removes it.
+  workDir: string;
+  timeoutMs: number;
+}
+
+export interface Position {
+  line: number;
+  column: number;
+}
+
+export interface RunnerError {
+  kind: string;
+  reason: string | null;
+  member: string | null;
+  start: Position | null;
+  end: Position | null;
+  message: string;
+  counterexample?: Record<string, string>;
+}
+
+export type Outcome = "success" | "verification_failure" | "input_error" | "timeout" | "out_of_memory" | "internal_error";
+
+export interface RunnerResult {
+  schemaVersion: 1;
+  outcome: Outcome;
+  siliconVersion: string;
+  options: string[];
+  checkedMembers: string[];
+  errors: RunnerError[];
+  elapsedMs: number;
+}
+
+// What one run of the runner gave. The decision step reads `outcome`; the rest is evidence.
+export interface RunnerRun {
+  // The outcome in the result file, or the one that stands for a runner without a usable result.
+  outcome: Outcome;
+  result: RunnerResult | null;
+  // The result file as written, also when it is not used.
+  resultBytes: Buffer | null;
+  // Why `result` is null.
+  failure: string | null;
+  // null when a signal ended the process or it did not start.
+  exitCode: number | null;
+  elapsedMs: number;
+  // The proof time in seconds.
+  budget: number;
+  options: string[];
+  // Standard output, then standard error.
+  log: Buffer;
+}
+
+const MiB = 1024 * 1024;
+// Silicon's own time limit starts only after Java and Z3 have started.
+const STOP_AFTER_MS = 30_000;
+
+interface ResultFile {
+  bytes: Buffer | null;
+  result: RunnerResult | null;
+  problem: string | null;
+}
+
+async function readResult(path: string): Promise<ResultFile> {
+  const maxBytes = 64 * MiB;
+  let bytes: Buffer | null = null;
+  try {
+    // The size is checked before the file is read into memory.
+    if ((await stat(path)).size > maxBytes) throw new Error(`The result file is larger than ${maxBytes} bytes`);
+    bytes = await readFile(path);
+    const result = parseJson<RunnerResult>(bytes, { maxBytes, validate: loadSchema("runner-result") });
+    return { bytes, result, problem: null };
+  } catch (error) {
+    return { bytes, result: null, problem: (error as Error).message };
+  }
+}
+
+// A result counts only if the runner ended by itself and normally. Exit code 3 is Java's for a full heap.
+function judge(ran: RunResult, file: ResultFile): Pick<RunnerRun, "outcome" | "result" | "failure"> {
+  const unusable = (outcome: Outcome, failure: string) => ({ outcome, result: null, failure });
+  if (ran.ended === "timeout") return unusable("timeout", "The runner was stopped at its time limit");
+  if (ran.ended === "output_limit") return unusable("internal_error", "The runner wrote too much output");
+  if (ran.exitCode !== 0 && ran.exitCode !== 3) {
+    const how = ran.exitCode === null ? `signal ${ran.signal}` : `exit code ${ran.exitCode}`;
+    return unusable("internal_error", `The runner ended with ${how}`);
+  }
+  if (file.result !== null) return { outcome: file.result.outcome, result: file.result, failure: null };
+  return unusable(ran.exitCode === 3 && file.bytes === null ? "out_of_memory" : "internal_error", file.problem!);
+}
+
+export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
+  const folder = await mkdtemp(join(resolve(input.workDir), "runner-"));
+  try {
+    const config = join(folder, "config.json");
+    const output = join(folder, "result.json");
+    const temp = join(folder, "silicon");
+    const budget = Math.ceil(input.timeoutMs / 1000);
+    const options = [
+      "--exhaleMode=1",
+      "--moreJoins=2",
+      "--numberOfParallelVerifiers=1",
+      "--numberOfErrorsToReport=0",
+      "--counterexample=variables",
+      `--z3Exe=${input.z3Path}`,
+      `--timeout=${budget}`,
+      `--tempDirectory=${temp}`,
+      "--proverArgs=-memory:4096",
+      "--disableDefaultPlugins",
+    ];
+    await mkdir(temp);
+    await writeFile(config, JSON.stringify({ schemaVersion: 1, siliconOptions: options }));
+    const started = performance.now();
+    let ran: RunResult;
+    try {
+      ran = await run({
+        program: input.javaPath,
+        args: ["-Xss128m", "-Xmx4g", "-XX:+ExitOnOutOfMemoryError", "-jar", input.runnerJarPath,
+          "--input", resolve(input.programPath), "--config", config, "--output", output],
+        cwd: folder,
+        timeoutMs: input.timeoutMs + STOP_AFTER_MS,
+        maxOutputBytes: 16 * MiB,
+        // The runner stops when its input closes, so it does not outlive Viper-TS.
+        stdin: "open",
+      });
+    } catch (error) {
+      return {
+        outcome: "internal_error", result: null, resultBytes: null, failure: (error as Error).message,
+        exitCode: null, elapsedMs: Math.round(performance.now() - started), budget, options, log: Buffer.alloc(0),
+      };
+    }
+    const file = await readResult(output);
+    return {
+      ...judge(ran, file),
+      resultBytes: file.bytes,
+      exitCode: ran.exitCode,
+      elapsedMs: Math.round(ran.elapsedMs),
+      budget,
+      options,
+      log: Buffer.concat([ran.stdout, ran.stderr]),
+    };
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}

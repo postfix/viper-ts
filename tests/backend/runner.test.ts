@@ -1,0 +1,203 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { runRunner } from "../../src/backend/runner.ts";
+import { fixture, hostTools, script, temporaryFolder } from "./helpers/tools.ts";
+
+const folder = temporaryFolder();
+const work = temporaryFolder();
+
+const run = (tools: { javaPath: string; runnerJarPath: string; z3Path: string }, program: string, timeoutMs = 120_000) =>
+  runRunner({ ...tools, programPath: program, workDir: work, timeoutMs });
+
+// A stand-in for Java: `body` sees the arguments as `args` and the path after --output as `output`.
+const java = (name: string, body: string) => ({
+  javaPath: script(folder, name, `const fs = require("node:fs"); const args = process.argv.slice(2);
+const output = args[args.indexOf("--output") + 1];
+${body}`),
+  runnerJarPath: "/jar/viper-ts-runner.jar",
+  z3Path: "/z3/bin/z3",
+});
+
+const answer = {
+  schemaVersion: 1,
+  outcome: "success",
+  siliconVersion: "1.1-SNAPSHOT",
+  options: [] as string[],
+  checkedMembers: ["good"],
+  errors: [] as unknown[],
+  elapsedMs: 5,
+};
+const writes = (value: unknown) => `fs.writeFileSync(output, ${JSON.stringify(JSON.stringify(value))});`;
+
+test("starts Java with the fixed flags and options and keeps its input open", async () => {
+  const seen = join(folder, "seen.json");
+  const tools = java("record", `let open = true; process.stdin.on("end", () => (open = false)).resume();
+setTimeout(() => {
+  const config = JSON.parse(fs.readFileSync(args[args.indexOf("--config") + 1], "utf8"));
+  fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args, config, open }));
+  ${writes(answer)}
+  console.log("to stdout"); console.error("to stderr");
+  process.exit(0);
+}, 200);`);
+  const got = await run(tools, "/p/program.vpr", 1001);
+  const { args, config, open } = JSON.parse(readFileSync(seen, "utf8"));
+  const [configPath, outputPath] = [args[8], args[10]];
+  assert.deepEqual(args, ["-Xss128m", "-Xmx4g", "-XX:+ExitOnOutOfMemoryError", "-jar", "/jar/viper-ts-runner.jar",
+    "--input", "/p/program.vpr", "--config", configPath, "--output", outputPath]);
+  const temp = config.siliconOptions[7].slice("--tempDirectory=".length);
+  assert.deepEqual(config, { schemaVersion: 1, siliconOptions: ["--exhaleMode=1", "--moreJoins=2",
+    "--numberOfParallelVerifiers=1", "--numberOfErrorsToReport=0", "--counterexample=variables", "--z3Exe=/z3/bin/z3",
+    "--timeout=2", `--tempDirectory=${temp}`, "--proverArgs=-memory:4096", "--disableDefaultPlugins"] });
+  for (const path of [configPath, outputPath, temp]) assert.ok(path.startsWith(work + "/"), path);
+  assert.equal(open, true);
+  assert.deepEqual(got.options, config.siliconOptions);
+  assert.equal(got.budget, 2);
+  assert.equal(got.outcome, "success");
+  assert.deepEqual(got.result, answer);
+  assert.equal(got.resultBytes?.toString(), JSON.stringify(answer));
+  assert.equal(got.failure, null);
+  assert.equal(got.exitCode, 0);
+  assert.ok(got.elapsedMs > 0);
+  assert.equal(got.log.toString(), "to stdout\nto stderr\n");
+  assert.deepEqual(readdirSync(work), []);
+});
+
+const invalid = async (name: string, body: string, outcome: string, exitCode: number | null) => {
+  const got = await run(java(name, body), "/p/program.vpr");
+  assert.equal(got.outcome, outcome, name);
+  assert.equal(got.result, null, name);
+  assert.equal(typeof got.failure, "string", name);
+  assert.equal(got.exitCode, exitCode, name);
+  return got;
+};
+
+test("a missing or invalid result file is an internal error", async () => {
+  await invalid("no-file", "process.exit(1);", "internal_error", 1);
+  await invalid("exit-0", "", "internal_error", 0);
+  const garbage = await invalid("garbage", `fs.writeFileSync(output, "{");`, "internal_error", 0);
+  assert.equal(garbage.resultBytes?.toString(), "{");
+  await invalid("schema", writes({ ...answer, outcome: "proved" }), "internal_error", 0);
+  await invalid("unknown-field", writes({ ...answer, extra: 1 }), "internal_error", 0);
+  await invalid("too-large", `${writes(answer)} fs.truncateSync(output, 64 * 1024 * 1024 + 1);`, "internal_error", 0);
+});
+
+test("Java that runs out of memory without a result file is out_of_memory", async () => {
+  await invalid("heap", "process.exit(3);", "out_of_memory", 3);
+});
+
+test("a result is not used when the runner crashed or wrote too much", async () => {
+  await invalid("exit-1", `${writes(answer)} process.exit(1);`, "internal_error", 1);
+  await invalid("killed", `${writes(answer)} process.kill(process.pid, "SIGKILL");`, "internal_error", null);
+  const loud = `${writes(answer)} process.stdout.write(Buffer.alloc(17 * 1024 * 1024));`;
+  const got = await invalid("output", loud, "internal_error", null);
+  assert.equal(got.log.length, 16 * 1024 * 1024);
+});
+
+test("Java that cannot start is an internal error", async () => {
+  const got = await run({ javaPath: join(folder, "none"), runnerJarPath: "/j", z3Path: "/z" }, "/p/program.vpr");
+  assert.equal(got.outcome, "internal_error");
+  assert.equal(got.exitCode, null);
+  assert.match(got.failure!, /ENOENT/);
+});
+
+test("a runner that reaches the process limit is stopped and gives timeout", async () => {
+  // The result is complete, but a stopped runner counts as a timeout.
+  const got = await run(java("slow", `${writes(answer)} setInterval(() => {}, 1000);`), "/p/program.vpr", 1000);
+  assert.equal(got.outcome, "timeout");
+  assert.equal(got.result, null);
+  assert.equal(got.exitCode, null);
+  assert.ok(got.elapsedMs >= 31_000);
+});
+
+// From here on the real Java, runner and Z3. A proof can take long on a busy computer.
+const real = (name: string, timeoutMs?: number, tools = hostTools()) => run(tools, fixture(name), timeoutMs);
+
+test("a true program succeeds", async () => {
+  const got = await real("ok.vpr");
+  assert.equal(got.outcome, "success", got.log.toString());
+  assert.equal(got.exitCode, 0);
+  assert.deepEqual(got.result?.checkedMembers, ["good"]);
+  assert.deepEqual(got.result?.errors, []);
+  assert.deepEqual(got.result?.options, got.options);
+});
+
+test("a failed proof gives the error and its place", async () => {
+  const got = await real("rejected.vpr");
+  assert.equal(got.outcome, "verification_failure", got.log.toString());
+  assert.deepEqual(got.result?.checkedMembers.toSorted(), ["bad", "good"]);
+  const [error, ...others] = got.result!.errors;
+  assert.deepEqual(others, []);
+  assert.equal(error.kind, "postcondition.violated");
+  assert.equal(error.member, "bad");
+  assert.equal(error.start?.line, 11);
+});
+
+test("a failed proof gives counterexample values", async () => {
+  const got = await real("counterexample.vpr");
+  assert.equal(got.outcome, "verification_failure", got.log.toString());
+  assert.equal(got.result?.errors[0].counterexample?.v0_x, "123456789");
+});
+
+for (const name of ["syntax-error.vpr", "type-error.vpr"]) {
+  test(`${name} is an input error`, async () => {
+    const got = await real(name);
+    assert.equal(got.outcome, "input_error", got.log.toString());
+    assert.equal(got.exitCode, 0);
+    assert.ok(got.result!.errors.length > 0);
+  });
+}
+
+test("16 if statements in a row are proved, and a false contract gives one error", async () => {
+  const got = await real("branches-16.vpr", 300_000);
+  assert.equal(got.outcome, "verification_failure", got.log.toString());
+  assert.deepEqual(got.result?.checkedMembers.toSorted(), ["bad", "good"]);
+  assert.deepEqual(got.result?.errors.map((error) => error.member), ["bad"]);
+});
+
+test("a missing Z3 is an internal error", async () => {
+  const got = await real("ok.vpr", undefined, { ...hostTools(), z3Path: join(folder, "no-z3") });
+  assert.equal(got.outcome, "internal_error", got.log.toString());
+});
+
+// A stand-in for Z3 that starts the real one with other arguments or less input.
+const z3 = (name: string, body: string) => ({
+  ...hostTools(),
+  z3Path: script(folder, name, `const { spawn } = require("node:child_process");
+const real = ${JSON.stringify(hostTools().z3Path)};
+const args = process.argv.slice(2);
+const start = (more, input) => spawn(real, more, { stdio: [input, "inherit", "inherit"] })
+  .on("exit", (code) => process.exit(code ?? 1));
+${body}`),
+});
+
+test("a Z3 that reaches its memory limit gives out_of_memory", async () => {
+  const limited = z3("z3-16mb", `start(args.map((arg) => arg.replace("-memory:4096", "-memory:16")), "inherit");`);
+  const got = await real("ok.vpr", undefined, limited);
+  assert.equal(got.outcome, "out_of_memory", got.log.toString());
+});
+
+test("a Z3 that never answers reaches the process limit", async () => {
+  const got = await real("ok.vpr", 1000, z3("z3-silent", "setInterval(() => {}, 1000);"));
+  assert.equal(got.outcome, "timeout", got.log.toString());
+  assert.equal(got.result, null);
+  assert.equal(got.exitCode, null);
+});
+
+test("a Z3 that stops answering reaches Silicon's own limit", async () => {
+  // Silicon's startup ends with one check, so the second check is the first one of a proof.
+  const stalls = z3("z3-stalls", `if (args.includes("-version") || args.includes("--version")) start(args, "inherit");
+else {
+  const child = start(args, "pipe");
+  let checks = 0;
+  require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+    if (line.startsWith("(check-sat")) checks++;
+    if (checks < 2) child.stdin.write(line + "\\n");
+  }).on("close", () => child.stdin.end());
+}`);
+  const got = await real("ok.vpr", 20_000, stalls);
+  assert.equal(got.outcome, "timeout", got.log.toString());
+  assert.equal(got.exitCode, 0);
+  assert.equal(got.result?.outcome, "timeout");
+});
