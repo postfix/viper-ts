@@ -278,7 +278,7 @@ If the M0 test shows that the 7.1 API lacks needed information, work on the fron
 | The runner JAR does not match its source | False proof | CI builds the release JAR and publishes a signed record of the commit it used | Users trust GitHub's build service. |
 | Silicon has no releases | Hard to build or update | Source pinned as a submodule | Updates need the full corpus. |
 | Z3 is slow or gives up, for example on multiplied variables | True contracts are not proved | Time limits; `INCONCLUSIVE` or `NOT_PROVED`, never a weaker check | Some valid functions stay unproved. |
-| Many `if` statements follow each other | Paths double with each one, and the proof times out | `--moreJoins=2`, which joins the paths after each `if` | Long chains still time out: 20 in a row did in a trial. `doc/support.md` gives the measured limit. |
+| Many `if` statements follow each other | Paths double with each one, and the proof times out | `--moreJoins=2`, which joins the paths after each `if` | Long chains still time out: with the finished `verify` about 300 in a row were proved in the default time. `doc/support.md` gives the measured limit. |
 | Many parameters share a property (M3) | Proof time grows quickly | `--exhaleMode=1` and a benchmark | Large functions may time out. |
 | Project code is hostile | Host access or a faked replay | TypeScript may not start programs from the project; container limits; replay only for fully supported modules | A kernel or container flaw is outside the design. |
 | A project is very slow to analyze | The run takes long | Snapshot size limit, and 10 minutes for TypeScript analysis | A larger project may need a higher limit in a later version. |
@@ -462,6 +462,8 @@ These are constants, not settings, except the proof time.
 | 14 | 10.0 s | 1.2 s |
 | 16 | Timeout | 1.9 s |
 | 20 | Not run | Timeout |
+
+This table is from an early trial with programs written by hand. The finished `verify`, measured on 2026-12-22 with the default time of 60 seconds on a busy computer, does much better with joining: 325 statements `if (x > 7n) { r = r + 1n; }`, each with another number, were proved in three of three runs, and 328 timed out; with `r = x` in the branch, 1,024 were proved. Why the early trial was so much slower is not known.
 
 For a false contract with 10 statements, the default reported the same error 1,024 times, and joining reported it once. On 51 trial programs, with 92 true and 36 false methods or functions, both settings gave the same results, and counterexamples still listed every parameter. If a backend test in M0 or M1 gives a wrong result with this option, it is removed and the lower limit is documented.
 
