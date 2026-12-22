@@ -1,8 +1,9 @@
 // The project must use the approved compiler (design "Compiler versions"). Its packages are
 // only read and hashed, never run, so they may be outside the project.
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { readFileSync, realpathSync } from "node:fs";
+import { findPackageJSON } from "node:module";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { typescriptDigest, type Pin } from "../toolchain.ts";
 
 export class CompilerError extends Error {
@@ -13,10 +14,12 @@ export class CompilerError extends Error {
   }
 }
 
-// The package.json of a package, resolved as Node resolves it from the file "from".
+// The package.json of a package, found from the file "from" by the rules of import: a package's
+// "exports" and NODE_PATH have no influence. The real path, as TypeScript searches for its
+// platform package from the real folder of its own.
 function find(from: string, name: string): string {
   try {
-    return createRequire(from).resolve(`${name}/package.json`);
+    return realpathSync(findPackageJSON(name, pathToFileURL(from))!);
   } catch {
     throw new CompilerError(`The project has no ${name} package`);
   }

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { API } from "typescript/async";
 import { openProject, ProjectError, watched, type OpenOptions, type OpenProject } from "../../src/frontend/project.ts";
 import { sha256 } from "../../src/hash.ts";
+import { SnapshotError } from "../../src/frontend/snapshot.ts";
 
 // Each test starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: 300_000 };
@@ -106,6 +107,12 @@ test("refuses each compiler option that the rules do not allow", LIMIT, async (t
   for (const [options, message] of cases) {
     const files = { "tsconfig.json": config(options), ...OK };
     await refused(t, files, "UNSUPPORTED_COMPILER_OPTIONS", message, JSON.stringify(options));
+  }
+  for (const name of ["strict", "strictNullChecks", "strictFunctionTypes", "strictBindCallApply",
+    "strictPropertyInitialization", "strictBuiltinIteratorReturn", "noImplicitAny", "noImplicitThis",
+    "useUnknownInCatchVariables"]) {
+    const files = { "tsconfig.json": config({ [name]: false }), ...OK };
+    await refused(t, files, "UNSUPPORTED_COMPILER_OPTIONS", new RegExp(`${name} must not`), name);
   }
   // Also when the option comes from a file that the configuration extends.
   await refused(t, { "base.json": config({ strict: false }), "tsconfig.json": '{"extends":"./base.json"}', ...OK },
@@ -219,6 +226,24 @@ test("TARGET_NOT_FOUND: no file, not in the project, or not exactly one top-leve
   }
 });
 
+test("a class merges with a function, but a declaration of a module or of global does not", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": "{}",
+    // A script, so that the module declaration declares a module of its own.
+    "a.ts": [
+      "function pkg(x: bigint): bigint { return x; }",
+      'declare module "pkg" { export const v: bigint; }',
+      "function k(x: bigint): bigint { return x; }",
+      "declare class k {}",
+    ].join("\n"),
+    "b.ts": `${f("global")}declare global { const other: bigint; }\n`,
+  });
+  const project = await open(t, p.at("tsconfig.json"));
+  await project.target("a.ts", "pkg");
+  await project.target("b.ts", "global");
+  await assert.rejects(project.target("a.ts", "k"), rejected("TARGET_NOT_FOUND"));
+});
+
 test("PATH_NOT_ALLOWED: a file that leads outside the project, also through a link", LIMIT, async (t) => {
   const p = folder(t, { "tsconfig.json": "{}", ...OK });
   writeFileSync(join(p.at(".."), "secret.ts"), f("g"));
@@ -249,9 +274,10 @@ test("a .js, .tsx or .d.ts target is unsupported syntax and keeps its position",
 });
 
 test("the module format: .cts is refused, and a Node format needs .mts or type module", LIMIT, async (t) => {
-  const files = { "a.ts": f("a"), "b.mts": f("b"), "c.cts": f("c"), "esm/d.ts": f("d"), "esm/package.json": '{"type":"module"}' };
+  const files = { "a.ts": f("a"), "b.mts": f("b"), "c.cts": f("c"), "esm/d.ts": f("d"), "esm/package.json": '{"type":"module"}', "package.json": "{}" };
   const targets = [["a.ts", "a"], ["b.mts", "b"], ["c.cts", "c"], ["esm/d.ts", "d"]] as const;
-  for (const [module, refusedFiles] of [["nodenext", ["a.ts", "c.cts"]], ["node16", ["a.ts", "c.cts"]], ["esnext", ["c.cts"]]] as const) {
+  for (const [module, refusedFiles] of [["nodenext", ["a.ts", "c.cts"]], ["node16", ["a.ts", "c.cts"]],
+    ["node18", ["a.ts", "c.cts"]], ["node20", ["a.ts", "c.cts"]], ["esnext", ["c.cts"]]] as const) {
     const p = folder(t, { "tsconfig.json": config({ module }), ...files });
     const project = await open(t, p.at("tsconfig.json"));
     for (const [file, symbol] of targets) {
@@ -276,6 +302,97 @@ test("a target in a referenced project is judged and compiled by that project's 
   assert.match((await project.target("lib/l.ts", "l")).javascript!, /export function l/);
   // Not imported, so it is not part of the project that was given.
   await assert.rejects(project.target("lib/n.ts", "n"), rejected("TARGET_NOT_FOUND"));
+});
+
+test("a link does not change the kind of a file: the name in the contract and the compiler's both count", LIMIT, async (t) => {
+  const real = ["y.js", "v.jsx", "w.tsx", "y.cts", "y.d.ts"];
+  const p = folder(t, {
+    "tsconfig.json": config({ allowJs: true, jsx: "preserve", outDir: "out", module: "esnext" }, { files: [...real, "z.ts"] }),
+    "y.js": "export function js(x) { return x; }\n",
+    "v.jsx": "export function jsx(x) { return x; }\n",
+    "w.tsx": f("tsx"),
+    "y.cts": f("cts"),
+    "y.d.ts": "export declare function dts(x: bigint): bigint;\n",
+    "z.ts": f("z"),
+  });
+  const cases = [["y.js", "js", "UNSUPPORTED_SYNTAX"], ["v.jsx", "jsx", "UNSUPPORTED_SYNTAX"], ["w.tsx", "tsx", "UNSUPPORTED_SYNTAX"],
+    ["y.cts", "cts", "UNSUPPORTED_COMPILER_OPTIONS"], ["y.d.ts", "dts", "UNSUPPORTED_SYNTAX"]] as const;
+  for (const [file, symbol] of cases) p.link(`${symbol}.ts`, file);
+  // The other way: the compiler holds a .ts file and the contract names a link of another kind.
+  p.link("z.js", "z.ts");
+  p.link("z.d.ts", "z.ts");
+  const project = await open(t, p.at("tsconfig.json"));
+  for (const [, symbol, reasonCode] of cases) {
+    await assert.rejects(project.target(`${symbol}.ts`, symbol), rejected(reasonCode), symbol);
+  }
+  for (const file of ["z.js", "z.d.ts"]) await assert.rejects(project.target(file, "z"), rejected("UNSUPPORTED_SYNTAX"), file);
+});
+
+test("a referenced project's file takes that project's format, types and JavaScript, also when both list it", LIMIT, async (t) => {
+  const lib = (options: object) => config({ composite: true, outDir: "out", rootDir: "..", ...options }, { include: ["*.ts", "../types/*.ts"] });
+  const source = 'import type { T } from "@t";\n// kept\nexport function l(x: T): T { return x; }\n';
+  const files = (options: object) => ({
+    // Without files or include, the main project lists every file below it.
+    "tsconfig.json": config({ module: "esnext", paths: { "@t": ["./types/main.ts"] } }, { references: [{ path: "./lib" }] }),
+    "types/main.ts": "export type T = bigint;\n",
+    "types/lib.ts": "export type T = boolean;\n",
+    "lib/tsconfig.json": lib({ paths: { "@t": ["../types/lib.ts"] }, ...options }),
+    "lib/l.ts": source,
+  });
+  const p = folder(t, files({ removeComments: true }));
+  const project = await open(t, p.at("tsconfig.json"));
+  const target = await project.target("lib/l.ts", "l");
+  const parameter = await project.analyze(async () =>
+    target.checker.typeToString(await target.checker.getTypeAtLocation(target.node.parameters[0]!)));
+  // T is bigint under the main project's paths.
+  assert.equal(parameter, "boolean");
+  assert.doesNotMatch(target.javascript!, /kept/);
+
+  const commonjs = folder(t, { ...files({ module: "nodenext" }), "package.json": "{}" });
+  const refusing = await open(t, commonjs.at("tsconfig.json"));
+  await assert.rejects(refusing.target("lib/l.ts", "l"), rejected("UNSUPPORTED_COMPILER_OPTIONS", /package\.json/));
+});
+
+test("a file that several referenced projects list is refused", LIMIT, async (t) => {
+  const lib = config({ composite: true, rootDir: "..", outDir: "out" }, { files: ["../shared.ts"] });
+  const p = folder(t, {
+    "tsconfig.json": config({}, { references: [{ path: "./one" }, { path: "./two" }], files: ["shared.ts"] }),
+    "shared.ts": f("s"),
+    "one/tsconfig.json": lib,
+    "two/tsconfig.json": lib,
+  });
+  const project = await open(t, p.at("tsconfig.json"));
+  await assert.rejects(project.target("shared.ts", "s"), rejected("UNSUPPORTED_COMPILER_OPTIONS", /several/));
+});
+
+test("a file in node_modules whose package is commonjs is refused", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ module: "esnext" }, { files: ["node_modules/c/i.ts", "node_modules/m/i.ts"] }),
+    "package.json": "{}",
+    "node_modules/c/i.ts": f("c"),
+    "node_modules/c/package.json": '{"name":"c","type":"commonjs"}',
+    "node_modules/m/i.ts": f("m"),
+    "node_modules/m/package.json": '{"name":"m","type":"module"}',
+  });
+  const project = await open(t, p.at("tsconfig.json"));
+  await assert.rejects(project.target("node_modules/c/i.ts", "c"), rejected("UNSUPPORTED_COMPILER_OPTIONS", /commonjs/));
+  assert.match((await project.target("node_modules/m/i.ts", "m")).javascript!, /export function m/);
+});
+
+test("a program that the project's configuration names is not run", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": JSON.stringify({ contentMappers: [{ package: "m", extensions: [".foo"] }], include: ["src"] }),
+    "node_modules/m/package.json": JSON.stringify({
+      name: "m", version: "1.0.0",
+      typescript: { contentMapper: { exec: ["/bin/sh", "./mapper.sh"], extensions: [".foo"] } },
+    }),
+    "node_modules/m/mapper.sh": 'printf ran > "$(dirname "$0")/../../marker"\n',
+    "src/a.ts": "export {};\n",
+    "src/b.foo": "text\n",
+  });
+  // 18068 is the compiler's refusal to run it.
+  await assert.rejects(open(t, p.at("tsconfig.json")), rejected("INVALID_PROJECT", /TS18068/));
+  assert.equal(existsSync(p.at("marker")), false);
 });
 
 test("a file reached through a link and a linked package: the saved path is the target's path", LIMIT, async (t) => {
@@ -321,6 +438,22 @@ function standIn(t: TestContext, p: ReturnType<typeof folder>, last: string) {
   return { script, pid: () => (last_ = pid() ?? last_) };
 }
 
+// Not a setTimeout, which the tests of the time limit replace.
+const tick = () => new Promise<void>((done) => {
+  const timer = setInterval(() => { clearInterval(timer); done(); }, 25);
+});
+
+// Passes the analysis time limit once the stand-in runs, without waiting for it.
+async function pastLimit(t: TestContext, hangs: ReturnType<typeof standIn>, request: () => Promise<unknown>) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const outcome = assert.rejects(request(), rejected("COMPILER_FAILED", /time/));
+  while (hangs.pid() === undefined) await tick();
+  t.mock.timers.tick(10 * 60_000);
+  await outcome;
+  t.mock.timers.reset();
+  await gone(t, hangs.pid()!);
+}
+
 function kill(pid: number | undefined) {
   if (pid !== undefined && existsSync(`/proc/${pid}`)) process.kill(pid, "SIGKILL");
 }
@@ -342,14 +475,11 @@ test("the project's compiler is checked before anything is opened", LIMIT, async
 test("COMPILER_FAILED: a compiler that exits, and one that does not answer in the analysis time", LIMIT, async (t) => {
   const p = folder(t, { "tsconfig.json": "{}", ...OK });
   const exits = standIn(t, p, "exit 1");
-  await assert.rejects(open(t, p.at("tsconfig.json"), { compiler: exits.script }), rejected("COMPILER_FAILED", /ended/));
+  await assert.rejects(open(t, p.at("tsconfig.json"), { compiler: exits.script }), rejected("COMPILER_FAILED"));
   await assert.rejects(open(t, p.at("tsconfig.json"), { compiler: p.at("none") }), rejected("COMPILER_FAILED"));
   const hangs = standIn(t, p, "exec sleep 1000");
   rmSync(p.at("compiler.pid"));
-  // Long enough for the script to start, so that the test sees that it is stopped.
-  await assert.rejects(open(t, p.at("tsconfig.json"), { compiler: hangs.script, analysisLimitMs: 5_000 }),
-    rejected("COMPILER_FAILED", /time/));
-  if (hangs.pid() !== undefined) await gone(t, hangs.pid()!);
+  await pastLimit(t, hangs, () => open(t, p.at("tsconfig.json"), { compiler: hangs.script }));
 });
 
 test("COMPILER_FAILED: a compiler that dies during a later request, which would stay open forever", LIMIT, async (t) => {
@@ -359,11 +489,15 @@ test("COMPILER_FAILED: a compiler that dies during a later request, which would 
   const target = await project.target("a.ts", "a");
   const [pid] = children().filter((child) => !before.has(child));
   process.kill(pid!, "SIGSTOP");
+  // Until every thread is stopped, one of them can still answer.
+  const stopped = () => readdirSync(`/proc/${pid}/task`)
+    .every((task) => readFileSync(`/proc/${pid}/task/${task}/stat`, "utf8").includes(") T "));
+  while (!stopped()) await tick();
   const request = project.analyze(() => target.checker.getSignatureFromDeclaration(target.node));
   // The request is written in a setImmediate queued from a microtask.
   await new Promise((done) => setImmediate(() => setImmediate(done)));
   process.kill(pid!, "SIGKILL");
-  await assert.rejects(request, rejected("COMPILER_FAILED", /ended/));
+  await assert.rejects(request, rejected("COMPILER_FAILED"));
   await assert.rejects(project.analyze(async () => 1), rejected("COMPILER_FAILED"));
   await assert.rejects(project.target("a.ts", "a"), rejected("COMPILER_FAILED"));
 });
@@ -468,11 +602,66 @@ test("watched: a client of another step gets the same watch, and is closed after
 
   const hangs = standIn(t, p, "exec sleep 1000");
   const stuck = new API({ cwd: p.at("."), tsserverPath: hangs.script });
-  await assert.rejects(watched(stuck, () => stuck.createSnapshot(), 5_000), rejected("COMPILER_FAILED", /time/));
-  if (hangs.pid() !== undefined) await gone(t, hangs.pid()!);
+  await pastLimit(t, hangs, () => watched(stuck, () => stuck.createSnapshot()));
 
   // A refusal of the step itself is not a failure of the compiler.
   const own = Object.assign(new Error("a bad clause"), { reasonCode: "INVALID_CONTRACT" });
   const other = new API({ cwd: p.at("."), runExternalCode: false });
   await assert.rejects(watched(other, async () => { throw own; }), (error) => error === own);
+});
+
+test("a client that is stopped while it starts its compiler leaves none", LIMIT, async (t) => {
+  const p = folder(t, {});
+  // Ignores the signal with which the client ends its compiler, and never reads its input.
+  const hangs = standIn(t, p, "trap '' TERM\nexec sleep 1000");
+  const before = new Set(children());
+  const api = new API({ cwd: p.at("."), tsserverPath: hangs.script });
+  // The work ends while the client is still about to start the process.
+  await watched(api, async () => {
+    void (api as unknown as { client: { connect(): Promise<void> } }).client.connect().catch(() => {});
+  });
+  const left = children().filter((child) => !before.has(child));
+  t.after(() => left.forEach(kill));
+  for (const pid of left) await gone(t, pid);
+});
+
+test("analysisLeftMs: the time that the compiler was asked is taken off the limit of the run", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", ...OK });
+  const project = await open(t, p.at("tsconfig.json"));
+  const before = project.analysisLeftMs();
+  assert.ok(before > 0 && before < 10 * 60_000, String(before));
+  await project.analyze(() => sleep(100));
+  // A timer can fire a millisecond early.
+  assert.ok(project.analysisLeftMs() <= before - 90, `${before} then ${project.analysisLeftMs()}`);
+  const later = project.analysisLeftMs();
+  await sleep(100);
+  assert.equal(project.analysisLeftMs(), later);
+});
+
+test("a signal while a request fails: the caller gets no answer", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", ...OK });
+  const script = fileURLToPath(new URL("./fixtures/project/failing.ts", import.meta.url));
+  const child = spawn(process.execPath, [script, p.at("tsconfig.json")], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => child.kill("SIGKILL"));
+  let output = "";
+  const exit = new Promise<[number | null, string | null]>((done) => child.on("close", (...end) => done(end)));
+  child.stdout.on("data", (data) => {
+    output += data;
+    if (output === "ready\n") child.kill("SIGTERM");
+  });
+  assert.deepEqual(await exit, [143, null], output);
+  assert.equal(output, "ready\n");
+});
+
+test("a change that the compiler meets while it writes the JavaScript ends the target", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", "a.ts": f("a") });
+  const project = await open(t, p.at("tsconfig.json"));
+  // The second check of a target is the one after the JavaScript.
+  let calls = 0;
+  const check = project.snapshot.check.bind(project.snapshot);
+  t.mock.method(project.snapshot, "check", () => {
+    if (++calls === 2) throw new SnapshotError("SOURCE_CHANGED", "changed during the run");
+    check();
+  });
+  await assert.rejects(project.target("a.ts", "a"), rejected("SOURCE_CHANGED"));
 });

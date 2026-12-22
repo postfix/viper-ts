@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -57,4 +58,34 @@ test("refuses a project without the compiler or without its platform package", a
   await assert.rejects(checkProjectCompiler(folder(t), pin), refused(/no typescript package/));
   const half = folder(t, { [`${TS}/package.json`]: '{"name":"typescript","version":"7.1.2"}' });
   await assert.rejects(checkProjectCompiler(half, pin), refused(/typescript-linux-x64/));
+});
+
+test("an exports field or a self-reference does not lead the check to another copy", async (t) => {
+  const { pin } = await standIn(t);
+  // A package of another version whose exports point at an approved copy inside it.
+  const inner = `${TS}/real`;
+  const platform = `${TS}/node_modules/@typescript/typescript-linux-x64`;
+  const fake = folder(t, {
+    [`${TS}/package.json`]: '{"name":"typescript","version":"5.0.0","exports":{"./package.json":"./real/package.json"}}',
+    [`${inner}/package.json`]: JSON.stringify({ name: "typescript", version: "7.1.2" }),
+    [`${platform}/package.json`]: JSON.stringify({ name: "@typescript/typescript-linux-x64", version: "7.1.2" }),
+    [`${platform}/lib/tsc`]: "program",
+  });
+  await assert.rejects(checkProjectCompiler(fake, pin), refused(/5\.0\.0/));
+  // The project's own package.json, named typescript.
+  const self = folder(t, {
+    "package.json": '{"name":"typescript","exports":{"./package.json":"./copy/package.json"}}',
+    "copy/package.json": JSON.stringify({ name: "typescript", version: "7.1.2" }),
+  });
+  // Node gives the root of the package, whatever its exports say, and that folder is not approved.
+  await assert.rejects(checkProjectCompiler(self, pin), refused(/./));
+});
+
+test("NODE_PATH does not give a project a compiler", async (t) => {
+  const { dir, pin } = await standIn(t);
+  const check = `import { checkProjectCompiler } from ${JSON.stringify(join(import.meta.dirname, "../../src/frontend/compiler.ts"))};
+    await checkProjectCompiler(process.argv[1], ${JSON.stringify(pin)}).then(() => console.log("accepted"), (e) => console.log(e.message));`;
+  const run = spawnSync(process.execPath, ["--input-type=module-typescript", "-e", check, folder(t)],
+    { env: { NODE_PATH: join(dir, "node_modules") }, encoding: "utf8" });
+  assert.match(run.stdout, /no typescript package/, run.stderr);
 });
