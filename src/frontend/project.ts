@@ -11,7 +11,7 @@ import { stableStringify } from "../json.ts";
 import { isInterrupted, onInterrupt } from "../process.ts";
 import { installedPrograms, type Pin } from "../toolchain.ts";
 import { checkProjectCompiler, CompilerError } from "./compiler.ts";
-import { SnapshotError, SourceSnapshot } from "./snapshot.ts";
+import { shortPath, SnapshotError, SourceSnapshot } from "./snapshot.ts";
 
 export type ProjectReasonCode =
   | "UNSUPPORTED_COMPILER_VERSION" | "UNSUPPORTED_COMPILER_OPTIONS" | "INVALID_PROJECT" | "TYPE_ERROR"
@@ -135,9 +135,9 @@ function diagnostic(snapshot: SourceSnapshot, { fileName, pos, end, code, text }
 }
 
 // Design limit "compiler errors listed for a run", which also holds for the refused paths.
-function listed100<T>(found: T[], write: (item: T) => Diagnostic, what: string): Diagnostic[] {
+function listed100<T>(found: T[], write: (item: T) => Diagnostic, what: string, total = found.length): Diagnostic[] {
   const listed = found.slice(0, 100).map(write);
-  if (found.length > 100) listed.push({ message: `${found.length - 100} more ${what}`, span: null });
+  if (total > 100) listed.push({ message: `${total - 100} more ${what}`, span: null });
   return listed;
 }
 
@@ -175,17 +175,21 @@ async function openAll(api: API, snapshot: SourceSnapshot, config: string, proje
 // Design "Order of checks": the files' format, the option rules, the compiler's option errors, type errors.
 async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<void> {
   const refuse = async (calls: readonly (typeof OPTION_CALLS | typeof SOURCE_CALLS)[number][], reasonCode: ProjectReasonCode) => {
+    // Only those that are listed are kept, the rest are counted.
     const found: Found[] = [];
+    let total = 0;
     for (const { program } of projects) {
       for (const call of calls) {
         // One at a time: there can be more errors than a call takes arguments.
-        for (const error of await program[call]()) if (error.category === DiagnosticCategory.Error) found.push(error);
+        for (const error of await program[call]()) {
+          if (error.category === DiagnosticCategory.Error && total++ < 100) found.push(error);
+        }
       }
     }
     // A file that exists but cannot be read is missing from the program without a diagnostic.
     snapshot.check();
     if (found.length === 0) return;
-    const diagnostics = listed100(found, (d) => diagnostic(snapshot, d), "errors");
+    const diagnostics = listed100(found, (d) => diagnostic(snapshot, d), "errors", total);
     throw new ProjectError(reasonCode, diagnostics[0]!.message, { diagnostics });
   };
   await refuse(["getConfigFileParsingDiagnostics"], "INVALID_PROJECT");
@@ -377,7 +381,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS);
   const projects: Project[] = [];
   const refused = () => listed100(snapshot.refusedPaths(),
-    (path) => ({ message: `Not read, outside the project: ${relative(snapshot.root, path)}`, span: null }), "paths were not read");
+    (path) => ({ message: `Not read, outside the project: ${shortPath(relative(snapshot.root, path))}`, span: null }), "paths were not read");
   const read = () => record(snapshot, basename(config), projects[0]?.program.getCompilerOptions());
   try {
     await compiler.run(async () => {

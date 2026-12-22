@@ -1111,3 +1111,43 @@ test("a workspace root that includes its packages is accepted, with a sibling li
   assert.equal(await parameterType(project, target), "bigint");
   project.snapshot.verifyUnchanged();
 });
+
+test("very long refused paths end the run without being kept", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ paths: { "p*": [`../${"x".repeat(1_000_000)}*`] } }, { files: ["a.ts"] }),
+    "a.ts": [1, 2, 3, 4, 5].map((i) => `import "p${i}";\n`).join(""),
+  });
+  await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+    assert.ok(error.diagnostics.every((d) => d.message.length < 500), String(error.diagnostics.map((d) => d.message.length)));
+    assert.match(error.message, /longer than 4096 bytes/);
+    return error.reasonCode === "INVALID_PROJECT";
+  });
+});
+
+test("a refused path is shortened in the diagnostics of a compiler error", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ paths: { t: [`../${"long/".repeat(600)}t.ts`] } }, { files: ["a.ts"] }),
+    "a.ts": 'import type { T } from "t";\n',
+  });
+  await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+    const paths = error.diagnostics.map((d) => d.message).filter((m) => m.startsWith("Not read, outside the project: "));
+    assert.ok(paths.length > 0 && paths.every((m) => m.length < 140), String(paths.map((m) => m.length)));
+    return error.reasonCode === "TYPE_ERROR";
+  });
+});
+
+test("the count of further errors is right over several projects", LIMIT, async (t) => {
+  t.mock.method(Program.prototype, "getSemanticDiagnostics", async () => Array.from({ length: 80 },
+    () => ({ category: DiagnosticCategory.Error, pos: 0, end: 0, code: 1, text: "wrong" })));
+  const p = folder(t, {
+    "tsconfig.json": referencingLib,
+    "main.ts": "export {};\n",
+    "lib/tsconfig.json": config({ composite: true }, { files: ["a.ts"] }),
+    "lib/a.ts": "export {};\n",
+  });
+  await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+    assert.equal(error.diagnostics.length, 101);
+    assert.equal(error.diagnostics[100]!.message, "60 more errors");
+    return true;
+  });
+});

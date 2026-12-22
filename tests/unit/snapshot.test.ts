@@ -1076,3 +1076,28 @@ test('counts as refused: a pipe asked by name, a name that is not UTF-8, a passi
   assert.equal(fs.realpathSync, real);
   assert.deepEqual(faulty.snapshot.refusedPaths(), [faulty.at('app/a.ts')]);
 });
+
+test('keeps at most 10,000 refused paths of at most 4,096 bytes, and fails instead', (t) => {
+  const many = project(t, { 'app/a.ts': '' });
+  for (let i = 0; i <= 10_000; i++) many.fs.fileExists(many.at(`x${i}.ts`));
+  assert.equal(many.snapshot.refusedPaths().length, 10_000);
+  assert.throws(() => many.snapshot.check(), { reasonCode: 'INVALID_PROJECT', message: /more than 10000 paths/ });
+  // A path that is known already does not count again.
+  const same = project(t, { 'app/a.ts': '' });
+  for (let i = 0; i <= 10_000; i++) same.fs.fileExists(same.at('x.ts'));
+  same.snapshot.check();
+
+  const long = project(t, { 'app/a.ts': '' });
+  for (let i = 0; i < 100; i++) long.fs.fileExists(long.at(`${i}${'x'.repeat(1_000_000)}`));
+  assert.deepEqual(long.snapshot.refusedPaths(), []);
+  assert.throws(() => long.snapshot.check(), (error: SnapshotError) => {
+    assert.match(error.message, /longer than 4096 bytes/);
+    return error.message.length < 300;
+  });
+});
+
+test('a path that is too long for the system is missing, as for the user', (t) => {
+  const p = project(t, { 'app/a.ts': '' });
+  assert.equal(p.fs.fileExists(p.at(`app/${'x'.repeat(300)}.ts`)), false);
+  assert.deepEqual(p.snapshot.refusedPaths(), []);
+});
