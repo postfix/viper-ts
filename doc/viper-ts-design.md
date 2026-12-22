@@ -384,7 +384,7 @@ This plan covers M0 (tools and evidence) and M1 (`boolean` and `bigint` function
 
 Operands must also have the types listed for the operator in `semantics/rules.json`, and a condition must be `boolean`. JavaScript allows `!x` or `x && y` on `bigint` values; M1 rejects them with `UNSUPPORTED_TYPE`. For this check, a literal type is first converted to its base type, so `0n` counts as `bigint`, and a variable always has its declared type, also where the compiler has narrowed it.
 
-**M1 rejects everything else** with status `UNSUPPORTED`, including `export default`, `declare`, `async` and generator functions, type parameters, calls, loops, objects, `number`, default or rest parameters, `this`, `arguments`, `**`, bitwise operators, compound assignment, assignment inside an expression, and loose equality. The check is a list of allowed syntax kinds, declaration keywords, modifiers and operators. Anything that is not on the list is rejected, for example `var`, `using` and unary `+`, which share a syntax kind with accepted code.
+**M1 rejects everything else** with status `UNSUPPORTED`, including `export default`, `declare`, `async` and generator functions, type parameters, calls, loops, objects, `number`, default or rest parameters, `this`, `arguments`, `await` as a name, `**`, bitwise operators, compound assignment, assignment inside an expression, and loose equality. The check is a list of allowed syntax kinds, declaration keywords, modifiers and operators. Anything that is not on the list is rejected, for example `var`, `using` and unary `+`, which share a syntax kind with accepted code. TypeScript 7.1.2 reports nothing for a parameter or variable named `await`, but Node cannot load a module that has one.
 
 **Order of checks.** The first check that fails gives the reason code.
 
@@ -511,7 +511,7 @@ The small typed form has these nodes. Every node has a source location, and ever
   "signatures": [ { "operands": ["bigint", "bigint"], "result": "bigint" } ],
   "viper": "js_bigint_div({0}, {1})", "helper": "js_bigint_div",
   "cases": { "true": ["true-negative-divisor"], "false": ["false-division-floor"] } },
-{ "id": "literal-bigint", "syntax": null, "ecmascript": "sec-numeric-literals",
+{ "id": "literal-bigint", "syntax": null, "ecmascript": "sec-literals-numeric-literals",
   "signatures": [ { "operands": [], "result": "bigint" } ],
   "viper": "{0}", "helper": null,
   "cases": { "true": ["true-sign"], "false": ["false-remainder-sign"] } }
