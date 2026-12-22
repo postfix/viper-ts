@@ -3,7 +3,7 @@ import { lstatSync, renameSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { sha256 } from "../hash.ts";
-import { parseProjectJson } from "../json.ts";
+import { loadSchema, parseProjectJson } from "../json.ts";
 import { isInterrupted, onInterrupt } from "../process.ts";
 import { validateReceipt, type Artifact, type Receipt } from "./receipt.ts";
 
@@ -54,17 +54,18 @@ const safe = (path: unknown): boolean => typeof path === "string" && /^(?![\s\S]
 // A link or a folder can be the base folder itself.
 const safeOrBase = (path: unknown) => path === "." || safe(path);
 
+const linksShape = loadSchema("links");
+
+// The schema gives the shape. No path in the list may leave the source folder.
 function checkLinks(value: unknown): string | null {
-  const object = (item: unknown, keys: string): item is Record<string, unknown> =>
-    typeof item === "object" && item !== null && Object.keys(item).sort().join() === keys;
-  const list = (items: unknown, check: (item: unknown) => boolean) => Array.isArray(items) && items.every(check);
+  const problem = linksShape(value);
+  if (problem !== null) return problem;
+  const { links, unreadFiles, unreadFolders } = value as Links;
   const fine =
-    object(value, "links,schemaVersion,unreadFiles,unreadFolders") &&
-    value.schemaVersion === 1 &&
-    list(value.links, (link) => object(link, "path,target") && safeOrBase(link.path) && safeOrBase(link.target)) &&
-    list(value.unreadFiles, safe) &&
-    list(value.unreadFolders, safeOrBase);
-  return fine ? null : "links.json has another shape, or a path that leaves the source folder";
+    links.every((link) => safeOrBase(link.path) && safeOrBase(link.target)) &&
+    unreadFiles.every(safe) &&
+    unreadFolders.every(safeOrBase);
+  return fine ? null : "links.json has a path that leaves the source folder";
 }
 
 function exists(path: string): boolean {
