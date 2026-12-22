@@ -7,6 +7,8 @@ import type { FunctionIr } from '../../src/lower/ir.ts';
 import { emitPrecondition, emitProgram } from '../../src/silver/emit.ts';
 import { judgeProof, preconditionErrors } from '../../src/silver/obligations.ts';
 import { lower, type Example } from '../unit/fixtures/lowered.ts';
+import { method, shapes } from './fixtures/shapes.ts';
+import { together } from './fixtures/together.ts';
 import { hostTools, temporaryFolder } from './helpers/tools.ts';
 
 const folder = temporaryFolder();
@@ -39,6 +41,8 @@ const CASES: [string, string, string, Omit<Example, 'symbol'>][] = [
   ['guarded_everywhere', 'a: bigint, b: bigint',
     'if (b !== 0n && a / b > 0n) { return b === 0n ? a % b : a / b; } return b === 0n || a % b === 0n ? 0n : 1n;',
     { requires: ['b === 0n || a / b === a / b'], ensures: ['b === 0n ? true : result >= 0n'] }],
+  // A comparison starts at its left operand without the brackets in front of it.
+  ['floor_false', 'a: bigint, b: bigint', 'return a / 2n;', { ensures: ['result * 2n <= a'] }],
   ['late_false', 'x: bigint', 'if (x > 0n) { return 1n; } return 0n;', { ensures: ['result === 1n'] }],
 ];
 
@@ -86,6 +90,7 @@ expect('assigned_false', ['postcondition ensures[0]']);
 expect('assigned', []);
 expect('early_false', ['postcondition ensures[0]']);
 expect('late_false', ['postcondition ensures[0]']);
+expect('floor_false', ['postcondition ensures[0]']);
 expect('in_condition', ['source_division -']);
 expect('in_branch', ['source_division -']);
 expect('right_of_and', ['source_division -']);
@@ -105,3 +110,25 @@ test('the precondition program is proved only when no input satisfies the precon
   // Witnesses come from this: the parameter's name in the program.
   assert.ok(some.result!.errors.some((e) => e.counterexample?.['v0_x'] !== undefined), JSON.stringify(some.result!.errors));
 });
+
+// Where Silicon says that an expression starts depends on its form and on the forms at its left end.
+// Every form in every place of every form, and a sample of three deep; all of them take half an hour.
+const sample = shapes().map((shape, i) => ({ shape, i })).filter(({ shape, i }) => !/ (left|right) /.test(shape.name) || i % 40 === 0);
+
+for (const guarded of [true, false]) {
+  const name = guarded ? 'no division fails' : 'any divisor may be zero';
+  test(`each error is at exactly one obligation, when ${name}`, LIMIT, async () => {
+    const { text, obligations } = together(sample.map(({ shape, i }) => method(`s${i}`, shape, guarded)));
+    const got = await prove(text);
+    assert.equal(got.outcome, 'verification_failure', got.log.toString() + JSON.stringify(got.result?.errors.slice(0, 3)));
+    const lines = text.split('\n');
+    const stray = got.result!.errors.filter((error) => obligations.filter((o) =>
+      (o.kind === 'postcondition' ? 'postcondition.violated' : 'application.precondition') === error.kind &&
+      o.viperSpan.startLine === error.start!.line && o.viperSpan.startColumn === error.start!.column &&
+      o.viperSpan.endLine === error.end!.line && o.viperSpan.endColumn === error.end!.column).length !== 1);
+    assert.deepEqual(stray.map((e) => `${e.kind} ${e.start!.column}-${e.end!.column} ${lines[e.start!.line - 1]}`), []);
+    // Nearly every shape can be false; the others are true for every input.
+    assert.ok(got.result!.errors.length > sample.length * 0.8, `${got.result!.errors.length} errors`);
+    assert.deepEqual(judgeProof(obligations, got).unmatched, []);
+  });
+}

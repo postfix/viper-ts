@@ -41,6 +41,10 @@ function operandsOf(e: Expression): (Expression | string)[] {
   }
 }
 
+// Silver's parser starts these where their left operand starts, without the brackets in front of it.
+// Every other form starts where its own text starts, brackets of its first operand included.
+const STARTS_AT_LEFT_OPERAND = new Set(['<', '<=', '>', '>=', '+', '-', '*']);
+
 // A part of the text that an obligation points at, in UTF-16 units from the start of the method.
 type Mark = Omit<Site, 'viperSpan'> & { start: number; end: number };
 
@@ -53,34 +57,47 @@ class Writer {
     this.text += text;
   }
 
-  /** `clauseId` is undefined in the body. */
-  expression(e: Expression, clauseId?: string): void {
-    if (e.kind === 'variable') return this.write(viperName(e.variable));
+  /**
+   * Writes `e` and returns where Silicon says that it starts. Its end, as Silicon gives it, is the end
+   * of the text without the form's own brackets. `clauseId` is undefined in the body.
+   */
+  expression(e: Expression, clauseId?: string): number {
+    if (e.kind === 'variable') {
+      const start = this.text.length;
+      this.write(viperName(e.variable));
+      return start;
+    }
     const rule = ruleOf(e);
     if (rule.helper !== null) this.helpers.add(rule.helper);
     const operands = operandsOf(e);
-    const start = this.text.length;
+    // Behind the form's own bracket, which Silicon leaves out.
+    const start = this.text.length + (rule.viper!.startsWith('(') ? 1 : 0);
+    let leftmost = start;
     // The odd parts of the split form are the numbers of the operands.
     for (const [i, part] of rule.viper!.split(/\{(\d)\}/).entries()) {
       if (i % 2 === 0) this.write(part);
       else {
         const operand = operands[Number(part)]!;
         if (typeof operand === 'string') this.write(operand);
-        else this.expression(operand, clauseId);
+        else {
+          const at = this.expression(operand, clauseId);
+          if (Number(part) === 0 && e.kind === 'binary' && STARTS_AT_LEFT_OPERAND.has(e.operator)) leftmost = at;
+        }
       }
     }
-    if (e.kind !== 'binary' || (e.operator !== '/' && e.operator !== '%')) return;
-    const clause = clauseId === undefined ? {} : { clauseId };
-    const kind = clauseId === undefined ? 'source_division' : 'contract_division';
-    this.mark({ kind, ...clause, sourceSpan: e.span }, start, e);
+    if (e.kind === 'binary' && (e.operator === '/' || e.operator === '%')) {
+      const clause = clauseId === undefined ? {} : { clauseId };
+      const kind = clauseId === undefined ? 'source_division' : 'contract_division';
+      this.mark({ kind, ...clause, sourceSpan: e.span }, leftmost, e);
+    }
+    return leftmost;
   }
 
-  // Silicon gives the position of an expression without its outermost parentheses. The rule's form
-  // tells whether there are any: reading the text back would copy it at every mark.
+  // Marks from where Silicon says that `e` starts to the end of the text written last, without the
+  // bracket of `e`'s form. The form tells whether there is one: reading the text back would copy it.
   mark(found: Omit<Site, 'viperSpan'>, start: number, e: Expression): void {
-    const form = e.kind === 'variable' ? '' : ruleOf(e).viper!;
-    const inner = form.startsWith('(') && form.endsWith(')') ? 1 : 0;
-    this.marks.push({ ...found, start: start + inner, end: this.text.length - inner });
+    const inner = e.kind !== 'variable' && ruleOf(e).viper!.endsWith(')') && ruleOf(e).viper!.startsWith('(') ? 1 : 0;
+    this.marks.push({ ...found, start, end: this.text.length - inner });
   }
 
   statements(list: Statement[], indent: string): void {
@@ -151,8 +168,7 @@ export function emitProgram(fn: FunctionIr): Program & { obligations: Obligation
   requires(out, fn);
   for (const clause of fn.ensures) {
     out.write('\n  ensures ');
-    const start = out.text.length;
-    out.expression(clause.expression, clause.id);
+    const start = out.expression(clause.expression, clause.id);
     out.mark({ kind: 'postcondition', clauseId: clause.id, sourceSpan: clause.span }, start, clause.expression);
   }
   out.write('\n{\n');
