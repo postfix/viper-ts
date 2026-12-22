@@ -153,6 +153,7 @@ export class SourceSnapshot {
   // What each listed folder showed, as JSON.
   #listings = new Map<string, string>();
   #refused = new Set<string>();
+  #own = false;
   #failure: SnapshotError | undefined;
 
   // With saved, only the compiler's library is read from disk. projectRoot then is the folder
@@ -181,6 +182,18 @@ export class SourceSnapshot {
     writeFile: serverFS.noop,
     removeFile: serverFS.noop,
   };
+
+  // A question of Viper-TS itself about a target. What it is refused does not count against the
+  // project; what it reads is recorded like anything else. Only for synchronous questions: the
+  // compiler's arrive between turns of the event loop, so none of them can fall into this.
+  own<T>(ask: () => T): T {
+    this.#own = true;
+    try {
+      return ask();
+    } finally {
+      this.#own = false;
+    }
+  }
 
   check(): void {
     if (this.#failure) throw this.#failure;
@@ -287,7 +300,7 @@ export class SourceSnapshot {
 
   // The project chooses the paths, so only so many and so long ones are kept. Beyond that the run fails.
   #refuse(path: string): void {
-    if (this.#refused.has(path)) return;
+    if (this.#own || this.#refused.has(path)) return;
     const long = Buffer.byteLength(path) > MAX_REFUSED_BYTES;
     if (!long && this.#refused.size < MAX_REFUSED) {
       this.#refused.add(path);
@@ -438,6 +451,18 @@ export class SourceSnapshot {
     }
   }
 
+  // Such a link, for example README.md -> ../README.md, is left out of a listing: the compiler
+  // can read no file of that name. It is refused only when the compiler asks for it by name.
+  #leadsToFileOutside(path: string): boolean {
+    try {
+      const source = this.#from(path);
+      const real = source.real(path);
+      return !this.#allowed(real) && !this.#isParent(real) && source.stat(path, real)?.directory === false;
+    } catch {
+      return false;
+    }
+  }
+
   #list(path: string) {
     const files: string[] = [];
     const directories: string[] = [];
@@ -464,6 +489,7 @@ export class SourceSnapshot {
       }
       for (const name of names) {
         const child = join(path, name);
+        if (extension(child) === undefined && this.#leadsToFileOutside(child)) continue;
         const kind = this.#answer(this.#told, child, this.#lookup(child, false)?.directory);
         if (kind === undefined) {
           // A name that is not valid UTF-8 comes back with this mark, and then nothing opens it.

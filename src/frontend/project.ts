@@ -217,20 +217,24 @@ async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<voi
 
 // A receipt is made to be passed on, so no message names the folders above the project: a path
 // below one of them is written relative to the project root. The compiler's texts have such paths too.
-function unrooted(root: string, text: string): string {
+// A file of the compiler's library, which can be anywhere, is named by its file name.
+function unrooted(root: string, library: string, text: string): string {
+  // A folder is replaced only where a path begins, so that "./srv" or x/srv stay with the root /srv.
+  const at = (folder: string) => new RegExp(`(?<![\\w./-])${folder.replace(/[$()*+.?[\\\]^{|}]/g, "\\$&")}(/|(?![\\w.-]))`, "g");
+  text = text.replace(at(library), "");
   let up = "";
   for (let folder = root; folder !== dirname(folder); folder = dirname(folder), up += "../") {
-    text = text.replaceAll(`${folder}/`, up).replace(new RegExp(`${folder.replace(/[$()*+.?[\\\]^{|}]/g, "\\$&")}(?![\\w.-])`, "g"), up.slice(0, -1) || ".");
+    text = text.replace(at(folder), (_, slash: string) => (slash ? up : up.slice(0, -1) || "."));
   }
   return text;
 }
 
 // Any other error is a fault of Viper-TS and stays as it is.
-function clean(root: string, error: unknown): unknown {
+function clean(root: string, library: string, error: unknown): unknown {
   if (!(error instanceof ProjectError)) return error;
   const { reasonCode, message, diagnostics, found, record } = error;
-  return new ProjectError(reasonCode, unrooted(root, message), {
-    diagnostics: diagnostics.map((d) => ({ ...d, message: unrooted(root, d.message) })),
+  return new ProjectError(reasonCode, unrooted(root, library, message), {
+    diagnostics: diagnostics.map((d) => ({ ...d, message: unrooted(root, library, d.message) })),
     found,
     record,
   });
@@ -360,10 +364,11 @@ function record(snapshot: SourceSnapshot, projectFile: string, options?: Compile
 
 export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const approved = installedPrograms().typescriptPlatform;
+  const library = join(approved, "lib");
   const asked = resolve(options.projectFile);
   let snapshot: SourceSnapshot;
   try {
-    snapshot = new SourceSnapshot(dirname(asked), join(approved, "lib"), options.source);
+    snapshot = new SourceSnapshot(dirname(asked), library, options.source);
   } catch (error) {
     throw new ProjectError("INVALID_PROJECT", `The project folder cannot be opened: ${(error as NodeJS.ErrnoException).code}`);
   }
@@ -373,7 +378,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     try {
       await checkProjectCompiler(snapshot.root, options.projectCompiler);
     } catch (error) {
-      if (error instanceof CompilerError) throw clean(snapshot.root, new ProjectError(error.reasonCode, error.message));
+      if (error instanceof CompilerError) throw clean(snapshot.root, library, new ProjectError(error.reasonCode, error.message));
       throw error;
     }
   }
@@ -404,7 +409,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     await close();
     if (!(error instanceof ProjectError)) throw error;
     const found = read();
-    throw clean(snapshot.root, new ProjectError(error.reasonCode, error.message, {
+    throw clean(snapshot.root, library, new ProjectError(error.reasonCode, error.message, {
       diagnostics: [...error.diagnostics, ...refused()],
       ...(found && { record: found }),
     }));
@@ -455,12 +460,14 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       throw new ProjectError("PATH_NOT_ALLOWED", `${file} leads outside the project`);
     }
     const missing = (why: string) => new ProjectError("TARGET_NOT_FOUND", `${file}: ${why}`);
-    const name = programName(await main.program.getSourceFileNames(), path);
+    // These questions are ours, not the compiler's: a refused path ends only this target.
+    const programFiles = await main.program.getSourceFileNames();
+    const name = snapshot.own(() => programName(programFiles, path));
     if (name === undefined) throw missing("not a file of the project");
     // A referenced project that lists the file compiles it, also when the main project lists it too.
     // The types and the module format can differ between the names of a file, so a referenced
     // project must list it under the name that the main project uses.
-    const real = files.realpath(path);
+    const real = snapshot.own(() => files.realpath(path));
     const listing = projects.slice(1).flatMap((project) => {
       const entries = (project.parsedCommandLine.fileNames as readonly string[])
         .filter((entry) => realOf(entry) === real);
@@ -490,7 +497,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }
     // Saved under the contract's name too, which the receipt records. The snapshot does not read
     // through a link to a file with another extension; then only the compiler's name has contents.
-    const unread = files.readFile(path) === undefined;
+    const unread = snapshot.own(() => files.readFile(path) === undefined);
     const held = unread ? name : path;
     snapshot.check();
     const contents = snapshot.contents();
@@ -533,7 +540,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     // The compiler writes CommonJS for such a file also under esnext and preserve.
     // The compiler reads the package.json next to its own name, which can be another one than that of
     // the real file. Either one refuses.
-    if (installed && [name, real].some((used) => packageType(used) === "commonjs")) {
+    if (installed && snapshot.own(() => [name, real].some((used) => packageType(used) === "commonjs"))) {
       throw refuse("UNSUPPORTED_COMPILER_OPTIONS", 'a file in node_modules with "type": "commonjs" is compiled to CommonJS');
     }
     const { outputFiles } = await own.program.getJavaScriptEmit([name]);
@@ -546,7 +553,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   }
 
   const run = <T>(work: () => Promise<T>) => compiler.run(work).catch((error) => {
-    throw clean(snapshot.root, error);
+    throw clean(snapshot.root, library, error);
   });
 
   return {

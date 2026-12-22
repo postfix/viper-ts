@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1174,4 +1174,60 @@ test("a content mapper that extends brings is refused, also from a package, and 
     }, at);
     assert.equal(existsSync(p.at("marker")), false);
   }
+});
+
+test("listed links outside that are no source files do not refuse the project, a link to a source does", LIMIT, async (t) => {
+  const files = { "a.ts": f("f"), "src/b.ts": "export {};\n", "../README.md": "x", "../env": "X=1", "../z.ts": bigintT };
+  const p = folder(t, { "tsconfig.json": '{"include":["src","a.ts"]}', ...files });
+  for (const [link, target] of [["README.md", "../README.md"], ["LICENSE", "../README.md"], [".env", "../env"], ["src/logo.png", "../../README.md"]] as const) {
+    p.link(link, target);
+  }
+  const project = await open(t, p.at("tsconfig.json"));
+  await project.target("a.ts", "f");
+  project.snapshot.verifyUnchanged();
+
+  const q = folder(t, { "tsconfig.json": '{"include":["src","a.ts"]}', ...files });
+  q.link("src/z.ts", "../../z.ts");
+  await assert.rejects(open(t, q.at("tsconfig.json")), notRead("src/z.ts"));
+});
+
+test("a file of the compiler's library is named by its file name", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", "a.ts": "interface Array<A, B> {}\n" });
+  await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+    const messages = [error.message, ...error.diagnostics.map((d) => d.message)];
+    assert.ok(messages.some((m) => /^lib\.[\w.]+\.d\.ts: TS/.test(m)), messages.join("\n"));
+    assert.ok(messages.every((m) => !m.includes("typescript-linux-x64")), messages.join("\n"));
+    return error.reasonCode === "TYPE_ERROR";
+  });
+});
+
+test("an odd target gets its own reason and does not refuse the run", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ allowJs: true, outDir: "out" }, { files: ["a.ts", "src/j.js"] }),
+    "a.ts": f("f"),
+    "src/j.js": "export function f(x) { return x; }\n",
+  });
+  execFileSync("mkfifo", [p.at("p.ts")]);
+  p.link("k.ts", "src/j.js");
+  const project = await open(t, p.at("tsconfig.json"));
+  for (const [file, reasonCode] of [["p.ts", "TARGET_NOT_FOUND"], ["k.ts", "UNSUPPORTED_SYNTAX"], ["n\0.ts", "TARGET_NOT_FOUND"],
+    [`${"x".repeat(300)}.ts`, "TARGET_NOT_FOUND"]] as const) {
+    await assert.rejects(project.target(file, "f"), rejected(reasonCode), file);
+  }
+  await project.target("a.ts", "f");
+  project.snapshot.verifyUnchanged();
+});
+
+test("the folders above the project are replaced only where a path begins", LIMIT, async (t) => {
+  const outer = folder(t, {}).at("..");
+  const root = join(outer, "a+b (1)");
+  mkdirSync(root);
+  writeFileSync(join(root, "tsconfig.json"), "{}");
+  writeFileSync(join(root, "a.ts"), "export {};\n");
+  const project = await open(t, join(root, "tsconfig.json"));
+  const sibling = `${root}.bak/x`;
+  // The project, a file in it, a sibling whose name starts like it, and text that only contains its path.
+  await assert.rejects(project.analyze(async () => {
+    throw new Error(`"${root}" "${root}/a.ts" "${sibling}" x${root}/n.ts .${root}`);
+  }), { message: `TypeScript failed: "." "a.ts" "../a+b (1).bak/x" x${root}/n.ts .${root}` });
 });
