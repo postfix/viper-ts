@@ -1,0 +1,514 @@
+// Qualification of one compiler release: what the 7.1 API gives Viper-TS.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import {
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { API, TypeFlags, type APIOptions, type Program } from "typescript/async";
+import { SyntaxKind, type Identifier, type Node, type SourceFile, type StringLiteral } from "typescript/ast";
+import { isImportDeclaration } from "typescript/ast/is";
+import { serverFS, type FileSystemCallbacks } from "typescript/fs";
+
+const DIAGNOSTIC_CALLS = [
+  "getConfigFileParsingDiagnostics", "getProgramDiagnostics", "getSyntacticDiagnostics",
+  "getBindDiagnostics", "getSemanticDiagnostics", "getGlobalDiagnostics",
+] as const;
+
+function folder(t: TestContext, files: Record<string, string> = {}): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-api-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  }
+  return dir;
+}
+
+function client(t: TestContext, options: Exclude<APIOptions, { transport: unknown }>): API {
+  const api = new API({ runExternalCode: false, ...options });
+  t.after(() => api.close());
+  return api;
+}
+
+async function open(api: API, config: string) {
+  const snapshot = await api.createSnapshot({ openProjects: [config] });
+  const project = snapshot.getConfiguredProject(config);
+  assert.ok(project, `no project for ${config}`);
+  return project;
+}
+
+async function codes(program: Program, call: (typeof DIAGNOSTIC_CALLS)[number], file?: string): Promise<number[]> {
+  const found = call === "getConfigFileParsingDiagnostics" || call === "getProgramDiagnostics" ||
+    call === "getGlobalDiagnostics" ? await program[call]() : await program[call](file);
+  return found.map((d) => d.code);
+}
+
+/** The calls that returned something, with the codes. */
+async function diagnostics(program: Program): Promise<Record<string, number[]>> {
+  const found: Record<string, number[]> = {};
+  for (const call of DIAGNOSTIC_CALLS) {
+    const list = await codes(program, call);
+    if (list.length > 0) found[call] = list;
+  }
+  return found;
+}
+
+function identifiers(root: SourceFile): Identifier[] {
+  const found: Identifier[] = [];
+  const visit = (node: Node): void => {
+    if (node.kind === SyntaxKind.Identifier) found.push(node as Identifier);
+    node.forEachChild(visit);
+  };
+  root.forEachChild(visit);
+  return found;
+}
+
+/** Each output file of one source file, by its path inside `dir`. */
+async function emit(program: Program, dir: string, file: string): Promise<Record<string, string>> {
+  const output = await program.getJavaScriptEmit([join(dir, file)]);
+  assert.equal(output.emitSkipped, false);
+  return Object.fromEntries([...output.outputFiles].map(([name, out]) => [name.slice(dir.length + 1), out.text]));
+}
+
+/** Callbacks that leave everything to the compiler's own file access, except `over`. */
+function callbacks(over: Partial<FileSystemCallbacks> = {}): FileSystemCallbacks {
+  return {
+    readFile: serverFS.useOS, fileExists: serverFS.useOS, directoryExists: serverFS.useOS,
+    getAccessibleEntries: serverFS.useOS, realpath: serverFS.useOS, stat: serverFS.useOS,
+    writeFile: serverFS.error, removeFile: serverFS.error, ...over,
+  };
+}
+
+test("symbols tell two variables with the same name apart", async (t) => {
+  const source = "export function f(x: bigint): bigint {\n  const r = x;\n  { const r = true; r; }\n  return r;\n}\n";
+  const dir = folder(t, { "tsconfig.json": "{}", "a.ts": source });
+  const { program, checker } = await open(client(t, { cwd: dir }), join(dir, "tsconfig.json"));
+  const file = (await program.getSourceFile(join(dir, "a.ts")))!;
+  const names = identifiers(file).filter((id) => id.text === "r");
+  const symbols = await checker.getSymbolAtLocation(names);
+  assert.equal(names.length, 4);
+  const [outer, inner] = [symbols[0]!, symbols[1]!];
+  assert.notEqual(outer.id, inner.id);
+  assert.deepEqual(symbols.map((s) => s!.id), [outer.id, inner.id, inner.id, outer.id]);
+  const declaredAt = async (symbol: typeof outer) => (await symbol.declarations![0]!.resolve())!.pos;
+  assert.equal(await declaredAt(outer), names[0]!.pos);
+  assert.equal(await declaredAt(inner), names[1]!.pos);
+});
+
+test("types of parameters, results, variables and expressions", async (t) => {
+  const source = [
+    "type Big = bigint;",
+    "export function f(a: Big, b: boolean, lit: 0n, union: 1n | 2n, opt?: bigint) {",
+    "  const c = 0n;",
+    "  let v: bigint | boolean = a;",
+    "  return b ? v : -a + c;",
+    "}",
+  ].join("\n");
+  const dir = folder(t, { "tsconfig.json": "{}", "a.ts": source });
+  const { program, checker } = await open(client(t, { cwd: dir }), join(dir, "tsconfig.json"));
+  const file = (await program.getSourceFile(join(dir, "a.ts")))!;
+  const declaration = file.statements[1]!;
+  const signature = await checker.getSignatureFromDeclaration(declaration);
+  const parameters = await Promise.all(
+    [0, 1, 2, 3, 4].map(async (i) => checker.typeToString(await checker.getParameterType(signature, i))),
+  );
+  assert.deepEqual(parameters, ["bigint", "boolean", "0n", "1n | 2n", "bigint | undefined"]);
+  // The inferred result type is available, also when none is written. It follows narrowing.
+  assert.equal(await checker.typeToString(await checker.getReturnTypeOfSignature(signature)), "bigint");
+
+  const names = identifiers(file);
+  const last = (name: string) => names.filter((id) => id.text === name).at(-1)!;
+  const c = await checker.getTypeAtLocation(last("c"));
+  assert.equal(c.flags, TypeFlags.BigIntLiteral);
+  assert.equal((await checker.getBaseTypeOfLiteralType(c)).flags, TypeFlags.BigInt);
+  // The use is narrowed to the assigned type; the symbol keeps the declared type.
+  const use = last("v");
+  assert.equal(await checker.typeToString(await checker.getTypeAtLocation(use)), "bigint");
+  const symbol = (await checker.getSymbolAtLocation(use))!;
+  assert.equal(await checker.typeToString(await checker.getTypeOfSymbol(symbol)), "bigint | boolean");
+  const sum = await checker.getTypeAtLocation(last("c").parent);
+  assert.equal(sum.flags, TypeFlags.BigInt);
+});
+
+test("positions count UTF-16 units and not the byte order mark; CRLF counts as two", async (t) => {
+  // "é" is 1 UTF-16 unit and 2 bytes; "𝕏" is 2 units and 4 bytes.
+  const source = "/* é𝕏 */\r\nexport const s: bigint = true;\r\n";
+  const dir = folder(t, { "tsconfig.json": "{}", "plain.ts": source, "bom.ts": `\uFEFF${source}` });
+  const config = join(dir, "tsconfig.json");
+  // Once with the compiler's own file access, once with contents from a callback,
+  // decoded as TextDecoder does by default: without the byte order mark.
+  const contents = (decode: (bytes: Buffer) => string) => callbacks({
+    readFile: (path) => path.startsWith(dir) ? decode(readFileSync(path)) : serverFS.useOS,
+  });
+  const fromCallback = contents((bytes) => new TextDecoder().decode(bytes));
+  for (const fs of [undefined, fromCallback]) {
+    const { program } = await open(client(t, { cwd: dir, ...(fs && { fs }) }), config);
+    for (const name of ["plain.ts", "bom.ts"]) {
+      const file = (await program.getSourceFile(join(dir, name)))!;
+      assert.equal(file.text, source, name);
+      const statement = file.statements[0]!;
+      assert.deepEqual([statement.pos, statement.getStart(file), statement.end], [0, 11, 41], name);
+      const [error] = await program.getSemanticDiagnostics(join(dir, name));
+      assert.deepEqual([error!.code, error!.pos, error!.end], [2322, 24, 25], name);
+    }
+    assert.deepEqual(await emit(program, dir, "bom.ts"), { "bom.js": "/* é𝕏 */\nexport const s = true;\n" });
+  }
+  // A callback must not pass the mark on: the compiler then counts it, while the
+  // client's text does not have it, so every position is one too high.
+  const { program } = await open(client(t, { cwd: dir, fs: contents((bytes) => bytes.toString("utf8")) }), config);
+  const file = (await program.getSourceFile(join(dir, "bom.ts")))!;
+  assert.equal(file.text, source);
+  assert.equal(file.statements[0]!.end, 42);
+  const [error] = await program.getSemanticDiagnostics(file.fileName);
+  assert.deepEqual([error!.pos, error!.end], [25, 26]);
+});
+
+test("imports and path mappings resolve", async (t) => {
+  const dir = folder(t, {
+    "tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "@m/*": ["./lib/*"] } }, include: ["src"] }),
+    "lib/k.ts": "export const k: bigint = 1n;\n",
+    "src/near.ts": "export const near: boolean = true;\n",
+    "src/main.ts": 'import { k } from "@m/k";\nimport { near } from "./near.js";\nexport const sum = near ? k : 0n;\n',
+  });
+  const { program, checker } = await open(client(t, { cwd: dir }), join(dir, "tsconfig.json"));
+  const file = (await program.getSourceFile(join(dir, "src/main.ts")))!;
+  const resolved: string[] = [];
+  for (const statement of file.statements.filter(isImportDeclaration)) {
+    const found = await program.getResolvedModuleFromModuleSpecifier(statement.moduleSpecifier as StringLiteral, file.fileName);
+    resolved.push(found!.resolvedFileName);
+  }
+  assert.deepEqual(resolved, [join(dir, "lib/k.ts"), join(dir, "src/near.ts")]);
+  const use = identifiers(file).filter((id) => id.text === "k").at(-1)!;
+  const alias = (await checker.getSymbolAtLocation(use))!;
+  const target = await checker.getAliasedSymbol(alias);
+  assert.equal((await target.declarations![0]!.resolve())!.getSourceFile().fileName, join(dir, "lib/k.ts"));
+  assert.deepEqual(await diagnostics(program), {});
+});
+
+test("packages resolve, and a linked package is reported under its real path", async (t) => {
+  const dir = folder(t, {
+    "tsconfig.json": JSON.stringify({ files: ["main.ts"] }),
+    "main.ts": 'import { plain } from "plain";\nimport { linked } from "linked";\nexport const sum = plain + linked;\n',
+    "node_modules/plain/package.json": '{"name":"plain","version":"1.0.0","exports":{".":{"types":"./t.d.ts"}}}',
+    "node_modules/plain/t.d.ts": "export declare const plain: bigint;\n",
+    "store/linked/package.json": '{"name":"linked","version":"2.0.0","types":"index.d.ts"}',
+    "store/linked/index.d.ts": "export declare const linked: bigint;\n",
+  });
+  symlinkSync("../store/linked", join(dir, "node_modules/linked"));
+  const asked: string[] = [];
+  const fs = callbacks({ realpath: (path) => (asked.push(path), serverFS.useOS) });
+  const { program } = await open(client(t, { cwd: dir, fs }), join(dir, "tsconfig.json"));
+  const file = join(dir, "main.ts");
+  const resolve = async (name: string) => (await program.getResolvedModule(file, name, 99))!;
+  const plain = await resolve("plain");
+  assert.equal(plain.resolvedFileName, join(dir, "node_modules/plain/t.d.ts"));
+  assert.equal(plain.isExternalLibraryImport, true);
+  assert.equal(plain.packageId!.version, "1.0.0");
+  const linked = await resolve("linked");
+  assert.equal(linked.resolvedFileName, join(dir, "store/linked/index.d.ts"));
+  assert.equal(linked.originalPath, join(dir, "node_modules/linked/index.d.ts"));
+  assert.ok(asked.includes(join(dir, "node_modules/linked/index.d.ts")), asked.join("\n"));
+  assert.deepEqual(await diagnostics(program), {});
+});
+
+test("callbacks alone can answer for a project, with a link and a refused file", async (t) => {
+  // Nothing under this root is on disk, as when `reproduce` works from a bundle.
+  const root = "/viper-ts-virtual";
+  const files = new Map(Object.entries({
+    [`${root}/tsconfig.json`]: '{"include":["src"]}',
+    [`${root}/src/main.ts`]: 'import { p } from "p";\nimport { q } from "../../outside.js";\nexport const r = p + q;\n',
+    [`${root}/store/p/package.json`]: '{"name":"p","types":"index.d.ts"}',
+    [`${root}/store/p/index.d.ts`]: "export declare const p: bigint;\n",
+  }));
+  const real = (path: string) => path.replace(`${root}/node_modules/p`, `${root}/store/p`);
+  const directories = () => new Set([...files.keys()].flatMap((name) => {
+    const parts = name.split("/").slice(1, -1);
+    return parts.map((_, i) => `/${parts.slice(0, i + 1).join("/")}`);
+  }));
+  const read: string[] = [];
+  const inside = (path: string) => path === root || path.startsWith(`${root}/`);
+  const fs = callbacks({
+    readFile: (path) => (read.push(path), inside(path) ? files.get(real(path)) : serverFS.useOS),
+    fileExists: (path) => inside(path) ? files.has(real(path)) : serverFS.useOS,
+    directoryExists: (path) =>
+      inside(path) ? directories().has(real(path)) || real(path) === `${root}/node_modules` : serverFS.useOS,
+    getAccessibleEntries: (path) => {
+      if (!inside(path)) return serverFS.useOS;
+      const names = (all: Iterable<string>) =>
+        [...all].filter((name) => dirname(name) === path).map((name) => name.slice(path.length + 1));
+      return { files: names(files.keys()), directories: names(directories()), symlinks: undefined };
+    },
+    realpath: (path) => inside(path) ? real(path) : serverFS.useOS,
+  });
+  const { program } = await open(client(t, { cwd: root, fs }), `${root}/tsconfig.json`);
+  const resolved = (await program.getResolvedModule(`${root}/src/main.ts`, "p", 99))!;
+  assert.equal(resolved.resolvedFileName, `${root}/store/p/index.d.ts`);
+  // The file that the callbacks refused is an ordinary "module not found".
+  assert.deepEqual(await diagnostics(program), { getSemanticDiagnostics: [2307] });
+  assert.ok(read.includes(`${root}/store/p/index.d.ts`), read.join("\n"));
+  // The library files go through the callbacks too, so the snapshot sees them.
+  const libraries = (await program.getSourceFileNames()).filter((name) => !inside(name));
+  assert.ok(libraries.length > 0 && libraries.every((name) => read.includes(name)), read.join("\n"));
+});
+
+test("project references use the referenced source; its type errors show only in its own project", async (t) => {
+  const dir = folder(t, {
+    "tsconfig.json": JSON.stringify({ references: [{ path: "./lib" }], files: ["main.ts"] }),
+    "main.ts": 'import { L } from "./lib/l.js";\nexport const m: bigint = L;\n',
+    "lib/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true, outDir: "out", rootDir: "." }, files: ["l.ts"] }),
+    "lib/l.ts": "export const L = 2n;\nexport const bad: bigint = true;\n",
+    // A stale build output that the compiler must not use.
+    "lib/out/l.d.ts": "export declare const L: string;\n",
+  });
+  const api = client(t, { cwd: dir });
+  const root = await open(api, join(dir, "tsconfig.json"));
+  assert.deepEqual(root.program.getProjectReferences()!.map((r) => r.path), [join(dir, "lib")]);
+  const own = (await root.program.getSourceFileNames()).filter((name) => name.startsWith(dir));
+  assert.deepEqual(own, [join(dir, "lib/l.ts"), join(dir, "main.ts")]);
+  assert.deepEqual(await diagnostics(root.program), {});
+  assert.deepEqual(await codes(root.program, "getSemanticDiagnostics", join(dir, "lib/l.ts")), []);
+  const lib = await open(api, join(dir, "lib/tsconfig.json"));
+  assert.deepEqual(await diagnostics(lib.program), { getSemanticDiagnostics: [2322] });
+});
+
+test("options are reported after extends, without the compiler's defaults", async (t) => {
+  const dir = folder(t, {
+    "base.json": '{"compilerOptions":{"strictNullChecks":false}}',
+    "tsconfig.json": '{"extends":"./base.json","files":["a.ts"]}',
+    "plain.json": '{"files":["a.ts"]}',
+    "a.ts": "export const s: string = null;\nawait 0;\nexport const m = import.meta;\n",
+  });
+  const api = client(t, { cwd: dir });
+  const extended = await open(api, join(dir, "tsconfig.json"));
+  assert.equal(extended.program.getCompilerOptions()["strictNullChecks"], false);
+
+  const plain = await open(api, join(dir, "plain.json"));
+  assert.deepEqual(Object.keys(plain.program.getCompilerOptions()), ["configFilePath"]);
+  // The unwritten defaults of this release, seen through their effect: strict
+  // null checks (2322), checking is on, `await` and `import.meta` are allowed
+  // (module), and the library is the newest one (target).
+  assert.deepEqual(await diagnostics(plain.program), { getSemanticDiagnostics: [2322] });
+  const libraries = await plain.program.getSourceFileNames();
+  assert.ok(libraries.some((name) => name.endsWith("/lib.es2026.full.d.ts")), libraries.join("\n"));
+});
+
+test("JavaScript output is returned in memory, also with noEmit or emitDeclarationOnly", async (t) => {
+  const cases: [object, string][] = [
+    [{}, "a.js"],
+    [{ noEmit: true }, "a.js"],
+    [{ emitDeclarationOnly: true, declaration: true }, "a.js"],
+    [{ outDir: "out", rootDir: "." }, "out/a.js"],
+  ];
+  const api = client(t, { cwd: tmpdir() });
+  for (const [compilerOptions, output] of cases) {
+    const dir = folder(t, {
+      "tsconfig.json": JSON.stringify({ compilerOptions, files: ["a.ts"] }),
+      "a.ts": "export function f(x: bigint): bigint {\r\n  return x;\r\n}\r\n",
+    });
+    const { program } = await open(api, join(dir, "tsconfig.json"));
+    assert.deepEqual(await emit(program, dir, "a.ts"), { [output]: "export function f(x) {\n    return x;\n}\n" });
+    assert.deepEqual(readdirSync(dir).sort(), ["a.ts", "tsconfig.json"]);
+  }
+});
+
+test("each diagnostics call that the design names reports its errors", async (t) => {
+  const ok = { "a.ts": "export {};\n" };
+  const cases: [string, object | string, Record<string, string>, Record<string, number[]>][] = [
+    ["broken JSON", '{"compilerOptions":{},, }', ok, { getConfigFileParsingDiagnostics: [1136] }],
+    ["unknown option", { compilerOptions: { foo: 1 } }, ok, { getConfigFileParsingDiagnostics: [5023] }],
+    ["option conflict", { compilerOptions: { emitDeclarationOnly: true } }, ok, { getProgramDiagnostics: [5069] }],
+    ["syntax", {}, { "a.ts": "export const = ;\n" }, { getSyntacticDiagnostics: [1134] }],
+    ["bind", {}, { "a.ts": "export {};\nlet a = 1; let a = 2;\n" },
+      { getBindDiagnostics: [2451, 2451], getSemanticDiagnostics: [2451, 2451] }],
+    ["semantic", {}, { "a.ts": "export const s: bigint = true;\n" }, { getSemanticDiagnostics: [2322] }],
+    ["global", { compilerOptions: { noLib: true } }, ok, { getGlobalDiagnostics: Array(10).fill(2318) }],
+    // Why the design refuses noCheck.
+    ["noCheck", { compilerOptions: { noCheck: true } }, { "a.ts": "export const s: bigint = true;\n" }, {}],
+  ];
+  const api = client(t, { cwd: tmpdir() });
+  for (const [name, config, files, expected] of cases) {
+    const dir = folder(t, { "tsconfig.json": typeof config === "string" ? config : JSON.stringify(config), ...files });
+    const { program } = await open(api, join(dir, "tsconfig.json"));
+    assert.deepEqual(await diagnostics(program), expected, name);
+  }
+});
+
+test("the module format of a file under nodenext is reported", async (t) => {
+  const cases: [string, string, number, string][] = [
+    ["a.mts", "{}", 99, ""],
+    ["a.ts", '{"type":"module"}', 99, "module"],
+    ["a.ts", "{}", 1, ""],
+    ["a.cts", "{}", 1, ""],
+  ];
+  const api = client(t, { cwd: tmpdir() });
+  for (const [name, packageJson, format, type] of cases) {
+    const dir = folder(t, {
+      "tsconfig.json": JSON.stringify({ compilerOptions: { module: "nodenext" }, files: [name] }),
+      "package.json": packageJson,
+      [name]: "export const a = 1n;\n",
+    });
+    const { program } = await open(api, join(dir, "tsconfig.json"));
+    const metadata = (await program.getSourceFileMetadata(join(dir, name)))!;
+    assert.deepEqual([metadata.impliedNodeFormat, metadata.packageJsonType], [format, type], `${name} ${packageJson}`);
+  }
+});
+
+test("contract clauses: one program over in-memory files shows every broken clause", async (t) => {
+  // [text, syntax codes, statements as [kind, start of the expression, end of the statement, end of the expression]]
+  const expression = SyntaxKind.ExpressionStatement;
+  const cases: [string, number[], (number | undefined)[][]][] = [
+    ["result === old(x)", [], [[expression, 0, 17, 17]]],
+    ["  x > 0n\n", [], [[expression, 2, 8, 8]]],
+    ["(x > 0n", [1005], [[expression, 0, 7, 7]]],
+    ["x > 0n)", [1005], [[expression, 0, 6, 6]]],
+    ["a) || (b", [1434, 1128, 1109, 1005], [[expression, 0, 1, 1], [expression, 3, 8, 8]]],
+    ["x > 0n;", [], [[expression, 0, 7, 6]]],
+    ["x > 0n // c", [], [[expression, 0, 6, 6]]],
+    ["/* c */ x", [], [[expression, 8, 9, 9]]],
+    ["a; b", [], [[expression, 0, 2, 1], [expression, 3, 4, 4]]],
+    ["const q = 1", [], [[SyntaxKind.VariableStatement, undefined, 11, undefined]]],
+    ["", [], []],
+  ];
+  const root = "/viper-ts-clauses";
+  const files = new Map(cases.map(([text], i) => [`${root}/c${i}.ts`, text]));
+  const fs = callbacks({
+    readFile: (path) => files.get(path) ?? serverFS.useOS,
+    fileExists: (path) => files.has(path) || serverFS.useOS,
+    directoryExists: (path) => path === root || serverFS.useOS,
+    realpath: (path) => path.startsWith(root) ? serverFS.identity : serverFS.useOS,
+  });
+  const program = await client(t, { cwd: "/", fs }).createProgram([...files.keys()], { noLib: true, noResolve: true });
+  for (const [i, [text, errors, statements]] of cases.entries()) {
+    const file = (await program.getSourceFile(`${root}/c${i}.ts`))!;
+    assert.equal(file.text, text);
+    assert.deepEqual(await codes(program, "getSyntacticDiagnostics", file.fileName), errors, text);
+    const found = file.statements.map((statement) => {
+      const inner = (statement as unknown as { expression?: Node }).expression;
+      return [statement.kind, inner?.getStart(file), statement.end, inner?.end];
+    });
+    assert.deepEqual(found, statements, text);
+  }
+});
+
+test("the JSON syntax tree keeps duplicate keys", async (t) => {
+  const json = await client(t, { cwd: tmpdir() }).createSourceFile("x.json", '{"a":1,"a":2}');
+  t.after(() => json.dispose());
+  const statement = json.sourceFile.statements[0] as unknown as { expression: { properties: { name: { text: string } }[] } };
+  assert.deepEqual(statement.expression.properties.map((p) => p.name.text), ["a", "a"]);
+});
+
+test("a content mapper's program runs only with runExternalCode", async (t) => {
+  const dir = folder(t, {
+    "tsconfig.json": JSON.stringify({ contentMappers: [{ package: "m", extensions: [".foo"] }], include: ["src"] }),
+    "node_modules/m/package.json": JSON.stringify({
+      name: "m", version: "1.0.0",
+      typescript: { contentMapper: { exec: [process.execPath, "./mapper.cjs"], extensions: [".foo"] } },
+    }),
+    "node_modules/m/mapper.cjs":
+      'require("node:fs").writeFileSync(require("node:path").join(__dirname, "../../marker"), "ran");\n',
+    "src/a.ts": "export {};\n",
+    "src/b.foo": "text\n",
+  });
+  const run = async (runExternalCode: boolean) => {
+    const { program } = await open(client(t, { cwd: dir, runExternalCode }), join(dir, "tsconfig.json"));
+    return codes(program, "getProgramDiagnostics");
+  };
+  assert.deepEqual(await run(false), [18068]);
+  assert.equal(existsSync(join(dir, "marker")), false);
+  // The control: the same project does start the program. It only writes the
+  // marker and does not speak the protocol, hence 18099.
+  assert.deepEqual(await run(true), [18099]);
+  assert.equal(readFileSync(join(dir, "marker"), "utf8"), "ran");
+});
+
+const bigSource = Array.from(
+  { length: 100_000 },
+  (_, i) => `export function f${i}(x: bigint): bigint { const y = x + ${i}n; return y * f0(y - 1n); }`,
+).join("\n");
+
+function compilers(): number[] {
+  return readdirSync("/proc/self/task")
+    .flatMap((task) => readFileSync(`/proc/self/task/${task}/children`, "utf8").split(" "))
+    .filter(Boolean).map(Number);
+}
+
+/** Starts the client's compiler and returns its process id. */
+async function start(api: API): Promise<number> {
+  const before = new Set(compilers());
+  await api.createSnapshot();
+  const [pid] = compilers().filter((child) => !before.has(child));
+  assert.ok(pid);
+  return pid;
+}
+
+function state(promise: Promise<unknown>): { value: string } {
+  const result = { value: "pending" };
+  promise.then(() => (result.value = "resolved"), (error: Error) => (result.value = error.message));
+  return result;
+}
+
+async function gone(pid: number): Promise<boolean> {
+  for (let i = 0; i < 200 && existsSync(`/proc/${pid}`); i++) await sleep(25);
+  return !existsSync(`/proc/${pid}`);
+}
+
+test("a compiler that exits at once fails the request", async (t) => {
+  const dir = folder(t, { compiler: "#!/bin/sh\nexit 1\n" });
+  chmodSync(join(dir, "compiler"), 0o755);
+  const api = new API({ cwd: dir, tsserverPath: join(dir, "compiler") });
+  t.after(() => api.close());
+  await assert.rejects(api.createSnapshot(), Error);
+});
+
+test("a compiler that dies during a request leaves it pending until the client is closed", async (t) => {
+  const dir = folder(t, { "big.ts": bigSource });
+  const api = new API({ cwd: dir, runExternalCode: false });
+  const pid = await start(api);
+  const request = state(api.createProgram([join(dir, "big.ts")], {}));
+  await sleep(100);
+  assert.equal(request.value, "pending");
+  process.kill(pid, "SIGKILL");
+  await sleep(1000);
+  // No rejection and no event: only the caller's time limit ends the wait.
+  assert.equal(request.value, "pending");
+  // close() itself rejects here, and it still settles the pending request.
+  await assert.rejects(api.close(), /Connection is closed/);
+  await sleep(0);
+  assert.match(request.value, /connection got disposed/);
+});
+
+test("after the compiler died while idle, requests and close() reject", async (t) => {
+  const api = new API({ cwd: folder(t), runExternalCode: false });
+  const pid = await start(api);
+  process.kill(pid, "SIGKILL");
+  assert.equal(await gone(pid), true);
+  await assert.rejects(api.createSnapshot(), /Connection is closed/);
+  await assert.rejects(api.close(), /Connection is closed/);
+});
+
+test("SIGTERM is handled during an analysis, and closing the client ends the compiler", async (t) => {
+  const dir = folder(t, { "big.ts": bigSource, "empty.ts": "export {};\n" });
+  const script = fileURLToPath(new URL("./fixtures/typescript/interrupt.ts", import.meta.url));
+  const child = spawn(process.execPath, [script, dir], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => child.kill("SIGKILL"));
+  let output = "";
+  const started = new Promise<void>((resolve) => child.stdout.on("data", (data) => {
+    output += data;
+    if (output.includes("compiler")) resolve();
+  }));
+  const exit = new Promise<number | null>((resolve) => child.on("close", resolve));
+  await started;
+  await sleep(200);
+  child.kill("SIGTERM");
+  assert.equal(await exit, 143);
+  const [, pid] = /^compiler (\d+)\n/.exec(output)!;
+  // The handler ran while the analysis was still going.
+  assert.equal(output, `compiler ${pid}\nsignal\n`);
+  assert.equal(await gone(Number(pid)), true);
+});
