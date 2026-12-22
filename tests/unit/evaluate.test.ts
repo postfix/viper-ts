@@ -172,3 +172,26 @@ test("only Node's own error for a division by zero is one", () => {
   assert.equal(isDivisionByZero({ name: "RangeError", message: "Maximum BigInt size exceeded" }), false);
   assert.equal(isDivisionByZero({ name: "TypeError", message: "Division by zero" }), false);
 });
+
+// 2 ** 1,048,576 - 1, the largest value, has 315,653 digits.
+test("a text that is too long for the size limit is not converted", (t) => {
+  const largest = String((1n << LIMIT) - 1n);
+  const above = String(1n << LIMIT);
+  assert.equal(largest.length, 315_653);
+  const positive = [clause("requires[0]", bin(">", X, lit(0n)))];
+  const negative = [clause("requires[0]", bin("<", X, lit(0n)))];
+  const longest = "9".repeat(315_653);
+  const tooLong = `1${"0".repeat(315_653)}`;
+  const convert = t.mock.method(globalThis, "BigInt");
+  const of = (value: string): Value[] => [{ type: "bigint", value }];
+  assert.equal(satisfies(positive, of(largest)), true);
+  assert.equal(satisfies(negative, of(`-${largest}`)), true);
+  assert.equal(satisfies(positive, of(above)), false);
+  assert.equal(satisfies(negative, of(`-${above}`)), false);
+  assert.equal(satisfies(positive, of(longest)), false);
+  assert.equal(convert.mock.callCount(), 5);
+  assert.equal(satisfies(positive, of(tooLong)), false);
+  assert.equal(satisfies(negative, of(`-${tooLong}`)), false);
+  assert.equal(brokenClause([clause("ensures[0]", bin("<", R, lit(0n)))], [], { type: "bigint", value: tooLong }), null);
+  assert.equal(convert.mock.callCount(), 5);
+});

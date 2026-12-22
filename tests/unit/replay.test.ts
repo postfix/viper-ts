@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { decide } from "../../src/decision.ts";
 import type { Outcome, ReplayRequest, ReplayResult } from "../../src/evidence/container.ts";
 import { eligibility, replayTarget, type ReplayOptions } from "../../src/evidence/replay.ts";
@@ -49,12 +51,26 @@ const FILES: [string, string | null][] = [
   [`${EXPORTED}export function g() { return import.meta.url; }`, null],
   [`${F}export type { f };`, null],
   [`${F}export { type f };`, null],
+  [`${F}export type { f as t };\nexport { type f as u, f as h };`, "h"],
+  [`${EXPORTED}export function g(a: import("./types.ts").T): typeof import("./values.ts") { throw a; }`, "f"],
+  // JavaScript reads a comparison with a regular expression where TypeScript reads type arguments.
+  [`${F}function evil(x: bigint): bigint { return 666n; }
+function g(a: any, b: any): any { return (a as any) < (b as any) > (/1; } export { f as h }; function q() { / as any) || 2 / -1; }
+export { evil as h, f as real };`, "real"],
+  [`${EXPORTED}export function g(a: any, b: any, c: any): any { return (a as any) < (import("./values.ts") as any) > (c(), b); }`, null],
 ];
 
-async function targets(files: string[]) {
+async function targets(files: string[], options: object = {}) {
   const dir = mkdtempSync(join(tmpdir(), "viper-ts-replay-"));
   mkdirSync(join(dir, "src"));
-  writeFileSync(join(dir, "tsconfig.json"), '{"compilerOptions":{"allowImportingTsExtensions":true,"noEmit":true}}');
+  const compilerOptions = { allowImportingTsExtensions: true, noEmit: true, ...options };
+  writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions }));
+  // The helpers that the compiler imports with importHelpers.
+  mkdirSync(join(dir, "node_modules/tslib"), { recursive: true });
+  writeFileSync(join(dir, "node_modules/tslib/package.json"), '{"name":"tslib","types":"index.d.ts"}');
+  writeFileSync(join(dir, "node_modules/tslib/index.d.ts"),
+    "export declare function __addDisposableResource(env: any, value: any, async: boolean): any;\n"
+    + "export declare function __disposeResources(env: any): any;\n");
   writeFileSync(join(dir, "src/types.ts"), "export type T = bigint;\n");
   writeFileSync(join(dir, "src/values.ts"), "export const u = 1n;\n");
   files.forEach((source, i) => writeFileSync(join(dir, `src/t${i}.ts`), source));
@@ -88,15 +104,42 @@ test("the compiled JavaScript is checked by its syntax tree", LIMIT, async (t) =
   t.after(close);
   const code = "export function f(x) { return x; }\n";
   const of = (javascript?: string) => eligibility({ ...found[0]!, javascript });
+  // The source decides the name: the JavaScript is not asked for it.
+  assert.deepEqual(await of("export function other() {}"), { exportName: "f" });
   assert.deepEqual(await of(`${code}// import x from "y"\nexport function g() { return \`import("z")\`.match(/"import/); }`), { exportName: "f" });
   for (const javascript of [
     undefined, `import x from "y";\n${code}`, `import "y";\n${code}`, `${code}export * from "y";`, `${code}export { a } from "y";`,
     `${code}function g() { return /"/.test(await0) || import("y") || /"/; }`, `${code}function g() { return \`\${import("y")}\`; }`,
-    `var __helper = 1;\n${code}`, `${code}f(1n);`, `"use strict";\n${code}`, `exports.f = 1;`, `${code}(`,
-    "export function g() {}", "function f(x) { return x; }",
+    `var __helper = 1;\n${code}`, `${code}f(1n);`, `"use strict";\n${code}`, `exports.f = 1;`,
+    // Only the syntax check sees this one.
+    `${code}export function g() { return (; }`,
   ]) {
     assert.ok("reason" in (await of(javascript)), String(javascript));
   }
+});
+
+test("the name is the one under which the emitted module has the target", LIMIT, async (t) => {
+  const source = FILES.find(([, name]) => name === "real")![0];
+  const { found, close } = await targets([source]);
+  t.after(close);
+  const got = await eligibility(found[0]!);
+  assert.ok("exportName" in got);
+  const dir = mkdtempSync(join(tmpdir(), "viper-ts-replay-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "module.mjs"), found[0]!.javascript!);
+  const program = `import * as m from ${JSON.stringify(pathToFileURL(join(dir, "module.mjs")).href)};`
+    + `console.log(String(m[${JSON.stringify(got.exportName)}](1n)), String(m.h(1n)));`;
+  const printed = execFileSync(process.execPath, ["--input-type=module", "-e", program], { encoding: "utf8" });
+  assert.equal(printed, "1 666\n");
+});
+
+test("an import that the compiler adds makes the file ineligible", LIMIT, async (t) => {
+  const source = `${EXPORTED}export function g() { using r = null; }`;
+  const { found, close } = await targets([source], { importHelpers: true, target: "es2022", lib: ["esnext"] });
+  t.after(close);
+  assert.match(found[0]!.javascript!, /from "tslib"/);
+  const got = await eligibility(found[0]!);
+  assert.match("reason" in got ? got.reason : "", /JavaScript contains an import/);
 });
 
 const span = { file: "src/t0.ts", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
@@ -249,7 +292,43 @@ test("decide() accepts the violation", LIMIT, async () => {
   const decision = decide({
     method: "m_f", postconditions: ["ensures[0]", "ensures[1]"], rules: [], enabledRules: new Set(),
     obligations: fn.ensures.map((clause, i) => ({ id: `postcondition:${i}`, kind: "postcondition", clauseId: clause.id, sourceSpan: span, viperSpan })),
-    nonVacuity: { method: "none", status: "unknown", limitReached: false }, main: { run, members: ["m_f"] }, replay: got.replay,
+    nonVacuity: { method: "candidate", status: "witness_found", witness: [big(1n)], limitReached: false }, main: { run, members: ["m_f"] }, replay: got.replay,
   });
   assert.equal(decision.status, "VIOLATION");
+});
+
+test("the time left for the analysis limits the compiler that reads the JavaScript", LIMIT, async () => {
+  const failed = (error: unknown) => (error as { reasonCode?: string }).reasonCode === "COMPILER_FAILED";
+  await assert.rejects(replay({ run: container().run, analysisLimitMs: 0 }), failed);
+  await assert.rejects(eligibility((await TARGET).found[0]!, { analysisLimitMs: 0 }), failed);
+});
+
+test("a recorded witness is tried first", LIMIT, async () => {
+  const stand = container();
+  await replay({ run: stand.run, recorded: [big(33n)], counterexamples: [{ v0_x: "5" }, { v0_x: "33" }] });
+  assert.deepEqual(values(stand.calls[0]!).slice(0, 2), [33n, 5n]);
+});
+
+// A signal handler runs from the event loop, as an immediate does.
+test("the event loop gets a turn between inputs and between results", LIMIT, async () => {
+  const seen: boolean[] = [];
+  let handled = false;
+  const first = () => {
+    handled = false;
+    setImmediate(() => { handled = true; });
+  };
+  const input = (text: string, read: () => void) => [{ type: "bigint" as const, get value() { read(); return text; } }];
+  let reads = 0;
+  const userInputs = [input("5", () => { if (reads++ === 0) first(); }), input("6", () => { if (seen.length === 0) seen.push(handled); })];
+  const outcome = (read: () => void): Outcome => ({ get returned() { read(); return big(1n); } });
+  let judged = 0;
+  await replay({
+    userInputs, fn: { ...fn, ensures: [] },
+    run: (request) => Promise.resolve({
+      identity, failure: null,
+      outcomes: request.inputs.map((_, i) =>
+        i === 0 ? outcome(() => { if (judged++ === 0) first(); }) : i === 1 ? outcome(() => { if (seen.length === 1) seen.push(handled); }) : returned(1n)),
+    }),
+  });
+  assert.deepEqual(seen, [true, true]);
 });

@@ -84,10 +84,18 @@ function lookup({ kind, index, type }: Variable, inputs: readonly Concrete[], re
 // from its text. A Value is never changed, so what was read once is kept with it.
 const numbers = new WeakMap<Value, bigint>();
 
+// The largest value has this many decimal digits, so a longer text is over the limit without being read.
+const MAX_DIGITS = Math.ceil(MAX_BITS * Math.log10(2));
+
 function concrete(value: Value): Concrete {
   if (value.type !== "bigint") return value.value;
   let number = numbers.get(value);
-  if (number === undefined) numbers.set(value, (number = BigInt(value.value)));
+  if (number === undefined) {
+    const text = value.value;
+    // BOUND stands for every text that is too long: reading a variable that has it gives undefined.
+    number = text.length - (text.startsWith("-") ? 1 : 0) > MAX_DIGITS ? BOUND : BigInt(text);
+    numbers.set(value, number);
+  }
   return number;
 }
 
