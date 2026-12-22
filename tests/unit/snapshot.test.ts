@@ -1114,3 +1114,14 @@ test('names a file with "$&" in its name as it is', (t) => {
   syncBuiltinESMExports();
   assert.throws(() => large.snapshot.check(), (error: SnapshotError) => error.message.startsWith('$&.ts is larger than '));
 });
+
+test('a saved source misses a saved file that is not there, not a link to a file of another kind', (t) => {
+  const p = project(t, { 'app/j.js': '' });
+  const saved = { projectPath: '.', files: [{ path: 'j.js', bytes: Buffer.from('') }], unreadFiles: ['a.ts'], unreadFolders: [], links: [{ path: 'k.ts', target: 'j.js' }] };
+  const snapshot = new SourceSnapshot(p.at('app'), LIB, saved);
+  const files = snapshot.callbacks as typeof p.fs;
+  assert.equal(files.readFile(p.at('app/k.ts')), undefined);
+  assert.deepEqual(snapshot.missingReads(), []);
+  assert.equal(files.readFile(p.at('app/a.ts')), undefined);
+  assert.deepEqual(snapshot.missingReads(), [p.at('app/a.ts')]);
+});
