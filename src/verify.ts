@@ -56,9 +56,9 @@ interface Failure {
   diagnostics: Diagnostic[];
 }
 
-// A message goes into the receipt, which is made to be passed on: the home folder is written as ~, so that
+// For what goes into the receipt, which is made to be passed on: the home folder is written as ~, so that
 // the user still finds a file there.
-function withoutHome(text: string, home: string): string {
+export function withoutHome(text: string, home: string): string {
   let shortened = text;
   // As given, and as it is when its links are followed. "/" as a home folder would replace every separator.
   for (const folder of [home, projectRootOf(join(home, "x"))]) {
@@ -86,7 +86,7 @@ function describe(error: unknown): Failure {
   return { reasonCode: "INTERNAL_ERROR", diagnostics: [{ message: text, span: null }] };
 }
 
-const homeOf = ({ host }: VerifyOptions) => host.HOME || homedir();
+export const homeOf = ({ host }: VerifyOptions) => host.HOME || homedir();
 
 function exists(path: string): boolean {
   try {

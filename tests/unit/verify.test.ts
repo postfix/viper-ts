@@ -679,3 +679,23 @@ test("an error with a reason code that is none of the design's is an internal er
   // The finished target keeps its results, which the bare receipt after an invalid one would not have.
   assert.deepEqual(receipt.targets[0]!.obligations.map((o) => o.state), ["PROVED"]);
 });
+
+test("the receipt writes the home folder in the runner's options as ~, and the runner gets the real paths", LIMIT, async (t) => {
+  const s = setup(t);
+  const runner = standIn();
+  const given: string[] = [];
+  const result = await run({
+    ...s.options,
+    host: { HOME: s.dir },
+    runner: async (input) => {
+      given.push(input.z3Path);
+      const answer = await runner(input);
+      return { ...answer, options: [...answer.options, `--z3Exe=${input.z3Path}`, `--tempDirectory=${input.workDir}/silicon`] };
+    },
+  });
+  assert.equal(result.output.status, "PROVED");
+  const { options } = result.receipt!.targets[0]!.backend!;
+  assert.deepEqual(options.slice(0, 2), ["--exhaleMode=1", "--z3Exe=~/z3"]);
+  assert.match(options[2]!, /^--tempDirectory=~\/work\//);
+  assert.deepEqual(given, [s.at("z3")]);
+});
