@@ -425,7 +425,7 @@ These are constants, not settings, except the proof time.
 | Limit | Value | When exceeded |
 |---|---|---|
 | Proof time, for each Silicon run | `--timeout-ms`, default 60,000, allowed 1,000 to 3,600,000. Rounded up to whole seconds for Silicon's `--timeout`. | `INCONCLUSIVE` / `TIMEOUT` |
-| TypeScript analysis, for the whole run | 10 minutes, then the client is closed, which ends the compiler process | `TOOL_ERROR` / `COMPILER_FAILED` |
+| TypeScript analysis, for the whole run | 10 minutes, then the client is closed, which ends the compiler process. In a test, a request stayed open forever after the compiler process had died, so Viper-TS also checks once a second that this process still exists, and stops waiting when it does not. | `TOOL_ERROR` / `COMPILER_FAILED` |
 | Runner process | Proof time plus 30 seconds, then the process group is stopped | `INCONCLUSIVE` / `TIMEOUT` |
 | Memory for a proof | 4 GiB Java heap, and 4 GiB for each Z3 process with `-memory:4096`. Silicon starts two Z3 processes, so the most a proof can use is about 12 GiB. `doc/toolchain.md` states this. Java runs with `-XX:+ExitOnOutOfMemoryError`, which ends it with exit code 3. | `INCONCLUSIVE` / `OUT_OF_MEMORY` |
 | `contracts.json`, witness file | 1 MiB each | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
@@ -595,7 +595,7 @@ The folder that holds the configuration file given with `--project`. The file ca
 
 #### Temporary files
 
-Each run creates one private folder with `mkdtemp` in the system's temporary folder (`os.tmpdir()`, read before the environment is cleaned). Its subfolders are used for `TMPDIR`, Silicon's `--tempDirectory` and the replay work folder. It is deleted when the run ends, also after an error.
+Each run creates one private folder with `mkdtemp` in the system's temporary folder (`os.tmpdir()`, read before the environment is cleaned). Its subfolders are used for `TMPDIR`, Java's `java.io.tmpdir`, Silicon's `--tempDirectory` and the replay work folder. Java ignores `TMPDIR`, and without `-XX:-UsePerfData` it always writes a file to `/tmp`. It is deleted when the run ends, also after an error.
 
 #### Tool checks
 
@@ -605,7 +605,7 @@ Each tool is compared with `toolchain.lock.json`:
 |---|---|
 | Runner JAR, Z3 | The file |
 | TypeScript | Every file in the `typescript` package and its Linux x64 package |
-| Java | Every file in the Java folder. `javaPath` must be `<folder>/bin/java`, after links are resolved. Links inside the folder are skipped. |
+| Java | Every file in the Java folder. `javaPath` must be `<folder>/bin/java`, after links are resolved. The folder must contain the file `lib/modules`, which every Java 21 build has. Otherwise the state is `mismatch` and nothing is hashed, so that a script in `~/bin/java` does not cause the whole home folder to be read. A link inside the folder is not followed. It counts with the SHA-256 of the text `link:` followed by its target as written, because Java would run a library that an added link points to. The official build has 205 links, all to license files in the same folder. Anything that is not a file, folder or link, and a name with a line feed, gives a wrong hash. |
 | Node | The program that runs Viper-TS |
 | Replay image | Not hashed by Viper-TS. The image is named by its registry digest for Linux x64, `docker.io/library/node@sha256:<digest>`, and started with `--pull=never`. |
 
@@ -637,7 +637,7 @@ CI also builds the runner from source on every change, to show that it still com
 
 #### Runner
 
-Called as `java -Xss128m -Xmx4g -XX:+ExitOnOutOfMemoryError -jar viper-ts-runner.jar --input <file.vpr> --config <config.json> --output <result.json>`. Both JSON files have `schemaVersion`. The configuration has one other field, `siliconOptions`: the complete list of options, which the runner passes on unchanged. Viper-TS keeps the runner's standard input open and sends nothing. A background thread in the runner reads it and stops the process when it closes. The result has these fields:
+Called as `java -Xss128m -Xmx4g -XX:+ExitOnOutOfMemoryError -XX:-UsePerfData -Djava.io.tmpdir=<folder> -jar viper-ts-runner.jar --input <file.vpr> --config <config.json> --output <result.json>`. Both JSON files have `schemaVersion`. The configuration has one other field, `siliconOptions`: the complete list of options, which the runner passes on unchanged. Viper-TS keeps the runner's standard input open and sends nothing. A background thread in the runner reads it and stops the process when it closes. The result has these fields:
 
 | Field | Meaning |
 |---|---|
@@ -837,7 +837,7 @@ Recorded paths have one of three base folders:
 
 #### Commands
 
-*   `check-env` always prints JSON; `--json` is accepted and changes nothing. It returns 0 when proofs can run and 3 when a proof tool is missing or has the wrong hash. A missing container program or image does not change the exit code. Output: `{"ready": true, "profile": "m1", "replay": "available", "tools": [{"name": "z3", "state": "ok", "version": "4.13.3", "sha256": "..."}]}`. `replay` is `available` or `unavailable`. When it is `unavailable`, `replayReason` is `not_configured`, `program_missing`, `wrong_engine`, `engine_not_supported`, `image_missing` or `test_run_failed`. `tools` always lists `typescript`, `node`, `java`, `runner` and `z3`, with `version` from the lock file. `state` is `ok`, `missing` or `mismatch`. `sha256` is the hash that was found, and is left out for `missing`. A host configuration or lock file over the size limit counts as invalid. `UNSUPPORTED_PLATFORM`, `INVALID_LOCK_FILE`, `INVALID_HOST_CONFIG` and `INTERNAL_ERROR` give, for example, `{"ready": false, "reasonCode": "INVALID_HOST_CONFIG"}` and exit code 3.
+*   `check-env` always prints JSON; `--json` is accepted and changes nothing. It returns 0 when proofs can run and 3 when a proof tool is missing or has the wrong hash. A missing container program or image does not change the exit code. Output: `{"ready": true, "profile": "m1", "replay": "available", "tools": [{"name": "z3", "state": "ok", "version": "4.13.3", "sha256": "..."}]}`. `replay` is `available` or `unavailable`. When it is `unavailable`, `replayReason` is `not_configured`, `program_missing`, `wrong_engine`, `engine_not_supported`, `image_missing` or `test_run_failed`. `tools` always lists `typescript`, `node`, `java`, `runner` and `z3`, with `version` from the lock file. `state` is `ok`, `missing` or `mismatch`. `sha256` is the hash that was found, and is left out for `missing`. A host configuration or lock file over the size limit counts as invalid. `UNSUPPORTED_PLATFORM`, `INVALID_LOCK_FILE`, `INVALID_HOST_CONFIG` and `INTERNAL_ERROR` give, for example, `{"ready": false, "reasonCode": "INVALID_HOST_CONFIG"}` and exit code 3. The runner has no `version` while the lock file has no entry for it. `sha256` is also left out for a `mismatch` when no hash could be computed, for example because a file cannot be read.
 *   `verify` requires `--project <tsconfig.json>`, `--contracts <file>` and `--out <folder>`. Optional are `--witnesses <file>` and `--timeout-ms <n>`. It prints one JSON object: `{"status": "PROVED", "reasonCode": null, "diagnostics": [], "receipt": "<path>", "targets": [{"file": "src/abs.ts", "symbol": "abs", "status": "PROVED", "reasonCode": null}]}`. When no receipt can be written, for example with `OUTPUT_EXISTS`, `receipt` is `null` and this object is the only result. `INVALID_ARGUMENTS` is the exception: it gives the short object below and no bundle.
 *   `reproduce` requires `--bundle <folder>`; `--timeout-ms <n>` is optional. It repeats a run, as described under "`reproduce`".
 *   Invalid arguments, or a missing or unknown command, give `{"status": "INPUT_ERROR", "reasonCode": "INVALID_ARGUMENTS", "message": "..."}` and exit code 2, for every command.
@@ -883,7 +883,7 @@ The receipt is compared field by field with a newly made one, so an edited preco
 | `.gitmodules` | Create | Registers the Silicon submodule at `runner/silicon`. |
 | `runner/silicon` | Create | The submodule itself, at the commit under "Fixed choices". Its own Silver submodule must be initialized too. |
 | `.gitignore` | Modify | Adds `node_modules/`, `dist/`, `target/` and `.bsp/`. |
-| `.github/workflows/ci.yml` | Create | On Linux x64: downloads the pinned tools and runs the test scripts. Each script is added in the step that creates its first test, because `node --test` fails when it finds no file. A second job builds the runner from source and runs `sbt test`. |
+| `.github/workflows/ci.yml` | Create | On Linux x64: downloads the pinned tools and runs the test scripts. Each script is added in the step that creates its first test, because `node --test` fails when it finds no file. `typescript-api.test.ts` needs no runner JAR, so it runs in the first job, also while the JAR is not published. A second job builds the runner from source and runs `sbt test`. |
 | `.github/workflows/runner-release.yml` | Create | Builds, attests and publishes the runner JAR from a tag, as described under "Runner JAR". |
 | `NOTICE` | Create | Lists adapted Gobra files, their source commit and the MPL-2.0 license. |
 
@@ -1105,7 +1105,7 @@ In `rules.json`, `syntax` is the operator for unary and binary operators and `nu
 
 | File | Action | What and why |
 |---|---|---|
-| `README.md` | Modify | Point both `SPEC.md` links to `doc/SPEC-DRAFT.md`, remove the claim about section 3.1, and link to the Gobra audit. At the end of M1, add working setup steps. |
+| `README.md` | Modify | Point both `SPEC.md` links to `doc/SPEC-DRAFT.md`, remove the claim about section 3.1, link to the Gobra audit, and remove the plan to adapt Gobra's error dispatch, which the audit rejects. At the end of M1, add working setup steps. |
 | `doc/SPEC-DRAFT.md` | Modify | Apply the replacements listed under "Decisions", so the two documents agree. |
 | `doc/gobra-audit.md` | Create (M0) | For each reused part: commit, file, license, what is kept, what is rejected and which tests cover it. |
 | `doc/toolchain.md` | Create (M0) | How to install the pinned tools, get the replay image, allow user namespaces for Podman without root, and write the host configuration. |

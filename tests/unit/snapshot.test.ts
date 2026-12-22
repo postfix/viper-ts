@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+import { basename, dirname, join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { Ajv } from 'ajv';
 import { API } from 'typescript/async';
+import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { sha256 } from '../../src/hash.ts';
 import { SnapshotError, SourceSnapshot } from '../../src/frontend/snapshot.ts';
 
@@ -29,6 +33,13 @@ function project(t: TestContext, files: Record<string, string | Uint8Array>) {
   // The callbacks are typed to also allow sentinels; the snapshot always gives functions.
   const fs = snapshot.callbacks as { [K in keyof typeof snapshot.callbacks]: (path: any) => any };
   return { dir, at, write, link, snapshot, fs };
+}
+
+// Replaces a node:fs function, also for modules that imported it by name.
+function patch(t: TestContext, name: 'statSync' | 'lstatSync' | 'readFileSync', replacement: (path: string) => unknown) {
+  const mocked = t.mock.method(fs, name, replacement);
+  syncBuiltinESMExports();
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
 }
 
 const reason = (code: string) => (error: unknown) => error instanceof SnapshotError && error.reasonCode === code;
@@ -131,20 +142,34 @@ test('paths are relative to the lowest folder that holds all files read', (t) =>
   assert.deepEqual(links, [{ path: 'node_modules/dep/index.d.ts', target: 'node_modules/.store/dep/index.d.ts' }]);
   const schema = JSON.parse(readFileSync(join(import.meta.dirname, '../../schemas/links.schema.json'), 'utf8'));
   const validate = new Ajv({ strict: true }).compile(schema);
-  assert.equal(validate({ schemaVersion: 1, links }), true);
-  assert.equal(validate({ schemaVersion: 1, links, extra: 1 }), false);
-  assert.equal(validate({ schemaVersion: 1, links: [{ path: 'a' }] }), false);
+  const valid = { schemaVersion: 1, links, unreadFiles: [], unreadFolders: ['a'] };
+  assert.equal(validate(valid), true);
+  assert.equal(validate({ ...valid, extra: 1 }), false);
+  assert.equal(validate({ ...valid, links: [{ path: 'a' }] }), false);
+  assert.equal(validate({ ...valid, unreadFiles: [''] }), false);
+  assert.equal(validate({ schemaVersion: 1, links, unreadFolders: [] }), false);
+  assert.equal(validate({ schemaVersion: 1, links, unreadFiles: [] }), false);
 });
 
-test('allows 64 MiB of source files in total, counting each file once and no library file', (t) => {
+test('allows 64 MiB of saved files in total, counting every path and no library file', (t) => {
   const p = project(t, { 'app/big.ts': '', 'app/one.ts': 'x' });
-  truncateSync(p.at('app/big.ts'), 64 * 1024 * 1024);
+  truncateSync(p.at('app/big.ts'), 32 * 1024 * 1024);
   p.link('app/same.ts', 'big.ts');
   p.fs.readFile(join(LIB, 'lib.es5.d.ts'));
-  assert.equal(p.fs.readFile(p.at('app/big.ts')).length, 64 * 1024 * 1024);
-  assert.equal(p.fs.readFile(p.at('app/same.ts')).length, 64 * 1024 * 1024);
+  assert.equal(p.fs.readFile(p.at('app/big.ts')).length, 32 * 1024 * 1024);
+  assert.equal(p.fs.readFile(p.at('app/same.ts')).length, 32 * 1024 * 1024);
+  p.fs.readFile(p.at('app/same.ts'));
   p.snapshot.check();
   assert.equal(p.fs.readFile(p.at('app/one.ts')), undefined);
+  assert.throws(() => p.snapshot.check(), reason('INPUT_TOO_LARGE'));
+});
+
+test('applies the size limit to the bytes read, when a file grew after its size was taken', (t) => {
+  const p = project(t, { 'app/big.ts': '' });
+  truncateSync(p.at('app/big.ts'), 64 * 1024 * 1024 + 1);
+  const stat = fs.statSync;
+  patch(t, 'statSync', (path: string) => Object.assign(stat(path), { size: 0 }));
+  assert.equal(p.fs.readFile(p.at('app/big.ts')), undefined);
   assert.throws(() => p.snapshot.check(), reason('INPUT_TOO_LARGE'));
 });
 
@@ -247,7 +272,315 @@ test('a file or folder that cannot be read does not make a callback throw', (t) 
   chmodSync(p.at('app/a.ts'), 0);
   chmodSync(p.at('app/dir'), 0);
   assert.deepEqual(p.fs.getAccessibleEntries(p.at('app/dir')), { files: [], directories: [], symlinks: [] });
+  p.snapshot.check();
   assert.equal(p.fs.readFile(p.at('app/a.ts')), undefined);
   assert.throws(() => p.snapshot.check(), reason('INVALID_PROJECT'));
   chmodSync(p.at('app/dir'), 0o755);
+});
+
+test('returns the paths it said exist but no saved file shows, and never their contents', (t) => {
+  const p = project(t, {
+    'app/a.ts': '', 'app/unread.js': 'secret', 'app/listed/x.css': '', 'app/empty/y': '', 'app/seen/b.ts': '',
+    'node_modules/dep/index.js': '',
+  });
+  p.fs.readFile(p.at('app/a.ts'));
+  p.fs.readFile(p.at('app/seen/b.ts'));
+  assert.equal(p.fs.fileExists(p.at('app/unread.js')), true);
+  assert.equal(p.fs.fileExists(p.at('app/a.ts')), true);
+  assert.equal(p.fs.fileExists(p.at('app/none.js')), false);
+  assert.equal(p.fs.directoryExists(p.at('app/seen')), true);
+  assert.equal(p.fs.directoryExists(p.at('app/empty')), true);
+  assert.equal(p.fs.directoryExists(p.dir), true);
+  p.fs.getAccessibleEntries(p.at('app/listed'));
+  assert.equal(p.snapshot.contents().projectPath, '.');
+  assert.deepEqual(p.snapshot.contents().unreadFiles, ['listed/x.css', 'unread.js']);
+  assert.deepEqual(p.snapshot.contents().unreadFolders, ['empty', 'listed']);
+  // A path outside the folder of the saved files moves the base folder.
+  p.fs.fileExists(p.at('node_modules/dep/index.js'));
+  p.fs.directoryExists(p.at('node_modules/dep'));
+  const { projectPath, unreadFiles, unreadFolders } = p.snapshot.contents();
+  assert.equal(projectPath, 'app');
+  assert.deepEqual(unreadFiles, ['app/listed/x.css', 'app/unread.js', 'node_modules/dep/index.js']);
+  assert.deepEqual(unreadFolders, ['app/empty', 'app/listed', 'node_modules/dep']);
+});
+
+test('finds a link that changed and an unread path that disappeared', (t) => {
+  const changes: ((p: ReturnType<typeof project>) => void)[] = [
+    (p) => { rmSync(p.at('app/node_modules/dep')); p.link('app/node_modules/dep', '../B'); },
+    (p) => rmSync(p.at('app/node_modules/dep')),
+    (p) => rmSync(p.at('app/unread.js')),
+    (p) => { rmSync(p.at('app/unread.js')); mkdirSync(p.at('app/unread.js')); },
+    (p) => rmSync(p.at('app/folder'), { recursive: true }),
+    (p) => rmSync(p.at('app/listed/x.css')),
+  ];
+  for (const change of changes) {
+    const p = project(t, { 'app/A/i.d.ts': '', 'app/B/i.d.ts': '', 'app/unread.js': '', 'app/folder/f': '', 'app/listed/x.css': '' });
+    p.link('app/node_modules/dep', '../A');
+    p.fs.realpath(p.at('app/node_modules/dep'));
+    p.fs.readFile(p.at('app/A/i.d.ts'));
+    p.fs.fileExists(p.at('app/unread.js'));
+    p.fs.directoryExists(p.at('app/folder'));
+    p.fs.getAccessibleEntries(p.at('app/listed'));
+    p.snapshot.verifyUnchanged();
+    change(p);
+    assert.throws(() => p.snapshot.verifyUnchanged(), reason('SOURCE_CHANGED'));
+  }
+});
+
+test('reports an earlier failure when it verifies', (t) => {
+  const p = project(t, { 'app/a.ts': Buffer.from([0xff]) });
+  p.fs.readFile(p.at('app/a.ts'));
+  assert.throws(() => p.snapshot.verifyUnchanged(), reason('INVALID_PROJECT'));
+});
+
+test('refuses a sibling folder whose name starts like the project folder', (t) => {
+  const p = project(t, { 'app2/x.ts': '' });
+  assert.equal(p.fs.fileExists(p.at('app2/x.ts')), false);
+  assert.equal(p.fs.readFile(p.at('app2/x.ts')), undefined);
+  assert.deepEqual(p.snapshot.refusedPaths(), [p.at('app2/x.ts')]);
+});
+
+test('counts a named pipe as missing, so no read can block', (t) => {
+  const p = project(t, {});
+  execFileSync('/usr/bin/mkfifo', [p.at('app/pipe.ts')]);
+  // These come first: reading a pipe would hang the test instead of failing it.
+  assert.equal(p.fs.fileExists(p.at('app/pipe.ts')), false);
+  assert.deepEqual(p.fs.getAccessibleEntries(p.at('app')), { files: [], directories: [], symlinks: [] });
+  assert.equal(p.fs.readFile(p.at('app/pipe.ts')), undefined);
+});
+
+test('the base folder holds the target of a recorded link', (t) => {
+  const p = project(t, { 'app/a.ts': '', 'node_modules/.store/dep/index.d.ts': '' });
+  p.link('app/node_modules/dep', '../../node_modules/.store/dep');
+  p.fs.readFile(p.at('app/a.ts'));
+  p.fs.realpath(p.at('app/node_modules/dep'));
+  const { projectPath, links } = p.snapshot.contents();
+  assert.equal(projectPath, 'app');
+  assert.deepEqual(links, [{ path: 'app/node_modules/dep', target: 'node_modules/.store/dep' }]);
+});
+
+test('records no link that starts or ends in the compiler library', (t) => {
+  const p = project(t, { 'app/a.ts': '', 'lib/lib.d.ts': '' });
+  p.link('lib/out.d.ts', '../app/a.ts');
+  p.link('app/in.d.ts', '../lib/lib.d.ts');
+  const snapshot = new SourceSnapshot(p.at('app'), p.at('lib'));
+  const fs = snapshot.callbacks as typeof p.fs;
+  fs.readFile(p.at('app/a.ts'));
+  assert.equal(fs.realpath(p.at('lib/out.d.ts')), p.at('app/a.ts'));
+  assert.equal(fs.realpath(p.at('app/in.d.ts')), p.at('lib/lib.d.ts'));
+  assert.deepEqual(snapshot.contents().links, []);
+  assert.equal(snapshot.contents().projectPath, '.');
+});
+
+test('a file that disappears while it is looked up does not make a callback throw', (t) => {
+  const p = project(t, { 'app/a.ts': '', 'app/lib/b.ts': '' });
+  const gone = () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); };
+  patch(t, 'lstatSync', gone);
+  assert.deepEqual(p.fs.getAccessibleEntries(p.at('app')), { files: ['a.ts'], directories: ['lib'], symlinks: [] });
+  patch(t, 'statSync', gone);
+  assert.equal(p.fs.fileExists(p.at('app/lib/b.ts')), false);
+  assert.equal(p.fs.readFile(p.at('app/lib/b.ts')), undefined);
+  p.snapshot.check();
+});
+
+// Callbacks that know only what contents() returns, as "reproduce" will.
+function replay(base: string, saved: ReturnType<SourceSnapshot['contents']>) {
+  const at = (path: string) => join(base, path);
+  const files = new Map(saved.files.map((file) => [at(file.path), file.bytes]));
+  const links = new Map(saved.links.map((link) => [at(link.path), at(link.target)]));
+  const present = new Set([...files.keys(), ...saved.unreadFiles.map(at)]);
+  const folders = new Set(saved.unreadFolders.map(at));
+  for (const path of [...present, ...folders, ...links.keys(), ...links.values()]) {
+    for (let folder = dirname(path); !folders.has(folder) && folder !== dirname(folder); folder = dirname(folder)) folders.add(folder);
+  }
+  const lib = (path: string) => path === LIB || path.startsWith(LIB + '/');
+  const unread = new Set(saved.unreadFiles.map(at));
+  const unreadReads: string[] = [];
+  const callbacks = {
+    readFile: (path: string) => {
+      if (unread.has(path)) unreadReads.push(path);
+      return lib(path) ? readFileSync(path, 'utf8') : files.get(path)?.toString().replace(/^\uFEFF/, '');
+    },
+    fileExists: (path: string) => (lib(path) ? fs.existsSync(path) : present.has(path)),
+    directoryExists: (path: string) => folders.has(path) || path === LIB,
+    getAccessibleEntries: (path: string) => {
+      const names = (paths: Set<string>) => [...paths].filter((p) => p !== path && dirname(p) === path).map((p) => basename(p)).sort();
+      const entries = { files: names(present), directories: names(folders) };
+      return { ...entries, symlinks: [...entries.files, ...entries.directories].filter((name) => links.has(join(path, name))) };
+    },
+    realpath: (path: string) => links.get(path) ?? path,
+    stat: serverFS.fakeStat,
+    writeFile: serverFS.noop,
+    removeFile: serverFS.noop,
+  };
+  return { callbacks: callbacks as FileSystemCallbacks, unreadReads };
+}
+
+test('the saved paths give the compiler the same result again', async (t) => {
+  const p = project(t, {
+    'app/package.json': '{"type":"module"}',
+    'app/tsconfig.json': config({}),
+    'app/src/main.ts': 'import "./setup.js";\nimport raw from "raw";\nimport { two } from "dep";\nexport const x = [raw, two];\n',
+    'app/src/setup.js': 'globalThis.ready = true;\n',
+    'app/node_modules/raw/package.json': '{"name":"raw","type":"module","main":"index.js"}',
+    'app/node_modules/raw/index.js': 'export default 1n;\n',
+    'app/packages/dep/package.json': '{"name":"dep","types":"index.d.ts"}',
+    'app/packages/dep/index.d.ts': 'export declare const two: bigint;\n',
+    'app/src/z/x.ts': 'export const z = 1n;\n',
+  });
+  p.link('app/node_modules/dep', '../packages/dep');
+  p.link('app/src/b', 'z');
+  const diagnostics = async (fileSystem: FileSystemCallbacks) => {
+    const api = new API({ cwd: p.at('app'), runExternalCode: false, fs: fileSystem });
+    try {
+      const program = (await api.createSnapshot({ openProjects: [p.at('app/tsconfig.json')] })).getProjects()[0]!.program;
+      const all = [...(await program.getProgramDiagnostics()), ...(await program.getSemanticDiagnostics())];
+      return all.map((d) => [d.code, d.fileName, d.pos, d.text]);
+    } finally {
+      await api.close();
+    }
+  };
+  const first = await diagnostics(p.snapshot.callbacks);
+  assert.deepEqual(first.map((d) => d[0]), [7016]);
+  const saved = p.snapshot.contents();
+  // The base folder can lie above the temporary folder, for example when ~/node_modules exists.
+  const base = resolve(p.at('app'), ...saved.projectPath.split('/').map((part) => (part === '.' ? '.' : '..')));
+  rmSync(p.at('app'), { recursive: true });
+  const again = replay(base, saved);
+  assert.deepEqual(await diagnostics(again.callbacks), first);
+  assert.deepEqual(again.unreadReads, []);
+});
+
+test('refuses a line feed in any path it would record', (t) => {
+  const uses: [string, (p: ReturnType<typeof project>) => void][] = [
+    ['saved file', (p) => p.fs.readFile(p.at('app/a\nb.ts'))],
+    ['unread file', (p) => p.fs.fileExists(p.at('app/a\nb.ts'))],
+    ['unread folder', (p) => p.fs.directoryExists(p.at('app/a\nb'))],
+    ['listed name', (p) => p.fs.getAccessibleEntries(p.at('app'))],
+    ['link', (p) => p.fs.realpath(p.at('app/l\nk'))],
+    ['link target', (p) => p.fs.realpath(p.at('app/clean'))],
+  ];
+  for (const [name, use] of uses) {
+    const p = project(t, { 'app/a\nb.ts': '', 'app/a\nb/c': '', 'app/t.ts': '' });
+    p.link('app/l\nk', 't.ts');
+    p.link('app/clean', 'a\nb.ts');
+    p.snapshot.check();
+    use(p);
+    assert.throws(() => p.snapshot.check(), reason('INVALID_PROJECT'), name);
+    assert.throws(() => p.snapshot.verifyUnchanged(), reason('INVALID_PROJECT'), name);
+  }
+});
+
+test('refuses a line feed in the project path only when the path is recorded', (t) => {
+  const p = project(t, { 'package.json': '{}', 'x\ny/a.ts': '' });
+  const snapshot = new SourceSnapshot(p.at('x\ny'), LIB);
+  const fs = snapshot.callbacks as typeof p.fs;
+  fs.readFile(p.at('x\ny/a.ts'));
+  // The base folder is the project folder, so its own name is in no recorded path.
+  snapshot.check();
+  fs.readFile(p.at('package.json'));
+  assert.throws(() => snapshot.check(), reason('INVALID_PROJECT'));
+});
+
+test('a link to a parent folder shows no more than the parent folder itself does', (t) => {
+  const p = project(t, { 'package.json': '{}', 'node_modules/n/index.js': '', 'private-client-name/x': '', 'passwords.txt': '', 'app/a.ts': '' });
+  p.link('app/up', '../..');
+  p.link('app/direct', '..');
+  p.link('app/node_modules/out', '../..');
+  const allowed = { files: ['package.json'], directories: ['node_modules'], symlinks: [] };
+  assert.deepEqual(p.fs.getAccessibleEntries(p.at('app/direct')), allowed);
+  assert.deepEqual(p.fs.getAccessibleEntries(p.at('app/node_modules/out')), allowed);
+  // Two levels up is the parent of this project's temporary folder.
+  const above = p.fs.getAccessibleEntries(p.at('app/up'));
+  assert.ok([...above.files, ...above.directories].every((name) => name === 'package.json' || name === 'node_modules'));
+  assert.deepEqual(p.snapshot.refusedPaths(), []);
+  const { files, links, unreadFiles, unreadFolders } = p.snapshot.contents();
+  const recorded = [...files.map((f) => f.path), ...links.flatMap((l) => [l.path, l.target]), ...unreadFiles, ...unreadFolders];
+  assert.deepEqual(recorded.filter((path) => /private-client-name|passwords/.test(path)), []);
+});
+
+test('keeps the first real path answer and reports a later different one', (t) => {
+  const p = project(t, { 'app/A/i': '', 'app/B/i': '' });
+  p.link('app/l', 'A');
+  const relink = (target: string) => { rmSync(p.at('app/l')); p.link('app/l', target); };
+  assert.equal(p.fs.realpath(p.at('app/l')), p.at('app/A'));
+  assert.equal(p.fs.realpath(p.at('app/l')), p.at('app/A'));
+  p.snapshot.check();
+  relink('B');
+  assert.equal(p.fs.realpath(p.at('app/l')), p.at('app/A'));
+  relink('A');
+  assert.deepEqual(p.snapshot.contents().links, [{ path: 'l', target: 'A' }]);
+  assert.throws(() => p.snapshot.verifyUnchanged(), reason('SOURCE_CHANGED'));
+});
+
+test('reports a path that was its own real path and became a link', (t) => {
+  const p = project(t, { 'app/a': '', 'app/b': '' });
+  assert.equal(p.fs.realpath(p.at('app/a')), p.at('app/a'));
+  rmSync(p.at('app/a'));
+  p.link('app/a', 'b');
+  assert.throws(() => p.snapshot.verifyUnchanged(), reason('SOURCE_CHANGED'));
+});
+
+test('keeps the first existence answer and reports a later different one', (t) => {
+  const asks: ((p: ReturnType<typeof project>) => void)[] = [
+    (p) => assert.equal(p.fs.directoryExists(p.at('app/x')), false),
+    (p) => assert.equal(p.fs.fileExists(p.at('app/x')), true),
+    (p) => p.fs.getAccessibleEntries(p.at('app')),
+  ];
+  for (const ask of asks) {
+    const p = project(t, { 'app/x': '' });
+    assert.equal(p.fs.fileExists(p.at('app/x')), true);
+    // Asking for the other kind is not a different answer.
+    assert.equal(p.fs.directoryExists(p.at('app/x')), false);
+    p.snapshot.check();
+    rmSync(p.at('app/x'));
+    mkdirSync(p.at('app/x'));
+    ask(p);
+    rmSync(p.at('app/x'), { recursive: true });
+    p.write('app/x', '');
+    assert.deepEqual(p.snapshot.contents().unreadFiles, ['x']);
+    assert.throws(() => p.snapshot.verifyUnchanged(), reason('SOURCE_CHANGED'));
+  }
+});
+
+test('does not load a file that is over the limit', (t) => {
+  const p = project(t, { 'app/big.ts': '' });
+  truncateSync(p.at('app/big.ts'), 64 * 1024 * 1024 + 1);
+  let reads = 0;
+  patch(t, 'readFileSync', () => { reads += 1; return Buffer.alloc(0); });
+  assert.equal(p.fs.readFile(p.at('app/big.ts')), undefined);
+  assert.throws(() => p.snapshot.check(), reason('INPUT_TOO_LARGE'));
+  assert.equal(reads, 0);
+});
+
+test('opens a project given through a link', (t) => {
+  const p = project(t, { 'app/a.ts': 'A' });
+  p.link('alias', 'app');
+  const snapshot = new SourceSnapshot(p.at('alias'), LIB);
+  assert.equal(snapshot.root, p.at('app'));
+  assert.equal((snapshot.callbacks as typeof p.fs).readFile(p.at('app/a.ts')), 'A');
+});
+
+test('reading a folder gives nothing and is no failure', (t) => {
+  const p = project(t, { 'app/dir/a.ts': '' });
+  assert.equal(p.fs.readFile(p.at('app/dir')), undefined);
+  p.snapshot.check();
+});
+
+test('records no existing path of the compiler library', (t) => {
+  const p = project(t, {});
+  assert.equal(p.fs.directoryExists(LIB), true);
+  assert.equal(p.fs.fileExists(join(LIB, 'lib.es5.d.ts')), true);
+  const { projectPath, unreadFiles, unreadFolders } = p.snapshot.contents();
+  assert.deepEqual([projectPath, unreadFiles, unreadFolders], ['.', [], []]);
+});
+
+test('reads a library folder that is given through a link, under both paths', (t) => {
+  const p = project(t, { 'lib/lib.d.ts': 'L' });
+  p.link('linked-lib', 'lib');
+  const snapshot = new SourceSnapshot(p.at('app'), p.at('linked-lib'));
+  const fs = snapshot.callbacks as typeof p.fs;
+  assert.equal(fs.readFile(p.at('linked-lib/lib.d.ts')), 'L');
+  assert.equal(fs.readFile(p.at('lib/lib.d.ts')), 'L');
+  assert.deepEqual(snapshot.contents().files, []);
 });
