@@ -97,6 +97,7 @@ test("a result for another program or one that cannot be assigned is inconsisten
     main("verification_failure", [error("postcondition.violated", 2, { start: null, end: null, member: null })]),
     main("verification_failure", [error("postcondition.violated", 2, { end: { line: 2, column: 10 } })]),
     main("verification_failure", [error("postcondition.violated", 2, { member: "m_g" })]),
+    main("verification_failure", [rejected, error("postcondition.violated", 2, { member: "m_g" })]),
     stopped("success"),
     stopped("verification_failure"),
     { run: { ...run("success"), outcome: "timeout" as const }, members: MEMBERS },
@@ -149,6 +150,9 @@ test("the known input must agree with the precondition run", () => {
     { nonVacuity: { ...unknown, method: "candidate" as const }, precondition: notShown },
     { nonVacuity: { ...known, method: "odd" as "user" } },
     { rules: [] },
+    // Not a list of values: no input.
+    ...[null, "", false, 0].map((witness) => ({ nonVacuity: { ...known, witness: witness as never } })),
+    { nonVacuity: { ...known, status: "odd" as "unknown" } },
   ] as Partial<Facts>[]) {
     // A contradiction is a tool failure also where the status would not be PROVED.
     const also = "rules" in extra ? [extra] : [extra, { ...extra, main: main("verification_failure", [rejected]) }, { ...extra, main: main("timeout") }];

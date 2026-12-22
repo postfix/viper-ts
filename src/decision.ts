@@ -163,7 +163,7 @@ export function decide(facts: Facts): Decision {
   const { method, status, witness } = nonVacuity;
   const agrees = status === "unknown"
     ? method === "none" && (precondition?.kind === "not_shown" || precondition?.kind === "limit")
-    : status === "witness_found" && witness !== undefined &&
+    : status === "witness_found" && Array.isArray(witness) &&
       (method === "silicon" ? precondition?.kind === "not_shown" : (method === "user" || method === "candidate") && !precondition);
   if (!agrees) return disagree("The known input does not agree with the precondition run");
   const { run } = facts.main!;
