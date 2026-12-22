@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { runRunner, type RunnerRun } from '../../src/backend/runner.ts';
+import type { FunctionIr } from '../../src/lower/ir.ts';
+import { emitPrecondition, emitProgram } from '../../src/silver/emit.ts';
+import { judgeProof, preconditionErrors } from '../../src/silver/obligations.ts';
+import { lower, type Example } from '../unit/fixtures/lowered.ts';
+import { hostTools, temporaryFolder } from './helpers/tools.ts';
+
+const folder = temporaryFolder();
+const LIMIT = { timeout: 900_000 };
+
+const ABS = 'return x < 0n ? -x : x;';
+const GUARDED = 'if (b === 0n) { return 0n; }\n  return a / b;';
+
+// name, function body and contract. A function takes the parameters in PARAMETERS.
+const CASES: [string, string, string, Omit<Example, 'symbol'>][] = [
+  ['abs', 'x: bigint', ABS, { ensures: ['result >= 0n', 'result === x || result === -x'] }],
+  ['abs_false', 'x: bigint', ABS, { ensures: ['result >= 0n', '((result > 0n))'] }],
+  ['guarded', 'a: bigint, b: bigint', GUARDED, { ensures: ['b === 0n || result === a / b', 'b !== 0n || result === 0n'] }],
+  ['guarded_false', 'a: bigint, b: bigint', GUARDED, { ensures: ['b !== 0n || result === 1n'] }],
+  ['unguarded', 'a: bigint, b: bigint', 'return a % b;', { ensures: ['result === result'] }],
+  ['in_clause', 'a: bigint, b: bigint', 'return a;', { ensures: ['result === a / b'] }],
+  ['in_requires', 'a: bigint, b: bigint', 'return a;', { requires: ['a % b === 0n'], ensures: ['result === a'] }],
+  // Silicon must name the whole clause, not the part of it that fails.
+  ['conjunct', 'x: bigint', 'return x;', { ensures: ['result === x && result > 0n', 'x > 0n ? result > 0n && x > 1n : true'] }],
+  ['shadow_false', 'x: bigint', 'let r = x; { let r = 5n; } return r;', { ensures: ['result === 5n'] }],
+  ['assigned_false', 'x: bigint', 'x = x + 1n; return x;', { ensures: ['result === x'] }],
+  ['assigned', 'x: bigint', 'x = x + 1n; return x;', { ensures: ['result === old(x) + 1n'] }],
+  ['early_false', 'x: bigint', 'if (x > 0n) { return 1n; } return 0n;', { ensures: ['result === 0n'] }],
+  // A division wherever an expression can stand.
+  ['in_condition', 'a: bigint, b: bigint', 'if (a / b > 0n) { return 1n; } return 0n;', { ensures: ['result >= 0n'] }],
+  ['in_branch', 'a: bigint, b: bigint', 'return a > 0n ? a / b : 0n;', { ensures: ['result === result'] }],
+  ['right_of_and', 'a: bigint, b: bigint', 'const p = a > 0n && a % b === 0n; return p ? 1n : 0n;',
+    { ensures: ['result >= 0n'] }],
+  ['nested', 'a: bigint, b: bigint', 'return b === 0n ? 0n : a / (a / b);', { ensures: ['result === result'] }],
+  ['guarded_everywhere', 'a: bigint, b: bigint',
+    'if (b !== 0n && a / b > 0n) { return b === 0n ? a % b : a / b; } return b === 0n || a % b === 0n ? 0n : 1n;',
+    { requires: ['b === 0n || a / b === a / b'], ensures: ['b === 0n ? true : result >= 0n'] }],
+  ['late_false', 'x: bigint', 'if (x > 0n) { return 1n; } return 0n;', { ensures: ['result === 1n'] }],
+];
+
+const lowered = lower(
+  CASES.map(([name, parameters, body]) => `export function ${name}(${parameters}): bigint {\n  ${body}\n}`).join('\n'),
+  CASES.map(([symbol, , , contract]) => ({ symbol, ...contract })),
+);
+const of = async (name: string) => (await lowered).find((fn) => fn.name === name)!;
+
+let files = 0;
+async function prove(text: string): Promise<RunnerRun> {
+  const programPath = join(folder, `p${files++}.vpr`);
+  writeFileSync(programPath, text);
+  return runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 600_000 });
+}
+
+// The obligations that Silicon rejected, each as its kind and clause.
+async function rejected(fn: FunctionIr): Promise<string[]> {
+  const { text, members, obligations } = emitProgram(fn);
+  const run = await prove(text);
+  const why = `${fn.name}: ${run.log}${JSON.stringify(run.result?.errors)}\n${text}`;
+  assert.ok(run.outcome === 'success' || run.outcome === 'verification_failure', why);
+  assert.deepEqual([...run.result!.checkedMembers].sort(), [...members].sort(), why);
+  const judged = judgeProof(obligations, run);
+  assert.deepEqual(judged.unmatched, [], why);
+  const found = judged.obligations.filter((o) => o.state === 'REJECTED');
+  assert.equal(run.outcome === 'success', found.length === 0, why);
+  if (run.outcome === 'success') assert.ok(judged.obligations.every((o) => o.state === 'PROVED'), why);
+  return found.map((o) => `${o.kind} ${o.clauseId ?? '-'}`);
+}
+
+const expect = (name: string, expected: string[]) =>
+  test(`${name}: ${expected.join(', ') || 'proved'}`, LIMIT, async () => assert.deepEqual(await rejected(await of(name)), expected));
+
+expect('abs', []);
+expect('abs_false', ['postcondition ensures[1]']);
+expect('guarded', []);
+expect('guarded_false', ['postcondition ensures[0]']);
+expect('unguarded', ['source_division -']);
+expect('in_clause', ['contract_division ensures[0]']);
+expect('in_requires', ['contract_division requires[0]']);
+expect('conjunct', ['postcondition ensures[0]', 'postcondition ensures[1]']);
+expect('shadow_false', ['postcondition ensures[0]']);
+expect('assigned_false', ['postcondition ensures[0]']);
+expect('assigned', []);
+expect('early_false', ['postcondition ensures[0]']);
+expect('late_false', ['postcondition ensures[0]']);
+expect('in_condition', ['source_division -']);
+expect('in_branch', ['source_division -']);
+expect('right_of_and', ['source_division -']);
+expect('nested', ['source_division -']);
+expect('guarded_everywhere', []);
+
+test('the precondition program is proved only when no input satisfies the preconditions', LIMIT, async () => {
+  const [impossible, divides] = await lower(
+    'function f(x: bigint): bigint { return x; } function g(x: bigint): bigint { return x; }',
+    [{ symbol: 'f', requires: ['x > 0n', 'x < 0n'] }, { symbol: 'g', requires: ['1n / x === 0n'] }]);
+  const none = await prove(emitPrecondition(impossible!).text);
+  assert.equal(none.outcome, 'success', none.log.toString());
+  assert.deepEqual(none.result!.checkedMembers, ['m_f']);
+  const some = await prove(emitPrecondition(divides!).text);
+  assert.equal(some.outcome, 'verification_failure', some.log.toString());
+  assert.deepEqual(preconditionErrors(some.result!.errors), []);
+  // Witnesses come from this: the parameter's name in the program.
+  assert.ok(some.result!.errors.some((e) => e.counterexample?.['v0_x'] !== undefined), JSON.stringify(some.result!.errors));
+});
