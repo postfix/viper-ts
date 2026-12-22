@@ -545,7 +545,7 @@ The precondition program for a target has one method with the same name, paramet
 
 These rules apply to the options that the 7.1 API reports, after `extends`. The API leaves out options that are not written. Such an option has the default of the pinned compiler version. The defaults of 7.1.2 meet all rules below, so an option that is not written is accepted.
 
-The project must have `strict: true`, no `noCheck`, a compile target of ES2020 or later, and `module` set to `es2020`, `es2022`, `esnext` or `preserve`. `node16`, `node18`, `node20` and `nodenext` are accepted only for an `.mts` file, or for a `.ts` file whose nearest `package.json` has `"type": "module"`. A `.cts` file is always refused.
+The project must have `strict: true`, no `noCheck`, a compile target of ES2020 or later, and `module` set to `es2020`, `es2022`, `esnext` or `preserve`. `node16`, `node18`, `node20` and `nodenext` are accepted only for an `.mts` file, or for a `.ts` file whose nearest `package.json` has `"type": "module"`. A `.cts` file is always refused. So is a file inside a `node_modules` folder whose nearest `package.json` has `"type": "commonjs"`, because 7.1.2 then writes CommonJS also under `esnext` and `preserve`. A path in the contract can be a link inside the project: the rules for the kind of file apply to the name in the contract and to the name that the compiler uses.
 
 These API calls must return no diagnostic of category error:
 
@@ -557,6 +557,8 @@ These API calls must return no diagnostic of category error:
 A project can list `contentMappers` in `tsconfig.json`, which are programs that TypeScript starts. In a trial with 7.1.2, such a program ran on the host when `runExternalCode` was `true`. With `false`, it did not run, and `getProgramDiagnostics` returned error 18068. Viper-TS always sets `false`, so such a project gives `INVALID_PROJECT`.
 
 The program of a project reports no semantic errors for the files of a project that it references. A test with 7.1.2 found the error only after opening the referenced project itself. So Viper-TS also opens every project reached through `references`, directly or indirectly, and applies the option rules and the calls above to each one. An error in any of them ends the run with the same reason code as an error in the main project.
+
+When a referenced project lists the target's file, the target is judged and compiled with that project's options and types, also when the main project lists the file too, as it does with the default `include`. When several referenced projects list it, the target is refused with `UNSUPPORTED_COMPILER_OPTIONS`, because the types in it can differ between them.
 
 `getDeclarationDiagnostics` and `getSuggestionDiagnostics` are not used, because they do not affect the function's behavior.
 
