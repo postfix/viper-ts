@@ -147,16 +147,18 @@ export interface Installed {
 const PLATFORM_PACKAGE = "@typescript/typescript-linux-x64";
 
 // The TypeScript packages that this process itself loads, and the Node that runs it.
-export function installedPrograms(): Installed {
-  // The rules of import, which do not search NODE_PATH.
+// Only tests pass `from`: every caller in the program uses its own location.
+export function installedPrograms(from: string | URL = import.meta.url): Installed {
+  // The rules of import, which do not search NODE_PATH. The real path, as TypeScript
+  // searches for its platform package from the real folder of its own.
   const find = (from: string | URL, name: string) => {
     try {
-      return findPackageJSON(name, from) ?? "/nonexistent/package.json";
+      return realpathSync(findPackageJSON(name, from)!);
     } catch {
       return "/nonexistent/package.json";
     }
   };
-  const typescript = find(import.meta.url, "typescript");
+  const typescript = find(from, "typescript");
   return {
     typescript: dirname(typescript),
     typescriptPlatform: dirname(find(pathToFileURL(typescript), PLATFORM_PACKAGE)),
