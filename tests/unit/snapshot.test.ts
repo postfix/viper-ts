@@ -1078,6 +1078,17 @@ test('counts as refused: a pipe asked by name, a name that is not UTF-8, a passi
   assert.deepEqual(faulty.snapshot.refusedPaths(), [faulty.at('app/a.ts')]);
 });
 
+test('refuses a listed name that may stand for two files or folders', (t) => {
+  const p = project(t, { 'app/d/\uFFFD.d.ts': '', 'app/e/\uFFFD/f.ts': '' });
+  // Listed as the same text as the name beside it, so only one of the two would be seen.
+  writeFileSync(Buffer.concat([Buffer.from(p.at('app/d/')), Buffer.from([0xff]), Buffer.from('.d.ts')]), '');
+  mkdirSync(Buffer.concat([Buffer.from(p.at('app/e/')), Buffer.from([0xff])]));
+  for (const folder of ['app/d', 'app/e']) {
+    assert.deepEqual(p.fs.getAccessibleEntries(p.at(folder)), { files: [], directories: [], symlinks: [] }, folder);
+  }
+  assert.deepEqual(p.snapshot.refusedPaths(), [p.at('app/d/\uFFFD.d.ts'), p.at('app/e/\uFFFD')]);
+});
+
 test('the kernel decides whether a path exists', (t) => {
   const p = project(t, { 'app/end/f.ts': '', 'app/dir/x.ts': '' });
   // Two chains of 30 links: realpath resolves the whole path, the kernel stops at 40 links.

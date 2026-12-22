@@ -507,13 +507,15 @@ export class SourceSnapshot {
       }
       for (const name of names) {
         const child = join(path, name);
-        if (extension(child) === undefined && this.#leadsToFileOutside(child)) continue;
-        const kind = this.#answer(this.#told, child, this.#lookup(child, false)?.directory);
-        if (kind === undefined) {
-          // A name that is not valid UTF-8 comes back with this mark, and then nothing opens it.
-          if (name.includes('\uFFFD')) this.#refuse(child);
+        // A name that is not valid UTF-8 comes back with this mark. Another name of the folder may
+        // read the same, and then one of the two would be left out without a word.
+        if (name.includes('\uFFFD')) {
+          this.#refuse(child);
           continue;
         }
+        if (extension(child) === undefined && this.#leadsToFileOutside(child)) continue;
+        const kind = this.#answer(this.#told, child, this.#lookup(child, false)?.directory);
+        if (kind === undefined) continue;
         (kind ? directories : files).push(name);
         try {
           if (this.#from(child).isLink(child)) symlinks.push(name);
