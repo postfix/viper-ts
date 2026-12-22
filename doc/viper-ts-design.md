@@ -455,7 +455,7 @@ For a false contract with 10 statements, the default reported the same error 1,0
 
 Targets run one after another. There is no limit for the whole run; a caller that needs one stops the process.
 
-**Interruption.** On SIGINT or SIGTERM, every command stops its child processes, removes the running container by name, deletes its temporary and staging folders, prints no JSON, writes no bundle, and exits with 130 or 143. Each cleanup step may take 10 seconds. After that the next one starts, so a step that hangs cannot keep the process alive. This needs a main thread that is never blocked, so Viper-TS uses the asynchronous clients of TypeScript and Node. In a trial with TypeScript 7.1.2 and a large file, the synchronous client ignored SIGTERM until the analysis had finished. With the asynchronous client the handler ran at once, and no compiler process remained.
+**Interruption.** On SIGINT or SIGTERM, every command stops its child processes, removes the running container by name, deletes its temporary and staging folders, prints no JSON, writes no bundle, and exits with 130 or 143. Each cleanup step may take 30 seconds. After that the next one starts, so a step that hangs cannot keep the process alive. On a busy machine, removing a container took longer than 10 seconds. If it takes longer than 30, the time limit inside the container still ends it. This needs a main thread that is never blocked, so Viper-TS uses the asynchronous clients of TypeScript and Node. In a trial with TypeScript 7.1.2 and a large file, the synchronous client ignored SIGTERM until the analysis had finished. With the asynchronous client the handler ran at once, and no compiler process remained.
 
 After SIGKILL Viper-TS cannot clean up, so two other rules limit what remains:
 
