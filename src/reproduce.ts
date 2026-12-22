@@ -124,8 +124,15 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   differ("resource_limit", limit);
   differ("program", !same(old("program.vpr"), now("program.vpr")) || !same(old("precondition.vpr"), now("precondition.vpr")));
   differ("receipt", !isDeepStrictEqual(a.target, b.target) || !isDeepStrictEqual(a.claim, b.claim));
-  // No time limit makes the one of these from the other, and the sender chooses the recorded limit.
+  // The sender chooses the recorded time limit, so what the repeat shows without regard to time is compared
+  // also here: no limit makes PROVED from VIOLATION, the recorded witness is tried first in every run, and
+  // a replay that ran to its end does not depend on the proof.
+  // The recorded witness is tried first. When it is found again, how it was found the first time does not matter.
+  const known = a.nonVacuity?.status === "witness_found" && b.nonVacuity?.status === "witness_found" &&
+    isDeepStrictEqual(a.nonVacuity.witness, b.nonVacuity.witness);
   differ("status", [a.status, b.status].sort().join() === "PROVED,VIOLATION");
+  differ("receipt", a.nonVacuity?.status === "witness_found" && !known);
+  differ("receipt", a.replay?.status === "violation_found" && b.replay?.status === "no_violation_found");
   if (limit) return order(found);
 
   differ("status", !replay && a.status !== b.status);
@@ -137,9 +144,6 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   const messages = ({ diagnostics }: TargetResult) => spans(diagnostics).filter((span) => !replay || span !== null);
   differ("receipt", !isDeepStrictEqual(messages(a), messages(b)) || !isDeepStrictEqual(backendOf(a.backend, ranOut), backendOf(b.backend, ranOut)));
 
-  // The recorded witness is tried first. When it is found again, how it was found the first time does not matter.
-  const known = a.nonVacuity?.status === "witness_found" && b.nonVacuity?.status === "witness_found" &&
-    isDeepStrictEqual(a.nonVacuity.witness, b.nonVacuity.witness);
   differ("receipt", !known && !isDeepStrictEqual(a.nonVacuity, b.nonVacuity));
   if (!replay) {
     const bare = (status: TargetResult["replay"]) => (status && lacking(status.status) ? { status: "lacking" } : status);

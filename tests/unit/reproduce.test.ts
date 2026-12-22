@@ -277,9 +277,9 @@ test("an honest bundle whose proof ran out in both runs, in either way, has no f
   };
   for (const [a, b] of [[true, false], [false, true], [true, true]]) assert.deepEqual(await found(main(a!), main(b!)), [], `${a} ${b}`);
 
-  // A run whose program ran out has no witness from it: nonVacuity is unknown.
+  // A run that ran the program had no witness, and one that finished without an input has none either.
   const precondition = (outcome?: string) => (bundle: Bundle) => {
-    if (outcome !== "verification_failure") target(bundle).nonVacuity!.status = "unknown";
+    target(bundle).nonVacuity = { method: "none", status: "unknown", limitReached: false };
     bundle.files.set("targets/0/precondition.vpr", Buffer.from("p")).set("targets/0/precondition-log.txt", Buffer.from("log"));
     if (outcome) bundle.files.set("targets/0/precondition-result.json", json({ outcome }));
   };
@@ -363,6 +363,45 @@ test("a missing precondition result beside a witness does not make the target un
     }, impossible);
     assert.equal(resultOf(items).result, "mismatch", `${method} ${result} ${JSON.stringify(items)}`);
   }
+});
+
+// The sender chooses the time limit, so what the repeat shows without regard to time is still compared.
+test("a recorded witness that is not found again, and a recorded violation that replay does not find, stay", async () => {
+  const slow = (bundle: Bundle) => {
+    const of = target(bundle);
+    of.status = "INCONCLUSIVE";
+    of.reasonCode = "TIMEOUT";
+    of.backend!.decision = "timeout";
+  };
+  const forged = (bundle: Bundle) => { target(bundle).nonVacuity = { method: "silicon", status: "witness_found", witness: [{ type: "bigint", value: "7" }], limitReached: false }; };
+  // The witness fails here, and the precondition program or the main proof runs out.
+  const unknown = (bundle: Bundle) => { target(bundle).nonVacuity = { method: "none", status: "unknown", limitReached: false }; };
+  const precondition = (bundle: Bundle) => {
+    unknown(bundle);
+    bundle.files.set("targets/0/precondition.vpr", Buffer.from("p")).set("targets/0/precondition-log.txt", Buffer.from("log"));
+  };
+  for (const [name, repeated] of [["precondition", precondition], ["main proof", (b: Bundle) => { unknown(b); slow(b); }]] as const) {
+    const items = await found((bundle) => {
+      forged(bundle);
+      bundle.files.set("targets/0/precondition.vpr", Buffer.from("p")).set("targets/0/precondition-log.txt", Buffer.from("log"))
+        .set("targets/0/precondition-result.json", json({ outcome: "verification_failure" }));
+    }, repeated);
+    assert.equal(resultOf(items).result, "mismatch", `${name} ${JSON.stringify(items)}`);
+  }
+  // The honest witness is tried first and found again.
+  assert.deepEqual(await found(undefined, slow), [item(0, "resource_limit")]);
+
+  const violated = (bundle: Bundle) => {
+    rejected(bundle, violation);
+    target(bundle).status = "VIOLATION";
+    target(bundle).reasonCode = "POSTCONDITION_VIOLATED";
+  };
+  const late = (status: "no_violation_found" | "failed") => (bundle: Bundle) => {
+    rejected(bundle, { status });
+    slow(bundle);
+  };
+  assert.deepEqual(await found(violated, late("no_violation_found")), [item(0, "resource_limit"), item(0, "receipt")]);
+  assert.deepEqual(await found(violated, late("failed")), [item(0, "resource_limit")]);
 });
 
 test("the result: a difference of this computer alone is undecided", () => {
