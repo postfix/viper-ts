@@ -69,9 +69,9 @@ after(() => api.close());
 async function check(
   source: string,
   contract: { effects: unknown[]; invariants: unknown[] } = { effects: [], invariants: [] },
-  { files = {}, wrap = (fn: FunctionDeclaration) => fn, refusedPaths = [], asked = [] }: {
+  { files = {}, wrap = (fn: FunctionDeclaration) => fn, asked = [] }: {
     files?: Record<string, string>; wrap?: (fn: FunctionDeclaration) => FunctionDeclaration;
-    refusedPaths?: string[]; asked?: string[];
+    asked?: string[];
   } = {},
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'viper-ts-subset-')));
@@ -96,7 +96,7 @@ async function check(
         };
       },
     });
-    const found = await checkFunction(file, wrap(fn), spy, contract, refusedPaths);
+    const found = await checkFunction(file, wrap(fn), spy, contract);
     assert.deepEqual(asked.filter((name) => name !== 'getSymbolAtLocation' && name !== 'getAliasedSymbol'), [], source.slice(0, 200));
     return found;
   } finally {
@@ -488,35 +488,6 @@ for (const [name, [source, files]] of Object.entries(NOT_WRITTEN)) {
     assert.ok(found.rejections.some((r) => r.reasonCode === 'UNSUPPORTED_TYPE'), JSON.stringify(found.rejections).slice(0, 300));
   });
 }
-
-// A path that the compiler was not let read may have made it take another file for an alias's name.
-test('an alias is refused when any path was refused, and a keyword is not', LIMIT, async () => {
-  const refusedPaths = ['/shared/t.ts'];
-  const imported = { 'b.ts': 'export type T = bigint;' };
-  for (const [source, files] of [
-    [`type T = bigint;\n${uses('T')}`, {}],
-    [`type T = bigint;\n${uses('(T)')}`, {}],
-    [`import type { T } from './b';\n${uses('T')}`, imported],
-    [`type T = bigint;\nexport function f(x: bigint): bigint { const y: T = x; return y; }`, {}],
-    [`type T = bigint;\nexport function f(x: bigint): T { return x; }`, {}],
-  ] as const) {
-    assert.deepEqual((await check(source, undefined, { files })).rejections, [], source);
-    const found = await check(source, undefined, { files, refusedPaths });
-    assert.equal(found.reasonCode, 'UNSUPPORTED_TYPE', source);
-    assert.ok(found.rejections.every((r) => r.message.includes('/shared/t.ts')), source);
-  }
-  for (const type of ['bigint', '((boolean))']) {
-    assert.deepEqual((await check(uses(type), undefined, { refusedPaths })).rejections, [], type);
-  }
-});
-
-test('the message names the first refused paths and counts the others', LIMIT, async () => {
-  const refusedPaths = Array.from({ length: 1000 }, (_, i) => `/outside/${i}.ts`);
-  const source = 'type T = bigint;\nexport function f(x: T): bigint { return x; }';
-  const { rejections } = await check(source, undefined, { refusedPaths });
-  assert.equal(rejections.length, 1);
-  assert.match(rejections[0]!.message, /\/outside\/0\.ts, \/outside\/1\.ts, \/outside\/2\.ts and 997 more$/);
-});
 
 // `uses` parameters of type T, where T is imported and reaches the keyword through `chain` aliases.
 const manyUses = (uses: number, last = 'bigint', chain = 50) => ({

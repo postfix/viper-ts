@@ -40,8 +40,6 @@ const MAX_DEPTH = 200;
 const MAX_FUNCTION_LENGTH = 262_144;
 // Design "Types": how many type aliases in a row are followed.
 const MAX_ALIASES = 100;
-// How many refused paths a message names.
-const SHOWN_PATHS = 3;
 // Design limit "Rejections listed for one target": a receipt could not hold hundreds of thousands.
 const MAX_REJECTIONS = 100;
 
@@ -326,7 +324,7 @@ type Known = Map<Symbol['id'], Written | undefined>;
 
 // Read from the syntax and the symbols only: asked for a type, the compiler's client would convert the
 // text of a literal type on the main thread.
-async function writtenType(node: TypeNode, checker: Checker, known: Known): Promise<Written | undefined> {
+async function writtenType(node: TypeNode, checker: Checker, known: Known): Promise<ValueType | undefined> {
   // The names passed on the way, each of which gets the answer.
   const passed: Symbol['id'][] = [];
   let end: Written | undefined;
@@ -364,13 +362,11 @@ async function writtenType(node: TypeNode, checker: Checker, known: Known): Prom
   }
   const aliases = passed.length + (end?.aliases ?? 0);
   passed.forEach((id, i) => known.set(id, end && { type: end.type, aliases: aliases - i }));
-  return end && aliases <= MAX_ALIASES ? { type: end.type, aliases } : undefined;
+  return aliases <= MAX_ALIASES ? end?.type : undefined;
 }
 
 export async function checkFunction(
   file: SourceFile, fn: FunctionDeclaration, checker: Checker, contract: { effects: unknown[]; invariants: unknown[] },
-  /** Every path that the compiler was not let read or list. It has no default, so that no caller forgets it. */
-  refusedPaths: readonly string[],
 ): Promise<FunctionCheck> {
   // `check` is the position in the design's order of checks: the first that fails gives the reason.
   const found: (Rejection & { check: number })[] = [];
@@ -389,15 +385,9 @@ export async function checkFunction(
     rejectName: reject(2, 'UNSUPPORTED_SYNTAX'),
     rejectType: reject(3, 'UNSUPPORTED_TYPE'),
     typeOf: async (node) => {
-      const written = await writtenType(node, checker, known);
-      if (!written) walk.rejectType(node, 'the type must be bigint or boolean, or an alias of one');
-      // The compiler takes such a path for missing and can silently choose another file for the name.
-      else if (written.aliases > 0 && refusedPaths.length > 0) {
-        const more = refusedPaths.length - SHOWN_PATHS;
-        walk.rejectType(node, `an alias is not accepted when a path was not read: ${
-          refusedPaths.slice(0, SHOWN_PATHS).join(', ')}${more > 0 ? ` and ${more} more` : ''}`);
-      } else return written.type;
-      return undefined;
+      const type = await writtenType(node, checker, known);
+      if (!type) walk.rejectType(node, 'the type must be bigint or boolean, or an alias of one');
+      return type;
     },
     used: new Set(),
   };
