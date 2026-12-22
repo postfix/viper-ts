@@ -39,6 +39,8 @@ const stopped = (outcome: Outcome) => ({ run: { ...run(outcome), result: null, f
 
 const known: NonVacuity = { method: "candidate", status: "witness_found", witness: [{ type: "bigint", value: "0" }], limitReached: false };
 const unknown: NonVacuity = { method: "none", status: "unknown", limitReached: true };
+// The witness search found nothing, and the precondition program did not show that no input exists.
+const unsettled = (): Partial<Facts> => ({ nonVacuity: unknown, precondition: pre("verification_failure", [error("assert.failed", 7)]) });
 const impossible: NonVacuity = { method: "silicon", status: "impossible", limitReached: false };
 
 const identity = { image: `docker.io/library/node@sha256:${"a".repeat(64)}`, moduleSha256: "b".repeat(64) };
@@ -68,7 +70,7 @@ test("row 7: PROVED needs a complete success", () => {
 });
 
 test("row 1: a tool failure wins over every later row", () => {
-  const all = { nonVacuity: unknown, replay: broke };
+  const all = { ...unsettled(), replay: broke };
   const got = decide(facts({ main: main("internal_error"), ...all }));
   is(got, "TOOL_ERROR", "RUNNER_FAILED");
   assert.deepEqual(states(got), ["UNKNOWN", "UNKNOWN"]);
@@ -131,6 +133,29 @@ test("a contradiction about the preconditions is never PROVED", () => {
   }
 });
 
+test("the known input must agree with the precondition run", () => {
+  const notShown = pre("verification_failure", [error("assert.failed", 7)]);
+  const silicon: NonVacuity = { ...known, method: "silicon" };
+  const user: NonVacuity = { ...known, method: "user" };
+  is(decide(facts({ nonVacuity: silicon, precondition: notShown })), "PROVED", null);
+  is(decide(facts({ nonVacuity: user })), "PROVED", null);
+  for (const extra of [
+    { nonVacuity: silicon },
+    ...[silicon, user, known].flatMap((nonVacuity) =>
+      (["timeout", "out_of_memory"] as const).map((outcome) => ({ nonVacuity, precondition: pre(outcome) }))),
+    { nonVacuity: user, precondition: notShown },
+    { nonVacuity: known, precondition: notShown },
+    { nonVacuity: unknown },
+    { nonVacuity: { ...unknown, method: "candidate" as const }, precondition: notShown },
+    { nonVacuity: { ...known, method: "odd" as "user" } },
+    { rules: [] },
+  ] as Partial<Facts>[]) {
+    // A contradiction is a tool failure also where the status would not be PROVED.
+    const also = "rules" in extra ? [extra] : [extra, { ...extra, main: main("verification_failure", [rejected]) }, { ...extra, main: main("timeout") }];
+    for (const each of also) is(decide(facts(each)), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  }
+});
+
 test("the precondition program", () => {
   assert.equal(readPrecondition(pre("success")).kind, "impossible");
   const counterexample = { v0_x: "1" };
@@ -153,7 +178,7 @@ test("the precondition program", () => {
 });
 
 test("row 3: a violation found by replay", () => {
-  const all = { nonVacuity: unknown, main: main("verification_failure", [rejected]) };
+  const all = { ...unsettled(), main: main("verification_failure", [rejected]) };
   is(decide(facts({ ...all, replay: broke })), "VIOLATION", "POSTCONDITION_VIOLATED");
   is(decide(facts({ ...all, replay: divided })), "VIOLATION", "RUNTIME_ERROR");
   is(decide(facts({ main: main("timeout"), replay: broke })), "VIOLATION", "POSTCONDITION_VIOLATED");
@@ -170,6 +195,14 @@ test("an incomplete or contradictory violation is inconsistent", () => {
     { ...broke, clauseId: null },
     { ...broke, clauseId: "ensures[7]" },
     { ...divided, clauseId: "ensures[0]" },
+    // Node's own limits and other errors are failed inputs, not violations.
+    { ...divided, concreteOutcome: { threw: { name: "RangeError", message: "Maximum BigInt size exceeded" } } },
+    { ...divided, concreteOutcome: { threw: { name: "TypeError", message: "Division by zero" } } },
+    { ...divided, concreteOutcome: { threw: { name: "RangeError", message: "Division by zero " } } },
+    { ...divided, concreteOutcome: { threw: { name: "RangeError", message: "Division by zero" }, returned: { type: "bigint", value: "0" } } as never },
+    { ...broke, concreteOutcome: { returned: { type: "other" } } as never },
+    { ...broke, concreteOutcome: { returned: undefined } as never },
+    { ...broke, concreteOutcome: {} as never },
   ]) {
     is(decide(facts({ main: failed, replay })), "TOOL_ERROR", "RESULT_INCONSISTENT");
   }
@@ -180,7 +213,7 @@ test("an incomplete or contradictory violation is inconsistent", () => {
 });
 
 test("row 4: rejected obligations", () => {
-  const got = decide(facts({ main: main("verification_failure", [rejected, rejected]), nonVacuity: unknown }));
+  const got = decide(facts({ main: main("verification_failure", [rejected, rejected]), ...unsettled() }));
   is(got, "NOT_PROVED", "OBLIGATION_REJECTED");
   assert.deepEqual(states(got), ["REJECTED", "UNKNOWN"]);
   is(decide(facts({ main: main("verification_failure", [error("application.precondition", 5)]) })), "NOT_PROVED", "OBLIGATION_REJECTED");
@@ -194,7 +227,7 @@ test("row 4: rejected obligations", () => {
 });
 
 test("row 5: the proof ran out of time or memory", () => {
-  const got = decide(facts({ main: main("timeout", [error("timeout", 1, { start: null, end: null, member: null })]), nonVacuity: unknown }));
+  const got = decide(facts({ main: main("timeout", [error("timeout", 1, { start: null, end: null, member: null })]), ...unsettled() }));
   is(got, "INCONCLUSIVE", "TIMEOUT");
   assert.deepEqual(states(got), ["UNKNOWN", "UNKNOWN"]);
   is(decide(facts({ main: stopped("timeout"), replay: { status: "failed" } })), "INCONCLUSIVE", "TIMEOUT");
@@ -202,7 +235,8 @@ test("row 5: the proof ran out of time or memory", () => {
 });
 
 test("row 6: no input is known", () => {
-  is(decide(facts({ nonVacuity: unknown })), "INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN");
+  is(decide(facts(unsettled())), "INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN");
+  is(decide(facts({ precondition: pre("out_of_memory"), nonVacuity: unknown })), "INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN");
   is(decide(facts({ precondition: pre("timeout"), nonVacuity: unknown })), "INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN");
 });
 
@@ -267,7 +301,7 @@ test("every decision can be written to a receipt", () => {
   const cases: Partial<Facts>[] = [
     { main: failed }, { main: failed, replay: broke }, { main: failed, replay: divided },
     { main: failed, replay: { status: "unavailable" } }, { main: main("timeout") }, { main: stopped("out_of_memory") },
-    { nonVacuity: unknown }, { main: main("internal_error") }, { main: main("success", [], ["m_f"]) },
+    unsettled(), { main: main("internal_error") }, { main: main("success", [], ["m_f"]) },
     { precondition: pre("success"), nonVacuity: impossible, main: undefined },
     { precondition: pre("internal_error"), nonVacuity: unknown, main: undefined },
     { main: failed, obligations: [POST, CLAUSE], replay: { status: "failed" } },
@@ -300,5 +334,41 @@ test("every decision can be written to a receipt", () => {
     const problem = validateReceipt(receipt);
     // An empty toolchain is all that these cases may lack.
     assert.ok(problem === null || problem.includes("toolchain"), `case ${i} ${status} ${reasonCode}: ${problem}`);
+  }
+});
+
+// 1-4: each part of the position counts, and every obligation at it is rejected.
+test("an error must have the whole position of an obligation", () => {
+  const off = (part: Partial<RunnerError>) => main("verification_failure", [error("postcondition.violated", 2, part)]);
+  for (const part of [
+    { start: { line: 1, column: 3 } }, { start: { line: 2, column: 4 } }, { end: { line: 3, column: 9 } },
+  ]) {
+    is(decide(facts({ main: off(part) })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  }
+  is(decide(facts({ main: off({ member: null }) })), "NOT_PROVED", "OBLIGATION_REJECTED");
+  const twice = [POST, { ...POST, id: "postcondition:1", clauseId: "ensures[1]" }];
+  assert.deepEqual(states(readMainProof(off({}), twice)), ["REJECTED", "REJECTED"]);
+  // Two divisions on one line.
+  const beside = { ...SRC, id: "source_division:1", viperSpan: { startLine: 5, startColumn: 12, endLine: 5, endColumn: 20 } };
+  const got = readMainProof(main("verification_failure", [error("application.precondition", 5)]), [SRC, beside]);
+  assert.deepEqual(states(got), ["REJECTED", "UNKNOWN"]);
+});
+
+test("a precondition program without members says nothing", () => {
+  const got = readPrecondition({ run: run("success", [], []), members: [] });
+  assert.equal(got.kind, "tool_error");
+});
+
+test("a run target whose status does not fit its reason code is an internal error", () => {
+  const proved = { status: "PROVED" as const, reasonCode: null };
+  for (const target of [
+    { status: "odd" as Status, reasonCode: null },
+    { status: "PROVED" as const, reasonCode: "TIMEOUT" as const },
+    { status: "TOOL_ERROR" as const, reasonCode: null },
+    { status: undefined as unknown as Status, reasonCode: "odd" as ReasonCode },
+    { status: "odd" as Status, reasonCode: "odd" as ReasonCode },
+  ]) {
+    is(runDecision([proved, target]), "TOOL_ERROR", "INTERNAL_ERROR");
+    is(runDecision([target]), "TOOL_ERROR", "INTERNAL_ERROR");
   }
 });

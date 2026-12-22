@@ -1,7 +1,9 @@
 // The status of a target (design "How a status is chosen"). The last guard against a false PROVED:
 // PROVED needs every part to be there and to agree with the others; anything else is a tool failure.
 import type { Outcome, RunnerError, RunnerRun } from "./backend/runner.ts";
+import { isDivisionByZero } from "./evaluate.ts";
 import { exitCode, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type Status } from "./evidence/receipt.ts";
+import { judgeProof, preconditionErrors } from "./silver/obligations.ts";
 
 const STATUSES: Record<ReasonCode, Status> = {
   RUNTIME_ERROR: "VIOLATION", POSTCONDITION_VIOLATED: "VIOLATION",
@@ -29,6 +31,10 @@ const because = (reasonCode: ReasonCode | null): Outcomes => ({ status: statusOf
 // The run's status and reason, from the targets (design "Exit codes"). A run without a target has proved nothing.
 export function runDecision(targets: readonly Outcomes[]): Outcomes {
   if (targets.length === 0) return because("INTERNAL_ERROR");
+  // Every status of the receipt has an exit code, and each reason code has one status.
+  if (targets.some(({ status, reasonCode }) => exitCode(status) === undefined || status !== statusOf(reasonCode))) {
+    return because("INTERNAL_ERROR");
+  }
   const worst = targets.reduce((a, b) => (exitCode(b.status) > exitCode(a.status) ? b : a));
   return { status: worst.status, reasonCode: worst.reasonCode };
 }
@@ -77,19 +83,12 @@ export function readPrecondition(program: ProgramRun): Precondition {
   if (outcome === "timeout" || outcome === "out_of_memory") return { kind: "limit", limit: outcome };
   if (outcome === "success") return { kind: "impossible" };
   const { errors } = result!;
-  const other = errors.find(({ kind }) => kind !== "assert.failed" && kind !== "application.precondition");
+  const [other] = preconditionErrors(errors);
   if (other !== undefined) return { kind: "tool_error", ...inconsistent(`Unexpected error in the precondition program: ${other.kind}`) };
   return { kind: "not_shown", counterexamples: counterexamplesOf(errors) };
 }
 
 export type UnjudgedObligation = Omit<Obligation, "state">;
-
-// The error reports the position of the obligation itself, and its kind must fit the obligation's.
-function matches({ kind, start, end }: RunnerError, obligation: UnjudgedObligation): boolean {
-  const fits = obligation.kind === "postcondition" ? kind === "postcondition.violated" : kind === "application.precondition";
-  const { startLine, startColumn, endLine, endColumn } = obligation.viperSpan;
-  return fits && start?.line === startLine && start.column === startColumn && end?.line === endLine && end.column === endColumn;
-}
 
 export interface MainProof {
   obligations: Obligation[];
@@ -100,22 +99,20 @@ export interface MainProof {
 }
 
 export function readMainProof(program: ProgramRun, obligations: readonly UnjudgedObligation[]): MainProof {
-  let failure = unusable(program);
+  const unfit = unusable(program);
   const { outcome, result } = program.run;
   const errors = outcome === "verification_failure" ? (result?.errors ?? []) : [];
-  const rejected = new Set<UnjudgedObligation>();
-  for (const error of errors) {
-    const own = error.member === null || program.members.includes(error.member);
-    const found = own ? obligations.filter((obligation) => matches(error, obligation)) : [];
-    for (const obligation of found) rejected.add(obligation);
-    if (found.length === 0) failure ??= inconsistent(`The error ${error.kind} belongs to no obligation`);
-  }
-  const state = (obligation: UnjudgedObligation) =>
-    outcome === "success" ? "PROVED" : rejected.has(obligation) ? "REJECTED" : "UNKNOWN";
+  // obligations.ts matches by position. An error of a member that the program does not have matches nothing.
+  const own = ({ member }: RunnerError) => member === null || program.members.includes(member);
+  const judged = judgeProof(obligations.map((obligation) => ({ ...obligation, state: "NOT_RUN" })),
+    { outcome, result: result && { ...result, errors: errors.filter(own) } });
+  const stray = errors.find((error) => !own(error) || judged.unmatched.includes(error));
+  const failure = unfit ?? (stray ? inconsistent(`The error ${stray.kind} belongs to no obligation`) : null);
+  const rejected = judged.obligations.some(({ state }) => state === "REJECTED");
   return {
-    obligations: obligations.map((obligation) => ({ ...obligation, state: state(obligation) })),
+    obligations: judged.obligations,
     failure,
-    replayDue: failure === null && (rejected.size > 0 || outcome === "timeout" || outcome === "out_of_memory"),
+    replayDue: failure === null && (rejected || outcome === "timeout" || outcome === "out_of_memory"),
     counterexamples: counterexamplesOf(errors),
   };
 }
@@ -161,13 +158,25 @@ export function decide(facts: Facts): Decision {
     return agreed && !main && !replay ? end("VACUOUS_CONTRACT") : disagree("The parts disagree about the preconditions");
   }
   if (!main) return disagree("There is no main proof");
+  // Silicon's input needs a precondition run that ended without a proof of impossibility. The other
+  // inputs are found before that program, so then it never ran. Without an input it ran and proved nothing.
+  const { method, status, witness } = nonVacuity;
+  const agrees = status === "unknown"
+    ? method === "none" && (precondition?.kind === "not_shown" || precondition?.kind === "limit")
+    : status === "witness_found" && witness !== undefined &&
+      (method === "silicon" ? precondition?.kind === "not_shown" : (method === "user" || method === "candidate") && !precondition);
+  if (!agrees) return disagree("The known input does not agree with the precondition run");
   const { run } = facts.main!;
 
   if (replay?.status === "violation_found") {
     const { witness, concreteOutcome, clauseId, executionIdentity } = replay;
-    const complete = main.replayDue && witness && concreteOutcome && executionIdentity;
-    if (complete && "threw" in concreteOutcome && clauseId === null) return end("RUNTIME_ERROR");
-    if (complete && "returned" in concreteOutcome && facts.postconditions.includes(clauseId!)) return end("POSTCONDITION_VIOLATED");
+    // Exactly one of the two, as the harness writes it.
+    const complete = main.replayDue && witness && executionIdentity && concreteOutcome && Object.keys(concreteOutcome).length === 1;
+    if (complete && "threw" in concreteOutcome && isDivisionByZero(concreteOutcome.threw) && clauseId === null) {
+      return end("RUNTIME_ERROR");
+    }
+    if (complete && "returned" in concreteOutcome && ["bigint", "boolean"].includes(concreteOutcome.returned?.type) &&
+      facts.postconditions.includes(clauseId!)) return end("POSTCONDITION_VIOLATED");
     return disagree("The replayed violation is incomplete or contradicts the proof");
   }
   const refused = obligations.filter((obligation) => obligation.state === "REJECTED");
@@ -179,15 +188,15 @@ export function decide(facts: Facts): Decision {
   if (limit) return end(limit);
   if (nonVacuity.status === "unknown") return end("PRECONDITION_INHABITATION_UNKNOWN");
 
-  if (nonVacuity.status !== "witness_found" || !nonVacuity.witness || nonVacuity.method === "none") {
-    return disagree("The known input is incomplete");
-  }
   if (!facts.main!.members.includes(facts.method)) return disagree("The program does not have the target's method");
   const postconditions = obligations.filter(({ kind }) => kind === "postcondition").map(({ clauseId }) => clauseId);
   if (JSON.stringify(postconditions.sort()) !== JSON.stringify([...facts.postconditions].sort())) {
     return disagree("The obligations are not one for each ensures clause");
   }
-  if (!facts.rules.every((rule) => facts.enabledRules.has(rule))) return disagree("The program uses a rule that is not enabled");
+  // Every function has at least a `return`, so an empty list is a missing one.
+  if (facts.rules.length === 0 || !facts.rules.every((rule) => facts.enabledRules.has(rule))) {
+    return disagree("The program uses no rule, or one that is not enabled");
+  }
   if (run.outcome !== "success" || (replay && replay.status !== "not_needed")) return disagree("The parts do not add up to a proof");
   return end(null);
 }
