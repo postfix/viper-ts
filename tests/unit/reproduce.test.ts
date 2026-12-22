@@ -179,8 +179,6 @@ test("each changed, added or missing file is a difference", async () => {
     [drop("targets/0/log.txt"), item(0, "receipt")],
     [set("targets/0/replay.json", "{}"), item(0, "receipt")],
     [set("targets/0/precondition-log.txt", "log"), item(0, "receipt")],
-    [set("targets/0/extra.txt", "x"), item(null, "bundle")],
-    [set("extra.json", "{}"), item(null, "bundle")],
     [set("contracts.json", "{}"), item(null, "receipt")],
     [set("witnesses.json", "{}"), item(null, "receipt")],
     [set("toolchain.json", JSON.stringify({ schemaVersion: 1, viperTs: "9" })), item(null, "bundle")],

@@ -391,6 +391,7 @@ test("PROVED needs the files of every target, and the receipt must match them", 
     "lists itself": (r) => r.artifacts.push(artifact("receipt.json")),
     "media type": (r) => (r.artifacts[0].mediaType = "text/plain"),
     "files of no target": (r) => r.artifacts.push(artifact("targets/1/log.txt")),
+    "does not name": (r) => r.artifacts.push(artifact("targets/0/extra.txt")),
   };
   for (const [why, edit] of Object.entries(edits)) refused(change(proved, edit), why);
 

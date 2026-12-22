@@ -168,18 +168,19 @@ function checkSpans(diagnostics: Diagnostic[]): string | null {
   return diagnostics.some(({ span }) => span !== null && reversed(span)) ? "a span ends before it starts" : null;
 }
 
+// The files that a bundle may hold (design "Bundle"). Another one could make a statement that nobody checks.
+const NAMED = /^((contracts|toolchain|witnesses|links)\.json|source\/[\s\S]*\.saved|targets\/(0|[1-9][0-9]*)\/((program|precondition)\.vpr|(obligations|runner-result|precondition-result|replay)\.json|(precondition-)?log\.txt))$/;
+
 function checkArtifacts(receipt: Receipt, hashes: Map<string, string>): string | null {
   if (hashes.size !== receipt.artifacts.length) return "an artifact is listed twice";
   const source: { path: string; sha256: string }[] = [];
   for (const { relativePath, sha256, mediaType } of receipt.artifacts) {
     if (relativePath === "receipt.json") return "receipt.json cannot list itself";
+    if (!NAMED.test(relativePath)) return `a file that the design does not name: ${relativePath}`;
     if (mediaType !== (relativePath.endsWith(".json") ? "application/json" : "text/plain")) return `wrong media type: ${relativePath}`;
-    const target = /^targets\/(0|[1-9][0-9]*)\//.exec(relativePath);
-    if (relativePath.startsWith("targets/") && !(target !== null && Number(target[1]) < receipt.targets.length)) {
-      return `a file of no target: ${relativePath}`;
-    }
+    const target = /^targets\/([0-9]+)\//.exec(relativePath);
+    if (target !== null && Number(target[1]) >= receipt.targets.length) return `a file of no target: ${relativePath}`;
     if (relativePath.startsWith("source/")) {
-      if (!relativePath.endsWith(".saved")) return `not a saved source file: ${relativePath}`;
       source.push({ path: relativePath.slice("source/".length, -".saved".length), sha256 });
     }
   }

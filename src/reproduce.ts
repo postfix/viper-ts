@@ -46,13 +46,6 @@ function read<T>(bytes: Buffer | undefined, check: (value: unknown) => string | 
   }
 }
 
-const TARGET_FILES = new Set([
-  "program.vpr", "obligations.json", "log.txt", "runner-result.json", "replay.json",
-  "precondition.vpr", "precondition-result.json", "precondition-log.txt",
-]);
-// The files of the whole run. Those that the run reads are copied unchanged.
-const RUN_FILES = new Set(["contracts.json", "witnesses.json", "toolchain.json"]);
-
 const same = (a: Buffer | undefined, b: Buffer | undefined) => (a === undefined ? b === undefined : b !== undefined && a.equals(b));
 const spans = (diagnostics: Diagnostic[]) => diagnostics.map(({ span }) => span);
 // A refused path says what the first computer had beside the project. The bundle does not hold it,
@@ -173,10 +166,6 @@ export async function differences(recorded: Bundle, repeated: Bundle): Promise<D
   const run = new Set<Item>();
   const [a, b] = [recorded.receipt, repeated.receipt];
 
-  for (const path of recorded.files.keys()) {
-    const target = /^targets\/[0-9]+\/(.*)$/.exec(path);
-    if (target ? !TARGET_FILES.has(target[1]!) : !RUN_FILES.has(path)) run.add("bundle");
-  }
   // toolchain.json is the receipt's toolchain once more.
   if (!isDeepStrictEqual(read(recorded.files.get("toolchain.json")), { schemaVersion: 1, ...a.toolchain })) run.add("bundle");
 

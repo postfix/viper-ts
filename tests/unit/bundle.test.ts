@@ -138,8 +138,8 @@ test("writeBundle writes nothing for a receipt that is not valid", async () => {
 test("a failure in the middle of writing leaves nothing", async () => {
   const parent = folder();
   const input = contents();
-  // The second file needs "a" to be a folder.
-  input.files.push({ path: "a", bytes: Buffer.from("x") }, { path: "a/b", bytes: Buffer.from("x") });
+  // The second file needs source/a.saved to be a folder.
+  input.source!.files.push(saved("a", "x"), saved("a.saved/b", "x"));
   await assert.rejects(writeBundle(join(parent, "run"), input), code("EVIDENCE_WRITE_FAILED"));
   assert.deepEqual(listing(parent), []);
 
@@ -154,7 +154,8 @@ function writer(out: string): string {
   return `
     import { writeBundle } from ${JSON.stringify(module)};
     const input = ${JSON.stringify({ ...contents(), files: [], source: undefined })};
-    for (let i = 0; i < 3000; i++) input.files.push({ path: "f" + i, bytes: new Uint8Array(1) });
+    const files = Array.from({ length: 3000 }, (_, i) => ({ path: "f" + i, bytes: new Uint8Array(1), sha256: ${JSON.stringify(sha256(new Uint8Array(1)))} }));
+    input.source = { projectPath: ".", files, links: [], unreadFiles: [], unreadFolders: [] };
     writeBundle(${JSON.stringify(out)}, input).finally(() => console.log("answered"));
   `;
 }
@@ -246,7 +247,7 @@ test("a target that appears during the write is left alone", async () => {
   const parent = folder();
   const out = join(parent, "run");
   const input = contents();
-  for (let i = 0; i < 500; i++) input.files.push({ path: `f${i}`, bytes: new Uint8Array(1) });
+  for (let i = 0; i < 500; i++) input.source!.files.push(saved(`f${i}`, "x"));
   const rejected = assert.rejects(writeBundle(out, input), code("OUTPUT_EXISTS"));
   await writing(parent);
   mkdirSync(out);
@@ -258,7 +259,7 @@ test("an existing target is reported before anything is written", async () => {
   const parent = folder();
   mkdirSync(join(parent, "run"));
   const input = contents();
-  input.files.push({ path: "a", bytes: Buffer.from("x") }, { path: "a/b", bytes: Buffer.from("x") });
+  input.source!.files.push(saved("a", "x"), saved("a.saved/b", "x"));
   await assert.rejects(writeBundle(join(parent, "run"), input), code("OUTPUT_EXISTS"));
 });
 
@@ -290,12 +291,18 @@ test("writeBundle compares what the snapshot says with the files and the receipt
 
 const MiB = 1024 * 1024;
 
+// Names that a bundle may hold, beside those of contents().
+const NAMES = [
+  "witnesses.json", "toolchain.json", ...["log.txt", "obligations.json", "runner-result.json", "replay.json",
+    "precondition.vpr", "precondition-result.json", "precondition-log.txt"].map((name) => `targets/0/${name}`),
+];
+
 test("writeBundle refuses a file or a total over the limit, and writes nothing", async () => {
   const large = new Uint8Array(64 * MiB);
   for (const bytes of [Array.from({ length: 9 }, () => large), [new Uint8Array(64 * MiB + 1)]]) {
     const parent = folder();
     const input = contents();
-    bytes.forEach((b, i) => input.files.push({ path: `big${i}`, bytes: b }));
+    bytes.forEach((b, i) => input.files.push({ path: NAMES[i]!, bytes: b }));
     await assert.rejects(writeBundle(join(parent, "run"), input), code("EVIDENCE_WRITE_FAILED"));
     assert.deepEqual(listing(parent), []);
   }
@@ -306,7 +313,7 @@ test("writeBundle counts receipt.json in the total", async () => {
   const parent = folder();
   const input = contents();
   // Exactly the limit without the receipt.
-  input.files = Array.from({ length: 8 }, (_, i) => ({ path: `big${i}`, bytes: large }));
+  input.files = NAMES.slice(0, 8).map((path) => ({ path, bytes: large }));
   delete input.source;
   await assert.rejects(writeBundle(join(parent, "run"), input), code("EVIDENCE_WRITE_FAILED"));
   assert.deepEqual(listing(parent), []);
@@ -359,6 +366,20 @@ test("readBundle refuses a wrong size or media type, and a folder without a list
   await writeBundle(out, contents());
   mkdirSync(join(out, "junk/deep"), { recursive: true });
   await assert.rejects(readBundle(out), code("bundle"));
+});
+
+test("a file that the design does not name is refused, also when the receipt lists it", async () => {
+  const names = ["extra.json", "report.txt", "targets/0/extra.txt", "targets/0/deep/log.txt", "sources/a.saved", "contracts.json.txt"];
+  for (const name of names) {
+    const out = join(folder(), "run");
+    const receipt = await writeBundle(out, contents());
+    mkdirSync(join(out, name, ".."), { recursive: true });
+    writeFileSync(join(out, name), "x");
+    const mediaType = name.endsWith(".json") ? "application/json" : "text/plain";
+    const artifacts = [...receipt.artifacts, { relativePath: name, sha256: sha256("x"), sizeBytes: 1, mediaType }];
+    writeFileSync(join(out, "receipt.json"), JSON.stringify({ ...receipt, artifacts }));
+    await assert.rejects(readBundle(out), (error: Error) => code("bundle")(error) && /does not name/.test(error.message), name);
+  }
 });
 
 test("readBundle returns what was written", async () => {
