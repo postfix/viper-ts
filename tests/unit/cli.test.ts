@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -530,4 +530,27 @@ test("a program that uses a rule that is not enabled is not PROVED", LIMIT, asyn
   project(s);
   const { value } = await output(VERIFY, s.env, root, s.dir);
   assert.deepEqual([value.status, value.reasonCode], ["TOOL_ERROR", "RESULT_INCONSISTENT"]);
+});
+
+test("a temporary folder that cannot be removed is named, and the result stays", LIMIT, async (t) => {
+  // Java leaves a folder with a file in the private folder of the command, above its own.
+  const java = JAVA + `const { mkdirSync, chmodSync } = require("node:fs");
+const kept = value("--input").replace(/\\/verify-[^/]+\\/.*$/, "/kept");
+mkdirSync(kept);
+writeFileSync(kept + "/file", "");
+chmodSync(kept, 0o555);
+`;
+  const s = setup(t, {}, java);
+  const root = program(s, {}, java);
+  project(s);
+  const kept = () => readdirSync(s.at("tmp")).map((name) => s.at(`tmp/${name}/kept`));
+  try {
+    const { exitCode, stdout, stderr } = await start(VERIFY, s.env, root, s.dir).ended;
+    const value = JSON.parse(stdout);
+    assert.deepEqual([exitCode, value.status, value.receipt], [0, "PROVED", s.at("out/receipt.json")], stderr);
+    assert.equal(JSON.parse(readFileSync(s.at("out/receipt.json"), "utf8")).status, "PROVED");
+    assert.ok(stderr.includes(s.at("tmp/viper-ts-")), stderr);
+  } finally {
+    for (const path of kept()) chmodSync(path, 0o755);
+  }
 });

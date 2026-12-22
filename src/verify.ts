@@ -3,7 +3,7 @@
 // file imports no module that reaches it. Those are loaded with analysis.ts, after requireTools.
 import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
@@ -14,7 +14,7 @@ import { exitCode, type Diagnostic, type Receipt, type ReasonCode, type Status, 
 import type { replayTarget } from "./evidence/replay.ts";
 import type { ProjectRecord } from "./frontend/project.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
-import { printStack } from "./terminal.ts";
+import { printStack, removeFolderOrName } from "./terminal.ts";
 import {
   checkContainerEngine, checkPlatform, checkTools, folderDigest, hostConfigPath, loadHostConfig, loadLockFile,
   requireTools, toolchainUsed, type ReplayReason, type ToolchainUsed,
@@ -97,7 +97,7 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
   let failure: Failure | undefined;
   let work: string | undefined;
   const removeWork = async () => {
-    if (work !== undefined) await rm(work, { recursive: true, force: true });
+    if (work !== undefined) removeFolderOrName(work);
   };
   // Before anything else, so that it runs after the cleanups of all that uses the folder.
   const forget = onInterrupt(removeWork);

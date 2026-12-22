@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -561,4 +561,28 @@ test("the receipt names what the compiler was not allowed to read", LIMIT, async
   const { receipt } = await run(s.options);
   assert.equal(receipt!.scope, "targets");
   assert.ok(receipt!.diagnostics.some(({ message }) => message.includes("elsewhere")), JSON.stringify(receipt!.diagnostics));
+});
+
+test("a work folder that cannot be removed is named, and the result stays", LIMIT, async (t) => {
+  const s = setup(t);
+  const runner = standIn();
+  let kept = "";
+  let stderr = "";
+  t.mock.method(process.stderr, "write", (text: string) => ((stderr += text), true));
+  try {
+    const result = await run({
+      ...s.options,
+      runner: async (input) => {
+        kept = join(input.workDir, "kept");
+        mkdirSync(kept);
+        writeFileSync(join(kept, "file"), "");
+        chmodSync(kept, 0o555);
+        return runner(input);
+      },
+    });
+    assert.deepEqual([result.output.status, result.receipt!.status], ["PROVED", "PROVED"]);
+    assert.ok(stderr.includes(dirname(kept)), stderr);
+  } finally {
+    chmodSync(kept, 0o755);
+  }
 });

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { probeReplay } from "./evidence/container.ts";
 import { interrupted, isInterrupted, onInterrupt, saveAndCleanEnvironment } from "./process.ts";
-import { escaped, printStack, TERMINAL } from "./terminal.ts";
+import { escaped, printStack, removeFolderOrName, TERMINAL } from "./terminal.ts";
 import { checkEnv, LOCK_PATH } from "./toolchain.ts";
 import type { VerifyOptions } from "./verify.ts";
 
@@ -24,7 +24,7 @@ async function finish(value: unknown, exitCode: number): Promise<void> {
 // The private folder of this run.
 let folder: string | undefined;
 const removeFolder = () => {
-  if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
+  if (folder !== undefined) removeFolderOrName(folder);
 };
 
 // The private folder, and the environment as it was before it was cleaned.
