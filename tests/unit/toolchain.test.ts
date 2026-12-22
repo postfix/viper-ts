@@ -1,0 +1,626 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { test, type TestContext } from "node:test";
+import { loadSchema } from "../../src/json.ts";
+import {
+  checkContainerEngine, checkEnv, checkPlatform, checkTools, containerEnvironment, hostConfigPath, installedPrograms,
+  loadHostConfig, loadLockFile, LOCK_PATH, requireTools, toolchainUsed,
+} from "../../src/toolchain.ts";
+import type { CheckEnvOptions, HostConfig, LockFile } from "../../src/toolchain.ts";
+
+// Stand-in tools: small files whose hashes are written here by hand or with the rule of the design.
+function folder(t: TestContext) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-toolchain-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const at = (path: string) => join(dir, path);
+  const write = (path: string, content: string, mode = 0o644) => {
+    mkdirSync(dirname(at(path)), { recursive: true });
+    writeFileSync(at(path), content, { mode });
+    return at(path);
+  };
+  return { dir, at, write };
+}
+
+const HEX = "0".repeat(64);
+const pin = { version: "1", sha256: HEX };
+const lockFile = () => ({
+  schemaVersion: 1,
+  platform: "linux-x64",
+  tools: { typescript: pin, node: pin, java: pin, z3: { ...pin, url: "https://example.invalid/z3" } },
+  sources: { silicon: "1".repeat(40), silver: "2".repeat(40) },
+  replayImage: `docker.io/library/node@sha256:${HEX}`,
+});
+const hostConfig = () => ({ schemaVersion: 1, javaPath: "/j/bin/java", runnerJarPath: "/r.jar", z3Path: "/z3" });
+
+const fails = (reasonCode: string) => ({ name: "ToolError", reasonCode });
+
+test("loadLockFile accepts a lock file without a runner entry", (t) => {
+  const f = folder(t);
+  assert.deepEqual(loadLockFile(f.write("lock.json", JSON.stringify(lockFile()))), lockFile());
+});
+
+test("loadLockFile refuses a missing, malformed, unknown-field or oversized file", (t) => {
+  const f = folder(t);
+  const bad = ["{", JSON.stringify({ ...lockFile(), extra: 1 }), JSON.stringify(lockFile()) + " ".repeat(1 << 20)];
+  for (const path of [f.at("none.json"), f.dir, ...bad.map((text, i) => f.write(`${i}.json`, text))]) {
+    assert.throws(() => loadLockFile(path), fails("INVALID_LOCK_FILE"), path);
+  }
+});
+
+test("loadHostConfig accepts the three tools with and without a container", (t) => {
+  const f = folder(t);
+  const full = { ...hostConfig(), containerPath: "/usr/bin/podman", containerEngine: "podman" };
+  for (const config of [hostConfig(), full]) {
+    assert.deepEqual(loadHostConfig(f.write("config.json", JSON.stringify(config))), config);
+  }
+});
+
+test("loadHostConfig refuses a configuration that breaks its format", (t) => {
+  const f = folder(t);
+  const { z3Path: _, ...noZ3 } = hostConfig();
+  const bad = [
+    noZ3,
+    { ...hostConfig(), schemaVersion: 2 },
+    { ...hostConfig(), javaPath: "bin/java" },
+    { ...hostConfig(), extra: true },
+    { ...hostConfig(), containerPath: "/usr/bin/podman" },
+    { ...hostConfig(), containerPath: "/usr/bin/nerdctl", containerEngine: "nerdctl" },
+  ];
+  for (const config of bad) {
+    const path = f.write("config.json", JSON.stringify(config));
+    assert.throws(() => loadHostConfig(path), fails("INVALID_HOST_CONFIG"), JSON.stringify(config));
+  }
+  assert.throws(() => loadHostConfig(f.at("none.json")), fails("INVALID_HOST_CONFIG"));
+});
+
+test("loadHostConfig refuses a tool path inside the verified project, also through a link", (t) => {
+  const f = folder(t);
+  f.write("app/bin/z3", "z3");
+  symlinkSync(f.at("app/bin/z3"), f.at("z3-link"));
+  symlinkSync(f.at("app"), f.at("app-link"));
+  const bad = [
+    { z3Path: f.at("app/bin/z3") },
+    { z3Path: f.at("z3-link") },
+    { runnerJarPath: f.at("app/missing.jar") },
+    { javaPath: f.at("app-link/bin/z3") },
+    { containerPath: f.at("app/podman"), containerEngine: "podman" },
+  ];
+  for (const fields of bad) {
+    const path = f.write("config.json", JSON.stringify({ ...hostConfig(), ...fields }));
+    for (const project of [f.at("app"), f.at("app-link")]) {
+      assert.throws(() => loadHostConfig(path, project), fails("INVALID_HOST_CONFIG"), JSON.stringify(fields));
+    }
+  }
+  const beside = f.write("config.json", JSON.stringify({ ...hostConfig(), z3Path: f.at("app-other/z3") }));
+  assert.equal(loadHostConfig(beside, f.at("app")).z3Path, f.at("app-other/z3"));
+});
+
+test("hostConfigPath uses XDG_CONFIG_HOME, else HOME, and refuses a relative folder", () => {
+  assert.equal(hostConfigPath({ XDG_CONFIG_HOME: "/x", HOME: "/h" }), "/x/viper-ts/config.json");
+  assert.equal(hostConfigPath({ HOME: "/h" }), "/h/.config/viper-ts/config.json");
+  for (const host of [{}, { XDG_CONFIG_HOME: "rel", HOME: "/h" }, { HOME: "rel" }]) {
+    assert.throws(() => hostConfigPath(host), fails("INVALID_HOST_CONFIG"));
+  }
+});
+
+const h = (text: string) => createHash("sha256").update(text).digest("hex");
+// The design's rule for several files, written out: the lines are given here in the byte order of the paths.
+const digest = (...files: [string, string][]) => h(files.map(([path, content]) => `${h(content)} ${path}\n`).join(""));
+
+// Stand-in installation: a Java folder, two TypeScript packages, and one file each for Node, Z3 and the runner.
+function installation(t: TestContext) {
+  const f = folder(t);
+  const config: HostConfig = {
+    schemaVersion: 1,
+    javaPath: f.write("jdk/bin/java", "java"),
+    runnerJarPath: f.write("runner.jar", "runner"),
+    z3Path: f.write("z3", "z3"),
+  };
+  f.write("jdk/B", "upper");
+  f.write("jdk/a.txt", "dot");
+  f.write("jdk/a/b", "slash");
+  f.write("jdk/lib/modules", "modules");
+  symlinkSync(f.write("outside", "outside"), f.at("jdk/link"));
+  symlinkSync(f.at("jdk/a"), f.at("jdk/linked-folder"));
+  f.write("nm/typescript/lib/x.js", "x");
+  f.write("nm/typescript/package.json", "p");
+  f.write("nm/@typescript/typescript-linux-x64/lib/tsc", "tsc");
+  const installed = {
+    typescript: f.at("nm/typescript"),
+    typescriptPlatform: f.at("nm/@typescript/typescript-linux-x64"),
+    node: f.write("node", "node"),
+  };
+  const lock: LockFile = {
+    ...(lockFile() as LockFile),
+    tools: {
+      typescript: {
+        version: "7.1.2",
+        sha256: digest(["@typescript/typescript-linux-x64/lib/tsc", "tsc"], ["typescript/lib/x.js", "x"], ["typescript/package.json", "p"]),
+      },
+      node: { version: "24.24.0", sha256: h("node") },
+      java: {
+        version: "21",
+        sha256: digest(
+          ["B", "upper"], ["a.txt", "dot"], ["a/b", "slash"], ["bin/java", "java"], ["lib/modules", "modules"],
+          ["link", `link:${f.at("outside")}`], ["linked-folder", `link:${f.at("jdk/a")}`],
+        ),
+      },
+      runner: { version: "0.1.0", sha256: h("runner"), url: "https://example.invalid/r" },
+      z3: { version: "4.13.3", sha256: h("z3"), url: "https://example.invalid/z3" },
+    },
+  };
+  return { ...f, config, installed, lock };
+}
+
+const states = async (s: ReturnType<typeof installation>) =>
+  Object.fromEntries((await checkTools(s.lock, s.config, s.installed)).map((tool) => [tool.name, tool.state]));
+const allOk = { typescript: "ok", node: "ok", java: "ok", runner: "ok", z3: "ok" };
+
+test("checkTools gets the locked hashes, with the version and the path to run", async (t) => {
+  const s = installation(t);
+  const tools = await checkTools(s.lock, s.config, s.installed);
+  assert.deepEqual(tools.map((tool) => tool.name), ["typescript", "node", "java", "runner", "z3"]);
+  for (const tool of tools) {
+    const pin = s.lock.tools[tool.name]!;
+    assert.deepEqual([tool.state, tool.version, tool.sha256], ["ok", pin.version, pin.sha256], tool.name);
+  }
+  assert.deepEqual(tools.map((tool) => tool.path), [undefined, s.installed.node, s.config.javaPath, s.config.runnerJarPath, s.config.z3Path]);
+  requireTools(tools);
+});
+
+test("checkTools follows a link to Java and gives the resolved path", async (t) => {
+  const s = installation(t);
+  symlinkSync(s.config.javaPath, s.at("java"));
+  const java = (await checkTools(s.lock, { ...s.config, javaPath: s.at("java") }, s.installed))[2]!;
+  assert.deepEqual([java.state, java.path], ["ok", s.config.javaPath]);
+});
+
+test("checkTools reports a changed, added or extra linked file as a mismatch with the found hash", async (t) => {
+  const s = installation(t);
+  s.write("z3", "other");
+  s.write("jdk/lib/added", "new");
+  symlinkSync(s.at("outside"), s.at("nm/typescript/lib/linked.js"));
+  const tools = await checkTools(s.lock, s.config, s.installed);
+  assert.deepEqual(tools.map((tool) => tool.state), ["mismatch", "ok", "mismatch", "ok", "mismatch"]);
+  assert.equal(tools[4]!.sha256, h("other"));
+  assert.throws(() => requireTools(tools), fails("TOOL_HASH_MISMATCH"));
+});
+
+test("checkTools reports a missing tool, also a runner without a lock entry", async (t) => {
+  const s = installation(t);
+  rmSync(s.config.z3Path);
+  rmSync(s.installed.typescriptPlatform, { recursive: true });
+  delete s.lock.tools.runner;
+  const tools = await checkTools(s.lock, { ...s.config, javaPath: s.at("none/bin/java") }, s.installed);
+  assert.deepEqual(tools.map((tool) => tool.state), ["missing", "ok", "missing", "missing", "missing"]);
+  assert.deepEqual(tools[3], { name: "runner", state: "missing" });
+  assert.deepEqual(tools[4], { name: "z3", state: "missing", version: "4.13.3" });
+  assert.throws(() => requireTools(tools), fails("TOOL_MISSING"));
+});
+
+test("checkTools reports a folder or a named pipe in place of a file as missing", async (t) => {
+  const s = installation(t);
+  execFileSync("mkfifo", [s.at("pipe")]);
+  assert.deepEqual(await states({ ...s, config: { ...s.config, z3Path: s.at("jdk"), runnerJarPath: s.at("pipe") } }),
+    { ...allOk, runner: "missing", z3: "missing" });
+});
+
+test("checkTools refuses a javaPath that is not <folder>/bin/java after links", async (t) => {
+  const s = installation(t);
+  for (const javaPath of [s.config.z3Path, s.write("jdk/java", "java"), s.write("jdk/bin/other", "java")]) {
+    await assert.rejects(checkTools(s.lock, { ...s.config, javaPath }, s.installed), fails("INVALID_HOST_CONFIG"));
+  }
+});
+
+const engine = (s: ReturnType<typeof installation>, output: string, name = "podman") => ({
+  containerPath: s.write("engine", `#!/bin/sh\necho "${output}"\n`, 0o755),
+  containerEngine: name as "podman" | "docker",
+});
+
+test("checkContainerEngine gives the name and version that the program reports", async (t) => {
+  const s = installation(t);
+  for (const [name, output, version] of [
+    ["podman", "podman version 5.4.2", "5.4.2"],
+    ["docker", "Docker version 28.1.1, build 4eba377", "28.1.1"],
+  ] as const) {
+    const config = { ...s.config, ...engine(s, output, name) };
+    assert.deepEqual(await checkContainerEngine(config, {}), { engine: { name, version, path: config.containerPath, env: {} } });
+  }
+});
+
+test("checkContainerEngine says why there is no usable engine", async (t) => {
+  const s = installation(t);
+  const reason = async (more: Partial<HostConfig>) => checkContainerEngine({ ...s.config, ...more }, {});
+  assert.deepEqual(await reason({}), { reason: "not_configured" });
+  assert.deepEqual(await reason({ containerPath: s.at("none"), containerEngine: "podman" }), { reason: "program_missing" });
+  assert.deepEqual(await reason(engine(s, "podman version 5.4.2", "docker")), { reason: "wrong_engine" });
+  assert.deepEqual(await reason(engine(s, "hello")), { reason: "wrong_engine" });
+  assert.deepEqual(await reason(engine(s, 'podman version 5"; exit 1; echo "')), { reason: "wrong_engine" });
+});
+
+test("containerEnvironment passes DOCKER_HOST to Docker only", async (t) => {
+  const host = { HOME: "/h", XDG_RUNTIME_DIR: "/run/u", DOCKER_HOST: "unix:///d", XDG_CONFIG_HOME: "/c" };
+  assert.deepEqual(containerEnvironment("podman", host), { HOME: "/h", XDG_RUNTIME_DIR: "/run/u" });
+  assert.deepEqual(containerEnvironment("docker", host), { HOME: "/h", XDG_RUNTIME_DIR: "/run/u", DOCKER_HOST: "unix:///d" });
+  assert.deepEqual(containerEnvironment("docker", {}), {});
+  const s = installation(t);
+  const config = { ...s.config, ...engine(s, "Docker version $DOCKER_HOST", "docker") };
+  assert.deepEqual(await checkContainerEngine(config, { DOCKER_HOST: "7" }), {
+    engine: { name: "docker", version: "7", path: config.containerPath, env: { DOCKER_HOST: "7" } },
+  });
+});
+
+function environment(t: TestContext) {
+  const s = installation(t);
+  const config = { ...s.config, ...engine(s, "podman version 5.4.2") };
+  const options = (more: Partial<CheckEnvOptions> = {}): CheckEnvOptions => ({
+    lockPath: s.write("lock.json", JSON.stringify(s.lock)),
+    host: { XDG_CONFIG_HOME: s.at("xdg") },
+    installed: s.installed,
+    probeReplay: async () => undefined,
+    platform: "linux-x64",
+    ...more,
+  });
+  s.write("xdg/viper-ts/config.json", JSON.stringify(config));
+  return { ...s, config, options };
+}
+
+const entry = (s: ReturnType<typeof installation>, name: "typescript" | "node" | "java" | "runner" | "z3") =>
+  ({ name, state: "ok", version: s.lock.tools[name]!.version, sha256: s.lock.tools[name]!.sha256 });
+
+test("checkEnv reports ready with exit code 0 and probes replay with the engine and image", async (t) => {
+  const s = environment(t);
+  const probed: unknown[] = [];
+  const result = await checkEnv(s.options({ probeReplay: async (...args) => void probed.push(args) }));
+  assert.deepEqual(result, {
+    exitCode: 0,
+    report: {
+      ready: true,
+      profile: "m1",
+      replay: "available",
+      tools: (["typescript", "node", "java", "runner", "z3"] as const).map((name) => entry(s, name)),
+    },
+  });
+  assert.deepEqual(probed, [[{ name: "podman", version: "5.4.2", path: s.config.containerPath, env: {} }, s.lock.replayImage]]);
+});
+
+test("checkEnv is not ready with exit code 3 when a proof tool is missing", async (t) => {
+  const s = environment(t);
+  rmSync(s.config.z3Path);
+  const { report, exitCode } = await checkEnv(s.options());
+  assert.equal(exitCode, 3);
+  assert.equal(report.ready, false);
+  assert.ok("tools" in report);
+  assert.deepEqual(report.tools[4], { name: "z3", state: "missing", version: "4.13.3" });
+});
+
+test("checkEnv stays ready when only the container is missing or fails", async (t) => {
+  const s = environment(t);
+  const cases: [Partial<CheckEnvOptions>, string][] = [
+    [{ probeReplay: async () => "image_missing" }, "image_missing"],
+    [{ probeReplay: async () => { throw new Error("broken"); } }, "test_run_failed"],
+    [{ configPath: s.write("no-container.json", JSON.stringify({ ...s.config, containerPath: undefined })) }, "not_configured"],
+  ];
+  for (const [more, replayReason] of cases) {
+    const { report, exitCode } = await checkEnv(s.options(more));
+    assert.deepEqual([exitCode, report.ready], [0, true], replayReason);
+    assert.ok("replay" in report);
+    assert.deepEqual([report.replay, report.replayReason], ["unavailable", replayReason]);
+  }
+});
+
+test("checkEnv refuses a program that is not the configured engine, without probing it", async (t) => {
+  const s = environment(t);
+  const other = s.write("other.json", JSON.stringify({ ...s.config, containerEngine: "docker" }));
+  const { report, exitCode } = await checkEnv(s.options({ configPath: other, probeReplay: async () => assert.fail("probed") }));
+  assert.equal(exitCode, 0);
+  assert.ok("replay" in report);
+  assert.deepEqual([report.replay, report.replayReason], ["unavailable", "wrong_engine"]);
+});
+
+test("checkEnv gives only the reason code when it cannot check the tools", async (t) => {
+  const s = environment(t);
+  const cases: [Partial<CheckEnvOptions>, string][] = [
+    [{ platform: "linux-arm64" }, "UNSUPPORTED_PLATFORM"],
+    [{ platform: "darwin-x64" }, "UNSUPPORTED_PLATFORM"],
+    [{ lockPath: s.write("bad-lock.json", "{}") }, "INVALID_LOCK_FILE"],
+    [{ configPath: s.write("bad.json", "{}") }, "INVALID_HOST_CONFIG"],
+    [{ host: {} }, "INVALID_HOST_CONFIG"],
+    [{ configPath: s.write("java.json", JSON.stringify({ ...s.config, javaPath: s.config.z3Path })) }, "INVALID_HOST_CONFIG"],
+    [{ installed: null as never }, "INTERNAL_ERROR"],
+  ];
+  for (const [more, reasonCode] of cases) {
+    assert.deepEqual(await checkEnv(s.options(more)), { exitCode: 3, report: { ready: false, reasonCode } }, reasonCode);
+  }
+});
+
+test("toolchainUsed records the tools that were reached, in the form of its schema", async (t) => {
+  const s = installation(t);
+  const validate = loadSchema("toolchain-used");
+  const version = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
+  assert.deepEqual(toolchainUsed({}), { schemaVersion: 1, viperTs: version });
+
+  s.write("z3", "other");
+  const full = toolchainUsed({
+    lock: s.lock,
+    tools: await checkTools(s.lock, s.config, s.installed),
+    engine: { name: "podman", version: "5.4.2", path: "/usr/bin/podman", env: { HOME: "/h" } },
+    semanticsDigest: HEX,
+  });
+  const { url: _, ...runner } = s.lock.tools.runner!;
+  assert.deepEqual(full, {
+    schemaVersion: 1,
+    viperTs: version,
+    typescript: s.lock.tools.typescript,
+    node: s.lock.tools.node,
+    java: s.lock.tools.java,
+    runner,
+    silicon: s.lock.sources.silicon,
+    silver: s.lock.sources.silver,
+    replayImage: s.lock.replayImage,
+    containerEngine: { name: "podman", version: "5.4.2" },
+    semanticsDigest: HEX,
+  });
+  assert.equal(validate(full), null);
+  assert.equal(validate(toolchainUsed({})), null);
+  for (const bad of [{ ...full, extra: 1 }, { ...full, z3: { version: "1" } }, { ...full, schemaVersion: 2 }]) {
+    assert.notEqual(validate(bad), null);
+  }
+});
+
+test("loadHostConfig resolves .. after a link as the system does", (t) => {
+  const f = folder(t);
+  f.write("app/sub/keep", "");
+  f.write("app/tool", "in the project");
+  f.write("tool", "outside");
+  symlinkSync(f.at("app/sub"), f.at("into"));
+  // Opens app/tool, although the text without "into/.." names the file outside.
+  const tool = `${f.dir}/into/../tool`;
+  for (const fields of [{ z3Path: tool }, { containerPath: tool, containerEngine: "podman" }]) {
+    const path = f.write("config.json", JSON.stringify({ ...hostConfig(), ...fields }));
+    assert.throws(() => loadHostConfig(path, f.at("app")), fails("INVALID_HOST_CONFIG"));
+    assert.throws(() => loadHostConfig(path, `${f.dir}/into/..`), fails("INVALID_HOST_CONFIG"));
+  }
+});
+
+test("loadHostConfig refuses a path whose links pass through the project or dangle into it", (t) => {
+  const f = folder(t);
+  f.write("app/keep", "");
+  f.write("tool", "outside");
+  f.write("other/keep", "");
+  symlinkSync(f.at("tool"), f.at("app/leads-out"));
+  symlinkSync(f.at("app/leads-out"), f.at("hop"));
+  symlinkSync("app/later", f.at("dangling"));
+  symlinkSync(f.at("app/sub"), f.at("to-missing"));
+  symlinkSync(f.at("loop"), f.at("loop"));
+  const load = (z3Path: string) =>
+    loadHostConfig(f.write("config.json", JSON.stringify({ ...hostConfig(), z3Path })), f.at("app"));
+  for (const name of ["app/leads-out", "hop", "dangling", "to-missing/z3", "app/../tool", "other/../app/keep"]) {
+    assert.throws(() => load(`${f.dir}/${name}`), fails("INVALID_HOST_CONFIG"), name);
+  }
+  for (const name of ["other/../tool", "loop"]) assert.ok(load(`${f.dir}/${name}`), name);
+});
+
+test("installedPrograms names the installed TypeScript packages and the running Node", () => {
+  const modules = fileURLToPath(new URL("../../node_modules/", import.meta.url));
+  assert.deepEqual(installedPrograms(), {
+    typescript: join(modules, "typescript"),
+    typescriptPlatform: join(modules, "@typescript/typescript-linux-x64"),
+    node: process.execPath,
+  });
+});
+
+test("LOCK_PATH is the lock file of this package", () => {
+  assert.equal(LOCK_PATH, fileURLToPath(new URL("../../toolchain.lock.json", import.meta.url)));
+});
+
+test("checkPlatform looks at the computer it runs on", (t) => {
+  checkPlatform();
+  for (const [key, value] of [["platform", "darwin"], ["arch", "arm64"]] as const) {
+    const real = Object.getOwnPropertyDescriptor(process, key)!;
+    Object.defineProperty(process, key, { ...real, value });
+    try {
+      assert.throws(() => checkPlatform(), fails("UNSUPPORTED_PLATFORM"), key);
+    } finally {
+      Object.defineProperty(process, key, real);
+    }
+  }
+});
+
+// A child process, because reading a pipe without a writer never returns.
+test("loadLockFile and loadHostConfig do not open a named pipe", (t) => {
+  const f = folder(t);
+  execFileSync("mkfifo", [f.at("pipe")]);
+  const module = new URL("../../src/toolchain.ts", import.meta.url).href;
+  const script = `import { loadHostConfig, loadLockFile } from ${JSON.stringify(module)};
+    for (const load of [loadLockFile, loadHostConfig]) {
+      try { load(process.argv[1]); } catch (error) { console.log(error.reasonCode); }
+    }`;
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script, f.at("pipe")], { timeout: 10_000 });
+  assert.equal(out.toString(), "INVALID_LOCK_FILE\nINVALID_HOST_CONFIG\n");
+});
+
+test("checkTools gives the resolved path of a linked Node, runner or Z3", async (t) => {
+  const s = installation(t);
+  for (const name of ["node", "runner", "z3"]) symlinkSync(s.at(name === "runner" ? "runner.jar" : name), s.at(`${name}-link`));
+  const tools = await checkTools(
+    s.lock,
+    { ...s.config, runnerJarPath: s.at("runner-link"), z3Path: s.at("z3-link") },
+    { ...s.installed, node: s.at("node-link") },
+  );
+  assert.deepEqual([tools[1]!.path, tools[3]!.path, tools[4]!.path], [s.at("node"), s.at("runner.jar"), s.at("z3")]);
+});
+
+test("checkTools takes a folder named bin/java for no Java", async (t) => {
+  const s = installation(t);
+  s.write("other/bin/java/file", "x");
+  const java = (await checkTools(s.lock, { ...s.config, javaPath: s.at("other/bin/java") }, s.installed))[2]!;
+  assert.equal(java.state, "missing");
+});
+
+test("checkTools counts every change of a link in the Java folder", async (t) => {
+  for (const change of [
+    (s: ReturnType<typeof installation>) => symlinkSync("/usr/lib", s.at("jdk/a/added")),
+    (s: ReturnType<typeof installation>) => {
+      rmSync(s.at("jdk/link"));
+      symlinkSync(s.at("jdk/B"), s.at("jdk/link"));
+    },
+    (s: ReturnType<typeof installation>) => rmSync(s.at("jdk/link")),
+  ]) {
+    const s = installation(t);
+    change(s);
+    assert.deepEqual(await states(s), { ...allOk, java: "mismatch" });
+  }
+});
+
+test("checkTools reports a pipe or socket in the Java or TypeScript folders as a mismatch", async (t) => {
+  const s = installation(t);
+  execFileSync("mkfifo", [s.at("jdk/a/pipe")]);
+  const server = createServer();
+  t.after(() => server.close());
+  // A socket address holds about 107 bytes, so the name is given relative to its folder.
+  const cwd = process.cwd();
+  process.chdir(s.at("nm/typescript/lib"));
+  try {
+    await new Promise<void>((done, failed) => server.once("error", failed).listen("socket", done));
+  } finally {
+    process.chdir(cwd);
+  }
+  assert.deepEqual(await states(s), { ...allOk, typescript: "mismatch", java: "mismatch" });
+});
+
+test("checkTools reports a link in the Linux TypeScript package as a mismatch", async (t) => {
+  const s = installation(t);
+  symlinkSync(s.at("outside"), s.at("nm/@typescript/typescript-linux-x64/lib/linked"));
+  assert.deepEqual(await states(s), { ...allOk, typescript: "mismatch" });
+});
+
+// One name that holds a whole line of the hashed text: without the rule, the two files
+// "a.txt" and "a/b" could be gone while the hash stays the same.
+test("checkTools reports a name with a line feed as a mismatch", async (t) => {
+  const s = installation(t);
+  rmSync(s.at("jdk/a.txt"));
+  rmSync(s.at("jdk/a/b"));
+  s.write(`jdk/a.txt\n${h("slash")} a/b`, "dot");
+  s.write("nm/typescript/lib/x\ny", "x");
+  assert.deepEqual(await states(s), { ...allOk, typescript: "mismatch", java: "mismatch" });
+});
+
+test("checkTools reports a tool that cannot be read completely as a mismatch", async (t) => {
+  const s = installation(t);
+  const closed = [s.at("z3"), s.write("jdk/secret", "s"), s.at("nm/typescript/lib")];
+  for (const path of closed) chmodSync(path, 0);
+  let tools;
+  try {
+    tools = await checkTools(s.lock, s.config, s.installed);
+  } finally {
+    // Before the folder is removed.
+    chmodSync(closed[2]!, 0o755);
+  }
+  assert.deepEqual(tools.map((tool) => tool.state), ["mismatch", "ok", "mismatch", "ok", "mismatch"]);
+  assert.deepEqual(tools[4], { name: "z3", state: "mismatch", version: "4.13.3", path: s.at("z3") });
+});
+
+test("checkContainerEngine runs the program in / and refuses one that writes too much", async (t) => {
+  const s = installation(t);
+  const check = (script: string) =>
+    checkContainerEngine(
+      { ...s.config, containerPath: s.write("engine", `#!/bin/sh\n${script}\n`, 0o755), containerEngine: "podman" },
+      {},
+    );
+  const found = await check('echo "podman version $(pwd)"');
+  assert.ok("engine" in found);
+  assert.equal(found.engine.version, "/");
+  // The writer leaves the process group, so the program itself still ends with exit code 0.
+  const flood = "echo podman version 1\nsetsid sh -c 'sleep 0.3; head -c 2000000 /dev/zero' &\nsleep 0.1";
+  assert.deepEqual(await check(flood), { reason: "wrong_engine" });
+});
+
+// Without this file the folder is no Java installation: a script at ~/bin/java must not
+// make Viper-TS read the whole home folder.
+test("checkTools reads nothing of a Java folder without the file lib/modules", async (t) => {
+  const read = t.mock.method(fs, "createReadStream");
+  syncBuiltinESMExports();
+  t.after(() => {
+    read.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const s = installation(t);
+  const readInJdk = () => read.mock.calls.filter((call) => String(call.arguments[0]).startsWith(s.at("jdk/"))).length;
+  assert.deepEqual(await states(s), allOk);
+  assert.ok(readInJdk() > 0);
+  for (const replace of [() => {}, () => s.write("jdk/lib/modules/x", "x"), () => symlinkSync(s.at("outside"), s.at("jdk/lib/modules"))]) {
+    rmSync(s.at("jdk/lib/modules"), { recursive: true, force: true });
+    replace();
+    read.mock.resetCalls();
+    const java = (await checkTools(s.lock, s.config, s.installed))[2];
+    assert.deepEqual(java, { name: "java", state: "mismatch", version: "21", path: s.config.javaPath });
+    assert.equal(readInJdk(), 0);
+  }
+});
+
+test("loadHostConfig refuses a link whose target is not valid UTF-8", (t) => {
+  const f = folder(t);
+  f.write("app/sub/keep", "");
+  f.write("app/podman", "in the project");
+  const named = Buffer.concat([Buffer.from(`${f.dir}/`), Buffer.from([0xff])]);
+  symlinkSync(f.at("app/sub"), named);
+  symlinkSync(Buffer.concat([Buffer.from([0xff]), Buffer.from("/../podman")]), f.at("hop"));
+  const config = { ...hostConfig(), containerPath: f.at("hop"), containerEngine: "podman" };
+  const path = f.write("config.json", JSON.stringify(config));
+  assert.throws(() => loadHostConfig(path, f.at("app")), fails("INVALID_HOST_CONFIG"));
+});
+
+test("loadHostConfig refuses a location that is too long to look up", (t) => {
+  const f = folder(t);
+  f.write("app/podman", "in the project");
+  // Two short links, each about 2500 bytes deeper, so that the resolved folder passes the limit of 4096.
+  const down = Array(10).fill("d".repeat(250)).join("/");
+  let short = f.at("deep");
+  for (let i = 0; i < 2; i++) {
+    mkdirSync(`${short}/${down}`, { recursive: true });
+    symlinkSync(down, `${short}/s`);
+    short += "/s";
+  }
+  symlinkSync(f.at("app"), `${short}/in`);
+  const config = { ...hostConfig(), containerPath: `${short}/in/podman`, containerEngine: "podman" };
+  const path = f.write("config.json", JSON.stringify(config));
+  assert.throws(() => loadHostConfig(path, f.at("app")), fails("INVALID_HOST_CONFIG"));
+});
+
+test("loadHostConfig resolves the project root as the system does", (t) => {
+  const f = folder(t);
+  f.write("app/sub/keep", "");
+  symlinkSync(f.at("app/sub"), f.at("into"));
+  // "into/.." is app. Read as text it is the parent of app, which also holds this tool.
+  const path = f.write("config.json", JSON.stringify({ ...hostConfig(), z3Path: f.at("tool") }));
+  assert.equal(loadHostConfig(path, `${f.dir}/into/..`).z3Path, f.at("tool"));
+});
+
+test("loadHostConfig follows as many links as the system does", (t) => {
+  const f = folder(t);
+  f.write("app/keep", "");
+  symlinkSync(f.at("app/keep"), f.at("40"));
+  for (let i = 39; i > 0; i--) symlinkSync(f.at(`${i + 1}`), f.at(`${i}`));
+  assert.equal(readFileSync(f.at("1"), "utf8"), "");
+  const path = f.write("config.json", JSON.stringify({ ...hostConfig(), z3Path: f.at("1") }));
+  assert.throws(() => loadHostConfig(path, f.at("app")), fails("INVALID_HOST_CONFIG"));
+});
+
+// Node reads such a byte as U+FFFD, and so would open the empty folder that really has that name.
+test("checkTools reports a name in the Java folder that is not valid UTF-8 as a mismatch", async (t) => {
+  const s = installation(t);
+  mkdirSync(s.at("jdk/lib/\ufffd"));
+  const hidden = Buffer.concat([Buffer.from(`${s.at("jdk/lib")}/`), Buffer.from([0xff])]);
+  mkdirSync(hidden);
+  writeFileSync(Buffer.concat([hidden, Buffer.from("/evil.so")]), "evil");
+  assert.deepEqual(await states(s), { ...allOk, java: "mismatch" });
+});
