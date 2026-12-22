@@ -1,0 +1,17 @@
+method good(v0_x: Int) returns (r_result: Int)
+  ensures (r_result >= 0)
+  ensures ((r_result == v0_x) || (r_result == (-v0_x)))
+{
+  r_result := ((v0_x < 0) ? (-v0_x) : v0_x)
+  goto l_end
+  label l_end
+}
+
+method bad(v0_x: Int) returns (r_result: Int)
+  ensures (r_result > 0)
+  ensures ((r_result == v0_x) || (r_result == (-v0_x)))
+{
+  r_result := ((v0_x < 0) ? (-v0_x) : v0_x)
+  goto l_end
+  label l_end
+}

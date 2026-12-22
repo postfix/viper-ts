@@ -1,0 +1,51 @@
+field value: Int
+
+method good(p0: Ref, p1: Ref, p2: Ref, p3: Ref, p4: Ref, p5: Ref) returns (res: Int)
+  requires p0 != null && p1 != null && p2 != null && p3 != null && p4 != null && p5 != null
+  requires acc(p0.value)
+  requires (p1 != p0) ==> acc(p1.value)
+  requires (p2 != p0 && p2 != p1) ==> acc(p2.value)
+  requires (p3 != p0 && p3 != p1 && p3 != p2) ==> acc(p3.value)
+  requires (p4 != p0 && p4 != p1 && p4 != p2 && p4 != p3) ==> acc(p4.value)
+  requires (p5 != p0 && p5 != p1 && p5 != p2 && p5 != p3 && p5 != p4) ==> acc(p5.value)
+  ensures acc(p0.value)
+  ensures (p1 != p0) ==> acc(p1.value)
+  ensures (p2 != p0 && p2 != p1) ==> acc(p2.value)
+  ensures (p3 != p0 && p3 != p1 && p3 != p2) ==> acc(p3.value)
+  ensures (p4 != p0 && p4 != p1 && p4 != p2 && p4 != p3) ==> acc(p4.value)
+  ensures (p5 != p0 && p5 != p1 && p5 != p2 && p5 != p3 && p5 != p4) ==> acc(p5.value)
+  ensures p1 != p0 ==> p1.value == old(p1.value)
+  ensures p2 != p0 ==> p2.value == old(p2.value)
+  ensures p3 != p0 ==> p3.value == old(p3.value)
+  ensures p4 != p0 ==> p4.value == old(p4.value)
+  ensures p5 != p0 ==> p5.value == old(p5.value)
+  ensures res == old(p5.value) + (p5 == p0 ? 1 : 0)
+{
+  p0.value := p0.value + 1
+  res := p5.value
+}
+
+method bad(p0: Ref, p1: Ref, p2: Ref, p3: Ref, p4: Ref, p5: Ref) returns (res: Int)
+  requires p0 != null && p1 != null && p2 != null && p3 != null && p4 != null && p5 != null
+  requires acc(p0.value)
+  requires (p1 != p0) ==> acc(p1.value)
+  requires (p2 != p0 && p2 != p1) ==> acc(p2.value)
+  requires (p3 != p0 && p3 != p1 && p3 != p2) ==> acc(p3.value)
+  requires (p4 != p0 && p4 != p1 && p4 != p2 && p4 != p3) ==> acc(p4.value)
+  requires (p5 != p0 && p5 != p1 && p5 != p2 && p5 != p3 && p5 != p4) ==> acc(p5.value)
+  ensures acc(p0.value)
+  ensures (p1 != p0) ==> acc(p1.value)
+  ensures (p2 != p0 && p2 != p1) ==> acc(p2.value)
+  ensures (p3 != p0 && p3 != p1 && p3 != p2) ==> acc(p3.value)
+  ensures (p4 != p0 && p4 != p1 && p4 != p2 && p4 != p3) ==> acc(p4.value)
+  ensures (p5 != p0 && p5 != p1 && p5 != p2 && p5 != p3 && p5 != p4) ==> acc(p5.value)
+  ensures p1 != p0 ==> p1.value == old(p1.value)
+  ensures p2 != p0 ==> p2.value == old(p2.value)
+  ensures p3 != p0 ==> p3.value == old(p3.value)
+  ensures p4 != p0 ==> p4.value == old(p4.value)
+  ensures p5 != p0 ==> p5.value == old(p5.value)
+  ensures res == old(p5.value)
+{
+  p0.value := p0.value + 1
+  res := p5.value
+}

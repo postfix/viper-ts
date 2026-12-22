@@ -1,0 +1,27 @@
+field value: Int
+
+method good(p0: Ref, p1: Ref) returns (res: Int)
+  requires p0 != null && p1 != null
+  requires acc(p0.value)
+  requires (p1 != p0) ==> acc(p1.value)
+  ensures acc(p0.value)
+  ensures (p1 != p0) ==> acc(p1.value)
+  ensures p1 != p0 ==> p1.value == old(p1.value)
+  ensures res == old(p1.value) + (p1 == p0 ? 1 : 0)
+{
+  p0.value := p0.value + 1
+  res := p1.value
+}
+
+method bad(p0: Ref, p1: Ref) returns (res: Int)
+  requires p0 != null && p1 != null
+  requires acc(p0.value)
+  requires (p1 != p0) ==> acc(p1.value)
+  ensures acc(p0.value)
+  ensures (p1 != p0) ==> acc(p1.value)
+  ensures p1 != p0 ==> p1.value == old(p1.value)
+  ensures res == old(p1.value)
+{
+  p0.value := p0.value + 1
+  res := p1.value
+}
