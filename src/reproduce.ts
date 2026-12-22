@@ -49,10 +49,6 @@ function read<T>(bytes: Buffer | undefined, check: (value: unknown) => string | 
 
 const same = (a: Buffer | undefined, b: Buffer | undefined) => (a === undefined ? b === undefined : b !== undefined && a.equals(b));
 const spans = (diagnostics: Diagnostic[]) => diagnostics.map(({ span }) => span);
-// A refused path says what the first computer had beside the project. The bundle does not hold it,
-// so the repeat cannot be refused it too.
-const runSpans = (diagnostics: Diagnostic[]) =>
-  spans(diagnostics.filter(({ message }) => !message.startsWith("Not read: ")));
 
 const limitOf = ({ reasonCode, backend }: TargetResult): string | undefined => {
   if (backend?.decision === "timeout" || backend?.decision === "out_of_memory") return backend.decision;
@@ -174,7 +170,7 @@ export async function differences(recorded: Bundle, repeated: Bundle): Promise<D
     [...recorded.source].every(([path, bytes]) => repeated.source.get(path)?.equals(bytes));
   if (
     !sources || !isDeepStrictEqual(recorded.links, repeated.links) || !isDeepStrictEqual(a.inputs, b.inputs) ||
-    !isDeepStrictEqual(runSpans(a.diagnostics), runSpans(b.diagnostics)) || a.targets.length !== b.targets.length ||
+    !isDeepStrictEqual(spans(a.diagnostics), spans(b.diagnostics)) || a.targets.length !== b.targets.length ||
     ["contracts.json", "witnesses.json"].some((path) => !same(recorded.files.get(path), repeated.files.get(path)))
   ) {
     run.add("receipt");

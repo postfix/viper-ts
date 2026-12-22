@@ -261,8 +261,7 @@ test("projects of other shapes repeat", { ...LIMIT, concurrency: 2 }, async (t) 
     const s = setup(t);
     s.write("outside.ts", "export {};\n");
     symlinkSync(s.at("outside.ts"), s.at("app/src/linked.ts"));
-    await roundTrip(s, "PROVED");
-    assert.notEqual((await readBundle(s.at("out"))).receipt.diagnostics.length, 0);
+    await roundTrip(s, "INPUT_ERROR", mismatch("bundle"));
   });
   await t.test("a second verify in a project that holds an earlier bundle", async (t) => {
     const s = setup(t);

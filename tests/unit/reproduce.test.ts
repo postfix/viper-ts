@@ -119,8 +119,7 @@ test("a bundle and its copy have no difference", async () => {
 test("what may differ is not a difference", async () => {
   assert.deepEqual(await found((bundle) => {
     const { receipt } = bundle;
-    // What the first computer refused to read is not in the bundle, so the repeat cannot refuse it.
-    receipt.diagnostics.push({ message: "Not read: /x", span: null });
+
     receipt.requestId = "0f8fad5b-d9cb-469f-a165-70867728950e";
     receipt.options.timeoutMs = 5000;
     receipt.toolchain.containerEngine = { name: "docker", version: "1" };
@@ -140,6 +139,8 @@ test("each changed field of the receipt is a difference", async () => {
     ["inputs", (b) => { b.receipt.inputs.snapshotDigest = "0".repeat(64); }, item(null, "receipt")],
     ["projectFile", (b) => { b.receipt.inputs.projectFile = "other.json"; }, item(null, "receipt")],
     ["run diagnostics", (b) => { b.receipt.diagnostics.push({ message: "m", span: null }); }, item(null, "receipt")],
+    // A bundle with targets has no refused path: such a run ends as a whole.
+    ["a refused path", (b) => { b.receipt.diagnostics.push({ message: "Not read: x", span: null }); }, item(null, "receipt")],
     ["a target less", (b) => { b.receipt.targets.pop(); }, item(null, "receipt")],
     ["target", (b) => { target(b).target.sourceSha256 = "0".repeat(64); }, item(0, "receipt")],
     ["claim", (b) => { target(b, 1).claim!.preconditions.push({ id: "requires[0]", text: "x > 0n" }); }, item(1, "receipt")],
@@ -344,16 +345,6 @@ test("a path that a bundle cannot hold gives INVALID_PROJECT and a receipt witho
   const bundle = await readBundle(at("out/run"));
   assert.equal(bundle.source.size, 0);
   assert.equal(bundle.links, undefined);
-});
-
-test("a path that the compiler was refused is named as not read", { timeout: 600_000 }, async () => {
-  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
-    [contract("abs", ["result === x"])]);
-  writeFileSync(at("outside.ts"), "export {};\n");
-  symlinkSync(at("outside.ts"), at("app/src/linked.ts"));
-  const { output } = await verify(options);
-  assert.equal(output.status, "PROVED");
-  assert.ok(output.diagnostics.some(({ message }) => message.startsWith("Not read: ")), JSON.stringify(output.diagnostics));
 });
 
 test("a recorded witness with another number of values or another type is not passed on", { timeout: 600_000 }, async () => {

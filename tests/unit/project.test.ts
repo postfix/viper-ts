@@ -1045,7 +1045,7 @@ test("a project for which a path was refused is refused, also without a compiler
     await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
       // Refused for the path, or for the compiler's own error about the missing file.
       assert.equal(error.reasonCode, "INVALID_PROJECT", error.message);
-      assert.ok(error.diagnostics.some((d) => d.message.startsWith("Not read, outside the project: ..")), error.message);
+      assert.ok(error.diagnostics.some((d) => d.message.startsWith("Not read: ..")), error.message);
       return true;
     }, JSON.stringify(more));
   }
@@ -1065,7 +1065,7 @@ test("a compiler error keeps its reason, and the refused paths are listed with i
   await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
     assert.equal(error.reasonCode, "TYPE_ERROR");
     const messages = error.diagnostics.map((d) => d.message);
-    assert.equal(messages.filter((m) => m.startsWith("Not read, outside the project: ")).length, 100);
+    assert.equal(messages.filter((m) => m.startsWith("Not read: ")).length, 100);
     assert.match(messages.at(-1)!, /^\d+ more paths were not read$/);
     return true;
   });
