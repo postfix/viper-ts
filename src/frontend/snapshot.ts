@@ -40,6 +40,18 @@ const ABSENT = ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ENAMETOOLONG']
 // A saved source has no error codes.
 const passing = (error: unknown) => !ABSENT.includes((error as NodeJS.ErrnoException).code ?? 'ENOENT');
 
+// The kernel, and so tsc, can follow a short path through links to a file whose real path is too
+// long for realpath. Such a path is not missing.
+function opens(path: string, error: unknown): boolean {
+  if ((error as NodeJS.ErrnoException).code !== 'ENAMETOOLONG') return false;
+  try {
+    statSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // The extensions that the compiler reads as source or configuration.
 const extension = (path: string) => /\.(?:[cm]?[jt]s|[jt]sx|json)$/.exec(path)?.[0];
 
@@ -380,7 +392,7 @@ export class SourceSnapshot {
           return stats && { real, ...stats };
         }
       } catch (error) {
-        if (passing(error)) this.#refuse(path);
+        if (passing(error) || opens(path, error)) this.#refuse(path);
         return undefined;
       }
     }
