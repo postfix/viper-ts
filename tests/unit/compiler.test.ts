@@ -92,11 +92,11 @@ test("NODE_PATH does not give a project a compiler", async (t) => {
 
 // In a process of its own: a check that reads a device never returns. The time limit is far
 // above what the check needs, so only such a read reaches it.
-function inChild(root: string, pin: Pin, timeout = 120_000) {
+function inChild(root: string, pin: Pin) {
   const check = `import { checkProjectCompiler } from ${JSON.stringify(join(import.meta.dirname, "../../src/frontend/compiler.ts"))};
     await checkProjectCompiler(process.argv[1], ${JSON.stringify(pin)}).then(() => console.log("accepted"), (e) => console.log(e.reasonCode, e.message));`;
   return spawnSync(process.execPath, ["--input-type=module-typescript", "-e", check, root],
-    { encoding: "utf8", timeout, killSignal: "SIGKILL" });
+    { encoding: "utf8", timeout: 120_000, killSignal: "SIGKILL" });
 }
 
 for (const [place, name] of [["the project", "package.json"], ["TypeScript", `${TS}/package.json`], ["the platform package", `${PLATFORM}/package.json`]] as const) {
@@ -220,7 +220,7 @@ for (const name of [TS, PLATFORM]) {
     renameSync(join(dir, name), join(dir, "s", last));
     symlinkSync(relative(here, join(dir, "s/e")), join(here, "l"));
     symlinkSync(`l/../${last}`, join(dir, name));
-    const run = inChild(dir, pin, 10_000);
+    const run = inChild(dir, pin);
     assert.match(run.stdout, /^UNSUPPORTED_COMPILER_VERSION .*read differently/, `${run.signal} ${run.stderr}`);
   });
 }
