@@ -151,7 +151,9 @@ const SYNTAX: Record<string, string> = {
   'a parameter named arguments': 'function f(arguments: bigint): bigint { return arguments; }',
   'a variable named arguments': fn('const arguments = x; return x;'),
   var: fn('var a = x; return a;'),
-  using: fn('using a = null; return x;'),
+  using: fn('using a = x; return x;'),
+  'a parameter named await': 'export function f(await: bigint): bigint { return await; }',
+  'a variable named await': fn('const await = x; return await;'),
   'await using': fn('await using a = null; return x;'),
   'declare variable': fn('declare const a: bigint; return x;'),
   'export variable': fn('export const a = x; return x;'),
@@ -335,11 +337,81 @@ const NO_RETURN: Record<string, string> = {
   'one branch': fn('if (x > y) { return x; } else { x = y; }'),
   'else if without else': fn('if (x > y) return x; else if (x < y) return y;'),
   'empty block': fn('{ }'),
+  'only the else branch returns': fn('if (x > y) { x = y; } else { return x; }'),
 };
 
 for (const [name, source] of Object.entries(NO_RETURN)) {
   test(`missing return: ${name}`, LIMIT, async () => { await rejected(source, 'MISSING_RETURN'); });
 }
+
+// A branch and its braces are one level, so every one of these is within the limit.
+test('the return check reads all the nesting that the limit allows', LIMIT, async () => {
+  const around = (levels: number, open: string, inner: string, close: string) =>
+    fn(`${open.repeat(levels)} ${inner} ${close.repeat(levels)}`);
+  // [name, source for a number of outer levels]; `inner` is one more level.
+  const returning: [string, (levels: number) => string][] = [
+    ['then branches', (n) => around(n, 'if (true) {', 'if (true) { return x; } else { return y; }', '} else { return y; }')],
+    ['else branches', (n) => around(n, 'if (x > y) { return x; } else {', 'if (true) return x; else return y;', '}')],
+    ['without braces', (n) => around(n, 'if (true) ', 'if (true) return x; else return y;', ' else return y;')],
+    ['else-if chain', (n) => around(n, 'if (x > y) return x; else ', 'if (true) return x; else return y;', '')],
+    ['blocks', (n) => around(n, '{', '{ return x; }', '}')],
+  ];
+  const ending: [string, (levels: number) => string][] = [
+    ['then branches', (n) => around(n, 'if (x > y) {', 'if (true) { x = y; } else { x = y; }', '} else { return x; }')],
+    ['else branches', (n) => around(n, 'if (x > y) { return x; } else {', 'if (true) { return x; }', '}')],
+    ['without braces', (n) => around(n, 'if (true) ', 'if (true) x = y; else return x;', ' else return y;')],
+    ['else-if chain', (n) => around(n, 'if (x > y) return x; else ', 'if (true) return x;', '')],
+    ['blocks', (n) => around(n, '{', '{ x = y; }', '}')],
+  ];
+  for (const levels of [99, 100, 101, 150, 199]) {
+    for (const [name, source] of returning) assert.deepEqual((await check(source(levels))).rejections, [], `${name} ${levels}`);
+    for (const [name, source] of ending) assert.equal((await check(source(levels))).reasonCode, 'MISSING_RETURN', `${name} ${levels}`);
+  }
+});
+
+// A result, not a time: a lookup that grows with the list would not finish within the limit.
+test('long lists of statements, declarators and parameters are no problem', LIMIT, async () => {
+  const many = (count: number, item: (i: number) => string, join = '') => Array.from({ length: count }, (_, i) => item(i)).join(join);
+  await accepted(fn(`${many(200_000, () => '{}')} return x;`));
+  await accepted(fn(`${many(200_000, () => 'x=y;')} return x;`));
+  await accepted(fn(`let ${many(200_000, (i) => `a${i}=x`, ',')}; return x;`));
+  const found = await accepted(`function f(${many(100_000, (i) => `p${i}: bigint`, ',')}): bigint { return p0; }`);
+  assert.equal(found.parameters.length, 100_000);
+});
+
+test('a condition is one level inside its if', LIMIT, async () => {
+  const condition = (negations: number) => fn(`if (${'!'.repeat(negations)}true) { return x; } return y;`);
+  await accepted(condition(199));
+  await rejected(condition(200), 'UNSUPPORTED_SYNTAX');
+});
+
+test('booleans in both branches of a conditional', LIMIT, async () => {
+  await accepted(fn('return x > y ? true : false;', 'boolean'));
+});
+
+test('a bigint literal has at most 10,000 UTF-16 units of source text', LIMIT, async () => {
+  const literal = (text: string) => fn(`return /* ${'c'.repeat(10_000)} */ ${text};`);
+  for (const [prefix, digits] of [['', '1'], ['0x', 'F'], ['0b', '1'], ['', '1_1']]) {
+    const sized = (length: number) => `${prefix}${digits!.repeat(length).slice(0, length - prefix!.length - 1)}n`
+      .replace(/_n$/, '1n');
+    await accepted(literal(sized(10_000)));
+    const found = await rejected(literal(sized(10_001)), 'UNSUPPORTED_SYNTAX');
+    assert.equal(found.rejections.length, 1);
+  }
+});
+
+// The client converts the text of a literal type, so a long one is refused before the checker is asked.
+test('a long bigint literal as a written type is refused for its length', LIMIT, async () => {
+  const long = `0x${'F'.repeat(10_000)}n`;
+  for (const source of [
+    `function f(x: ${long}): bigint { return 0n; }`,
+    `function f(x: bigint): ((${long})) { return x; }`,
+    fn(`const a: ${long} = x; return a;`),
+  ]) {
+    const found = await rejected(source, 'UNSUPPORTED_SYNTAX');
+    assert.match(found.rejections[0]!.message, /longer than/);
+  }
+});
 
 test('a block, or an if with two returning branches, returns', LIMIT, async () => {
   await accepted(fn('{ { return x; } }'));

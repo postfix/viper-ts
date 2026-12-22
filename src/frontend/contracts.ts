@@ -121,8 +121,9 @@ function expressionOf(file: SourceFile, text: string): ParsedClause {
 /**
  * Parses each clause as its own file of a program that holds only the clauses.
  * A compiler that crashes or passes the time limit gives a ProjectError with COMPILER_FAILED.
+ * `limitMs` is the time left for the analysis of the run; without it, watched() gives the whole limit.
  */
-export async function parseClauses(clauses: Clause[], compiler?: string): Promise<Map<Clause, ParsedClause>> {
+export async function parseClauses(clauses: Clause[], compiler?: string, limitMs?: number): Promise<Map<Clause, ParsedClause>> {
   const parsed = new Map<Clause, ParsedClause>();
   const files = new Map<string, { clause: Clause; text: string }>();
   for (const [i, clause] of clauses.entries()) {
@@ -150,7 +151,7 @@ export async function parseClauses(clauses: Clause[], compiler?: string): Promis
       const errors = await program.getSyntacticDiagnostics(name);
       parsed.set(clause, errors.length > 0 ? { problem: `TS${errors[0]!.code}: ${errors[0]!.text}` } : expressionOf(file, text));
     }
-  });
+  }, limitMs);
   return parsed;
 }
 
@@ -200,7 +201,7 @@ export function checkClauses(
           return undefined;
         }
         // Refuses `?.` and type arguments.
-        only(this, node, callee, argument);
+        only(this, node, [callee, argument]);
         return checkExpression(context(true), argument!, depth);
       },
     });

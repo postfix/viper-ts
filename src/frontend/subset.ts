@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { TypeFlags, type Checker } from 'typescript/async';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
-  type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ParenthesizedExpression,
+  type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ParenthesizedExpression, type ParenthesizedTypeNode,
   type PrefixUnaryExpression, type ReturnStatement, type SourceFile, type Statement, type TypeNode, type VariableStatement,
 } from 'typescript/ast';
 import { loadSchema, parseJson } from '../json.ts';
@@ -36,6 +36,15 @@ const { rules } = parseJson<{ rules: Rule[] }>(
 
 // Design limit "Nesting of expressions and statements": operators, conditional expressions, blocks and `if`s.
 const MAX_DEPTH = 200;
+// Design limit "Length of a bigint literal", in UTF-16 units of the source text.
+const MAX_LITERAL_LENGTH = 10_000;
+
+// Judged from the positions alone, so that the text of a long literal is never converted.
+function tooLong(walk: Pick<ExpressionContext, 'reject'>, node: Node): boolean {
+  const long = node.end - node.getStart(node.getSourceFile()) > MAX_LITERAL_LENGTH;
+  if (long) walk.reject(node, `a bigint literal longer than ${MAX_LITERAL_LENGTH} UTF-16 units`);
+  return long;
+}
 
 const OPERATORS = new Map<SyntaxKind, string>([
   [SyntaxKind.ExclamationToken, '!'], [SyntaxKind.MinusToken, '-'], [SyntaxKind.PlusToken, '+'],
@@ -99,9 +108,11 @@ function resolve(walk: Walk, node: Identifier, scope: Scope): Variable | undefin
 }
 
 // Rejects every child that the caller does not read, so that no part of a node goes unexamined.
-export function only(walk: Pick<ExpressionContext, 'reject'>, node: Node, ...parts: (Node | undefined)[]): void {
+export function only(walk: Pick<ExpressionContext, 'reject'>, node: Node, parts: Iterable<Node | undefined>): void {
+  // A list can be long: no argument for each element, and no search through it.
+  const read = new Set(parts);
   node.forEachChild((child) => {
-    if (!parts.includes(child)) walk.reject(child, `${SyntaxKind[child.kind]} is not supported here`);
+    if (!read.has(child)) walk.reject(child, `${SyntaxKind[child.kind]} is not supported here`);
   });
 }
 
@@ -109,7 +120,7 @@ export function only(walk: Pick<ExpressionContext, 'reject'>, node: Node, ...par
 export function checkExpression(context: ExpressionContext, node: Node, depth: number): ValueType | undefined {
   while (node.kind === SyntaxKind.ParenthesizedExpression) {
     const inner = (node as ParenthesizedExpression).expression;
-    only(context, node, inner);
+    only(context, node, [inner]);
     node = inner;
   }
   const operation = (rule: Rule | undefined, operands: Node[]) => {
@@ -131,6 +142,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
   switch (node.kind) {
     case SyntaxKind.BigIntLiteral:
       context.used.add('literal-bigint');
+      tooLong(context, node);
       return 'bigint';
     case SyntaxKind.TrueKeyword:
     case SyntaxKind.FalseKeyword:
@@ -140,17 +152,17 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       return context.identifier(node as Identifier);
     case SyntaxKind.PrefixUnaryExpression: {
       const { operator, operand } = node as PrefixUnaryExpression;
-      only(context, node, operand);
+      only(context, node, [operand]);
       return operation(operatorRule(operator, 1), [operand]);
     }
     case SyntaxKind.BinaryExpression: {
       const { left, operatorToken, right } = node as BinaryExpression;
-      only(context, node, left, operatorToken, right);
+      only(context, node, [left, operatorToken, right]);
       return operation(operatorRule(operatorToken.kind, 2), [left, right]);
     }
     case SyntaxKind.ConditionalExpression: {
       const { condition, questionToken, whenTrue, colonToken, whenFalse } = node as ConditionalExpression;
-      only(context, node, condition, questionToken, whenTrue, colonToken, whenFalse);
+      only(context, node, [condition, questionToken, whenTrue, colonToken, whenFalse]);
       return operation(rules.find((rule) => rule.id === 'conditional'), [condition, whenTrue, whenFalse]);
     }
     case SyntaxKind.CallExpression:
@@ -175,15 +187,15 @@ function checkValue(walk: Walk, node: Node, scope: Scope, depth: number, expecte
 
 async function checkDeclarations(walk: Walk, node: VariableStatement, scope: Scope, depth: number): Promise<void> {
   const list = node.declarationList;
-  only(walk, node, list);
+  only(walk, node, [list]);
   // `var` has none of these flags, and `await using` has two of them.
   const kind = list.flags & (NodeFlags.Let | NodeFlags.Const | NodeFlags.Using);
   if (kind !== NodeFlags.Let && kind !== NodeFlags.Const) return walk.reject(node, 'only const and let are supported');
   walk.used.add('declare');
-  only(walk, list, ...list.declarations);
+  only(walk, list, list.declarations);
   for (const declaration of list.declarations) {
     const { name, type, initializer } = declaration;
-    only(walk, declaration, name, type, initializer);
+    only(walk, declaration, [name, type, initializer]);
     const written = type && await walk.typeOf(type);
     let value: ValueType | undefined;
     if (initializer) value = typeOf(walk, initializer, scope, depth);
@@ -199,7 +211,7 @@ async function checkDeclarations(walk: Walk, node: VariableStatement, scope: Sco
 function declare(walk: Walk, name: Node, scope: Scope, kind: Variable['kind']): void {
   if (name.kind !== SyntaxKind.Identifier) return walk.reject(name, 'destructuring is not supported');
   const { text } = name as Identifier;
-  if (text === 'arguments' || text === 'this') walk.reject(name, `the name ${text} is not supported`);
+  if (text === 'arguments' || text === 'this' || text === 'await') walk.reject(name, `the name ${text} is not supported`);
   if (scope.variables.has(text)) walk.reject(name, `${text} is declared twice`);
   else scope.variables.set(text, { kind, declared: kind === 'parameter' });
 }
@@ -217,38 +229,48 @@ async function checkList(walk: Walk, statements: Iterable<Statement>, scope: Sco
   }
 }
 
+// A branch of an `if` and its braces are one level.
+function branchStatements(branch: Statement): Iterable<Statement> {
+  return branch.kind === SyntaxKind.Block ? (branch as Block).statements : [branch];
+}
+
+// `depth` counts the blocks and `if`s around the statement.
+function tooDeep(node: Statement, depth: number): boolean {
+  return depth >= MAX_DEPTH && (node.kind === SyntaxKind.Block || node.kind === SyntaxKind.IfStatement);
+}
+
 // A statement that is not a declaration: those are accepted only directly in a list.
 async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: number): Promise<void> {
   const nested = (statements: Iterable<Statement>, depth: number) =>
     checkList(walk, statements, { parent: scope, variables: new Map() }, depth);
-  if (depth >= MAX_DEPTH && (node.kind === SyntaxKind.Block || node.kind === SyntaxKind.IfStatement)) {
+  if (tooDeep(node, depth)) {
     return walk.reject(node, `more than ${MAX_DEPTH} nested levels`);
   }
   switch (node.kind) {
     case SyntaxKind.Block: {
       walk.used.add('block');
       const { statements } = node as Block;
-      only(walk, node, ...statements);
+      only(walk, node, statements);
       return nested(statements, depth + 1);
     }
     case SyntaxKind.IfStatement: {
       const { expression, thenStatement, elseStatement } = node as IfStatement;
-      only(walk, node, expression, thenStatement, elseStatement);
+      only(walk, node, [expression, thenStatement, elseStatement]);
       walk.used.add('if');
       checkValue(walk, expression, scope, depth + 1, 'boolean');
       for (const branch of [thenStatement, elseStatement]) {
         if (!branch) continue;
         // The braces of a branch belong to the `if`: they do not count as a block.
         if (branch.kind === SyntaxKind.Block) {
-          only(walk, branch, ...(branch as Block).statements);
-          await nested((branch as Block).statements, depth + 1);
+          only(walk, branch, (branch as Block).statements);
+          await nested(branchStatements(branch), depth + 1);
         } else await checkStatement(walk, branch, scope, depth + 1);
       }
       return;
     }
     case SyntaxKind.ReturnStatement: {
       const { expression } = node as ReturnStatement;
-      only(walk, node, expression);
+      only(walk, node, [expression]);
       walk.used.add('return');
       if (!expression) return walk.reject(node, 'return needs a value');
       return checkValue(walk, expression, scope, depth, walk.returnType);
@@ -256,13 +278,13 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
     case SyntaxKind.ExpressionStatement: {
       // The only expression statement is an assignment to a variable.
       const { expression } = node as ExpressionStatement;
-      only(walk, node, expression);
+      only(walk, node, [expression]);
       const { left, operatorToken, right } = expression as BinaryExpression;
       if (expression.kind !== SyntaxKind.BinaryExpression || operatorToken.kind !== SyntaxKind.EqualsToken ||
         left.kind !== SyntaxKind.Identifier) {
         return walk.reject(node, 'the only supported expression statement assigns to a variable');
       }
-      only(walk, expression, left, operatorToken, right);
+      only(walk, expression, [left, operatorToken, right]);
       walk.used.add('assign');
       const variable = resolve(walk, left as Identifier, scope);
       if (variable?.kind === 'const') walk.rejectName(left, 'a const cannot be assigned');
@@ -274,15 +296,17 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
   }
 }
 
+// Counts levels as checkStatement does, so that no code within the limit goes unread.
 function returns(statements: Iterable<Statement>, depth = 0): boolean {
-  // Deeper code is rejected for its nesting, so it is not read.
-  if (depth > MAX_DEPTH) return true;
   return [...statements].some((node) => {
+    // Rejected for its nesting, so what it does is of no interest.
+    if (tooDeep(node, depth)) return true;
     if (node.kind === SyntaxKind.ReturnStatement) return true;
     if (node.kind === SyntaxKind.Block) return returns((node as Block).statements, depth + 1);
     if (node.kind !== SyntaxKind.IfStatement) return false;
     const { thenStatement, elseStatement } = node as IfStatement;
-    return elseStatement !== undefined && returns([thenStatement], depth + 1) && returns([elseStatement], depth + 1);
+    return elseStatement !== undefined &&
+      returns(branchStatements(thenStatement), depth + 1) && returns(branchStatements(elseStatement), depth + 1);
   });
 }
 
@@ -299,8 +323,12 @@ export async function checkFunction(
     rejectName: reject(2, 'UNSUPPORTED_SYNTAX'),
     rejectType: reject(3, 'UNSUPPORTED_TYPE'),
     typeOf: async (node) => {
+      let written: Node = node;
+      while (written.kind === SyntaxKind.ParenthesizedType) written = (written as ParenthesizedTypeNode).type;
+      // A literal type is never allowed, and the client would convert the text of its value.
+      if (written.kind === SyntaxKind.LiteralType && tooLong(walk, written)) return undefined;
       // A type predicate reads as `boolean`, but it is not the type `boolean`.
-      if (node.kind !== SyntaxKind.TypePredicate) {
+      if (written.kind !== SyntaxKind.LiteralType && node.kind !== SyntaxKind.TypePredicate) {
         const { flags } = await checker.getTypeFromTypeNode(node);
         if (flags === TypeFlags.BigInt) return 'bigint';
         if (flags & TypeFlags.Boolean) return 'boolean';
@@ -325,12 +353,12 @@ export async function checkFunction(
 
   const { modifiers, name, parameters, type, body } = fn;
   const exports = [...modifiers ?? []].filter((modifier) => modifier.kind === SyntaxKind.ExportKeyword);
-  only(walk, fn, ...exports, name, ...parameters, type, body);
+  only(walk, fn, [...exports, name, ...parameters, type, body]);
   const scope: Scope = { variables: new Map() };
   const signature: Parameter[] = [];
   for (const parameter of parameters) {
     const { name, type, questionToken } = parameter;
-    only(walk, parameter, name, type, questionToken);
+    only(walk, parameter, [name, type, questionToken]);
     declare(walk, name, scope, 'parameter');
     const written = type && await walk.typeOf(type);
     if (!type) walk.rejectType(parameter, 'a parameter needs a written type');
@@ -344,7 +372,7 @@ export async function checkFunction(
   if (type) walk.returnType = await walk.typeOf(type);
   else walk.rejectType(fn, 'the result type must be written');
   if (body) {
-    only(walk, body, ...(body as Block).statements);
+    only(walk, body, (body as Block).statements);
     await checkList(walk, (body as Block).statements, scope, 0);
     // Not left to the compiler, which accepts `{ if (true) { return x; } }`.
     if (!returns((body as Block).statements)) reject(4, 'MISSING_RETURN')(fn, 'a path can reach the end without a value');
