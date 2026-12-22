@@ -12,6 +12,9 @@ import { loadSchema } from "../../src/json.ts";
 import type { HostEnvironment } from "../../src/process.ts";
 import { checkContainerEngine, type HostConfig } from "../../src/toolchain.ts";
 
+// Docker gets these as empty variables, so that it cannot fill them from its own configuration.
+const proxies = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"].flatMap((name) => [name, name.toLowerCase()]);
+
 // CI runs this file once with each engine.
 const engineName = (process.env.VIPER_TS_CONTAINER_ENGINE ?? "podman") as "podman" | "docker";
 const path = process.env.VIPER_TS_CONTAINER_PATH ?? `/usr/bin/${engineName}`;
@@ -205,8 +208,28 @@ describe("replay container", { concurrency: 2 }, () => {
     const env = await probe("environment");
     assert.doesNotMatch(JSON.stringify(env), /viper-ts-secret-value/);
     const own = ["HOME", "HOSTNAME", "NODE_VERSION", "PATH", "YARN_VERSION", "container"];
+    if (engine.name === "docker") {
+      for (const name of proxies) assert.equal(env[name], "", name);
+      own.push(...proxies);
+    }
     assert.deepEqual(Object.keys(env).filter((name) => !own.includes(name)), []);
     assert.notEqual(env.HOME, homedir());
+  });
+
+  test("Docker passes on no proxy of ~/.docker/config.json", { timeout: 900_000 }, async (t) => {
+    if (engine.name !== "docker") {
+      return t.skip("needs real Docker: Podman does not read this file, also not under the name docker. CI runs it");
+    }
+    const home = mkdtempSync(join(root, "home-"));
+    const proxy = "http://user:viper-ts-dummy-password@proxy.invalid:3128";
+    const configured = { httpProxy: proxy, httpsProxy: proxy, ftpProxy: proxy, allProxy: proxy, noProxy: "viper-ts-dummy-password.invalid" };
+    mkdirSync(join(home, ".docker"));
+    writeFileSync(join(home, ".docker", "config.json"), JSON.stringify({ proxies: { default: configured } }));
+    const request = { folder: newFolder(), module: fixture("probe"), export: "environment", inputs: [[]], timeoutMs: LIMIT };
+    const { outcomes } = await replayInContainer({ ...engine, env: { ...engine.env, HOME: home } }, image, request);
+    const outcome = outcomes[0]!;
+    assert.ok("threw" in outcome, JSON.stringify(outcome));
+    assert.doesNotMatch(outcome.threw.message, /viper-ts-dummy-password/);
   });
 
   slow("the process is not root, has no privileges and has the limits", async () => {
@@ -447,6 +470,7 @@ for (const name of ["podman", "docker"] as const) {
       "--security-opt=no-new-privileges", "--ipc=none", "--user=65534:65534", "--memory=512m",
       "--memory-swap=512m", "--pids-limit=64", "--log-driver=none",
       ...podman("--timeout=40", "--no-hosts"),
+      ...(name === "docker" ? proxies.map((proxy) => `--env=${proxy}=`) : []),
       `--mount=type=bind,src=${folder},dst=/work,readonly`, "--workdir=/work",
       "--entrypoint=timeout", image, "--signal=KILL", "40", "node", "/work/harness.mjs",
     ]);
