@@ -31,6 +31,9 @@ function baseEnvironment(tmpdir: string | undefined): Record<string, string> {
 // left the process group can hold the pipes open for longer.
 const DRAIN_MS = 1000;
 
+// A cleanup that has not ended by then is left, and the next one starts.
+const CLEANUP_MS = 10_000;
+
 // A negative ID addresses the whole process group that the program leads.
 function killGroup(pid: number | undefined): void {
   if (pid === undefined) return;
@@ -73,7 +76,9 @@ let interruptCode: number | undefined;
 
 // True from SIGINT or SIGTERM on. Code that prints or renames without calling
 // run() asks this first. The caller must also not call process.exit() then: that
-// would skip the cleanups.
+// would skip the cleanups. An uncaught error skips them too, and a signal can make
+// pending work fail: the last error handler of cli.ts asks this first, and if it
+// is true it neither prints nor exits.
 export function isInterrupted(): boolean {
   return interruptCode !== undefined;
 }
@@ -92,11 +97,16 @@ async function interrupt(exitCode: number): Promise<void> {
   // Last registered first: a container is removed before the folder that it uses.
   for (let next; (next = [...cleanups].at(-1)) !== undefined; ) {
     cleanups.delete(next);
+    let timer: NodeJS.Timeout | undefined;
+    // The timer also keeps the process alive while a cleanup waits for nothing
+    // that would, such as run().
+    const limit = new Promise<void>((done) => (timer = setTimeout(done, CLEANUP_MS)));
     try {
-      await next();
+      await Promise.race([next(), limit]);
     } catch {
       // The other cleanups still have to run, and there is no output left to report to.
     }
+    clearTimeout(timer);
   }
   process.exit(exitCode);
 }
@@ -151,21 +161,24 @@ function start(options: RunOptions): Promise<RunResult> {
     jobs.add(job);
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
-    let ended: RunResult["ended"] = "exit";
+    let cut = false;
+    let timedOut = false;
     let room = options.maxOutputBytes;
-    const stop = (reason: RunResult["ended"]) => {
-      if (ended === "exit") ended = reason;
-      killGroup(child.pid);
-    };
     const keep = (chunks: Buffer[]) => (data: Buffer) => {
-      if (data.length > room) stop("output_limit");
+      if (data.length > room) {
+        cut = true;
+        killGroup(child.pid);
+      }
       const kept = data.subarray(0, room);
       chunks.push(kept);
       room -= kept.length;
     };
     child.stdout!.on("data", keep(stdout));
     child.stderr!.on("data", keep(stderr));
-    const timer = setTimeout(() => stop("timeout"), options.timeoutMs);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup(child.pid);
+    }, options.timeoutMs);
     let drain: NodeJS.Timeout | undefined;
     child.on("exit", () => {
       clearTimeout(timer);
@@ -186,13 +199,12 @@ function start(options: RunOptions): Promise<RunResult> {
       if (job.abandoned) return;
       // Programs are stopped with SIGKILL, which leaves no exit code. With one, the
       // program ended by itself, and only the handling of its end came too late.
-      if (ended === "timeout" && exitCode !== null) ended = "exit";
       resolve({
         exitCode,
         signal,
         stdout: Buffer.concat(stdout),
         stderr: Buffer.concat(stderr),
-        ended,
+        ended: cut ? "output_limit" : timedOut && exitCode === null ? "timeout" : "exit",
         elapsedMs: performance.now() - started,
       });
     });
