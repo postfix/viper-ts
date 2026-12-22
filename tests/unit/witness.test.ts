@@ -276,3 +276,34 @@ test("a witness file names a target as contracts.json does", () => {
   };
   assert.deepEqual(rules("witnesses"), rules("contracts"));
 });
+
+// Counts the turns of the event loop from now until stop().
+function turns() {
+  let count = 0;
+  let next = setImmediate(function tick() {
+    count += 1;
+    next = setImmediate(tick);
+  });
+  return { get count() { return count; }, stop: () => clearImmediate(next) };
+}
+
+test("the event loop gets a turn before each input and between the clauses of one", async () => {
+  const many: Expression[] = [...Array<Expression>(20).fill(lit(true)), lit(false)];
+  for (const [fn, least] of [[square, [...candidates(square)].length], [func([], { requires: many }), 21]] as const) {
+    const counted = turns();
+    let seen = 0;
+    await findInput(fn, [], MODEL, () => { seen = counted.count; return runner("success").run(); });
+    counted.stop();
+    assert.ok(seen >= least, `${seen} turns, expected ${least}`);
+  }
+});
+
+test("a number in the witness file has at most 10,000 characters, with its sign", async () => {
+  const of = (value: string) => file([entry("f", [[{ type: "bigint", value }]])]);
+  for (const value of ["9".repeat(10_000), `-${"9".repeat(9_999)}`]) {
+    assert.equal((await readWitnesses(of(value), CONTRACTS))[0]!.length, 1);
+  }
+  for (const value of ["9".repeat(10_001), `-${"9".repeat(10_000)}`]) {
+    await assert.rejects(readWitnesses(of(value), CONTRACTS), refused("INVALID_WITNESS_FILE"));
+  }
+});
