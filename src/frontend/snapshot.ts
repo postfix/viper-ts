@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { sha256 } from '../hash.ts';
@@ -14,7 +14,8 @@ export class SnapshotError extends Error {
   }
 }
 
-interface Entry { bytes: Buffer; sha256: string; text: string }
+// mark is the length of the byte order mark. at is the last position that was converted.
+interface Entry { bytes: Buffer; sha256: string; text: string; mark: number; at: { utf16: number; byte: number } }
 
 export interface SourcePosition { file: string; startByte: number; endByte: number; startUtf16: number; endUtf16: number }
 
@@ -29,6 +30,29 @@ const inside = (path: string, folder: string) => path === folder || path.startsW
 const extension = (path: string) => /\.(?:[cm]?[jt]s|[jt]sx|json)$/.exec(path)?.[0];
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
+
+// The bytes of a file that was checked under this real path. Whatever has taken its place since
+// is not read: it is not followed as a link, not waited for as a pipe, and not accepted elsewhere.
+export function readChecked(real: string, limit = Infinity): Buffer {
+  const exchanged = () => new SnapshotError('SOURCE_CHANGED', `changed during the run: ${real}`);
+  let fd;
+  try {
+    fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    // A link, nothing, or a socket where the file was.
+    if (['ELOOP', 'ENOENT', 'ENOTDIR', 'ENXIO'].includes((error as NodeJS.ErrnoException).code!)) throw exchanged();
+    throw error;
+  }
+  try {
+    const stats = fstatSync(fd);
+    // The descriptor's own path shows a link that replaced a folder above the file.
+    if (!stats.isFile() || readlinkSync(`/proc/self/fd/${fd}`) !== real) throw exchanged();
+    if (stats.size > limit) throw new SnapshotError('INPUT_TOO_LARGE', `${real} is larger than ${limit} bytes`);
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 // What a bundle saved: source/, links.json and inputs.projectPath. SnapshotContents fits.
 export interface SavedSource {
@@ -46,7 +70,7 @@ interface Source {
   names(path: string, real: string): string[];
   isLink(path: string): boolean;
   // Nothing when there is no saved content.
-  read(path: string, real: string): Buffer | undefined;
+  read(path: string, real: string, limit: number): Buffer | undefined;
 }
 
 const disk: Source = {
@@ -58,7 +82,7 @@ const disk: Source = {
   },
   names: (_, real) => readdirSync(real),
   isLink: (path) => lstatSync(path).isSymbolicLink(),
-  read: (_, real) => readFileSync(real),
+  read: (_, real, limit) => readChecked(real, limit),
 };
 
 // The same answers from a bundle whose source/ stands for the folder base. Nothing exists on disk for it.
@@ -88,6 +112,15 @@ function savedSource(base: string, saved: SavedSource): Source {
     isLink: (path) => links.has(path),
     read: (path) => files.get(path),
   };
+}
+
+// The first recorded path that a bundle cannot hold. A saved file gets ".saved" added to its name,
+// and a line feed would make the text of a hash over several files ambiguous.
+export function unsaveablePath({ projectPath, files, links, unreadFiles, unreadFolders }: SavedSource): string | undefined {
+  const bad = (path: string, folder: boolean) => path.includes('\n') || !path.isWellFormed() || path.split('/').some((part, i, parts) =>
+    Buffer.byteLength(part) > 249 || ((folder || i < parts.length - 1) && part.endsWith('.saved')));
+  const others = [...files.map((file) => file.path), ...links.flatMap((link) => [link.path, link.target]), ...unreadFiles];
+  return [projectPath, ...unreadFolders].find((path) => bad(path, true)) ?? others.find((path) => bad(path, false));
 }
 
 export class SourceSnapshot {
@@ -136,11 +169,8 @@ export class SourceSnapshot {
 
   check(): void {
     if (this.#failure) throw this.#failure;
-    // A line feed would make the text of a hash over several files ambiguous.
-    const { projectPath, files, links, unreadFiles, unreadFolders } = this.contents();
-    const recorded = [projectPath, ...files.map((file) => file.path), ...links.flatMap((link) => [link.path, link.target]), ...unreadFiles, ...unreadFolders];
-    const bad = recorded.find((path) => path.includes('\n'));
-    if (bad !== undefined) throw new SnapshotError('INVALID_PROJECT', `line feed in a path: ${JSON.stringify(bad)}`);
+    const bad = unsaveablePath(this.contents());
+    if (bad !== undefined) throw new SnapshotError('INVALID_PROJECT', `a bundle cannot hold the path ${JSON.stringify(bad)}`);
   }
 
   // Paths whose contents were asked for and are not in the bundle: a `bundle` difference.
@@ -157,10 +187,23 @@ export class SourceSnapshot {
     if (!entry || !(0 <= startUtf16 && startUtf16 <= endUtf16 && endUtf16 <= entry.text.length)) {
       throw new RangeError(`no range ${startUtf16}..${endUtf16} in ${path}`);
     }
-    // The decoder drops a byte order mark, so the difference in length is the mark.
-    const mark = entry.bytes.length - Buffer.byteLength(entry.text);
-    const byte = (offset: number) => mark + Buffer.byteLength(entry.text.slice(0, offset));
-    return { file: relative(this.root, resolve(path)), startByte: byte(startUtf16), endByte: byte(endUtf16), startUtf16, endUtf16 };
+    const start = this.#byte(entry, startUtf16);
+    const end = this.#byte(entry, endUtf16);
+    return { file: relative(this.root, resolve(path)), startByte: start, endByte: end, startUtf16, endUtf16 };
+  }
+
+  // Counts from the last converted position, or from the start when that is nearer, so that the
+  // nodes behind a long comment do not count it again and again.
+  #byte(entry: Entry, offset: number): number {
+    const { text, mark } = entry;
+    // Between the halves of a surrogate pair, the first half counts as the 3 bytes of U+FFFD.
+    if ((text.charCodeAt(offset - 1) & 0xfc00) === 0xd800 && (text.charCodeAt(offset) & 0xfc00) === 0xdc00) {
+      return this.#byte(entry, offset - 1) + 3;
+    }
+    const { utf16, byte } = offset < Math.abs(offset - entry.at.utf16) ? { utf16: 0, byte: mark } : entry.at;
+    const between = Buffer.byteLength(text.slice(Math.min(utf16, offset), Math.max(utf16, offset)));
+    entry.at = { utf16: offset, byte: offset < utf16 ? byte - between : byte + between };
+    return entry.at.byte;
   }
 
   // Reads every file again and looks up every link and path again. Call it after the last target.
@@ -172,7 +215,7 @@ export class SourceSnapshot {
       if (!found || found.directory || found.size !== entry.bytes.length) throw changed(path);
       let hash;
       try {
-        hash = sha256(this.#from(path).read(path, found.real)!);
+        hash = sha256(this.#from(path).read(path, found.real, entry.bytes.length)!);
       } catch {
         throw changed(path);
       }
@@ -204,10 +247,12 @@ export class SourceSnapshot {
     }
     const name = (path: string) => relative(base, path) || '.';
     const names = (folders: boolean) => unread.filter(([, directory]) => directory === folders).map(([path]) => name(path)).sort();
+    // Sorted, because the compiler reads side by side and so in an order that differs from run to run.
+    const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : 1);
     return {
       projectPath: name(this.root),
-      files: files.map(([path, { bytes, sha256 }]) => ({ path: name(path), bytes, sha256 })),
-      links: links.map(([path, target]) => ({ path: name(path), target: name(target) })),
+      files: files.map(([path, { bytes, sha256 }]) => ({ path: name(path), bytes, sha256 })).sort(byPath),
+      links: links.map(([path, target]) => ({ path: name(path), target: name(target) })).sort(byPath),
       unreadFiles: names(false),
       unreadFolders: names(true),
     };
@@ -307,7 +352,8 @@ export class SourceSnapshot {
     // A bundle holds the bytes under each path that was read, not under the real path.
     const source = this.#from(path);
     const key = source === disk ? found.real : path;
-    const entry = this.#realFiles.get(key) ?? this.#load(source, path, found.real, key);
+    const limit = counted ? MAX_SOURCE_BYTES - this.#sourceBytes : Infinity;
+    const entry = this.#realFiles.get(key) ?? this.#load(source, path, found.real, key, limit);
     if (!entry || (counted && !this.#fits(entry.bytes.length, path))) return undefined;
     if (counted) this.#sourceBytes += entry.bytes.length;
     this.#files.set(path, entry);
@@ -320,17 +366,21 @@ export class SourceSnapshot {
     return false;
   }
 
-  #load(source: Source, path: string, real: string, key: string): Entry | undefined {
+  #load(source: Source, path: string, real: string, key: string, limit: number): Entry | undefined {
     let bytes;
     try {
-      bytes = source.read(path, real);
+      bytes = source.read(path, real, limit);
     } catch (error) {
-      this.#failure ??= new SnapshotError('INVALID_PROJECT', `cannot read ${real}: ${(error as NodeJS.ErrnoException).code}`);
+      this.#failure ??= error instanceof SnapshotError
+        ? error
+        : new SnapshotError('INVALID_PROJECT', `cannot read ${real}: ${(error as NodeJS.ErrnoException).code}`);
       return undefined;
     }
     if (!bytes) return undefined;
     try {
-      const entry = { bytes, sha256: sha256(bytes), text: utf8.decode(bytes) };
+      // The decoder drops a byte order mark.
+      const mark = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+      const entry = { bytes, sha256: sha256(bytes), text: utf8.decode(bytes), mark, at: { utf16: 0, byte: mark } };
       this.#realFiles.set(key, entry);
       return entry;
     } catch {
