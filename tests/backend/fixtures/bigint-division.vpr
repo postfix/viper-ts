@@ -1,0 +1,35 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// Copyright (c) 2011-2020 ETH Zurich.
+//
+// Adapted from goIntDiv and goIntMod in Gobra's
+// translator/encodings/IntEncoding.scala, commit
+// baa53cceb32035d0edf36bad9f132a92a16d8d06. The `decreases` clauses are left
+// out, because Viper-TS runs Silicon without plugins.
+
+function js_bigint_div(l: Int, r: Int): Int
+  requires r != 0
+{
+  (0 <= l) ? l \ r : -((-l) \ r)
+}
+
+function js_bigint_mod(l: Int, r: Int): Int
+  requires r != 0
+{
+  (0 <= l || l % r == 0) ? l % r : l % r - ((0 <= r) ? r : -r)
+}
+
+method good()
+  ensures js_bigint_div(-7, 2) == -3
+  ensures js_bigint_div(7, -2) == -3
+  ensures js_bigint_mod(-7, 2) == -1
+  ensures js_bigint_mod(7, -2) == 1
+{
+}
+
+method bad()
+  ensures js_bigint_div(-7, 2) == -4
+{
+}
