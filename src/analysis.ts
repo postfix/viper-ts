@@ -1,8 +1,7 @@
 // The part of `verify` that reads the input files and the project, and judges each target. It loads the
 // `typescript` package, so verify.ts loads it only after the tools have passed their check.
-import { constants, realpathSync } from "node:fs";
-import { mkdir, open, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { runRunner } from "./backend/runner.ts";
 import { decide, readMainProof, statusOf, type Decision, type ProgramRun } from "./decision.ts";
 import type { Claim, Diagnostic, ReasonCode, Replay, SourcePosition, TargetResult, Value } from "./evidence/receipt.ts";
@@ -10,6 +9,7 @@ import { replayTarget } from "./evidence/replay.ts";
 import { checkWitnesses, findInput, readWitnesses } from "./evidence/witness.ts";
 import { checkClauses, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
+import { readChecked } from "./frontend/snapshot.ts";
 import { checkFunction } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
@@ -31,54 +31,27 @@ class Refusal extends Error {
   }
 }
 
-// Whether opening the path looks something up in the folder while the file itself is elsewhere.
-function leavesProject(path: string, root: string): boolean {
-  const inside = (one: string) => one === root || one.startsWith(join(root, sep));
-  const parts = path.split("/");
-  // The system resolves each beginning of the path as it does when it opens it, also a ".." after a link.
-  const passes = parts.slice(1).some((_, i) => inside(realpathSync.native(parts.slice(0, i + 2).join("/"))));
-  return passes && !inside(realpathSync.native(path));
-}
-
 // An input file goes into the bundle as it is. A project must not be able to choose a private file of the
-// user for it, so the file must not be a link, and a way through the project must end in the project.
-async function readInput(path: string, projectRoot: string | undefined, reasonCode: ReasonCode): Promise<Buffer> {
-  const tooLarge = () => new Refusal("INPUT_TOO_LARGE", `${path} is larger than ${MAX_INPUT_BYTES} bytes`);
-  // Not resolve(), which would drop a ".." together with the link before it. Only the leading ones are taken
-  // from the current folder, which is a real path: they look nothing up in the folder that they leave.
-  let base = process.cwd();
-  let rest = path;
-  for (; rest.startsWith("../"); rest = rest.slice(3)) base = dirname(base);
-  const absolute = isAbsolute(path) ? path : join(base, "/") + rest;
-  let file;
+// user for it, so no link may be anywhere on the way. resolve() starts a relative path at the current folder,
+// which is a real path, and readChecked reads only the file that has exactly the resulting path.
+function readInput(path: string, reasonCode: ReasonCode): Buffer {
   try {
-    if (projectRoot !== undefined && leavesProject(absolute, projectRoot)) {
-      throw new Error("it leads through the project to a file outside");
-    }
-    // Without O_NONBLOCK, opening a pipe waits for a writer.
-    file = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const found = await file.stat();
-    if (!found.isFile()) throw new Error("not a file");
-    if (found.size > MAX_INPUT_BYTES) throw tooLarge();
-    const bytes = await file.readFile();
-    if (bytes.length > MAX_INPUT_BYTES) throw tooLarge();
-    return bytes;
+    return readChecked(resolve(path), MAX_INPUT_BYTES);
   } catch (error) {
-    if (error instanceof Refusal) throw error;
-    const { code, message } = error as NodeJS.ErrnoException;
-    throw new Refusal(reasonCode, `${path} cannot be read: ${code === "ELOOP" ? "it is a link" : message}`);
-  } finally {
-    await file?.close();
+    const { reasonCode: found, message } = error as { reasonCode?: ReasonCode; message: string };
+    if (found === "INPUT_TOO_LARGE") throw new Refusal(found, `${path} is larger than ${MAX_INPUT_BYTES} bytes`);
+    const why = found === "SOURCE_CHANGED" ? "it is missing, is not a regular file, or its path leads through a link" : message;
+    throw new Refusal(reasonCode, `${path} cannot be read: ${why}`);
   }
 }
 
 // The steps after the tool check, in the design's order.
 export async function analyse(
   options: VerifyOptions, work: string, gathered: Gathered,
-  { lock, tools, container }: { lock: LockFile; tools: Tools; container: Container }, root: string | undefined,
+  { lock, tools, container }: { lock: LockFile; tools: Tools; container: Container },
 ): Promise<void> {
   const { files, targets } = gathered;
-  const contractBytes = await readInput(options.contracts, root, "INVALID_CONTRACT");
+  const contractBytes = readInput(options.contracts, "INVALID_CONTRACT");
   files.set("contracts.json", contractBytes);
   gathered.contractDigest = sha256(contractBytes);
   const contracts = await readContracts(contractBytes);
@@ -89,7 +62,7 @@ export async function analyse(
 
   let witnesses: Value[][][] = contracts.map(() => []);
   if (options.witnesses !== undefined) {
-    const bytes = await readInput(options.witnesses, root, "INVALID_WITNESS_FILE");
+    const bytes = readInput(options.witnesses, "INVALID_WITNESS_FILE");
     files.set("witnesses.json", bytes);
     witnesses = await readWitnesses(bytes, contracts);
   }

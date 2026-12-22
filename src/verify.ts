@@ -105,7 +105,7 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
     work = await mkdtemp(join(resolve(options.workDir), "verify-"));
     const checked = await checkToolchain(options, gathered);
     const { analyse } = await import("./analysis.ts");
-    await analyse(options, work, gathered, checked, projectRootOf(options.projectFile));
+    await analyse(options, work, gathered, checked);
   } catch (error) {
     failure = failureOf(error);
     // A project that could not be opened brings what it had read.
