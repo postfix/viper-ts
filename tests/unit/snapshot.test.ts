@@ -1101,3 +1101,16 @@ test('a path that is too long for the system is missing, as for the user', (t) =
   assert.equal(p.fs.fileExists(p.at(`app/${'x'.repeat(300)}.ts`)), false);
   assert.deepEqual(p.snapshot.refusedPaths(), []);
 });
+
+test('names a file with "$&" in its name as it is', (t) => {
+  const p = project(t, { 'app/$&.ts': Buffer.from([0xff]) });
+  p.fs.readFile(p.at('app/$&.ts'));
+  assert.throws(() => p.snapshot.check(), { message: 'not valid UTF-8: $&.ts' });
+  const large = project(t, { 'app/$&.ts': 'export {};' });
+  const mock = t.mock.method(fs, 'fstatSync', () => ({ isFile: () => true, size: 2 ** 30 }));
+  syncBuiltinESMExports();
+  large.fs.readFile(large.at('app/$&.ts'));
+  mock.mock.restore();
+  syncBuiltinESMExports();
+  assert.throws(() => large.snapshot.check(), (error: SnapshotError) => error.message.startsWith('$&.ts is larger than '));
+});

@@ -419,7 +419,7 @@ export class SourceSnapshot {
       bytes = source.read(path, real, limit);
     } catch (error) {
       this.#failure ??= error instanceof SnapshotError
-        ? new SnapshotError(error.reasonCode, error.message.replace(real, this.#name(real)))
+        ? new SnapshotError(error.reasonCode, error.message.replace(real, () => this.#name(real)))
         : new SnapshotError('INVALID_PROJECT', `cannot read ${this.#name(real)}: ${(error as NodeJS.ErrnoException).code}`);
       return undefined;
     }
