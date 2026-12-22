@@ -184,6 +184,35 @@ test("an interrupted write leaves no folder, and the caller gets no answer", asy
   }
 });
 
+test("a signal that arrives with the last file written leaves no folder", async () => {
+  const parent = folder();
+  const bundle = JSON.stringify(fileURLToPath(new URL("../../src/evidence/bundle.ts", import.meta.url)));
+  const { receipt, files } = contents();
+  const input = { receipt, files: files.map(({ path }) => ({ path, bytes: [] })) };
+  // The signal is sent as receipt.json, the last file, has been written, and no loop turn follows by itself.
+  const script = `
+    import fs from "node:fs/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    const write = fs.writeFile;
+    fs.writeFile = async (path, ...rest) => {
+      await write(path, ...rest);
+      if (String(path).endsWith("receipt.json")) process.kill(process.pid, "SIGTERM");
+    };
+    syncBuiltinESMExports();
+    const { writeBundle } = await import(${bundle});
+    const input = ${JSON.stringify(input)};
+    for (const file of input.files) file.bytes = new Uint8Array(1);
+    await writeBundle(${JSON.stringify(join(parent, "run"))}, input);
+    console.log("answered");
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", script], { timeout: 60_000 });
+  let output = "";
+  child.stdout.on("data", (data) => (output += data));
+  assert.deepEqual(await once(child, "close"), [143, null]);
+  assert.equal(output, "");
+  assert.deepEqual(listing(parent), []);
+});
+
 test("writeBundle does not start after a signal, also while an earlier cleanup still runs", async () => {
   const parent = folder();
   const other = folder();
