@@ -209,7 +209,7 @@ export class SourceSnapshot {
   // Reads every file again and looks up every link and path again. Call it after the last target.
   verifyUnchanged(): void {
     this.check();
-    const changed = (path: string) => new SnapshotError('SOURCE_CHANGED', `changed during the run: ${path}`);
+    const changed = (path: string) => new SnapshotError('SOURCE_CHANGED', `changed during the run: ${this.#name(path)}`);
     for (const [path, entry] of this.#files) {
       const found = this.#lookup(path);
       if (!found || found.directory || found.size !== entry.bytes.length) throw changed(path);
@@ -258,12 +258,17 @@ export class SourceSnapshot {
     };
   }
 
+  // A path in a message, which must not name the folders above the project.
+  #name(path: string): string {
+    return relative(this.root, path) || '.';
+  }
+
   #inLibrary(path: string): boolean {
     return this.#libs.some((lib) => inside(path, lib));
   }
 
   #changed(path: string): void {
-    this.#failure ??= new SnapshotError('SOURCE_CHANGED', `changed during the run: ${path}`);
+    this.#failure ??= new SnapshotError('SOURCE_CHANGED', `changed during the run: ${this.#name(path)}`);
   }
 
   // The first answer about a path stays.
@@ -362,7 +367,7 @@ export class SourceSnapshot {
 
   #fits(size: number, path: string): boolean {
     if (this.#sourceBytes + size <= MAX_SOURCE_BYTES) return true;
-    this.#failure ??= new SnapshotError('INPUT_TOO_LARGE', `source files exceed ${MAX_SOURCE_BYTES} bytes at ${path}`);
+    this.#failure ??= new SnapshotError('INPUT_TOO_LARGE', `source files exceed ${MAX_SOURCE_BYTES} bytes at ${this.#name(path)}`);
     return false;
   }
 
@@ -372,8 +377,8 @@ export class SourceSnapshot {
       bytes = source.read(path, real, limit);
     } catch (error) {
       this.#failure ??= error instanceof SnapshotError
-        ? error
-        : new SnapshotError('INVALID_PROJECT', `cannot read ${real}: ${(error as NodeJS.ErrnoException).code}`);
+        ? new SnapshotError(error.reasonCode, error.message.replace(real, this.#name(real)))
+        : new SnapshotError('INVALID_PROJECT', `cannot read ${this.#name(real)}: ${(error as NodeJS.ErrnoException).code}`);
       return undefined;
     }
     if (!bytes) return undefined;
@@ -384,7 +389,7 @@ export class SourceSnapshot {
       this.#realFiles.set(key, entry);
       return entry;
     } catch {
-      this.#failure ??= new SnapshotError('INVALID_PROJECT', `not valid UTF-8: ${real}`);
+      this.#failure ??= new SnapshotError('INVALID_PROJECT', `not valid UTF-8: ${this.#name(real)}`);
       return undefined;
     }
   }
@@ -398,7 +403,10 @@ export class SourceSnapshot {
       this.#answer(this.#told, path, true);
       let names = ['node_modules', 'package.json'];
       // By the real folder, so that a link to a parent folder shows no more than the parent itself.
-      if (!this.#isParent(folder.real)) {
+      if (this.#isParent(folder.real)) {
+        // It hides the names, so a pattern such as "../*.ts" silently matches nothing.
+        this.#refused.add(path);
+      } else {
         try {
           // Only names that may be read, for example none inside a parent folder called package.json.
           names = this.#from(path).names(path, folder.real).filter((name) => this.#allowed(join(folder.real, name))).sort();
