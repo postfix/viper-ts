@@ -1,7 +1,7 @@
 // The project must use the approved compiler (design "Compiler versions"). Its packages are
 // only read and hashed, never run, so they may be outside the project.
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readlinkSync, readSync, statSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { PROJECT_LIMIT, typescriptDigest, type Pin } from "../toolchain.ts";
 import { kernelPath } from "./snapshot.ts";
 
@@ -66,6 +66,28 @@ function* parents(folder: string): Generator<string> {
   }
 }
 
+// The real path as Node's loader finds it: a ".." in the target of a link is read as text. Not
+// Node's own function, which never ends for a link that leads to itself when read that way. This
+// one gives up after the 40 links of the kernel.
+export function loaderPath(path: string): string | undefined {
+  let rest = resolve(path);
+  next: for (let links = 0; links <= 40; links++) {
+    const parts = rest.split("/").slice(1);
+    let current = "/";
+    for (const [i, part] of parts.entries()) {
+      const found = join(current, part);
+      if (lstatSync(found).isSymbolicLink()) {
+        // As Node does: throws for a link that the kernel cannot follow.
+        statSync(found);
+        rest = resolve(current, readlinkSync(found), ...parts.slice(i + 1));
+        continue next;
+      }
+      current = found;
+    }
+    return current;
+  }
+}
+
 // The folder of a package, as import finds it from a folder. Not with Node's own functions: they
 // read package.json files to their end, whatever these are. "exports" and NODE_PATH have no
 // influence. The real path, as TypeScript searches for its platform package from there.
@@ -94,7 +116,7 @@ function find(root: string, from: string, name: string): { folder: string; versi
   try {
     real = kernelPath(folder);
     // Node's loader, and so npx tsc, takes this answer: it reads a ".." in a link as text.
-    loaded = realpathSync(folder);
+    loaded = loaderPath(folder);
   } catch {
     throw new CompilerError(`The project has no ${name} package`);
   }
