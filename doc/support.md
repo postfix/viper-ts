@@ -68,7 +68,7 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 
 `undecided` does not confirm the result. Treat it as unproven. It can come from this computer, for example when a proof runs out of time or a tool differs, but the sender can also cause it, for example with a very short time limit or a changed tool hash in the receipt. When the output names `resource_limit`, try again with a longer `--timeout-ms`.
 
-A bundle with a `TOOL_ERROR` proves nothing about that target. If the tool works in the repeated run, the result is `mismatch`; that does not mean that the bundle is false.
+A bundle with a `TOOL_ERROR` proves nothing about that target. It gives `match` only when the tool fails in the same way again. Any other result does not mean that the bundle is false.
 
 ## What is supported
 
