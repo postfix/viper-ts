@@ -625,7 +625,8 @@ test('shows no name inside a parent folder called package.json', (t) => {
   const empty = { files: [], directories: [], symlinks: [] };
   assert.deepEqual(p.fs.getAccessibleEntries(p.at('package.json')), empty);
   assert.deepEqual(p.fs.getAccessibleEntries(p.at('app/up/package.json')), empty);
-  assert.deepEqual(p.snapshot.refusedPaths(), []);
+  // A listing that drops names is refused: the folder only, never a name in it.
+  assert.deepEqual(p.snapshot.refusedPaths(), [p.at('app/up/package.json'), p.at('package.json')]);
 });
 
 const SECRET = 'API_TOKEN=hunter2-secret';
@@ -656,7 +657,7 @@ test('gives contents only of a file whose real name has the extension asked for'
   assert.deepEqual(p.snapshot.refusedPaths(), refused.map(p.at).sort());
   assert.ok(!shown(p).includes('hunter2'));
   p.snapshot.check();
-  p.snapshot.verifyUnchanged();
+  assert.throws(() => p.snapshot.verifyUnchanged(), reason('INVALID_PROJECT'));
 });
 
 test('reads every extension that the compiler reads as source or configuration', (t) => {
@@ -1047,4 +1048,31 @@ test('counts no missing read for the library, or without a bundle', (t) => {
   assert.deepEqual(snapshot.missingReads(), []);
   p.fs.readFile(p.at('app/none.ts'));
   assert.deepEqual(p.snapshot.missingReads(), []);
+});
+
+test('counts as refused: a pipe asked by name, a name that is not UTF-8, a passing fault; not a socket that is only listed', async (t) => {
+  const p = project(t, { 'app/d/a.ts': '', 'app/e/a.ts': '' });
+  execFileSync('mkfifo', [p.at('app/d/pipe.ts')]);
+  writeFileSync(Buffer.concat([Buffer.from(p.at('app/e/')), Buffer.from([0xff, 0x2e, 0x74, 0x73])]), '');
+  p.fs.getAccessibleEntries(p.at('app/d'));
+  assert.equal(p.fs.fileExists(p.at('app/d/none.ts')), false);
+  assert.deepEqual(p.snapshot.refusedPaths(), []);
+  assert.equal(p.fs.fileExists(p.at('app/d/pipe.ts')), false);
+  assert.deepEqual(p.snapshot.refusedPaths(), [p.at('app/d/pipe.ts')]);
+  p.fs.getAccessibleEntries(p.at('app/e'));
+  assert.deepEqual(p.snapshot.refusedPaths(), [p.at('app/d/pipe.ts'), p.at('app/e/\uFFFD.ts')]);
+
+  const faulty = project(t, { 'app/a.ts': '', 'app/b.ts': '' });
+  const real = fs.realpathSync;
+  for (const [name, code] of [['app/a.ts', 'EIO'], ['app/b.ts', 'EACCES']] as const) {
+    const mock = t.mock.method(fs, 'realpathSync', () => {
+      throw Object.assign(new Error('fault'), { code });
+    });
+    syncBuiltinESMExports();
+    assert.equal(faulty.fs.fileExists(faulty.at(name)), false);
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(fs.realpathSync, real);
+  assert.deepEqual(faulty.snapshot.refusedPaths(), [faulty.at('app/a.ts')]);
 });
