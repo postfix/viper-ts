@@ -18,7 +18,7 @@ import { SnapshotError } from "./frontend/snapshot.ts";
 import { checkFunction } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
-import { isInterrupted, type HostEnvironment } from "./process.ts";
+import { isInterrupted, onInterrupt, type HostEnvironment } from "./process.ts";
 import { emitPrecondition, emitProgram, viperName } from "./silver/emit.ts";
 import {
   checkContainerEngine, checkPlatform, checkTools, folderDigest, hostConfigPath, installedPrograms, loadHostConfig, loadLockFile,
@@ -111,6 +111,11 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
   const gathered: Gathered = { files: new Map(), targets: [], toolchain: toolchainUsed({}), refused: [] };
   let failure: Failure | undefined;
   let work: string | undefined;
+  const removeWork = async () => {
+    if (work !== undefined) await rm(work, { recursive: true, force: true });
+  };
+  // Before anything else, so that it runs after the cleanups of all that uses the folder.
+  const forget = onInterrupt(removeWork);
   try {
     work = await mkdtemp(join(resolve(options.workDir), "verify-"));
     await steps(options, work, gathered);
@@ -118,7 +123,8 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
     failure = failureOf(error);
     if (error instanceof ProjectError) gathered.record ??= error.record;
   } finally {
-    if (work !== undefined) await rm(work, { recursive: true, force: true });
+    await removeWork();
+    forget();
   }
   return conclude(options, gathered, failure);
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import { verify, type VerifyOptions } from "../../src/verify.ts";
 
 // Each run starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: 600_000 };
+const INTERRUPT = fileURLToPath(new URL("fixtures/verify/interrupt.ts", import.meta.url));
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const validate = loadSchema("command-output");
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -395,4 +397,21 @@ test("a main proof that runs out of time replays, and is INCONCLUSIVE without a 
   const [target] = receipt!.targets;
   assert.deepEqual(target!.replay, { status: "no_violation_found" });
   assert.deepEqual([target!.backend!.exitCode, target!.backend!.observedMembers], [null, []]);
+});
+
+test("SIGTERM during the analysis gives exit code 143, no output, no bundle, no process and no folder", LIMIT, async (t) => {
+  const s = setup(t);
+  const compiler = s.write("tsc", `#!/bin/sh\necho $$ > ${s.at("pid.tmp")}\nmv ${s.at("pid.tmp")} ${s.at("pid")}\nexec sleep 600\n`, 0o755);
+  const { runner: _, ...options } = s.options;
+  const child = spawn(process.execPath, [INTERRUPT, JSON.stringify({ ...options, compiler })], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => void child.kill("SIGKILL"));
+  let stdout = "";
+  child.stdout.on("data", (data) => (stdout += data));
+  const ended = new Promise<number | null>((done) => child.on("close", done));
+  while (!existsSync(s.at("pid")) && child.exitCode === null) await new Promise((done) => setTimeout(done, 20));
+  child.kill("SIGTERM");
+  assert.deepEqual([await ended, stdout], [143, ""]);
+  assert.deepEqual(readdirSync(s.at("work")), []);
+  assert.ok(!existsSync(s.at("out")));
+  assert.throws(() => process.kill(Number(readFileSync(s.at("pid"), "utf8")), 0), { code: "ESRCH" });
 });
