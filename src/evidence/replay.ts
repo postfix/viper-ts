@@ -8,13 +8,13 @@ import {
   type SourceFile,
 } from "typescript/ast";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
-import { brokenClause, isDivisionByZero, satisfies } from "../evaluate.ts";
+import { brokenClause, isDivisionByZero } from "../evaluate.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import type { FunctionIr } from "../lower/ir.ts";
 import type { Outcome, ReplayRequest, ReplayResult } from "./container.ts";
 import { readCounterexample } from "./model.ts";
 import type { Replay, Value } from "./receipt.ts";
-import { candidates } from "./witness.ts";
+import { candidates, satisfiesInTurns } from "./witness.ts";
 
 type Eligibility = { exportName: string } | { reason: string };
 
@@ -165,10 +165,8 @@ async function inputsOf({ fn, recorded, counterexamples, viperNames, witness, us
   const inputs: Value[][] = [];
   for (const list of [recorded ? [recorded] : [], suggested, witness ? [witness] : [], userInputs, candidates(fn)]) {
     for (const input of list) {
-      // A signal is handled from the event loop, so each input waits for one turn of it.
-      await setImmediate();
       const key = input.map(({ value }) => String(value)).join();
-      if (!seen.has(key) && satisfies(fn.requires, input)) inputs.push(input);
+      if (!seen.has(key) && (await satisfiesInTurns(fn.requires, input))) inputs.push(input);
       seen.add(key);
     }
   }
@@ -176,13 +174,20 @@ async function inputsOf({ fn, recorded, counterexamples, viperNames, witness, us
 }
 
 // What one input did. `violates` is undefined when it cannot be judged.
-function judge(fn: FunctionIr, input: Value[], outcome: Outcome): string | null | undefined {
+async function judge(fn: FunctionIr, input: Value[], outcome: Outcome): Promise<string | null | undefined> {
   if ("threw" in outcome) {
     // Any other error is one that the proof does not model.
     return isDivisionByZero(outcome.threw) ? "division-by-zero" : undefined;
   }
   const { returned } = outcome;
-  return returned.type === fn.returnType ? brokenClause(fn.ensures, input, returned as Value) : undefined;
+  if (returned.type !== fn.returnType) return undefined;
+  // Clause by clause, each after a turn of the event loop, as in the search.
+  for (const clause of fn.ensures) {
+    await setImmediate();
+    const broken = brokenClause([clause], input, returned as Value);
+    if (broken !== null) return broken;
+  }
+  return null;
 }
 
 export async function replayTarget(options: ReplayOptions): Promise<ReplayReport> {
@@ -207,7 +212,7 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   for (const [i, input] of inputs.entries()) {
     await setImmediate();
     const outcome = ran.outcomes[i];
-    const violates = outcome ? judge(fn, input, outcome) : undefined;
+    const violates = outcome ? await judge(fn, input, outcome) : undefined;
     if (violates === undefined) unjudged += 1;
     runs.push({ input, ...(outcome ?? { noResult: true }), violates: violates ?? null });
   }

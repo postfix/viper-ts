@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { probeReplay } from "./evidence/container.ts";
 import { interrupted, isInterrupted, onInterrupt, saveAndCleanEnvironment } from "./process.ts";
-import { checkEnv, LOCK_PATH } from "./toolchain.ts";
 import type { ReproduceOptions } from "./reproduce.ts";
+import { escaped, printStack, removeFolderOrName, TERMINAL } from "./terminal.ts";
+import { checkEnv, LOCK_PATH } from "./toolchain.ts";
 import type { VerifyOptions } from "./verify.ts";
 
 let printed = false;
@@ -15,7 +16,7 @@ let printed = false;
 async function finish(value: unknown, exitCode: number): Promise<void> {
   if ((await interrupted()) || printed) return;
   // A value that cannot be written as JSON leaves the output to the error handler.
-  const text = JSON.stringify(value) + "\n";
+  const text = escaped(JSON.stringify(value), TERMINAL) + "\n";
   printed = true;
   process.stdout.write(text);
   process.exitCode = exitCode;
@@ -24,7 +25,7 @@ async function finish(value: unknown, exitCode: number): Promise<void> {
 // The private folder of this run.
 let folder: string | undefined;
 const removeFolder = () => {
-  if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
+  if (folder !== undefined) removeFolderOrName(folder);
 };
 
 // The private folder, and the environment as it was before it was cleaned.
@@ -114,6 +115,8 @@ async function runReproduce(args: ReproduceArguments): Promise<void> {
 function usageError(args: string[]): string | undefined {
   const { positionals, tokens } = parseArgs({ args, options: { json: { type: "boolean" } }, strict: false, tokens: true });
   const [command, extra] = positionals;
+  // Only a command line that starts with verify is read as one, so an option before it hides it.
+  if (args[0]?.startsWith("-") && positionals.includes("verify")) return "The command verify must come first";
   if (command !== undefined && command !== "check-env") return `Unknown command: ${command}`;
   for (const token of tokens) {
     if (token.kind !== "option") continue;
@@ -132,7 +135,7 @@ process.on("uncaughtException", async (error) => {
   await finish(internalError(), 3);
   // A signal can make pending work fail. The cleanups of process.ts then still run.
   if (isInterrupted()) return;
-  process.stderr.write(`${error.stack ?? error}\n`);
+  printStack(error);
   process.exitCode = 3;
   try {
     removeFolder();

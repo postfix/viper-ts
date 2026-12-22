@@ -1,9 +1,8 @@
 // The project must use the approved compiler (design "Compiler versions"). Its packages are
 // only read and hashed, never run, so they may be outside the project.
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
-import { typescriptDigest, type Pin } from "../toolchain.ts";
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { PROJECT_LIMIT, typescriptDigest, type Pin } from "../toolchain.ts";
 
 export class CompilerError extends Error {
   readonly reasonCode = "UNSUPPORTED_COMPILER_VERSION";
@@ -13,36 +12,111 @@ export class CompilerError extends Error {
   }
 }
 
-// The package.json of a package, resolved as Node resolves it from the file "from".
-function find(from: string, name: string): string {
+const MAX_BYTES = 1 << 20;
+
+interface Manifest {
+  name?: unknown;
+  version?: unknown;
+  exports?: unknown;
+}
+
+// The project decides what its package.json files are. A device or a pipe would never end, so the
+// file is opened without waiting and checked on the open file, and the read has a limit.
+function manifest(path: string): Manifest {
+  let text;
   try {
-    return createRequire(from).resolve(`${name}/package.json`);
+    const file = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
+    try {
+      const bytes = Buffer.alloc(MAX_BYTES + 1);
+      let length = 0;
+      if (fstatSync(file).isFile()) {
+        for (let read; (read = readSync(file, bytes, length, bytes.length - length, null)) > 0; ) length += read;
+        if (length <= MAX_BYTES) text = bytes.toString("utf8", 0, length);
+      }
+    } finally {
+      closeSync(file);
+    }
+  } catch (error) {
+    throw new CompilerError(`${path} cannot be read: ${(error as Error).message}`);
+  }
+  if (text === undefined) throw new CompilerError(`${path} is not a file of at most 1 MiB`);
+  try {
+    return Object(JSON.parse(text.replace(/^\uFEFF/, ""))) as Manifest;
   } catch {
-    throw new CompilerError(`The project has no ${name} package`);
+    return {};
   }
 }
 
+// What the path leads to, or nothing when there is nothing to open.
+function stats(path: string) {
+  try {
+    return statSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function* parents(folder: string): Generator<string> {
+  for (let next = folder; ; next = dirname(next)) {
+    yield next;
+    if (next === dirname(next)) return;
+  }
+}
+
+// The folder of a package, as import finds it from a folder. Not with Node's own functions: they
+// read package.json files to their end, whatever these are. "exports" and NODE_PATH have no
+// influence. The real path, as TypeScript searches for its platform package from there.
+function find(from: string, name: string): { folder: string; version: unknown } {
+  // A package can import itself by its name, when its package.json has "exports".
+  let folder;
+  for (const parent of parents(from)) {
+    const own = join(parent, "package.json");
+    if (stats(own) === undefined) continue;
+    const { name: named, exports } = manifest(own);
+    if (named === name && exports !== undefined) folder = parent;
+    break;
+  }
+  if (folder === undefined) {
+    for (const parent of parents(from)) {
+      // A node_modules folder has no node_modules of its own to search.
+      if (basename(parent) === "node_modules") continue;
+      const candidate = join(parent, "node_modules", name);
+      if (!stats(candidate)?.isDirectory()) continue;
+      folder = candidate;
+      break;
+    }
+  }
+  if (folder === undefined) throw new CompilerError(`The project has no ${name} package`);
+  let real;
+  try {
+    real = realpathSync(folder);
+  } catch {
+    throw new CompilerError(`The project has no ${name} package`);
+  }
+  // Also refuses a folder without package.json.
+  return { folder: real, version: manifest(join(real, "package.json")).version };
+}
+
+// The project decides what its version is, so only a short string is printed.
+const shown = (version: unknown) =>
+  typeof version === "string" && version.length <= 64 ? `is version ${JSON.stringify(version)}` : "version is not readable";
+
 export async function checkProjectCompiler(projectRoot: string, pin: Pin): Promise<void> {
-  const typescript = find(join(projectRoot, "package.json"), "typescript");
-  const platform = find(typescript, "@typescript/typescript-linux-x64");
+  const typescript = find(projectRoot, "typescript");
+  const platform = find(typescript.folder, "@typescript/typescript-linux-x64");
   let found;
   try {
-    found = await typescriptDigest(dirname(typescript), dirname(platform));
+    found = await typescriptDigest(typescript.folder, platform.folder, PROJECT_LIMIT);
   } catch (error) {
     // A file system error has a code. Anything else is a fault of Viper-TS.
     if (!(error instanceof Error && "code" in error)) throw error;
     throw new CompilerError(`The project's TypeScript packages cannot be read: ${error.message}`);
   }
   if (found === pin.sha256) return;
-  let version: unknown;
-  try {
-    version = JSON.parse(readFileSync(typescript, "utf8")).version;
-  } catch {
-    // The message then names no version.
-  }
+  const { version } = typescript;
   throw new CompilerError(
     version === pin.version
       ? `The project's TypeScript ${pin.version} has not the approved files`
-      : `The project's TypeScript is version ${JSON.stringify(version)}, not the approved ${pin.version}`,
+      : `The project's TypeScript ${shown(version)}, not the approved ${pin.version}`,
   );
 }

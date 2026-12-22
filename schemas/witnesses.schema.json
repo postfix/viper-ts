@@ -28,7 +28,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["type", "value"],
-          "properties": { "type": { "const": "bigint" }, "value": { "type": "string", "pattern": "^(0|-?[1-9][0-9]*)$" } }
+          "properties": { "type": { "const": "bigint" }, "value": { "type": "string", "maxLength": 10000, "pattern": "^(0|-?[1-9][0-9]*)$" } }
         },
         {
           "type": "object",

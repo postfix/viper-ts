@@ -69,6 +69,9 @@ export interface OpenProject {
   // Runs work that asks the compiler, within the analysis time limit and while the compiler lives.
   // A failure of the compiler is a ProjectError with COMPILER_FAILED.
   analyze<T>(work: () => Promise<T>): Promise<T>;
+  // What is left of the analysis time of the run, for a step with its own client (see watched).
+  // It does not change while analyze() runs, so it is exact only between two calls of analyze().
+  analysisLeftMs(): number;
   // Call after the last target: it holds every file read until then. Nothing when a recorded path
   // has a line feed.
   record(): ProjectRecord | undefined;
@@ -86,7 +89,7 @@ export interface OpenOptions {
   // package. The command line of verify must never be able to reach it.
   projectCompiler: Pin | "skip";
   // Only reproduce passes this. The compiler then answers from it, and the project folder is not read.
-  saved?: Saved;
+  source?: Saved;
   // The compiler program and the analysis time limit. Only tests pass others.
   compiler?: string;
   analysisLimitMs?: number;
@@ -110,6 +113,8 @@ function optionProblem(options: CompilerOptions): string | undefined {
   if (target !== undefined && (target < ScriptTarget.ES2020 || target === ScriptTarget.JSON)) return "the compile target must be ES2020 or later";
   if (module !== undefined && !MODULES.includes(module)) return "module must be es2020, es2022, esnext, preserve or a Node format";
 }
+
+const DECLARATION = /\.d(\.[^./]+)?\.m?ts$/;
 
 const outside = (root: string, path: string) => relative(root, path).split(sep)[0] === "..";
 
@@ -198,6 +203,7 @@ const POLL_MS = 1000;
 // The API client does not show its process. The package is pinned by hash, so its fields are fixed.
 interface Client {
   process?: ChildProcess;
+  connecting?: Promise<void>;
   close(): Promise<void>;
 }
 
@@ -216,9 +222,10 @@ function watch(api: API, limitMs: number) {
   const ended = () => client.process !== undefined && (client.process.exitCode !== null || client.process.signalCode !== null);
   // Kills first: a compiler that is stopped or stuck would not end by itself.
   const stop = async () => {
+    // A client that is starting has no process yet.
+    await client.connecting?.catch(() => {});
     client.process?.kill("SIGKILL");
     await client.close().catch(() => {});
-    client.process?.kill("SIGKILL");
   };
   const fail = (why: string) => {
     failure ??= new ProjectError("COMPILER_FAILED", `TypeScript failed: ${why}`);
@@ -259,7 +266,7 @@ function watch(api: API, limitMs: number) {
     unregister();
     await stop();
   };
-  return { run, close };
+  return { run, close, left: () => Math.max(0, left) };
 }
 
 // The same watch for a client that another step starts, such as the one that parses the clauses:
@@ -307,7 +314,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const asked = resolve(options.projectFile);
   let snapshot: SourceSnapshot;
   try {
-    snapshot = new SourceSnapshot(dirname(asked), join(approved, "lib"), options.saved);
+    snapshot = new SourceSnapshot(dirname(asked), join(approved, "lib"), options.source);
   } catch (error) {
     throw new ProjectError("INVALID_PROJECT", `The project folder cannot be opened: ${(error as Error).message}`);
   }
@@ -331,7 +338,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS);
   const close = async () => {
     await compiler.close();
-    options.saved?.missed(snapshot.missingReads());
+    options.source?.missed(snapshot.missingReads());
   };
   const projects: Project[] = [];
   const refused = () => snapshot.refusedPaths()
@@ -354,12 +361,33 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const main = projects[0]!;
   const files = snapshot.callbacks as unknown as Files;
 
-  // The name under which the program holds the file, which can be another one through a link.
-  async function programName(path: string): Promise<string | undefined> {
-    const names: readonly string[] = await main.program.getSourceFileNames();
+  // The name under which the main project's program holds the target's file. A file can be held
+  // under several names, through links: the target's own, or else the only one with its real path.
+  function programName(names: readonly string[], path: string): string | undefined {
     if (names.includes(path)) return path;
     const real = files.realpath(path);
-    return names.includes(real) ? real : names.find((name) => files.realpath(name) === real);
+    const same = names.filter((name) => files.realpath(name) === real);
+    if (same.length > 1) {
+      const why = `${relative(snapshot.root, path)}: the file is listed under several names, and none is this one`;
+      throw new ProjectError("UNSUPPORTED_COMPILER_OPTIONS", why);
+    }
+    return same[0];
+  }
+
+  // The "type" of the nearest package.json. The compiler reports none for a file that it holds
+  // under a name outside node_modules.
+  function packageType(path: string): unknown {
+    for (let at = dirname(path); ; at = dirname(at)) {
+      const manifest = join(at, "package.json");
+      if (files.fileExists(manifest)) {
+        try {
+          return JSON.parse(files.readFile(manifest)!.replace(/^\uFEFF/, ""))?.type;
+        } catch {
+          return "commonjs"; // Not JSON, so the format is unknown: refuse.
+        }
+      }
+      if (at === dirname(at)) return undefined;
+    }
   }
 
   async function find(file: string, symbol: string): Promise<ProjectTarget> {
@@ -368,17 +396,33 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       throw new ProjectError("PATH_NOT_ALLOWED", `${file} leads outside the project`);
     }
     const missing = (why: string) => new ProjectError("TARGET_NOT_FOUND", `${file}: ${why}`);
-    const name = await programName(path);
+    const name = programName(await main.program.getSourceFileNames(), path);
     if (name === undefined) throw missing("not a file of the project");
-    // A referenced project compiles its own files, with its own options.
-    const own = projects.find((project) => (project.parsedCommandLine.fileNames as readonly string[]).includes(name)) ?? main;
+    // A referenced project that lists the file compiles it, also when the main project lists it too.
+    // The types and the module format can differ between the names of a file, so a referenced
+    // project must list it under the name that the main project uses.
+    const real = files.realpath(path);
+    const listing = projects.slice(1).flatMap((project) => {
+      const entries = (project.parsedCommandLine.fileNames as readonly string[])
+        .filter((entry) => files.realpath(entry) === real);
+      return entries.length === 0 ? [] : [{ project, sameName: entries.includes(name) }];
+    });
+    const renamed = listing.some(({ sameName }) => !sameName);
+    const own = renamed ? main : listing[0]?.project ?? main;
     const source = (await own.program.getSourceFile(name))!;
     const found = source.statements.filter((statement): statement is FunctionDeclaration =>
       statement.kind === SyntaxKind.FunctionDeclaration && (statement as FunctionDeclaration).name?.text === symbol);
     const node = found[0];
     // A namespace or class of the same name merges with the function: no part stands for the whole.
-    const merged = source.statements.some((statement) => (statement.kind === SyntaxKind.ModuleDeclaration
-      || statement.kind === SyntaxKind.ClassDeclaration) && (statement as { name?: { text?: string } }).name?.text === symbol);
+    // `declare module "name"` and `declare global` add to something else.
+    const merged = source.statements.some((statement) => {
+      if (statement.kind !== SyntaxKind.ModuleDeclaration && statement.kind !== SyntaxKind.ClassDeclaration) return false;
+      const { name } = statement as unknown as { name?: Node & { text: string } };
+      if (name?.kind !== SyntaxKind.Identifier || name.text !== symbol) return false;
+      // In `declare global` the name is the keyword itself; the API has no flag for it.
+      return statement.kind === SyntaxKind.ClassDeclaration
+        || /\b(namespace|module)\b/.test(source.text.slice(statement.getStart(source), name.getStart(source)));
+    });
     if (node === undefined || found.length > 1 || merged) {
       throw missing(`not exactly one declaration, a function, named ${symbol} at its top level`);
     }
@@ -393,14 +437,27 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     const refuse = (reasonCode: ProjectReasonCode, why: string) =>
       new ProjectError(reasonCode, `${file}: ${why}`, { found: { sourceSha256, span } });
 
-    if (file.endsWith(".cts")) throw refuse("UNSUPPORTED_COMPILER_OPTIONS", "a .cts file is compiled to CommonJS");
-    if (!/\.m?ts$/.test(file) || source.isDeclarationFile) {
+    // Through a link the contract and the compiler can use names of different kinds. Both count.
+    const names = [path, name];
+    if (listing.length > 1) {
+      throw refuse("UNSUPPORTED_COMPILER_OPTIONS", "several referenced projects list the file, so its types are not certain");
+    }
+    if (renamed) {
+      throw refuse("UNSUPPORTED_COMPILER_OPTIONS", "a referenced project lists the file only under another name");
+    }
+    if (names.some((used) => used.endsWith(".cts"))) throw refuse("UNSUPPORTED_COMPILER_OPTIONS", "a .cts file is compiled to CommonJS");
+    if (source.isDeclarationFile || names.some((used) => !/\.m?ts$/.test(used) || DECLARATION.test(used))) {
       throw refuse("UNSUPPORTED_SYNTAX", "a target must be in a .ts or .mts file that is not a declaration file");
     }
     const { module } = own.program.getCompilerOptions();
-    if (module !== undefined && NODE_MODULES.includes(module) && !name.endsWith(".mts")
-      && (await own.program.getSourceFileMetadata(name))?.packageJsonType !== "module") {
+    const byPackage = module !== undefined && NODE_MODULES.includes(module) && !name.endsWith(".mts");
+    const installed = [...names, real].some((used) => used.split(sep).includes("node_modules"));
+    if (byPackage && (await own.program.getSourceFileMetadata(name))?.packageJsonType !== "module") {
       throw refuse("UNSUPPORTED_COMPILER_OPTIONS", 'under this module option the nearest package.json needs "type": "module"');
+    }
+    // The compiler writes CommonJS for such a file also under esnext and preserve.
+    if (installed && packageType(real) === "commonjs") {
+      throw refuse("UNSUPPORTED_COMPILER_OPTIONS", 'a file in node_modules with "type": "commonjs" is compiled to CommonJS');
     }
     const { outputFiles } = await own.program.getJavaScriptEmit([name]);
     snapshot.check();
@@ -416,6 +473,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     target: (file, symbol) => compiler.run(() => find(file, symbol)),
     diagnostics: refused,
     analyze: compiler.run,
+    analysisLeftMs: compiler.left,
     record: read,
     close,
   };

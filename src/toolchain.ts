@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
-import { lstat, readdir, readlink, realpath, stat } from "node:fs/promises";
+import { lstat, opendir, readlink, realpath, stat } from "node:fs/promises";
 import { findPackageJSON } from "node:module";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -168,12 +168,41 @@ export function installedPrograms(from: string | URL = import.meta.url): Install
 
 const notAFile = (path: string) => Object.assign(new Error(`${path} is not a file`), { code: "EINVAL" });
 
+export interface Limit {
+  bytes: number;
+  // Files, folders and links.
+  entries: number;
+}
+
+// Design "Limits", for the packages of a project: a link in it could lead to the whole home folder.
+export const PROJECT_LIMIT: Limit = { bytes: 512 * (1 << 20), entries: 20_000 };
+
+// What a hash may still take. The code is that of a file that is too large.
+function budget({ bytes, entries }: Limit) {
+  const left = { bytes, entries };
+  return (kind: keyof Limit, used: number, keep = true) => {
+    if (used > left[kind]) {
+      const why = `more than ${PROJECT_LIMIT.bytes >> 20} MiB or ${PROJECT_LIMIT.entries} files, folders and links`;
+      throw Object.assign(new Error(why), { code: "EFBIG" });
+    }
+    if (keep) left[kind] -= used;
+  };
+}
+
+type Take = ReturnType<typeof budget>;
+
 // A stream, so that hashing a large file does not block the main thread.
-async function fileDigest(path: string): Promise<string> {
+async function fileDigest(path: string, take?: Take): Promise<string> {
   // A pipe or a device would never end.
-  if (!(await stat(path)).isFile()) throw notAFile(path);
+  const found = await stat(path);
+  if (!found.isFile()) throw notAFile(path);
+  // Refused before it is read. The count is of what is read, because a file may grow.
+  take?.("bytes", found.size, false);
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  for await (const chunk of createReadStream(path)) {
+    take?.("bytes", (chunk as Buffer).length);
+    hash.update(chunk as Buffer);
+  }
   return hash.digest("hex");
 }
 
@@ -182,16 +211,22 @@ const UNHASHABLE = "unhashable";
 
 // A link is never followed and counts with its target. The locked TypeScript packages
 // have no links, so there a link always gives a mismatch.
-async function listFiles(folder: string, prefix: string): Promise<{ path: string; sha256: string }[]> {
+async function listFiles(folder: string, prefix: string, take?: Take): Promise<{ path: string; sha256: string }[]> {
   const files: { path: string; sha256: string }[] = [];
-  for (const entry of await readdir(folder, { withFileTypes: true })) {
+  const entries = [];
+  // One at a time, so that a huge folder is not read to its end.
+  for await (const entry of await opendir(folder)) {
+    take?.("entries", 1);
+    entries.push(entry);
+  }
+  for (const entry of entries) {
     const file = join(folder, entry.name);
     const path = prefix + entry.name;
     // A line feed makes the hashed text ambiguous. U+FFFD stands for bytes that are not
     // UTF-8, so the name would open another file or none.
     if (/[\n\uFFFD]/.test(path)) files.push({ path: JSON.stringify(path), sha256: UNHASHABLE });
-    else if (entry.isDirectory()) files.push(...(await listFiles(file, `${path}/`)));
-    else if (entry.isFile()) files.push({ path, sha256: await fileDigest(file) });
+    else if (entry.isDirectory()) files.push(...(await listFiles(file, `${path}/`, take)));
+    else if (entry.isFile()) files.push({ path, sha256: await fileDigest(file, take) });
     else if (entry.isSymbolicLink()) {
       const target = await readlink(file, "buffer");
       files.push({ path, sha256: sha256(Buffer.concat([Buffer.from("link:"), target])) });
@@ -205,10 +240,12 @@ export async function folderDigest(folder: string): Promise<string> {
   return fileListDigest(await listFiles(folder, ""));
 }
 
-export async function typescriptDigest(typescript: string, platform: string): Promise<string> {
+// The limit is for both folders together. Our own packages are hashed without one.
+export async function typescriptDigest(typescript: string, platform: string, limit?: Limit): Promise<string> {
+  const take = limit && budget(limit);
   return fileListDigest([
-    ...(await listFiles(await realpath(typescript), "typescript/")),
-    ...(await listFiles(await realpath(platform), `${PLATFORM_PACKAGE}/`)),
+    ...(await listFiles(await realpath(typescript), "typescript/", take)),
+    ...(await listFiles(await realpath(platform), `${PLATFORM_PACKAGE}/`, take)),
   ]);
 }
 

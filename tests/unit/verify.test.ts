@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { readBundle } from "../../src/evidence/bundle.ts";
+import { parseClauses } from "../../src/frontend/contracts.ts";
 import { loadSchema } from "../../src/json.ts";
+import { installedPrograms } from "../../src/toolchain.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
 
 // Each run starts a compiler, which on a busy machine takes long.
@@ -204,6 +206,55 @@ test("a contract file that cannot be read, or breaks its format or size", LIMIT,
   assert.ok(!result.bundle!.files.has("contracts.json"));
 });
 
+for (const [option, reasonCode] of [["contracts", "INVALID_CONTRACT"], ["witnesses", "INVALID_WITNESS_FILE"]] as const) {
+  test(`${option}: a path that leads through a link, or names a pipe, is refused unread`, LIMIT, async (t) => {
+    const s = setup(t);
+    s.write("private/secret.json", "TOP-SECRET-TEXT");
+    mkdirSync(s.at("packages/a"), { recursive: true });
+    // A link to the file, a linked folder inside the project and one beside it.
+    symlinkSync(s.at("private/secret.json"), s.at("app/link.json"));
+    symlinkSync(s.at("private"), s.at("app/folder"));
+    symlinkSync(s.at("private"), s.at("shared"));
+    // A link of the user's own that leads through a link in the project.
+    symlinkSync(s.at("app/folder"), s.at("mine"));
+    // Links that stay inside the project are links too.
+    s.write("app/in/secret.json", "TOP-SECRET-TEXT");
+    symlinkSync(s.at("app/in"), s.at("app/inner"));
+    // A folder that was one, and is a link now.
+    s.write("app/was/secret.json", "{}");
+    rmSync(s.at("app/was"), { recursive: true });
+    symlinkSync(s.at("private"), s.at("app/was"));
+    execFileSync("mkfifo", [s.at("app/pipe.json")]);
+    const before = process.cwd();
+    t.after(() => process.chdir(before));
+    process.chdir(s.at("packages/a"));
+    const paths = ["app/link.json", "app/folder/secret.json", "mine/secret.json", "app/inner/secret.json", "app/was/secret.json", "app/pipe.json"]
+      .map((path) => s.at(path)).concat("../../shared/secret.json", "../../app/folder/secret.json");
+    for (const [i, path] of paths.entries()) {
+      const result = await run({ ...s.options, [option]: path, out: s.at(`out/${i}`) });
+      assert.deepEqual([result.output.status, result.output.reasonCode], ["INPUT_ERROR", reasonCode], path);
+      assert.ok(!result.bundle!.files.has(`${option}.json`), path);
+      const written = [JSON.stringify(result.output), JSON.stringify(result.receipt), ...[...result.bundle!.files.values()].map(String)];
+      assert.doesNotMatch(written.join(), /TOP-SECRET/, path);
+    }
+  });
+}
+
+test("ordinary input files inside, beside and above the project work, by absolute and relative paths", LIMIT, async (t) => {
+  const s = setup(t);
+  const text = readFileSync(s.options.contracts, "utf8");
+  s.write("app/src/inside.json", text);
+  s.write("beside/contracts.json", text);
+  s.write("above.json", text);
+  const before = process.cwd();
+  t.after(() => process.chdir(before));
+  process.chdir(s.at("app"));
+  const paths = [s.at("app/src/inside.json"), "src/inside.json", s.at("beside/contracts.json"), "../beside/contracts.json", s.at("above.json"), "../above.json"];
+  for (const [i, contracts] of paths.entries()) {
+    assert.equal((await run({ ...s.options, contracts, out: s.at(`out/${i}`) })).output.status, "PROVED", contracts);
+  }
+});
+
 test("a witness file that is missing or wrong ends the run, after the contracts", LIMIT, async (t) => {
   const s = setup(t);
   let result = await run({ ...s.options, witnesses: s.at("none.json") });
@@ -230,21 +281,30 @@ test("a type error ends the run for every target, with the source in the bundle"
 test("an unexpected exception gives INTERNAL_ERROR and keeps the targets that had finished", LIMIT, async (t) => {
   const s = setup(t, { files: TWO, targets: two });
   const runner = standIn();
+  let stderr = "";
+  t.mock.method(process.stderr, "write", (text: string) => ((stderr += text), true));
   const result = await run({
     ...s.options,
     runner: async (input) => {
-      if (readFileSync(input.programPath, "utf8").includes("m_other")) throw new Error("broken");
+      if (readFileSync(input.programPath, "utf8").includes("m_other")) throw new Error("broken \u001b\u009b");
       return runner(input);
     },
   });
+  // The stack names folders of this computer, so it is only for the terminal.
+  const installation = fileURLToPath(new URL("../..", import.meta.url));
+  assert.ok(!JSON.stringify([result.receipt, result.output]).includes(installation));
+  assert.match(stderr, /^Error: broken \\u001b\\u009b\n +at .*verify\.test\.ts/);
   const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
   assert.match(receipt.diagnostics[0]!.message, /says nothing about the code.*broken/s);
   const [first, second] = receipt.targets;
   assert.deepEqual(first!.obligations.map((o) => o.state), ["PROVED"]);
   assert.ok(first!.backend);
-  assert.deepEqual(second, {
-    target: { relativePath: "src/abs.ts", symbol: "other" }, status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [],
-  });
+  // An unfinished target keeps only its `target`, and that with what was found: its position and hash.
+  const { target, ...rest } = second!;
+  assert.deepEqual(rest, { status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
+  const text = TWO["src/abs.ts"];
+  const span = { start: text.indexOf("export function other"), end: text.length - 1 };
+  assert.deepEqual(target, { relativePath: "src/abs.ts", symbol: "other", sourceSha256: h(text), utf16Span: span, byteSpan: span });
 });
 
 test("a source file that changes after the first target gives SOURCE_CHANGED", LIMIT, async (t) => {
@@ -377,6 +437,39 @@ test("a rejected obligation without a container program is NOT_PROVED, with repl
   assert.ok(!bundle!.files.has("targets/0/replay.json"));
 });
 
+test("replay gets only the analysis time that the run has left", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ ensures: ["result > 0n"] }] });
+  const given: (number | undefined)[] = [];
+  const compilers: (string | undefined)[] = [];
+  await run({
+    ...s.options,
+    runner: refusing,
+    replay: async ({ analysisLimitMs, compiler }) => {
+      given.push(analysisLimitMs);
+      compilers.push(compiler);
+      return { replay: { status: "unavailable" } };
+    },
+  });
+  const [left] = given;
+  assert.ok(left !== undefined && left > 0 && left < 600_000, `analysisLimitMs ${left}`);
+  // The same program that reads the clauses, named explicitly.
+  assert.match(compilers[0] ?? "none", /[/\\]lib[/\\]tsc$/);
+});
+
+test("the clauses are read within the analysis time that the run has left", LIMIT, async (t) => {
+  const s = setup(t);
+  const given: (number | undefined)[] = [];
+  await run({
+    ...s.options,
+    parse: async (clauses, compiler, limitMs) => {
+      given.push(limitMs);
+      return parseClauses(clauses, compiler, limitMs);
+    },
+  });
+  const [left] = given;
+  assert.ok(left !== undefined && left > 0 && left < 600_000, `limitMs ${left}`);
+});
+
 test("a failing input found by replay gives VIOLATION and replay.json", LIMIT, async (t) => {
   const s = withEngine(t);
   const { output, exitCode, receipt, bundle } = await run({ ...s.options, runner: refusing });
@@ -414,4 +507,103 @@ test("SIGTERM during the analysis gives exit code 143, no output, no bundle, no 
   assert.deepEqual(readdirSync(s.at("work")), []);
   assert.ok(!existsSync(s.at("out")));
   assert.throws(() => process.kill(Number(readFileSync(s.at("pid"), "utf8")), 0), { code: "ESRCH" });
+});
+
+const tsc = () => join(installedPrograms().typescriptPlatform, "lib", "tsc");
+
+test("a project with another TypeScript version is refused", LIMIT, async (t) => {
+  const files = { "node_modules/typescript/package.json": '{"name":"typescript","version":"5.0.0"}' };
+  const s = setup(t, { files });
+  const { output } = await run(s.options);
+  assert.deepEqual([output.status, output.reasonCode], ["UNSUPPORTED", "UNSUPPORTED_COMPILER_VERSION"]);
+});
+
+test("a success that leaves out a member of the program is not accepted", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x / 2n;\n}\n" }, targets: [{ ensures: ["true"] }] });
+  const runner = standIn();
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      const answer = await runner(input);
+      const checked = answer.result!.checkedMembers;
+      assert.ok(checked.length > 1, checked.join());
+      return { ...answer, result: { ...answer.result!, checkedMembers: checked.filter((name) => name.startsWith("m_")) } };
+    },
+  });
+  assert.deepEqual([result.output.status, result.output.reasonCode], ["TOOL_ERROR", "RESULT_INCONSISTENT"]);
+});
+
+test("a compiler that dies between two targets ends the run for both", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const compiler = s.write("tsc.sh", `#!/bin/sh\necho $$ >> ${s.at("pids")}\nexec ${tsc()} "$@"\n`, 0o755);
+  const alive = (pid: number) => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+  const runner = standIn();
+  const result = await run({
+    ...s.options,
+    compiler,
+    runner: async (input) => {
+      // Only the compiler of the project still runs: the one that read the clauses has ended.
+      const pids = readFileSync(s.at("pids"), "utf8").trim().split("\n").map(Number).filter(alive);
+      for (const pid of pids) process.kill(pid, "SIGKILL");
+      while (pids.some(alive)) await new Promise((done) => setTimeout(done, 20));
+      return runner(input);
+    },
+  });
+  assert.equal(result.receipt!.scope, "run");
+  assert.deepEqual(result.output.targets.map((target) => target.reasonCode), ["COMPILER_FAILED", "COMPILER_FAILED"]);
+});
+
+test("a tool that is inside the project is refused", LIMIT, async (t) => {
+  const s = setup(t);
+  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+  s.write("config.json", JSON.stringify({ ...config, z3Path: s.write("app/z3", "z3") }));
+  const { output } = await run(s.options);
+  assert.deepEqual([output.status, output.reasonCode], ["TOOL_ERROR", "INVALID_HOST_CONFIG"]);
+});
+
+test("a result that no valid receipt can hold gives a receipt with INTERNAL_ERROR", LIMIT, async (t) => {
+  const s = setup(t);
+  const runner = standIn();
+  t.mock.method(process.stderr, "write", () => true);
+  const result = await run({ ...s.options, runner: async (input) => ({ ...(await runner(input)), elapsedMs: -1 }) });
+  assert.deepEqual([result.output.status, result.output.reasonCode], ["TOOL_ERROR", "INTERNAL_ERROR"]);
+  assert.equal(result.receipt?.reasonCode, "INTERNAL_ERROR");
+});
+
+test("the receipt names what the compiler was not allowed to read", LIMIT, async (t) => {
+  const s = setup(t, { files: { "tsconfig.json": '{"include":["src","../elsewhere"]}' } });
+  s.write("elsewhere/out.ts", ABS);
+  const { receipt } = await run(s.options);
+  assert.equal(receipt!.scope, "targets");
+  assert.ok(receipt!.diagnostics.some(({ message }) => message.includes("elsewhere")), JSON.stringify(receipt!.diagnostics));
+});
+
+test("a work folder that cannot be removed is named, and the result stays", LIMIT, async (t) => {
+  const s = setup(t);
+  const runner = standIn();
+  let kept = "";
+  let stderr = "";
+  t.mock.method(process.stderr, "write", (text: string) => ((stderr += text), true));
+  try {
+    const result = await run({
+      ...s.options,
+      runner: async (input) => {
+        kept = join(input.workDir, "kept");
+        mkdirSync(kept);
+        writeFileSync(join(kept, "file"), "");
+        chmodSync(kept, 0o555);
+        return runner(input);
+      },
+    });
+    assert.deepEqual([result.output.status, result.receipt!.status], ["PROVED", "PROVED"]);
+    assert.ok(stderr.includes(dirname(kept)), stderr);
+  } finally {
+    chmodSync(kept, 0o755);
+  }
 });

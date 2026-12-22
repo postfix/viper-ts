@@ -161,3 +161,24 @@ test('a compiler that crashes ends the parsing with COMPILER_FAILED', LIMIT, asy
   await assert.rejects(parseClauses(found.ensures, compiler),
     (error: unknown) => (error as { reasonCode?: string }).reasonCode === 'COMPILER_FAILED');
 });
+
+test('nesting goes on inside old', LIMIT, async () => {
+  const nested = (outside: number, inside: number) => `${'!'.repeat(outside)}old(${'!'.repeat(inside)}p)`;
+  assert.deepEqual((await check([], [nested(100, 100)])).rejections, []);
+  await refusedClauses('ensures', [nested(101, 100)]);
+});
+
+test('a clause of exactly 10,000 UTF-16 units is accepted', LIMIT, async () => {
+  assert.deepEqual((await check([`p${' '.repeat(9_999)}`], [])).rejections, []);
+});
+
+// The stand-in never answers, so only the limit that the caller gives ends the wait.
+test('the time limit that the caller gives ends the parsing', { timeout: 120_000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'viper-ts-contracts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const compiler = join(dir, 'compiler');
+  writeFileSync(compiler, '#!/bin/sh\nexec sleep 600\n', { mode: 0o755 });
+  const found = await contract([], ['true']);
+  await assert.rejects(parseClauses(found.ensures, compiler, 100),
+    (error: unknown) => (error as { reasonCode?: string }).reasonCode === 'COMPILER_FAILED');
+});

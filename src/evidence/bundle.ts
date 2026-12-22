@@ -4,7 +4,7 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs
 import { dirname, join, resolve } from "node:path";
 import { sha256 } from "../hash.ts";
 import { loadSchema, parseProjectJson } from "../json.ts";
-import { isInterrupted, onInterrupt } from "../process.ts";
+import { interrupted, isInterrupted, onInterrupt } from "../process.ts";
 import { validateReceipt, type Artifact, type Receipt } from "./receipt.ts";
 
 export interface Links {
@@ -134,9 +134,10 @@ export async function writeBundle(out: string, contents: BundleContents): Promis
       for (const { path, bytes } of entries) {
         await mkdir(dirname(join(staging, path)), { recursive: true, mode: 0o700 });
         await writeFile(join(staging, path), bytes, { flag: "wx", mode: 0o600 });
-        // After the last file too, so that nothing is renamed after a signal.
         stopIfInterrupted();
       }
+      // A signal that came with the last write is not delivered yet. Nothing asynchronous may follow up to the rename.
+      if (await interrupted()) throw new Error("interrupted");
       // ponytail: rename replaces an empty folder made between these two lines; Node has no RENAME_NOREPLACE.
       refuseExisting();
       renameSync(staging, target);
