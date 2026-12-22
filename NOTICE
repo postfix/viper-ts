@@ -14,3 +14,11 @@ License, version 2.0 (see runner/LICENSE), and keep their notices.
 The released runner JAR, viper-ts-runner.jar, also contains Silicon and Silver
 (Mozilla Public License 2.0, built unmodified from the runner/silicon
 submodule) and their library dependencies, each under its own license.
+
+Source code of the parts under the Mozilla Public License 2.0:
+
+  Silicon  https://github.com/viperproject/silicon
+           commit 0ca1f3f262b8501cd31179cf82f9a72108b75fc9
+  Silver   https://github.com/viperproject/silver
+           commit 85bd3157864706c98dea91cb28e2d7aa566df47b
+  SiliconRun.scala  inside the JAR, under viper-ts/runner/src/
