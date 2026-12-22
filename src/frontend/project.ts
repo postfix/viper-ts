@@ -65,6 +65,9 @@ export interface OpenProject {
   snapshot: SourceSnapshot;
   // One for each path that the compiler was refused.
   diagnostics(): Diagnostic[];
+  // The paths that the compiler was not let to read or list, as far as it has asked by now,
+  // relative to the project root. When there is one, no type alias can be trusted.
+  refusedPaths(): string[];
   target(file: string, symbol: string): Promise<ProjectTarget>;
   // Runs work that asks the compiler, within the analysis time limit and while the compiler lives.
   // A failure of the compiler is a ProjectError with COMPILER_FAILED.
@@ -469,6 +472,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     snapshot,
     target: (file, symbol) => compiler.run(() => find(file, symbol)),
     diagnostics: refused,
+    refusedPaths: () => snapshot.refusedPaths().map((path) => relative(snapshot.root, path)),
     analyze: compiler.run,
     analysisLeftMs: compiler.left,
     record: read,

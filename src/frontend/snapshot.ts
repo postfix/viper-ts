@@ -398,7 +398,10 @@ export class SourceSnapshot {
       this.#answer(this.#told, path, true);
       let names = ['node_modules', 'package.json'];
       // By the real folder, so that a link to a parent folder shows no more than the parent itself.
-      if (!this.#isParent(folder.real)) {
+      if (this.#isParent(folder.real)) {
+        // It hides the names, so a pattern such as "../*.ts" silently matches nothing.
+        this.#refused.add(path);
+      } else {
         try {
           // Only names that may be read, for example none inside a parent folder called package.json.
           names = this.#from(path).names(path, folder.real).filter((name) => this.#allowed(join(folder.real, name))).sort();

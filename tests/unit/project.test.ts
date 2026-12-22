@@ -802,3 +802,50 @@ test("the commonjs rule holds for every name and the real path, with the package
     assert.match((await project.target("node_modules/q/i.ts", "q")).javascript!, /export function q/);
   }
 });
+
+const bigintT = "export type T = bigint;\n";
+
+test("refusedPaths is empty for an ordinary npm project and a pnpm layout with links", LIMIT, async (t) => {
+  const main = 'import { g, type T } from "dep";\nexport function f(x: T): T { return g(x); }\n';
+  const dep = (at: string) => ({
+    [`${at}/package.json`]: '{"name":"dep","type":"module","exports":"./index.ts"}',
+    [`${at}/index.ts`]: `${bigintT}export function g(x: T): T { return x; }\n`,
+    [`${at.slice(0, at.lastIndexOf("/"))}/@types/x/index.d.ts`]: "declare const X: number;\n",
+  });
+  const tsconfig = config({ module: "esnext", moduleResolution: "bundler", allowImportingTsExtensions: true, noEmit: true, types: ["*"] });
+  const npm = folder(t, { "tsconfig.json": tsconfig, "package.json": "{}", "a.ts": main, ...dep("node_modules/dep") });
+  const pnpm = folder(t, { "tsconfig.json": tsconfig, "package.json": "{}", "a.ts": main, ...dep("node_modules/.pnpm/dep@1/node_modules/dep") });
+  pnpm.link("node_modules/dep", ".pnpm/dep@1/node_modules/dep");
+  pnpm.link("node_modules/@types/x", "../.pnpm/dep@1/node_modules/@types/x");
+  for (const p of [npm, pnpm]) {
+    const project = await open(t, p.at("tsconfig.json"));
+    await project.target("a.ts", "f");
+    assert.deepEqual(project.refusedPaths(), []);
+  }
+});
+
+test("refusedPaths names what the compiler was not let to read or list, relative to the project", LIMIT, async (t) => {
+  const source = 'import type { T } from "t";\nexport function f(x: T): T { return x; }\n';
+  const files = {
+    "tsconfig.json": config({ paths: { t: ["../shared/t.ts", "./fallback/t.ts"] } }, { files: ["a.ts"] }),
+    "a.ts": source,
+    "fallback/t.ts": "export type T = boolean;\n",
+  };
+  // The user's build takes ../shared/t.ts; the compiler is told that it is missing.
+  const fallback = folder(t, { ...files, "../shared/t.ts": bigintT });
+  assert.ok((await open(t, fallback.at("tsconfig.json"))).refusedPaths().includes("../shared/t.ts"));
+
+  const cases: [Record<string, string>, string][] = [
+    [{ "tsconfig.json": config({}, { include: ["a.ts", "../*.ts"] }), "a.ts": f("f"), "../extra.ts": bigintT }, ".."],
+    [{ "tsconfig.json": config({ typeRoots: ["../types"], types: ["*"] }, { files: ["a.ts"] }), "a.ts": f("f"), "../types/y/index.d.ts": "" }, "../types"],
+  ];
+  for (const [contents, path] of cases) {
+    const refused = (await open(t, folder(t, contents).at("tsconfig.json"))).refusedPaths();
+    assert.ok(refused.includes(path), `${path} in ${refused.join()}`);
+  }
+
+  // A package.json that leads to a file with another extension.
+  const linked = folder(t, { "tsconfig.json": '{"files":["a.ts"]}', "a.ts": 'import "dep";\n' + f("f"), "node_modules/dep/x.txt": "{}", "node_modules/dep/index.d.ts": "export {};\n" });
+  linked.link("node_modules/dep/package.json", "x.txt");
+  assert.deepEqual((await open(t, linked.at("tsconfig.json"))).refusedPaths(), ["node_modules/dep/package.json"]);
+});
