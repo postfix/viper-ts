@@ -697,14 +697,14 @@ The precondition program is read differently. `assert.failed` or `application.pr
 *   A clause ID is its list and index, for example `ensures[0]`.
 *   A source position has `file`, `startByte`, `endByte`, `startUtf16` and `endUtf16`, all counted from 0 with the end excluded. For an obligation from a clause, also a division inside it, `file` is `contracts.json` and the position covers the clause's whole JSON string, including the quotes. For a division in the source, it covers the division expression. Byte offsets count from the start of the file, including a byte order mark. UTF-16 offsets are those of TypeScript, which does not count the mark. The span of a function goes from its first keyword, such as `export`, to its closing brace, without comments before it.
 *   A Viper position has `startLine`, `startColumn`, `endLine` and `endColumn`, counted from 1 with the end excluded.
-*   A hash over several files is the SHA-256 of a UTF-8 text with one line per file, `<sha256> <path>` followed by a line feed, sorted by the bytes of the path. A path that contains a line feed would make this text ambiguous, so a project with such a file, folder or link that the compiler uses gives `INVALID_PROJECT`.
+*   A hash over several files is the SHA-256 of a UTF-8 text with one line per file, `<sha256> <path>` followed by a line feed, sorted by the bytes of the path. A path that contains a line feed would make this text ambiguous, so a project with such a file, folder or link that the compiler uses gives `INVALID_PROJECT`. The bundle of such a run has no `source/` and no `links.json`.
 
 #### Receipt
 
 One receipt per run, with these parts:
 
 *   `status`, `reasonCode`, `diagnostics` and `requestId` for the whole run, `scope` (`run` when the reason code has scope "run" in that run, otherwise `targets`), `inputs`, `toolchain` and `artifacts` as in §8, and `options` (`timeoutMs`; the project, contracts and witnesses are in the bundle itself).
-*   `targets`: one entry for each target in `contracts.json`, in the same order. Each has its own `target`, `status`, `reasonCode`, `diagnostics` (a list of `message` and `span`, a source position or `null`, in the same form as for the whole run), `claim`, `obligations`, `backend` (as in §8, plus `options`), `nonVacuity` and `replay`.
+*   `targets`: one entry for each target in `contracts.json`, in the same order. Each has its own `target`, `status`, `reasonCode`, `diagnostics` (a list of `message` and `span`, a source position or `null`, in the same form as for the whole run; for a file outside the project root, `span` is `null` and `message` names the file), `claim`, `obligations`, `backend` (as in §8, plus `options`), `nonVacuity` and `replay`.
 
 The §8 fields that need a definition in M1:
 
@@ -778,7 +778,7 @@ Unused §8 fields are left out, never filled with placeholder values. Which part
 
 `reasonCode` is `null` exactly when the status is `PROVED`.
 
-Targets are independent: each has its own Viper program and Silicon run, and a rejected target does not stop the others. Reason codes with scope "run" give every target the same status and reason. If such a failure comes after some targets have finished, for example `SOURCE_CHANGED`, their obligations and other results stay in the receipt as a record. When the format of `contracts.json` is wrong or was not checked yet, `targets` is empty. A contract file must list at least one target.
+Targets are independent: each has its own Viper program and Silicon run, and a rejected target does not stop the others. Reason codes with scope "run" give every target the same status and reason. If such a failure comes after some targets have finished, for example `SOURCE_CHANGED`, their obligations and other results stay in the receipt as a record. A target that had started but not finished keeps only its `target`, status, reason and diagnostics. When the format of `contracts.json` is wrong or was not checked yet, `targets` is empty. A contract file must list at least one target.
 
 | Status | Reason code | Scope | When |
 |---|---|---|---|
