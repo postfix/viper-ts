@@ -23,7 +23,11 @@ object Main {
       val named = args.grouped(2).collect { case Array(name, value) => name -> value }.toMap
       require(args.length == 2 * Options.length && named.keySet == Options.toSet,
         "usage: --input <file.vpr> --config <config.json> --output <result.json>")
-      verify(Paths.get(named("--input")), Paths.get(named("--config")), Paths.get(named("--output")))
+      val Seq(input, config, output) = Options.map(name => Paths.get(named(name)))
+      // The result file is deleted and rewritten, so it must not be a file that the run reads.
+      require(!Files.exists(output) || Seq(input, config).forall(read => !Files.exists(read) || !Files.isSameFile(read, output)),
+        "the output file is the input or the configuration file")
+      verify(input, config, output)
       0
     } catch {
       case e: Throwable =>
@@ -33,6 +37,8 @@ object Main {
 
   private def verify(input: Path, config: Path, output: Path): Unit = {
     val start = System.nanoTime()
+    // A run that ends early must not leave an older result behind. A device such as /dev/full stays.
+    if (Files.isRegularFile(output)) Files.delete(output)
     var options = Seq.empty[String]
     def write(report: SiliconRun.Report): Unit = {
       val elapsedMs = (System.nanoTime() - start) / 1000000

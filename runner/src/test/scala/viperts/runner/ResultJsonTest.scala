@@ -23,7 +23,9 @@ class ResultJsonTest extends AnyFunSuite {
     'O' -> AbortedExceptionally(new RuntimeException("boom")),
     'T' -> TimeoutOccurred(1, "second(s)"),
     'M' -> ProverInteractionFailed("z3", """Unexpected output of prover: (error "out of memory")""").asViperError,
-    'Z' -> ProverInteractionFailed("z3", "Interaction with prover yielded null.").asViperError
+    'Z' -> ProverInteractionFailed("z3", "Interaction with prover yielded null.").asViperError,
+    // Z3 out of memory in the check of `assert false`, as Silicon reports it.
+    'X' -> AbortedExceptionally(new MatchError("(error \"out of memory\")"))
   )
 
   // Every mix of the five kinds, with the outcome from the design's failure rules.
@@ -52,6 +54,14 @@ class ResultJsonTest extends AnyFunSuite {
       val list = mix.toSeq.map(kinds)
       assert(ResultJson.outcome(Failure(list)) == outcome)
       assert(ResultJson.outcome(Failure(list.reverse)) == outcome)
+    }
+  }
+
+  // An exception that carries Z3's memory error, mixed with each other kind.
+  for ((mix, outcome) <- Seq("X" -> "out_of_memory", "XV" -> "out_of_memory", "XT" -> "out_of_memory",
+                             "XM" -> "out_of_memory", "XO" -> "internal_error", "XZ" -> "internal_error")) {
+    test(s"failure with [$mix] is $outcome") {
+      assert(ResultJson.outcome(Failure(mix.toSeq.map(kinds))) == outcome)
     }
   }
 
