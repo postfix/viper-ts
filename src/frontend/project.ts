@@ -11,7 +11,7 @@ import { stableStringify } from "../json.ts";
 import { isInterrupted, onInterrupt } from "../process.ts";
 import { installedPrograms, type Pin } from "../toolchain.ts";
 import { checkProjectCompiler, CompilerError } from "./compiler.ts";
-import { SnapshotError, SourceSnapshot } from "./snapshot.ts";
+import { SnapshotError, SourceSnapshot, type SavedSource } from "./snapshot.ts";
 
 export type ProjectReasonCode =
   | "UNSUPPORTED_COMPILER_VERSION" | "UNSUPPORTED_COMPILER_OPTIONS" | "INVALID_PROJECT" | "TYPE_ERROR"
@@ -75,11 +75,18 @@ export interface OpenProject {
   close(): Promise<void>;
 }
 
+// The saved source of a bundle. `missed` gets the paths whose contents it was asked for and does not have.
+export interface Saved extends SavedSource {
+  missed(paths: string[]): void;
+}
+
 export interface OpenOptions {
   projectFile: string;
   // The approved TypeScript. "skip" is only for reproduce, whose saved source has no typescript
   // package. The command line of verify must never be able to reach it.
   projectCompiler: Pin | "skip";
+  // Only reproduce passes this. The compiler then answers from it, and the project folder is not read.
+  saved?: Saved;
   // The compiler program and the analysis time limit. Only tests pass others.
   compiler?: string;
   analysisLimitMs?: number;
@@ -300,7 +307,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const asked = resolve(options.projectFile);
   let snapshot: SourceSnapshot;
   try {
-    snapshot = new SourceSnapshot(dirname(asked), join(approved, "lib"));
+    snapshot = new SourceSnapshot(dirname(asked), join(approved, "lib"), options.saved);
   } catch (error) {
     throw new ProjectError("INVALID_PROJECT", `The project folder cannot be opened: ${(error as Error).message}`);
   }
@@ -322,6 +329,10 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     runExternalCode: false,
   });
   const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS);
+  const close = async () => {
+    await compiler.close();
+    options.saved?.missed(snapshot.missingReads());
+  };
   const projects: Project[] = [];
   const refused = () => snapshot.refusedPaths()
     .map((path): Diagnostic => ({ message: `Not read, outside the project: ${path}`, span: null }));
@@ -332,7 +343,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       await judge(snapshot, projects);
     });
   } catch (error) {
-    await compiler.close();
+    await close();
     if (!(error instanceof ProjectError)) throw error;
     const found = read();
     throw new ProjectError(error.reasonCode, error.message, {
@@ -406,6 +417,6 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     diagnostics: refused,
     analyze: compiler.run,
     record: read,
-    close: compiler.close,
+    close,
   };
 }

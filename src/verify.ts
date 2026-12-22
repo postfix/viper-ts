@@ -13,7 +13,7 @@ import { exitCode, type Claim, type Diagnostic, type Receipt, type ReasonCode, t
 import { replayTarget } from "./evidence/replay.ts";
 import { checkWitnesses, findInput, readWitnesses, WitnessError } from "./evidence/witness.ts";
 import { checkClauses, ContractError, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
-import { openProject, ProjectError, type OpenProject, type ProjectRecord, type ProjectTarget } from "./frontend/project.ts";
+import { openProject, ProjectError, type OpenProject, type ProjectRecord, type ProjectTarget, type Saved } from "./frontend/project.ts";
 import { SnapshotError } from "./frontend/snapshot.ts";
 import { checkFunction } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
@@ -44,11 +44,12 @@ export interface VerifyOptions {
   host: HostEnvironment;
   // The private folder of the run.
   workDir: string;
-  // Only tests pass these, and reproduce the last two. No option or environment variable may reach them.
+  // Only tests pass these, and reproduce the last three. No option or environment variable may reach them.
   configPath?: string;
   compiler?: string;
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
   skipProjectCompiler?: boolean;
+  saved?: Saved;
   // By the place of the target in contracts.json.
   recorded?: readonly (Recorded | undefined)[];
 }
@@ -226,6 +227,7 @@ async function steps(options: VerifyOptions, work: string, gathered: Gathered): 
     projectFile: options.projectFile,
     projectCompiler: options.skipProjectCompiler ? "skip" : lock.tools.typescript,
     compiler: options.compiler,
+    saved: options.saved,
   });
   try {
     const compiler = options.compiler ?? join(installedPrograms().typescriptPlatform, "lib", "tsc");
