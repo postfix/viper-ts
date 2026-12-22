@@ -102,6 +102,8 @@ test("a wrong command line gives INVALID_ARGUMENTS, says what is wrong, and exit
     [[], "Missing command"],
     [["--json"], "Missing command"],
     [["prove", "--project", "x"], "Unknown command: prove"],
+    [["--timeout-ms", "5000", "verify"], "The command verify must come first"],
+    [["--json", "verify"], "The command verify must come first"],
     [["check-env", "x"], "Unexpected argument: x"],
     [["check-env", "--nope"], "Unknown option: --nope"],
     [["-x", "check-env"], "Unknown option: -x"],

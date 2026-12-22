@@ -91,6 +91,8 @@ async function runVerify(args: VerifyArguments): Promise<void> {
 function usageError(args: string[]): string | undefined {
   const { positionals, tokens } = parseArgs({ args, options: { json: { type: "boolean" } }, strict: false, tokens: true });
   const [command, extra] = positionals;
+  // Only a command line that starts with verify is read as one, so an option before it hides it.
+  if (args[0]?.startsWith("-") && positionals.includes("verify")) return "The command verify must come first";
   if (command !== undefined && command !== "check-env") return `Unknown command: ${command}`;
   for (const token of tokens) {
     if (token.kind !== "option") continue;
