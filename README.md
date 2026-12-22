@@ -1,2 +1,134 @@
 # viper-ts
 Viper-ts is a prototype verifier for TypeScript programs, based on the Viper verification infrastructure.
+
+**A TypeScript-to-Viper verification frontend for source-level contracts, heap ownership, and JavaScript-accurate semantics.**
+
+Viper-TS is designed to make formal verification practical for ordinary TypeScript functions. It translates a supported subset of TypeScript into the [Viper](https://www.pm.inf.ethz.ch/research/viper.html) intermediate verification language, then uses [Silicon](https://github.com/viperproject/silicon) and Z3 to check preconditions, postconditions, loop invariants, and heap effects against the actual source implementation.
+
+> **Project status: specification and source-audit stage.** The CLI and capabilities shown below describe the intended interface. Native TypeScript 7.1 and selected Gobra components have been reviewed as implementation foundations; no working release or qualified proof backend is claimed yet. See [SPEC.md](SPEC.md) for the implementation requirements and release gates.
+
+## Why Viper-TS?
+
+TypeScript catches many static type errors, but its types do not prove arbitrary functional properties, runtime input validity, or the absence of incorrect heap mutations. Property-based testing can discover counterexamples but cannot generally prove a contract for every admitted input.
+
+Viper-TS aims to close that gap without building a new solver or verification engine. It uses Viper's existing permission-based heap model and symbolic execution backend. The TypeScript frontend is responsible for faithfully representing JavaScript behavior, rather than proving properties about an idealized different language.
+
+## Built on existing verification infrastructure
+
+- **Native TypeScript 7.1** — uses its public compiler API for syntax trees, types, symbols, project resolution and frozen filesystem snapshots. The compiler is written in Go, but the verified source continues to follow JavaScript semantics. No legacy TS6 parser fallback or custom TypeScript parser.
+- **[Gobra](https://github.com/viperproject/gobra)** — the established Scala-based verifier for Go supplies inspected implementations for the direct Silicon invocation, typed error dispatch, signed integer helper and a later shared-array location encoding. The plan is to adapt these small components with attribution and qualify them independently, not fork Gobra or translate TypeScript into Go. Gobra's float, string and Go-specific struct/slice encodings cannot be used unchanged for JavaScript.
+- **Viper / Silicon / Z3** — upstream verification language, symbolic execution and solver; native binary64 interpretation for selected numeric operations.
+
+## Example
+
+Write normal TypeScript:
+
+```ts
+// src/abs.ts
+export function abs(x: bigint): bigint {
+  return x < 0n ? -x : x;
+}
+```
+
+And supply a contract in `contracts.json`:
+
+```json
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src/abs.ts",
+      "symbol": "abs",
+      "requires": [],
+      "ensures": [
+        "result >= 0n",
+        "result === x || result === -x"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}
+```
+
+The verifier should establish that for every admitted BigInt input, if the function returns normally, its result is nonnegative and equals either the original value or its negation. It must also check supported runtime safety obligations. Unlike bounded tests, the intended proof is not limited to a sampled set of input values.
+
+The planned CLI (not yet available):
+
+```sh
+viper-ts check-env --json
+viper-ts verify --project ./tsconfig.json --contracts ./contracts.json \
+  --out ./verification/run --timeout-ms 60000
+viper-ts reproduce --bundle ./verification/run
+```
+
+The result bundle will contain a generated Viper program, original-source mappings, verification obligations and decisions, recorded assumptions, toolchain identities, and a reproducible JSON receipt. When a counterexample can be concretely replayed, it will also contain the witness and observed violation.
+
+## Intended semantics
+
+| TypeScript feature | Verification representation |
+|---|---|
+| `boolean` | Boolean logic with source evaluation order |
+| `bigint` | Unbounded mathematical integers with JavaScript arithmetic rules |
+| `number` | IEEE 754 binary64, including rounding, signed zero and NaN |
+| Records, aliasing and mutation | Viper references, heap fields and permissions |
+| Loops and function calls | Inductive invariants, modular contracts and effect footprints |
+| Strings, tagged unions | Qualified UTF-16 and tagged-value encodings (planned extensions) |
+| Mutable arrays | Reference identity and indexed permissions (planned extension) |
+
+Support is introduced only after semantic qualification. Not all JavaScript or TypeScript programs can be represented soundly by these rules. Dynamic coercion, proxies/accessors, arbitrary external calls, reflection, async behavior and other unmodeled features are initially outside the supported subset.
+
+## Architecture
+
+```text
+ TypeScript source + contracts
+             |
+  Native TypeScript 7.1 API
+  Frozen project + symbols
+             |
+  Validate / lower JS semantics
+             |
+      Silver (Viper IR)
+  Selected Gobra-derived rules
+             |
+  Thin Gobra-derived JVM runner
+       Silicon + Z3
+             |
+     Source-linked evidence
+             |
+  CLI / CI / tool integration
+```
+
+The tool is intended to work standalone, offline and without an LLM or hosted proof service. It will expose a stable CLI and machine-readable result schema. Integrations may add their own annotations, testing frameworks, mutation testing or orchestration independently. Viper-TS itself does not require Plumb, a Gobra runtime, a ViperServer service or particular CI system.
+
+## Verification versus testing
+
+Viper-TS is meant to complement, not replace, runtime tests. A solver failure is not automatically a real program bug; a reported source violation requires a concrete validated witness. Absence of a test failure is not a proof. An unsupported construct, timeout, missing toolchain or unproved obligation cannot produce a successful proof receipt.
+
+Proofs have explicit runtime input domains, environmental assumptions, and effect boundaries. TypeScript annotations alone do not establish runtime input validity. The initial proof model is partial correctness, not a blanket termination or security guarantee. The translator, semantics library and backend form part of the trusted computing base.
+
+## Roadmap
+
+- [ ] Pin and qualify the native TypeScript 7.1 API, Silver, Silicon, Z3 and the small adapted Gobra runner/error dispatch.
+- [ ] Implement deterministic Boolean/BigInt lowering, qualified Gobra-derived signed division/remainder, contracts and source mapping.
+- [ ] Qualify native binary64 arithmetic/comparison against JavaScript behavior; no uninterpreted float approximation.
+- [ ] Implement reference-identity heap records, aliasing and permission/effect checking.
+- [ ] Add loop invariants and verified modular calls using selected Gobra construction patterns.
+- [ ] Freeze an independently reviewed, source-connected qualification corpus and publish a reproducibility report.
+- [ ] Extend qualified support to UTF-16 strings, tagged unions and fixed-length dense arrays with adapted shared-location encoding.
+
+## Development specification
+
+[SPEC.md](SPEC.md) defines the supported language, contract format, semantics, trust boundaries, receipt format, milestone tests and release acceptance gates. Section 3.1 contains the commit-pinned Gobra source audit, reuse/rejection decisions and initial upstream regression ports. Toolchain versions and installation commands will be published when a real supported configuration has been qualified. Repository ownership and licensing, including notices for adapted code, are to be reviewed before the initial public release.
+
+## Related projects
+
+- [Viper](https://viper.ethz.ch/tutorial/) — permission-based intermediate verification language and ecosystem.
+- [Silicon](https://github.com/viperproject/silicon) — symbolic-execution verifier for Viper.
+- [Silver](https://github.com/viperproject/silver) — Viper intermediate language infrastructure.
+- [Gobra](https://github.com/viperproject/gobra) — Go verification frontend; source of selected reusable implementation fragments.
+- [Z3](https://github.com/Z3Prover/z3) — SMT solver.
+- [TypeScript](https://github.com/microsoft/TypeScript) — [native 7.1 compiler API](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/) and language frontend.
+- [ECMAScript specification](https://tc39.es/ecma262/2026/) and [Test262](https://github.com/tc39/test262) — language semantics and conformance cases.
+
+Viper-TS is a proposed independent frontend, not an official Viper or TypeScript project.
