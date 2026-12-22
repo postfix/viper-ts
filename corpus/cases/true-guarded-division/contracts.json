@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "divide",
+      "requires": [],
+      "ensures": [
+        "b === 0n || result === a / b",
+        "b !== 0n || result === 0n"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

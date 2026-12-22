@@ -66,6 +66,12 @@ test('shadowed names, locals, else if, early return and an assigned parameter', 
 `);
 });
 
+test('a then-branch with no statement gets one that changes nothing', LIMIT, async () => {
+  const [fn] = await lower('export function f(x: bigint): bigint { if (!(x > 0n)) { { } } else { } return x; }',
+    [{ symbol: 'f' }]);
+  assert.match(emitProgram(fn!).text, /\{\n {4}r_result := r_result\n {2}\}/);
+});
+
 test('every expression in its own parentheses', LIMIT, async () => {
   const source = `function f(a: boolean, b: boolean, c: boolean): boolean {
     const x = !(a && b), y = (a || b) && c, z = (a === b) === c, w = a || b && c;
@@ -247,4 +253,42 @@ test('200 nested levels', LIMIT, async () => {
   assert.equal(obligations.length, 200);
   assert.equal(at(text, obligations[199]!.viperSpan), 'js_bigint_div(v0_x, 2)');
   assert.ok(at(text, obligations[0]!.viperSpan).length > 3000);
+});
+
+// Measured with Silicon (tests/backend/proof.test.ts checks every form inside every other): a clause,
+// and the text that Silicon names when it is violated. <, <=, >, >=, +, - and * start where their left
+// operand starts, without the bracket in front of it; every other form starts with that bracket. All
+// forms end after the bracket behind their last operand.
+const MEASURED: [string, string][] = [
+  ['(result * 2n) <= a', 'r_result * 2) <= v0_a'],
+  ['(a + b) < c', 'v0_a + v1_b) < v2_c'],
+  ['(a - b) > c', 'v0_a - v1_b) > v2_c'],
+  ['(-a) >= b', '-v0_a) >= v1_b'],
+  ['((-a + b) * c) <= a', '-v0_a) + v1_b) * v2_c) <= v0_a'],
+  ['(p ? a : b) < c', 'v3_p ? v0_a : v1_b) < v2_c'],
+  ['((a < b) ? a : b) < c', '(v0_a < v1_b) ? v0_a : v1_b) < v2_c'],
+  ['(((a + 1n) === b) ? a : b) > c', '((v0_a + 1) == v1_b) ? v0_a : v1_b) > v2_c'],
+  ['-(a + b) < c', '-(v0_a + v1_b)) < v2_c'],
+  ['a < (b + c)', 'v0_a < (v1_b + v2_c)'],
+  ['(a + b) < (b + c)', 'v0_a + v1_b) < (v1_b + v2_c)'],
+  ['(a / b) < c', 'js_bigint_div(v0_a, v1_b) < v2_c'],
+  ['((a / b) + 1n) < c', 'js_bigint_div(v0_a, v1_b) + 1) < v2_c'],
+  ['(a + b) === c', '(v0_a + v1_b) == v2_c'],
+  ['(a * b) !== c', '(v0_a * v1_b) != v2_c'],
+  ['(a < b) === p', '(v0_a < v1_b) == v3_p'],
+  ['(a < b) && p', '(v0_a < v1_b) && v3_p'],
+  ['p && (a < b)', 'v3_p && (v0_a < v1_b)'],
+  ['((a * b) < c) || p', '((v0_a * v1_b) < v2_c) || v3_p'],
+  ['((a < b) && p) && p', '((v0_a < v1_b) && v3_p) && v3_p'],
+  ['(a < b) ? p : (b < c)', '(v0_a < v1_b) ? v3_p : (v1_b < v2_c)'],
+  ['!((a + b) < c)', '!((v0_a + v1_b) < v2_c)'],
+];
+
+test('the position of a clause is the one that Silicon gives, without the brackets at its left end', LIMIT, async () => {
+  const source = 'function f(a: bigint, b: bigint, c: bigint, p: boolean): bigint { return a; }';
+  const [fn] = await lower(source, [{ symbol: 'f', ensures: MEASURED.map(([clause]) => clause) }]);
+  const { text, obligations } = emitProgram(fn!);
+  const found = obligations.filter((o) => o.kind === 'postcondition')
+    .sort((a, b) => a.viperSpan.startLine - b.viperSpan.startLine);
+  assert.deepEqual(found.map((o) => at(text, o.viperSpan)), MEASURED.map(([, position]) => position));
 });

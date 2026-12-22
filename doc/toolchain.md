@@ -65,7 +65,7 @@ npm run build
 
 ## Runner JAR
 
-The runner JAR is not published yet, and `toolchain.lock.json` has no `runner` entry. Published releases will be `viper-ts-runner.jar`, and the lock file will give its address and hash.
+The runner JAR is not published yet, and `toolchain.lock.json` has no `runner` entry. Published releases will be `viper-ts-runner.jar`, and the lock file will give its address and hash. To use a JAR that you built, add its hash to the lock file, as "Setup and use" in [README.md](../README.md) shows.
 
 For development, build it from source with sbt 1.13.2 and the JDK above. The build needs network access. It downloads libraries, and Silicon's build downloads the Z3 Java library from `sosy-lab.org`.
 

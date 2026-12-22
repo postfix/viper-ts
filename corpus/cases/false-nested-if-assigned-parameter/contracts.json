@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "capped",
+      "requires": [],
+      "ensures": [
+        "result <= 10n"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

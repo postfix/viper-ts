@@ -1,0 +1,181 @@
+// Runs one corpus case with a given command and lists everything that is not as expected.
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { HostEnvironment } from "../../src/process.ts";
+import { hostConfigPath, loadLockFile } from "../../src/toolchain.ts";
+
+interface Result {
+  status: string;
+  reasonCode: string | null;
+}
+type Target = Result & { symbol: string };
+
+export interface CorpusCase {
+  id: string;
+  group: "true" | "false" | "rejected" | "open";
+  rules: string[];
+  expected: Result & { targets: Target[] };
+  args?: string[];
+  compilerVersion?: string;
+}
+export interface Manifest {
+  schemaVersion: 1;
+  cases: CorpusCase[];
+}
+export interface Rule {
+  id: string;
+  cases: { true: string[]; false: string[] };
+}
+
+const REPRODUCED = ["true-abs", "false-abs-positive"];
+
+export function checkManifest(manifest: Manifest, rules: Rule[], folders: string[]): string[] {
+  const problems: string[] = [];
+  const ids = manifest.cases.map((c) => c.id);
+  for (const id of new Set([...ids, ...folders])) {
+    const listed = ids.filter((other) => other === id).length;
+    if (listed !== 1 || !folders.includes(id)) problems.push(`${id}: listed ${listed} times, folder: ${folders.includes(id)}`);
+  }
+  if (ids.length < 47) problems.push(`Only ${ids.length} cases`);
+  for (const { id, group, rules: used, expected } of manifest.cases) {
+    const statuses = [expected.status, ...expected.targets.map((target) => target.status)];
+    if (group === "true" && statuses.some((status) => status !== "PROVED")) problems.push(`${id}: a true case must be PROVED`);
+    if (group === "false" && statuses.includes("PROVED")) problems.push(`${id}: a false case expects PROVED`);
+    if (group === "rejected" && expected.status === "PROVED") problems.push(`${id}: a rejected case expects PROVED`);
+    if (group !== "rejected" && used.length === 0) problems.push(`${id}: no rules`);
+    for (const rule of used) if (!rules.some((known) => known.id === rule)) problems.push(`${id}: unknown rule ${rule}`);
+  }
+  for (const rule of rules) {
+    for (const group of ["true", "false"] as const) {
+      if (rule.cases[group].length === 0) problems.push(`Rule ${rule.id} has no ${group} case`);
+      for (const id of rule.cases[group]) {
+        const found = manifest.cases.find((c) => c.id === id);
+        if (found?.group !== group) problems.push(`${id}: missing, or not a ${group} case (rule ${rule.id})`);
+        else if (!found.rules.includes(rule.id)) problems.push(`${id}: does not use its rule ${rule.id}`);
+      }
+    }
+  }
+  return problems;
+}
+
+// A folder whose subfolders are the copied cases, below the pinned typescript packages.
+export function createWorkspace(root: string) {
+  const dir = mkdtempSync(join(tmpdir(), "viper-ts-corpus-"));
+  for (const name of ["typescript", "@typescript/typescript-linux-x64"]) {
+    cpSync(join(root, "node_modules", name), join(dir, "node_modules", name), { recursive: true });
+  }
+  return { root, dir, remove: () => rmSync(dir, { recursive: true, force: true }) };
+}
+type Workspace = ReturnType<typeof createWorkspace>;
+
+// A project that asks for another compiler gets its own parent folder with stand-in packages.
+function parentFolder(c: CorpusCase, workspace: Workspace): string {
+  if (c.compilerVersion === undefined) return workspace.dir;
+  const parent = mkdtempSync(join(workspace.dir, "stub-"));
+  for (const name of ["typescript", "@typescript/typescript-linux-x64"]) {
+    mkdirSync(join(parent, "node_modules", name), { recursive: true });
+    writeFileSync(join(parent, "node_modules", name, "package.json"), JSON.stringify({ name, version: c.compilerVersion }));
+  }
+  return parent;
+}
+
+function start(command: string[], args: string[], cwd: string, signal?: AbortSignal) {
+  return new Promise<{ exit: number | string; stdout: string; stderr: string }>((resolve) => {
+    execFile(command[0], [...command.slice(1), ...args], { cwd, signal, maxBuffer: 16 << 20 }, (error, stdout, stderr) =>
+      resolve({ exit: error === null ? 0 : (error.code ?? String(error.signal)), stdout, stderr }),
+    );
+  });
+}
+
+function parse(text: string): any {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+const show = (value: unknown) => JSON.stringify(value);
+
+export async function runCase(c: CorpusCase, workspace: Workspace, command: string[], signal?: AbortSignal): Promise<string[]> {
+  const project = mkdtempSync(join(parentFolder(c, workspace), `${c.id}-`));
+  cpSync(join(workspace.root, "corpus/cases", c.id), project, { recursive: true });
+  const out = join(mkdtempSync(join(workspace.dir, "out-")), "bundle");
+  const args = ["verify", "--project", join(project, "tsconfig.json"), "--contracts", join(project, "contracts.json"), "--out", out];
+  if (existsSync(join(project, "witnesses.json"))) args.push("--witnesses", join(project, "witnesses.json"));
+  // A long limit, so that a busy machine does not turn a result into a timeout.
+  if (!c.args?.includes("--timeout-ms")) args.push("--timeout-ms", "600000");
+  const run = await start(command, [...args, ...(c.args ?? [])], workspace.dir, signal);
+
+  const printed = parse(run.stdout);
+  const receipt = typeof printed?.receipt === "string" && existsSync(printed.receipt) ? parse(readFileSync(printed.receipt, "utf8")) : undefined;
+  const results = [printed, receipt].map((found) => ({
+    status: found?.status,
+    reasonCode: found?.reasonCode,
+    targets: (found?.targets ?? []).map((t: any) => ({
+      file: t.file ?? t.target?.relativePath,
+      symbol: t.symbol ?? t.target?.symbol,
+      status: t.status,
+      reasonCode: t.reasonCode,
+    })),
+  }));
+
+  const problems: string[] = [];
+  // The most important check: nothing false or unsupported may be proved.
+  if (c.group === "false" || c.group === "rejected") {
+    const proved = results.some(
+      (got) => got.status === "PROVED" || got.targets.some((t: Target, i: number) => t.status === "PROVED" && c.expected.targets[i]?.status !== "PROVED"),
+    );
+    if (proved) problems.push(`FALSE PROOF: case ${c.id} of group "${c.group}" got PROVED`);
+  }
+
+  const want = { ...c.expected, targets: c.expected.targets.map((t) => ({ file: "src.ts", ...t })) };
+  for (const [name, got] of [["output", results[0]], ["receipt", results[1]]] as const) {
+    if (!isDeepStrictEqual(got, want)) problems.push(`${name}: expected ${show(want)}, got ${show(got)}`);
+  }
+  const { status } = c.expected;
+  const exit = status === "PROVED" ? 0 : status === "VIOLATION" || status === "NOT_PROVED" ? 1 : status === "TOOL_ERROR" ? 3 : 2;
+  if (run.exit !== exit) problems.push(`exit code: expected ${exit}, got ${run.exit}`);
+
+  const features = receipt?.targets?.[0]?.claim?.features;
+  if (c.rules.length > 0 && !isDeepStrictEqual(features, c.rules)) {
+    problems.push(`claim.features: expected ${show(c.rules)}, got ${show(features)}`);
+  }
+  const contracts = parse(readFileSync(join(project, "contracts.json"), "utf8"));
+  for (const [i, target] of (receipt?.targets ?? []).entries()) {
+    const kind = contracts.targets[i]?.ensures.length === 0 ? "safety-only" : "functional";
+    if (target.claim !== undefined && target.claim.kind !== kind) problems.push(`claim.kind: expected ${kind}, got ${target.claim.kind}`);
+  }
+
+  if (problems.length === 0 && REPRODUCED.includes(c.id)) {
+    const again = await start(command, ["reproduce", "--bundle", out], workspace.dir, signal);
+    if (again.exit !== 0 || parse(again.stdout)?.result !== "match") {
+      problems.push(`reproduce: expected match and exit code 0, got exit code ${again.exit}: ${again.stdout}${again.stderr.slice(-2000)}`);
+    }
+  }
+  if (problems.length > 0) {
+    problems.push(`bundle: ${out}\ncommand: exit ${run.exit}\nstdout: ${run.stdout.slice(0, 2000)}\nstderr: ${run.stderr.slice(-2000)}`);
+  }
+  return problems;
+}
+
+// The command under test. The runner is not published yet, so the project's lock file has no
+// entry for it: a copy of the program then gets one for the runner of the host configuration.
+export function viperTs({ root, dir }: Workspace, host: HostEnvironment): string[] {
+  const lock = loadLockFile(join(root, "toolchain.lock.json"));
+  let program = root;
+  if (lock.tools.runner === undefined) {
+    const { runnerJarPath } = JSON.parse(readFileSync(hostConfigPath(host), "utf8"));
+    const sha256 = createHash("sha256").update(readFileSync(runnerJarPath)).digest("hex");
+    lock.tools.runner = { version: "0.1.0", sha256, url: "https://example.invalid/runner" };
+    program = mkdtempSync(join(dir, "program-"));
+    for (const name of ["src", "schemas", "semantics", "package.json"]) cpSync(join(root, name), join(program, name), { recursive: true });
+    symlinkSync(join(root, "node_modules"), join(program, "node_modules"));
+    writeFileSync(join(program, "toolchain.lock.json"), JSON.stringify(lock));
+  }
+  return [process.execPath, join(program, "src/cli.ts")];
+}

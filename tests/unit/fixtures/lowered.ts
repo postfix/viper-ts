@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Identifier } from 'typescript/ast';
 import { checkClauses, parseClauses, type Clause, type TargetContract } from '../../../src/frontend/contracts.ts';
 import { openProject } from '../../../src/frontend/project.ts';
 import { checkFunction } from '../../../src/frontend/subset.ts';
@@ -19,6 +20,19 @@ export const clauseSpan = (symbol: string, id: string) => {
 
 /** Each example must be accepted by the subset and clause checks. One compiler start for all of them. */
 export async function lower(source: string, examples: Example[]): Promise<FunctionIr[]> {
+  return (await run(source, examples, true)) as FunctionIr[];
+}
+
+/**
+ * For each example, what lowerFunction does without the checks before it: the name of its error, or
+ * 'lowered'. Every parameter and the result count as bigint.
+ */
+export async function lowerUnchecked(source: string, examples: Example[]): Promise<string[]> {
+  // The compiler reports most of these forms as errors, which would stop openProject.
+  return (await run(`// @ts-nocheck\n${source}`, examples, false)) as string[];
+}
+
+async function run(source: string, examples: Example[], checked: boolean): Promise<(FunctionIr | string)[]> {
   const contracts = examples.map(({ symbol, requires = [], ensures = [] }): TargetContract => {
     const clauses = (list: string, texts: string[]): Clause[] =>
       texts.map((text, n) => ({ id: `${list}[${n}]`, text, span: clauseSpan(symbol, `${list}[${n}]`) }));
@@ -33,17 +47,23 @@ export async function lower(source: string, examples: Example[]): Promise<Functi
     writeFileSync(join(dir, 'a.ts'), source);
     const project = await openProject({ projectFile: join(dir, 'tsconfig.json'), projectCompiler: 'skip' });
     try {
-      const out: FunctionIr[] = [];
+      const out: (FunctionIr | string)[] = [];
       for (const contract of contracts) {
         const target = await project.target('a.ts', contract.symbol);
-        out.push(await project.analyze(async () => {
+        const lowered = project.analyze(async () => {
+          if (!checked) {
+            const parameters = target.node.parameters
+              .map((p) => ({ name: (p.name as Identifier).text, type: 'bigint' as const }));
+            return lowerFunction(target, contract, { parameters, returnType: 'bigint' }, parsed);
+          }
           const file = target.node.getSourceFile();
           const check = await checkFunction(file, target.node, target.checker, contract);
           assert.deepEqual(check.rejections, [], contract.symbol);
           const returnType = check.returnType!;
           assert.deepEqual(checkClauses(contract, { parameters: check.parameters, returnType }, parsed).rejections, []);
           return lowerFunction(target, contract, { parameters: check.parameters, returnType }, parsed);
-        }));
+        });
+        out.push(checked ? await lowered : await lowered.then(() => 'lowered', (error: Error) => error.name));
       }
       return out;
     } finally {
