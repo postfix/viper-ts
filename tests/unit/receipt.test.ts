@@ -39,7 +39,7 @@ function proved(): Receipt {
     schemaVersion: 1, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
     status: "PROVED", reasonCode: null, diagnostics: [], scope: "targets",
     inputs: {
-      snapshotDigest: fileListDigest([{ path: "src/abs.ts", sha256: hash }]), contractDigest: hash, effectiveConfigDigest: hash, dependencyDigests: [],
+      snapshotDigest: fileListDigest([{ path: "src/abs.ts", sha256: hash }, { path: "tsconfig.json", sha256: hash }]), contractDigest: hash, effectiveConfigDigest: hash, dependencyDigests: [],
       projectPath: ".", projectFile: "tsconfig.json",
     },
     options: { timeoutMs: 60000 },
@@ -48,7 +48,7 @@ function proved(): Receipt {
       silicon: commit, silver: commit, replayImage: image, semanticsDigest: hash,
     },
     artifacts: [
-      "contracts.json", "toolchain.json", "links.json", "source/src/abs.ts.saved", "targets/0/program.vpr",
+      "contracts.json", "toolchain.json", "links.json", "source/src/abs.ts.saved", "source/tsconfig.json.saved", "targets/0/program.vpr",
       "targets/0/obligations.json", "targets/0/log.txt", "targets/0/runner-result.json",
     ].map(artifact),
     targets: [abs()],
@@ -100,7 +100,11 @@ function timeout(): TargetResult {
 }
 
 const accepted = (receipt: unknown) => assert.equal(validateReceipt(receipt), null);
-const refused = (receipt: unknown, why: string) => assert.notEqual(validateReceipt(receipt), null, why);
+// With a pattern where another rule could refuse the same receipt.
+function refused(receipt: unknown, why: string, message = /./) {
+  assert.match(validateReceipt(receipt) ?? "accepted", message, why);
+  assert.notEqual(validateReceipt(receipt), null, why);
+}
 
 // A receipt for a changed copy of a target. The run's status follows the change, so only the target's rules can refuse.
 function endedAfter(target: TargetResult, edit: (target: any) => void): Receipt {
@@ -348,7 +352,9 @@ test("each reason code of a run is accepted, with targets that never started and
       assert.equal(validateReceipt({ ...run, artifacts, targets: all }), null, `${reasonCode} with ${all.length} targets`);
     }
   }
-  refused({ ...proved(), status: "INPUT_ERROR", reasonCode: "INVALID_ARGUMENTS", scope: "run", targets: [] }, "arguments");
+  const bare = { ...proved(), status: "INPUT_ERROR", scope: "run", targets: [], inputs: {}, artifacts: [] };
+  accepted({ ...bare, reasonCode: "INVALID_PROJECT" });
+  refused({ ...bare, reasonCode: "INVALID_ARGUMENTS" }, "arguments", /INVALID_ARGUMENTS has no receipt/);
 });
 
 test("the first target with the deciding exit code gives the run its status", () => {
@@ -388,8 +394,8 @@ test("PROVED needs the files of every target, and the receipt must match them", 
 
   const project = change(proved, (r) => {
     r.inputs.projectPath = "app";
-    r.artifacts.find((a: any) => a.relativePath.startsWith("source/")).relativePath = "source/app/src/abs.ts.saved";
-    r.inputs.snapshotDigest = fileListDigest([{ path: "app/src/abs.ts", sha256: hash }]);
+    for (const a of r.artifacts) a.relativePath = a.relativePath.replace("source/", "source/app/");
+    r.inputs.snapshotDigest = fileListDigest([{ path: "app/src/abs.ts", sha256: hash }, { path: "app/tsconfig.json", sha256: hash }]);
   });
   accepted(project);
 
@@ -445,11 +451,113 @@ test("each way a target can end wrongly is refused", () => {
   for (const [why, target, edit] of rows) refused(endedAfter(target, edit), why);
 });
 
-test("validation of many members takes linear time", { timeout: 5000 }, () => {
+// Counts how often elements of a list are read, to tell linear work from quadratic work without a clock.
+function counted<T>(items: T[]) {
+  const count = { reads: 0 };
+  const list = new Proxy(items, {
+    get: (target, key, receiver) => {
+      if (typeof key === "string" && /^[0-9]+$/.test(key)) count.reads++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  return { list, count };
+}
+
+const many = (length: number) => Array.from({ length }, (_, i) => `m_${String(i).padStart(6, "0")}`);
+
+test("members and features are each read a few times, however many there are", () => {
+  for (const field of ["observedMembers", "features"] as const) {
+    const receipt = proved();
+    const names = many(2000);
+    const { list, count } = counted(field === "features" ? names : [...names].reverse());
+    if (field === "features") receipt.targets[0]!.claim!.features = list;
+    else Object.assign(receipt.targets[0]!.backend!, { selectedMembers: names, observedMembers: list });
+    accepted(receipt);
+    assert.ok(count.reads < 20 * names.length, `${field}: ${count.reads} reads`);
+  }
+});
+
+test("the artifacts are read a few times, however many targets there are", () => {
   const receipt = proved();
-  const members = Array.from({ length: 200_000 }, (_, i) => `m_${i}`);
-  Object.assign(receipt.targets[0]!.backend!, { selectedMembers: members, observedMembers: [...members].reverse() });
-  const started = performance.now();
+  receipt.targets = Array.from({ length: 100 }, () => abs());
+  receipt.artifacts.push(...receipt.targets.flatMap((_, i) =>
+    i === 0 ? [] : ["program.vpr", "obligations.json", "log.txt", "runner-result.json"].map((f) => artifact(`targets/${i}/${f}`))));
+  const { list, count } = counted(receipt.artifacts);
+  receipt.artifacts = list;
   accepted(receipt);
-  assert.ok(performance.now() - started < 2000);
+  assert.ok(count.reads < 20 * list.length, `${count.reads} reads of ${list.length} artifacts`);
+});
+
+test("a run has at most 100 targets", () => {
+  const run = { ...proved(), status: "INPUT_ERROR", reasonCode: "SOURCE_CHANGED", scope: "run", artifacts: [], inputs: {} };
+  const targets = (length: number) => Array.from({ length }, () => early("INPUT_ERROR", "SOURCE_CHANGED"));
+  accepted({ ...run, targets: targets(100) });
+  refused({ ...run, targets: targets(101) }, "101", /targets must NOT have more than 100 items/);
+});
+
+test("PROVED needs the saved project file", () => {
+  const receipt = change(proved, (r) => {
+    r.artifacts = r.artifacts.filter((a: any) => a.relativePath !== "source/tsconfig.json.saved");
+    r.inputs.snapshotDigest = fileListDigest([{ path: "src/abs.ts", sha256: hash }]);
+  });
+  refused(receipt, "no project file", /saved project file/);
+});
+
+test("a type error outside the project is recorded without a span", () => {
+  const diagnostics = [{ message: "../node_modules/p/index.d.ts: error 2304", span: null }];
+  const run = { ...proved(), status: "INPUT_ERROR", reasonCode: "TYPE_ERROR", scope: "run", diagnostics, targets: [], artifacts: [], inputs: {} };
+  accepted(run);
+  refused({ ...run, diagnostics: [{ message: "m", span: { ...span, file: "../node_modules/p/index.d.ts" } }] }, "span outside", /file/);
+});
+
+test("a target that had not finished keeps none of its parts, and the refusal says why", () => {
+  const unfinished = (edit: (t: any) => void) => {
+    const target: any = { ...abs(), status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR" };
+    edit(target);
+    return { ...ended(target), scope: "run", artifacts: [], inputs: {} };
+  };
+  refused(unfinished((t) => {
+    delete t.backend;
+    delete t.replay;
+    t.obligations[0].state = "NOT_RUN";
+  }), "after the witness search", /had not finished keeps only/);
+  refused(unfinished((t) => delete t.replay), "during the main proof", /had not finished keeps only/);
+  accepted(unfinished((t) => {
+    for (const key of ["claim", "backend", "replay", "nonVacuity"]) delete t[key];
+    t.obligations = [];
+    t.target = { relativePath: "src/abs.ts", symbol: "abs" };
+  }));
+});
+
+test("replay may be left out of a finished target when a later failure hides how it ended", () => {
+  // A rejected obligation beside an error that matches none: TOOL_ERROR without replay, and then SOURCE_CHANGED.
+  const target = as("INPUT_ERROR", "SOURCE_CHANGED", notProved, (t) => (t.replay = { status: "not_needed" }));
+  accepted({ ...ended(target), scope: "run" });
+});
+
+test("the budget is the proof time rounded up to whole seconds", () => {
+  const receipt = change(proved, (r) => {
+    r.options.timeoutMs = 1500;
+    r.targets[0].backend.budget = 2;
+  });
+  accepted(receipt);
+});
+
+test("guards of single rules", () => {
+  const rows: [string, TargetResult, (t: any) => void, RegExp][] = [
+    ["UTF-16 span of the function backwards", targetRows.rejected!, (t) => (t.target.utf16Span = { start: 2, end: 1 }), /span ends before/],
+    ["postcondition reason for a throw", targetRows.runtime!, (t) => (t.reasonCode = "POSTCONDITION_VIOLATED"), /returned/],
+    ["only a contract division rejected", targetRows.notWellDefined!, (t) => (t.reasonCode = "OBLIGATION_REJECTED"), /obligations must contain/],
+    ["NOT_PROVED with nothing rejected", targetRows.notWellDefined!, (t) => (t.obligations[1].state = "UNKNOWN"), /obligations must contain/],
+    ["impossible without VACUOUS_CONTRACT", targetRows.inconsistentEarly!, (t) => (t.nonVacuity = vacuous().nonVacuity), /reasonCode must be equal to constant/],
+    ["replay after success", targetRows.inhabitation!, (t) => (t.replay = { status: "failed" }), /replay\/status must be equal to constant/],
+    ["VIOLATION with nothing rejected", targetRows.postcondition!, (t) => (t.obligations[0].state = "UNKNOWN"), /rejected obligation/],
+  ];
+  for (const [why, target, edit, message] of rows) refused(endedAfter(target, edit), why, message);
+  refused(change(proved, (r) => (r.diagnostics = [{ message: "m", span: { ...span, endByte: 0 } }])), "run diagnostic", /span ends before/);
+});
+
+test("row 8 of the status table: RESULT_INCONSISTENT may follow a proof in which all succeeded", () => {
+  // Row 7 also needs every rule used to be in semantics/rules.json, which a receipt does not show.
+  accepted(ended(as("TOOL_ERROR", "RESULT_INCONSISTENT", abs)));
 });

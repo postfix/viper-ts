@@ -272,6 +272,28 @@ test("writeBundle refuses a file or a total over the limit, and writes nothing",
   }
 });
 
+test("writeBundle counts receipt.json in the total", async () => {
+  const large = new Uint8Array(64 * MiB);
+  const parent = folder();
+  const input = contents();
+  // Exactly the limit without the receipt.
+  input.files = Array.from({ length: 8 }, (_, i) => ({ path: `big${i}`, bytes: large }));
+  delete input.source;
+  await assert.rejects(writeBundle(join(parent, "run"), input), code("EVIDENCE_WRITE_FAILED"));
+  assert.deepEqual(listing(parent), []);
+});
+
+test("a run that ends for a line feed in a path has a bundle without source", async () => {
+  const out = join(folder(), "run");
+  const input = contents();
+  input.receipt.reasonCode = "INVALID_PROJECT";
+  input.receipt.targets[0]!.reasonCode = "INVALID_PROJECT";
+  delete input.source;
+  await writeBundle(out, input);
+  assert.deepEqual(listing(out).filter((path) => /^(source|links)/.test(path)), []);
+  assert.equal((await readBundle(out)).source.size, 0);
+});
+
 test("readBundle refuses a total over the limit before it reads the files", async () => {
   const out = join(folder(), "run");
   await writeBundle(out, contents());

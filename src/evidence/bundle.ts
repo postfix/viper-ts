@@ -51,22 +51,7 @@ const SUFFIX = ".saved";
 
 // Relative, with no empty, "." or ".." part: the same rule as "path" in the receipt schema.
 const safe = (path: unknown): boolean => typeof path === "string" && /^(?![\s\S]*(^|\/)\.{0,2}(\/|$))[^\0\n]*$/.test(path);
-// A link or a folder can be the base folder itself.
-const safeOrBase = (path: unknown) => path === "." || safe(path);
-
-const linksShape = loadSchema("links");
-
-// The schema gives the shape. No path in the list may leave the source folder.
-function checkLinks(value: unknown): string | null {
-  const problem = linksShape(value);
-  if (problem !== null) return problem;
-  const { links, unreadFiles, unreadFolders } = value as Links;
-  const fine =
-    links.every((link) => safeOrBase(link.path) && safeOrBase(link.target)) &&
-    unreadFiles.every(safe) &&
-    unreadFolders.every(safeOrBase);
-  return fine ? null : "links.json has a path that leaves the source folder";
-}
+const checkLinks = loadSchema("links");
 
 function exists(path: string): boolean {
   try {
@@ -213,7 +198,7 @@ export async function readBundle(folder: string): Promise<Bundle> {
         bundle.links = await parseProjectJson<Links>(bytes, { maxBytes: MAX_FILE_BYTES, validate: checkLinks });
       } else if (relativePath.startsWith("source/")) {
         const name = relativePath.slice("source/".length, -SUFFIX.length);
-        if (!relativePath.endsWith(SUFFIX) || !safe(name)) throw new BundleError("bundle", `not a saved source file: ${relativePath}`);
+        if (!safe(name)) throw new BundleError("bundle", `not a saved source file: ${relativePath}`);
         bundle.source.set(name, bytes);
       } else {
         bundle.files.set(relativePath, bytes);

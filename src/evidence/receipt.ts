@@ -144,8 +144,10 @@ export function validateReceipt(value: unknown): string | null {
   const problem = schema(value);
   if (problem !== null) return problem;
   const receipt = value as Receipt;
-  return checkRun(receipt) ?? checkSpans(receipt.diagnostics) ?? checkArtifacts(receipt) ?? first(receipt.targets, (target, i) => {
-    const found = checkTarget(target, receipt) ?? checkEvidence(target, i, receipt);
+  // Built once: a lookup for each target must not walk the whole list again.
+  const hashes = new Map(receipt.artifacts.map((artifact) => [artifact.relativePath, artifact.sha256]));
+  return checkRun(receipt) ?? checkSpans(receipt.diagnostics) ?? checkArtifacts(receipt, hashes) ?? first(receipt.targets, (target, i) => {
+    const found = checkTarget(target, receipt) ?? checkEvidence(target, i, receipt, hashes);
     return found === null ? null : `targets/${i}: ${found}`;
   });
 }
@@ -178,12 +180,10 @@ function checkSpans(diagnostics: Diagnostic[]): string | null {
   return diagnostics.some(({ span }) => span !== null && reversed(span)) ? "a span ends before it starts" : null;
 }
 
-function checkArtifacts(receipt: Receipt): string | null {
-  const hashes = new Set<string>();
+function checkArtifacts(receipt: Receipt, hashes: Map<string, string>): string | null {
+  if (hashes.size !== receipt.artifacts.length) return "an artifact is listed twice";
   const source: { path: string; sha256: string }[] = [];
   for (const { relativePath, sha256, mediaType } of receipt.artifacts) {
-    if (hashes.has(relativePath)) return "an artifact is listed twice";
-    hashes.add(relativePath);
     if (relativePath === "receipt.json") return "receipt.json cannot list itself";
     if (mediaType !== (relativePath.endsWith(".json") ? "application/json" : "text/plain")) return `wrong media type: ${relativePath}`;
     const target = /^targets\/(0|[1-9][0-9]*)\//.exec(relativePath);
@@ -198,18 +198,22 @@ function checkArtifacts(receipt: Receipt): string | null {
   if (source.length > 0 && !hashes.has("links.json")) return "saved source without links.json";
   const { snapshotDigest, contractDigest } = receipt.inputs;
   if (snapshotDigest !== undefined && snapshotDigest !== fileListDigest(source)) return "snapshotDigest is not the hash of source/";
-  const contract = receipt.artifacts.find((artifact) => artifact.relativePath === "contracts.json");
-  if (contract !== undefined && contractDigest !== undefined && contract.sha256 !== contractDigest) {
+  const contract = hashes.get("contracts.json");
+  if (contract !== undefined && contractDigest !== undefined && contract !== contractDigest) {
     return "contractDigest is not the hash of contracts.json";
   }
   return null;
 }
 
 // What a target says about files must match the files, and a PROVED target needs all that show it (R-EVD-01).
-function checkEvidence({ target, status, backend, nonVacuity }: TargetResult, index: number, receipt: Receipt): string | null {
-  const hashes = new Map(receipt.artifacts.map((artifact) => [artifact.relativePath, artifact.sha256]));
-  const project = receipt.inputs.projectPath;
-  const saved = hashes.get(`source/${project === "." ? "" : `${project}/`}${target.relativePath}.saved`);
+function checkEvidence(
+  { target, status, backend, nonVacuity }: TargetResult,
+  index: number,
+  { inputs: { projectPath, projectFile } }: Receipt,
+  hashes: Map<string, string>,
+): string | null {
+  const savedSource = (file: string) => hashes.get(`source/${projectPath === "." ? "" : `${projectPath}/`}${file}.saved`);
+  const saved = savedSource(target.relativePath);
   if (saved !== undefined && target.sourceSha256 !== undefined && saved !== target.sourceSha256) {
     return "sourceSha256 is not the hash of the saved source";
   }
@@ -217,6 +221,7 @@ function checkEvidence({ target, status, backend, nonVacuity }: TargetResult, in
   if (backend !== undefined && log !== undefined && !backend.logDigests.includes(log)) return "logDigests lacks the hash of log.txt";
   if (status !== "PROVED") return null;
   if (saved === undefined) return "PROVED without the saved source of the target";
+  if (savedSource(projectFile!) === undefined) return "PROVED without the saved project file";
   const own = (names: string[]) => names.map((name) => `targets/${index}/${name}`);
   const needed = ["contracts.json", "toolchain.json", ...own(["program.vpr", "obligations.json", "log.txt", "runner-result.json"])];
   if (nonVacuity!.method === "user") needed.push("witnesses.json");
@@ -232,8 +237,12 @@ function checkParts({ target, status, reasonCode, claim, obligations, backend, n
   if (claim !== undefined && target.sourceSha256 === undefined) return "a Viper program without the function's position";
   if (reasonCode === "TARGET_NOT_FOUND" && target.sourceSha256 !== undefined) return "a position for a function that was not found";
   if (reasonCode === "VACUOUS_CONTRACT" && nonVacuity?.method !== "silicon") return "only Silicon shows that no input exists";
-  if (claim !== undefined && backend === undefined && nonVacuity?.status === "witness_found") {
-    return "the precondition program runs only without a witness";
+  // Without a main proof only the precondition program can have ended a target, and it runs without a witness.
+  if ((claim !== undefined && backend === undefined && nonVacuity?.status === "witness_found") || (backend !== undefined && replay === undefined)) {
+    return "a target that had not finished keeps only its target, status, reason and diagnostics";
+  }
+  if (status === "VIOLATION" && backend?.decision === "verification_failure" && !obligations.some((o) => o.state === "REJECTED")) {
+    return "VIOLATION after a verification failure needs a rejected obligation";
   }
   // With scope run the status no longer says how the target ended.
   const replayDue =
@@ -254,7 +263,7 @@ function checkTarget(result: TargetResult, { scope, options }: Receipt): string 
   if (claim === undefined) return null;
   const numbered = (clauses: Clause[], list: string) => clauses.every((clause, i) => clause.id === `${list}[${i}]`);
   if (!numbered(claim.preconditions, "requires") || !numbered(claim.postconditions, "ensures")) return "clause IDs are not in order";
-  if (claim.features.some((feature, i) => i > 0 && feature < claim.features[i - 1]!)) return "features are not sorted";
+  if (claim.features.some((feature, i) => i > 0 && feature <= claim.features[i - 1]!)) return "features are not sorted, or one is listed twice";
 
   const count = [0, 0, 0];
   let last = 0;
