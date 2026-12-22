@@ -1,11 +1,11 @@
 // The list of allowed syntax for M1. A node passes only when a case below names its kind and every
 // one of its children; anything else is rejected.
 import { readFileSync } from 'node:fs';
-import { TypeFlags, type Checker } from 'typescript/async';
+import { SymbolFlags, type Checker } from 'typescript/async';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
   type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ParenthesizedExpression, type ParenthesizedTypeNode,
-  type PrefixUnaryExpression, type ReturnStatement, type SourceFile, type Statement, type TypeNode, type VariableStatement,
+  type PrefixUnaryExpression, type ReturnStatement, type SourceFile, type Statement, type TypeAliasDeclaration, type TypeNode, type TypeReferenceNode, type VariableStatement,
 } from 'typescript/ast';
 import { loadSchema, parseJson } from '../json.ts';
 
@@ -36,15 +36,12 @@ const { rules } = parseJson<{ rules: Rule[] }>(
 
 // Design limit "Nesting of expressions and statements": operators, conditional expressions, blocks and `if`s.
 const MAX_DEPTH = 200;
+// Design limit "Length of a target function", checked before anything in it is read.
+const MAX_FUNCTION_LENGTH = 262_144;
+// Design "Types": how many type aliases in a row are followed.
+const MAX_ALIASES = 100;
 // Design limit "Length of a bigint literal", in UTF-16 units of the source text.
 const MAX_LITERAL_LENGTH = 10_000;
-
-// Judged from the positions alone, so that the text of a long literal is never converted.
-function tooLong(walk: Pick<ExpressionContext, 'reject'>, node: Node): boolean {
-  const long = node.end - node.getStart(node.getSourceFile()) > MAX_LITERAL_LENGTH;
-  if (long) walk.reject(node, `a bigint literal longer than ${MAX_LITERAL_LENGTH} UTF-16 units`);
-  return long;
-}
 
 const OPERATORS = new Map<SyntaxKind, string>([
   [SyntaxKind.ExclamationToken, '!'], [SyntaxKind.MinusToken, '-'], [SyntaxKind.PlusToken, '+'],
@@ -142,7 +139,10 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
   switch (node.kind) {
     case SyntaxKind.BigIntLiteral:
       context.used.add('literal-bigint');
-      tooLong(context, node);
+      // Judged from the positions alone, so that the text of a long literal is never converted.
+      if (node.end - node.getStart(node.getSourceFile()) > MAX_LITERAL_LENGTH) {
+        context.reject(node, `a bigint literal longer than ${MAX_LITERAL_LENGTH} UTF-16 units`);
+      }
       return 'bigint';
     case SyntaxKind.TrueKeyword:
     case SyntaxKind.FalseKeyword:
@@ -310,6 +310,31 @@ function returns(statements: Iterable<Statement>, depth = 0): boolean {
   });
 }
 
+// Read from the syntax and the symbols only: asked for a type, the compiler's client would convert the
+// text of a literal type on the main thread.
+async function writtenType(node: TypeNode, checker: Checker): Promise<ValueType | undefined> {
+  for (let aliases = 0; ; aliases++) {
+    while (node.kind === SyntaxKind.ParenthesizedType) node = (node as ParenthesizedTypeNode).type;
+    if (node.kind === SyntaxKind.BigIntKeyword) return 'bigint';
+    if (node.kind === SyntaxKind.BooleanKeyword) return 'boolean';
+    // Otherwise only the plain name of an alias.
+    if (node.kind !== SyntaxKind.TypeReference || aliases >= MAX_ALIASES) return undefined;
+    const { typeName, typeArguments } = node as TypeReferenceNode;
+    if (typeArguments || typeName.kind !== SyntaxKind.Identifier) return undefined;
+    let symbol = await checker.getSymbolAtLocation(typeName);
+    if (symbol && symbol.flags & SymbolFlags.Alias) {
+      // An import. Its own name must not be merged with anything either.
+      symbol = symbol.declarations?.length === 1 ? await checker.getAliasedSymbol(symbol) : undefined;
+    }
+    if (symbol?.declarations?.length !== 1) return undefined;
+    const declaration = await symbol.declarations[0]!.resolve();
+    if (declaration?.kind !== SyntaxKind.TypeAliasDeclaration) return undefined;
+    const alias = declaration as TypeAliasDeclaration;
+    if (alias.typeParameters) return undefined;
+    node = alias.type;
+  }
+}
+
 export async function checkFunction(
   file: SourceFile, fn: FunctionDeclaration, checker: Checker, contract: { effects: unknown[]; invariants: unknown[] },
 ): Promise<FunctionCheck> {
@@ -318,23 +343,20 @@ export async function checkFunction(
   const reject = (check: number, reasonCode: ReasonCode): Reject => (node, message) => {
     found.push({ check, reasonCode, message, range: { start: node.getStart(file), end: node.end } });
   };
+  const start = fn.getStart(file);
+  if (fn.end - start > MAX_FUNCTION_LENGTH) {
+    const message = `the function is longer than ${MAX_FUNCTION_LENGTH} UTF-16 units`;
+    const rejections: Rejection[] = [{ reasonCode: 'UNSUPPORTED_SYNTAX', message, range: { start, end: fn.end } }];
+    return { reasonCode: 'UNSUPPORTED_SYNTAX', rejections, rules: [], parameters: [], returnType: null };
+  }
   const walk: Walk = {
     reject: reject(1, 'UNSUPPORTED_SYNTAX'),
     rejectName: reject(2, 'UNSUPPORTED_SYNTAX'),
     rejectType: reject(3, 'UNSUPPORTED_TYPE'),
     typeOf: async (node) => {
-      let written: Node = node;
-      while (written.kind === SyntaxKind.ParenthesizedType) written = (written as ParenthesizedTypeNode).type;
-      // A literal type is never allowed, and the client would convert the text of its value.
-      if (written.kind === SyntaxKind.LiteralType && tooLong(walk, written)) return undefined;
-      // A type predicate reads as `boolean`, but it is not the type `boolean`.
-      if (written.kind !== SyntaxKind.LiteralType && node.kind !== SyntaxKind.TypePredicate) {
-        const { flags } = await checker.getTypeFromTypeNode(node);
-        if (flags === TypeFlags.BigInt) return 'bigint';
-        if (flags & TypeFlags.Boolean) return 'boolean';
-      }
-      walk.rejectType(node, 'the type must be bigint or boolean');
-      return undefined;
+      const type = await writtenType(node, checker);
+      if (!type) walk.rejectType(node, 'the type must be bigint or boolean, or an alias of one');
+      return type;
     },
     used: new Set(),
   };
