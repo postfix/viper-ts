@@ -20,9 +20,9 @@ const options = {
 
 async function passTime(): Promise<void> {
   while (mode === "program" && !existsSync(join(folder, "pids"))) await pause();
-  mock.timers.tick(9999);
+  mock.timers.tick(29999);
   await pause();
-  log("9999 ms passed");
+  log("29999 ms passed");
   mock.timers.tick(1);
 }
 

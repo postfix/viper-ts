@@ -1,0 +1,92 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "replay.json. The definitions input and line are the harness input and one line of its output.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "executionIdentity", "runs"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "executionIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "moduleSha256"],
+      "properties": {
+        "image": { "type": "string", "minLength": 1 },
+        "moduleSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["input", "violates"],
+        "properties": {
+          "input": { "$ref": "#/definitions/arguments" },
+          "returned": { "$ref": "#/definitions/result" },
+          "threw": { "$ref": "#/definitions/error" },
+          "noResult": { "const": true },
+          "violates": { "type": ["string", "null"], "pattern": "^((requires|ensures)\\[(0|[1-9][0-9]*)\\]|division-by-zero)$" }
+        },
+        "oneOf": [{ "required": ["returned"] }, { "required": ["threw"] }, { "required": ["noResult"] }]
+      }
+    }
+  },
+  "definitions": {
+    "value": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "properties": { "type": { "const": "bigint" }, "value": { "type": "string", "pattern": "^(0|-?[1-9][0-9]*)$" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "properties": { "type": { "const": "boolean" }, "value": { "type": "boolean" } }
+        }
+      ]
+    },
+    "arguments": { "type": "array", "items": { "$ref": "#/definitions/value" } },
+    "result": {
+      "oneOf": [
+        { "$ref": "#/definitions/value" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": { "type": { "const": "other" } }
+        }
+      ]
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "message"],
+      "properties": { "name": { "type": "string" }, "message": { "type": "string" } }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "export", "inputs"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "export": { "type": "string" },
+        "inputs": { "type": "array", "items": { "$ref": "#/definitions/arguments" } }
+      }
+    },
+    "line": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "returned": { "$ref": "#/definitions/result" },
+        "threw": { "$ref": "#/definitions/error" }
+      },
+      "oneOf": [{ "required": ["returned"] }, { "required": ["threw"] }]
+    }
+  }
+}
