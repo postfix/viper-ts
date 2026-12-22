@@ -873,7 +873,7 @@ It uses the saved source, contracts, witnesses and options, and works in a tempo
 *   The recorded compiler and tools must match the lock file and the installed tools. This includes the Viper-TS version, `semanticsDigest`, the Silicon and Silver commits and the replay image. Otherwise there is a `toolchain` difference. A missing or invalid host configuration also gives one.
 *   The saved source has no `typescript` package, so `reproduce` calls `verify.ts` with a parameter that skips the project compiler check.
 
-**A recorded `TOOL_ERROR`.** A bundle with a `TOOL_ERROR` proves nothing about that target. It gives `match` only when the tool fails in the same way again, and otherwise `mismatch`, which then does not mean that the bundle is false.
+**A recorded `TOOL_ERROR`.** A bundle with a `TOOL_ERROR` proves nothing about that target. It gives `match` only when the tool fails in the same way again. Otherwise it gives `mismatch`, or `undecided` beside a `resource_limit` difference alone, and neither means that the bundle is false.
 
 **Failures.** `UNSUPPORTED_PLATFORM`, `INVALID_LOCK_FILE`, `COMPILER_FAILED` and `INTERNAL_ERROR`, and a `TOOL_ERROR` for a target that has none in the bundle, give, for example, `{"status": "TOOL_ERROR", "reasonCode": "INTERNAL_ERROR"}` and exit code 3.
 
