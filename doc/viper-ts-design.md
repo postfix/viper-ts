@@ -430,6 +430,7 @@ These are constants, not settings, except the proof time.
 | Memory for a proof | 4 GiB Java heap, and 4 GiB for each Z3 process with `-memory:4096`. Silicon starts two Z3 processes, so the most a proof can use is about 12 GiB. `doc/toolchain.md` states this. Java runs with `-XX:+ExitOnOutOfMemoryError`, which ends it with exit code 3. | `INCONCLUSIVE` / `OUT_OF_MEMORY` |
 | `contracts.json`, witness file | 1 MiB each | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
 | Host configuration, lock file | 1 MiB each | `TOOL_ERROR` / `INVALID_HOST_CONFIG` or `INVALID_LOCK_FILE` |
+| The TypeScript packages of the project, which are hashed | 512 MiB and 20,000 files, folders and links together. A link in the project could otherwise make Viper-TS read the whole home folder. | `UNSUPPORTED` / `UNSUPPORTED_COMPILER_VERSION` |
 | Source files in the snapshot | 64 MiB in total. A file read under two paths counts twice, because it is saved twice. | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
 | JSON files read from a bundle, and the runner's result | 64 MiB each | `bundle` difference; `TOOL_ERROR` / `RUNNER_FAILED` |
 | All files of a bundle together | 512 MiB. Checked before a bundle is written, and before its files are read, so `verify` never writes a bundle that `reproduce` refuses for its size. | `TOOL_ERROR` / `EVIDENCE_WRITE_FAILED`; `bundle` difference |
