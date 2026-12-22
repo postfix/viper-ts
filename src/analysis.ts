@@ -1,7 +1,7 @@
 // The part of `verify` that reads the input files and the project, and judges each target. It loads the
 // `typescript` package, so verify.ts loads it only after the tools have passed their check.
 import { mkdir, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { runRunner } from "./backend/runner.ts";
 import { decide, readMainProof, statusOf, type Decision, type ProgramRun } from "./decision.ts";
 import type { Claim, Diagnostic, ReasonCode, Replay, SourcePosition, TargetResult, Value } from "./evidence/receipt.ts";
@@ -15,7 +15,7 @@ import { sha256 } from "./hash.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
 import { emitPrecondition, emitProgram, viperName } from "./silver/emit.ts";
 import { installedPrograms, type LockFile } from "./toolchain.ts";
-import { json, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
+import { json, projectRootOf, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
 const ASSUMPTIONS: Claim["assumptions"] = ["typed-callers", "termination-not-proved", "resource-limits-not-modeled", "trusted-tools"];
 
@@ -34,14 +34,18 @@ class Refusal extends Error {
 // An input file goes into the bundle as it is. A project must not be able to choose a private file of the
 // user for it, so no link may be anywhere on the way. resolve() starts a relative path at the current folder,
 // which is a real path, and readChecked reads only the file that has exactly the resulting path.
-function readInput(path: string, reasonCode: ReasonCode): Buffer {
+function readInput(path: string, root: string | undefined, reasonCode: ReasonCode): Buffer {
+  const file = resolve(path);
+  // The message goes into the receipt, which is made to be passed on: no absolute folder, and so not the
+  // message of Node, which has one.
+  const name = root === undefined ? basename(file) : relative(root, file);
   try {
-    return readChecked(resolve(path), MAX_INPUT_BYTES);
+    return readChecked(file, MAX_INPUT_BYTES);
   } catch (error) {
-    const { reasonCode: found, message } = error as { reasonCode?: ReasonCode; message: string };
-    if (found === "INPUT_TOO_LARGE") throw new Refusal(found, `${path} is larger than ${MAX_INPUT_BYTES} bytes`);
-    const why = found === "SOURCE_CHANGED" ? "it is missing, is not a regular file, or its path leads through a link" : message;
-    throw new Refusal(reasonCode, `${path} cannot be read: ${why}`);
+    const { reasonCode: found, code } = error as { reasonCode?: ReasonCode; code?: string };
+    if (found === "INPUT_TOO_LARGE") throw new Refusal(found, `${name} is larger than ${MAX_INPUT_BYTES} bytes`);
+    const why = found === "SOURCE_CHANGED" ? "it is missing, is not a regular file, or its path leads through a link" : code;
+    throw new Refusal(reasonCode, `${name} cannot be read: ${why}`);
   }
 }
 
@@ -51,7 +55,8 @@ export async function analyse(
   { lock, tools, container }: { lock: LockFile; tools: Tools; container: Container },
 ): Promise<void> {
   const { files, targets } = gathered;
-  const contractBytes = readInput(options.contracts, "INVALID_CONTRACT");
+  const root = projectRootOf(options.projectFile);
+  const contractBytes = readInput(options.contracts, root, "INVALID_CONTRACT");
   files.set("contracts.json", contractBytes);
   gathered.contractDigest = sha256(contractBytes);
   const contracts = await readContracts(contractBytes);
@@ -62,7 +67,7 @@ export async function analyse(
 
   let witnesses: Value[][][] = contracts.map(() => []);
   if (options.witnesses !== undefined) {
-    const bytes = readInput(options.witnesses, "INVALID_WITNESS_FILE");
+    const bytes = readInput(options.witnesses, root, "INVALID_WITNESS_FILE");
     files.set("witnesses.json", bytes);
     witnesses = await readWitnesses(bytes, contracts);
   }

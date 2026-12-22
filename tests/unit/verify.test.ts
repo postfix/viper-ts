@@ -607,3 +607,44 @@ test("a work folder that cannot be removed is named, and the result stays", LIMI
     chmodSync(kept, 0o755);
   }
 });
+
+test("an input file that cannot be read is named relative to the project, with the error code", LIMIT, async (t) => {
+  const s = setup(t);
+  chmodSync(s.options.contracts, 0o000);
+  const { output, receipt } = await run(s.options);
+  assert.deepEqual([output.reasonCode, output.diagnostics], ["INVALID_CONTRACT", [{ message: "contracts.json cannot be read: EACCES", span: null }]]);
+  assert.ok(!JSON.stringify(receipt).includes(s.dir));
+  const missing = await run({ ...s.options, contracts: s.at("beside.json"), out: s.at("out/missing") });
+  assert.ok(missing.output.diagnostics[0]!.message.startsWith("../beside.json cannot be read"), missing.output.diagnostics[0]!.message);
+  assert.ok(!JSON.stringify(missing.receipt).includes(s.dir));
+});
+
+test("a message about the host configuration writes the home folder as ~", LIMIT, async (t) => {
+  const s = setup(t);
+  const home = s.at("home");
+  const options = { ...s.options, configPath: undefined, host: { HOME: home } };
+  for (const [name, config] of [
+    ["broken", "{"],
+    ["inside", JSON.stringify({ schemaVersion: 1, javaPath: s.at("jdk/bin/java"), runnerJarPath: s.at("runner.jar"), z3Path: s.write("app/z3", "z3") })],
+  ] as const) {
+    s.write("home/.config/viper-ts/config.json", config);
+    // The tool of the second configuration is inside the project, which is inside the home folder.
+    const projectFile = s.write("home/project/tsconfig.json", "{}");
+    s.write("home/project/z3", "z3");
+    if (name === "inside") s.write("home/.config/viper-ts/config.json", config.replace(s.at("app/z3"), s.at("home/project/z3")));
+    const { output, receipt } = await run({ ...options, projectFile, out: s.at(`out/${name}`) });
+    assert.equal(output.reasonCode, "INVALID_HOST_CONFIG", name);
+    assert.match(output.diagnostics[0]!.message, /~\//, name);
+    assert.ok(!JSON.stringify([output.diagnostics, receipt]).includes(home), JSON.stringify(output.diagnostics));
+  }
+});
+
+test("link/../c.json is the c.json beside the link, as the path is written", LIMIT, async (t) => {
+  const s = setup(t);
+  s.write("app/c.json", readFileSync(s.options.contracts, "utf8"));
+  s.write("private/sub/x", "");
+  s.write("private/c.json", "TOP-SECRET-TEXT");
+  symlinkSync(s.at("private/sub"), s.at("app/link"));
+  const { output } = await run({ ...s.options, contracts: `${s.at("app")}/link/../c.json` });
+  assert.equal(output.status, "PROVED");
+});
