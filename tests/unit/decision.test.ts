@@ -1,0 +1,304 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import type { RunnerError, RunnerRun, Outcome } from "../../src/backend/runner.ts";
+import { validateReceipt, type NonVacuity, type ReasonCode, type Receipt, type Replay, type Status } from "../../src/evidence/receipt.ts";
+import { decide, readMainProof, readPrecondition, runDecision, statusOf, type Facts, type UnjudgedObligation } from "../../src/decision.ts";
+
+const MEMBERS = ["js_bigint_div", "m_f"];
+const SPAN = { file: "src/f.ts", startByte: 0, endByte: 5, startUtf16: 0, endUtf16: 5 };
+const viper = (line: number) => ({ startLine: line, startColumn: 3, endLine: line, endColumn: 9 });
+const POST: UnjudgedObligation = {
+  id: "postcondition:0", kind: "postcondition", clauseId: "ensures[0]",
+  sourceSpan: { ...SPAN, file: "contracts.json" }, viperSpan: viper(2),
+};
+const SRC: UnjudgedObligation = { id: "source_division:0", kind: "source_division", sourceSpan: SPAN, viperSpan: viper(5) };
+const CLAUSE: UnjudgedObligation = {
+  id: "contract_division:0", kind: "contract_division", clauseId: "ensures[0]",
+  sourceSpan: { ...SPAN, file: "contracts.json" }, viperSpan: viper(3),
+};
+
+function error(kind: string, line: number, extra: Partial<RunnerError> = {}): RunnerError {
+  return {
+    kind, reason: "assertion.false", member: "m_f", start: { line, column: 3 }, end: { line, column: 9 },
+    message: kind, ...extra,
+  };
+}
+const rejected = error("postcondition.violated", 2);
+
+function run(outcome: Outcome, errors: RunnerError[] = [], checkedMembers = MEMBERS): RunnerRun {
+  return {
+    outcome,
+    result: { schemaVersion: 1, outcome, siliconVersion: "1", options: ["--exhaleMode=1"], checkedMembers, errors, elapsedMs: 1 },
+    resultBytes: null, failure: null, exitCode: 0, elapsedMs: 1, budget: 60, options: ["--exhaleMode=1"], log: Buffer.alloc(0),
+  };
+}
+const main = (outcome: Outcome, errors?: RunnerError[], checked?: string[]) => ({ run: run(outcome, errors, checked), members: MEMBERS });
+const pre = (outcome: Outcome, errors?: RunnerError[], checked: string[] = ["m_f"]) => ({ run: run(outcome, errors, checked), members: ["m_f"] });
+const stopped = (outcome: Outcome) => ({ run: { ...run(outcome), result: null, failure: "stopped" }, members: MEMBERS });
+
+const known: NonVacuity = { method: "candidate", status: "witness_found", witness: [{ type: "bigint", value: "0" }], limitReached: false };
+const unknown: NonVacuity = { method: "none", status: "unknown", limitReached: true };
+const impossible: NonVacuity = { method: "silicon", status: "impossible", limitReached: false };
+
+const identity = { image: `docker.io/library/node@sha256:${"a".repeat(64)}`, moduleSha256: "b".repeat(64) };
+const broke: Replay = {
+  status: "violation_found", witness: [{ type: "bigint", value: "0" }],
+  concreteOutcome: { returned: { type: "bigint", value: "0" } }, clauseId: "ensures[0]", executionIdentity: identity,
+};
+const divided: Replay = { ...broke, concreteOutcome: { threw: { name: "RangeError", message: "Division by zero" } }, clauseId: null };
+
+function facts(extra: Partial<Facts> = {}): Facts {
+  return {
+    method: "m_f", obligations: [POST, SRC], postconditions: ["ensures[0]"], rules: ["return"],
+    enabledRules: new Set(["return", "add"]), nonVacuity: known, main: main("success"), ...extra,
+  };
+}
+const is = (got: { status: Status; reasonCode: ReasonCode | null }, status: Status, reasonCode: ReasonCode | null) =>
+  assert.deepEqual([got.status, got.reasonCode], [status, reasonCode]);
+const states = (got: { obligations: { state: string }[] }) => got.obligations.map((o) => o.state);
+
+test("row 7: PROVED needs a complete success", () => {
+  const got = decide(facts());
+  is(got, "PROVED", null);
+  assert.deepEqual(states(got), ["PROVED", "PROVED"]);
+  assert.deepEqual(got.diagnostics, []);
+  is(decide(facts({ replay: { status: "not_needed" } })), "PROVED", null);
+  is(decide(facts({ obligations: [], postconditions: [] })), "PROVED", null);
+});
+
+test("row 1: a tool failure wins over every later row", () => {
+  const all = { nonVacuity: unknown, replay: broke };
+  const got = decide(facts({ main: main("internal_error"), ...all }));
+  is(got, "TOOL_ERROR", "RUNNER_FAILED");
+  assert.deepEqual(states(got), ["UNKNOWN", "UNKNOWN"]);
+  assert.match(got.diagnostics[0]!.message, /Silicon|runner/i);
+  is(decide(facts({ main: stopped("internal_error") })), "TOOL_ERROR", "RUNNER_FAILED");
+  is(decide(facts({ main: main("input_error"), ...all })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(facts({ precondition: pre("internal_error"), main: undefined, nonVacuity: unknown })), "TOOL_ERROR", "RUNNER_FAILED");
+});
+
+test("a result for another program or one that cannot be assigned is inconsistent", () => {
+  const bad = [
+    main("success", [], ["m_f"]),
+    main("success", [], []),
+    main("success", [], [...MEMBERS, "m_g"]),
+    main("success", [], ["js_bigint_div", "m_g"]),
+    main("success", [rejected]),
+    main("verification_failure", []),
+    main("verification_failure", [rejected], ["m_f"]),
+    main("verification_failure", [error("postcondition.violated", 9)]),
+    main("verification_failure", [error("application.precondition", 2)]),
+    main("verification_failure", [error("postcondition.violated", 5)]),
+    main("verification_failure", [error("assert.failed", 2)]),
+    main("verification_failure", [rejected, error("exceptional.error", 2)]),
+    main("verification_failure", [error("postcondition.violated", 2, { start: null, end: null, member: null })]),
+    main("verification_failure", [error("postcondition.violated", 2, { end: { line: 2, column: 10 } })]),
+    main("verification_failure", [error("postcondition.violated", 2, { member: "m_g" })]),
+    stopped("success"),
+    stopped("verification_failure"),
+    { run: { ...run("success"), outcome: "timeout" as const }, members: MEMBERS },
+    { run: run("surprise" as Outcome), members: MEMBERS },
+    { run: run("success", [], []), members: [] },
+  ];
+  for (const [i, program] of bad.entries()) {
+    const got = decide(facts({ main: program }));
+    assert.deepEqual([got.status, got.reasonCode], ["TOOL_ERROR", "RESULT_INCONSISTENT"], `case ${i}`);
+    assert.equal(got.diagnostics.length, 1);
+  }
+});
+
+test("row 2: impossible preconditions", () => {
+  const got = decide(facts({ precondition: pre("success"), nonVacuity: impossible, main: undefined }));
+  is(got, "INPUT_ERROR", "VACUOUS_CONTRACT");
+  assert.deepEqual(states(got), ["NOT_RUN", "NOT_RUN"]);
+});
+
+test("a contradiction about the preconditions is never PROVED", () => {
+  const assertFalse = [error("assert.failed", 7)];
+  for (const extra of [
+    { precondition: pre("success") },
+    { precondition: pre("success"), nonVacuity: impossible },
+    { precondition: pre("verification_failure", assertFalse), nonVacuity: impossible, main: undefined },
+    { precondition: undefined, nonVacuity: impossible, main: undefined },
+    { precondition: pre("success"), nonVacuity: unknown, main: undefined },
+    { precondition: pre("success"), nonVacuity: { ...impossible, method: "none" as const }, main: undefined },
+    { precondition: pre("success", [], []), nonVacuity: impossible, main: undefined },
+    { precondition: pre("success"), nonVacuity: impossible, main: undefined, replay: broke },
+    { main: undefined },
+  ]) {
+    is(decide(facts(extra)), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  }
+});
+
+test("the precondition program", () => {
+  assert.equal(readPrecondition(pre("success")).kind, "impossible");
+  const counterexample = { v0_x: "1" };
+  const failed = readPrecondition(pre("verification_failure", [error("assert.failed", 7, { counterexample }), error("application.precondition", 4)]));
+  assert.deepEqual(failed, { kind: "not_shown", counterexamples: [counterexample] });
+  assert.deepEqual(readPrecondition(pre("timeout")), { kind: "limit", limit: "timeout" });
+  assert.deepEqual(readPrecondition(pre("out_of_memory")), { kind: "limit", limit: "out_of_memory" });
+  for (const [program, reasonCode] of [
+    [pre("internal_error"), "RUNNER_FAILED"],
+    [pre("input_error"), "RESULT_INCONSISTENT"],
+    [pre("success", [], []), "RESULT_INCONSISTENT"],
+    [pre("success", [error("assert.failed", 7)]), "RESULT_INCONSISTENT"],
+    [pre("verification_failure", []), "RESULT_INCONSISTENT"],
+    [pre("verification_failure", [error("postcondition.violated", 7)]), "RESULT_INCONSISTENT"],
+    [pre("verification_failure", [error("assert.failed", 7)], ["m_g"]), "RESULT_INCONSISTENT"],
+  ] as const) {
+    const got = readPrecondition(program);
+    assert.equal(got.kind === "tool_error" && got.reasonCode, reasonCode);
+  }
+});
+
+test("row 3: a violation found by replay", () => {
+  const all = { nonVacuity: unknown, main: main("verification_failure", [rejected]) };
+  is(decide(facts({ ...all, replay: broke })), "VIOLATION", "POSTCONDITION_VIOLATED");
+  is(decide(facts({ ...all, replay: divided })), "VIOLATION", "RUNTIME_ERROR");
+  is(decide(facts({ main: main("timeout"), replay: broke })), "VIOLATION", "POSTCONDITION_VIOLATED");
+  is(decide(facts({ main: main("out_of_memory"), replay: divided })), "VIOLATION", "RUNTIME_ERROR");
+});
+
+test("an incomplete or contradictory violation is inconsistent", () => {
+  const failed = main("verification_failure", [rejected]);
+  for (const replay of [
+    { ...broke, witness: undefined },
+    { ...broke, concreteOutcome: undefined },
+    { ...broke, executionIdentity: undefined },
+    { ...broke, clauseId: undefined },
+    { ...broke, clauseId: null },
+    { ...broke, clauseId: "ensures[7]" },
+    { ...divided, clauseId: "ensures[0]" },
+  ]) {
+    is(decide(facts({ main: failed, replay })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  }
+  is(decide(facts({ replay: broke })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  for (const status of ["no_violation_found", "unavailable", "failed"] as const) {
+    is(decide(facts({ replay: { status } })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  }
+});
+
+test("row 4: rejected obligations", () => {
+  const got = decide(facts({ main: main("verification_failure", [rejected, rejected]), nonVacuity: unknown }));
+  is(got, "NOT_PROVED", "OBLIGATION_REJECTED");
+  assert.deepEqual(states(got), ["REJECTED", "UNKNOWN"]);
+  is(decide(facts({ main: main("verification_failure", [error("application.precondition", 5)]) })), "NOT_PROVED", "OBLIGATION_REJECTED");
+  const obligations = [POST, SRC, CLAUSE];
+  const division = [error("application.precondition", 3)];
+  is(decide(facts({ obligations, main: main("verification_failure", division) })), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+  is(decide(facts({ obligations, main: main("verification_failure", [...division, rejected]) })), "NOT_PROVED", "OBLIGATION_REJECTED");
+  for (const status of ["no_violation_found", "unavailable", "failed"] as const) {
+    is(decide(facts({ main: main("verification_failure", [rejected]), replay: { status } })), "NOT_PROVED", "OBLIGATION_REJECTED");
+  }
+});
+
+test("row 5: the proof ran out of time or memory", () => {
+  const got = decide(facts({ main: main("timeout", [error("timeout", 1, { start: null, end: null, member: null })]), nonVacuity: unknown }));
+  is(got, "INCONCLUSIVE", "TIMEOUT");
+  assert.deepEqual(states(got), ["UNKNOWN", "UNKNOWN"]);
+  is(decide(facts({ main: stopped("timeout"), replay: { status: "failed" } })), "INCONCLUSIVE", "TIMEOUT");
+  is(decide(facts({ main: stopped("out_of_memory") })), "INCONCLUSIVE", "OUT_OF_MEMORY");
+});
+
+test("row 6: no input is known", () => {
+  is(decide(facts({ nonVacuity: unknown })), "INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN");
+  is(decide(facts({ precondition: pre("timeout"), nonVacuity: unknown })), "INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN");
+});
+
+test("row 8: anything else", () => {
+  for (const extra of [
+    { nonVacuity: { ...known, witness: undefined } },
+    { nonVacuity: { ...known, method: "none" as const } },
+    { nonVacuity: { ...unknown, status: "odd" as "unknown" } },
+    { rules: ["return", "power"] },
+    { enabledRules: new Set<string>() },
+    { obligations: [SRC] },
+    { obligations: [POST, POST] },
+    { postconditions: ["ensures[0]", "ensures[1]"] },
+    { postconditions: [] },
+    { method: "m_g" },
+  ]) {
+    is(decide(facts(extra)), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  }
+});
+
+test("what verify.ts needs before replay", () => {
+  const first = { v0_x: "1" };
+  const second = { v0_x: "2" };
+  const got = readMainProof(main("verification_failure", [
+    error("postcondition.violated", 2, { counterexample: first }), error("application.precondition", 5, { counterexample: second }),
+  ]), [POST, SRC]);
+  assert.equal(got.failure, null);
+  assert.equal(got.replayDue, true);
+  assert.deepEqual(got.counterexamples, [first, second]);
+  assert.equal(readMainProof(stopped("timeout"), []).replayDue, true);
+  assert.equal(readMainProof(stopped("out_of_memory"), []).replayDue, true);
+  assert.equal(readMainProof(main("success"), []).replayDue, false);
+  assert.equal(readMainProof(main("verification_failure", [rejected], []), [POST]).replayDue, false);
+});
+
+test("every reason code has the status that the receipt schema gives it", () => {
+  const schema = JSON.parse(readFileSync(new URL("../../schemas/receipt.schema.json", import.meta.url), "utf8"));
+  let count = 0;
+  for (const { properties } of schema.definitions.outcome.anyOf) {
+    const codes: (ReasonCode | null)[] = properties.reasonCode.enum ?? [properties.reasonCode.const];
+    for (const code of codes) {
+      assert.equal(statusOf(code), properties.status.const, String(code));
+      count += 1;
+    }
+  }
+  assert.equal(count, 34);
+});
+
+test("the run's status comes from the first target with the highest exit code", () => {
+  const of = (...codes: (ReasonCode | null)[]) => runDecision(codes.map((reasonCode) => ({ status: statusOf(reasonCode), reasonCode })));
+  is(of(null, null), "PROVED", null);
+  is(of(null, "OBLIGATION_REJECTED", "POSTCONDITION_VIOLATED"), "NOT_PROVED", "OBLIGATION_REJECTED");
+  is(of("OBLIGATION_REJECTED", "UNSUPPORTED_SYNTAX", "TIMEOUT"), "UNSUPPORTED", "UNSUPPORTED_SYNTAX");
+  is(of("VACUOUS_CONTRACT", "RUNNER_FAILED", "RESULT_INCONSISTENT"), "TOOL_ERROR", "RUNNER_FAILED");
+  is(of(), "TOOL_ERROR", "INTERNAL_ERROR");
+});
+
+// receipt.ts is the second reader of the same rules: what decide() says must fit its receipt.
+test("every decision can be written to a receipt", () => {
+  const sha = "a".repeat(64);
+  const failed = main("verification_failure", [rejected]);
+  const cases: Partial<Facts>[] = [
+    { main: failed }, { main: failed, replay: broke }, { main: failed, replay: divided },
+    { main: failed, replay: { status: "unavailable" } }, { main: main("timeout") }, { main: stopped("out_of_memory") },
+    { nonVacuity: unknown }, { main: main("internal_error") }, { main: main("success", [], ["m_f"]) },
+    { precondition: pre("success"), nonVacuity: impossible, main: undefined },
+    { precondition: pre("internal_error"), nonVacuity: unknown, main: undefined },
+    { main: failed, obligations: [POST, CLAUSE], replay: { status: "failed" } },
+  ];
+  for (const [i, extra] of cases.entries()) {
+    const given = facts(extra);
+    const { status, reasonCode, obligations, diagnostics } = decide(given);
+    const replayed = given.replay ?? { status: "not_needed" as const };
+    const receipt: Receipt = {
+      schemaVersion: 1, requestId: "00000000-0000-4000-8000-000000000000", status, reasonCode, diagnostics: [], scope: "targets",
+      inputs: {}, options: { timeoutMs: 60_000 }, toolchain: {} as Receipt["toolchain"], artifacts: [],
+      targets: [{
+        target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: sha, utf16Span: { start: 0, end: 1 }, byteSpan: { start: 0, end: 1 } },
+        status, reasonCode, diagnostics, obligations,
+        claim: {
+          kind: "functional", profile: "m1", features: given.rules, inputDomain: [{ name: "x", type: "bigint" }],
+          assumptions: ["typed-callers", "termination-not-proved", "resource-limits-not-modeled", "trusted-tools"],
+          preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: [],
+        },
+        nonVacuity: given.nonVacuity,
+        ...(given.main && {
+          backend: {
+            selectedMembers: given.main.members, observedMembers: given.main.run.result?.checkedMembers ?? [],
+            decision: given.main.run.outcome, exitCode: 0, elapsedMs: 1, budget: 60, logDigests: [], options: ["--exhaleMode=1"],
+          },
+          replay: replayed,
+        }),
+      }],
+    };
+    const problem = validateReceipt(receipt);
+    // An empty toolchain is all that these cases may lack.
+    assert.ok(problem === null || problem.includes("toolchain"), `case ${i} ${status} ${reasonCode}: ${problem}`);
+  }
+});
