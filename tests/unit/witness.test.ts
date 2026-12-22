@@ -349,8 +349,10 @@ test("the inputs of 100 targets, each of the worst size, stay under the limit of
     assert.equal(isTooLarge(Array(count).fill(value)), false);
     assert.equal(isTooLarge(Array(count + 1).fill(value)), true);
     const witness = Array<Value>(count).fill(value);
-    // A receipt keeps the input of the search and the input of replay, written as verify writes it.
-    const bytes = Buffer.byteLength(JSON.stringify({ targets: [{ nonVacuity: { witness }, replay: { witness } }] }, null, 2));
+    // A receipt keeps the input of the search, the input of replay and the value that replay returned, of at
+    // most 128 KiB, written as verify writes it.
+    const replay = { witness, concreteOutcome: { returned: { type: "bigint", value: "9".repeat(ONE) } } };
+    const bytes = Buffer.byteLength(JSON.stringify({ targets: [{ nonVacuity: { witness }, replay }] }, null, 2));
     assert.ok(100 * bytes < 64 * 1024 * 1024, `${value.type}: ${100 * bytes}`);
   }
 });

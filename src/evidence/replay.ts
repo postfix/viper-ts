@@ -157,6 +157,7 @@ export interface ReplayReport {
 
 // Design "Limits": the text of all inputs of a target, counted as for one input.
 const MAX_INPUT_TEXT = 8 * 1024 * 1024;
+const MAX_RETURNED_TEXT = 128 * 1024;
 const LEFT_OUT = "Some replay inputs were left out: together their text is longer than 8 MiB";
 
 // The inputs to run, in order: each once, and only those that satisfy the preconditions, until one no longer fits.
@@ -197,7 +198,8 @@ async function judge(fn: FunctionIr, input: Value[], outcome: Outcome): Promise<
     return isDivisionByZero(outcome.threw) ? "division-by-zero" : undefined;
   }
   const { returned } = outcome;
-  if (returned.type !== fn.returnType) return undefined;
+  // Design "Limits": a longer value is not written into the receipt.
+  if (returned.type !== fn.returnType || String((returned as Value).value).length > MAX_RETURNED_TEXT) return undefined;
   // Clause by clause, each after a turn of the event loop, as in the search.
   for (const clause of fn.ensures) {
     await setImmediate();

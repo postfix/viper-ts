@@ -466,3 +466,17 @@ test("a violation counts although inputs were left out", LIMIT, async () => {
   assert.equal(got.replay.status, "violation_found");
   assert.match(got.problem!, LEFT_OUT);
 });
+
+test("a returned value longer than 128 KiB is no usable result", LIMIT, async () => {
+  const bounded: FunctionIr = { ...free, ensures: [fn.ensures[0]!] };
+  const long = (size: number) => BigInt("9".repeat(size));
+  const over = (other: bigint) => container((_, i) => returned(i === 0 ? long(ONE + 1) : i === 1 ? other : 1n));
+  const at = await replay({ run: container((_, i) => returned(i === 0 ? long(ONE) : 1n)).run, fn: bounded });
+  assert.deepEqual(at.replay.concreteOutcome, { returned: big(long(ONE)) });
+  const none = await replay({ run: over(1n).run, fn: bounded });
+  assert.equal(none.replay.status, "failed");
+  assert.match(none.problem!, /without a usable result/);
+  const stand = over(200n);
+  const other = await replay({ run: stand.run, fn: bounded });
+  assert.deepEqual([other.replay.status, other.replay.witness], ["violation_found", stand.calls[0]!.inputs[1]]);
+});
