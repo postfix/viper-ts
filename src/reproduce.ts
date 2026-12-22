@@ -112,8 +112,9 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   const bothHave = (name: string) => (old(name) === undefined) === (now(name) === undefined);
 
   const ranPrecondition = old("precondition-log.txt") !== undefined && now("precondition-log.txt") !== undefined;
-  const oldRanOut = preconditionRanOut(old("precondition-result.json"));
-  const nowRanOut = preconditionRanOut(now("precondition-result.json"));
+  // A program that ran out always leaves nonVacuity unknown, so a missing result beside a witness is forged.
+  const oldRanOut = a.nonVacuity?.status === "unknown" && preconditionRanOut(old("precondition-result.json"));
+  const nowRanOut = b.nonVacuity?.status === "unknown" && preconditionRanOut(now("precondition-result.json"));
   const replay = replayDiffers(a, b);
   const limit = limitOf(a) !== limitOf(b) || (ranPrecondition && oldRanOut !== nowRanOut);
   // The same limit in both runs.
