@@ -19,6 +19,13 @@ process.on("SIGTERM", async () => {
   process.exit(143);
 });
 
+// Standard input ends when the test process is gone, also after SIGKILL. A
+// stopped compiler would not notice that on its own.
+process.stdin.resume().on("end", () => {
+  process.kill(compiler!, "SIGKILL");
+  process.exit(1);
+});
+
 writeSync(1, `compiler ${compiler}\n`);
 process.kill(compiler!, "SIGSTOP");
 const stopped = (): boolean =>

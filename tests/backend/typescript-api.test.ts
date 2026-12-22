@@ -10,8 +10,12 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { API, TypeFlags, type APIOptions, type Program } from "typescript/async";
-import { SyntaxKind, type Identifier, type Node, type SourceFile, type StringLiteral } from "typescript/ast";
+import { API, DiagnosticCategory, TypeFlags, type APIOptions, type Program } from "typescript/async";
+import {
+  NodeFlags, SyntaxKind, type BinaryExpression, type ExportDeclaration, type ExpressionStatement, type FunctionDeclaration,
+  type Identifier, type NamedExports, type Node, type ParenthesizedExpression, type PrefixUnaryExpression,
+  type SourceFile, type StringLiteral, type VariableStatement,
+} from "typescript/ast";
 import { isImportDeclaration } from "typescript/ast/is";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
 
@@ -19,6 +23,10 @@ const DIAGNOSTIC_CALLS = [
   "getConfigFileParsingDiagnostics", "getProgramDiagnostics", "getSyntacticDiagnostics",
   "getBindDiagnostics", "getSemanticDiagnostics", "getGlobalDiagnostics",
 ] as const;
+
+// An outer limit so that a regression fails by name instead of hanging. It is
+// generous: no wait inside a test depends on the speed of the machine.
+const LIMIT = { timeout: 300_000 };
 
 function folder(t: TestContext, files: Record<string, string> = {}): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-api-")));
@@ -46,6 +54,8 @@ async function open(api: API, config: string) {
 async function codes(program: Program, call: (typeof DIAGNOSTIC_CALLS)[number], file?: string): Promise<number[]> {
   const found = call === "getConfigFileParsingDiagnostics" || call === "getProgramDiagnostics" ||
     call === "getGlobalDiagnostics" ? await program[call]() : await program[call](file);
+  // The design stops on errors, so each of these must be one.
+  assert.deepEqual(found.map((d) => d.category), found.map(() => DiagnosticCategory.Error));
   return found.map((d) => d.code);
 }
 
@@ -85,7 +95,7 @@ function callbacks(over: Partial<FileSystemCallbacks> = {}): FileSystemCallbacks
   };
 }
 
-test("symbols tell two variables with the same name apart", async (t) => {
+test("symbols tell two variables with the same name apart", LIMIT, async (t) => {
   const source = "export function f(x: bigint): bigint {\n  const r = x;\n  { const r = true; r; }\n  return r;\n}\n";
   const dir = folder(t, { "tsconfig.json": "{}", "a.ts": source });
   const { program, checker } = await open(client(t, { cwd: dir }), join(dir, "tsconfig.json"));
@@ -101,7 +111,7 @@ test("symbols tell two variables with the same name apart", async (t) => {
   assert.equal(await declaredAt(inner), names[1]!.pos);
 });
 
-test("types of parameters, results, variables and expressions", async (t) => {
+test("types of parameters, results, variables and expressions", LIMIT, async (t) => {
   const source = [
     "type Big = bigint;",
     "export function f(a: Big, b: boolean, lit: 0n, union: 1n | 2n, opt?: bigint) {",
@@ -136,7 +146,86 @@ test("types of parameters, results, variables and expressions", async (t) => {
   assert.equal(sum.flags, TypeFlags.BigInt);
 });
 
-test("positions count UTF-16 units and not the byte order mark; CRLF counts as two", async (t) => {
+test("syntax that differs only in flags, operators and modifiers is told apart", LIMIT, async (t) => {
+  const source = [
+    "export default async function* g<T>(a?: T, b = 1n, ...c: bigint[]) {}",
+    "declare function d(): void;",
+    "const k = 1n;",
+    "let l = 1n;",
+    "var v = 1n;",
+    "using u = null;",
+    "await using w = null;",
+    "+v; -v; !v; ~v; ++v;",
+    "v = v ** 2n; v += v; v == v; v === v; v && v; v ?? v;",
+  ].join("\n");
+  const dir = folder(t, { "tsconfig.json": "{}", "a.ts": source });
+  const { program } = await open(client(t, { cwd: dir }), join(dir, "tsconfig.json"));
+  const file = (await program.getSourceFile(join(dir, "a.ts")))!;
+  const of = (kind: SyntaxKind) => file.statements.filter((statement) => statement.kind === kind);
+
+  const [g, d] = of(SyntaxKind.FunctionDeclaration) as unknown as [FunctionDeclaration, FunctionDeclaration];
+  const modifiers = (node: FunctionDeclaration) => [...node.modifiers!].map((modifier) => modifier.kind);
+  assert.deepEqual(modifiers(g), [SyntaxKind.ExportKeyword, SyntaxKind.DefaultKeyword, SyntaxKind.AsyncKeyword]);
+  assert.deepEqual(modifiers(d), [SyntaxKind.DeclareKeyword]);
+  assert.deepEqual([g.asteriskToken?.kind, g.typeParameters?.length, g.body?.kind],
+    [SyntaxKind.AsteriskToken, 1, SyntaxKind.Block]);
+  assert.deepEqual([d.asteriskToken, d.typeParameters, d.body], [undefined, undefined, undefined]);
+  assert.deepEqual(
+    [...g.parameters].map((p) => [p.questionToken?.kind, p.initializer?.kind, p.dotDotDotToken?.kind]),
+    [
+      [SyntaxKind.QuestionToken, undefined, undefined],
+      [undefined, SyntaxKind.BigIntLiteral, undefined],
+      [undefined, undefined, SyntaxKind.DotDotDotToken],
+    ],
+  );
+
+  // One syntax kind; only the flags differ, and `await using` is Const and Using.
+  const mask = NodeFlags.Let | NodeFlags.Const | NodeFlags.Using;
+  assert.deepEqual(
+    (of(SyntaxKind.VariableStatement) as unknown as VariableStatement[]).map((s) => s.declarationList.flags & mask),
+    [NodeFlags.Const, NodeFlags.Let, NodeFlags.None, NodeFlags.Using, NodeFlags.Const | NodeFlags.Using],
+  );
+
+  const operators = (of(SyntaxKind.ExpressionStatement) as unknown as ExpressionStatement[]).map(({ expression }) => {
+    if (expression.kind === SyntaxKind.PrefixUnaryExpression) return (expression as PrefixUnaryExpression).operator;
+    return (expression as BinaryExpression).operatorToken.kind;
+  });
+  assert.deepEqual(operators, [
+    SyntaxKind.PlusToken, SyntaxKind.MinusToken, SyntaxKind.ExclamationToken, SyntaxKind.TildeToken,
+    SyntaxKind.PlusPlusToken, SyntaxKind.EqualsToken, SyntaxKind.PlusEqualsToken, SyntaxKind.EqualsEqualsToken,
+    SyntaxKind.EqualsEqualsEqualsToken, SyntaxKind.AmpersandAmpersandToken, SyntaxKind.QuestionQuestionToken,
+  ]);
+  const power = (of(SyntaxKind.ExpressionStatement)[5] as unknown as ExpressionStatement).expression as BinaryExpression;
+  assert.equal((power.right as BinaryExpression).operatorToken.kind, SyntaxKind.AsteriskAsteriskToken);
+});
+
+test("every declaration of an overloaded or merged function, and the targets of an export list", LIMIT, async (t) => {
+  const source = [
+    "function o(x: bigint): void;",
+    "function o(x: boolean): void;",
+    "function o(x: bigint | boolean) {}",
+    "interface o {}",
+    "const k = 1n;",
+    "export { o, k as renamed };",
+  ].join("\n");
+  const dir = folder(t, { "tsconfig.json": "{}", "a.ts": source });
+  const { program, checker } = await open(client(t, { cwd: dir }), join(dir, "tsconfig.json"));
+  const file = (await program.getSourceFile(join(dir, "a.ts")))!;
+  const [first, second, third, merged, constant] = file.statements;
+  const symbol = (await checker.getSymbolAtLocation((first as unknown as FunctionDeclaration).name!))!;
+  const declarations = await Promise.all(symbol.declarations!.map(async (d) => (await d.resolve())!.pos));
+  assert.deepEqual(declarations, [first!.pos, second!.pos, third!.pos, merged!.pos]);
+
+  const list = (file.statements[5] as unknown as ExportDeclaration).exportClause as NamedExports;
+  const exported = [...list.elements];
+  assert.deepEqual(exported.map((e) => (e.name as Identifier).text), ["o", "renamed"]);
+  const targets = await Promise.all(exported.map((e) => checker.getExportSpecifierLocalTargetSymbol(e)));
+  const k = (await targets[1]!.declarations![0]!.resolve())!;
+  assert.equal(targets[0]!.id, symbol.id);
+  assert.deepEqual([k.kind, k.parent.parent.pos], [SyntaxKind.VariableDeclaration, constant!.pos]);
+});
+
+test("positions count UTF-16 units and not the byte order mark; CRLF counts as two", LIMIT, async (t) => {
   // "é" is 1 UTF-16 unit and 2 bytes; "𝕏" is 2 units and 4 bytes.
   const source = "/* é𝕏 */\r\nexport const s: bigint = true;\r\n";
   const dir = folder(t, { "tsconfig.json": "{}", "plain.ts": source, "bom.ts": `\uFEFF${source}` });
@@ -169,7 +258,7 @@ test("positions count UTF-16 units and not the byte order mark; CRLF counts as t
   assert.deepEqual([error!.pos, error!.end], [25, 26]);
 });
 
-test("imports and path mappings resolve", async (t) => {
+test("imports and path mappings resolve", LIMIT, async (t) => {
   const dir = folder(t, {
     "tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "@m/*": ["./lib/*"] } }, include: ["src"] }),
     "lib/k.ts": "export const k: bigint = 1n;\n",
@@ -191,7 +280,7 @@ test("imports and path mappings resolve", async (t) => {
   assert.deepEqual(await diagnostics(program), {});
 });
 
-test("packages resolve, and a linked package is reported under its real path", async (t) => {
+test("packages resolve, and a linked package is reported under its real path", LIMIT, async (t) => {
   const dir = folder(t, {
     "tsconfig.json": JSON.stringify({ files: ["main.ts"] }),
     "main.ts": 'import { plain } from "plain";\nimport { linked } from "linked";\nexport const sum = plain + linked;\n',
@@ -217,12 +306,12 @@ test("packages resolve, and a linked package is reported under its real path", a
   assert.deepEqual(await diagnostics(program), {});
 });
 
-test("callbacks alone can answer for a project, with a link and a refused file", async (t) => {
+test("callbacks alone can answer for a project, with a link", LIMIT, async (t) => {
   // Nothing under this root is on disk, as when `reproduce` works from a bundle.
   const root = "/viper-ts-virtual";
   const files = new Map(Object.entries({
     [`${root}/tsconfig.json`]: '{"include":["src"]}',
-    [`${root}/src/main.ts`]: 'import { p } from "p";\nimport { q } from "../../outside.js";\nexport const r = p + q;\n',
+    [`${root}/src/main.ts`]: 'import { p } from "p";\nexport const r = p;\n',
     [`${root}/store/p/package.json`]: '{"name":"p","types":"index.d.ts"}',
     [`${root}/store/p/index.d.ts`]: "export declare const p: bigint;\n",
   }));
@@ -249,15 +338,44 @@ test("callbacks alone can answer for a project, with a link and a refused file",
   const { program } = await open(client(t, { cwd: root, fs }), `${root}/tsconfig.json`);
   const resolved = (await program.getResolvedModule(`${root}/src/main.ts`, "p", 99))!;
   assert.equal(resolved.resolvedFileName, `${root}/store/p/index.d.ts`);
-  // The file that the callbacks refused is an ordinary "module not found".
-  assert.deepEqual(await diagnostics(program), { getSemanticDiagnostics: [2307] });
+  assert.deepEqual(await diagnostics(program), {});
   assert.ok(read.includes(`${root}/store/p/index.d.ts`), read.join("\n"));
   // The library files go through the callbacks too, so the snapshot sees them.
   const libraries = (await program.getSourceFileNames()).filter((name) => !inside(name));
   assert.ok(libraries.length > 0 && libraries.every((name) => read.includes(name)), read.join("\n"));
 });
 
-test("project references use the referenced source; its type errors show only in its own project", async (t) => {
+test("a file that the callbacks refuse is missing, except when fileExists still says yes", LIMIT, async (t) => {
+  const dir = folder(t, {
+    "imported.json": '{"files":["main.ts"]}',
+    "listed.json": '{"files":["refused.ts","other.ts"]}',
+    "main.ts": 'import { q } from "./refused.js";\nexport const r = q;\n',
+    "other.ts": "export {};\n",
+    // On disk, so that only the refusal can hide it.
+    "refused.ts": "export const q: bigint = 1n;\n",
+  });
+  const refused = join(dir, "refused.ts");
+  const cases: [string, boolean, Record<string, number[]>][] = [
+    ["imported.json", false, { getSemanticDiagnostics: [2307] }],
+    ["imported.json", true, { getSemanticDiagnostics: [2307] }],
+    ["listed.json", false, { getProgramDiagnostics: [6053], getGlobalDiagnostics: [6053] }],
+    // The file is left out and nothing says so. This is why a caller must ask
+    // snapshot.check() and cannot rely on diagnostics.
+    ["listed.json", true, {}],
+  ];
+  for (const [config, exists, expected] of cases) {
+    const fs = callbacks({
+      readFile: (path) => path === refused ? undefined : serverFS.useOS,
+      fileExists: (path) => path === refused ? exists : serverFS.useOS,
+    });
+    const { program } = await open(client(t, { cwd: dir, fs }), join(dir, config));
+    const name = `${config}, fileExists ${exists}`;
+    assert.deepEqual(await diagnostics(program), expected, name);
+    assert.equal((await program.getSourceFileNames() as readonly string[]).includes(refused), false, name);
+  }
+});
+
+test("project references use the referenced source; its type errors show only in its own project", LIMIT, async (t) => {
   const dir = folder(t, {
     "tsconfig.json": JSON.stringify({ references: [{ path: "./lib" }], files: ["main.ts"] }),
     "main.ts": 'import { L } from "./lib/l.js";\nexport const m: bigint = L;\n',
@@ -277,7 +395,7 @@ test("project references use the referenced source; its type errors show only in
   assert.deepEqual(await diagnostics(lib.program), { getSemanticDiagnostics: [2322] });
 });
 
-test("options are reported after extends, without the compiler's defaults", async (t) => {
+test("options are reported after extends, without the compiler's defaults", LIMIT, async (t) => {
   const dir = folder(t, {
     "base.json": '{"compilerOptions":{"strictNullChecks":false}}',
     "tsconfig.json": '{"extends":"./base.json","files":["a.ts"]}',
@@ -298,7 +416,7 @@ test("options are reported after extends, without the compiler's defaults", asyn
   assert.ok(libraries.some((name) => name.endsWith("/lib.es2026.full.d.ts")), libraries.join("\n"));
 });
 
-test("JavaScript output is returned in memory, also with noEmit or emitDeclarationOnly", async (t) => {
+test("JavaScript output is returned in memory, also with noEmit or emitDeclarationOnly", LIMIT, async (t) => {
   const cases: [object, string][] = [
     [{}, "a.js"],
     [{ noEmit: true }, "a.js"],
@@ -317,7 +435,7 @@ test("JavaScript output is returned in memory, also with noEmit or emitDeclarati
   }
 });
 
-test("each diagnostics call that the design names reports its errors", async (t) => {
+test("each diagnostics call that the design names reports its errors", LIMIT, async (t) => {
   const ok = { "a.ts": "export {};\n" };
   const cases: [string, object | string, Record<string, string>, Record<string, number[]>][] = [
     ["broken JSON", '{"compilerOptions":{},, }', ok, { getConfigFileParsingDiagnostics: [1136] }],
@@ -339,7 +457,7 @@ test("each diagnostics call that the design names reports its errors", async (t)
   }
 });
 
-test("the module format of a file under nodenext is reported", async (t) => {
+test("the module format of a file under nodenext is reported", LIMIT, async (t) => {
   const cases: [string, string, number, string][] = [
     ["a.mts", "{}", 99, ""],
     ["a.ts", '{"type":"module"}', 99, "module"],
@@ -359,7 +477,7 @@ test("the module format of a file under nodenext is reported", async (t) => {
   }
 });
 
-test("contract clauses: one program over in-memory files shows every broken clause", async (t) => {
+test("contract clauses: one program over in-memory files shows every broken clause", LIMIT, async (t) => {
   // [text, syntax codes, statements as [kind, start of the expression, end of the statement, end of the expression]]
   const expression = SyntaxKind.ExpressionStatement;
   const cases: [string, number[], (number | undefined)[][]][] = [
@@ -396,22 +514,42 @@ test("contract clauses: one program over in-memory files shows every broken clau
   }
 });
 
-test("the JSON syntax tree keeps duplicate keys", async (t) => {
+test("a clause with 5,000 nested pairs of parentheses is parsed", LIMIT, async (t) => {
+  // More than the design's limit of 10,000 UTF-16 units lets through.
+  const depth = 5_000;
+  const root = "/viper-ts-deep";
+  const text = `${"(".repeat(depth)}x${")".repeat(depth)}`;
+  const fs = callbacks({
+    readFile: (path) => path === `${root}/c.ts` ? text : serverFS.useOS,
+    fileExists: (path) => path === `${root}/c.ts` || serverFS.useOS,
+    directoryExists: (path) => path === root || serverFS.useOS,
+    realpath: (path) => path.startsWith(root) ? serverFS.identity : serverFS.useOS,
+  });
+  const program = await client(t, { cwd: "/", fs }).createProgram([`${root}/c.ts`], { noLib: true, noResolve: true });
+  const file = (await program.getSourceFile(`${root}/c.ts`))!;
+  assert.deepEqual(await codes(program, "getSyntacticDiagnostics", file.fileName), []);
+  assert.equal(file.statements.length, 1);
+  let node: Node = (file.statements[0] as unknown as ExpressionStatement).expression;
+  let pairs = 0;
+  for (; node.kind === SyntaxKind.ParenthesizedExpression; pairs++) node = (node as ParenthesizedExpression).expression;
+  assert.deepEqual([pairs, (node as Identifier).text], [depth, "x"]);
+});
+
+test("the JSON syntax tree keeps duplicate keys", LIMIT, async (t) => {
   const json = await client(t, { cwd: tmpdir() }).createSourceFile("x.json", '{"a":1,"a":2}');
   t.after(() => json.dispose());
   const statement = json.sourceFile.statements[0] as unknown as { expression: { properties: { name: { text: string } }[] } };
   assert.deepEqual(statement.expression.properties.map((p) => p.name.text), ["a", "a"]);
 });
 
-test("a content mapper's program runs only with runExternalCode", async (t) => {
+test("a content mapper's program runs only with runExternalCode", LIMIT, async (t) => {
   const dir = folder(t, {
     "tsconfig.json": JSON.stringify({ contentMappers: [{ package: "m", extensions: [".foo"] }], include: ["src"] }),
     "node_modules/m/package.json": JSON.stringify({
       name: "m", version: "1.0.0",
-      typescript: { contentMapper: { exec: [process.execPath, "./mapper.cjs"], extensions: [".foo"] } },
+      typescript: { contentMapper: { exec: ["/bin/sh", "./mapper.sh"], extensions: [".foo"] } },
     }),
-    "node_modules/m/mapper.cjs":
-      'require("node:fs").writeFileSync(require("node:path").join(__dirname, "../../marker"), "ran");\n',
+    "node_modules/m/mapper.sh": 'printf ran > "$(dirname "$0")/../../marker"\n',
     "src/a.ts": "export {};\n",
     "src/b.foo": "text\n",
   });
@@ -422,8 +560,13 @@ test("a content mapper's program runs only with runExternalCode", async (t) => {
   assert.deepEqual(await run(false), [18068]);
   assert.equal(existsSync(join(dir, "marker")), false);
   // The control: the same project does start the program. It only writes the
-  // marker and does not speak the protocol, hence 18099.
-  assert.deepEqual(await run(true), [18099]);
+  // marker and does not speak the protocol, hence 18099. The compiler gives a
+  // mapper about 5 seconds to start and reports 18099 also when it gave up, so
+  // the control is repeated until the program has run. A machine that can never
+  // start a shell script in that time reaches the test's limit.
+  do {
+    assert.deepEqual(await run(true), [18099]);
+  } while (!existsSync(join(dir, "marker")));
   assert.equal(readFileSync(join(dir, "marker"), "utf8"), "ran");
 });
 
@@ -448,16 +591,17 @@ async function start(api: API): Promise<number> {
 }
 
 // No time limits here: a slow machine must not turn a wait into a failure.
-async function gone(pid: number): Promise<void> {
-  while (existsSync(`/proc/${pid}`)) await sleep(25);
+// The signal ends the loop when the test reaches its limit.
+async function gone(pid: number, signal: AbortSignal): Promise<void> {
+  while (existsSync(`/proc/${pid}`)) await sleep(25, undefined, { signal });
 }
 
 /** Stops the process, so that it cannot answer a request sent afterwards. */
-async function stop(pid: number): Promise<void> {
+async function stop(pid: number, signal: AbortSignal): Promise<void> {
   process.kill(pid, "SIGSTOP");
   const stopped = () => readdirSync(`/proc/${pid}/task`)
     .every((task) => readFileSync(`/proc/${pid}/task/${task}/stat`, "utf8").includes(") T "));
-  while (!stopped()) await sleep(1);
+  while (!stopped()) await sleep(1, undefined, { signal });
 }
 
 function kill(pid: number): void {
@@ -468,25 +612,27 @@ function kill(pid: number): void {
   }
 }
 
-test("a compiler that exits at once fails the request, at the latest when the client is closed", async (t) => {
+test("a compiler that exits at once fails the request, at the latest when the client is closed", LIMIT, async (t) => {
   const dir = folder(t);
   const started = join(dir, "started");
   writeFileSync(join(dir, "compiler"), `#!/bin/sh\n: > '${started}'\nexit 1\n`, { mode: 0o755 });
   const api = new API({ cwd: dir, tsserverPath: join(dir, "compiler") });
-  const request = api.createSnapshot().then(() => "resolved", () => "rejected");
-  while (!existsSync(started)) await sleep(25);
+  let ended = false;
+  const request = api.createSnapshot().then(() => "resolved", () => "rejected").finally(() => (ended = true));
+  while (!existsSync(started) && !ended) await sleep(25, undefined, { signal: t.signal });
   // Whether the request fails by itself depends on whether it was written before
   // or after the exit, so only close() is certain to end it.
   await api.close().catch(() => {});
   assert.equal(await request, "rejected");
+  assert.ok(existsSync(started), "the stand-in compiler did not run");
 });
 
-test("a compiler that dies during a request leaves it pending until the client is closed", async (t) => {
+test("a compiler that dies during a request leaves it pending until the client is closed", LIMIT, async (t) => {
   const dir = folder(t, { "a.ts": "export {};\n" });
   const api = new API({ cwd: dir, runExternalCode: false });
   const pid = await start(api);
   t.after(() => kill(pid));
-  await stop(pid);
+  await stop(pid, t.signal);
   let outcome = "pending";
   const request = api.createProgram([join(dir, "a.ts")], {})
     .then(() => (outcome = "resolved"), (error: Error) => (outcome = error.message));
@@ -494,7 +640,7 @@ test("a compiler that dies during a request leaves it pending until the client i
   // before the write would reject it with EPIPE.
   await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
   process.kill(pid, "SIGKILL");
-  await gone(pid);
+  await gone(pid, t.signal);
   // No rejection and no event: only the caller's time limit ends the wait. A
   // slow machine cannot fail this, since it asserts that nothing happens.
   await sleep(1000);
@@ -504,19 +650,19 @@ test("a compiler that dies during a request leaves it pending until the client i
   assert.match(await request, /connection got disposed/);
 });
 
-test("after the compiler died while idle, requests and close() reject", async (t) => {
+test("after the compiler died while idle, requests and close() reject", LIMIT, async (t) => {
   const api = new API({ cwd: folder(t), runExternalCode: false });
   const pid = await start(api);
   process.kill(pid, "SIGKILL");
-  await gone(pid);
+  await gone(pid, t.signal);
   await assert.rejects(api.createSnapshot(), /Connection is closed/);
   await assert.rejects(api.close(), /Connection is closed/);
 });
 
-test("SIGTERM is handled during an analysis, and closing the client ends the compiler", async (t) => {
+test("SIGTERM is handled during an analysis, and closing the client ends the compiler", LIMIT, async (t) => {
   const dir = folder(t, { "big.ts": bigSource, "empty.ts": "export {};\n" });
   const script = fileURLToPath(new URL("./fixtures/typescript/interrupt.ts", import.meta.url));
-  const child = spawn(process.execPath, [script, dir], { stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn(process.execPath, [script, dir], { stdio: ["pipe", "pipe", "inherit"] });
   let output = "";
   const compiler = () => Number(/^compiler (\d+)\n/.exec(output)?.[1]);
   t.after(() => {
@@ -534,5 +680,5 @@ test("SIGTERM is handled during an analysis, and closing the client ends the com
   // The handler ran while the request was unanswered. The analysis may finish
   // while the client closes, after the handler.
   assert.ok(output.startsWith(`compiler ${compiler()}\nsent\nsignal\n`), output);
-  await gone(compiler());
+  await gone(compiler(), t.signal);
 });
