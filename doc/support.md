@@ -58,7 +58,7 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 
 `reproduce` proves the source that is inside the bundle, not yours. To know that the result is about your file, compare `sourceSha256` in the receipt (under the target) with the output of `sha256sum` for your file.
 
-`match` does not confirm message texts, logs or the solver's counterexamples. It holds for the saved files only. It does not show that the sender's project, or yours, has no other file that the compiler would take first.
+`match` does not confirm message texts, logs or the solver's counterexamples. It holds for the saved files only. It does not show that the sender's project, or yours, has no other file that the compiler would take first, or that a path which the bundle shows as an ordinary file or folder is not a link there.
 
 The bundle sets the proof time, up to an hour for each solver run. To stop sooner, press Ctrl+C or give `--timeout-ms`.
 
@@ -85,7 +85,7 @@ A type alias of `bigint` or `boolean` works, also an imported one and an alias o
 - `target` ES2020 or later.
 - `module` `es2020`, `es2022`, `esnext` or `preserve`. `node16`, `node18`, `node20` and `nodenext` work only for `.mts` files, or `.ts` files under a `package.json` with `"type": "module"`.
 - No type errors in the project.
-- The compiler must need nothing that Viper-TS does not read. If it asks for a file, a folder listing or a package outside the project folder, also through `paths`, `extends` or a link, the whole run ends with `INPUT_ERROR` / `INVALID_PROJECT` and names the paths, even if the project compiles. The reason: the compiler is told that the path is missing, and it could silently take another file with other types. `node_modules` folders and `package.json` files in parent folders are read. An ordinary npm or pnpm project has no such path. A link that leads outside the project also refuses the run when it is in a folder that the compiler lists. An `include` with the source folders, for example `["src"]`, avoids listing the others.
+- The compiler must need nothing that Viper-TS does not read. If it asks for a file, a folder listing or a package outside the project folder, also through `paths`, `extends` or a link, the whole run ends with `INPUT_ERROR` / `INVALID_PROJECT` and names the paths, even if the project compiles. The reason: the compiler is told that the path is missing, and it could silently take another file with other types. `node_modules` folders and `package.json` files in parent folders are read. An ordinary npm or pnpm project has no such path. A link in a folder that the compiler lists also refuses the run when it leads to a folder outside the project, or to a source or configuration file outside it. A link such as `README.md -> ../README.md` does no harm. An `include` with the source folders, for example `["src"]`, avoids listing the others.
 - No `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` in a file that holds a target.
 - If you set `outDir`, set `rootDir` too. Without it TypeScript 7.1.2 can report `TS5011`, and the result is `INVALID_PROJECT`.
 
@@ -125,7 +125,7 @@ Each target gets its own status and reason code.
 
 Only `PROVED` is a proof. The messages that explain a result are in `diagnostics`, in the printed object or in the receipt under the target.
 
-Exit codes: 0 all proved; 1 a `VIOLATION` or `NOT_PROVED`; 2 an `UNSUPPORTED`, `INCONCLUSIVE` or `INPUT_ERROR`; 3 a `TOOL_ERROR`. With mixed targets, 3 wins over 2, and 2 over 1. After Ctrl+C the exit code is 130, and the command prints and writes nothing. Closing the terminal stops a run too, also under `nohup`.
+Exit codes: 0 all proved; 1 a `VIOLATION` or `NOT_PROVED`; 2 an `UNSUPPORTED`, `INCONCLUSIVE` or `INPUT_ERROR`; 3 a `TOOL_ERROR`. With mixed targets, 3 wins over 2, and 2 over 1. After Ctrl+C the exit code is 130, and the command prints and writes nothing. On a very large function, Ctrl+C can take some seconds to act. Closing the terminal stops a run too, also under `nohup`.
 
 ### When a failing input can be shown
 
