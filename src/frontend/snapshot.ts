@@ -247,10 +247,12 @@ export class SourceSnapshot {
     }
     const name = (path: string) => relative(base, path) || '.';
     const names = (folders: boolean) => unread.filter(([, directory]) => directory === folders).map(([path]) => name(path)).sort();
+    // Sorted, because the compiler reads side by side and so in an order that differs from run to run.
+    const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : 1);
     return {
       projectPath: name(this.root),
-      files: files.map(([path, { bytes, sha256 }]) => ({ path: name(path), bytes, sha256 })),
-      links: links.map(([path, target]) => ({ path: name(path), target: name(target) })),
+      files: files.map(([path, { bytes, sha256 }]) => ({ path: name(path), bytes, sha256 })).sort(byPath),
+      links: links.map(([path, target]) => ({ path: name(path), target: name(target) })).sort(byPath),
       unreadFiles: names(false),
       unreadFolders: names(true),
     };

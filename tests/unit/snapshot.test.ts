@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
+import { createServer } from 'node:net';
 import { basename, dirname, join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { Ajv } from 'ajv';
@@ -87,7 +88,7 @@ test('reads the project, parent node_modules, parent package.json and the compil
   assert.equal(p.fs.directoryExists(p.dir), true);
   assert.deepEqual(p.fs.getAccessibleEntries(p.dir), { files: ['package.json'], directories: ['node_modules'], symlinks: [] });
   assert.deepEqual(p.snapshot.refusedPaths(), []);
-  assert.deepEqual(p.snapshot.contents().files.map((f) => f.path), ['package.json', 'node_modules/dep/index.d.ts']);
+  assert.deepEqual(p.snapshot.contents().files.map((f) => f.path), ['node_modules/dep/index.d.ts', 'package.json']);
 });
 
 test('reports every other path as not found and records it', (t) => {
@@ -819,13 +820,8 @@ test('a saved bundle answers every question as the disk did, with the project de
   const again = await compile(t, root, fresh.callbacks as Callbacks);
   assert.deepEqual(again, moved(result));
   assert.deepEqual(fresh.missingReads(), []);
-  // The compiler reads files side by side, so the order of files and links differs from run to run.
-  const sorted = ({ files, links, ...rest }: typeof saved) => ({
-    ...rest,
-    files: files.toSorted((a, b) => (a.path < b.path ? -1 : 1)),
-    links: links.toSorted((a, b) => (a.path < b.path ? -1 : 1)),
-  });
-  assert.deepEqual(sorted(fresh.contents()), sorted(saved));
+  // The compiler reads files side by side, in an order that differs from run to run.
+  assert.deepEqual(fresh.contents(), saved);
 });
 
 test('shows every read of contents that the bundle does not have', (t) => {
@@ -923,6 +919,7 @@ test('refuses a recorded path that a bundle cannot hold', (t) => {
     ['unread folder called .saved', 'app/x.saved', 'directoryExists'],
     ['long name', `app/${long}`, 'fileExists'],
     ['long folder name', `app/${'d'.repeat(250)}/a.ts`, 'readFile'],
+    ['250 bytes in 125 characters', `app/${'é'.repeat(125)}`, 'fileExists'],
     ['text that is not Unicode', 'app/a\uD800.ts', 'fileExists'],
   ];
   for (const [name, path, question] of uses) {
@@ -980,4 +977,73 @@ test('does not count a long comment again for every node behind it', (t) => {
   // Also going back, as to the parent of a node.
   for (let i = 999; i >= 0; i--) p.snapshot.position(p.at('app/a.ts'), comment.length + 2 * i, text.length);
   assert.ok(scanned() < 5_000_000, `scanned ${scanned()}`);
+});
+
+test('lists files and links sorted by path, in whatever order they were asked for', (t) => {
+  const p = project(t, { 'app/a.ts': '', 'app/b.ts': '' });
+  p.link('app/k.ts', 'a.ts');
+  p.link('app/l.ts', 'b.ts');
+  for (const path of ['app/b.ts', 'app/a.ts']) p.fs.readFile(p.at(path));
+  for (const path of ['app/l.ts', 'app/k.ts']) p.fs.realpath(p.at(path));
+  const { files, links } = p.snapshot.contents();
+  assert.deepEqual(files.map((f) => f.path), ['a.ts', 'b.ts']);
+  assert.deepEqual(links.map((l) => l.path), ['k.ts', 'l.ts']);
+});
+
+test('gives no contents of a name that only contains a listed extension', (t) => {
+  const p = project(t, { 'app/a.json.bak': SECRET, 'app/b.ts~': SECRET });
+  for (const path of ['app/a.json.bak', 'app/b.ts~']) assert.equal(p.fs.readFile(p.at(path)), undefined, path);
+});
+
+test('leaves no descriptor open, after a read or a refusal', (t) => {
+  const p = project(t, { 'app/a.ts': 'A' });
+  execFileSync('/usr/bin/mkfifo', [p.at('app/pipe')]);
+  const open = () => fs.readdirSync('/proc/self/fd').length;
+  const before = open();
+  for (let i = 0; i < 20; i++) {
+    readChecked(p.at('app/a.ts'));
+    assert.throws(() => readChecked(p.at('app/pipe')), reason('SOURCE_CHANGED'));
+  }
+  assert.equal(open(), before);
+});
+
+test('takes a socket, or a file in place of a folder, for an exchange', async (t) => {
+  const p = project(t, { 'app/a.ts': '' });
+  // The address of a socket is short, so it is made from inside its folder.
+  const server = createServer();
+  t.after(() => server.close());
+  const cwd = process.cwd();
+  process.chdir(p.at('app'));
+  try {
+    await new Promise<void>((done) => server.listen('socket', done));
+  } finally {
+    process.chdir(cwd);
+  }
+  for (const path of ['app/socket', 'app/a.ts/x']) assert.throws(() => readChecked(p.at(path)), reason('SOURCE_CHANGED'), path);
+});
+
+test('a bundle knows the folders and kinds that only its links show', (t) => {
+  const root = project(t, {}).at('nowhere');
+  const snapshot = new SourceSnapshot(root, LIB, {
+    projectPath: '.',
+    files: [],
+    links: [{ path: 'deep/link', target: 'other/place/dir' }, { path: 'to-folder', target: 'empty' }],
+    unreadFiles: [],
+    unreadFolders: ['empty'],
+  });
+  const fs = snapshot.callbacks as Callbacks;
+  // Folders above a link and above its target, also listed.
+  for (const path of ['deep', 'other', 'other/place']) assert.equal(fs.directoryExists(join(root, path)), true, path);
+  assert.deepEqual(fs.getAccessibleEntries(join(root, 'deep')).files, ['link']);
+  // A link to a known folder is a folder.
+  assert.equal(fs.directoryExists(join(root, 'to-folder')), true);
+});
+
+test('counts no missing read for the library, or without a bundle', (t) => {
+  const p = project(t, {});
+  const snapshot = new SourceSnapshot(p.at('nowhere'), LIB, { projectPath: '.', files: [], links: [], unreadFiles: [], unreadFolders: [] });
+  (snapshot.callbacks as Callbacks).readFile(join(LIB, 'lib.none.d.ts'));
+  assert.deepEqual(snapshot.missingReads(), []);
+  p.fs.readFile(p.at('app/none.ts'));
+  assert.deepEqual(p.snapshot.missingReads(), []);
 });
