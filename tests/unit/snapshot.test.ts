@@ -1079,13 +1079,22 @@ test('counts as refused: a pipe asked by name, a name that is not UTF-8, a passi
 
 test('keeps at most 10,000 refused paths of at most 4,096 bytes, and fails instead', (t) => {
   const many = project(t, { 'app/a.ts': '' });
-  for (let i = 0; i <= 10_000; i++) many.fs.fileExists(many.at(`x${i}.ts`));
+  for (let i = 0; i < 10_000; i++) many.fs.fileExists(many.at(`x${i}.ts`));
+  // With the list full, a path that is known already still does not count.
+  many.fs.fileExists(many.at('x0.ts'));
+  many.snapshot.check();
+  many.fs.fileExists(many.at('x10000.ts'));
   assert.equal(many.snapshot.refusedPaths().length, 10_000);
   assert.throws(() => many.snapshot.check(), { reasonCode: 'INVALID_PROJECT', message: /more than 10000 paths/ });
   // A path that is known already does not count again.
   const same = project(t, { 'app/a.ts': '' });
   for (let i = 0; i <= 10_000; i++) same.fs.fileExists(same.at('x.ts'));
   same.snapshot.check();
+
+  // Counted in bytes: 2,000 characters of three bytes each.
+  const wide = project(t, { 'app/a.ts': '' });
+  wide.fs.fileExists(wide.at('\u20AC'.repeat(2000)));
+  assert.throws(() => wide.snapshot.check(), { message: /longer than 4096 bytes/ });
 
   const long = project(t, { 'app/a.ts': '' });
   for (let i = 0; i < 100; i++) long.fs.fileExists(long.at(`${i}${'x'.repeat(1_000_000)}`));
