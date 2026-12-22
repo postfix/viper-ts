@@ -302,3 +302,34 @@ test("a tool that fails in the repeat is a failure, not a difference", { timeout
     { output: { status: "TOOL_ERROR", reasonCode: "RUNNER_FAILED" }, exitCode: 3 });
   assert.deepEqual(readdirSync(at("work")), []);
 });
+
+test("a removed precondition program of a witness from Silicon is noticed", { timeout: 600_000 }, async () => {
+  // No candidate is the root of the number: only the counterexample of the runner holds it.
+  const runner = standIn((program) => {
+    if (!program.includes("assert false")) return {};
+    const [, member, name] = /^method (\w+)\((\w+): Int/m.exec(program)!;
+    return { errors: [{
+      kind: "assert.failed", reason: "assertion.false", member: member!, start: null, end: null, message: "",
+      counterexample: { [name!]: "123456789" },
+    }] };
+  });
+  const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [{ ...contract("abs", ["result === 0n"]), requires: ["x * x === 15241578750190521n"] }]);
+  // The main proof fails, so that the receipt need not list the precondition files.
+  const failing = async (input: RunnerInput) => {
+    const main = !readFileSync(input.programPath, "utf8").includes("assert false");
+    return main ? standIn(() => ({ outcome: "timeout" }))(input) : runner(input);
+  };
+  await verify({ ...options, runner: failing });
+  const bundle = await readBundle(options.out);
+  assert.equal(bundle.receipt.targets[0]!.nonVacuity!.method, "silicon", JSON.stringify(bundle.receipt.targets[0]));
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner: failing };
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+
+  const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
+  receipt.artifacts = receipt.artifacts.filter((entry: { relativePath: string }) => entry.relativePath !== "targets/0/precondition.vpr");
+  rmSync(join(out, "targets/0/precondition.vpr"));
+  writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
+  assert.deepEqual((await reproduce(repeat)).output, { result: "mismatch", differences: [{ target: 0, item: "program" }] });
+});

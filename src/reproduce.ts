@@ -254,7 +254,8 @@ function recordedOf({ nonVacuity, replay }: TargetResult, index: number, bundle:
   return {
     ...(witness && { witness }),
     ...(replayWitness && { replayWitness }),
-    precondition: bundle.files.has(`targets/${index}/precondition.vpr`),
+    // An input from Silicon says that the program ran, so a bundle without it shows as a difference.
+    precondition: nonVacuity?.method === "silicon" || bundle.files.has(`targets/${index}/precondition.vpr`),
   };
 }
 
