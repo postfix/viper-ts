@@ -80,7 +80,16 @@ function lookup({ kind, index, type }: Variable, inputs: readonly Concrete[], re
   return typeof value === "bigint" ? bounded(value) : value;
 }
 
-const concrete = (value: Value): Concrete => (value.type === "bigint" ? BigInt(value.value) : value.value);
+// The search and replay give the same Value objects to many inputs, and a long number takes long to read
+// from its text. A Value is never changed, so what was read once is kept with it.
+const numbers = new WeakMap<Value, bigint>();
+
+function concrete(value: Value): Concrete {
+  if (value.type !== "bigint") return value.value;
+  let number = numbers.get(value);
+  if (number === undefined) numbers.set(value, (number = BigInt(value.value)));
+  return number;
+}
 
 // Whether the input satisfies every requires clause. A clause without a value does not hold.
 export function satisfies(requires: readonly Clause[], inputs: readonly Value[]): boolean {

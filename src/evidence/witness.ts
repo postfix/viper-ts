@@ -1,4 +1,5 @@
 // Finds an input that satisfies the preconditions (design "Witness search" and "Witness file").
+import { setImmediate } from "node:timers/promises";
 import { readPrecondition, type ProgramRun } from "../decision.ts";
 import { satisfies } from "../evaluate.ts";
 import { JsonInputError, loadSchema, parseProjectJson } from "../json.ts";
@@ -155,13 +156,17 @@ export async function findInput(
     nonVacuity: { method, status: "witness_found", witness, limitReached: tried === MAX_CANDIDATES },
     proveMain: true,
   });
-  const fits = (input: Value[]) => satisfies(fn.requires, input);
+  // A signal is handled from the event loop, so each input waits for one turn of it. The turn costs
+  // microseconds; one input with many long clauses still blocks for as long as it takes.
+  const fits = async (input: Value[]) => {
+    await setImmediate();
+    return satisfies(fn.requires, input);
+  };
 
-  const user = userInputs.find(fits);
-  if (user) return found("user", user);
+  for (const input of userInputs) if (await fits(input)) return found("user", input);
   for (const input of candidates(fn)) {
     tried += 1;
-    if (fits(input)) return found("candidate", input);
+    if (await fits(input)) return found("candidate", input);
   }
 
   const precondition = await runPrecondition();
@@ -170,7 +175,7 @@ export async function findInput(
     const model = fn.parameters.map(({ type }, i) => ({ name: viperNames[i]!, type }));
     for (const counterexample of read.counterexamples) {
       const input = readCounterexample(counterexample, model);
-      if (input && fits(input)) return { ...found("silicon", input), precondition };
+      if (input && (await fits(input))) return { ...found("silicon", input), precondition };
     }
   }
   const impossible = read.kind === "impossible";
