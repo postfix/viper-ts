@@ -715,7 +715,7 @@ The precondition program is read differently. `assert.failed` or `application.pr
 One receipt per run, with these parts:
 
 *   `status`, `reasonCode`, `diagnostics` and `requestId` for the whole run, `scope` (`run` when the reason code has scope "run" in that run, otherwise `targets`), `inputs`, `toolchain` and `artifacts` as in §8, and `options` (`timeoutMs`; the project, contracts and witnesses are in the bundle itself).
-*   `targets`: one entry for each target in `contracts.json`, in the same order. Each has its own `target`, `status`, `reasonCode`, `diagnostics` (a list of `message` and `span`, a source position or `null`, in the same form as for the whole run; for a file outside the project root, `span` is `null` and `message` names the file), `claim`, `obligations`, `backend` (as in §8, plus `options`), `nonVacuity` and `replay`.
+*   `targets`: one entry for each target in `contracts.json`, in the same order. Each has its own `target`, `status`, `reasonCode`, `diagnostics` (a list of `message` and `span`, a source position or `null`, in the same form as for the whole run; for a file outside the project root, `span` is `null` and `message` names the file; messages name every path relative to the project root, never by its absolute folder, and a file system error by its code, because a receipt is made to be passed on), `claim`, `obligations`, `backend` (as in §8, plus `options`), `nonVacuity` and `replay`.
 
 The §8 fields that need a definition in M1:
 
