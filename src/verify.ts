@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { setImmediate as turn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { runRunner, type RunnerInput, type RunnerRun } from "./backend/runner.ts";
 import { decide, readMainProof, runDecision, statusOf, type Decision, type ProgramRun } from "./decision.ts";
@@ -18,7 +17,7 @@ import { SnapshotError } from "./frontend/snapshot.ts";
 import { checkFunction } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
-import { isInterrupted, onInterrupt, type HostEnvironment } from "./process.ts";
+import { onInterrupt, type HostEnvironment } from "./process.ts";
 import { emitPrecondition, emitProgram, viperName } from "./silver/emit.ts";
 import {
   checkContainerEngine, checkPlatform, checkTools, folderDigest, hostConfigPath, installedPrograms, loadHostConfig, loadLockFile,
@@ -270,10 +269,6 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
     targets,
   };
   files.set("toolchain.json", json(gathered.toolchain));
-  // The last moment at which a signal keeps the bundle from being written.
-  await turn();
-  await turn();
-  if (isInterrupted()) return new Promise<never>(() => {});
   await writeBundle(options.out, {
     receipt,
     files: [...files].map(([path, bytes]) => ({ path, bytes })),
