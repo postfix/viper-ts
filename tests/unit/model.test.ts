@@ -18,6 +18,8 @@ test("reads each parameter, in parameter order", () => {
 
 test("reads negative and very large values", () => {
   assert.deepEqual(readCounterexample({ v0_x: "(- 5)" }, [x]), [{ type: "bigint", value: "-5" }]);
+  // Silicon writes a stored literal without the brackets of Z3.
+  assert.deepEqual(readCounterexample({ v0_x: "-5" }, [x]), [{ type: "bigint", value: "-5" }]);
   assert.deepEqual(readCounterexample({ v0_x: big }, [x]), [{ type: "bigint", value: big }]);
   assert.deepEqual(readCounterexample({ v0_x: `(- ${big})` }, [x]), [{ type: "bigint", value: `-${big}` }]);
 });
@@ -36,7 +38,7 @@ test("a missing parameter discards the counterexample", () => {
 
 test("text that is not a value of the parameter's type discards the counterexample", () => {
   for (const text of [
-    "", "x", "v0_x@1@01", "-5", "+5", "007", "(- 0)", "(- -5)", "(-5)", "( - 5)", "(- 5) ", "5 ", " 5", "5\n", "1.0", "1/2",
+    "", "x", "v0_x@1@01", "-0", "-007", "--5", "- 5", "+5", "007", "(- 0)", "(- -5)", "(-5)", "( - 5)", "(- 5) ", "5 ", " 5", "5\n", "1.0", "1/2",
     "0x10", "5n", "true", "(- (- 5))",
   ]) {
     assert.equal(readCounterexample({ v0_x: text }, [x]), null, JSON.stringify(text));

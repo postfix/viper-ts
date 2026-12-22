@@ -1,5 +1,6 @@
 // Runs the compiled function on inputs that satisfy the preconditions and compares what it did with the
 // contract (design "Replay eligibility" and "Replay").
+import { setImmediate } from "node:timers/promises";
 import { API } from "typescript/async";
 import {
   ModifierFlags, SyntaxKind,
@@ -7,7 +8,7 @@ import {
   type SourceFile,
 } from "typescript/ast";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
-import { brokenClause, satisfies } from "../evaluate.ts";
+import { brokenClause, isDivisionByZero, satisfies } from "../evaluate.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import type { FunctionIr } from "../lower/ir.ts";
 import type { Outcome, ReplayRequest, ReplayResult } from "./container.ts";
@@ -33,9 +34,10 @@ function loadsNothing(statement: Node): boolean {
   }
 }
 
-// An `import` in any form. Without recursion, as parentheses nest freely.
-function imports(file: SourceFile): boolean {
-  const todo: Node[] = [file];
+// An `import` that can run: the keyword, a declaration or import.meta. An `import("...")` in a type is
+// another kind of node. Without recursion, as parentheses nest freely.
+function imports(root: Node): boolean {
+  const todo: Node[] = [root];
   for (let node = todo.pop(); node; node = todo.pop()) {
     if (node.kind === SyntaxKind.ImportKeyword || node.kind === SyntaxKind.ImportDeclaration ||
       node.kind === SyntaxKind.ImportEqualsDeclaration ||
@@ -45,18 +47,16 @@ function imports(file: SourceFile): boolean {
   return false;
 }
 
-// The first name under which the JavaScript exports its function `symbol`.
-function exportOf(file: SourceFile, symbol: string): string | undefined {
-  const declared = file.statements.filter((statement) => statement.kind === SyntaxKind.FunctionDeclaration)
-    .map((statement) => statement as FunctionDeclaration).filter(({ name }) => name?.text === symbol);
-  if (declared.length !== 1) return undefined;
-  for (const statement of file.statements) {
-    if (statement === declared[0]) {
-      const flags = (statement as FunctionDeclaration).modifierFlags;
+// The first name under which the source exports the target, without the exports that only name its type.
+// `target` is the one declaration of `symbol` in its file.
+function exportOf(target: FunctionDeclaration, symbol: string): string | undefined {
+  for (const statement of target.getSourceFile().statements) {
+    if (statement.pos === target.pos) {
+      const flags = target.modifierFlags;
       if (flags & ModifierFlags.Export) return flags & ModifierFlags.Default ? "default" : symbol;
-    } else if (statement.kind === SyntaxKind.ExportDeclaration) {
+    } else if (statement.kind === SyntaxKind.ExportDeclaration && !(statement as ExportDeclaration).isTypeOnly) {
       const list = (statement as ExportDeclaration).exportClause as NamedExports | undefined;
-      const found = list?.elements?.find((element) => (element.propertyName ?? element.name).text === symbol);
+      const found = list?.elements?.find((element) => !element.isTypeOnly && (element.propertyName ?? element.name).text === symbol);
       if (found) return found.name.text;
     }
   }
@@ -66,9 +66,11 @@ function exportOf(file: SourceFile, symbol: string): string | undefined {
 // A folder that exists only for the compiler.
 const MODULE = "/viper-ts-replay/module.ts";
 
-// The JavaScript is parsed, not searched: a text search misses forms of `import` and finds it in strings.
-// It is parsed as TypeScript, which reads emitted code the same way and takes nothing from comments.
-async function readJavaScript(javascript: string, symbol: string, compiler?: string): Promise<Eligibility> {
+// What the compiler itself added, such as an import of its helpers or a helper at the top of the file. The
+// JavaScript is parsed as TypeScript, which can read it in another way than Node does: a project can use
+// that inside a function body. So this check can only refuse, and what the project wrote is judged from
+// its source. The additions of the compiler stand before any code of the project.
+async function addedByCompiler(javascript: string, { analysisLimitMs, compiler }: CheckOptions): Promise<string | undefined> {
   const fs: FileSystemCallbacks = {
     readFile: (path) => (path === MODULE ? javascript : undefined),
     fileExists: (path) => path === MODULE,
@@ -83,28 +85,42 @@ async function readJavaScript(javascript: string, symbol: string, compiler?: str
   return watched(api, async () => {
     const program = await api.createProgram([MODULE], { noLib: true, noResolve: true });
     const file = (await program.getSourceFile(MODULE))!;
-    if ((await program.getSyntacticDiagnostics(MODULE)).length > 0) return { reason: "the compiled JavaScript cannot be read" };
-    if (imports(file)) return { reason: "the compiled JavaScript contains an import" };
+    if ((await program.getSyntacticDiagnostics(MODULE)).length > 0) return "the compiled JavaScript cannot be read";
+    if (imports(file)) return "the compiled JavaScript contains an import";
     const other = file.statements.some((statement) => statement.kind !== SyntaxKind.FunctionDeclaration &&
       !(statement.kind === SyntaxKind.ExportDeclaration && loadsNothing(statement)));
-    if (other) return { reason: "the compiled JavaScript runs code when it is loaded" };
-    const exportName = exportOf(file, symbol);
-    return exportName === undefined ? { reason: `${symbol} is not exported` } : { exportName };
-  });
+    return other ? "the compiled JavaScript runs code when it is loaded" : undefined;
+  }, analysisLimitMs);
+}
+
+export interface CheckOptions {
+  // What is left of the analysis time of the run.
+  analysisLimitMs?: number;
+  // Only tests pass another compiler.
+  compiler?: string;
 }
 
 // Whether loading the target's file runs no code of the project, and how the harness can call the target.
-// A compiler that fails gives a ProjectError with COMPILER_FAILED.
+// The source tree, from which the compiler writes the JavaScript, decides what the project wrote and which
+// name the target has. A compiler that fails gives a ProjectError with COMPILER_FAILED.
 export async function eligibility(
   { node, javascript, symbol }: Pick<ProjectTarget, "node" | "javascript" | "symbol">,
-  compiler?: string,
+  options: CheckOptions = {},
 ): Promise<Eligibility> {
-  if (!node.getSourceFile().statements.every(loadsNothing)) return { reason: "the file has more than functions and types" };
+  const { statements } = node.getSourceFile();
+  if (!statements.every(loadsNothing)) return { reason: "the file has more than functions and types" };
+  // An `import type` declaration runs nothing; every other statement is searched.
+  if (statements.some((statement) => statement.kind !== SyntaxKind.ImportDeclaration && imports(statement))) {
+    return { reason: "the file uses import() or import.meta" };
+  }
+  const exportName = exportOf(node, symbol);
+  if (exportName === undefined) return { reason: `${symbol} is not exported` };
   if (javascript === undefined) return { reason: "the compiler wrote no JavaScript" };
-  return readJavaScript(javascript, symbol, compiler);
+  const added = await addedByCompiler(javascript, options);
+  return added === undefined ? { exportName } : { reason: added };
 }
 
-export interface ReplayOptions {
+export interface ReplayOptions extends CheckOptions {
   fn: FunctionIr;
   target: Pick<ProjectTarget, "node" | "javascript" | "symbol">;
   // Silicon's counterexamples from the main proof, in error order, and the parameters' Viper names.
@@ -115,10 +131,11 @@ export interface ReplayOptions {
   userInputs: readonly Value[][];
   // An empty folder for the container. The caller deletes it.
   folder: string;
+  // The witness of a recorded violation, which reproduce tries before every other input. Its values
+  // have the types of the parameters.
+  recorded?: Value[];
   // replayInContainer with its engine and image. Left out when there is no container program or image.
   run?: (request: ReplayRequest) => Promise<ReplayResult>;
-  // Only tests pass another compiler.
-  compiler?: string;
 }
 
 export interface ReplayRun {
@@ -138,7 +155,7 @@ export interface ReplayReport {
 }
 
 // The inputs to run, in order: each once, and only those that satisfy the preconditions.
-function inputsOf({ fn, counterexamples, viperNames, witness, userInputs }: ReplayOptions): Value[][] {
+async function inputsOf({ fn, recorded, counterexamples, viperNames, witness, userInputs }: ReplayOptions): Promise<Value[][]> {
   const model = fn.parameters.map(({ type }, i) => ({ name: viperNames[i]!, type }));
   const suggested = counterexamples.flatMap((counterexample) => {
     const input = readCounterexample(counterexample, model);
@@ -146,8 +163,10 @@ function inputsOf({ fn, counterexamples, viperNames, witness, userInputs }: Repl
   });
   const seen = new Set<string>();
   const inputs: Value[][] = [];
-  for (const list of [suggested, witness ? [witness] : [], userInputs, candidates(fn)]) {
+  for (const list of [recorded ? [recorded] : [], suggested, witness ? [witness] : [], userInputs, candidates(fn)]) {
     for (const input of list) {
+      // A signal is handled from the event loop, so each input waits for one turn of it.
+      await setImmediate();
       const key = input.map(({ value }) => String(value)).join();
       if (!seen.has(key) && satisfies(fn.requires, input)) inputs.push(input);
       seen.add(key);
@@ -160,8 +179,7 @@ function inputsOf({ fn, counterexamples, viperNames, witness, userInputs }: Repl
 function judge(fn: FunctionIr, input: Value[], outcome: Outcome): string | null | undefined {
   if ("threw" in outcome) {
     // Any other error is one that the proof does not model.
-    const { name, message } = outcome.threw;
-    return name === "RangeError" && message === "Division by zero" ? "division-by-zero" : undefined;
+    return isDivisionByZero(outcome.threw) ? "division-by-zero" : undefined;
   }
   const { returned } = outcome;
   return returned.type === fn.returnType ? brokenClause(fn.ensures, input, returned as Value) : undefined;
@@ -172,9 +190,9 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   const unavailable = (problem: string): ReplayReport => ({ replay: { status: "unavailable" }, problem });
   const failed = (problem: string) => ({ replay: { status: "failed" as const }, problem });
   if (!run) return unavailable("Replay needs a container program and its image");
-  const eligible = await eligibility(options.target, options.compiler);
+  const eligible = await eligibility(options.target, options);
   if ("reason" in eligible) return unavailable(`Replay does not run this file: ${eligible.reason}`);
-  const inputs = inputsOf(options);
+  const inputs = await inputsOf(options);
   if (inputs.length === 0) return { replay: { status: "no_violation_found" } };
 
   let ran: ReplayResult;
@@ -185,12 +203,14 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   }
 
   let unjudged = 0;
-  const runs = inputs.map((input, i): ReplayRun => {
+  const runs: ReplayRun[] = [];
+  for (const [i, input] of inputs.entries()) {
+    await setImmediate();
     const outcome = ran.outcomes[i];
     const violates = outcome ? judge(fn, input, outcome) : undefined;
     if (violates === undefined) unjudged += 1;
-    return { input, ...(outcome ?? { noResult: true }), violates: violates ?? null };
-  });
+    runs.push({ input, ...(outcome ?? { noResult: true }), violates: violates ?? null });
+  }
   const record = { schemaVersion: 1 as const, executionIdentity: ran.identity, runs };
 
   // A violation in a complete result counts, whatever happened to the other inputs.

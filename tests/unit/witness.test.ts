@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { satisfies } from "../../src/evaluate.ts";
 import type { Outcome, RunnerError, RunnerRun } from "../../src/backend/runner.ts";
 import type { Value } from "../../src/evidence/receipt.ts";
 import type { BinaryOperator, Expression, FunctionIr, Statement, ValueType, Variable } from "../../src/lower/ir.ts";
@@ -202,4 +204,75 @@ test("values are checked against the parameters of one target", () => {
   assert.match(checkWitnesses([[big(1n)]], types)!, /inputs\[0\]/);
   assert.match(checkWitnesses([[big(1n), bool(true), bool(true)]], types)!, /inputs\[0\]/);
   assert.match(checkWitnesses([[big(1n), bool(true)], [bool(true), bool(true)]], types)!, /inputs\[1\]/);
+});
+
+// A signal handler runs from the event loop, as an immediate does: the search must let both run.
+test("the search gives control back to the event loop", async () => {
+  for (const users of [[], [[big(1n)], [big(2n)]]]) {
+    let handled = false;
+    setImmediate(() => { handled = true; });
+    let seen: boolean | undefined;
+    const fn = users.length ? above(1n) : square;
+    const got = await findInput(fn, users, MODEL, () => { seen = handled; return runner("success").run(); });
+    assert.equal(seen ?? handled, true, got.nonVacuity.method);
+  }
+});
+
+test("each value is converted from its text once", () => {
+  let reads = 0;
+  const value: Value = { type: "bigint", get value() { reads += 1; return "5"; } };
+  for (let i = 0; i < 3; i++) assert.equal(satisfies(above(1n).requires, [value]), true);
+  assert.equal(reads, 1);
+});
+
+test("a counterexample gives each parameter its own value", async () => {
+  const million = bin("*", lit(1000n), lit(1000n));
+  const fn = func(["bigint", "bigint"], {
+    requires: [bin("===", X, million), bin("===", read(parameter(1)), bin("+", million, lit(5n)))],
+  });
+  const silicon = runner("verification_failure", [{ ...error("assert.failed"), counterexample: { v0_x: "1000000", v1_y: "1000005" } }]);
+  const got = await findInput(fn, [], ["v0_x", "v1_y"], silicon.run);
+  assert.deepEqual(got.nonVacuity.witness, [big(1_000_000n), big(1_000_005n)]);
+});
+
+test("limitReached is true when the 1,000th candidate is the first that fits", async () => {
+  // Ten booleans have 1,024 inputs, in the order of the sum of their positions.
+  const every = Array.from({ length: 1024 }, (_, n) => Array.from({ length: 10 }, (_, i) => (n >> (9 - i)) & 1));
+  const sum = (p: number[]) => p.reduce((a, b) => a + b);
+  every.sort((p, q) => sum(p) - sum(q) || p.join("").localeCompare(q.join("")));
+  const types = Array<ValueType>(10).fill("boolean");
+  for (const [index, limitReached] of [[998, false], [999, true]] as const) {
+    const wanted = every[index]!.map((position) => position === 0);
+    const requires = wanted.map((value, i) => bin("===", read(parameter(i, "boolean")), lit(value)));
+    const got = await findInput(func(types, { requires }), [], [], runner("success").run);
+    assert.deepEqual(got.nonVacuity, { method: "candidate", status: "witness_found", witness: wanted.map(bool), limitReached });
+  }
+});
+
+test("one parameter with more than 1,000 values has 1,000 candidates", () => {
+  const body: Statement[] = Array.from({ length: 400 }, (_, i) => ({ kind: "return", value: lit(BigInt(10 * i + 100)), span }));
+  const got = all(func(["bigint"], { body }));
+  assert.equal(got.length, 1000);
+  assert.deepEqual(got[999], [3430n]);
+});
+
+test("the literals of a condition come before those of the branches", () => {
+  const value: Expression = { kind: "conditional", condition: bin(">", X, lit(41n)), whenTrue: lit(51n), whenFalse: lit(61n), type: "bigint", span };
+  const got = all(func(["bigint"], { body: [{ kind: "return", value, span }] }));
+  assert.deepEqual(got.slice(0, 9).map(([v]) => v), [41n, 40n, 42n, 51n, 50n, 52n, 61n, 60n, 62n]);
+});
+
+test("a witness file of exactly 1 MiB is read", async () => {
+  const bytes = Buffer.alloc(1 << 20, " ");
+  file([]).copy(bytes);
+  assert.deepEqual(await readWitnesses(bytes, CONTRACTS), [[], [], []]);
+});
+
+test("a witness file names a target as contracts.json does", () => {
+  const rules = (name: string) => {
+    const schema = JSON.parse(readFileSync(new URL(`../../schemas/${name}.schema.json`, import.meta.url), "utf8"));
+    const { file, symbol } = schema.properties.targets.items.properties;
+    return { file, symbol };
+  };
+  assert.deepEqual(rules("witnesses"), rules("contracts"));
 });

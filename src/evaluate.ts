@@ -5,10 +5,18 @@ import type { BinaryOperator, Clause, Expression, Variable } from "./lower/ir.ts
 
 export type Concrete = bigint | boolean;
 
+// Of the errors that a replayed function can throw, only this one is a violation (design "Replay"):
+// others, such as Node's limit on the size of a bigint, are not modeled by the proof.
+export const isDivisionByZero = ({ name, message }: { name: string; message: string }) =>
+  name === "RangeError" && message === "Division by zero";
+
 const MAX_BITS = 1_048_576;
 const BOUND = 1n << BigInt(MAX_BITS);
 
-const bounded = (value: bigint) => (value < BOUND && value > -BOUND ? value : undefined);
+// Both ends are made once: each is 128 KiB.
+const LOW = -BOUND;
+
+const bounded = (value: bigint) => (value < BOUND && value > LOW ? value : undefined);
 
 function bits(value: bigint): number {
   const hex = (value < 0n ? -value : value).toString(16);
@@ -72,7 +80,24 @@ function lookup({ kind, index, type }: Variable, inputs: readonly Concrete[], re
   return typeof value === "bigint" ? bounded(value) : value;
 }
 
-const concrete = (value: Value): Concrete => (value.type === "bigint" ? BigInt(value.value) : value.value);
+// The search and replay give the same Value objects to many inputs, and a long number takes long to read
+// from its text. A Value is never changed, so what was read once is kept with it.
+const numbers = new WeakMap<Value, bigint>();
+
+// The largest value has this many decimal digits, so a longer text is over the limit without being read.
+const MAX_DIGITS = Math.ceil(MAX_BITS * Math.log10(2));
+
+function concrete(value: Value): Concrete {
+  if (value.type !== "bigint") return value.value;
+  let number = numbers.get(value);
+  if (number === undefined) {
+    const text = value.value;
+    // BOUND stands for every text that is too long: reading a variable that has it gives undefined.
+    number = text.length - (text.startsWith("-") ? 1 : 0) > MAX_DIGITS ? BOUND : BigInt(text);
+    numbers.set(value, number);
+  }
+  return number;
+}
 
 // Whether the input satisfies every requires clause. A clause without a value does not hold.
 export function satisfies(requires: readonly Clause[], inputs: readonly Value[]): boolean {

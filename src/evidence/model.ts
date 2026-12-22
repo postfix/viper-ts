@@ -4,8 +4,8 @@ import type { Value } from "./receipt.ts";
 // `name` is the Viper name of the parameter, such as v0_x.
 export interface ModelParameter { name: string; type: Value["type"] }
 
-// Z3 writes a negative number as (- 5).
-const NUMBER = /^(?:(0|[1-9][0-9]*)|\(- ([1-9][0-9]*)\))$/;
+// Z3 writes a negative number as (- 5), and Silicon writes a stored literal as -5.
+const NUMBER = /^(?:(0|-?[1-9][0-9]*)|\(- ([1-9][0-9]*)\))$/;
 
 function read(text: string, type: Value["type"]): Value | null {
   if (type === "boolean") return text === "true" || text === "false" ? { type, value: text === "true" } : null;
