@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { API, Program } from "typescript/async";
+import { API, DiagnosticCategory, Program } from "typescript/async";
 import { openProject, ProjectError, watched, type OpenOptions, type OpenProject, type ProjectTarget } from "../../src/frontend/project.ts";
 import { sha256 } from "../../src/hash.ts";
 import { SnapshotError } from "../../src/frontend/snapshot.ts";
@@ -877,4 +877,67 @@ test("over the limit for references, none of them is looked up", LIMIT, async (t
   })));
   await assert.rejects(open(t, folder(t, { "tsconfig.json": "{}", "a.ts": "" }).at("tsconfig.json")), rejected("INVALID_PROJECT", /1000/));
   assert.equal(looked, 0);
+});
+
+test("200,000 errors give TYPE_ERROR", LIMIT, async (t) => {
+  const error = { category: DiagnosticCategory.Error, pos: 0, end: 0, code: 1, text: "wrong" };
+  t.mock.method(Program.prototype, "getSemanticDiagnostics", async () => Array.from({ length: 200_000 }, () => error));
+  await assert.rejects(open(t, folder(t, { "tsconfig.json": "{}", "a.ts": "" }).at("tsconfig.json")),
+    (found: ProjectError) => found.reasonCode === "TYPE_ERROR" && found.diagnostics.length === 200_000);
+});
+
+test("no message names the folders above the project", LIMIT, async (t) => {
+  const messages: [string, string][] = [];
+  const keep = (dir: string, error: { reasonCode?: string; message: string; diagnostics?: { message: string }[] }) => {
+    for (const text of [error.message, ...(error.diagnostics ?? []).map((d) => d.message)]) {
+      assert.ok(!text.includes(dirname(dir)), `${error.reasonCode}: ${text.slice(0, 300)}`);
+    }
+    messages.push([error.reasonCode ?? "", error.message]);
+  };
+  const fails = async (p: ReturnType<typeof folder>, work: (p: ReturnType<typeof folder>) => Promise<unknown>) =>
+    work(p).then(() => assert.fail("accepted"), (error) => keep(p.at(".."), error));
+  const opening = (p: ReturnType<typeof folder>) => open(t, p.at("tsconfig.json"));
+  const pin = { version: "1", sha256: "0" };
+  const checking = (p: ReturnType<typeof folder>) => open(t, p.at("tsconfig.json"), { projectCompiler: pin });
+  const sources = { "tsconfig.json": "{}", "a.ts": f("f") };
+
+  // The compiler's own text, a file outside the root, and a refused path.
+  await fails(folder(t, { "tsconfig.json": config({ composite: true }, { files: ["a.ts"] }), "a.ts": 'import "./b.js";\n', "b.ts": "export {};\n" }), opening);
+  const outer = folder(t, { "tsconfig.json": "{}", "a.ts": 'import { n } from "dep";\nimport "../gone.js";\n' });
+  mkdirSync(join(outer.at(".."), "node_modules/dep"), { recursive: true });
+  writeFileSync(join(outer.at(".."), "node_modules/dep/index.ts"), "export const n: bigint = true;\n");
+  writeFileSync(join(outer.at(".."), "gone.ts"), "");
+  await fails(outer, opening);
+  await fails(folder(t, {}), (p) => open(t, p.at("none/tsconfig.json")));
+  await fails(folder(t, {}), opening);
+  const binary = folder(t, sources);
+  writeFileSync(binary.at("a.ts"), Buffer.from([0xff]));
+  await fails(binary, opening);
+  const large = folder(t, sources);
+  truncateSync(large.at("a.ts"), 65 * 1024 * 1024);
+  await fails(large, opening);
+  // The compiler's packages: none, a package.json that cannot be read, and one outside the project.
+  await fails(folder(t, sources), checking);
+  const unreadable = folder(t, { ...sources, "node_modules/typescript/package.json": "{}" });
+  chmodSync(unreadable.at("node_modules/typescript/package.json"), 0);
+  await fails(unreadable, checking);
+  const pipe = folder(t, { ...sources, "node_modules/typescript/x": "" });
+  mkdirSync(pipe.at("node_modules/typescript/package.json"));
+  await fails(pipe, checking);
+  const broken = folder(t, { ...sources, "node_modules/typescript/package.json": "{}", "node_modules/@typescript/typescript-linux-x64/package.json": "{}", "node_modules/typescript/secret": "" });
+  chmodSync(broken.at("node_modules/typescript/secret"), 0);
+  await fails(broken, checking);
+  // From the targets, and from the last look at the files.
+  const p = folder(t, sources);
+  const project = await open(t, p.at("tsconfig.json"));
+  await fails(p, () => project.target("../x.ts", "f"));
+  await fails(p, () => project.target(p.at("none.ts"), "f"));
+  await project.target("a.ts", "f");
+  await fails(p, () => project.analyze(async () => { throw new Error(`cannot open ${p.at("a.ts")}`); }));
+  writeFileSync(p.at("a.ts"), "changed");
+  await fails(p, async () => project.snapshot.verifyUnchanged());
+
+  const codes = new Set(messages.map(([code]) => code));
+  for (const code of ["TYPE_ERROR", "INVALID_PROJECT", "INPUT_TOO_LARGE", "UNSUPPORTED_COMPILER_VERSION", "PATH_NOT_ALLOWED",
+    "TARGET_NOT_FOUND", "COMPILER_FAILED", "SOURCE_CHANGED"]) assert.ok(codes.has(code), `${code} in ${[...codes].join()}`);
 });

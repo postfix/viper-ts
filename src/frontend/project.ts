@@ -173,7 +173,10 @@ async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<voi
   const refuse = async (calls: readonly (typeof OPTION_CALLS | typeof SOURCE_CALLS)[number][], reasonCode: ProjectReasonCode) => {
     const found: Found[] = [];
     for (const { program } of projects) {
-      for (const call of calls) found.push(...(await program[call]()).filter((d) => d.category === DiagnosticCategory.Error));
+      for (const call of calls) {
+        // One at a time: there can be more errors than a call takes arguments.
+        for (const error of await program[call]()) if (error.category === DiagnosticCategory.Error) found.push(error);
+      }
     }
     // A file that exists but cannot be read is missing from the program without a diagnostic.
     snapshot.check();
@@ -195,6 +198,27 @@ async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<voi
   }
   await refuse(["getProgramDiagnostics"], "INVALID_PROJECT");
   await refuse(SOURCE_CALLS, "TYPE_ERROR");
+}
+
+// A receipt is made to be passed on, so no message names the folders above the project: a path
+// below one of them is written relative to the project root. The compiler's texts have such paths too.
+function unrooted(root: string, text: string): string {
+  let up = "";
+  for (let folder = root; folder !== dirname(folder); folder = dirname(folder), up += "../") {
+    text = text.replaceAll(`${folder}/`, up).replace(new RegExp(`${folder.replace(/[$()*+.?[\\\]^{|}]/g, "\\$&")}(?![\\w.-])`, "g"), up.slice(0, -1) || ".");
+  }
+  return text;
+}
+
+// Any other error is a fault of Viper-TS and stays as it is.
+function clean(root: string, error: unknown): unknown {
+  if (!(error instanceof ProjectError)) return error;
+  const { reasonCode, message, diagnostics, found, record } = error;
+  return new ProjectError(reasonCode, unrooted(root, message), {
+    diagnostics: diagnostics.map((d) => ({ ...d, message: unrooted(root, d.message) })),
+    found,
+    record,
+  });
 }
 
 // True when the path exists and is a link to a place outside the folder.
@@ -326,7 +350,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   try {
     snapshot = new SourceSnapshot(dirname(asked), join(approved, "lib"));
   } catch (error) {
-    throw new ProjectError("INVALID_PROJECT", `The project folder cannot be opened: ${(error as Error).message}`);
+    throw new ProjectError("INVALID_PROJECT", `The project folder cannot be opened: ${(error as NodeJS.ErrnoException).code}`);
   }
   const config = join(snapshot.root, basename(asked));
   if (leads(config, snapshot.root)) throw new ProjectError("PATH_NOT_ALLOWED", "The configuration file leads outside its folder");
@@ -334,7 +358,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     try {
       await checkProjectCompiler(snapshot.root, options.projectCompiler);
     } catch (error) {
-      if (error instanceof CompilerError) throw new ProjectError(error.reasonCode, error.message);
+      if (error instanceof CompilerError) throw clean(snapshot.root, new ProjectError(error.reasonCode, error.message));
       throw error;
     }
   }
@@ -348,7 +372,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS);
   const projects: Project[] = [];
   const refused = () => snapshot.refusedPaths()
-    .map((path): Diagnostic => ({ message: `Not read, outside the project: ${path}`, span: null }));
+    .map((path): Diagnostic => ({ message: `Not read, outside the project: ${relative(snapshot.root, path)}`, span: null }));
   const read = () => record(snapshot, basename(config), projects[0]?.program.getCompilerOptions());
   try {
     await compiler.run(async () => {
@@ -359,10 +383,10 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     await compiler.close();
     if (!(error instanceof ProjectError)) throw error;
     const found = read();
-    throw new ProjectError(error.reasonCode, error.message, {
+    throw clean(snapshot.root, new ProjectError(error.reasonCode, error.message, {
       diagnostics: [...error.diagnostics, ...refused()],
       ...(found && { record: found }),
-    });
+    }));
   }
   const main = projects[0]!;
   const files = snapshot.callbacks as unknown as Files;
@@ -485,12 +509,16 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     };
   }
 
+  const run = <T>(work: () => Promise<T>) => compiler.run(work).catch((error) => {
+    throw clean(snapshot.root, error);
+  });
+
   return {
     snapshot,
-    target: (file, symbol) => compiler.run(() => find(file, symbol)),
+    target: (file, symbol) => run(() => find(file, symbol)),
     diagnostics: refused,
     refusedPaths: () => snapshot.refusedPaths().map((path) => relative(snapshot.root, path)),
-    analyze: compiler.run,
+    analyze: run,
     analysisLeftMs: compiler.left,
     record: read,
     close: compiler.close,
