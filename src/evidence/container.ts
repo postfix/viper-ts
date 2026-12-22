@@ -15,6 +15,10 @@ const INSIDE_EXTRA_SECONDS = 10;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 // The output limit counts bytes. Each refused line costs time on the main thread.
 const MAX_REFUSED_LINES = 100;
+// Docker fills these from ~/.docker/config.json into every new container, and an
+// address there can hold a password. A value that is given wins.
+const PROXY_VARIABLES = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"];
+const EMPTY_PROXIES = PROXY_VARIABLES.flatMap((name) => [`--env=${name}=`, `--env=${name.toLowerCase()}=`]);
 // The constant module of the test run that shows that replay works.
 const ID_MODULE = "export function id(x) { return x; }\n";
 
@@ -69,12 +73,12 @@ async function remove(engine: ContainerEngine, folder: string, name: string, sta
 function containerArguments(engine: ContainerEngine, image: string, folder: string, name: string, seconds: number): string[] {
   // Podman enforces --timeout from outside: code in the container can stop the
   // "timeout" program that is its first process. Docker has no such option.
-  const outside = engine.name === "podman" ? [`--timeout=${seconds}`, "--no-hosts"] : [];
+  const own = engine.name === "podman" ? [`--timeout=${seconds}`, "--no-hosts"] : EMPTY_PROXIES;
   return [
     "run", "--rm", "--interactive", "--pull=never", `--name=${name}`, "--network=none",
     "--read-only", ...(engine.name === "podman" ? ["--read-only-tmpfs=false"] : []), "--cap-drop=ALL",
     "--security-opt=no-new-privileges", "--ipc=none", "--user=65534:65534", "--memory=512m",
-    "--memory-swap=512m", "--pids-limit=64", "--log-driver=none", ...outside,
+    "--memory-swap=512m", "--pids-limit=64", "--log-driver=none", ...own,
     `--mount=type=bind,src=${folder},dst=/work,readonly`, "--workdir=/work",
     "--entrypoint=timeout", image, "--signal=KILL", String(seconds), "node", "/work/harness.mjs",
   ];

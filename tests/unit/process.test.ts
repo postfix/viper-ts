@@ -238,7 +238,8 @@ function parent(mode: string) {
   return { own, child, exit, read, pids };
 }
 
-for (const [signal, second, code] of [["SIGINT", "SIGTERM", 130], ["SIGTERM", "SIGINT", 143]] as const) {
+const signals = [["SIGINT", "SIGTERM", 130], ["SIGTERM", "SIGHUP", 143], ["SIGHUP", "SIGINT", 129]] as const;
+for (const [signal, second, code] of signals) {
   test(`${signal} to the parent stops all programs, runs the cleanups and exits with ${code}`, async () => {
     const { own, child, exit, read, pids } = parent("wait");
     try {
