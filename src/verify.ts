@@ -11,16 +11,25 @@ import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { runDecision, statusOf } from "./decision.ts";
 import { BundleError, writeBundle } from "./evidence/bundle.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
-import { exitCode, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
+import { exitCode, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult, type Value } from "./evidence/receipt.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import type { parseClauses } from "./frontend/contracts.ts";
-import type { ProjectRecord } from "./frontend/project.ts";
+import type { ProjectRecord, Saved } from "./frontend/project.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
 import { printStack, removeFolderOrName } from "./terminal.ts";
 import {
   checkContainerEngine, checkPlatform, checkTools, folderDigest, hostConfigPath, loadHostConfig, loadLockFile,
   requireTools, toolchainUsed, type ReplayReason, type ToolchainUsed,
 } from "./toolchain.ts";
+
+// What reproduce knows about a target from the bundle that it repeats.
+export interface Recorded {
+  // Tried before every other input.
+  witness?: Value[];
+  replayWitness?: Value[];
+  // The precondition program is saved also when the witness makes its run needless.
+  precondition?: boolean;
+}
 
 export interface VerifyOptions {
   projectFile: string;
@@ -32,13 +41,16 @@ export interface VerifyOptions {
   host: HostEnvironment;
   // The private folder of the run.
   workDir: string;
-  // Only tests pass these, and reproduce the last one. No option or environment variable may reach them.
+  // Only tests pass these, and reproduce the last three. No option or environment variable may reach them.
   configPath?: string;
   compiler?: string;
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
   replay?: typeof replayTarget;
   parse?: typeof parseClauses;
   skipProjectCompiler?: boolean;
+  saved?: Saved;
+  // By the place of the target in contracts.json.
+  recorded?: readonly (Recorded | undefined)[];
 }
 
 export interface VerifyOutput {

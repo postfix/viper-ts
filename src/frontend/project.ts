@@ -11,7 +11,7 @@ import { stableStringify } from "../json.ts";
 import { isInterrupted, onInterrupt } from "../process.ts";
 import { installedPrograms, type Pin } from "../toolchain.ts";
 import { checkProjectCompiler, CompilerError } from "./compiler.ts";
-import { shortPath, SnapshotError, SourceSnapshot } from "./snapshot.ts";
+import { shortPath, SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
 
 export type ProjectReasonCode =
   | "UNSUPPORTED_COMPILER_VERSION" | "UNSUPPORTED_COMPILER_OPTIONS" | "INVALID_PROJECT" | "TYPE_ERROR"
@@ -72,10 +72,15 @@ export interface OpenProject {
   // What is left of the analysis time of the run, for a step with its own client (see watched).
   // It does not change while analyze() runs, so it is exact only between two calls of analyze().
   analysisLeftMs(): number;
-  // Call after the last target: it holds every file read until then. Nothing when a recorded path
-  // has a line feed.
+  // Call after the last target: it holds every file read until then. Nothing when a bundle cannot
+  // hold one of the recorded paths.
   record(): ProjectRecord | undefined;
   close(): Promise<void>;
+}
+
+// The saved source of a bundle. `missed` gets the paths whose contents it was asked for and does not have.
+export interface Saved extends SavedSource {
+  missed(paths: string[]): void;
 }
 
 export interface OpenOptions {
@@ -83,6 +88,8 @@ export interface OpenOptions {
   // The approved TypeScript. "skip" is only for reproduce, whose saved source has no typescript
   // package. The command line of verify must never be able to reach it.
   projectCompiler: Pin | "skip";
+  // Only reproduce passes this. The compiler then answers from it, and the project folder is not read.
+  source?: Saved;
   // The compiler program and the analysis time limit. Only tests pass others.
   compiler?: string;
   analysisLimitMs?: number;
@@ -324,12 +331,11 @@ export async function watched<T>(api: API, work: () => Promise<T>, limitMs = ANA
   }
 }
 
-// Nothing when a recorded path has a line feed: such a bundle has no source.
+// Nothing when a bundle cannot hold one of the recorded paths: it then has no source.
 function record(snapshot: SourceSnapshot, projectFile: string, options?: CompilerOptions): ProjectRecord | undefined {
   const source = snapshot.contents();
-  const { projectPath, files, links, unreadFiles, unreadFolders } = source;
-  const paths = [projectPath, ...files.map((file) => file.path), ...links.flatMap((link) => [link.path, link.target]), ...unreadFiles, ...unreadFolders];
-  if (paths.some((path) => path.includes("\n"))) return undefined;
+  const { projectPath, files } = source;
+  if (unsaveablePath(source) !== undefined) return undefined;
   // The folder that source/ stands for.
   const base = resolve(snapshot.root, ...projectPath.split("/").filter((part) => part !== ".").map(() => ".."));
   const relate = (value: unknown): unknown => {
@@ -357,7 +363,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const asked = resolve(options.projectFile);
   let snapshot: SourceSnapshot;
   try {
-    snapshot = new SourceSnapshot(dirname(asked), join(approved, "lib"));
+    snapshot = new SourceSnapshot(dirname(asked), join(approved, "lib"), options.source);
   } catch (error) {
     throw new ProjectError("INVALID_PROJECT", `The project folder cannot be opened: ${(error as NodeJS.ErrnoException).code}`);
   }
@@ -379,9 +385,13 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     runExternalCode: false,
   });
   const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS);
+  const close = async () => {
+    await compiler.close();
+    options.source?.missed(snapshot.missingReads());
+  };
   const projects: Project[] = [];
   const refused = () => listed100(snapshot.refusedPaths(),
-    (path) => ({ message: `Not read, outside the project: ${shortPath(relative(snapshot.root, path))}`, span: null }), "paths were not read");
+    (path) => ({ message: `Not read: ${shortPath(relative(snapshot.root, path))}`, span: null }), "paths were not read");
   const read = () => record(snapshot, basename(config), projects[0]?.program.getCompilerOptions());
   try {
     await compiler.run(async () => {
@@ -391,7 +401,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       snapshot.checkRefused();
     });
   } catch (error) {
-    await compiler.close();
+    await close();
     if (!(error instanceof ProjectError)) throw error;
     const found = read();
     throw clean(snapshot.root, new ProjectError(error.reasonCode, error.message, {
@@ -484,8 +494,15 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     const held = unread ? name : path;
     snapshot.check();
     const contents = snapshot.contents();
-    const saved = join(contents.projectPath, relative(snapshot.root, held));
-    const sourceSha256 = contents.files.find((entry) => entry.path === saved)!.sha256;
+    const savedAs = (used: string) => join(contents.projectPath, relative(snapshot.root, used));
+    const hashOf = (used: string) => contents.files.find((entry) => entry.path === savedAs(used))?.sha256;
+    const sourceSha256 = hashOf(held)!;
+    // The proof is of the file under the compiler's name, and the receipt names the contract's. On a disk
+    // only a change during the run makes them differ; a saved source can be forged so.
+    if (sourceSha256 !== hashOf(name)) {
+      options.source?.missed([savedAs(held)]);
+      throw new ProjectError("SOURCE_CHANGED", `${file}: the compiler's name of the file has other contents`);
+    }
     const position = (of: Node) => snapshot.position(held, of.getStart(source), of.end);
     const span = position(node);
     const refuse = (reasonCode: ProjectReasonCode, why: string) =>
@@ -539,6 +556,6 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     analyze: run,
     analysisLeftMs: compiler.left,
     record: read,
-    close: compiler.close,
+    close,
   };
 }

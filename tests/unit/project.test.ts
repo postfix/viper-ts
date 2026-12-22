@@ -584,7 +584,7 @@ test("diagnostics list the paths that the compiler was refused, also with an err
   writeFileSync(join(p.at(".."), "other.ts"), "export const o = 1n;\n");
   await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
     assert.equal(error.reasonCode, "TYPE_ERROR");
-    assert.ok(error.diagnostics.some((d) => d.span === null && d.message.includes("outside the project") && d.message.endsWith("other.ts")));
+    assert.ok(error.diagnostics.some((d) => d.span === null && d.message.startsWith("Not read: ") && d.message.endsWith("other.ts")));
     return true;
   });
 });
@@ -1045,7 +1045,7 @@ test("a project for which a path was refused is refused, also without a compiler
     await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
       // Refused for the path, or for the compiler's own error about the missing file.
       assert.equal(error.reasonCode, "INVALID_PROJECT", error.message);
-      assert.ok(error.diagnostics.some((d) => d.message.startsWith("Not read, outside the project: ..")), error.message);
+      assert.ok(error.diagnostics.some((d) => d.message.startsWith("Not read: ..")), error.message);
       return true;
     }, JSON.stringify(more));
   }
@@ -1065,7 +1065,7 @@ test("a compiler error keeps its reason, and the refused paths are listed with i
   await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
     assert.equal(error.reasonCode, "TYPE_ERROR");
     const messages = error.diagnostics.map((d) => d.message);
-    assert.equal(messages.filter((m) => m.startsWith("Not read, outside the project: ")).length, 100);
+    assert.equal(messages.filter((m) => m.startsWith("Not read: ")).length, 100);
     assert.match(messages.at(-1)!, /^\d+ more paths were not read$/);
     return true;
   });
@@ -1130,7 +1130,7 @@ test("a refused path is shortened in the diagnostics of a compiler error", LIMIT
     "a.ts": 'import type { T } from "t";\n',
   });
   await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
-    const paths = error.diagnostics.map((d) => d.message).filter((m) => m.startsWith("Not read, outside the project: "));
+    const paths = error.diagnostics.map((d) => d.message).filter((m) => m.startsWith("Not read: "));
     assert.ok(paths.length > 0 && paths.every((m) => m.length < 140), String(paths.map((m) => m.length)));
     return error.reasonCode === "TYPE_ERROR";
   });

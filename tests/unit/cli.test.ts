@@ -557,3 +557,145 @@ chmodSync(kept, 0o555);
     for (const path of kept()) chmodSync(path, 0o755);
   }
 });
+
+test("a wrong reproduce command line gives INVALID_ARGUMENTS", async (t) => {
+  const f = folder(t);
+  const range = "--timeout-ms must be a whole number from 1000 to 3600000";
+  const lines: [string[], string][] = [
+    [["reproduce"], "--bundle is missing"],
+    [["reproduce", "out"], "Unexpected argument: out"],
+    [["reproduce", "--bundle"], "--bundle needs a value"],
+    [["reproduce", "--bundle", "a", "--bundle", "b"], "--bundle is given twice"],
+    [["reproduce", "--bundle", "a", "--lock-path", "x"], "Unknown option: --lock-path"],
+    [["reproduce", "--bundle", "a", "--timeout-ms", "999"], range],
+  ];
+  await Promise.all(
+    lines.map(async ([args, message]) => {
+      assert.deepEqual(await output(args, { TMPDIR: f.at("tmp") }, undefined, f.dir), {
+        exitCode: 2,
+        value: { status: "INPUT_ERROR", reasonCode: "INVALID_ARGUMENTS", message },
+      }, args.join(" "));
+    }),
+  );
+  assert.deepEqual(readdirSync(f.dir), ["tmp"]);
+});
+
+test("reproduce repeats the bundle of verify and prints a match, or the difference of a folder that is none", { timeout: 600_000 }, async (t) => {
+  const s = setup(t, {}, JAVA);
+  const root = program(s, {}, JAVA);
+  project(s);
+  await output(VERIFY, s.env, root, s.dir);
+  assert.deepEqual(await output(["reproduce", "--bundle", "out"], s.env, root, s.dir),
+    { exitCode: 0, value: { result: "match", differences: [] } });
+  assert.deepEqual(await output(["reproduce", "--bundle", "app", "--timeout-ms", "1000"], s.env, root, s.dir),
+    { exitCode: 1, value: { result: "mismatch", differences: [{ target: null, item: "bundle" }] } });
+  assert.deepEqual(readdirSync(s.at("tmp")), []);
+});
+
+test("reproduce gives an exit code of 3 and its own result shape when something unexpected happens", async (t) => {
+  const s = setup(t);
+  const root = program(s, { "src/reproduce.ts": 'export async function reproduce() { throw new Error("broken"); }\n' });
+  assert.deepEqual(await output(["reproduce", "--bundle", "x"], s.env, root, s.dir),
+    { exitCode: 3, value: { status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR" } });
+  assert.deepEqual(readdirSync(s.at("tmp")), []);
+});
+
+test("SIGTERM during reproduce gives exit code 143, no output, and leaves nothing", { timeout: 600_000 }, async (t) => {
+  const f = folder(t);
+  // Java hangs, and says so, once the file `hang` is there.
+  const java = `#!${process.execPath}
+const { existsSync, writeFileSync } = require("node:fs");
+if (existsSync(${JSON.stringify(f.at("hang"))})) {
+  writeFileSync(${JSON.stringify(f.at("hanging"))}, "");
+  setInterval(() => {}, 1000);
+} else {
+${JAVA.slice(JAVA.indexOf("\n") + 1)}}
+`;
+  const s = setup(t, {}, java);
+  const root = program(s, {}, java);
+  project(s);
+  await output(VERIFY, s.env, root, s.dir);
+  f.write("hang", "");
+  const { child, ended } = start(["reproduce", "--bundle", "out"], s.env, root, s.dir);
+  while (!existsSync(f.at("hanging"))) {
+    assert.equal(child.exitCode, null, "reproduce ended before the proof started");
+    await new Promise((done) => setTimeout(done, 20));
+  }
+  child.kill("SIGTERM");
+  const { exitCode, stdout } = await ended;
+  assert.deepEqual([exitCode, stdout], [143, ""]);
+  assert.deepEqual(readdirSync(s.at("tmp")), []);
+});
+
+// Sends the process SIGTERM when it reads the first saved file of a bundle, so that the rest is read under it.
+const SIGNAL_AT_SOURCE = `const fs = require("node:fs");
+const read = fs.promises.readFile;
+let sent = false;
+fs.promises.readFile = (path, ...rest) => {
+  if (!sent && String(path).endsWith(".saved")) {
+    sent = true;
+    process.stderr.write("SIGNALLED\\n");
+    process.kill(process.pid, "SIGTERM");
+  }
+  return read(path, ...rest);
+};
+require("node:module").syncBuiltinESMExports();
+`;
+
+test("SIGTERM while reproduce reads a bundle gives exit code 143, no output, and leaves nothing", LIMIT, async (t) => {
+  const s = setup(t, {}, JAVA);
+  const root = program(s, {}, JAVA);
+  project(s);
+  await output(VERIFY, s.env, root, s.dir);
+  const hook = s.write("signal.cjs", SIGNAL_AT_SOURCE);
+  const { exitCode, stdout, stderr } = await start(["reproduce", "--bundle", "out"], s.env, root, s.dir, ["--require", hook]).ended;
+  assert.match(stderr, /SIGNALLED/);
+  assert.deepEqual([exitCode, stdout], [143, ""], stderr);
+  assert.deepEqual(readdirSync(s.at("tmp")), []);
+});
+
+test("reproduce loads nothing of an altered TypeScript package", { timeout: 600_000 }, async (t) => {
+  const s = setup(t, {}, JAVA);
+  const root = program(s, {}, JAVA);
+  project(s);
+  rmSync(join(root, "node_modules"));
+  mkdirSync(join(root, "node_modules"));
+  for (const name of readdirSync(join(REPOSITORY, "node_modules"))) {
+    if (name !== "typescript") symlinkSync(join(REPOSITORY, "node_modules", name), join(root, "node_modules", name));
+  }
+  cpSync(join(REPOSITORY, "node_modules/typescript"), join(root, "node_modules/typescript"), { recursive: true });
+  await output(VERIFY, s.env, root, s.dir);
+  appendFileSync(join(root, "node_modules/typescript/dist/api/async/api.js"), "\n// changed\n");
+  const hook = s.write("watch.mjs", WATCH);
+  const { exitCode, stdout, stderr } = await start(["reproduce", "--bundle", "out"], s.env, root, s.dir, ["--import", hook]).ended;
+  assert.doesNotMatch(stderr, /LOADED/);
+  assert.deepEqual([exitCode, JSON.parse(stdout)],
+    [2, { result: "undecided", differences: [{ target: null, item: "toolchain" }] }], stderr);
+});
+
+test("reproduce keeps its result when a temporary folder cannot be removed", { timeout: 600_000 }, async (t) => {
+  // Java leaves a folder with a file in the private folder of the repeat, above that of its verify.
+  const java = JAVA + `const { mkdirSync, chmodSync } = require("node:fs");
+const kept = value("--input").replace(/\\/verify-[^/]+\\/.*$/, "/kept");
+if (kept.includes("/reproduce-")) {
+  mkdirSync(kept);
+  writeFileSync(kept + "/file", "");
+  chmodSync(kept, 0o555);
+}
+`;
+  const s = setup(t, {}, java);
+  const root = program(s, {}, java);
+  project(s);
+  await output(VERIFY, s.env, root, s.dir);
+  try {
+    const { exitCode, stdout, stderr } = await start(["reproduce", "--bundle", "out"], s.env, root, s.dir).ended;
+    assert.deepEqual([exitCode, JSON.parse(stdout)], [0, { result: "match", differences: [] }], stderr);
+    assert.ok(stderr.includes(s.at("tmp/viper-ts-")), stderr);
+  } finally {
+    for (const name of readdirSync(s.at("tmp"))) {
+      for (const run of readdirSync(s.at(`tmp/${name}`))) {
+        if (existsSync(s.at(`tmp/${name}/${run}/kept`))) chmodSync(s.at(`tmp/${name}/${run}/kept`), 0o755);
+      }
+    }
+  }
+});

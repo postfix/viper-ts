@@ -1,0 +1,488 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
+import { readBundle, type Bundle } from "../../src/evidence/bundle.ts";
+import type { TargetResult } from "../../src/evidence/receipt.ts";
+import { openProject } from "../../src/frontend/project.ts";
+import { differences, reproduce, resultOf, type Difference, type ReproduceOptions } from "../../src/reproduce.ts";
+import { verify, type VerifyOptions } from "../../src/verify.ts";
+
+const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
+const h = (text: string) => createHash("sha256").update(text).digest("hex");
+const root = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-reproduce-")));
+after(() => rmSync(root, { recursive: true, force: true }));
+
+// A runner that answers as Silicon would, with a counterexample for no program.
+function standIn(decide: (program: string) => { outcome?: Outcome; errors?: RunnerError[] } = () => ({})) {
+  return async (input: RunnerInput): Promise<RunnerRun> => {
+    const program = readFileSync(input.programPath, "utf8");
+    const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!);
+    const given = decide(program);
+    const errors = given.errors ?? (program.includes("assert false") && given.outcome === undefined
+      ? [{ kind: "assert.failed", reason: "assertion.false", member: members.at(-1)!, start: null, end: null, message: "" }]
+      : []);
+    const outcome = given.outcome ?? (errors.length > 0 ? "verification_failure" : "success");
+    const budget = Math.ceil(input.timeoutMs / 1000);
+    const options = ["--exhaleMode=1", `--z3Exe=${input.z3Path}`, `--timeout=${budget}`, `--tempDirectory=${input.workDir}`];
+    const answered = outcome === "success" || outcome === "verification_failure";
+    const result = answered
+      ? { schemaVersion: 1 as const, outcome, siliconVersion: "1", options, checkedMembers: members, errors, elapsedMs: 1 }
+      : null;
+    return {
+      outcome, result, resultBytes: result && Buffer.from(JSON.stringify(result)), failure: answered ? null : outcome,
+      exitCode: answered ? 0 : null, elapsedMs: 5, budget, options, log: Buffer.from(`log of ${members.join()}`),
+    };
+  };
+}
+
+// A project, stand-in tools with a lock file that pins them, and a host configuration.
+function setup(files: Record<string, string>, targets: object[]) {
+  const dir = mkdtempSync(join(root, "p-"));
+  const at = (path: string) => join(dir, path);
+  const write = (path: string, content: string) => {
+    mkdirSync(dirname(at(path)), { recursive: true });
+    writeFileSync(at(path), content);
+    return at(path);
+  };
+  for (const [path, content] of Object.entries(files)) write(`app/${path}`, content);
+  write("app/contracts.json", JSON.stringify({ schemaVersion: 1, targets }));
+  symlinkSync(join(REPOSITORY, "node_modules"), at("node_modules"));
+  const host = { schemaVersion: 1, javaPath: write("jdk/bin/java", "java"), runnerJarPath: write("runner.jar", "runner"), z3Path: write("z3", "z3") };
+  write("jdk/lib/modules", "modules");
+  const real = JSON.parse(readFileSync(join(REPOSITORY, "toolchain.lock.json"), "utf8"));
+  const lock = {
+    ...real,
+    tools: {
+      ...real.tools,
+      java: { version: "21", sha256: h(`${h("java")} bin/java\n${h("modules")} lib/modules\n`) },
+      runner: { version: "0.1.0", sha256: h("runner"), url: "https://example.invalid/r" },
+      z3: { version: "4.13.3", sha256: h("z3"), url: "https://example.invalid/z3" },
+    },
+  };
+  mkdirSync(at("work"));
+  const options: VerifyOptions = {
+    projectFile: at("app/tsconfig.json"),
+    contracts: at("app/contracts.json"),
+    out: at("out/run"),
+    timeoutMs: 60_000,
+    lockPath: write("lock.json", JSON.stringify(lock)),
+    configPath: write("config.json", JSON.stringify(host)),
+    host: {},
+    workDir: at("work"),
+    runner: standIn(),
+  };
+  return { at, options };
+}
+
+const contract = (symbol: string, ensures: string[]) => ({ file: "src/abs.ts", symbol, requires: [], ensures, effects: [], invariants: [] });
+
+// One bundle with two proved targets, made once: each test changes a copy.
+let made: Bundle;
+before(async () => {
+  const { options } = setup({
+    "tsconfig.json": "{}",
+    "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x < 0n ? -x : x;\n}\nexport function id(x: bigint): bigint {\n  return x;\n}\n",
+  }, [contract("abs", ["result >= 0n"]), contract("id", ["result === x"])]);
+  const { output } = await verify(options);
+  assert.equal(output.status, "PROVED", JSON.stringify(output));
+  made = await readBundle(options.out);
+}, { timeout: 600_000 });
+
+const copy = (bundle: Bundle = made): Bundle => ({
+  receipt: structuredClone(bundle.receipt),
+  files: new Map(bundle.files),
+  source: new Map(bundle.source),
+  links: structuredClone(bundle.links),
+});
+
+const item = (target: number | null, name: Difference["item"]): Difference => ({ target, item: name });
+
+// The differences after changes to the recorded bundle, the repeated one, or both.
+async function found(recorded: (bundle: Bundle) => void = () => {}, repeated: (bundle: Bundle) => void = () => {}) {
+  const a = copy();
+  const b = copy();
+  recorded(a);
+  repeated(b);
+  return differences(a, b);
+}
+const target = (bundle: Bundle, index = 0) => bundle.receipt.targets[index]!;
+const json = (value: unknown) => Buffer.from(JSON.stringify(value));
+
+test("a bundle and its copy have no difference", async () => {
+  assert.deepEqual(await found(), []);
+});
+
+test("what may differ is not a difference", async () => {
+  assert.deepEqual(await found((bundle) => {
+    const { receipt } = bundle;
+
+    receipt.requestId = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    receipt.options.timeoutMs = 5000;
+    receipt.toolchain.containerEngine = { name: "docker", version: "1" };
+    bundle.files.set("toolchain.json", json({ schemaVersion: 1, ...receipt.toolchain }));
+    const backend = target(bundle).backend!;
+    backend.elapsedMs = 999;
+    backend.budget = 5;
+    backend.logDigests = ["0".repeat(64)];
+    backend.options = ["--exhaleMode=1", "--z3Exe=/other", "--timeout=5", "--tempDirectory=/other"];
+    bundle.files.set("targets/0/log.txt", Buffer.from("another log"));
+    target(bundle).diagnostics = [];
+  }), []);
+});
+
+test("each changed field of the receipt is a difference", async () => {
+  const cases: [string, (bundle: Bundle) => void, Difference][] = [
+    ["inputs", (b) => { b.receipt.inputs.snapshotDigest = "0".repeat(64); }, item(null, "receipt")],
+    ["projectFile", (b) => { b.receipt.inputs.projectFile = "other.json"; }, item(null, "receipt")],
+    ["run diagnostics", (b) => { b.receipt.diagnostics.push({ message: "m", span: null }); }, item(null, "receipt")],
+    // A bundle with targets has no refused path: such a run ends as a whole.
+    ["a refused path", (b) => { b.receipt.diagnostics.push({ message: "Not read: x", span: null }); }, item(null, "receipt")],
+    ["a target less", (b) => { b.receipt.targets.pop(); }, item(null, "receipt")],
+    ["target", (b) => { target(b).target.sourceSha256 = "0".repeat(64); }, item(0, "receipt")],
+    ["claim", (b) => { target(b, 1).claim!.preconditions.push({ id: "requires[0]", text: "x > 0n" }); }, item(1, "receipt")],
+    ["diagnostics", (b) => { target(b).diagnostics.push({ message: "m", span: null }); }, item(0, "receipt")],
+    ["status", (b) => { target(b).status = "NOT_PROVED"; }, item(0, "status")],
+    ["reasonCode", (b) => { target(b).reasonCode = "OBLIGATION_REJECTED"; }, item(0, "reasonCode")],
+    ["obligations", (b) => { target(b).obligations[0]!.state = "REJECTED"; }, item(0, "obligations")],
+    ["backend members", (b) => { target(b).backend!.observedMembers.push("m_x"); }, item(0, "receipt")],
+    ["backend options", (b) => { target(b).backend!.options = ["--exhaleMode=2"]; }, item(0, "receipt")],
+    ["backend exit code", (b) => { target(b).backend!.exitCode = 1; }, item(0, "receipt")],
+    ["nonVacuity status", (b) => { target(b).nonVacuity!.status = "impossible"; }, item(0, "receipt")],
+    ["witness", (b) => { target(b).nonVacuity!.witness = [{ type: "bigint", value: "7" }]; }, item(0, "receipt")],
+    ["replay", (b) => { target(b).replay = { status: "no_violation_found" }; }, item(0, "receipt")],
+  ];
+  for (const [name, change, expected] of cases) assert.deepEqual(await found(change), [expected], name);
+});
+
+test("a witness that is the recorded one may have another method and limit", async () => {
+  assert.deepEqual(await found(undefined, (bundle) => {
+    target(bundle).nonVacuity!.method = "user";
+    target(bundle).nonVacuity!.limitReached = true;
+  }), []);
+});
+
+test("each changed, added or missing file is a difference", async () => {
+  const set = (path: string, value: string) => (b: Bundle) => { b.files.set(path, Buffer.from(value)); };
+  const drop = (path: string) => (b: Bundle) => { b.files.delete(path); };
+  const result = JSON.parse(made.files.get("targets/0/runner-result.json")!.toString());
+  const cases: [(bundle: Bundle) => void, Difference][] = [
+    [set("targets/0/program.vpr", "method m()"), item(0, "program")],
+    [drop("targets/1/program.vpr"), item(1, "program")],
+    [set("targets/0/precondition.vpr", "method m()"), item(0, "program")],
+    [set("targets/0/obligations.json", "{}"), item(0, "obligations")],
+    [drop("targets/0/obligations.json"), item(0, "obligations")],
+    [set("targets/0/runner-result.json", JSON.stringify({ ...result, checkedMembers: [] })), item(0, "receipt")],
+    [drop("targets/0/runner-result.json"), item(0, "receipt")],
+    [drop("targets/0/log.txt"), item(0, "receipt")],
+    [set("targets/0/replay.json", "{}"), item(0, "receipt")],
+    [set("targets/0/precondition-log.txt", "log"), item(0, "receipt")],
+    [set("contracts.json", "{}"), item(null, "receipt")],
+    [set("witnesses.json", "{}"), item(null, "receipt")],
+    [set("toolchain.json", JSON.stringify({ schemaVersion: 1, viperTs: "9" })), item(null, "bundle")],
+    [drop("toolchain.json"), item(null, "bundle")],
+    [(b) => { b.source.set("app/src/extra.ts", Buffer.from("")); }, item(null, "receipt")],
+    [(b) => { b.links!.unreadFiles.push("app/x.js"); }, item(null, "receipt")],
+  ];
+  for (const [change, expected] of cases) assert.deepEqual(await found(change), [expected], String(change));
+});
+
+// The repeated run rejects the obligation, and replay ran in only one of the two runs.
+const rejected = (bundle: Bundle, replay: TargetResult["replay"]) => {
+  const of = target(bundle);
+  of.obligations[0]!.state = "REJECTED";
+  bundle.files.set("targets/0/obligations.json", json({ schemaVersion: 1, obligations: of.obligations }));
+  of.backend!.decision = "verification_failure";
+  of.status = "NOT_PROVED";
+  of.reasonCode = "OBLIGATION_REJECTED";
+  of.replay = replay;
+};
+const violation: TargetResult["replay"] = {
+  status: "violation_found", witness: [{ type: "bigint", value: "1" }], clauseId: "ensures[0]",
+  concreteOutcome: { returned: { type: "bigint", value: "1" } }, executionIdentity: { image: "i", moduleSha256: "0".repeat(64) },
+};
+
+test("replay that ran in only one of the two runs is a replay difference", async () => {
+  const lacking = (status: "unavailable" | "failed") => (bundle: Bundle) => {
+    rejected(bundle, { status });
+    target(bundle).diagnostics.push({ message: "why", span: null });
+  };
+  const ran = (bundle: Bundle) => {
+    rejected(bundle, violation);
+    target(bundle).status = "VIOLATION";
+    target(bundle).reasonCode = "POSTCONDITION_VIOLATED";
+    bundle.files.set("targets/0/replay.json", json({}));
+  };
+  assert.deepEqual(await found(ran, lacking("unavailable")), [item(0, "replay")]);
+  assert.deepEqual(await found(lacking("failed"), ran), [item(0, "replay")]);
+  // Neither replayed: that the reason was another one says nothing.
+  assert.deepEqual(await found(lacking("failed"), lacking("unavailable")), []);
+  // What else differs is still found.
+  assert.deepEqual(await found((bundle) => {
+    ran(bundle);
+    target(bundle).target.sourceSha256 = "0".repeat(64);
+  }, lacking("unavailable")), [item(0, "replay"), item(0, "receipt")]);
+});
+
+test("a proof that ran out of time or memory in one run is a resource_limit difference", async () => {
+  const limited = (decision: "timeout" | "out_of_memory") => (bundle: Bundle) => {
+    const of = target(bundle);
+    of.status = "INCONCLUSIVE";
+    of.reasonCode = decision === "timeout" ? "TIMEOUT" : "OUT_OF_MEMORY";
+    of.backend!.decision = decision;
+    of.obligations[0]!.state = "UNKNOWN";
+    bundle.files.set("targets/0/obligations.json", json({ schemaVersion: 1, obligations: of.obligations }));
+    bundle.files.delete("targets/0/runner-result.json");
+  };
+  for (const [recorded, repeated] of [[limited("timeout"), undefined], [undefined, limited("out_of_memory")], [limited("timeout"), limited("out_of_memory")]]) {
+    assert.deepEqual(await found(recorded, repeated), [item(0, "resource_limit")]);
+  }
+  assert.deepEqual(await found(limited("timeout"), limited("timeout")), []);
+  // The target, the claim and the program are still compared.
+  assert.deepEqual(await found((bundle) => {
+    limited("timeout")(bundle);
+    target(bundle).claim!.kind = "safety-only";
+    bundle.files.set("targets/0/program.vpr", Buffer.from("x"));
+  }), [item(0, "resource_limit"), item(0, "program"), item(0, "receipt")]);
+  // A precondition program that gave no result in one of two runs that both ran it.
+  const ran = (bundle: Bundle) => {
+    bundle.files.set("targets/0/precondition.vpr", Buffer.from("p")).set("targets/0/precondition-log.txt", Buffer.from("log"));
+  };
+  assert.deepEqual(await found(ran, (bundle) => {
+    ran(bundle);
+    bundle.files.set("targets/0/precondition-result.json", json({}));
+  }), [item(0, "resource_limit")]);
+});
+
+test("the result: a difference of this computer alone is undecided", () => {
+  const of = (...items: Difference["item"][]) => resultOf(items.map((name) => item(0, name)));
+  assert.deepEqual(of(), { result: "match", exitCode: 0 });
+  for (const name of ["toolchain", "replay", "resource_limit"] as const) assert.deepEqual(of(name), { result: "undecided", exitCode: 2 });
+  for (const name of ["bundle", "program", "obligations", "status", "reasonCode", "receipt"] as const) {
+    assert.deepEqual(of("replay", name), { result: "mismatch", exitCode: 1 });
+  }
+});
+
+test("verify tries the recorded witness first, and saves the recorded precondition program", { timeout: 600_000 }, async () => {
+  const ran: string[] = [];
+  const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [{ ...contract("abs", ["result > 5n"]), requires: ["x > 5n"] }]);
+  const run = async (recorded: VerifyOptions["recorded"], out: string) => {
+    ran.length = 0;
+    const runner = standIn((program) => (ran.push(program.includes("assert false") ? "precondition" : "main"), {}));
+    await verify({ ...options, out, runner, ...(recorded && { recorded }) });
+    return readBundle(out);
+  };
+  const seven = [{ type: "bigint" as const, value: "7" }];
+  const first = await run([{ witness: seven, precondition: true }], options.out);
+  assert.deepEqual(first.receipt.targets[0]!.nonVacuity, { method: "candidate", status: "witness_found", witness: seven, limitReached: false });
+  assert.deepEqual(ran, ["main"]);
+  assert.match(first.files.get("targets/0/precondition.vpr")!.toString(), /assert false/);
+
+  // One that fails its check is left out.
+  for (const [i, witness] of [[{ type: "bigint" as const, value: "1" }], [{ type: "boolean" as const, value: true }], []].entries()) {
+    const other = await run([{ witness }], `${options.out}-${i}`);
+    assert.deepEqual(other.receipt.targets[0]!.nonVacuity!.witness, [{ type: "bigint", value: "6" }]);
+    assert.equal(other.files.has("targets/0/precondition.vpr"), false);
+  }
+});
+
+test("a tool that fails in the repeat is a failure, not a difference", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [contract("abs", ["result === x"])]);
+  await verify(options);
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() };
+  assert.deepEqual(await reproduce(repeat), { output: { result: "match", differences: [] }, exitCode: 0 });
+  assert.deepEqual(await reproduce({ ...repeat, runner: standIn(() => ({ outcome: "internal_error" })) }),
+    { output: { status: "TOOL_ERROR", reasonCode: "RUNNER_FAILED" }, exitCode: 3 });
+  assert.deepEqual(readdirSync(at("work")), []);
+});
+
+test("a removed precondition program of a witness from Silicon is noticed", { timeout: 600_000 }, async () => {
+  // No candidate is the root of the number: only the counterexample of the runner holds it.
+  const runner = standIn((program) => {
+    if (!program.includes("assert false")) return {};
+    const [, member, name] = /^method (\w+)\((\w+): Int/m.exec(program)!;
+    return { errors: [{
+      kind: "assert.failed", reason: "assertion.false", member: member!, start: null, end: null, message: "",
+      counterexample: { [name!]: "123456789" },
+    }] };
+  });
+  const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [{ ...contract("abs", ["result === 0n"]), requires: ["x * x === 15241578750190521n"] }]);
+  // The main proof fails, so that the receipt need not list the precondition files.
+  const failing = async (input: RunnerInput) => {
+    const main = !readFileSync(input.programPath, "utf8").includes("assert false");
+    return main ? standIn(() => ({ outcome: "timeout" }))(input) : runner(input);
+  };
+  await verify({ ...options, runner: failing });
+  const bundle = await readBundle(options.out);
+  assert.equal(bundle.receipt.targets[0]!.nonVacuity!.method, "silicon", JSON.stringify(bundle.receipt.targets[0]));
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner: failing };
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+
+  const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
+  receipt.artifacts = receipt.artifacts.filter((entry: { relativePath: string }) => entry.relativePath !== "targets/0/precondition.vpr");
+  rmSync(join(out, "targets/0/precondition.vpr"));
+  writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
+  assert.deepEqual((await reproduce(repeat)).output, { result: "mismatch", differences: [{ target: 0, item: "program" }] });
+});
+
+test("a path that a bundle cannot hold gives INVALID_PROJECT and a receipt without source", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({
+    "tsconfig.json": "{}",
+    "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n",
+    "src/x.saved/other.ts": "export {};\n",
+    "src/link.ts": "export {};\n",
+  }, [contract("abs", ["result === x"])]);
+  const { output } = await verify(options);
+  assert.equal(output.reasonCode, "INVALID_PROJECT", JSON.stringify(output));
+  const bundle = await readBundle(at("out/run"));
+  assert.equal(bundle.source.size, 0);
+  assert.equal(bundle.links, undefined);
+});
+
+test("a recorded witness with another number of values or another type is not passed on", { timeout: 600_000 }, async () => {
+  const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [contract("abs", ["result > 0n"])]);
+  const rejecting = standIn((program) => {
+    const found = /^method (\w+)/m.exec(program);
+    return program.includes("assert false") || !found ? {} : { outcome: "timeout" };
+  });
+  const value = { type: "bigint" as const, value: "-7" };
+  const cases = [[[value], [value]], [[value, value], undefined], [[], undefined], [[{ type: "boolean" as const, value: true }], undefined]] as const;
+  for (const [i, [recorded, expected]] of cases.entries()) {
+    let passed: unknown = "replay did not run";
+    const replay: VerifyOptions["replay"] = async (given) => {
+      passed = given.recorded;
+      return { replay: { status: "no_violation_found" } };
+    };
+    await verify({ ...options, out: `${options.out}-${i}`, runner: rejecting, replay, recorded: [{ replayWitness: [...recorded] }] });
+    assert.deepEqual(passed, expected, JSON.stringify(recorded));
+  }
+});
+
+test("a links.json that names a path twice is refused", { timeout: 600_000 }, async () => {
+  const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [contract("abs", ["result === x"])]);
+  await verify(options);
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() };
+  const pristine = readFileSync(join(out, "receipt.json"), "utf8");
+  const links = JSON.parse(readFileSync(join(out, "links.json"), "utf8"));
+  const link = { path: "a", target: "b" };
+  for (const twice of [{ links: [link, { ...link, target: "c" }] }, { unreadFiles: ["a", "a"] }, { unreadFiles: ["a"], unreadFolders: ["a"] }]) {
+    const text = JSON.stringify({ ...links, ...twice });
+    writeFileSync(join(out, "links.json"), text);
+    const receipt = JSON.parse(pristine);
+    Object.assign(receipt.artifacts.find((entry: { relativePath: string }) => entry.relativePath === "links.json"),
+      { sha256: h(text), sizeBytes: Buffer.byteLength(text) });
+    writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
+    assert.deepEqual((await reproduce(repeat)).output, { result: "mismatch", differences: [{ target: null, item: "bundle" }] }, text);
+  }
+});
+
+test("a target whose bytes under the contract's name and under the compiler's name differ is refused", async (t) => {
+  const dir = mkdtempSync(join(root, "g-"));
+  const text = (body: string) => Buffer.from(`export function f(x: bigint): bigint {\n  return ${body};\n}\n`);
+  const missed: string[] = [];
+  const project = await openProject({
+    projectFile: join(dir, "tsconfig.json"),
+    projectCompiler: "skip",
+    source: {
+      projectPath: ".",
+      files: [
+        { path: "src/a.ts", bytes: text("x ") },
+        { path: "src/b.ts", bytes: text("0n") },
+        { path: "tsconfig.json", bytes: Buffer.from('{"files":["src/b.ts"]}') },
+      ],
+      links: [{ path: "src/a.ts", target: "src/b.ts" }],
+      unreadFiles: [],
+      unreadFolders: [],
+      missed: (paths) => missed.push(...paths),
+    },
+  });
+  t.after(() => project.close());
+  await assert.rejects(project.target("src/a.ts", "f"), { reasonCode: "SOURCE_CHANGED" });
+  assert.deepEqual(missed, ["src/a.ts"]);
+});
+
+const FOUND = "export function abs(x: bigint): bigint {\n  return x;\n}\n";
+
+test("the temporary folder may be behind a link", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
+  await verify(options);
+  const { lockPath, host, workDir, configPath, out } = options;
+  symlinkSync(workDir, at("through"));
+  const found = await reproduce({ bundle: out, lockPath, host, workDir: at("through"), configPath: configPath!, runner: standIn() });
+  assert.deepEqual(found.output, { result: "match", differences: [] });
+  assert.deepEqual(readdirSync(at("work")), []);
+});
+
+test("a recorded witness longer than an input may be is not tried", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
+  await verify(options);
+  const { lockPath, host, workDir, configPath, out } = options;
+  const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
+  // 128 KiB, counted as the design counts the text of an input: the digits and 100 bytes for each value.
+  const run = async (digits: number) => {
+    receipt.targets[0].nonVacuity.witness = [{ type: "bigint", value: "9".repeat(digits) }];
+    writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
+    return (await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() })).output;
+  };
+  assert.deepEqual(await run(128 * 1024 - 100), { result: "match", differences: [] });
+  assert.deepEqual(await run(128 * 1024 - 99), { result: "mismatch", differences: [{ target: 0, item: "receipt" }] });
+  assert.deepEqual(readdirSync(at("work")), []);
+});
+
+// A package that node_modules links to. The include patterns list its folder, so links.json has the link
+// of the folder and that of the imported file in it. Under its real name the file imports x/t.ts.
+test("a linked folder repeats, and without the pair of a file inside it there is a mismatch", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({
+    "tsconfig.json": '{"include":["src","node_modules/pkg"]}',
+    "src/abs.ts": 'import "pkg/f.ts";\nexport function abs(x: bigint): bigint {\n  return x;\n}\n',
+    "x/y/f.ts": 'import "../t.ts";\n',
+    "x/t.ts": "export {};\n",
+    "node_modules/t.ts": "export {};\n",
+  }, [contract("abs", ["result === x"])]);
+  symlinkSync("../x/y", at("app/node_modules/pkg"));
+  const { output } = await verify(options);
+  assert.equal(output.status, "PROVED", JSON.stringify(output));
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() };
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+
+  const links = JSON.parse(readFileSync(join(out, "links.json"), "utf8"));
+  const kept = links.links.filter(({ path }: { path: string }) => !path.endsWith("/pkg/f.ts"));
+  assert.equal(kept.length, links.links.length - 1);
+  // Without the files under x/, the folder is one that no saved file shows.
+  const x = kept[0].target.replace(/\/y$/, "");
+  const text = JSON.stringify({ ...links, links: kept, unreadFolders: [x] });
+  writeFileSync(join(out, "links.json"), text);
+  const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
+  Object.assign(receipt.artifacts.find((entry: { relativePath: string }) => entry.relativePath === "links.json"),
+    { sha256: h(text), sizeBytes: Buffer.byteLength(text) });
+  // What was read through the pair is left out too: the file under its real name and its import.
+  const through = /\/x\/(y\/f|t)\.ts\.saved$/;
+  const gone = receipt.artifacts.filter((entry: { relativePath: string }) => through.test(entry.relativePath));
+  assert.equal(gone.length, 2);
+  for (const { relativePath } of gone) rmSync(join(out, relativePath));
+  rmSync(join(out, gone[0].relativePath.replace(/\/x\/.*/, "/x")), { recursive: true });
+  receipt.artifacts = receipt.artifacts.filter((entry: object) => !gone.includes(entry));
+  receipt.inputs.snapshotDigest = h(receipt.artifacts
+    .flatMap((entry: { relativePath: string; sha256: string }) => {
+      const path = /^source\/(.*)\.saved$/.exec(entry.relativePath)?.[1];
+      return path === undefined ? [] : [{ path, line: `${entry.sha256} ${path}\n` }];
+    })
+    .sort((a: { path: string }, b: { path: string }) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)))
+    .map(({ line }: { line: string }) => line)
+    .join(""));
+  writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
+  assert.equal((await reproduce(repeat)).exitCode, 1);
+});

@@ -76,6 +76,7 @@ export async function analyse(
     projectFile: options.projectFile,
     projectCompiler: options.skipProjectCompiler ? "skip" : lock.tools.typescript,
     compiler: options.compiler,
+    source: options.saved,
   });
   try {
     const compiler = options.compiler ?? join(installedPrograms().typescriptPlatform, "lib", "tsc");
@@ -198,8 +199,16 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
 
   const viperNames = ir.parameters.map(viperName);
   const precondition = emitPrecondition(ir);
-  const search = await findInput(ir, userInputs, viperNames, () =>
+  const recorded = options.recorded?.[index];
+  // A recorded value that no longer fits the parameters is left out.
+  const usable = (input?: Value[]) => (input && checkWitnesses([input], check.parameters) === null ? input : undefined);
+  const known = usable(recorded?.witness);
+  if (recorded?.precondition) save("precondition.vpr", Buffer.from(precondition.text));
+  const search = await findInput(ir, known ? [known, ...userInputs] : userInputs, viperNames, () =>
     prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", precondition.text, precondition.members));
+  // The receipt needs a witness file for "user", and this input need not come from one.
+  if (known && search.nonVacuity.witness === known) search.nonVacuity.method = "candidate";
+  const replayWitness = usable(recorded?.replayWitness);
   const facts = {
     method,
     obligations,
@@ -232,6 +241,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
       viperNames,
       witness: search.nonVacuity.witness,
       userInputs,
+      ...(replayWitness && { recorded: replayWitness }),
       folder: replayFolder,
       analysisLimitMs: project.analysisLeftMs(),
       compiler,

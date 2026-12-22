@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BundleError, readBundle, writeBundle, type BundleContents } from "../../src/evidence/bundle.ts";
+import {
+  BundleError, filesBelow, pathsProblem, readBundle, writeBundle, type BundleContents, type Links, type SnapshotContents,
+} from "../../src/evidence/bundle.ts";
 import { fileListDigest, sha256 } from "../../src/hash.ts";
 
 const root = mkdtempSync(join(tmpdir(), "viper-ts-bundle-"));
@@ -138,8 +140,8 @@ test("writeBundle writes nothing for a receipt that is not valid", async () => {
 test("a failure in the middle of writing leaves nothing", async () => {
   const parent = folder();
   const input = contents();
-  // The second file needs "a" to be a folder.
-  input.files.push({ path: "a", bytes: Buffer.from("x") }, { path: "a/b", bytes: Buffer.from("x") });
+  // The second file needs source/a.saved to be a folder.
+  input.source!.files.push(saved("a", "x"), saved("a.saved/b", "x"));
   await assert.rejects(writeBundle(join(parent, "run"), input), code("EVIDENCE_WRITE_FAILED"));
   assert.deepEqual(listing(parent), []);
 
@@ -154,7 +156,8 @@ function writer(out: string): string {
   return `
     import { writeBundle } from ${JSON.stringify(module)};
     const input = ${JSON.stringify({ ...contents(), files: [], source: undefined })};
-    for (let i = 0; i < 3000; i++) input.files.push({ path: "f" + i, bytes: new Uint8Array(1) });
+    const files = Array.from({ length: 3000 }, (_, i) => ({ path: "f" + i, bytes: new Uint8Array(1), sha256: ${JSON.stringify(sha256(new Uint8Array(1)))} }));
+    input.source = { projectPath: ".", files, links: [], unreadFiles: [], unreadFolders: [] };
     writeBundle(${JSON.stringify(out)}, input).finally(() => console.log("answered"));
   `;
 }
@@ -246,7 +249,7 @@ test("a target that appears during the write is left alone", async () => {
   const parent = folder();
   const out = join(parent, "run");
   const input = contents();
-  for (let i = 0; i < 500; i++) input.files.push({ path: `f${i}`, bytes: new Uint8Array(1) });
+  for (let i = 0; i < 500; i++) input.source!.files.push(saved(`f${i}`, "x"));
   const rejected = assert.rejects(writeBundle(out, input), code("OUTPUT_EXISTS"));
   await writing(parent);
   mkdirSync(out);
@@ -258,7 +261,7 @@ test("an existing target is reported before anything is written", async () => {
   const parent = folder();
   mkdirSync(join(parent, "run"));
   const input = contents();
-  input.files.push({ path: "a", bytes: Buffer.from("x") }, { path: "a/b", bytes: Buffer.from("x") });
+  input.source!.files.push(saved("a", "x"), saved("a.saved/b", "x"));
   await assert.rejects(writeBundle(join(parent, "run"), input), code("OUTPUT_EXISTS"));
 });
 
@@ -290,12 +293,18 @@ test("writeBundle compares what the snapshot says with the files and the receipt
 
 const MiB = 1024 * 1024;
 
+// Names that a bundle may hold, beside those of contents().
+const NAMES = [
+  "witnesses.json", "toolchain.json", ...["log.txt", "obligations.json", "runner-result.json", "replay.json",
+    "precondition.vpr", "precondition-result.json", "precondition-log.txt"].map((name) => `targets/0/${name}`),
+];
+
 test("writeBundle refuses a file or a total over the limit, and writes nothing", async () => {
   const large = new Uint8Array(64 * MiB);
   for (const bytes of [Array.from({ length: 9 }, () => large), [new Uint8Array(64 * MiB + 1)]]) {
     const parent = folder();
     const input = contents();
-    bytes.forEach((b, i) => input.files.push({ path: `big${i}`, bytes: b }));
+    bytes.forEach((b, i) => input.files.push({ path: NAMES[i]!, bytes: b }));
     await assert.rejects(writeBundle(join(parent, "run"), input), code("EVIDENCE_WRITE_FAILED"));
     assert.deepEqual(listing(parent), []);
   }
@@ -306,7 +315,7 @@ test("writeBundle counts receipt.json in the total", async () => {
   const parent = folder();
   const input = contents();
   // Exactly the limit without the receipt.
-  input.files = Array.from({ length: 8 }, (_, i) => ({ path: `big${i}`, bytes: large }));
+  input.files = NAMES.slice(0, 8).map((path) => ({ path, bytes: large }));
   delete input.source;
   await assert.rejects(writeBundle(join(parent, "run"), input), code("EVIDENCE_WRITE_FAILED"));
   assert.deepEqual(listing(parent), []);
@@ -361,6 +370,20 @@ test("readBundle refuses a wrong size or media type, and a folder without a list
   await assert.rejects(readBundle(out), code("bundle"));
 });
 
+test("a file that the design does not name is refused, also when the receipt lists it", async () => {
+  const names = ["extra.json", "report.txt", "targets/0/extra.txt", "targets/0/deep/log.txt", "sources/a.saved", "contracts.json.txt"];
+  for (const name of names) {
+    const out = join(folder(), "run");
+    const receipt = await writeBundle(out, contents());
+    mkdirSync(join(out, name, ".."), { recursive: true });
+    writeFileSync(join(out, name), "x");
+    const mediaType = name.endsWith(".json") ? "application/json" : "text/plain";
+    const artifacts = [...receipt.artifacts, { relativePath: name, sha256: sha256("x"), sizeBytes: 1, mediaType }];
+    writeFileSync(join(out, "receipt.json"), JSON.stringify({ ...receipt, artifacts }));
+    await assert.rejects(readBundle(out), (error: Error) => code("bundle")(error) && /does not name/.test(error.message), name);
+  }
+});
+
 test("readBundle returns what was written", async () => {
   const out = join(folder(), "run");
   const receipt = await writeBundle(out, contents());
@@ -371,6 +394,24 @@ test("readBundle returns what was written", async () => {
   const { files, links, unreadFiles, unreadFolders } = contents().source!;
   assert.deepEqual([...bundle.source].map(([path, bytes]) => [path, bytes]), files.map((f) => [f.path, f.bytes]));
   assert.deepEqual(bundle.links, { schemaVersion: 1, links, unreadFiles, unreadFolders });
+});
+
+test("readBundle does not take a name that is not UTF-8 for a listed name", async () => {
+  const input = contents();
+  // A real file may have the character that stands for bytes that are not UTF-8.
+  input.source!.files.push(saved("app/\ufffd.ts", "export {}"), saved("app/\ufffd/a.ts", "export {}"));
+  const out = join(folder(), "run");
+  await writeBundle(out, input);
+  assert.ok((await readBundle(out)).source.has("app/\ufffd.ts"));
+
+  const bytes = (suffix: string) => Buffer.concat([Buffer.from(join(out, "source/app/")), Buffer.from([0xff]), Buffer.from(suffix)]);
+  writeFileSync(bytes(".ts.saved"), "not listed");
+  await assert.rejects(readBundle(out), code("bundle"));
+  unlinkSync(bytes(".ts.saved"));
+
+  mkdirSync(bytes(""));
+  writeFileSync(bytes("/a.ts.saved"), "not listed");
+  await assert.rejects(readBundle(out), code("bundle"));
 });
 
 test("readBundle detects a changed, missing or added file", async () => {
@@ -456,4 +497,130 @@ test("readBundle refuses an unreadable file", { skip: process.getuid!() === 0 },
   await writeBundle(out, contents());
   chmodSync(join(out, "contracts.json"), 0);
   await assert.rejects(readBundle(out), code("bundle"));
+});
+
+// A bundle that the writer makes from any files and links, with every hash right.
+async function linked(files: Record<string, string>, links: [string, string][]): Promise<string> {
+  const out = join(folder(), "run");
+  const input = contents();
+  input.source = {
+    projectPath: ".",
+    files: Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text), sha256: sha256(text) })),
+    links: links.map(([path, target]) => ({ path, target })),
+    unreadFiles: [],
+    unreadFolders: [],
+  };
+  delete input.receipt.inputs.projectPath;
+  await writeBundle(out, input);
+  return out;
+}
+
+test("readBundle refuses files that lead to one real path and have different bytes", async () => {
+  const forged: [string, Record<string, string>, [string, string][]][] = [
+    ["a file link", { "src/a.ts": "1", "src/b.ts": "2" }, [["src/a.ts", "src/b.ts"]]],
+    ["a folder link", { "src/dir/a.ts": "1", "src/other/a.ts": "2" }, [["src/dir", "src/other"]]],
+    ["two links to a file that is not saved", { "src/a.ts": "1", "src/evil.ts": "2" }, [["src/a.ts", "src/real.ts"], ["src/evil.ts", "src/real.ts"]]],
+    ["two linked folders to one that is not saved", { "d/a.ts": "1", "e/a.ts": "2" }, [["d", "r"], ["e", "r"]]],
+    ["a file link inside a linked folder", { "d/a.ts": "1", "evil.ts": "2" }, [["d", "r"], ["d/a.ts", "evil.ts"]]],
+    ["a link to the root", { "self/a.ts": "1", "a.ts": "2" }, [["self", "."]]],
+  ];
+  for (const [name, files, links] of forged) {
+    await assert.rejects(readBundle(await linked(files, links)), code("bundle"), name);
+  }
+});
+
+// A target is a real path, which leads through no link.
+test("readBundle refuses a target that leads through a link, also when all bytes are equal", async () => {
+  const forged: [string, [string, string][]][] = [
+    ["a chain", [["a.ts", "b.ts"], ["b.ts", "c.ts"]]],
+    ["a target inside a linked folder", [["a.ts", "d/b.ts"], ["d", "e"]]],
+    ["a cycle", [["a.ts", "b.ts"], ["b.ts", "a.ts"]]],
+    ["a folder that leads into itself", [["d", "d/b"]]],
+  ];
+  for (const [name, links] of forged) {
+    await assert.rejects(readBundle(await linked({ "a.ts": "1", "c.ts": "1" }, links)), code("bundle"), name);
+  }
+});
+
+test("readBundle accepts linked files and packages with the bytes of their target", async () => {
+  const out = await linked(
+    { "src/a.ts": "1", "src/b.ts": "1", "node_modules/p/i.ts": "2", "store/p/i.ts": "2", "node_modules/self/a.ts": "3", "a.ts": "3" },
+    [["src/a.ts", "src/b.ts"], ["node_modules/p", "store/p"], ["node_modules/self", "."]],
+  );
+  assert.equal((await readBundle(out)).source.size, 6);
+});
+
+// Design "Limits", "Paths in a bundle".
+const empty = sha256("");
+function withPaths(paths: Partial<Omit<SnapshotContents, "projectPath">>, projectPath = "."): BundleContents {
+  const input = contents();
+  input.source = { projectPath, files: [], links: [], unreadFiles: [], unreadFolders: [], ...paths };
+  input.receipt.inputs.projectPath = projectPath;
+  return input;
+}
+
+// The same path of `count` parts, made different by its first one.
+const deep = (first: string, count: number) => [first, ...Array.from({ length: count - 1 }, () => "a")].join("/");
+
+test("writeBundle and readBundle accept paths exactly at the limits and refuse one over", async () => {
+  // 250 links of 500 parts on each side, 125 unread files and 125 unread folders of 1,000 parts: 500,000.
+  const parts = {
+    links: Array.from({ length: 250 }, (_, i) => ({ path: deep(`l${i}`, 500), target: deep(`t${i}`, 500) })),
+    unreadFiles: Array.from({ length: 125 }, (_, i) => deep(`f${i}`, 1000)),
+    unreadFolders: Array.from({ length: 125 }, (_, i) => deep(`d${i}`, 1000)),
+  };
+  const long = "é".repeat(2048);
+  const at: [string, BundleContents][] = [
+    ["500,000 parts", withPaths(parts)],
+    ["4,096 bytes", withPaths({ unreadFiles: [long], unreadFolders: [`${long.slice(1)}/b`], links: [{ path: long, target: long }] })],
+    ["a projectPath of 100 parts", withPaths({}, deep("p", 100))],
+  ];
+  const one = { links: [{ path: "x", target: "." }] };
+  const over: [string, BundleContents][] = [
+    ["parts of an unread file", withPaths({ ...parts, unreadFiles: [...parts.unreadFiles, "x"] })],
+    ["parts of a link", withPaths({ ...parts, links: [...parts.links, ...one.links] })],
+    ["a long unread file", withPaths({ unreadFiles: [`${long}b`] })],
+    ["a long unread folder", withPaths({ unreadFolders: [`${long}b`] })],
+    ["a long link path", withPaths({ links: [{ path: `${long}b`, target: "x" }] })],
+    ["a long link target", withPaths({ links: [{ path: "x", target: `${long}b` }] })],
+    ["a projectPath of 101 parts", withPaths({}, deep("p", 101))],
+  ];
+  for (const [name, input] of at) {
+    const out = join(folder(), "run");
+    await writeBundle(out, input);
+    assert.equal((await readBundle(out)).links?.links.length, input.source!.links.length, name);
+  }
+  for (const [name, input] of over) {
+    const parent = folder();
+    await assert.rejects(writeBundle(join(parent, "run"), input), code("EVIDENCE_WRITE_FAILED"), name);
+    assert.deepEqual(listing(parent), [], name);
+  }
+  // The same paths in a bundle from another person.
+  for (const [name, input] of over) {
+    const { links, unreadFiles, unreadFolders, projectPath } = input.source!;
+    const out = await forged((receipt, saved) => {
+      receipt.inputs.projectPath = projectPath;
+      Object.assign(saved, { links, unreadFiles, unreadFolders });
+    });
+    await assert.rejects(readBundle(out), (error) => code("bundle")(error) && /limit/.test((error as Error).message), name);
+  }
+});
+
+// Writing 100,000 files takes minutes on a busy machine, so the count at the limit is checked without them.
+test("a bundle holds at most 100,000 saved files, and the writer and the listing stop there", async () => {
+  const files = Array.from({ length: 100_000 }, (_, i) => `f${i}`);
+  const none: Links = { schemaVersion: 1, links: [], unreadFiles: [], unreadFolders: [] };
+  assert.equal(pathsProblem(".", files, none), undefined);
+  assert.match(pathsProblem(".", [...files, "one"], none)!, /limit/);
+
+  const parent = folder();
+  const over = [...files, "one"].map((path) => ({ path, bytes: new Uint8Array(0), sha256: empty }));
+  await assert.rejects(writeBundle(join(parent, "run"), withPaths({ files: over })), code("EVIDENCE_WRITE_FAILED"));
+  assert.deepEqual(listing(parent), []);
+
+  const out = join(parent, "run");
+  await writeBundle(out, contents());
+  const count = (await filesBelow(out)).size;
+  assert.equal((await filesBelow(out, count)).size, count);
+  await assert.rejects(filesBelow(out, count - 1), code("bundle"));
 });

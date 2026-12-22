@@ -1,7 +1,9 @@
 // Writes and reads the proof bundle (design "Bundle"). A bundle is complete or does not exist.
 import { lstatSync, renameSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, opendir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { setImmediate as turn } from "node:timers/promises";
+import { linked } from "../frontend/links.ts";
 import { sha256 } from "../hash.ts";
 import { loadSchema, parseProjectJson } from "../json.ts";
 import { interrupted, isInterrupted, onInterrupt } from "../process.ts";
@@ -48,6 +50,13 @@ export class BundleError extends Error {
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 const SUFFIX = ".saved";
+// Design limits "Paths in a bundle", because each parent folder of each path is kept in memory.
+const MAX_FILES = 100_000;
+const MAX_PATH_BYTES = 4096;
+const MAX_PROJECT_PARTS = 100;
+const MAX_PARTS = 500_000;
+// Beside source/, a bundle has a few files for the run and at most nine for each of 100 targets.
+const MAX_BUNDLE_FILES = MAX_FILES + 1000;
 
 // Relative, with no empty, "." or ".." part: the same rule as "path" in the receipt schema.
 const safe = (path: unknown): boolean => typeof path === "string" && /^(?![\s\S]*(^|\/)\.{0,2}(\/|$))[^\0\n]*$/.test(path);
@@ -71,6 +80,24 @@ function checkSizes(sizes: number[], reasonCode: BundleError["reasonCode"]): voi
   }
 }
 
+// The writer and the reader count the paths before anything is built from them.
+export function pathsProblem(projectPath: string | undefined, files: string[], links: Links): string | undefined {
+  if (files.length > MAX_FILES) return "the saved files are over the limit";
+  const sides = links.links.flatMap(({ path, target }) => [path, target]);
+  let parts = 0;
+  for (const paths of [files, sides, links.unreadFiles, links.unreadFolders]) {
+    for (const path of paths) {
+      if (Buffer.byteLength(path) > MAX_PATH_BYTES) return "a path is over the length limit";
+      parts += path.split("/").length;
+      if (parts > MAX_PARTS) return "the parts of the paths are over the limit";
+    }
+  }
+  if (projectPath !== undefined && (Buffer.byteLength(projectPath) > MAX_PATH_BYTES || projectPath.split("/").length > MAX_PROJECT_PARTS)) {
+    return "projectPath is over the limit";
+  }
+  return undefined;
+}
+
 function layOut({ receipt, files, source }: BundleContents): { receipt: Receipt; entries: BundleContents["files"] } {
   const reserved = (path: string) => /^(receipt\.json$|links\.json$|source(\/|$))/.test(path);
   const entries = files.map(({ path, bytes }) => {
@@ -84,6 +111,8 @@ function layOut({ receipt, files, source }: BundleContents): { receipt: Receipt;
     entries.push({ path: "links.json", bytes: Buffer.from(`${JSON.stringify(links, null, 2)}\n`) });
     const { projectPath } = receipt.inputs;
     if (projectPath !== undefined && projectPath !== source.projectPath) throw new Error("projectPath is not the snapshot's");
+    const over = pathsProblem(source.projectPath, source.files.map(({ path }) => path), links);
+    if (over !== undefined) throw new BundleError("EVIDENCE_WRITE_FAILED", over);
     for (const { path, bytes, sha256: recorded } of source.files) {
       if (!safe(path)) throw new Error(`not a source path: ${JSON.stringify(path)}`);
       if (sha256(bytes) !== recorded) throw new Error(`the snapshot's hash of ${path} is not the hash of its bytes`);
@@ -158,17 +187,38 @@ export async function writeBundle(out: string, contents: BundleContents): Promis
   }
 }
 
+// A name that is not UTF-8 would read like another one, and hide behind it.
+const names = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+function decodeName(name: Buffer): string {
+  try {
+    return names.decode(name);
+  } catch {
+    throw new BundleError("bundle", `a name that is not UTF-8: ${JSON.stringify(name.toString())}`);
+  }
+}
+
 // The size of every file below the folder. A link, a pipe or a device is refused and never followed,
 // and so is a folder without a file, which no artifact names.
-async function filesBelow(folder: string, prefix = "", found = new Map<string, number>()): Promise<Map<string, number>> {
-  for (const entry of await readdir(join(folder, prefix), { withFileTypes: true })) {
-    const path = prefix + entry.name;
-    if (entry.isDirectory()) {
-      const before = found.size;
-      await filesBelow(folder, `${path}/`, found);
-      if (found.size === before) throw new BundleError("bundle", `a folder without a file: ${path}`);
-    } else if (entry.isFile()) found.set(path, (await lstat(join(folder, path))).size);
+// A folder is read entry by entry, so that the listing stops at the limit however many names there are.
+export async function filesBelow(
+  folder: string, max = MAX_BUNDLE_FILES, prefix = "", found = new Map<string, number>(),
+): Promise<Map<string, number>> {
+  const folders: string[] = [];
+  // The type of opendir does not know the "buffer" encoding, which gives each name as bytes.
+  for await (const entry of await opendir(join(folder, prefix), { encoding: "buffer" as BufferEncoding })) {
+    const path = prefix + decodeName(entry.name as unknown as Buffer);
+    if (found.has(path)) throw new BundleError("bundle", `a name found twice: ${path}`);
+    if (entry.isDirectory()) folders.push(path);
+    else if (entry.isFile()) found.set(path, (await lstat(join(folder, path))).size);
     else throw new BundleError("bundle", `not a file or folder: ${path}`);
+    // Every folder holds a file.
+    if (found.size + folders.length > max) throw new BundleError("bundle", "the files are over the limit");
+  }
+  // After the folder is closed, so that a deep tree does not keep one open for each level.
+  for (const path of folders) {
+    const before = found.size;
+    await filesBelow(folder, max, `${path}/`, found);
+    if (found.size === before) throw new BundleError("bundle", `a folder without a file: ${path}`);
   }
   return found;
 }
@@ -177,6 +227,27 @@ async function readSmall(path: string): Promise<Buffer> {
   const stats = await lstat(path);
   if (!stats.isFile() || stats.size > MAX_FILE_BYTES) throw new BundleError("bundle", `not a file within the size limit: ${path}`);
   return readFile(path);
+}
+
+// On a disk a link and its target have the same contents. A forged bundle could show the proof of one
+// file as that of another, so all saved files with one real path must have the same bytes.
+async function checkRealPaths(links: Links["links"], files: Map<string, Buffer>): Promise<void> {
+  const absolute = (path: string) => (path === "." ? "/" : `/${path}`);
+  const real = linked(links.map(({ path, target }) => [absolute(path), absolute(target)] as const));
+  // A target is a real path, and a real path leads through no link.
+  for (const { target } of links) {
+    if (real(absolute(target)) !== absolute(target)) throw new BundleError("bundle", `a target that leads through a link: ${target}`);
+  }
+  const first = new Map<string, Buffer>();
+  let count = 0;
+  for (const [path, bytes] of files) {
+    // A signal is handled from the event loop.
+    if (++count % 1000 === 0) await turn();
+    const at = real(absolute(path));
+    const other = first.get(at);
+    if (other === undefined) first.set(at, bytes);
+    else if (!other.equals(bytes)) throw new BundleError("bundle", `not the bytes of the file that it links to: ${path}`);
+  }
 }
 
 // The bundle can come from another person: nothing in it is used before every path and hash is checked.
@@ -206,6 +277,10 @@ export async function readBundle(folder: string): Promise<Bundle> {
       }
     }
     if (found.size > 0) throw new BundleError("bundle", `not listed in the receipt: ${[...found.keys()][0]}`);
+    const over = pathsProblem(receipt.inputs.projectPath, [...bundle.source.keys()],
+      bundle.links ?? { schemaVersion: 1, links: [], unreadFiles: [], unreadFolders: [] });
+    if (over !== undefined) throw new BundleError("bundle", over);
+    if (bundle.links) await checkRealPaths(bundle.links.links, bundle.source);
     return bundle;
   } catch (error) {
     if (error instanceof BundleError) throw error;

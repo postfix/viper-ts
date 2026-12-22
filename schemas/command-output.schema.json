@@ -1,11 +1,13 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Output of check-env and verify, and the error objects",
+  "title": "Output of check-env, verify and reproduce, and the error objects",
   "oneOf": [
     { "$ref": "#/definitions/report" },
     { "$ref": "#/definitions/notChecked" },
     { "$ref": "#/definitions/invalidArguments" },
-    { "$ref": "#/definitions/verify" }
+    { "$ref": "#/definitions/verify" },
+    { "$ref": "#/definitions/reproduce" },
+    { "$ref": "#/definitions/notRepeated" }
   ],
   "definitions": {
     "report": {
@@ -114,6 +116,37 @@
             }
           }
         }
+      }
+    },
+    "reproduce": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["result", "differences"],
+      "properties": {
+        "result": { "enum": ["match", "mismatch", "undecided"] },
+        "differences": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["target", "item"],
+            "properties": {
+              "target": { "type": ["integer", "null"], "minimum": 0 },
+              "item": {
+                "enum": ["bundle", "toolchain", "replay", "resource_limit", "program", "obligations", "status", "reasonCode", "receipt"]
+              }
+            }
+          }
+        }
+      }
+    },
+    "notRepeated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "reasonCode"],
+      "properties": {
+        "status": { "const": "TOOL_ERROR" },
+        "reasonCode": { "type": "string", "minLength": 1 }
       }
     },
     "status": { "enum": ["PROVED", "VIOLATION", "NOT_PROVED", "INCONCLUSIVE", "UNSUPPORTED", "INPUT_ERROR", "TOOL_ERROR"] }
