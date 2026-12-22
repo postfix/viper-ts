@@ -693,7 +693,7 @@ The precondition program is read differently. `assert.failed` or `application.pr
 *   A clause ID is its list and index, for example `ensures[0]`.
 *   A source position has `file`, `startByte`, `endByte`, `startUtf16` and `endUtf16`, all counted from 0 with the end excluded. For an obligation from a clause, also a division inside it, `file` is `contracts.json` and the position covers the clause's whole JSON string, including the quotes. For a division in the source, it covers the division expression. Byte offsets count from the start of the file, including a byte order mark. UTF-16 offsets are those of TypeScript, which does not count the mark. The span of a function goes from its first keyword, such as `export`, to its closing brace, without comments before it.
 *   A Viper position has `startLine`, `startColumn`, `endLine` and `endColumn`, counted from 1 with the end excluded.
-*   A hash over several files is the SHA-256 of a UTF-8 text with one line per file, `<sha256> <path>` followed by a line feed, sorted by the bytes of the path.
+*   A hash over several files is the SHA-256 of a UTF-8 text with one line per file, `<sha256> <path>` followed by a line feed, sorted by the bytes of the path. A path that contains a line feed would make this text ambiguous, so a project with such a file, folder or link that the compiler uses gives `INVALID_PROJECT`.
 
 #### Receipt
 
@@ -1106,7 +1106,7 @@ In `rules.json`, `syntax` is the operator for unary and binary operators and `nu
 | `doc/SPEC-DRAFT.md` | Modify | Apply the replacements listed under "Decisions", so the two documents agree. |
 | `doc/gobra-audit.md` | Create (M0) | For each reused part: commit, file, license, what is kept, what is rejected and which tests cover it. |
 | `doc/toolchain.md` | Create (M0) | How to install the pinned tools, get the replay image, allow user namespaces for Podman without root, and write the host configuration. |
-| `doc/support.md` | Create (M1) | Supported syntax, assumptions, known limits, how many `if` statements in a row were proved in the default time, and a warning that a bundle contains source code. |
+| `doc/support.md` | Create (M1) | Supported syntax, assumptions, known limits, how many `if` statements in a row were proved in the default time, and a warning that a bundle contains source code. Also says what a bundle reveals: the full content of every source file that was read, the names (not the contents) of other files in folders that the compiler listed, such as `.env`, and the names of folders above the project when the compiler found something there. |
 
 ### Order of work
 
