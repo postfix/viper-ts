@@ -1,0 +1,16 @@
+Viper-TS is licensed under the MIT license (see LICENSE), except for the files
+listed below.
+
+Files adapted from Gobra (https://github.com/viperproject/gobra), commit
+baa53cceb32035d0edf36bad9f132a92a16d8d06. They stay under the Mozilla Public
+License, version 2.0 (see runner/LICENSE), and keep their notices.
+
+  runner/src/main/scala/viperts/runner/SiliconRun.scala
+    from src/main/scala/viper/gobra/backend/Silicon.scala
+  semantics/bigint.vpr
+  tests/backend/fixtures/bigint-division.vpr
+    from src/main/scala/viper/gobra/translator/encodings/IntEncoding.scala
+
+The released runner JAR, viper-ts-runner.jar, also contains Silicon and Silver
+(Mozilla Public License 2.0, built unmodified from the runner/silicon
+submodule) and their library dependencies, each under its own license.

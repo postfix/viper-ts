@@ -207,12 +207,12 @@ Rules:
 The runner follows the pattern of Gobra's `backend/Silicon.scala`: create Silicon, initialize it, verify the program and stop it. It differs in these ways:
 
 *   It reads a `.vpr` file. The Silicon interface that Gobra uses accepts only an already parsed program, so the runner first calls Silver's `ViperAstProvider`, with plugins turned off, and then Silicon's `SiliconFrontendAPI`. Any `ParseError`, `TypecheckerError` or `ConsistencyError` from the first step gives `input_error`.
-*   It reports the names of the methods and functions it checked. A `Reporter` of its own collects them from Silver's `EntitySuccessMessage` and `EntityFailureMessage`. The decision step compares them with the expected list.
+*   It reports the names of the methods and functions it checked. Only members with a body are listed. Silicon also reports success for a method or function without a body, although it only assumes its postcondition, and for predicates. A `Reporter` of its own collects them from Silver's `EntitySuccessMessage` and `EntityFailureMessage`. The decision step compares them with the expected list.
 *   It returns each error with its type, reason and position in the `.vpr` file.
 *   It does not rely on Silicon's exit code. In a trial, a syntax error and a failed proof both returned 1.
 *   It classifies failures by error type; the first matching rule applies. Silicon also returns its own crashes and consistency errors as failures.
     *   There are no errors, or one is not a Silver `VerificationError`, a `TimeoutOccurred` or an out-of-memory error: `internal_error`. Gobra's version returns an empty list when the Z3 Java library is missing.
-    *   An out-of-memory error is present: `out_of_memory`. This is a `prover.interaction.failed` error whose message contains `(error "out of memory")`. In a trial, Z3 reached its memory limit with this message, while a killed Z3 gave another message with the same ID.
+    *   An out-of-memory error is present: `out_of_memory`. This is a `prover.interaction.failed` error, or an error for an exception that Silicon did not expect (`exceptional.error`), whose message contains `(error "out of memory")`. The second form appears at `assert false`, which ends every precondition program. Silicon ignores the answer to its saturation checks, so when Z3 runs out of memory there, the text is lost and the outcome is `internal_error`. In a trial, Z3 reached its memory limit with this message, while a killed Z3 gave another message with the same ID.
     *   A `TimeoutOccurred` is present: `timeout`.
     *   Otherwise: `verification_failure`.
 *   It turns off Silicon's log output before it starts, by setting the level of Logback's root logger to `OFF`. Called in this way, Silicon writes debug messages to standard output, which could reach the output limit.
@@ -455,12 +455,12 @@ For a false contract with 10 statements, the default reported the same error 1,0
 
 Targets run one after another. There is no limit for the whole run; a caller that needs one stops the process.
 
-**Interruption.** On SIGINT or SIGTERM, every command stops its child processes, removes the running container by name, deletes its temporary and staging folders, prints no JSON, writes no bundle, and exits with 130 or 143. This needs a main thread that is never blocked, so Viper-TS uses the asynchronous clients of TypeScript and Node. In a trial with TypeScript 7.1.2 and a large file, the synchronous client ignored SIGTERM until the analysis had finished. With the asynchronous client the handler ran at once, and no compiler process remained.
+**Interruption.** On SIGINT or SIGTERM, every command stops its child processes, removes the running container by name, deletes its temporary and staging folders, prints no JSON, writes no bundle, and exits with 130 or 143. Each cleanup step may take 10 seconds. After that the next one starts, so a step that hangs cannot keep the process alive. This needs a main thread that is never blocked, so Viper-TS uses the asynchronous clients of TypeScript and Node. In a trial with TypeScript 7.1.2 and a large file, the synchronous client ignored SIGTERM until the analysis had finished. With the asynchronous client the handler ran at once, and no compiler process remained.
 
 After SIGKILL Viper-TS cannot clean up, so two other rules limit what remains:
 
 *   The runner exits when its standard input closes, which happens when Viper-TS ends. In a trial, Java and Z3 were both gone within 2.5 seconds after their parent was killed.
-*   The replay container runs Node under `timeout` with 40 seconds, longer than the limit in the table. In a trial with Podman and a shorter limit, the container ended and was removed after its client was killed.
+*   The replay container runs Node under `timeout` with 40 seconds, 10 seconds longer than the limit in the table. `container.ts` takes the limit as an optional parameter, so that its tests do not depend on how fast the machine starts a container. The commands always use the limit in the table. In a trial with Podman and a shorter limit, the container ended and was removed after its client was killed.
 
 Only the temporary and staging folders can then remain.
 
@@ -606,7 +606,7 @@ Each tool is compared with `toolchain.lock.json`:
 |---|---|
 | Runner JAR, Z3 | The file |
 | TypeScript | Every file in the `typescript` package and its Linux x64 package |
-| Java | Every file in the Java folder. `javaPath` must be `<folder>/bin/java`, after links are resolved. The folder must contain the file `lib/modules`, which every Java 21 build has. Otherwise the state is `mismatch` and nothing is hashed, so that a script in `~/bin/java` does not cause the whole home folder to be read. A link inside the folder is not followed. It counts with the SHA-256 of the text `link:` followed by its target as written, because Java would run a library that an added link points to. The official build has 205 links, all to license files in the same folder. Anything that is not a file, folder or link, and a name with a line feed, gives a wrong hash. |
+| Java | Every file in the Java folder. `javaPath` must be `<folder>/bin/java`, after links are resolved; any other path gives `INVALID_HOST_CONFIG`. The folder must contain the file `lib/modules`, which every Java 21 build has. Without that file the state is `mismatch` and nothing is hashed, so that a script in `~/bin/java` does not cause the whole home folder to be read. A file name with a line feed, or one that is not valid UTF-8, gives `mismatch`. A link inside the folder is not followed. It counts with the SHA-256 of the text `link:` followed by its target as written, because Java would run a library that an added link points to. The official build has 205 links, all to license files in the same folder. Anything that is not a file, folder or link, and a name with a line feed, gives a wrong hash. |
 | Node | The program that runs Viper-TS |
 | Replay image | Not hashed by Viper-TS. The image is named by its registry digest for Linux x64, `docker.io/library/node@sha256:<digest>`, and started with `--pull=never`. |
 
@@ -697,14 +697,14 @@ The precondition program is read differently. `assert.failed` or `application.pr
 *   A clause ID is its list and index, for example `ensures[0]`.
 *   A source position has `file`, `startByte`, `endByte`, `startUtf16` and `endUtf16`, all counted from 0 with the end excluded. For an obligation from a clause, also a division inside it, `file` is `contracts.json` and the position covers the clause's whole JSON string, including the quotes. For a division in the source, it covers the division expression. Byte offsets count from the start of the file, including a byte order mark. UTF-16 offsets are those of TypeScript, which does not count the mark. The span of a function goes from its first keyword, such as `export`, to its closing brace, without comments before it.
 *   A Viper position has `startLine`, `startColumn`, `endLine` and `endColumn`, counted from 1 with the end excluded.
-*   A hash over several files is the SHA-256 of a UTF-8 text with one line per file, `<sha256> <path>` followed by a line feed, sorted by the bytes of the path. A path that contains a line feed would make this text ambiguous, so a project with such a file, folder or link that the compiler uses gives `INVALID_PROJECT`.
+*   A hash over several files is the SHA-256 of a UTF-8 text with one line per file, `<sha256> <path>` followed by a line feed, sorted by the bytes of the path. A path that contains a line feed would make this text ambiguous, so a project with such a file, folder or link that the compiler uses gives `INVALID_PROJECT`. The bundle of such a run has no `source/` and no `links.json`.
 
 #### Receipt
 
 One receipt per run, with these parts:
 
 *   `status`, `reasonCode`, `diagnostics` and `requestId` for the whole run, `scope` (`run` when the reason code has scope "run" in that run, otherwise `targets`), `inputs`, `toolchain` and `artifacts` as in §8, and `options` (`timeoutMs`; the project, contracts and witnesses are in the bundle itself).
-*   `targets`: one entry for each target in `contracts.json`, in the same order. Each has its own `target`, `status`, `reasonCode`, `diagnostics` (a list of `message` and `span`, a source position or `null`, in the same form as for the whole run), `claim`, `obligations`, `backend` (as in §8, plus `options`), `nonVacuity` and `replay`.
+*   `targets`: one entry for each target in `contracts.json`, in the same order. Each has its own `target`, `status`, `reasonCode`, `diagnostics` (a list of `message` and `span`, a source position or `null`, in the same form as for the whole run; for a file outside the project root, `span` is `null` and `message` names the file), `claim`, `obligations`, `backend` (as in §8, plus `options`), `nonVacuity` and `replay`.
 
 The §8 fields that need a definition in M1:
 
@@ -778,7 +778,7 @@ Unused §8 fields are left out, never filled with placeholder values. Which part
 
 `reasonCode` is `null` exactly when the status is `PROVED`.
 
-Targets are independent: each has its own Viper program and Silicon run, and a rejected target does not stop the others. Reason codes with scope "run" give every target the same status and reason. If such a failure comes after some targets have finished, for example `SOURCE_CHANGED`, their obligations and other results stay in the receipt as a record. When the format of `contracts.json` is wrong or was not checked yet, `targets` is empty. A contract file must list at least one target.
+Targets are independent: each has its own Viper program and Silicon run, and a rejected target does not stop the others. Reason codes with scope "run" give every target the same status and reason. If such a failure comes after some targets have finished, for example `SOURCE_CHANGED`, their obligations and other results stay in the receipt as a record. A target that had started but not finished keeps only its `target`, status, reason and diagnostics. When the format of `contracts.json` is wrong or was not checked yet, `targets` is empty. A contract file must list at least one target.
 
 | Status | Reason code | Scope | When |
 |---|---|---|---|
@@ -972,7 +972,7 @@ The receipt is compared field by field with a newly made one, so an edited preco
 | `tests/unit/project.test.ts` | Create (M1) | The span of a function with a comment before it, missing target, missing file, a file that `tsconfig.json` does not include, a match only inside another function, two matching targets, type error, each refused compiler option including `noCheck`, a `.cts`, `.js`, `.tsx` and `.d.ts` file, a missing `strict`, `target` and `module`, one error for each API call that is checked, a compiler that fails, a project with `noEmit`, a type error and a refused option in a project that is referenced directly and indirectly, missing `tsconfig.json`. |
 | `tests/unit/witness.test.ts` | Create (M1) | Candidate order, repeats, the 1,000 limit with eight parameters, a user witness that fails the preconditions, has the wrong length or type, or names an unknown target, and the Silicon fallback with a stand-in runner. |
 | `tests/helpers/stand-ins.ts` | Create (M1) | Stand-in tools for several test files. See "Stand-in tools". |
-| `tests/unit/cli.test.ts` | Create (M1) | Bad arguments, an unreadable contract file, an empty `targets` list, `--timeout-ms` outside its range, an existing `--out` directory, a source file that changes after the first target has finished (with a stand-in runner), printed output and exit codes. SIGTERM to a script that runs `verify` with a hanging stand-in compiler gives exit code 143 and leaves no process or temporary folder. |
+| `tests/unit/cli.test.ts` | Create (M0) | M0: `check-env` and invalid command lines as a program: output, exit codes, an unexpected error, and SIGTERM during a check. M1 adds: Bad arguments, an unreadable contract file, an empty `targets` list, `--timeout-ms` outside its range, an existing `--out` directory, a source file that changes after the first target has finished (with a stand-in runner), printed output and exit codes. SIGTERM to a script that runs `verify` with a hanging stand-in compiler gives exit code 143 and leaves no process or temporary folder. |
 | `tests/unit/subset.test.ts` | Create (M1) | One rejected example for each construct and check listed under "Scope", and accepted examples: one for each supported construct, one for a narrowed variable, and one for `const a = 1n, b = a;`. Includes 201 nested levels, a function without a body, `var`, `using`, unary `+`, a variable used before its declaration (also `const x = x` in an inner block), assignment to a `const`, and the rejected neighbors under "Rule coverage". |
 | `tests/unit/emit.test.ts` | Create (M1) | Same input gives the same bytes; reserved words; function names with other characters; `!(a && b)`, `(a \|\| b) && c` and `(a === b) === c`; shadowing; early return; obligation positions without the outermost parentheses. |
 | `tests/unit/evaluate.test.ts` | Create (M1) | Compares the evaluator with Node for each operator and sign combination. Includes a clause that goes over the size limit. |
