@@ -28,8 +28,8 @@
       "additionalProperties": false,
       "required": ["commit", "toolchain", "runs", "corpus"],
       "properties": {
-        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
-        "toolchain": { "type": "object", "additionalProperties": { "type": ["string", "object"] } },
+        "commit": { "description": "Of this repository, whose object names are SHA-256", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+        "toolchain": { "type": "object", "additionalProperties": { "anyOf": [{ "type": "string" }, { "type": "object" }] } },
         "runs": {
           "type": "array",
           "items": {
