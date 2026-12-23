@@ -22,7 +22,7 @@ A user can prove contracts of functions that use the TypeScript type `number`, w
 | Code | Status and reason |
 |---|---|
 | `x % y` on numbers | `UNSUPPORTED_TYPE` |
-| An operator with one `number` and one `bigint` or `boolean`, such as `x + 1n` or `x < 5n` | `UNSUPPORTED_TYPE` |
+| An operator with one `number` and one `bigint` or `boolean`, such as `x < 5n` | `UNSUPPORTED_TYPE`, unless the compiler reports the mix first, see below |
 | A `number` as a condition, or as an operand of `!`, `&&` or `\|\|` | `UNSUPPORTED_TYPE` |
 | `**`, unary `+`, `++`, `--`, `+=` and the other compound assignments, `==`, `!=`, bitwise operators | `UNSUPPORTED_SYNTAX` |
 | `Object.is`, `Number.isNaN` and the other members of `Number`, `Math`, `parseFloat`, and all other calls | `UNSUPPORTED_SYNTAX` |
@@ -30,6 +30,8 @@ A user can prove contracts of functions that use the TypeScript type `number`, w
 | Literal types such as `0 \| 1`, unions, optional parameters | `UNSUPPORTED_TYPE` |
 
 In a clause each of these gives `INVALID_CONTRACT`, as in M1.
+
+TypeScript itself refuses most mixes in a function: `+`, `-`, `*`, `/`, `%`, `===` and `!==` between `number` and `bigint`, and these and the four comparisons between `number` and `boolean` (TS2365, TS2363, TS2367). `verify` then ends the whole run with `INPUT_ERROR` / `TYPE_ERROR`, as M1 does for every type error. Only `<`, `<=`, `>` and `>=` between `number` and `bigint` pass the compiler. The check in `subset.ts` still refuses every mix, as a second barrier. The compiler does not check the types of a clause.
 
 ## Decisions
 
@@ -100,13 +102,13 @@ Domain functions are not in `members`, because Silicon does not report them as c
 
 Two comparisons are false when an operand is NaN, so `x <= y` is not `!(x > y)`. The forms `<=` and `>=` therefore have their own functions.
 
-**Types and names.** `number` is `JSNumber` in parameters, results and locals. Names (`v0_x`, `c0_x`, `r_result`), statements and `old` are as in M1. `{0}` of `literal-number` is the 64 bits as a decimal integer from 0 to 18446744073709551615. `emit.ts` throws a `TypeError` for an integer outside this range, because `int2bv` would silently drop the higher bits.
+**Types and names.** `number` is `JSNumber` in parameters, results and locals. Names (`v0_x`, `c0_x`, `r_result`), statements and `old` are as in M1. `{0}` of `literal-number` is the 64 bits as a decimal integer from 0 to 18446744073709551615. The exported function `numberLiteral(bits: bigint): string` in `emit.ts` returns this text. It throws a `TypeError` for an integer outside this range, because `int2bv` would silently drop the higher bits.
 
-**Selecting a rule.** `ruleFor(syntax, operandTypes, resultType)` returns the one rule whose `syntax` is equal and that has a signature with exactly these types. `subset.ts`, `lower.ts` and `emit.ts` all select this way. The code names no rule ID to find a rule. In `subset.ts`:
+**Selecting a rule.** `ruleFor(syntax, operandTypes, resultType?)` in `lower.ts` returns the one rule whose `syntax` is equal and that has a signature with exactly these operand types, together with that signature. The signature gives the type of the expression. `resultType` is given only for a literal, because the literal rules differ only in their result; it must then be equal too. When nothing fits, `ruleFor` returns `undefined`, and `lower.ts` and `emit.ts` throw a `TypeError`. `subset.ts`, `lower.ts` and `emit.ts` all call this function. The code names no rule ID to find a rule. In `subset.ts`:
 
 1.  If no rule has this syntax with this number of operands, the reason is `UNSUPPORTED_SYNTAX`, before the operands are read, as in M1.
 2.  The operands are checked. If one was rejected, nothing more is reported.
-3.  If no signature fits, the reason is `UNSUPPORTED_TYPE`. The message starts with the ID of the first rule with this syntax, as in M1, for example `less does not accept bigint and number`.
+3.  If no signature fits, the reason is `UNSUPPORTED_TYPE`. The message starts with the ID of the first rule in `rules.json` with this syntax and this number of operands, as in M1, for example `less does not accept bigint and number` or `subtract does not accept number and bigint`.
 4.  The ID of the selected rule goes into `features`.
 
 **Example.** `return x < 0 ? -x : x` with the clause `x !== x || result >= 0` gives, after the prelude:
@@ -125,24 +127,24 @@ method m_abs(v0_x: JSNumber) returns (r_result: JSNumber)
 
 Dividing numbers never throws, so `divide-number` gives no obligation. `source_division` and `contract_division` exist only for `/` and `%` on `bigint`. A clause over numbers has a value for every input.
 
-M1 moves the start of a position to the left operand for `+`, `-`, `*`, `<`, `<=`, `>` and `>=`. This now needs both conditions: the operator is one of these, and the rule's Viper text starts with `({0} `. The second condition is false for every number rule.
+M1 moves the start of a position to the left operand for `+`, `-`, `*`, `<`, `<=`, `>` and `>=`. This now needs both conditions: the operator is one of these, and the rule's Viper text starts with `({0} `. The second condition is false for every number rule with one of these operators.
 
-In a trial, 174 nested shapes and 1,698 deeper ones with number forms gave no error at a wrong position. Without the second condition, 136 of 372 were wrong. These runs had the SMT text of the domain functions blanked. With the real meaning, 102 of the 174 finished without a wrong position; the other 72 were in runs that ended at 60 seconds.
+In a trial, 174 nested shapes and 1,698 deeper ones with number forms gave no error at a wrong position. Without the second condition, 136 of 372 were wrong. These runs had the interpretations of the domains and functions blanked, as `proof.test.ts` does. With the real meaning, 102 of the 174 finished without a wrong position; the other 72 were in runs that ended at 60 seconds.
 
 ### Literals
 
-A new module, `src/frontend/number-literal.ts`, judges a literal from its source text. TypeScript itself already refuses `010`, `08`, `1_`, `0x` and similar text with a syntax error. These checks run in this order. The reason is `UNSUPPORTED_SYNTAX` in a function and `INVALID_CONTRACT` in a clause.
+A new module, `src/frontend/number-literal.ts`, judges a literal from its source text. TypeScript itself already refuses `010`, `08`, `1_`, `0x` and similar text with a syntax error. These checks run in this order. A literal is accepted only when it passes all three; passing one check only leads to the next. The reason is `UNSUPPORTED_SYNTAX` in a function and `INVALID_CONTRACT` in a clause.
 
 1.  **Length.** More than 10,000 UTF-16 units is refused, from the positions alone.
 2.  **One value.** ECMAScript 2026 (7.1.4.1.3 and 12.9.3.3) lets an engine choose between two results when a decimal literal has more than 20 significant digits. The literal is refused only when the two results differ:
-    1.  Remove every `_`. Text that starts with `0x`, `0o` or `0b`, in either case, is accepted.
+    1.  Remove every `_`. Text that starts with `0x`, `0o` or `0b`, in either case, passes check 2.
     2.  Join the digits before and after the point, without the exponent. Remove leading zeros.
-    3.  If no digit after the 20th is other than `0`, accept.
-    4.  `p` is the integer of the first 20 digits. `s` is the exponent, minus the number of digits after the point, plus the number of joined digits minus 20. Both are computed as `bigint`.
-    5.  Accept when `Number(p + "e" + s)` and `Number((p + 1) + "e" + s)` have the same bits. Otherwise refuse, with a message that asks for at most 20 significant digits.
-3.  **Not printed as a name.** In a function body, a literal is refused when its text contains `_`, its value is Infinity, and the compile target is missing or below ES2021 (`(target ?? 0) < 8` in the compiler's enum). The options are those of the project that compiles the file. TypeScript 7.1.2 then prints the name `Infinity` instead of the literal, and a parameter with that name would change the result. A clause is not compiled, so it needs no such check.
+    3.  If no digit after the 20th is other than `0`, the literal passes check 2.
+    4.  `p` is the integer of the first 20 digits. `s` is the exponent, minus the number of digits after the point, plus the number of digits left after step 2, minus 20. Both are computed as `bigint`.
+    5.  The literal passes check 2 when `Number(p + "e" + s)` and `Number((p + 1) + "e" + s)` have the same bits. Otherwise it is refused, with a message that asks for at most 20 significant digits.
+3.  **Not printed as a name.** In a function body, a literal of any form, also hexadecimal, octal or binary, is refused when its text contains `_`, its value is Infinity, and the compile target is missing or below ES2021 (`(target ?? 0) < 8` in the compiler's enum). The options are those of the project that compiles the file. TypeScript 7.1.2 then prints the name `Infinity` instead of the literal, and a parameter with that name would change the result. A clause is not compiled, so it needs no such check.
 
-The value is `Number(text without "_")`. `lower.ts` compares its bits with those of `Number(node.text)`, the compiler's value. A difference throws a `TypeError`, which gives `INTERNAL_ERROR`. In a trial, 408 literals under 36 configurations had no difference, and rule 3 predicted every printed name.
+The value is `Number(text without "_")`. `lower.ts` compares its bits with those of `Number(node.text)`, the compiler's value. A difference throws a `TypeError`, which gives `INTERNAL_ERROR`. In a trial, 408 literals under 36 configurations had no difference, and check 3 predicted every printed name.
 
 A minus is not part of a literal. `-0` is `negate-number` on the literal `0`.
 
@@ -158,7 +160,7 @@ These texts are test cases:
 | `3.14159265358979323846264338327950288` | `2.47032822920623272082e-324` |
 | `0.1000000000000000055511151231257827021181583404541015625` | `2.2250738585072011360574e-308` |
 | `1.79769313486231580801e308` (Infinity), `1.79769313486231580781e308` | `9_007_199_254_740_993.000_01` |
-| `2.4703282292062327209e-324`, `2.47032822920623272091e-324` | |
+| `2.4703282292062327209e-324`, `2.47032822920623272091e-324` | `0.0100000000000000011102e2`, whose leading zeros do not count |
 | `123456789012345678901e400`, `99999999999999999999.9` | |
 
 ### A crash of the compiler
@@ -169,6 +171,7 @@ These texts are test cases:
 *   **Files.** `crashesCompiler(text)` in the new `src/frontend/precheck.ts` reads the tokens that start in the first 24 UTF-16 units, without a byte order mark, with the scanner of the `typescript` package. It returns true when a number literal among them has the property above. `project.ts` asks it before `getSourceFile` of a target's file, and `subset.ts` before it resolves the declaration of an alias.
     *   Target file: `UNSUPPORTED_SYNTAX`, for this target only, with a message to put a comment in front of the literal.
     *   Alias file: `UNSUPPORTED_TYPE` at the use of the alias.
+*   **Compiled JavaScript.** Before replay, `addedByCompiler` in `replay.ts` gives the emitted JavaScript to the compiler. Without type annotations a literal stands nearer to the start than in the source: `function g(a: number = 1e20)` passes the check above, but `function g(a = 1e20)` crashes. In the text for the compiler, `addedByCompiler` therefore first removes the match of `/^#!.*/`, which would be a syntax error behind spaces, and then puts 24 spaces in front. The module that Node runs, and its hash, do not change. In a trial with the pinned compiler, the file above and a file that starts with `#!` were both read this way.
 
 The number 24 is the longest text that was seen. That it is the greatest possible is not proved. A regular expression such as `/1e20/` in the first 24 units can be refused without need.
 
@@ -261,6 +264,11 @@ One clause that runs out of time hides the results of all other clauses of the t
 
 A clause is at most 10,000 units long, so its literals are too. All other limits are those of M1.
 
+Two limits of M1 were measured again with numbers, as Viper programs in the forms above, through the pinned runner with `smt.relevancy=0`, 60 s and a load average of 78 to 104 on 32 cores:
+
+*   **`if` statements in a row.** With `if (x > 7) { r = r + 1; }`, each with another number, `x` from 0 to 1000 and the claim `result >= 0`, 10 took 13 to 19 s, 12 took 22 to 24 s, 14 took 52 s and 16 took 50 s. 20 and 40 ran out of time. With `r = x` in the branch, 325 were proved in 8 s.
+*   **200 nested levels.** No program crashed. 200 unary minuses, 200 conditional expressions, and a mixture were proved in 7 to 15 s, and a false claim about the first two was rejected. 200 nested additions or multiplications ran out of time.
+
 ## Changes to the M1 text
 
 The last unit makes these changes. Line numbers are those of commit 35ccd50. Only the quoted part of a line changes.
@@ -270,6 +278,7 @@ The last unit makes these changes. Line numbers are those of commit 35ccd50. Onl
 *   Line 170: “(M2) becomes a 64-bit floating-point value in Z3.” becomes “becomes a 64-bit floating-point value in Z3, as `doc/viper-ts-m2-design.md` describes.”
 *   Line 196: “The tool never switches the encoding or the solver mode on its own.” becomes “The encoding is always the same. One solver option depends on whether the program contains the type `number`. It never depends on a result.”
 *   Line 264: “All special values match Node.” becomes “All special values match Node. Every number case of the corpus has its expected result.”
+*   Line 281: “about 300 in a row were proved in the default time.” becomes “about 300 in a row on `bigint` were proved in the default time. For `number` see `doc/support.md`.”
 *   Line 377: “M2 to M6 each need their own design after M1 is finished” becomes “The design of M2 is `doc/viper-ts-m2-design.md`; it changes some rules below. M3 to M6 each need their own design”
 *   Line 383: “must have exactly the type `bigint` or `boolean`.” becomes “must have exactly the type `bigint`, `boolean` or `number`.”
 *   Line 385: “M1 rejects them with `UNSUPPORTED_TYPE`.” becomes “Viper-TS rejects them, and the same on `number`, with `UNSUPPORTED_TYPE`.”
@@ -286,15 +295,18 @@ The last unit makes these changes. Line numbers are those of commit 35ccd50. Onl
 *   Line 708: “When the clause's own operator is `+`, `-`, `*`, `<`, `<=`, `>` or `>=`,” becomes “When the clause's own operator is `+`, `-`, `*`, `<`, `<=`, `>` or `>=` on `bigint`,”
 *   Line 736: “`m1`, and the IDs” becomes “`m2` (`m1` in bundles of version 0.1.0), and the IDs”
 *   Line 738: “(the Viper-TS translator and rules,” becomes “(the Viper-TS translator and rules, with the conversion of number literals and the meaning of `semantics/number.vpr`; Z3's floating-point theory; Node's number arithmetic;”
+*   Line 751: “`"profile": "m1",`” becomes “`"profile": "m2",`”
 *   Line 805: “A type is not `bigint` or `boolean`,” becomes “A type is not `bigint`, `boolean` or `number`,”
 *   Line 858: “`{"ready": true, "profile": "m1",” becomes “`{"ready": true, "profile": "m2",”
 *   Line 966: “The program never contains `assume`, `inhale`, a domain,” becomes “Except for the unchanged text of `semantics/number.vpr`, the program never contains a domain. It never contains `assume`, `inhale`,”
 *   Line 969: “as `bigint` or `boolean`.” becomes “as `bigint`, `boolean` or `number`.”
+*   Line 1005: “Compares every expression rule in `rules.json` with Node.” becomes “Compares every expression rule in `rules.json` without `number` with Node. The others are in `number-values.test.ts`.”
 *   Line 1011: “and optionally `args` (extra command options)” becomes “and optionally `categories` (such as `floating-point`), `args` (extra command options)”
 *   Line 1014: “The M1 corpus has these 47 cases.” becomes “The M1 corpus has these 47 cases. The cases of M2 are in its design.”
 *   Line 1065: “Parameter and result are `number`” becomes “Parameter and result are `number`, and the literal stays `0n`”
-*   Line 1098: “The expected reason is `UNSUPPORTED_TYPE` for `not`, `and`, `or` and `conditional`,” becomes “The expected reason is `UNSUPPORTED_TYPE` for `not`, `and`, `or`, `conditional`, `literal-bigint`, `less`, `less-equal`, `greater` and `greater-equal`,”
+*   Line 1098: “The expected reason is `UNSUPPORTED_TYPE` for `not`, `and`, `or` and `conditional`, and `UNSUPPORTED_SYNTAX` for the others.” becomes “For the rules in the table below, the expected reason is `UNSUPPORTED_TYPE` for `not`, `and`, `or`, `conditional`, `literal-bigint`, `less`, `less-equal`, `greater` and `greater-equal`, and `UNSUPPORTED_SYNTAX` for the others. The rules of `number`, with their reasons, are in the M2 design.”
 *   Line 1100: “The operator and the number of operands select the rule.” becomes “The operator and the types of the operands select the rule.”
+*   Line 1160: “`rule-values.test.ts` fills every expression rule with concrete values:” becomes “`number-values.test.ts` covers the rules with `number`, as the M2 design says. `rule-values.test.ts` fills every other expression rule with concrete values:”
 
 ### `doc/support.md`
 
@@ -313,8 +325,10 @@ The last unit makes these changes. Line numbers are those of commit 35ccd50. Onl
 *   Line 163: “`number`, strings, objects, arrays, unions, literal types” becomes “Strings, objects, arrays, unions, literal types”, and in the same line “Keep the target to `bigint` and `boolean`.” becomes “Keep the target to `number`, `bigint` and `boolean`.”
 *   Line 170: “`!x` or `x && y` on a `bigint`” becomes “`!x` or `x && y` on a `bigint` or `number`”
 *   Line 171: “`**`, bitwise operators, unary `+`” becomes “`**`, bitwise operators, unary `+`, `%` on numbers, `Math`, `Number.isNaN`, `Object.is`”, and in the same line “Write it with `*`, or leave it out.” becomes “Write it with `*`, or see "Numbers".”
+*   Line 186: “about 300, depending on the contract and the computer” becomes “about 300 on `bigint`, about 15 that each calculate with a `number`, depending on the contract and the computer”
 *   Line 196: “`bigint` literal in a target” becomes “`bigint` or `number` literal in a target”
 *   Line 203: “Value while a clause is evaluated on an input” becomes “`bigint` value while a clause is evaluated on an input”
+*   Line 226: “**More than about 300 `if` statements in a row** can run out of time.” becomes “**More than about 300 `if` statements in a row**, or about 15 that each calculate with a `number`, can run out of time.”
 *   Line 227: “**Multiplication or division of two variables**” becomes “**Multiplication or division of two `bigint` variables**”
 
 After line 116 and its new paragraph comes this new section:
@@ -343,7 +357,7 @@ After line 116 and its new paragraph comes this new section:
 >
 > #### Slow contracts
 >
-> Proofs about numbers take longer than about `bigint`. These worked in the default time: maximum, limits (clamp), absolute value, the average of two numbers with fixed bounds, and branches with fixed bounds. These did not: `x + y === y + x`, `x <= y` implies `x + z <= y + z`, percentages with a maximum discount, and interpolation.
+> Proofs about numbers take longer than about `bigint`. These worked in the default time: maximum, limits (clamp), absolute value, the average of two numbers with fixed bounds, and branches with fixed bounds. These did not: `x + y === y + x`, `x <= y` implies `x + z <= y + z`, percentages with a maximum discount, interpolation, and long chains of additions or multiplications, such as 200 in one expression.
 >
 > - Give each number fixed bounds in `requires`, for example `x >= 0 && x <= 1000000`.
 > - One slow clause hides the results of the others. Check it alone, with a contract file of its own. One contract file cannot name a function twice.
@@ -361,7 +375,8 @@ After line 116 and its new paragraph comes this new section:
 
 *   Line 8: “says what M1 supports” becomes “says what M2 supports”
 *   Line 58: “The commands are part of milestone M1.” becomes “The commands came with milestone M1. Milestone M2 added `number`.”
-*   Line 130: “- [ ] Qualify native binary64” becomes “- [x] Qualify native binary64”
+
+The roadmap item in line 130, "Qualify native binary64", stays open, like the item for Boolean and BigInt, because line 8 claims no qualified proof backend.
 
 ## Files
 
@@ -372,9 +387,10 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 | `src/values.ts` | Create | 1 | The one definition of `VALUE_TYPES` (`bigint`, `boolean`, `number`), `ValueType` and `Value`, and `numberBits`, `numberText`, `numberOf`, `nextLower` and `nextHigher`, with one NaN. It imports nothing, so code that runs before the tool check can use it. |
 | `src/frontend/number-literal.ts` | Create | 1 | The checks and the value under "Literals". |
 | `src/frontend/precheck.ts` | Create | 1 | `crashesCompiler`. |
-| `src/frontend/subset.ts` | Modify | 1 | `number` in written types, number literals, rule selection by types, the check before an alias is resolved. Re-exports `ValueType`. The type message becomes `the type must be bigint, boolean or number, or an alias of one`. `checkFunction` gets a last parameter with the fields `readable` and `printsSeparatedLiterals` of `ProjectTarget`. Until unit 6 it also has the optional field `types`, the accepted types, which defaults to `bigint` and `boolean`. |
-| `src/frontend/contracts.ts` | Modify | 1 | The 24 spaces, and every clause type other than `boolean` refused. |
+| `src/frontend/subset.ts` | Modify | 1, then 6 | `number` in written types, number literals, rule selection by types, the check before an alias is resolved. Re-exports `ValueType`. The type message becomes `the type must be bigint, boolean or number, or an alias of one`. `checkFunction` gets a last parameter with the fields `readable` and `printsSeparatedLiterals` of `ProjectTarget`. Until unit 6 it also has the optional field `types`, the accepted types, which defaults to `bigint` and `boolean`. It holds for written types and for literals: without `number` in it, a number literal is `UNSUPPORTED_SYNTAX` and has no type, as in M1. Unit 6 removes the field. |
+| `src/frontend/contracts.ts` | Modify | 1, then 6 | The 24 spaces, and every clause type other than `boolean` refused. Until unit 6 `checkClauses` has the same optional field `types` in a last parameter, with the same default and meaning. |
 | `src/frontend/project.ts` | Modify | 1 | The check before `getSourceFile`. `ProjectTarget` gets `readable(path)`, false for a file that would crash the compiler, and `printsSeparatedLiterals`, true when the target is missing or below ES2021. |
+| `src/evidence/replay.ts` | Modify | 1 | The 24 spaces, and no `#!` line, in the text that `addedByCompiler` gives to the compiler. |
 | `src/lower/ir.ts` | Modify | 1 | A literal's value can be a JavaScript number. |
 | `src/lower/lower.ts` | Modify | 1 | `ruleFor` by types, number literals, the comparison with the compiler's value. |
 | `src/silver/emit.ts` | Modify | 1, then 2 | Unit 1: the new `ruleFor`, and `usesNumber`, always `false`. Unit 2: `JSNumber`, the prelude, `usesNumber`, the bits of a literal, the two conditions under "Obligations and positions". |
@@ -400,7 +416,7 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 | `package.json`, `package-lock.json` | Modify | 6 | Version 0.2.0. |
 | `doc/viper-ts-design.md`, `doc/support.md`, `README.md` | Modify | 6 | The changes above. |
 
-`src/cli.ts`, `src/verify.ts`, `src/reproduce.ts`, `src/json.ts`, `src/evidence/bundle.ts`, `src/evidence/replay.ts`, `src/silver/obligations.ts`, the runner in Scala, `semantics/bigint.vpr`, `toolchain.lock.json` and the other schemas do not change.
+`src/cli.ts`, `src/verify.ts`, `src/reproduce.ts`, `src/json.ts`, `src/evidence/bundle.ts`, `src/silver/obligations.ts`, the runner in Scala, `semantics/bigint.vpr`, `toolchain.lock.json` and the other schemas do not change.
 
 ## Tests
 
@@ -408,15 +424,17 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 
 | File | Action | Unit | What |
 |---|---|---|---|
-| `tests/unit/m1-programs.test.ts`, `tests/unit/fixtures/m1-programs.json` | Create | 1 | The SHA-256 of the main program, the precondition program and the obligation list of each function in `examples.ts` and of each M1 corpus target that reaches the emitter. The hashes are made with the code of commit 35ccd50, before any other change. The test never writes them. |
+| `tests/unit/m1-programs.test.ts`, `tests/unit/fixtures/m1-programs.json` | Create | 1 | The SHA-256 of the main program, the precondition program and the obligation list of each function in `examples.ts` and of each M1 corpus target that reaches the emitter. The hashes are made with the code of commit 35ccd50, before any other change. The key is the symbol of the example, or the corpus case ID and the symbol of the target. The test goes through the entries of `m1-programs.json` only, and fails when an example, a case or a target of an entry is missing. Examples and cases without an entry are ignored, so units 2 and 5 can add some. The test never writes the file. |
 | `tests/unit/values.test.ts` | Create | 1 | Bits and text of each special value, one NaN, neighbors at 0, `-0`, the greatest finite number, both infinities and the border of the subnormals. The schema pattern accepts the values in "Values" and refuses `7ff8000000000001`, `7ff0000000000001`, `fff8000000000000`, uppercase and 15 digits. |
-| `tests/unit/number-literal.test.ts` | Create | 1 | The table under "Literals"; decimal, hexadecimal, octal, binary, exponent and separator forms against `eval` in Node; 10,000 and 10,001 units; rule 3 with a missing target, ES2020, ES2021 and ES2022. |
+| `tests/unit/number-literal.test.ts` | Create | 1 | The table under "Literals"; decimal, hexadecimal, octal, binary, exponent and separator forms against `eval` in Node; 10,000 and 10,001 units; check 3 with `1_0e400` and with `0xF_F` followed by 300 times `f`: refused with a missing target and ES2020, accepted with ES2021 and ES2022. Without the `_`, both are accepted with each target. |
 | `tests/unit/number-prelude.test.ts` | Create | 1 | `number.vpr` has two domains, each with an interpretation; twelve functions, each with an interpretation; and no `axiom` or other line. The functions named in `rules.json` and the two of the literal form are exactly these twelve. |
-| `tests/unit/subset.test.ts` | Modify | 1 | The coverage table and neighbors below, each refused form under "Goal and scope", an alias of `number`, an alias from a file that starts with a long literal. M1's cases for `number` change as listed below this table. |
-| `tests/unit/contracts.test.ts` | Modify | 1 | `.5 < x`, `x<1e5`, `x < 1e20`, `1e21 + 1e21 > x` are read; a clause of type `number` is refused; `x === 1` with a `bigint` is refused; `#!` is refused; 10,000 units still pass. |
+| `tests/unit/subset.test.ts` | Modify | 1, then 6 | The coverage table and neighbors below, each refused form under "Goal and scope", an alias of `number`, an alias from a file that starts with a long literal. M1's cases for `number` change as listed below this table. Unit 1 passes all types, and one more case shows that without `types` a number parameter and a number literal are refused. Unit 6 removes that case and `types`. |
+| `tests/unit/contracts.test.ts` | Modify | 1, then 6 | `.5 < x`, `x<1e5`, `x < 1e20`, `1e21 + 1e21 > x` are read; a clause of type `number` is refused; `x === 1` with a `bigint` is refused; `#!` is refused; 10,000 units still pass. Unit 1 passes all types, and one more case shows that without `types` the clause `1 < 2` is refused. Unit 6 removes that case and `types`. |
 | `tests/unit/project.test.ts` | Modify | 1 | A target file that starts with `const MAX=1e18;` ends only its target. `printsSeparatedLiterals` follows the referenced project that compiles the file. |
-| `tests/unit/lower.test.ts`, `tests/unit/fixtures/lowered.ts` | Modify | 1 | One case for each number rule; mixed operands throw. `lowered.ts` passes all types to `checkFunction`. |
-| `tests/unit/emit.test.ts`, `tests/unit/fixtures/examples.ts` | Modify | 2 | Number examples for each rule and statement; the program above; the positions below; the prelude is there exactly when `usesNumber` is true, for both programs, and is equal to the file. After it is removed, no program contains `domain` or `axiom`. No `==` or `!=` has a number operand. Bits of -1 and 2^64 throw. |
+| `tests/unit/replay.test.ts` | Modify | 1 | A file that starts with `function g(a: number = 1e20): number { return a; }`, followed by an exported function on `bigint`, can be replayed. So can a file that starts with `#!/usr/bin/env node`. |
+| `tests/unit/lower.test.ts` | Modify | 1 | One case for each number rule; mixed operands throw. |
+| `tests/unit/fixtures/lowered.ts` | Modify | 1, then 6 | Unit 1: passes all types to `checkFunction` and `checkClauses`. Unit 6: no longer passes `types`. |
+| `tests/unit/emit.test.ts`, `tests/unit/fixtures/examples.ts` | Modify | 2 | Number examples for each rule and statement, added only at the end of `SOURCE` and of `EXAMPLES`, because the hashed obligations contain positions in `SOURCE`; the program above; the positions below; the prelude is there exactly when `usesNumber` is true, for both programs, and is equal to the file. After it is removed, no program contains `domain` or `axiom`. No `==` or `!=` has a number operand. `numberLiteral`, called directly, accepts 0 and 2^64 - 1 and throws for -1 and 2^64. |
 | `tests/unit/evaluate.test.ts` | Modify | 3 | Each operator on all pairs of the 19 values below against Node, with `Object.is`. |
 | `tests/unit/witness.test.ts` | Modify | 3 | The exact lists for no literal, `5`, `-0` and `1e400`; a function with a `bigint` and a `number`; `0` and `-0` both kept. |
 | `tests/unit/model.test.ts` | Modify | 3 | Each row of the counterexample table; `E` = 2047, `M` = 2^52, both 0, and a decimal text are refused. |
@@ -424,7 +442,7 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 | `tests/unit/value-types.test.ts` | Create | 6 | For each of `VALUE_TYPES`: an emitter name, an evaluated literal and variable, candidates, a counterexample text that is read, and a value that returns unchanged through `harness.mjs` with a module that returns its argument. A type without one of these fails the test. |
 | `tests/unit/verify.test.ts` | Modify | 6 | The runner gets `usesNumber` true for a number program and false for others, separately for the precondition program. |
 
-In `subset.test.ts`, `return 1;` moves from the refused syntax to the refused types, and `number parameter` leaves the refused types. The test that lists every rejected location no longer has `1` in its list. The neighbors `return 5;`, `x < 5`, `x <= 5`, `x > 5` and `x >= 5` on `bigint` now give `UNSUPPORTED_TYPE`.
+In `subset.test.ts`, `return 1;` moves from the refused syntax to the refused types, and `number parameter` leaves the refused types. The test that lists every rejected location no longer has `1` in its list. The neighbors `return 5;`, `x < 5`, `x <= 5`, `x > 5` and `x >= 5` on `bigint` now give `UNSUPPORTED_TYPE`. The test "the first check in the order gives the reason, and every location is returned" uses `x: number` for its third rejection; the parameter becomes `x: string`.
 
 The measured positions for `emit.test.ts`, with number parameters `x`, `y`, `z` as `v0` to `v2` and the boolean `p` as `v5`:
 
@@ -467,8 +485,10 @@ All of these belong to unit 2, except `runner.test.ts` (unit 1).
     *   **Parameters:** each rule with the two parameters `a` and `b`, fixed by exact claims in `requires`, for the pairs (`0.1`, `0.2`), (`0`, `-0`), (NaN, `1`), (greatest finite, greatest finite), (`5e-324`, `3`), (`2^53`, `1`) and (Infinity, `-Infinity`). The same with one wrong value for each. A wrong value is `1` for NaN, the other zero for a zero, `0` for an infinity, `v / 2` or, when that is 0, `1` for others, and the opposite for a boolean. In a trial with these forms, all 70 true claims were proved in one run of 65 s, and all 70 false ones were rejected. The false ones need one program for each rule, because together they ran out of 120 s. The slowest, division, took 72 s, so the limit is 600 s.
     *   **Wrong rules:** each rule is replaced by the next one of the 13 with the same signature, and after the last one by the first. For `negate-number` it is the unchanged operand, for `conditional-number` the swapped branches, for `literal-number` the next higher value, and `-0` written as `0`. At least one result must be rejected.
     *   **Literals:** `0`, `5.`, `.5`, `1.50`, `1e3`, `1E+3`, `1e-7`, `0x1F`, `0XfF`, `0o17`, `0b11`, `1_000_000`, `0.1`, `9007199254740993`, `5e-324`, `1e-400`, `1.7976931348623157e308`, `1e400`.
+    *   **Nesting:** `x` behind 200 unary minuses, and 199 conditional expressions `x > n ? (...) : x` inside each other, which with their conditions are 200 levels. Both require `x === x`. `result === x` must be proved for both. `result === -x` for the first and `result === 0` for the second must be rejected.
+    *   **Solver option:** six true and six false contracts, those of the corpus cases below without the prefix `true-number-` or `false-number-`, written into the test. True: `abs`, `ties-even`, `overflow`, `zero-sign`, `nan-value`, `negative-zero`. False: `abs-nan`, `max-swapped`, `less-equal`, `zero-sign`, `negate-zero`, `subtract-self`. Each runs with `usesNumber` true and with `usesNumber` false, 60 s each. With true, each must have its expected result. With false, a timeout is allowed and the opposite result fails the test; at least one true and one false contract must be decided. In a trial, all twelve were decided with both settings, in 3 to 12 s.
 *   **`tests/backend/statement-values.test.ts`** gets the number version of the cases `declare`, `assign`, `block`, `if`, `return` and `assigned_parameter`, with `0` for `0n` and so on, the values `0.1`, `-0`, NaN, Infinity and `-5e-324`, exact claims, and the same faults.
-*   **`tests/backend/proof.test.ts`, `fixtures/shapes.ts`, `fixtures/together.ts`**: each number form inside each other form, by position. For these programs the interpretation strings are replaced by spaces of the same length, because only positions count. This mode is in the test helper only and never proves a claim. The ten clauses in the table above also run with the real meaning, as they did in a trial. `together.ts` writes the prelude once.
+*   **`tests/backend/proof.test.ts`, `fixtures/shapes.ts`, `fixtures/together.ts`**: each number form inside each other form, by position. In these programs every match of ` interpretation (\([^\n]*?"\)|"[^"\n]*")`, for the two domains and the twelve functions, is replaced by spaces of the same length, because only positions count. The word `interpretation` goes too. This mode is in the test helper only and never proves a claim. The ten clauses in the table above also run with the real meaning, as they did in a trial. `together.ts` writes the prelude once.
 *   **`tests/backend/rules.test.ts`**: `number-mapping.vpr` stays as it is.
 *   **`tests/backend/runner.test.ts`** (unit 1): the exact list of options with and without `usesNumber`.
 
@@ -480,7 +500,7 @@ Unit 6: `tests/replay/replay.test.ts` shows a violation that needs `-0`, one tha
 
 ### Corpus
 
-M2 adds 42 cases, so the manifest has 100. Each new case has the category `floating-point`. `reject-number` stays and has no category. Parameters and results are `number` unless stated. All functions are named `f` and exported, all files are `src.ts`, and `tsconfig.json` is that of `true-abs` unless stated.
+M2 adds 42 cases, so the manifest has 100. Each new case has the category `floating-point` and the `origin` `written`. `reject-number` stays and has no category. Parameters and results are `number` unless stated. All functions are named `f` and exported, all files are `src.ts`, and `tsconfig.json` is that of `true-abs` unless stated.
 
 **True contracts, expected `PROVED`:**
 
@@ -546,11 +566,15 @@ Each of these except the last has the contract `result === result`.
 
 | ID | Function | Contract | Expected |
 |---|---|---|---|
-| `open-number-commutative` | `return x + y` | requires `x === x && y === y`; `result === y + x \|\| result !== result`; `args` `--timeout-ms 10000` | `INCONCLUSIVE` / `TIMEOUT` |
+| `open-number-commutative` | `return x + y` | requires `x === x && y === y`; `result === y + x \|\| result !== result`; `args` `--timeout-ms 2000` | `INCONCLUSIVE` / `TIMEOUT` |
 
-**What was tried.** Each of the 36 cases that need a proof or a precondition program was written as a Viper program with the forms above, from its TypeScript text, and run through the pinned runner with `smt.relevancy=0`, at a load average of about 110. All 19 true ones were proved, in 6 to 23 s. Fourteen false ones were rejected, in 6 to 13 s. `false-number-discount` and `open-number-commutative` ran out of 10 s. The precondition program of `reject-number-vacuous` was proved in 5 s. In Node, no candidate breaks a true contract, and every false one is broken by an input that replay runs. The full path through `verify` has not been run, because it does not exist yet.
+**What was tried.** Each of the 36 cases that need a proof or a precondition program was written as a Viper program with the forms above, from its TypeScript text, and run through the pinned runner with `smt.relevancy=0`, at a load average of about 110. All 19 true ones were proved, in 6 to 23 s. Fourteen false ones were rejected, in 6 to 13 s. `false-number-discount` and `open-number-commutative` ran out of 10 s. `open-number-commutative` was run again: three runs with 2 s ran out of time, and so did one with 600 s, which used 561 s of CPU time. The case allows 2 s, so a faster computer is not expected to decide it. The precondition program of `reject-number-vacuous` was proved in 5 s. In Node, no candidate breaks a true contract, and every false one is broken by an input that replay runs. The full path through `verify` has not been run, because it does not exist yet.
 
 The floating-point subjects of SPEC-DRAFT §11 are covered as follows: decimal sum by `decimal-sum`; `2^53 + 1` and ties by `ties-even` and `increment`; NaN by `nan`, `self-equal` and `not-less`; zeros by `zero-sign`, `negative-zero` and `negate-zero`; overflow, underflow, subnormals and infinities by the cases with these names; literals by `literals`; and equality of values against `===` by `nan-value`.
+
+No Test262 case is copied. Test262 checks these operators with top-level statements that throw, not with functions that have a contract, and the two number files that were read (`S11.6.1_A4_T5.js`, `S11.9.4_A4.1_T1.js`) also use members of `Number`, which M2 refuses. The backend tests compare the same kinds of values with the pinned Node.
+
+**Independent check.** SPEC-DRAFT §11 asks for it. When the cases of unit 5 are written, and before unit 6 runs them, a person or agent who wrote neither the cases nor this table checks each of the 42: the claim against ECMAScript, the expected result, and each input that breaks a contract, by running the function in Node. The commit message or pull request text that brings in unit 5 names who checked and each correction.
 
 ### Rule coverage
 
@@ -576,16 +600,16 @@ All units go to the branch `m2/number`. It goes to `main` only after unit 6. Uni
 
 | Unit | Content | Done when |
 |---|---|---|
-| 1. Types, rules and frontend | First the hashes in `m1-programs.json`. Then the files of unit 1. Where the wider types stop the build in a file of a later unit, unit 1 adds only a type from `values.ts` or a branch that throws `number is not built yet`. Existing calls of the runner in tests pass `usesNumber: false`. | `npm run build` and `npm run test:unit` pass, `runner.test.ts` passes, and `m1-programs.test.ts` passes. `verify` still refuses a number parameter with `UNSUPPORTED_TYPE`. |
+| 1. Types, rules and frontend | First the hashes in `m1-programs.json`. Then the files of unit 1. Where the wider types stop the build in a file of a later unit, unit 1 adds only a type from `values.ts` or a branch that throws `number is not built yet`. Existing calls of the runner in tests pass `usesNumber: false`. | `npm run build` and `npm run test:unit` pass, `runner.test.ts` passes, and `m1-programs.test.ts` passes. `verify` still refuses a number parameter with `UNSUPPORTED_TYPE`, a number literal in a function with `UNSUPPORTED_SYNTAX`, and one in a clause with `INVALID_CONTRACT`. |
 | 2. Viper output | `emit.ts`, `emit.test.ts`, `examples.ts`, the backend tests except `runner.test.ts` | Build and unit tests pass. `npm run test:backend` passes. |
 | 3. Values | `evaluate.ts`, `witness.ts`, `model.ts`, `harness.mjs`, `container.ts` and their tests | Build and unit tests pass. `container.test.ts` passes with Podman and with Docker. |
 | 4. Receipt and profile | `analysis.ts`, `receipt.ts`, `decision.ts`, `toolchain.ts`, `command-output.schema.json` and their tests | Build and unit tests pass. |
-| 5. Corpus | Manifest, cases, schema, harness, CI times | The tests of the harness and the manifest check pass. The cases run in unit 6. |
-| 6. Together | Merges 2 to 5. Removes the option `types`, so `number` is accepted. The tests of unit 6, the version, the document changes. | Build, unit, backend, replay and corpus tests all pass. The search `git grep "not built yet" src` finds nothing. |
+| 5. Corpus | Manifest, cases, schema, harness, CI times | The tests of the harness and the manifest check pass, and the independent check under "Corpus" is recorded. The cases run in unit 6. |
+| 6. Together | Merges 2 to 5. Removes the field `types` from `subset.ts`, `contracts.ts` and the three test files that pass it, so `number` is accepted. The tests of unit 6, the version, the document changes. | Build, unit, backend, replay and corpus tests all pass. The search `git grep "not built yet" src` finds nothing. |
 
 Between units 1 and 6, `test:backend` fails in worktrees without unit 2, and `test:corpus` fails everywhere, because `rules.json` names cases and forms that come later. Only the checks in the table count for a unit.
 
-**M2 is finished when** all tests above pass, no false or refused case returned `PROVED`, `m1-programs.test.ts` still has its first hashes, and every changed sentence above is in the documents.
+**M2 is finished when** all tests above pass, no false or refused case returned `PROVED`, the independent check of the 42 corpus cases is recorded, `m1-programs.test.ts` still has its first hashes, and every changed sentence above is in the documents.
 
 ## Known limits
 
@@ -593,6 +617,7 @@ These are in the new text of `doc/support.md`:
 
 *   Contracts that relate results of several operations on variables often run out of time.
 *   One slow clause hides the others.
+*   More than about 15 `if` statements in a row that each calculate with a number can run out of time.
 *   A literal with more than 20 significant digits, a very large literal with `_` under an old target, and a long literal at the start of a file can be refused.
 *   `%`, `Math`, `Number` members and mixed operands are refused.
 
@@ -602,13 +627,13 @@ These are in the new text of `doc/support.md`:
 |---|---|
 | A rule has a meaning other than JavaScript's | Two test files compare each rule with Node, for constants and for parameters. Each named fault must be found. |
 | Z3's floating-point code has a defect | It is listed under `trusted-tools`. The pinned version runs all comparisons with Node. |
-| `smt.relevancy=0` gives a wrong result | None in 470 runs. The option changes only how Z3 searches. All backend and corpus tests with numbers use it. |
+| `smt.relevancy=0` gives a wrong result | None in 470 runs. The option changes only how Z3 searches. All backend and corpus tests with numbers use it, and `number-values.test.ts` compares twelve contracts with and without it. |
 | An error has a position that matches no obligation | The result is `RESULT_INCONSISTENT`, never `PROVED`. The position tests cover each pair of forms. |
 | Corpus proofs run out of time in CI | True cases have a limit of 600 s, and the slowest took 23 s on a busy computer. Times in CI have not been measured. |
 | The compiler crashes on a form that the checks miss | The run ends with `COMPILER_FAILED`. No proof is affected. |
 | Another NaN reaches a file | The harness writes one NaN, and every schema refuses the others. |
 
-**Not established:** limits above 60 s for the nine undecided contracts, times on a quiet computer, counterexample texts other than those listed, and other TypeScript versions.
+**Not established:** limits above 60 s for the nine undecided contracts (only `open-number-commutative`, a form of the first one, was tried with 600 s), times on a quiet computer, counterexample texts other than those listed, and other TypeScript versions.
 
 ## What would stop M2
 
