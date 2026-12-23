@@ -37,7 +37,8 @@ export interface LockFile {
     typescript: Pin;
     node: Pin;
     java: Pin;
-    runner?: Pin & { url: string };
+    // No address while nothing is published.
+    runner?: Pin & { url?: string };
     z3: Pin & { url: string };
   };
   sources: { silicon: string; silver: string };
