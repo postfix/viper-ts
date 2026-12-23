@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, beforeEach, mock, test } from "node:test";
@@ -629,3 +630,35 @@ for (const moment of ["before", "during"]) {
     assert.deepEqual(neighbour(moment), { memory: { enforced: false, reached: false }, controllers: "", moved: false });
   });
 }
+
+test("proc: a process that got the ID of one found before is not signalled", async () => {
+  const { done, pids } = await tree("hang", { contain: "proc" });
+  const foreign = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", env: {} }).pid!;
+  started.push(foreign);
+  // The first read of its entry shows the process that had the ID before: one in the
+  // program's session that started a tick earlier.
+  const read = fs.readFileSync;
+  let reused = false;
+  const stat = mock.method(fs, "readFileSync", ((path: string, options: "utf8") => {
+    const text = read(path, options);
+    if (reused || path !== `/proc/${foreign}/stat`) return text;
+    reused = true;
+    const at = text.lastIndexOf(")") + 2;
+    const fields = text.slice(at).split(" ");
+    fields[3] = String(pids[0]);
+    fields[19] = String(Number(fields[19]) - 1);
+    return text.slice(0, at) + fields.join(" ");
+  }) as typeof fs.readFileSync);
+  syncBuiltinESMExports();
+  try {
+    mock.timers.tick(5000);
+    await done;
+  } finally {
+    stat.mock.restore();
+    syncBuiltinESMExports();
+  }
+  await gone(pids);
+  // Neither killed nor left stopped.
+  assert.ok(reused);
+  assert.match(readFileSync(`/proc/${foreign}/stat`, "utf8"), /\) [RSD] /);
+});
