@@ -9,9 +9,10 @@ import { emitProgram } from '../../../src/silver/emit.ts';
 import { hostTools } from '../helpers/tools.ts';
 
 const semantics = readFileSync(new URL('../../../semantics/bigint.vpr', import.meta.url), 'utf8');
+const prelude = readFileSync(new URL('../../../semantics/number.vpr', import.meta.url), 'utf8');
 
 export interface Together {
-  /** The division helpers, then every method. */
+  /** The prelude when a method has a number, the division helpers, then every method. */
   text: string;
   /** The obligations of all methods, at their positions in `text`, with the member and clause text. */
   obligations: (Obligation & { member: string })[];
@@ -19,10 +20,11 @@ export interface Together {
 
 /** `edit` changes the text of each method, for a test with a fault. */
 export function together(programs: FunctionIr[], edit = (method: string, _fn: FunctionIr) => method): Together {
-  let text = `${semantics}\n`;
+  const emitted = programs.map(emitProgram);
+  let text = `${emitted.some((program) => program.usesNumber) ? `${prelude}\n` : ''}${semantics}\n`;
   const obligations: Together['obligations'] = [];
-  for (const fn of programs) {
-    const program = emitProgram(fn);
+  for (const [i, fn] of programs.entries()) {
+    const program = emitted[i]!;
     const from = program.text.indexOf('method ');
     const lines = (of: string) => of.split('\n').length;
     const shift = lines(text) - lines(program.text.slice(0, from));
@@ -36,8 +38,9 @@ export function together(programs: FunctionIr[], edit = (method: string, _fn: Fu
   return { text, obligations };
 }
 
-export async function run(folder: string, name: string, text: string): Promise<RunnerRun> {
+/** `usesNumber` gives the run the option of a number program. */
+export async function run(folder: string, name: string, text: string, usesNumber = false): Promise<RunnerRun> {
   const programPath = join(folder, `${name}.vpr`);
   writeFileSync(programPath, text);
-  return runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 600_000, usesNumber: false });
+  return runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 600_000, usesNumber });
 }

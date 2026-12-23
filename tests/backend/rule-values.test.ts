@@ -1,5 +1,6 @@
 // Every expression rule of semantics/rules.json against Node (design "Verification Plan"). Each case
 // is a clause that claims Node's result, and goes the whole way: parser, typed form, Viper, Silicon.
+// The signatures with number are in number-values.test.ts.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -9,7 +10,9 @@ import { run, together } from './fixtures/together.ts';
 import { temporaryFolder } from './helpers/tools.ts';
 
 interface Rule { id: string; syntax: string | null; signatures: { operands: string[]; result: string }[] }
-const { rules } = JSON.parse(readFileSync(new URL('../../semantics/rules.json', import.meta.url), 'utf8')) as { rules: Rule[] };
+const all = JSON.parse(readFileSync(new URL('../../semantics/rules.json', import.meta.url), 'utf8')) as { rules: Rule[] };
+const rules = all.rules.map((rule) =>
+  ({ ...rule, signatures: rule.signatures.filter((s) => ![...s.operands, s.result].includes('number')) }));
 
 const folder = temporaryFolder();
 const LIMIT = { timeout: 900_000 };

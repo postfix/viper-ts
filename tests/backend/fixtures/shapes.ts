@@ -19,18 +19,19 @@ export function variable(made: Made, type: ValueType): Expression {
   made.parameters.push(found);
   return { kind: 'variable', type, variable: found, span };
 }
-const literal = (value: bigint | boolean): Expression =>
-  ({ kind: 'literal', type: typeof value === 'bigint' ? 'bigint' : 'boolean', value, span });
+const literal = (value: bigint | boolean | number): Expression =>
+  ({ kind: 'literal', type: typeof value === 'bigint' ? 'bigint' : typeof value === 'number' ? 'number' : 'boolean', value, span });
 
 const binary = (operator: BinaryOperator, of: ValueType, type: ValueType): Form => ({
   name: `${operator}:${of}`, type, operands: [of, of],
   make(made, [left, right]) {
-    if (operator === '/' || operator === '%') made.divisors.push(right!);
+    // Dividing numbers gives no obligation.
+    if (of === 'bigint' && (operator === '/' || operator === '%')) made.divisors.push(right!);
     return { kind: 'binary', operator, left: left!, right: right!, type, span };
   },
 });
 const unary = (operator: '!' | '-', type: ValueType): Form => ({
-  name: `unary ${operator}`, type, operands: [type],
+  name: `unary ${operator}${type === 'number' ? ':number' : ''}`, type, operands: [type],
   make: (_, [operand]) => ({ kind: 'unary', operator, operand: operand!, type, span }),
 });
 const conditional = (type: ValueType): Form => ({
@@ -58,17 +59,26 @@ export const FORMS: Form[] = [
   conditional('bigint'),
 ];
 
+export const NUMBER_FORMS: Form[] = [
+  leaf('number variable', 'number', (made) => variable(made, 'number')),
+  leaf('number 2', 'number', () => literal(2)),
+  unary('-', 'number'),
+  ...(['<', '<=', '>', '>=', '===', '!=='] as const).map((operator) => binary(operator, 'number', 'boolean')),
+  ...(['+', '-', '*', '/'] as const).map((operator) => binary(operator, 'number', 'number')),
+  conditional('number'),
+];
+
 // `operand` in the place `at` of `form`, with new variables everywhere else.
 function around(made: Made, form: Form, at: number, operand: (made: Made) => Expression): Expression {
   return form.make(made, form.operands.map((type, i) => (i === at ? operand(made) : variable(made, type))));
 }
 const plain = (form: Form) => (made: Made) => form.make(made, form.operands.map((type) => variable(made, type)));
-const fitting = (type: ValueType) => FORMS.filter((form) => form.type === type);
 
 export interface Shape { name: string; make(made: Made): Expression }
 
 /** Boolean expressions: each form in each place of each form, and three deep along both sides. */
-export function shapes(): Shape[] {
+export function shapes(forms = FORMS): Shape[] {
+  const fitting = (type: ValueType) => forms.filter((form) => form.type === type);
   const found: Shape[] = fitting('boolean').map((form) => ({ name: form.name, make: plain(form) }));
   for (const outer of fitting('boolean')) {
     for (const [at, type] of outer.operands.entries()) {

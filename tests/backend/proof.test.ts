@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runRunner, type RunnerRun } from '../../src/backend/runner.ts';
@@ -7,7 +7,7 @@ import type { FunctionIr } from '../../src/lower/ir.ts';
 import { emitPrecondition, emitProgram } from '../../src/silver/emit.ts';
 import { judgeProof, preconditionErrors } from '../../src/silver/obligations.ts';
 import { lower, type Example } from '../unit/fixtures/lowered.ts';
-import { method, shapes } from './fixtures/shapes.ts';
+import { FORMS, method, NUMBER_FORMS, shapes, type Shape } from './fixtures/shapes.ts';
 import { together } from './fixtures/together.ts';
 import { hostTools, temporaryFolder } from './helpers/tools.ts';
 
@@ -74,10 +74,10 @@ const lowered = lower(
 const of = async (name: string) => (await lowered).find((fn) => fn.name === name)!;
 
 let files = 0;
-async function prove(text: string): Promise<RunnerRun> {
+async function prove(text: string, usesNumber = false): Promise<RunnerRun> {
   const programPath = join(folder, `p${files++}.vpr`);
   writeFileSync(programPath, text);
-  return runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 600_000, usesNumber: false });
+  return runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 600_000, usesNumber });
 }
 
 // The obligations that Silicon rejected, each as its kind and clause.
@@ -144,22 +144,64 @@ test('the precondition program is proved only when no input satisfies the precon
 
 // Where Silicon says that an expression starts depends on its form and on the forms at its left end.
 // Every form in every place of every form, and a sample of three deep; all of them take half an hour.
-const sample = shapes().map((shape, i) => ({ shape, i })).filter(({ shape, i }) => !/ (left|right) /.test(shape.name) || i % 40 === 0);
+const sampled = (all: Shape[]) =>
+  all.map((shape, i) => ({ shape, i })).filter(({ shape, i }) => !/ (left|right) /.test(shape.name) || i % 40 === 0);
 
-for (const guarded of [true, false]) {
-  const name = guarded ? 'no division fails' : 'any divisor may be zero';
-  test(`each error is at exactly one obligation, when ${name}`, LIMIT, async () => {
-    const { text, obligations } = together(sample.map(({ shape, i }) => method(`s${i}`, shape, guarded)));
-    const got = await prove(text);
-    assert.equal(got.outcome, 'verification_failure', got.log.toString() + JSON.stringify(got.result?.errors.slice(0, 3)));
-    const lines = text.split('\n');
-    const stray = got.result!.errors.filter((error) => obligations.filter((o) =>
-      (o.kind === 'postcondition' ? 'postcondition.violated' : 'application.precondition') === error.kind &&
-      o.viperSpan.startLine === error.start!.line && o.viperSpan.startColumn === error.start!.column &&
-      o.viperSpan.endLine === error.end!.line && o.viperSpan.endColumn === error.end!.column).length !== 1);
-    assert.deepEqual(stray.map((e) => `${e.kind} ${e.start!.column}-${e.end!.column} ${lines[e.start!.line - 1]}`), []);
-    // Nearly every shape can be false; the others are true for every input.
-    assert.ok(got.result!.errors.length > sample.length * 0.8, `${got.result!.errors.length} errors`);
-    assert.deepEqual(judgeProof(obligations, got).unmatched, []);
-  });
+// Without the meaning of the two domains and their functions, as only positions count: each place has the
+// same length as before. This never proves a claim about numbers.
+const blanked = (text: string) => text.replace(/ interpretation (\([^\n]*?"\)|"[^"\n]*")/g, (found) => ' '.repeat(found.length));
+
+// The number forms inside each other and inside and around the others.
+const numberNames = new Set(NUMBER_FORMS.map((form) => form.name));
+const withNumbers = shapes([...FORMS, ...NUMBER_FORMS])
+  .filter(({ name }) => [...numberNames].some((number) => name.includes(number)));
+
+const SAMPLES = [
+  { of: '', sample: sampled(shapes()), usesNumber: false, edit: (text: string) => text },
+  { of: ' with numbers', sample: sampled(withNumbers), usesNumber: true, edit: blanked },
+];
+
+test('blanking takes every interpretation out of the prelude and keeps the length', () => {
+  const prelude = readFileSync(new URL('../../semantics/number.vpr', import.meta.url), 'utf8');
+  assert.equal(blanked(prelude).length, prelude.length);
+  assert.doesNotMatch(blanked(prelude), /interpretation|SMTLIB|"/);
+});
+
+for (const { of, sample, usesNumber, edit } of SAMPLES) {
+  for (const guarded of [true, false]) {
+    const name = guarded ? 'no division fails' : 'any divisor may be zero';
+    test(`each error is at exactly one obligation, when ${name}${of}`, LIMIT, async () => {
+      const { text, obligations } = together(sample.map(({ shape, i }) => method(`s${i}`, shape, guarded)));
+      assert.equal(text.includes('domain JSNumber'), usesNumber);
+      const got = await prove(edit(text), usesNumber);
+      assert.equal(got.outcome, 'verification_failure', got.log.toString() + JSON.stringify(got.result?.errors.slice(0, 3)));
+      const lines = text.split('\n');
+      const stray = got.result!.errors.filter((error) => obligations.filter((o) =>
+        (o.kind === 'postcondition' ? 'postcondition.violated' : 'application.precondition') === error.kind &&
+        o.viperSpan.startLine === error.start!.line && o.viperSpan.startColumn === error.start!.column &&
+        o.viperSpan.endLine === error.end!.line && o.viperSpan.endColumn === error.end!.column).length !== 1);
+      assert.deepEqual(stray.map((e) => `${e.kind} ${e.start!.column}-${e.end!.column} ${lines[e.start!.line - 1]}`), []);
+      // Nearly every shape can be false; the others are true for every input.
+      assert.ok(got.result!.errors.length > sample.length * 0.8, `${got.result!.errors.length} errors`);
+      assert.deepEqual(judgeProof(obligations, got).unmatched, []);
+    });
+  }
 }
+
+// The same positions with the real meaning of the number forms, one method for each clause.
+const NUMBER_CLAUSES = [
+  'x < y', '-x < y', 'result !== x', '!(x !== y)', '(x !== y) === p', '(x < y) && p', 'p || (x !== y)',
+  '((x !== y) && p) || (x > z)', '(x !== y) ? p : (y <= z)', '(p ? x : y) < z',
+];
+
+test('a false number clause is rejected at its position', LIMIT, async () => {
+  const clauses = NUMBER_CLAUSES.map((clause, i) => ({ symbol: `n${i}`, ensures: [clause] }));
+  const programs = await lower(clauses.map(({ symbol }) =>
+    `export function ${symbol}(x: number, y: number, z: number, p: boolean): number { return z; }`).join('\n'), clauses);
+  const { text, obligations } = together(programs);
+  const got = await prove(text, true);
+  assert.equal(got.outcome, 'verification_failure', got.log.toString() + JSON.stringify(got.result?.errors));
+  const judged = judgeProof(obligations, got);
+  assert.deepEqual(judged.unmatched, []);
+  assert.deepEqual(judged.obligations.map((o) => o.state), NUMBER_CLAUSES.map(() => 'REJECTED'));
+});
