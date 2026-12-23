@@ -116,10 +116,10 @@ function removeGroup(group: string): void {
 }
 
 function cgroupTree(root: string, memoryLimitBytes: number | undefined): Tree {
-  const limited = memoryLimitBytes !== undefined && enableMemory(root);
-  if (limited) memoryTrees++;
   const group = join(root, `viper-ts-${process.pid}-${groups++}`);
   mkdirSync(group);
+  const limited = memoryLimitBytes !== undefined && enableMemory(root);
+  if (limited) memoryTrees++;
   // True while the group holds only what the program began. Never kill it otherwise.
   let filled = false;
   const kill = () => {
@@ -170,6 +170,8 @@ interface Entry {
   // When the process started. With the process ID it names one process: an ID is used again.
   start: number;
   ended: boolean;
+  // Nothing but the run's variable shows that the process belongs to the tree.
+  byIdOnly?: boolean;
 }
 
 function entry(pid: number): Entry | undefined {
@@ -222,8 +224,11 @@ function procTree(): Tree {
     // another process has that ID by now.
     const current = entry(leader!.pid);
     const session = current === undefined || current.start === leader!.start ? leader!.pid : undefined;
-    const found = new Map(all.filter((one) =>
-      known.get(one.pid) === one.start || one.session === session || marked(one.pid)).map((one) => [one.pid, one]));
+    const found = new Map<number, Entry>();
+    for (const one of all) {
+      if (known.get(one.pid) === one.start || one.session === session) found.set(one.pid, one);
+      else if (marked(one.pid)) found.set(one.pid, { ...one, byIdOnly: true });
+    }
     for (let grown = true; grown; ) {
       grown = false;
       for (const one of all) {
@@ -236,13 +241,15 @@ function procTree(): Tree {
     return [...found.values()].filter((one) => !one.ended);
   }
 
-  // Looked at again right before the signal: the ID can have gone to another process.
-  function signal(one: Entry, name: "SIGSTOP" | "SIGKILL"): void {
-    if (!ownUser(one.pid) || entry(one.pid)?.start !== one.start) return;
+  // User, start time and run ID are looked at again right before the signal: the process
+  // ID can have gone to another process. False when nothing was signalled.
+  function signal(one: Entry, name: "SIGSTOP" | "SIGKILL"): boolean {
+    if (!ownUser(one.pid) || entry(one.pid)?.start !== one.start || (one.byIdOnly && !marked(one.pid))) return false;
     try {
       process.kill(one.pid, name);
+      return true;
     } catch {
-      // It has ended.
+      return false; // It has ended.
     }
   }
 
@@ -256,8 +263,7 @@ function procTree(): Tree {
       // while the search goes on. Then all are killed.
       const running = left.filter((one) => stopped.get(one.pid) !== one.start);
       for (const one of running) {
-        signal(one, "SIGSTOP");
-        stopped.set(one.pid, one.start);
+        if (signal(one, "SIGSTOP")) stopped.set(one.pid, one.start);
       }
       if (running.length > 0) continue;
       for (const one of left) signal(one, "SIGKILL");
