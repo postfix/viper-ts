@@ -41,6 +41,16 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test:unit
+      # The step above has no cgroup that it may write to and tests the way without one. Here the tests of
+      # started programs run in a cgroup of their own user, and none may be skipped. Ubuntu forbids the
+      # process ID namespaces that some of them need.
+      - name: Process tests with a cgroup
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo systemd-run --quiet --pipe --wait --collect --uid="$(id -u)" --gid="$(id -g)" \
+            --property=Delegate=yes --property=TasksMax=512 --working-directory="$PWD" --setenv=HOME="$HOME" --setenv=PATH="$PATH" \
+            node --test --test-reporter=spec tests/unit/process.test.ts | tee "$RUNNER_TEMP/process.log"
+          grep -qx 'ℹ skipped 0' "$RUNNER_TEMP/process.log"
 
   # The runner JAR is not published, so this job builds it and runs the proof tests on it. The build is
   # reproducible: install-tools.sh refuses a JAR without the hash in toolchain.lock.json. The JAR
