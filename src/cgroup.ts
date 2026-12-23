@@ -31,6 +31,12 @@ const RUN_VARIABLE = "VIPER_TS_RUN";
 const STOP_MS = 10_000;
 // After this many scans that each found another process, those found are killed all the same.
 const STOP_ROUNDS = 10;
+// The search ends after this many scans in a row that found nothing and saw no process
+// come or go. Where processes start all the time no scan is like that, and it ends after
+// EMPTY_SCANS in a row that found nothing. A scan of a few thousand processes takes a
+// tenth of a second on a loaded machine, and every program pays for these.
+const QUIET_SCANS = 3;
+const EMPTY_SCANS = 5;
 
 const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const read = (path: string) => readFileSync(path, "utf8");
@@ -211,13 +217,9 @@ function entry(pid: number): Entry | undefined {
   }
 }
 
-const ownUser = (pid: number) => {
-  try {
-    return statSync(`/proc/${pid}`).uid === process.getuid!();
-  } catch {
-    return false;
-  }
-};
+// undefined when there is no such process any more.
+const owner = (pid: number) => statSync(`/proc/${pid}`, { throwIfNoEntry: false })?.uid;
+const ownUser = (pid: number) => owner(pid) === process.getuid!();
 
 function procSearch() {
   const id = randomUUID();
@@ -231,34 +233,56 @@ function procSearch() {
   };
   let leader: { pid: number; start: number } | undefined;
 
-  // The processes of the tree that have not ended. `known` holds those found before.
-  function members(known: Map<number, number>): Entry[] {
-    const all = readdirSync("/proc").flatMap((name) => {
-      const pid = Number(name);
-      if (!Number.isInteger(pid) || pid === process.pid || !ownUser(pid)) return [];
-      const found = entry(pid);
-      // Nothing that is older than the program was begun by it.
-      return found !== undefined && found.start >= leader!.start ? [found] : [];
-    });
+  // One scan of /proc: the processes of the tree that have not ended, each of them
+  // stopped. `known` holds those stopped before. `found` counts those stopped now, and
+  // `complete` says that no process came or went while the scan went on.
+  function scan(known: Map<number, number>): { left: Entry[]; found: number; complete: boolean } {
     // The program's ID names its session. It is not the program's any more when
     // another process has that ID by now.
     const current = entry(leader!.pid);
     const session = current === undefined || current.start === leader!.start ? leader!.pid : undefined;
-    const found = new Map<number, Entry>();
-    for (const one of all) {
-      if (known.get(one.pid) === one.start || one.session === session) found.set(one.pid, one);
-      else if (marked(one.pid)) found.set(one.pid, { ...one, byIdOnly: true });
+    const tree = new Map<number, Entry>();
+    let found = 0;
+    const add = (one: Entry) => {
+      tree.set(one.pid, one);
+      if (one.ended || known.get(one.pid) === one.start || !signal(one, "SIGSTOP")) return;
+      known.set(one.pid, one.start);
+      found++;
+    };
+    const seen = new Set<number>();
+    const others: Entry[] = [];
+    let complete = true;
+    // Listed a second time for what began while the first ones were read.
+    for (const again of [false, true]) {
+      // The newest first, so that a chain of forks is caught at its newest link.
+      const listed = readdirSync("/proc").map(Number).filter((pid) => Number.isInteger(pid) && !seen.has(pid));
+      if (again && listed.length > 0) complete = false;
+      for (const pid of listed.sort((a, b) => b - a)) {
+        seen.add(pid);
+        if (pid === process.pid) continue;
+        const user = owner(pid);
+        const one = user === process.getuid!() ? entry(pid) : undefined;
+        if (one === undefined) {
+          if (user === undefined || user === process.getuid!()) complete = false;
+          continue;
+        }
+        // Nothing that is older than the program was begun by it.
+        if (one.start < leader!.start) continue;
+        if (known.get(one.pid) === one.start || one.session === session) add(one);
+        else if (marked(one.pid)) add({ ...one, byIdOnly: true });
+        else others.push(one);
+      }
     }
     for (let grown = true; grown; ) {
       grown = false;
-      for (const one of all) {
-        const parent = found.get(one.parent);
-        if (parent === undefined || found.has(one.pid) || one.start < parent.start) continue;
-        found.set(one.pid, one);
+      for (const one of others) {
+        const parent = tree.get(one.parent);
+        if (parent === undefined || tree.has(one.pid) || one.start < parent.start) continue;
+        add(one);
         grown = true;
       }
     }
-    return [...found.values()].filter((one) => !one.ended);
+    return { left: [...tree.values()].filter((one) => !one.ended), found, complete };
   }
 
   // User, start time and run ID are looked at again right before the signal: the process
@@ -278,18 +302,18 @@ function procSearch() {
   function search(killGroup: () => void): void {
     const stopped = new Map<number, number>();
     const deadline = performance.now() + STOP_MS;
+    let empty = 0;
+    let quiet = 0;
     for (let round = 0; leader !== undefined && performance.now() < deadline; round++) {
-      const left = members(stopped);
       // First all are stopped, so that none starts another one or loses its parent
       // while the search goes on. Then all are killed.
-      const running = left.filter((one) => stopped.get(one.pid) !== one.start);
-      for (const one of running) {
-        if (signal(one, "SIGSTOP")) stopped.set(one.pid, one.start);
-      }
-      if (running.length > 0 && round < STOP_ROUNDS) continue;
+      const { left, found, complete } = scan(stopped);
+      if (found > 0 && round < STOP_ROUNDS) continue;
       killGroup();
-      if (left.length === 0) return;
       for (const one of left) signal(one, "SIGKILL");
+      empty = left.length === 0 ? empty + 1 : 0;
+      quiet = left.length === 0 && complete ? quiet + 1 : 0;
+      if (quiet === QUIET_SCANS || empty === EMPTY_SCANS) return;
       pause(1);
     }
   }

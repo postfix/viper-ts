@@ -553,3 +553,37 @@ for (const [child, mode, ending] of [
     assert.deepEqual(leftGroups(), []);
   });
 }
+
+// The processes that have `text` in their command line.
+const holding = (text: string) => readdirSync("/proc").filter((name) => {
+  try {
+    return /^\d+$/.test(name) && readFileSync(`/proc/${name}/cmdline`, "utf8").includes(text) && running(Number(name));
+  } catch {
+    return false;
+  }
+});
+
+// Each link of the chain lives for about a millisecond, so one look at /proc can miss it.
+for (const [way, contain] of WAYS) {
+  // No time limit: how long ten scans of /proc take depends on the machine.
+  test(`${way}: a chain of processes that fork and end is stopped`, { skip: skip(way), timeout: Infinity }, async () => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const stop = join(folder, `chain-${way}-${attempt}`);
+      const log = `${stop}.log`;
+      writeFileSync(stop, "");
+      try {
+        // The program ends once the chain runs.
+        await run({
+          program: "/bin/sh",
+          args: ["-c", 'setsid --fork sh "$0" "$1" "$2"; until [ -s "$2" ] || [ ! -e "$1" ]; do sleep 0.01; done',
+            fixture("chain.sh"), stop, log],
+          cwd: folder, timeoutMs: 5000, maxOutputBytes: 100, contain,
+        });
+        // Many looks, each of which can miss a link that there is.
+        for (let look = 0; look < 10; look++) assert.deepEqual(holding(stop), [], `attempt ${attempt}`);
+      } finally {
+        rmSync(stop); // Ends a chain that is left.
+      }
+    }
+  });
+}
