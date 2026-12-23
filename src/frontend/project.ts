@@ -165,7 +165,9 @@ async function openAll(api: API, snapshot: SourceSnapshot, config: string, proje
     const project = read === undefined
       ? undefined
       : (await api.createSnapshot({ openProjects: [next] })).getConfiguredProject(next);
-    if (project === undefined) throw new ProjectError("INVALID_PROJECT", `${relative(snapshot.root, next)} cannot be opened`);
+    if (project === undefined) {
+      throw new ProjectError("INVALID_PROJECT", `${snapshot.written(relative(snapshot.root, next))} cannot be opened`);
+    }
     projects.push(project);
     const references = project.program.getProjectReferences() ?? [];
     listed += references.length;
@@ -215,26 +217,50 @@ async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<voi
   await refuse(SOURCE_CALLS, "TYPE_ERROR");
 }
 
+// TypeScript's messages that name files and modules. One that also names a member is not listed: a
+// member's name can start with "/".
+const NAMES_PATHS = new Set([
+  1149, 1192, 1259, 1261, 1339, 1340, 1471, 1479, 2209, 2210, 2306, 2307, 2354, 2649, 2664, 2665, 2671, 2688, 2726,
+  2727, 2732, 2792, 2834, 2835, 2846, 2875, 2876, 2882, 5010, 5011, 5012, 5055, 5056, 5061, 5062, 5063, 5064, 5065,
+  5066, 5083, 5116, 6053, 6054, 6059, 6137, 6142, 6202, 6231, 6263, 6305, 6306, 6307, 6310, 6377, 6504, 7016, 7042,
+  18000, 18002, 18003,
+]);
+// The code of a message, which can have the path of its file in front.
+const CODE = /^(?:TS|[^\n]*?: TS)(\d+): /;
+
+// The compiler takes a file URL for a relative path, so it can have a folder in front.
+const JOINED = /(?<=^|['"])[^'":\n]*\/(?=file:\/)/gi;
+// What comes before the one slash that begins the path: a file URL with any host, or further slashes.
+const BEFORE_PATH = /(?<=^|[\s'"[,(])(?:file:(?:\/\/(?!\/)[^\/\s'"]*)?\/*(?=\/)|\/+(?=\/))/gi;
+
 // A receipt is made to be passed on, so no message names the folders above the project: a path
 // below one of them is written relative to the project root. The compiler's texts have such paths too.
-// A file of the compiler's library, which can be anywhere, is named by its file name.
-function unrooted(root: string, library: string, text: string): string {
+// A file of the compiler's library, which can be anywhere, is named by its file name. `named`: the
+// text names files, so any other absolute path or file URL in it is written relative to the root too.
+function unrooted(root: string, library: string, text: string, named: boolean): string {
   // A folder is replaced only where a path begins, so that "./srv" or x/srv stay with the root /srv.
   const at = (folder: string) => new RegExp(`(?<![\\w./-])${folder.replace(/[$()*+.?[\\\]^{|}]/g, "\\$&")}(/|(?![\\w.-]))`, "g");
+  if (named) text = text.replace(JOINED, "").replace(BEFORE_PATH, "");
   text = text.replace(at(library), "");
   let up = "";
   for (let folder = root; folder !== dirname(folder); folder = dirname(folder), up += "../") {
     text = text.replace(at(folder), (_, slash: string) => (slash ? up : up.slice(0, -1) || "."));
   }
-  return text;
+  // What is left shares no folder with the project. The type of an imported module is printed with
+  // its path in every message.
+  const top = `${relative(root, "/")}/`;
+  text = text.replace(/(?<=import\(")\/(?=[^\s"'/])/g, top);
+  return named ? text.replace(/(?<=^|[\s'"[,(])\/(?=[^\s"'/])/g, top) : text;
 }
 
 // Any other error is a fault of Viper-TS and stays as it is.
 function clean(root: string, library: string, error: unknown): unknown {
   if (!(error instanceof ProjectError)) return error;
   const { reasonCode, message, diagnostics, found, record } = error;
-  return new ProjectError(reasonCode, unrooted(root, library, message), {
-    diagnostics: diagnostics.map((d) => ({ ...d, message: unrooted(root, library, d.message) })),
+  const written = (text: string) =>
+    unrooted(root, library, text, reasonCode === "COMPILER_FAILED" || NAMES_PATHS.has(Number(CODE.exec(text)?.[1])));
+  return new ProjectError(reasonCode, written(message), {
+    diagnostics: diagnostics.map((d) => ({ ...d, message: written(d.message) })),
     found,
     record,
   });
@@ -387,6 +413,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       throw error;
     }
   }
+  // Before the snapshot shortens a path for a message.
+  snapshot.written = (path) => unrooted(snapshot.root, library, path, true);
   const api = new API({
     cwd: snapshot.root,
     fs: snapshot.callbacks,
@@ -401,7 +429,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   };
   const projects: Project[] = [];
   const refused = () => listed100(snapshot.refusedPaths(),
-    (path) => ({ message: `Not read: ${shortPath(relative(snapshot.root, path))}`, span: null }), "paths were not read");
+    (path) => ({ message: `Not read: ${shortPath(snapshot.written(relative(snapshot.root, path)))}`, span: null }), "paths were not read");
   const read = () => record(snapshot, basename(config), projects[0]?.program.getCompilerOptions());
   try {
     await compiler.run(async () => {

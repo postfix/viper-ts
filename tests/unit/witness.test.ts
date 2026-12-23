@@ -180,6 +180,12 @@ test("the witness file gives each target its inputs, in contract order", async (
   assert.deepEqual(await readWitnesses(file([]), CONTRACTS), [[], [], []]);
 });
 
+// Node quotes the text around a syntax error, also from the middle of a path.
+test("the message of a syntax error does not quote the witness file", async () => {
+  await assert.rejects(readWitnesses(Buffer.from(`{"file": /srv/u/a.ts}`), CONTRACTS),
+    { message: "witness file: Unexpected token '/', the text is not valid JSON" });
+});
+
 test("a witness file that breaks its format is refused", async () => {
   const bad = [
     Buffer.from("{"), Buffer.from('{"schemaVersion":1,"targets":[],"targets":[]}'), Buffer.from('\uFEFF{"schemaVersion":1,"targets":[]}'),

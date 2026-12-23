@@ -70,6 +70,17 @@ test("row 7: PROVED needs a complete success", () => {
   is(decide(facts({ obligations: [], postconditions: [] })), "PROVED", null);
 });
 
+// Silicon's text is free and can name any file of this computer.
+test("a message of Silicon ends before the first absolute folder", () => {
+  const crashed = (message: string) => {
+    const broken = main("internal_error", [error("internal", 1, { message })]);
+    return decide(facts({ main: broken })).diagnostics[0]!.message;
+  };
+  assert.match(crashed("Cannot run program \"/home/some one/z3\": error=2"), /Cannot run program "<path>$/);
+  assert.match(crashed("see file:///home/u/x"), /see file:\/\/<path>$/);
+  assert.match(crashed("a / b in src/abs.ts and ~/x"), /a \/ b in src\/abs\.ts and ~\/x$/);
+});
+
 test("row 1: a tool failure wins over every later row", () => {
   const all = { ...unsettled(), replay: broke };
   const got = decide(facts({ main: main("internal_error"), ...all }));

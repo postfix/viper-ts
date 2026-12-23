@@ -31,7 +31,10 @@ function read(bytes: Uint8Array, maxBytes: number): { text: string; value: unkno
   try {
     return { text, value: JSON.parse(text) };
   } catch (error) {
-    throw new JsonInputError("syntax", (error as Error).message);
+    // Node quotes the text around some syntax errors, also from the middle of a path, and the message
+    // can go into a receipt.
+    const message = (error as Error).message.replace(/ (\.\.\.)?"[\s\S]*is not valid JSON$/, " the text is not valid JSON");
+    throw new JsonInputError("syntax", message);
   }
 }
 
