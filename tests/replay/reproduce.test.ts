@@ -13,6 +13,7 @@ import type { HostEnvironment } from "../../src/process.ts";
 import { reproduce, type ReproduceOptions } from "../../src/reproduce.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
 import { hostTools, script } from "../backend/helpers/tools.ts";
+import { ALL_CAPABILITIES } from "../unit/helpers/gates.ts";
 
 const LIMIT = { timeout: 900_000 };
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
@@ -56,7 +57,7 @@ function setup(t: TestContext, { files = {}, targets = [contract("src/abs.ts", "
   const config = (name: string, engine: boolean) =>
     write(name, JSON.stringify({ schemaVersion: 1, ...tools, ...(engine && { containerPath, containerEngine }) }));
   mkdirSync(at("work"));
-  const common = { lockPath, host: process.env as HostEnvironment, workDir: at("work") };
+  const common = { lockPath, host: process.env as HostEnvironment, workDir: at("work"), openCapabilities: ALL_CAPABILITIES };
   const verified: VerifyOptions = {
     ...common,
     projectFile: at(`${app}/${projectFile}`),

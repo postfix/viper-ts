@@ -12,6 +12,7 @@ import type { HostEnvironment } from "../../src/process.ts";
 import { numberText } from "../../src/values.ts";
 import { verify } from "../../src/verify.ts";
 import { hostTools } from "../backend/helpers/tools.ts";
+import { ALL_CAPABILITIES } from "../unit/helpers/gates.ts";
 
 const LIMIT = { timeout: 900_000 };
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
@@ -62,6 +63,7 @@ async function run(t: TestContext, cases: Record<string, Case>, more: { z3Path?:
     configPath: write("config.json", JSON.stringify({ schemaVersion: 1, ...tools, containerPath, containerEngine })),
     host: process.env as HostEnvironment,
     workDir: join(dir, "work"),
+    openCapabilities: ALL_CAPABILITIES,
   });
   assert.notEqual(output.receipt, null, JSON.stringify(output));
   const { receipt, files } = await readBundle(join(dir, "out"));

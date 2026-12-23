@@ -7,6 +7,7 @@ import { decide, readMainProof, statusOf, type Decision, type ProgramRun } from 
 import type { Claim, Diagnostic, ReasonCode, Replay, SourcePosition, TargetResult, Value } from "./evidence/receipt.ts";
 import { replayTarget } from "./evidence/replay.ts";
 import { checkWitnesses, findInput, readWitnesses } from "./evidence/witness.ts";
+import { capabilitiesOf, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
 import { checkClauses, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
@@ -163,6 +164,15 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     return rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
       ({ message, span: clause?.span ?? null })));
   }
+  const used = [...new Set([...check.rules, ...clauseCheck.rules])];
+  const needs = capabilitiesOf(used, [...check.parameters.map(({ type }) => type), check.returnType!]);
+  const open: ReadonlySet<CapabilityId> = options.openCapabilities ?? openCapabilities();
+  const closed = needs.capabilities.filter((id) => !open.has(id));
+  if (closed.length > 0) {
+    const reason = closed.some((id) => needs.byType.has(id)) ? "UNSUPPORTED_TYPE" : "UNSUPPORTED_SYNTAX";
+    return rejected(target, reason, closed.map((id) =>
+      ({ message: `the capability ${id} is closed: its rules are not qualified, see semantics/qualification.json`, span: null })));
+  }
   const problem = checkWitnesses(userInputs, check.parameters);
   if (problem !== null) return rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]);
   const signature = { parameters: check.parameters, returnType: check.returnType! };
@@ -174,7 +184,8 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
     profile: "m2",
-    features: [...new Set([...check.rules, ...clauseCheck.rules])].sort(),
+    // The rules and their capabilities.
+    features: [...used, ...needs.capabilities].sort(),
     inputDomain: check.parameters,
     assumptions: ASSUMPTIONS,
     preconditions: texts(contract.requires),
@@ -213,7 +224,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     method,
     obligations,
     postconditions: contract.ensures.map(({ id }) => id),
-    rules: claim.features,
+    rules: used,
     enabledRules: new Set(enabledRules.map(({ id }) => id)),
     nonVacuity: search.nonVacuity,
     precondition: search.precondition,

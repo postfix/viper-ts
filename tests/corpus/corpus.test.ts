@@ -37,7 +37,7 @@ interface Answer {
 function correct(c: CorpusCase): Answer {
   const { status, reasonCode, targets } = c.expected;
   const exit = status === "PROVED" ? 0 : status === "VIOLATION" || status === "NOT_PROVED" ? 1 : status === "TOOL_ERROR" ? 3 : 2;
-  return { output: { status, reasonCode, targets: targets.map((t) => ({ file: "src.ts", ...t })) }, exit, features: c.rules };
+  return { output: { status, reasonCode, targets: targets.map((t) => ({ file: "src.ts", ...t })) }, exit, features: [...c.rules, "scalar.bool"].sort() };
 }
 
 // A command that gives the same answer whatever it is asked.
@@ -110,6 +110,7 @@ describe("harness", { concurrency: true }, () => {
     const c = byId("true-abs");
     const problems = await judge(t, c, { ...correct(c), features: c.rules.filter((rule) => rule !== "negate") });
     assert.match(problems.join("\n"), /features.*negate/s);
+    assert.match((await judge(t, c, { ...correct(c), features: c.rules })).join("\n"), /no capability/);
     const safety = byId("true-safety-only");
     assert.match((await judge(t, safety, correct(safety))).join("\n"), /safety-only/);
     assert.deepEqual(await judge(t, safety, { ...correct(safety), kind: "safety-only" }), []);
@@ -143,7 +144,7 @@ describe("harness", { concurrency: true }, () => {
     const answer = (status: string, reasonCode: string | null, exit: number): Answer => ({
       output: { status, reasonCode, targets: [{ file: "src.ts", symbol: "f", status, reasonCode }] },
       exit,
-      features: c.rules,
+      features: correct(c).features,
     });
     assert.deepEqual(await judge(t, c, correct(c)), []);
     assert.deepEqual(await judge(t, c, answer("PROVED", null, 0)), []);

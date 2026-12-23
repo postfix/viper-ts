@@ -13,6 +13,7 @@ import { SourceSnapshot } from "../../src/frontend/snapshot.ts";
 import { loadSchema } from "../../src/json.ts";
 import { installedPrograms } from "../../src/toolchain.ts";
 import { verify, withoutHome, type VerifyOptions } from "../../src/verify.ts";
+import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
 
 // Each run starts a compiler, which on a busy machine takes long.
@@ -69,6 +70,7 @@ function setup(t: TestContext, { files = {}, targets = [{}], config = {} }: { fi
     configPath: write("config.json", JSON.stringify(host)),
     host: {},
     workDir: at("work"),
+    openCapabilities: ALL_CAPABILITIES,
     runner: standIn(),
   };
   return { dir, at, write, options };
@@ -130,7 +132,9 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   assert.deepEqual(JSON.parse(bundle!.files.get("toolchain.json")!.toString()), { schemaVersion: 1, ...receipt!.toolchain });
   const [target] = receipt!.targets;
   assert.deepEqual(target!.target.utf16Span, { start: 0, end: ABS.length - 1 });
-  assert.deepEqual(target!.claim!.features, ["conditional", "greater-equal", "less", "literal-bigint", "negate", "return"]);
+  assert.deepEqual(target!.claim!.features, [
+    "conditional", "greater-equal", "less", "literal-bigint", "negate", "return", "scalar.bigint", "scalar.bool",
+  ]);
   assert.deepEqual(target!.claim!.postconditions, [{ id: "ensures[0]", text: "result >= 0n" }]);
   assert.deepEqual(target!.claim!.inputDomain, [{ name: "x", type: "bigint" }]);
   assert.deepEqual(target!.obligations.map((o) => [o.id, o.state]), [["postcondition:0", "PROVED"]]);
@@ -138,6 +142,41 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   assert.deepEqual(target!.backend!.logDigests, [h("log of m_abs")]);
   assert.deepEqual([target!.nonVacuity!.method, target!.replay], ["candidate", { status: "not_needed" }]);
   assert.deepEqual(readdirSync(s.at("work")), []);
+});
+
+// Each target needs the one closed capability, by a type of its signature or by a rule.
+const GATED = [
+  { closed: "scalar.bool", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: ["result === !x"],
+    source: "export function abs(x: boolean): boolean {\n  return !x;\n}\n" },
+  { closed: "scalar.bool", by: "a statement rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [],
+    source: "export function abs(x: number): number {\n  return x;\n}\n" },
+  { closed: "scalar.bigint", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: ["result >= 0n"], source: ABS },
+  { closed: "scalar.number", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: [],
+    source: "export function abs(x: number): number {\n  return x;\n}\n" },
+  { closed: "scalar.number", by: "a rule in a clause", reasonCode: "UNSUPPORTED_SYNTAX", ensures: ["1 === 1"], source: ABS },
+] as const;
+
+for (const { closed, by, reasonCode, ensures, source } of GATED) {
+  test(`a function that needs the closed capability ${closed} by ${by} is UNSUPPORTED`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: [...ensures] }] });
+    const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== closed));
+    const { exitCode, output, receipt } = await run({ ...s.options, openCapabilities });
+    assert.deepEqual([exitCode, output.status, output.reasonCode], [2, "UNSUPPORTED", reasonCode], JSON.stringify(output));
+    assert.deepEqual(receipt!.targets[0]!.diagnostics, [{
+      message: `the capability ${closed} is closed: its rules are not qualified, see semantics/qualification.json`, span: null,
+    }]);
+    // No program is written for it.
+    assert.equal(receipt!.targets[0]!.claim, undefined);
+  });
+}
+
+test("without the parameter of the tests, the gates of semantics/qualification.json count", LIMIT, async (t) => {
+  const s = setup(t);
+  const { openCapabilities: _, ...options } = s.options;
+  const { capabilities } = JSON.parse(readFileSync(join(REPOSITORY, "semantics/qualification.json"), "utf8"));
+  const open = ["scalar.bool", "scalar.bigint"].every((id) => capabilities.find((one: { id: string }) => one.id === id).gate === "open");
+  const { output } = await run(options);
+  assert.equal(output.status, open ? "PROVED" : "UNSUPPORTED", JSON.stringify(output));
 });
 
 const two = [{}, { symbol: "other" }];

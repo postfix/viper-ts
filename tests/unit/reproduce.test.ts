@@ -10,6 +10,7 @@ import { readBundle, type Bundle } from "../../src/evidence/bundle.ts";
 import type { TargetResult } from "../../src/evidence/receipt.ts";
 import { openProject } from "../../src/frontend/project.ts";
 import { loadSchema } from "../../src/json.ts";
+import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 import { differences, reproduce, resultOf, type Difference, type ReproduceOptions } from "../../src/reproduce.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
 
@@ -75,6 +76,7 @@ function setup(files: Record<string, string>, targets: object[]) {
     configPath: write("config.json", JSON.stringify(host)),
     host: {},
     workDir: at("work"),
+    openCapabilities: ALL_CAPABILITIES,
     runner: standIn(),
   };
   return { at, options };
@@ -515,7 +517,7 @@ test("a tool that fails in the repeat is a failure, not a difference", { timeout
     [contract("abs", ["result === x"])]);
   await verify(options);
   const { lockPath, host, workDir, configPath, out } = options;
-  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() };
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
   assert.deepEqual(await reproduce(repeat), { output: { result: "match", differences: [] }, exitCode: 0 });
   assert.deepEqual(await reproduce({ ...repeat, runner: standIn(() => ({ outcome: "internal_error" })) }),
     { output: { status: "TOOL_ERROR", reasonCode: "RUNNER_FAILED" }, exitCode: 3 });
@@ -543,7 +545,7 @@ test("a removed precondition program of a witness from Silicon is noticed", { ti
   const bundle = await readBundle(options.out);
   assert.equal(bundle.receipt.targets[0]!.nonVacuity!.method, "silicon", JSON.stringify(bundle.receipt.targets[0]));
   const { lockPath, host, workDir, configPath, out } = options;
-  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner: failing };
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: failing };
   assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
 
   const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
@@ -592,7 +594,7 @@ test("a links.json that names a path twice is refused", { timeout: 600_000 }, as
     [contract("abs", ["result === x"])]);
   await verify(options);
   const { lockPath, host, workDir, configPath, out } = options;
-  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() };
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
   const pristine = readFileSync(join(out, "receipt.json"), "utf8");
   const links = JSON.parse(readFileSync(join(out, "links.json"), "utf8"));
   const link = { path: "a", target: "b" };
@@ -639,7 +641,7 @@ test("the temporary folder may be behind a link", { timeout: 600_000 }, async ()
   await verify(options);
   const { lockPath, host, workDir, configPath, out } = options;
   symlinkSync(workDir, at("through"));
-  const found = await reproduce({ bundle: out, lockPath, host, workDir: at("through"), configPath: configPath!, runner: standIn() });
+  const found = await reproduce({ bundle: out, lockPath, host, workDir: at("through"), configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() });
   assert.deepEqual(found.output, { result: "match", differences: [] });
   assert.deepEqual(readdirSync(at("work")), []);
 });
@@ -653,7 +655,7 @@ test("a recorded witness longer than an input may be is not tried", { timeout: 6
   const run = async (digits: number) => {
     receipt.targets[0].nonVacuity.witness = [{ type: "bigint", value: "9".repeat(digits) }];
     writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
-    return (await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() })).output;
+    return (await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() })).output;
   };
   assert.deepEqual(await run(128 * 1024 - 100), { result: "match", differences: [] });
   assert.deepEqual(await run(128 * 1024 - 99), { result: "mismatch", differences: [{ target: 0, item: "receipt" }] });
@@ -704,7 +706,7 @@ test("a linked folder repeats, and without the pair of a file inside it there is
   const { output } = await verify(options);
   assert.equal(output.status, "PROVED", JSON.stringify(output));
   const { lockPath, host, workDir, configPath, out } = options;
-  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() };
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
   assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
 
   rewrite(out, (receipt, links) => {
@@ -728,7 +730,7 @@ test("a bundle whose scope was edited is not a match", { timeout: 600_000 }, asy
   const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
   assert.equal(receipt.scope, "run");
   writeFileSync(join(out, "receipt.json"), JSON.stringify({ ...receipt, scope: "targets" }));
-  const { output } = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() });
+  const { output } = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() });
   assert.deepEqual(output, { result: "mismatch", differences: [{ target: null, item: "receipt" }] });
 });
 
@@ -737,7 +739,7 @@ async function proved(project: Record<string, string> = {}, runner = standIn()) 
   const made = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND, ...project }, [contract("abs", ["result === x"])]);
   await verify({ ...made.options, runner });
   const { lockPath, host, workDir, configPath, out } = made.options;
-  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() };
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
   return { ...made, out, repeat };
 }
 const BUNDLE = { result: "mismatch", differences: [{ target: null, item: "bundle" }] };
@@ -822,7 +824,7 @@ test("the recorded replay witness is tried in the repeat", { timeout: 600_000 },
   await verify({ ...options, runner: rejecting, replay: replay("5") });
   const { lockPath, host, workDir, configPath, out } = options;
   assert.equal((await readBundle(out)).receipt.targets[0]!.replay!.status, "violation_found");
-  const found = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, runner: rejecting, replay: replay("6") });
+  const found = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: rejecting, replay: replay("6") });
   assert.deepEqual(found.output, { result: "match", differences: [] });
 });
 
@@ -919,7 +921,7 @@ test("a saved precondition result with a wrong form is a bundle difference", { t
     [{ ...contract("abs", ["result === x"]), requires: ["x > 5n && x < 3n"] }]);
   assert.equal((await verify({ ...options, runner })).output.status, "INPUT_ERROR");
   const { lockPath, host, workDir, configPath, out } = options;
-  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner };
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner };
   assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
   const path = "targets/0/precondition-result.json";
   for (const text of wrongForms(readFileSync(join(out, path), "utf8"))) {
@@ -956,7 +958,7 @@ test("half a result of a precondition program that gave none is not a bundle dif
     await verify({ ...options, runner });
     const { lockPath, host, workDir, configPath, out } = options;
     assert.ok((await readBundle(out)).files.has("targets/0/precondition-result.json"));
-    const { output } = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, runner });
+    const { output } = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner });
     assert.ok("differences" in output && output.differences.every(({ item }) => item !== "bundle"), JSON.stringify(output));
   }
 });
@@ -985,7 +987,7 @@ test("a complete JSON value with a wrong form is a bundle difference also for a 
     const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [{ ...contract("abs", ["result === x"]), requires }]);
     await verify({ ...options, runner });
     const { lockPath, host, workDir, configPath, out } = options;
-    const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner };
+    const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner };
     assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
     const path = `targets/0/${name}`;
     resave(out, path, wrongForms(readFileSync(join(out, path), "utf8"))[1]!);

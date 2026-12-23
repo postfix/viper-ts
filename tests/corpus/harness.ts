@@ -9,6 +9,7 @@ import { statusOf } from "../../src/decision.ts";
 import { exitCode } from "../../src/evidence/receipt.ts";
 import type { HostEnvironment } from "../../src/process.ts";
 import { hostConfigPath, loadLockFile } from "../../src/toolchain.ts";
+import { openGatesOfCopy } from "../unit/helpers/gates.ts";
 
 interface Result {
   status: string;
@@ -220,10 +221,13 @@ export async function runCase(
   const exit = exitCode(status as Parameters<typeof exitCode>[0]);
   if (run.exit !== exit) problems.push(`exit code: expected ${exit}, got ${run.exit}`);
 
-  const features = receipt?.targets?.[0]?.claim?.features;
-  if (c.rules.length > 0 && !isDeepStrictEqual(features, c.rules)) {
+  // claim.features has the rules of the case and, among them, the capabilities that the target needs.
+  const features: string[] | undefined = receipt?.targets?.[0]?.claim?.features;
+  const used = features?.filter((feature) => !feature.startsWith("scalar."));
+  if (c.rules.length > 0 && !isDeepStrictEqual(used, c.rules)) {
     problems.push(`claim.features: expected ${show(c.rules)}, got ${show(features)}`);
   }
+  if (c.rules.length > 0 && used?.length === features?.length) problems.push(`claim.features: no capability in ${show(features)}`);
   const contracts = parse(readFileSync(join(project, "contracts.json"), "utf8"));
   for (const [i, target] of (receipt?.targets ?? []).entries()) {
     const kind = contracts.targets[i]?.ensures.length === 0 ? "safety-only" : "functional";
@@ -242,19 +246,20 @@ export async function runCase(
   return problems;
 }
 
-// The command under test. The runner is not published yet, so the project's lock file has no
-// entry for it: a copy of the program then gets one for the runner of the host configuration.
+// The command under test: a copy of the program, with every gate open, because the cases are part of
+// what qualifies a rule. The runner is not published yet, so the project's lock file has no entry
+// for it: the copy then gets one for the runner of the host configuration.
 export function viperTs({ root, dir }: Workspace, host: HostEnvironment): string[] {
   const lock = loadLockFile(join(root, "toolchain.lock.json"));
-  let program = root;
+  const program = mkdtempSync(join(dir, "program-"));
+  for (const name of ["src", "schemas", "semantics", "package.json"]) cpSync(join(root, name), join(program, name), { recursive: true });
+  openGatesOfCopy(program);
+  symlinkSync(join(root, "node_modules"), join(program, "node_modules"));
   if (lock.tools.runner === undefined) {
     const { runnerJarPath } = JSON.parse(readFileSync(hostConfigPath(host), "utf8"));
     const sha256 = createHash("sha256").update(readFileSync(runnerJarPath)).digest("hex");
     lock.tools.runner = { version: "0.1.0", sha256, url: "https://example.invalid/runner" };
-    program = mkdtempSync(join(dir, "program-"));
-    for (const name of ["src", "schemas", "semantics", "package.json"]) cpSync(join(root, name), join(program, name), { recursive: true });
-    symlinkSync(join(root, "node_modules"), join(program, "node_modules"));
-    writeFileSync(join(program, "toolchain.lock.json"), JSON.stringify(lock));
   }
+  writeFileSync(join(program, "toolchain.lock.json"), JSON.stringify(lock));
   return [process.execPath, join(program, "src/cli.ts")];
 }

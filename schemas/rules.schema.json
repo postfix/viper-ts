@@ -13,11 +13,13 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "syntax", "ecmascript", "signatures", "viper", "helper", "cases"],
+        "required": ["id", "syntax", "ecmascript", "capability", "digest", "signatures", "viper", "helper", "cases"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z]+(-[a-z]+)*$" },
           "syntax": { "type": ["string", "null"] },
           "ecmascript": { "type": "string", "pattern": "^sec-[a-z-]+$" },
+          "capability": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number"] },
+          "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
           "signatures": {
             "type": "array",
             "items": {

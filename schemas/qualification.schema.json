@@ -1,0 +1,105 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "semantics/qualification.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "ecmascriptEdition", "test262Commit", "capabilities", "evidence", "rules"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "ecmascriptEdition": { "const": "2026" },
+    "test262Commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "capabilities": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "gate"],
+        "properties": {
+          "id": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number"] },
+          "gate": { "enum": ["open", "closed"] }
+        }
+      }
+    },
+    "evidence": {
+      "description": "What the runs on the pinned tools gave",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commit", "toolchain", "runs", "corpus"],
+      "properties": {
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "toolchain": { "type": "object", "additionalProperties": { "type": ["string", "object"] } },
+        "runs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["command", "tests", "passed", "failed", "skipped"],
+            "properties": {
+              "command": { "type": "string", "minLength": 1 },
+              "tests": { "$ref": "#/definitions/count" },
+              "passed": { "$ref": "#/definitions/count" },
+              "failed": { "$ref": "#/definitions/count" },
+              "skipped": { "$ref": "#/definitions/count" }
+            }
+          }
+        },
+        "corpus": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cases", "byMark", "byStatus", "byOrigin"],
+          "properties": {
+            "cases": { "$ref": "#/definitions/count" },
+            "byMark": { "$ref": "#/definitions/counts" },
+            "byStatus": { "$ref": "#/definitions/counts" },
+            "byOrigin": { "$ref": "#/definitions/counts" }
+          }
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "digest", "qualified", "missing", "validProof", "falseClaim", "differential", "adversarial", "unsupportedNeighbor", "test262"],
+        "properties": {
+          "id": { "type": "string" },
+          "digest": { "description": "Of the definition that the evidence is about", "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "qualified": { "type": "boolean" },
+          "missing": { "description": "Why the rule is not qualified", "type": "array", "items": { "type": "string" } },
+          "validProof": { "description": "Section 11 (a): corpus cases", "$ref": "#/definitions/names" },
+          "falseClaim": { "description": "(b): corpus cases", "$ref": "#/definitions/names" },
+          "differential": { "description": "(c): tests against Node", "$ref": "#/definitions/tests" },
+          "adversarial": { "description": "(d): tests in which a wrong translation would pass", "$ref": "#/definitions/tests" },
+          "unsupportedNeighbor": { "description": "(e)", "$ref": "#/definitions/tests" },
+          "test262": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["folders", "files"],
+            "properties": {
+              "folders": { "$ref": "#/definitions/names" },
+              "files": { "description": "Used by a case; empty when no file of the folders applies", "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "count": { "type": "integer", "minimum": 0 },
+    "counts": { "type": "object", "additionalProperties": { "$ref": "#/definitions/count" } },
+    "names": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "tests": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "test"],
+        "properties": { "file": { "type": "string" }, "test": { "type": "string", "minLength": 1 } }
+      }
+    }
+  }
+}

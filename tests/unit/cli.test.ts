@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { openGatesOfCopy } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
 import { loadSchema } from "../../src/json.ts";
 
@@ -62,6 +63,7 @@ function program(f: ReturnType<typeof folder>, files: Record<string, string> = {
     },
   };
   f.write("program/toolchain.lock.json", JSON.stringify(lock));
+  openGatesOfCopy(f.at("program"));
   for (const [path, content] of Object.entries(files)) f.write(`program/${path}`, content);
   return f.at("program");
 }

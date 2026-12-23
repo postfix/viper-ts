@@ -10,6 +10,7 @@ import {
   type VariableStatement,
 } from 'typescript/ast';
 import type { SourcePosition } from '../evidence/receipt.ts';
+import type { CapabilityId } from '../frontend/capabilities.ts';
 import type { Clause as ContractClause, ParsedClause, TargetContract } from '../frontend/contracts.ts';
 import { numberLiteralValue } from '../frontend/number-literal.ts';
 import type { ProjectTarget } from '../frontend/project.ts';
@@ -24,6 +25,9 @@ export interface Rule {
   id: string;
   syntax: string | null;
   ecmascript: string;
+  capability: CapabilityId;
+  /** Of the rule's definition, see semantics/qualification.json. */
+  digest: string;
   signatures: Signature[];
   viper: string | null;
   helper: string | null;
