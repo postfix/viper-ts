@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, beforeEach, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { replayInContainer } from "../../src/evidence/container.ts";
 import { run } from "../../src/process.ts";
+import { checkContainerEngine, type HostConfig } from "../../src/toolchain.ts";
 
 // Whether a group can be made below the own cgroup, found without the code under test.
 const ownGroup = join("/sys/fs/cgroup", /^0::(.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1] ?? "none");
@@ -495,4 +497,27 @@ test("run says that a memory limit was not enforced where it cannot be", async (
   const limited = await node("", { contain: "proc", memoryLimitBytes: 1 << 30 });
   assert.deepEqual(limited.memory, { enforced: false, reached: false });
   assert.equal((await node("", { contain: "proc" })).memory, undefined);
+});
+
+test("what a container engine starts is left running, also the removal of the container", async () => {
+  // A stand-in that starts a helper in its own session at each call, as Podman does.
+  const engine = join(folder, "engine");
+  const helpers = join(folder, "helpers");
+  writeFileSync(engine, `#!/bin/sh
+# The helper writes its line once it is in its session, and only then does the call end.
+setsid --fork sh -c 'echo "$1 $$" >>"$2"; exec sleep 600' helper "$1" ${helpers} </dev/null >/dev/null 2>&1
+until grep -qs "^$1 " ${helpers}; do sleep 0.01; done
+echo "podman version 1.0"
+`, { mode: 0o755 });
+  const calls = () => readFileSync(helpers, "utf8").trim().split("\n").map((line) => line.split(" "));
+  try {
+    const found = await checkContainerEngine({ containerPath: engine, containerEngine: "podman" } as HostConfig, {});
+    assert.ok("engine" in found);
+    const work = mkdtempSync(join(folder, "work-"));
+    await replayInContainer(found.engine, "image", { folder: work, module: new Uint8Array(), export: "id", inputs: [] });
+    assert.deepEqual(calls().map(([command]) => command), ["--version", "run", "rm"]);
+    assert.deepEqual(calls().map(([, pid]) => running(Number(pid))), [true, true, true]);
+  } finally {
+    if (existsSync(helpers)) started.push(...calls().map(([, pid]) => Number(pid)));
+  }
 });

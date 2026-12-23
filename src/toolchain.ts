@@ -381,6 +381,8 @@ export async function checkContainerEngine(
       env,
       timeoutMs: 30_000,
       maxOutputBytes: MAX_BYTES,
+      // The first call of Podman can start a helper that later calls need.
+      contain: "group",
     });
   } catch {
     return { reason: "program_missing" };
