@@ -44,9 +44,10 @@ const STOP_MS = 10_000;
 // After this many scans that each found another process, those found are killed all the same.
 const STOP_ROUNDS = 10;
 // Without a group the search ends after this many scans in a row that found nothing and saw
-// no process come or go. Where processes start all the time no scan is like that, and it ends after
-// EMPTY_SCANS in a row that found nothing. A scan of a few thousand processes takes a
-// tenth of a second on a loaded machine, and every program without a group pays for these.
+// no process come or go. Where processes start all the time no scan is like that, and it
+// ends after EMPTY_SCANS in a row that found nothing. A scan of a few thousand processes
+// takes a tenth of a second on a loaded machine, and every program without a group pays
+// for these.
 const QUIET_SCANS = 3;
 const EMPTY_SCANS = 5;
 
