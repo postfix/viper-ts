@@ -16,7 +16,7 @@ import type { replayTarget } from "./evidence/replay.ts";
 import type { parseClauses } from "./frontend/contracts.ts";
 import type { ProjectRecord, Saved } from "./frontend/project.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
-import { printStack, removeFolderOrName } from "./terminal.ts";
+import { portableMessage, printStack, removeFolderOrName } from "./terminal.ts";
 import {
   checkContainerEngine, checkPlatform, checkTools, folderDigest, hostConfigPath, loadHostConfig, loadLockFile,
   requireTools, toolchainUsed, type ReplayReason, type ToolchainUsed,
@@ -68,8 +68,8 @@ interface Failure {
   diagnostics: Diagnostic[];
 }
 
-// For what goes into the receipt, which is made to be passed on: the home folder is written as ~, so that
-// the user still finds a file there.
+// The last guard for what goes into the receipt, which is made to be passed on. No message names a tool by
+// its path, but a text can still name a file: the home folder is then written as ~.
 export function withoutHome(text: string, home: string): string {
   let shortened = text;
   // As given, and as it is when its links are followed. "/" as a home folder would replace every separator.
@@ -92,7 +92,7 @@ function describe(error: unknown): Failure {
     return { reasonCode, diagnostics: diagnostics ?? [{ message, span: null }] };
   }
   // The message says that the tool failed, so that it does not read as a statement about the code.
-  const what = error instanceof Error ? error.message : String(error);
+  const what = portableMessage(error);
   printStack(error);
   const text = `Viper-TS failed, which says nothing about the code. ${what}`;
   return { reasonCode: "INTERNAL_ERROR", diagnostics: [{ message: text, span: null }] };

@@ -505,6 +505,179 @@ test("COMPILER_FAILED: a compiler that dies during a later request, which would 
   await assert.rejects(project.target("a.ts", "a"), rejected("COMPILER_FAILED"));
 });
 
+// A folder outside the project that no folder above it contains, which no run creates.
+const ELSEWHERE = "/srv/viper-ts-none";
+
+test("the compiler's texts name a path outside the project relative to its root", LIMIT, async (t) => {
+  const cases: [string, object, string, string][] = [
+    ["extends", { extends: `${ELSEWHERE}/tsconfig.json` }, "", "Cannot read file '<up>/tsconfig.json'."],
+    ["files", { files: [`${ELSEWHERE}/a.ts`] }, "", "File '<up>/a.ts' not found."],
+    ["rootDir", { compilerOptions: { rootDir: ELSEWHERE } }, "", "is not under 'rootDir' '<up>'."],
+    ["include", { include: [`${ELSEWHERE}/a`, `${ELSEWHERE}/b`] }, "", `'include' paths were '["<up>/a","<up>/b"]'`],
+    ["reference", {}, `/// <reference path="${ELSEWHERE}/x.d.ts" />\nexport {};\n`, "File '<up>/x.d.ts' not found."],
+    ["import", {}, `export * from "${ELSEWHERE}/x";\n`, "Cannot find module '<up>/x' "],
+    ["file URL", {}, `export * from "file://${ELSEWHERE}/x";\n`, "Cannot find module '<up>/x' "],
+    ["file URL, one slash", {}, `export * from "file:${ELSEWHERE}/x";\n`, "Cannot find module '<up>/x' "],
+    ["file URL, localhost", {}, `export * from "file://localhost${ELSEWHERE}/x";\n`, "Cannot find module '<up>/x' "],
+    ["file URL, capitals", {}, `export * from "FILE://LocalHost${ELSEWHERE}/x";\n`, "Cannot find module '<up>/x' "],
+  ];
+  for (const [name, configured, source, text] of cases) {
+    const p = folder(t, { "tsconfig.json": JSON.stringify(configured), "a.ts": source || "export {};\n" });
+    const up = relative(p.at("."), ELSEWHERE);
+    await assert.rejects(open(t, p.at("tsconfig.json")), (error) => {
+      assert.ok(error instanceof ProjectError, String(error));
+      for (const { message } of [error, ...error.diagnostics]) assert.doesNotMatch(message, /(?<![\w.])\/srv\//, name);
+      assert.ok(error.message.includes(text.replaceAll("<up>", up)), `${name}: ${error.message}`);
+      return true;
+    }, name);
+  }
+  // The project's own folder in a file URL, and in the type of an imported module.
+  const p = folder(t, { "tsconfig.json": "{}", ...OK });
+  const project = await open(t, p.at("tsconfig.json"));
+  const written = async (text: string) => {
+    const error = await project.analyze(async () => { throw new ProjectError("TYPE_ERROR", text); }).catch((e) => e);
+    return (error as ProjectError).message;
+  };
+  const up = relative(p.at("."), ELSEWHERE);
+  assert.equal(await written(`TS2307: Cannot find module 'file://${p.at("x.ts")}'.`), "TS2307: Cannot find module 'x.ts'.");
+  assert.equal(await written(`Type 'import("${ELSEWHERE}/a").A'`), `Type 'import("${up}/a").A'`);
+  // A string type or a tuple of them is not a path.
+  const types = `Type '"/api"' is not assignable to type '["/api", "/x"]' or '\`/x/\${string}\`'.`;
+  assert.equal(await written(types), types);
+});
+
+// A quoted property name can start with "/", and it is not a path.
+test("the compiler's texts keep a property name that starts with a slash", LIMIT, async (t) => {
+  const source = `const x = { "/users": 1 };\nexport const y = x["/user"];\nexport const { "/none": z } = x;\nexport const { "file:/none": w } = x;\n`;
+  const p = folder(t, { "tsconfig.json": "{}", "a.ts": source });
+  await assert.rejects(open(t, p.at("tsconfig.json")), (error) => {
+    assert.ok(error instanceof ProjectError, String(error));
+    const messages = error.diagnostics.map((d) => d.message).join("\n");
+    assert.match(messages, /^TS2551: Property '\/user' does not exist on type .* Did you mean '\/users'\?$/m);
+    assert.match(messages, /^TS2339: Property '\/none' does not exist on type /m);
+    assert.match(messages, /^TS2339: Property 'file:\/none' does not exist on type /m);
+    return true;
+  });
+  // A folder above the project and the type of an imported module are still paths there.
+  const q = folder(t, { "tsconfig.json": "{}", ...OK });
+  const project = await open(t, q.at("tsconfig.json"));
+  const text = `Property '/a' does not exist on type 'import("${ELSEWHERE}/a").A'. Did you mean '${q.at("..")}/b'?`;
+  const failing = project.analyze(async () => { throw new ProjectError("TYPE_ERROR", text); });
+  const up = relative(q.at("."), ELSEWHERE);
+  await assert.rejects(failing, { message: `Property '/a' does not exist on type 'import("${up}/a").A'. Did you mean '../b'?` });
+});
+
+// Only a message that names files or modules is rewritten: a member can be named like a path.
+test("the compiler's texts keep a member name that looks like a path or a file URL", LIMIT, async (t) => {
+  const source = `interface R {'/users': number; '/items': number}
+export const r: R = {'/users': 1};
+interface Z { 'file:/z': number }
+export const z: Z = {};
+export interface D { '/twice': number; '/twice': string }
+export function w(v: { readonly '//fixed': number }) { v['//fixed'] = 2; }
+export class C { static '/s' = 1 }
+export const s = new C()['/s'];
+`;
+  const p = folder(t, { "tsconfig.json": "{}", "a.ts": source });
+  await assert.rejects(open(t, p.at("tsconfig.json")), (error) => {
+    assert.ok(error instanceof ProjectError, String(error));
+    const messages = error.diagnostics.map((d) => d.message).join("\n");
+    for (const text of [
+      `TS2741: Property ''/items'' is missing in type '{ '/users': number; }'`,
+      `TS2741: Property ''file:/z'' is missing`,
+      `TS2300: Duplicate identifier ''/twice''.`,
+      `TS2540: Cannot assign to ''//fixed'' because`,
+      `TS2576: Property '/s' does not exist on type 'C'.`,
+    ]) assert.ok(messages.includes(text), `${text}\n${messages}`);
+    return true;
+  });
+});
+
+// Every message that the error holds or that the project lists, after a failed open.
+async function refusal(t: TestContext, configured: object, files: Record<string, string>) {
+  const p = folder(t, { "tsconfig.json": JSON.stringify(configured), "a.ts": "export {};\n", ...files });
+  const error = await open(t, p.at("tsconfig.json")).then(() => assert.fail("opened"), (e: unknown) => e);
+  assert.ok(error instanceof ProjectError, String(error));
+  const messages = [error.message, ...error.diagnostics.map((d) => d.message)].join("\n");
+  return { messages, up: relative(p.at("."), ELSEWHERE) };
+}
+
+test("a file URL with any host and any number of slashes, and a path after several slashes, are rewritten", LIMIT, async (t) => {
+  const host = `file://host${ELSEWHERE}`;
+  const imports = (from: string) => ({ "a.ts": `export * from "${from}";\n` });
+  const cases: [object, Record<string, string>, string][] = [
+    [{}, imports(`${host}/x`), "TS2307: Cannot find module '<up>/x' "],
+    [{}, imports(`file:///${ELSEWHERE}/x`), "TS2307: Cannot find module '<up>/x' "],
+    [{}, imports(`//${ELSEWHERE}/x`), "TS2307: Cannot find module '<up>/x' "],
+    [{ files: [`${host}/a.ts`] }, {}, "TS6053: File '<up>/a.ts' not found."],
+    [{ compilerOptions: { rootDir: host } }, {}, "'rootDir' '<up>'."],
+    [{ compilerOptions: { types: [`/${ELSEWHERE}/t`] } }, {}, "TS2688: Cannot find type definition file for '<up>/t'."],
+    [{ include: [`${host}/a`] }, {}, `'include' paths were '["<up>/a"]'`],
+  ];
+  for (const [configured, files, text] of cases) {
+    const { messages, up } = await refusal(t, configured, files);
+    assert.ok(messages.includes(text.replaceAll("<up>", up)), `${text}\n${messages}`);
+    assert.doesNotMatch(messages, /(?<![\w.])\/srv\/|file:/, text);
+    // In a path that was not read the host is a folder like any other, see the next test but one.
+    assert.doesNotMatch(messages.replace(/^Not read: .*$/gm, ""), /host\//, text);
+  }
+});
+
+test("each kind of message that names a file or a module is rewritten", LIMIT, async (t) => {
+  const e = ELSEWHERE;
+  const cases: [object, Record<string, string>, number, string][] = [
+    [{ include: [`${e}/**`] }, {}, 5010, "'<up>/**'"],
+    [{ include: [`${e}/**/../x`] }, {}, 5065, "'<up>/**/../x'"],
+    [{ compilerOptions: { paths: { "x/*": [`${e}/*/*`] } } }, {}, 5062, "'<up>/*/*'"],
+    [{ compilerOptions: { paths: { [`${e}/*`]: [] } } }, {}, 5066, "'<up>/*'"],
+    [{ files: [`${e}/x.js`] }, {}, 6504, "'<up>/x.js'"],
+    [{}, { "a.ts": `/// <reference path="${e}/t.txt" />\nexport {};\n` }, 6054, "'<up>/t.txt'"],
+    [{}, { "a.ts": `/// <reference lib="${e}/t" />\nexport {};\n` }, 2726, "'<up>/t'"],
+    [{}, { "a.ts": `export {};\ndeclare module "${e}/m" { interface A {} }\n` }, 2664, "'<up>/m'"],
+    [{}, { "a.ts": `import "${e}/side";\n` }, 2882, "'<up>/side'"],
+  ];
+  for (const [configured, files, code, text] of cases) {
+    const { messages, up } = await refusal(t, configured, files);
+    const line = messages.split("\n").find((message) => message.includes(`TS${code}: `));
+    assert.ok(line?.includes(text.replaceAll("<up>", up)), `TS${code}\n${messages}`);
+  }
+});
+
+// The compiler takes a file URL in a configuration or a reference for a relative path.
+test("the paths that were not read name a file URL relative to the root", LIMIT, async (t) => {
+  for (const url of [`file://${ELSEWHERE}`, `file://host${ELSEWHERE}`]) {
+    // A host stays as a folder: the compiler has joined it to the path.
+    const inside = url.includes("host") ? `/host${ELSEWHERE}` : ELSEWHERE;
+    // The compiler joins such a path to the working folder, which must not show either.
+    const working = process.cwd().split("/").slice(-2).join("/");
+    const written = (messages: string, app: string) => {
+      assert.doesNotMatch(messages, /file:|viper-ts-project-/, app);
+      assert.ok(!messages.includes(working), app);
+    };
+    const listed = await refusal(t, { files: [`${url}/a.ts`, "a.ts"] }, {});
+    const referenced = await refusal(t, { references: [{ path: `${url}/p` }] }, {});
+    // Nothing else is wrong here, so the message of the error names the paths.
+    const alone = await refusal(t, { include: ["a.ts", `${url}/**/*`] }, {});
+    const up = listed.up.replace(/srv.*/, inside.slice(1));
+    for (const [messages, text] of [
+      [listed.messages, `Not read: ${up}/a.ts`],
+      [referenced.messages, `${up}/p/tsconfig.json cannot be opened`],
+      [referenced.messages, `Not read: ${up}/p/tsconfig.json`],
+      [alone.messages, `the compiler asked for paths that are not read: ${up}`],
+    ]) {
+      written(messages!, url);
+      assert.ok(messages!.includes(text!), `${text}\n${messages}`);
+    }
+  }
+});
+
+test("the text of a failed request to the compiler names a path outside the project relative to its root", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", ...OK });
+  const project = await open(t, p.at("tsconfig.json"));
+  const failing = project.analyze(async () => { throw new Error(`api: no file ${ELSEWHERE}/a b`); });
+  await assert.rejects(failing, { message: `TypeScript failed: api: no file ${relative(p.at("."), ELSEWHERE)}/a b` });
+});
+
 test("analyze turns an API error into COMPILER_FAILED and passes a fault of Viper-TS on", LIMIT, async (t) => {
   const p = folder(t, { "tsconfig.json": "{}", ...OK });
   const project = await open(t, p.at("tsconfig.json"));

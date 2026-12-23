@@ -45,6 +45,13 @@ test('the file format allows effects and invariants', async () => {
   assert.deepEqual([contract!.effects, contract!.invariants], [effects, invariants]);
 });
 
+// Node quotes the text around a syntax error, also from the middle of a path.
+test('the message of a syntax error does not quote the file', async () => {
+  const text = `{"file": /srv/u/a.ts}`;
+  await assert.rejects(readContracts(Buffer.from(text)),
+    { message: "contracts.json: Unexpected token '/', the text is not valid JSON" });
+});
+
 test('a broken format is INVALID_CONTRACT', async () => {
   const cases: [string, unknown[], object?][] = [
     ['no targets', []],

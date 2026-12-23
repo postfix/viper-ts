@@ -153,6 +153,16 @@ test("Java that cannot start is an internal error", async () => {
   assert.deepEqual(readdirSync(work), []);
 });
 
+// The failure goes into the receipt, which is made to be passed on.
+test("why a runner gave no result names no folder", async () => {
+  const none = await run(java("no-result", ""), "/p/program.vpr");
+  assert.equal(none.failure, "The result file cannot be read: ENOENT");
+  const garbage = await run(java("path-result", `fs.writeFileSync(output, "{ " + __filename);`), "/p/program.vpr");
+  assert.equal(garbage.failure, "The result file cannot be read: it is not valid JSON");
+  const absent = await run({ javaPath: join(folder, "none"), runnerJarPath: "/j", z3Path: "/z" }, "/p/program.vpr");
+  assert.equal(absent.failure, "Java cannot be started (javaPath in the host configuration): ENOENT");
+});
+
 test("a runner that reaches the process limit is stopped and gives timeout", async () => {
   // The result is complete, but a stopped runner counts as a timeout.
   const got = await run(java("slow", `${writes(answer)} setInterval(() => {}, 1000);`), "/p/program.vpr", 1000);

@@ -72,6 +72,7 @@ test("loadHostConfig refuses a configuration that breaks its format", (t) => {
     { ...hostConfig(), javaPath: "bin/java" },
     { ...hostConfig(), extra: true },
     { ...hostConfig(), containerPath: "/usr/bin/podman" },
+    { ...hostConfig(), containerEngine: "podman" },
     { ...hostConfig(), containerPath: "/usr/bin/nerdctl", containerEngine: "nerdctl" },
   ];
   for (const config of bad) {
@@ -101,6 +102,34 @@ test("loadHostConfig refuses a tool path inside the verified project, also throu
   }
   const beside = f.write("config.json", JSON.stringify({ ...hostConfig(), z3Path: f.at("app-other/z3") }));
   assert.equal(loadHostConfig(beside, f.at("app")).z3Path, f.at("app-other/z3"));
+});
+
+// A message can reach a receipt, which is made to be passed on.
+test("a ToolError names the file or setting and no folder", async (t) => {
+  const s = installation(t);
+  s.write("app/z3", "z3");
+  const config = (content: string) => () => loadHostConfig(s.write("config.json", content), s.at("app"));
+  const set = (fields: object) => config(JSON.stringify({ ...s.config, ...fields }));
+  const long = `/${"a".repeat(300)}`;
+  const cases: [() => unknown, RegExp][] = [
+    [() => loadHostConfig(s.at("none.json")), /^The host configuration viper-ts\/config\.json cannot be read: ENOENT$/],
+    [() => loadHostConfig(s.dir), /config\.json cannot be read: Not a file/],
+    // The text of JSON.parse quotes the file, which holds paths.
+    [config(`{"javaPath": ${s.dir}}`), /config\.json cannot be read: it is not valid JSON$/],
+    [config("{}"), /config\.json cannot be read: .*required property/],
+    [set({ z3Path: s.at("app/z3") }), /^z3Path in the host configuration is inside the project$/],
+    [set({ runnerJarPath: s.dir + long }), /^runnerJarPath in the host configuration cannot be checked: ENAMETOOLONG$/],
+    [() => loadLockFile(s.at("none.json")), /^The lock file toolchain\.lock\.json of Viper-TS cannot be read: ENOENT$/],
+  ];
+  for (const [load, message] of cases) {
+    assert.throws(load, (error: Error) => {
+      assert.match(error.message, message);
+      assert.ok(!error.message.includes(s.dir), error.message);
+      return true;
+    });
+  }
+  await assert.rejects(checkTools(s.lock, { ...s.config, javaPath: s.config.z3Path }, s.installed),
+    { message: "javaPath in the host configuration does not lead to <folder>/bin/java" });
 });
 
 test("hostConfigPath uses XDG_CONFIG_HOME, else HOME, and refuses a relative folder", () => {
@@ -307,7 +336,7 @@ test("checkEnv stays ready when only the container is missing or fails", async (
   const cases: [Partial<CheckEnvOptions>, string][] = [
     [{ probeReplay: async () => "image_missing" }, "image_missing"],
     [{ probeReplay: async () => { throw new Error("broken"); } }, "test_run_failed"],
-    [{ configPath: s.write("no-container.json", JSON.stringify({ ...s.config, containerPath: undefined })) }, "not_configured"],
+    [{ configPath: s.write("no-container.json", JSON.stringify({ ...s.config, containerPath: undefined, containerEngine: undefined })) }, "not_configured"],
   ];
   for (const [more, replayReason] of cases) {
     const { report, exitCode } = await checkEnv(s.options(more));

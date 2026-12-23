@@ -507,6 +507,16 @@ test("a skipped input is named also when no input is left to run", LIMIT, async 
   assert.match(got.problem!, SKIPPED);
 });
 
+// The problem goes into the receipt, which is made to be passed on.
+test("why replay could not run names no folder", LIMIT, async () => {
+  const problem = async (error: Error) => (await replay({ run: () => Promise.reject(error), fn: free })).problem;
+  const spawn = Object.assign(new Error("spawn /home/u/podman ENOENT"), { code: "ENOENT", syscall: "spawn /home/u/podman" });
+  assert.equal(await problem(spawn), "Replay could not run: containerPath in the host configuration cannot be started: ENOENT");
+  const open = Object.assign(new Error("EACCES: permission denied, open '/home/u/x'"), { code: "EACCES", syscall: "open" });
+  assert.equal(await problem(open), "Replay could not run: EACCES");
+  assert.equal(await problem(new Error("bad folder /home/u/x")), "Replay could not run: bad folder <path>");
+});
+
 test("the notes on inputs follow the reason why replay failed", LIMIT, async () => {
   const userInputs = [sized(ONE + 1), ...full(64)];
   const limited = await replay({ run: container(() => returned(1n), "timeout").run, fn: free, userInputs });

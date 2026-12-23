@@ -9,6 +9,17 @@ const CONTROLS = /[\x00-\x08\x0b-\x1f]/g;
 export const escaped = (text: string, pattern: RegExp) =>
   text.replace(pattern, (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
+// A receipt is made to be passed on, so no message in it names an absolute folder. A text that another
+// program wrote ends before the first one: a folder name can hold spaces, so there is no safe place to go on.
+export const withoutFolders = (text: string) => text.replace(/(?<![\w.~-])\/(?=[^\s/"'])[\s\S]*/, "<path>");
+
+// For an error whose text Viper-TS did not write. Node's text of a system error names the path, so only the
+// code is given. The stack, for standard error, still has the whole text.
+export function portableMessage(error: unknown): string {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return typeof code === "string" ? code : withoutFolders(typeof message === "string" ? message : String(error));
+}
+
 // The stack names folders of this computer: for standard error only, never for a receipt.
 export function printStack(error: unknown): void {
   const text = String((error as Error | undefined)?.stack ?? error);

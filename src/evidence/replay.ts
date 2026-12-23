@@ -12,6 +12,7 @@ import { brokenClause, isDivisionByZero } from "../evaluate.ts";
 import { PADDING } from "../frontend/precheck.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import { sha256 } from "../hash.ts";
+import { portableMessage } from "../terminal.ts";
 import type { FunctionIr } from "../lower/ir.ts";
 import type { Outcome, ReplayRequest, ReplayResult } from "./container.ts";
 import { readCounterexample } from "./model.ts";
@@ -240,7 +241,10 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   try {
     ran = await run({ folder, module: Buffer.from(options.target.javascript!), export: eligible.exportName, inputs });
   } catch (error) {
-    return noted(failed(`Replay could not run: ${(error as Error).message}`));
+    // The container program is the only one that replay starts.
+    const started = (error as NodeJS.ErrnoException).syscall?.startsWith("spawn");
+    const what = started ? "containerPath in the host configuration cannot be started: " : "";
+    return noted(failed(`Replay could not run: ${what}${portableMessage(error)}`));
   }
 
   let unjudged = 0;

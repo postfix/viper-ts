@@ -1,8 +1,9 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { loadSchema, parseJson } from "../json.ts";
+import { JsonInputError, loadSchema, parseJson } from "../json.ts";
 import { run, type RunResult } from "../process.ts";
+import { portableMessage } from "../terminal.ts";
 
 export interface RunnerInput {
   javaPath: string;
@@ -86,13 +87,16 @@ async function readResult(path: string, options: string[]): Promise<ResultFile> 
   let bytes: Buffer | null = null;
   try {
     // The size is checked before the file is read into memory.
-    if ((await stat(path)).size > maxBytes) throw new Error(`The result file is larger than ${maxBytes} bytes`);
+    if ((await stat(path)).size > maxBytes) throw new Error(`it is larger than ${maxBytes} bytes`);
     bytes = await readFile(path);
     const result = parseJson<RunnerResult>(bytes, { maxBytes, validate: loadSchema("runner-result") });
     const problem = contradiction(result, options);
     return { bytes, result: problem === null ? result : null, problem };
   } catch (error) {
-    return { bytes, result: null, problem: (error as Error).message };
+    // The text of a syntax error quotes the file, which can hold paths.
+    const syntax = error instanceof JsonInputError && error.kind === "syntax";
+    const why = syntax ? "it is not valid JSON" : portableMessage(error);
+    return { bytes, result: null, problem: `The result file cannot be read: ${why}` };
   }
 }
 
@@ -151,7 +155,8 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
       });
     } catch (error) {
       return {
-        outcome: "internal_error", result: null, resultBytes: null, failure: (error as Error).message,
+        outcome: "internal_error", result: null, resultBytes: null,
+        failure: `Java cannot be started (javaPath in the host configuration): ${portableMessage(error)}`,
         exitCode: null, elapsedMs: Math.round(performance.now() - started), budget, options, log: Buffer.alloc(0),
       };
     }

@@ -99,7 +99,7 @@ A type alias of `bigint` or `boolean` works, also an imported one and an alias o
 
 All six fields of a target are required. `effects` and `invariants` must be empty. `file` is relative to the folder of `tsconfig.json`, with `/` and no `.` or `..` parts.
 
-Each clause is one boolean TypeScript expression, without `;` or comments. It can use the same operators as a target, the parameters, and in `ensures` also `result` and `old(expression)`. No parameter can be named `result` or `old`.
+Each clause is one boolean TypeScript expression, without `;`, and with no comment before or after the expression. It can use the same operators as a target, the parameters, and in `ensures` also `result` and `old(expression)`. No parameter can be named `result` or `old`.
 
 With an empty `ensures`, only safety is checked, for example that nothing divides by zero.
 
@@ -197,7 +197,7 @@ Only the proof time is a setting.
 | Clause | 10,000 UTF-16 units | `INVALID_CONTRACT` |
 | Nesting in a function or clause | 200 levels | `UNSUPPORTED`, or `INVALID_CONTRACT` |
 | `bigint` in the witness file | 10,000 characters | `INVALID_WITNESS_FILE` |
-| One replay input, or a returned value | 128 KiB of text | Skipped, or not judged |
+| Text of one input, or of a returned value | 128 KiB | A generated input, or one from Silicon, is skipped. An input in the witness file ends its target with `INVALID_WITNESS_FILE`. A returned value is not judged |
 | All replay inputs of one target | 8 MiB | The rest are not run |
 | Inputs that are generated | first 1,000 combinations | The search ends |
 | Value while a clause is evaluated on an input | 1,048,576 bits | The clause has no value for that input |
@@ -217,7 +217,7 @@ Only the proof time is a setting.
 - Your contracts, witness inputs and the inputs that were run.
 - Full paths of your computer, including your user name. `targets/<n>/runner-result.json`, `precondition-result.json` and the logs are the unchanged output of the tools and can hold them.
 
-In the receipt (`receipt.json`), messages and paths write your home folder as `~`.
+The receipt (`receipt.json`) names the files of the project by their path from the project root, and a tool or the host configuration by the setting, such as `javaPath`, not by its folder. In the compiler's messages, a path below a folder above the project is written relative to the project root, and so is the path in `import("...")` in a printed type. Any other absolute path or file URL is rewritten in this way only in a message about files or modules, such as "Cannot find module", in the list of paths that were not read, and in the text of a failed request to the compiler. In any other compiler message, an absolute path that your code spells out, for example as a property name, can appear as the code writes it. A text from another program ends before its first absolute folder, and your home folder is written as `~` if a message still names it.
 
 Removing files from a bundle makes `reproduce` refuse it.
 

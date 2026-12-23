@@ -12,7 +12,7 @@ import { parseClauses } from "../../src/frontend/contracts.ts";
 import { SourceSnapshot } from "../../src/frontend/snapshot.ts";
 import { loadSchema } from "../../src/json.ts";
 import { installedPrograms } from "../../src/toolchain.ts";
-import { verify, type VerifyOptions } from "../../src/verify.ts";
+import { verify, withoutHome, type VerifyOptions } from "../../src/verify.ts";
 import { gone } from "./helpers/gone.ts";
 
 // Each run starts a compiler, which on a busy machine takes long.
@@ -630,24 +630,31 @@ test("an input file that cannot be read is named relative to the project, with t
   assert.ok(!JSON.stringify(missing.receipt).includes(s.dir));
 });
 
-test("a message about the host configuration writes the home folder as ~", LIMIT, async (t) => {
+test("a message about the host configuration names the setting and no folder", LIMIT, async (t) => {
   const s = setup(t);
   const home = s.at("home");
   const options = { ...s.options, configPath: undefined, host: { HOME: home } };
-  for (const [name, config] of [
-    ["broken", "{"],
-    ["inside", JSON.stringify({ schemaVersion: 1, javaPath: s.at("jdk/bin/java"), runnerJarPath: s.at("runner.jar"), z3Path: s.write("app/z3", "z3") })],
+  const projectFile = s.write("home/project/tsconfig.json", "{}");
+  const inside = { schemaVersion: 1, javaPath: s.at("jdk/bin/java"), runnerJarPath: s.at("runner.jar"), z3Path: s.write("home/project/z3", "z3") };
+  for (const [name, config, message] of [
+    ["broken", "{", /viper-ts\/config\.json cannot be read/],
+    ["inside", JSON.stringify(inside), /^z3Path in the host configuration is inside the project$/],
   ] as const) {
     s.write("home/.config/viper-ts/config.json", config);
-    // The tool of the second configuration is inside the project, which is inside the home folder.
-    const projectFile = s.write("home/project/tsconfig.json", "{}");
-    s.write("home/project/z3", "z3");
-    if (name === "inside") s.write("home/.config/viper-ts/config.json", config.replace(s.at("app/z3"), s.at("home/project/z3")));
     const { output, receipt } = await run({ ...options, projectFile, out: s.at(`out/${name}`) });
     assert.equal(output.reasonCode, "INVALID_HOST_CONFIG", name);
-    assert.match(output.diagnostics[0]!.message, /~\//, name);
-    assert.ok(!JSON.stringify([output.diagnostics, receipt]).includes(home), JSON.stringify(output.diagnostics));
+    assert.match(output.diagnostics[0]!.message, message);
+    assert.ok(!JSON.stringify([output.diagnostics, receipt]).includes(s.dir), JSON.stringify(output.diagnostics));
   }
+});
+
+test("an unexpected file system error is given by its code", LIMIT, async (t) => {
+  const s = setup(t);
+  t.mock.method(process.stderr, "write", () => true);
+  const { output, receipt } = await run({ ...s.options, runner: async () => (readFileSync(s.at("absent")), assert.fail()) });
+  assert.equal(output.reasonCode, "INTERNAL_ERROR");
+  assert.equal(output.diagnostics[0]!.message, "Viper-TS failed, which says nothing about the code. ENOENT");
+  assert.ok(!JSON.stringify(receipt).includes(s.dir), JSON.stringify(receipt));
 });
 
 test("link/../c.json is the c.json beside the link, as the path is written", LIMIT, async (t) => {
@@ -678,13 +685,12 @@ test("an error with a reason code that is none of the design's is an internal er
   assert.deepEqual(receipt.targets[0]!.obligations.map((o) => o.state), ["PROVED"]);
 });
 
-test("the receipt writes the home folder in the runner's options as ~, and the runner gets the real paths", LIMIT, async (t) => {
+test("the receipt names the paths in the runner's options without a folder, and the runner gets the real paths", LIMIT, async (t) => {
   const s = setup(t);
   const runner = standIn();
   const given: string[] = [];
   const result = await run({
     ...s.options,
-    host: { HOME: s.dir },
     runner: async (input) => {
       given.push(input.z3Path);
       const answer = await runner(input);
@@ -693,8 +699,7 @@ test("the receipt writes the home folder in the runner's options as ~, and the r
   });
   assert.equal(result.output.status, "PROVED");
   const { options } = result.receipt!.targets[0]!.backend!;
-  assert.deepEqual(options.slice(0, 2), ["--exhaleMode=1", "--z3Exe=~/z3"]);
-  assert.match(options[2]!, /^--tempDirectory=~\/work\//);
+  assert.deepEqual(options, ["--exhaleMode=1", "--z3Exe=<z3Path>", "--tempDirectory=<temporary folder>"]);
   assert.deepEqual(given, [s.at("z3")]);
 });
 
@@ -766,29 +771,23 @@ test("a path that is refused after the targets are done leaves no target PROVED"
   refusedProject(result, "late.ts", 2);
 });
 
-test("a message of a target writes the home folder as ~ too", LIMIT, async (t) => {
+test("a message of a target about the work folder names no folder", LIMIT, async (t) => {
   const s = withEngine(t);
-  // A replay cannot start in a folder with a comma in its path, and says which folder that is.
+  // A replay cannot start in a folder with a comma in its path.
   const workDir = s.at("w,k");
   mkdirSync(workDir);
-  const { receipt } = await run({ ...s.options, host: { HOME: s.dir }, workDir, runner: refusing });
+  const { receipt } = await run({ ...s.options, workDir, runner: refusing });
   const messages = JSON.stringify(receipt!.targets[0]!.diagnostics);
-  assert.match(messages, /comma.*~\/w,k\//);
+  assert.match(messages, /comma.*TMPDIR/);
   assert.ok(!JSON.stringify(receipt).includes(s.dir), messages);
 });
 
+// The last guard, for a text that names a path although none should.
 test("the home folder is written as ~ also behind a link, and not at all when it is /", LIMIT, async (t) => {
   const s = setup(t);
-  const configPath = s.write("real/config.json", "{");
+  s.write("real/x", "");
   symlinkSync(s.at("real"), s.at("linked"));
-  const message = async (HOME: string, out: string) =>
-    (await run({ ...s.options, configPath, host: { HOME }, out: s.at(out) })).output.diagnostics[0]!.message;
-  const behind = await message(s.at("linked"), "out/linked");
-  assert.ok(behind.includes("~/config.json") && !behind.includes(s.dir), behind);
-  // And the folder as it is given: here the message names the link.
-  const given = (await run({ ...s.options, configPath: s.at("linked/config.json"), host: { HOME: s.at("linked") }, out: s.at("out/given") }))
-    .output.diagnostics[0]!.message;
-  assert.ok(given.includes("~/config.json") && !given.includes(s.dir), given);
-  const root = await message("/", "out/root");
-  assert.ok(root.includes(configPath) && !root.includes("~"), root);
+  assert.equal(withoutHome(`${s.at("real")}/a`, s.at("linked")), "~/a");
+  assert.equal(withoutHome(`${s.at("linked")}/a`, s.at("linked")), "~/a");
+  assert.equal(withoutHome("/etc/a", "/"), "/etc/a");
 });
