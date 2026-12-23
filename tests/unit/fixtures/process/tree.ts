@@ -1,23 +1,28 @@
-// Usage: tree.ts <pidFile> <hang | leave | flood> [<child>], or tree.ts <pidFile> late.
+// Usage: tree.ts <pidFile> <hang | leave | flood | removed> [<child>], or tree.ts <pidFile> late.
 // Writes [own process ID, child's process ID] to <pidFile>. <child> is "same" (the default),
 // "session" (its own session), "daemon" (forked twice: its parent is gone), "cleared" (its
-// own session and an empty environment) or "lost" (cleared, and forked twice).
+// own session and an empty environment) or "lost" (cleared, and forked twice). For "removed"
+// the program and its child move to the group above and the program removes its own group;
+// it then hangs. "moved", "moved-daemon" and "moved-cleared" are "session", "daemon" and "cleared"
+// with the child moved to the group above the program's.
 import { spawn, spawnSync } from "node:child_process";
-import { renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 const [pidFile, mode, kind = "same"] = process.argv.slice(2) as [string, string, string?];
 // For "late" the grandchild writes once <pidFile>.go exists, and ends.
 const late = `const wait = () => require("node:fs").existsSync(${JSON.stringify(`${pidFile}.go`)})
   ? process.stdout.write("late\\n") : setTimeout(wait, 10); wait();`;
 const script = mode === "late" ? late : "setInterval(() => {}, 1000)";
-const detached = kind !== "same" || mode === "late";
-const env = kind === "cleared" || kind === "lost" ? {} : process.env;
+const like = kind === "moved" ? "session" : kind.replace("moved-", "");
+const detached = like !== "same" || mode === "late";
+const env = like === "cleared" || like === "lost" ? {} : process.env;
 
 function start(): number {
-  if (kind === "daemon" || kind === "lost") {
+  if (like === "daemon" || like === "lost") {
     // The one between starts the child, tells its ID and ends.
     const between = `const child = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(script)}],
-      { stdio: "ignore", detached: true, env: ${kind === "lost" ? "{}" : "process.env"} });
+      { stdio: "ignore", detached: true, env: ${like === "lost" ? "{}" : "process.env"} });
       child.unref(); process.stdout.write(String(child.pid));`;
     return Number(spawnSync(process.execPath, ["-e", between], { encoding: "utf8" }).stdout);
   }
@@ -27,11 +32,21 @@ function start(): number {
 }
 
 const pid = start();
+// Any process may move processes of its user between the groups that the user owns.
+const group = () => join("/sys/fs/cgroup", /^0::(.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))![1]!);
+const above = (own: string, id: number) => writeFileSync(join(dirname(own), "cgroup.procs"), String(id));
+if (kind.startsWith("moved")) above(group(), pid);
+if (mode === "removed") {
+  const own = group();
+  above(own, process.pid);
+  above(own, pid);
+  rmdirSync(own);
+}
 // Written first: whoever sees the pid file finds this line in the pipe.
 process.stdout.write("started\n");
 writeFileSync(`${pidFile}.part`, JSON.stringify([process.pid, pid]));
 renameSync(`${pidFile}.part`, pidFile);
-if (mode === "hang") setInterval(() => {}, 1000);
+if (mode === "hang" || mode === "removed") setInterval(() => {}, 1000);
 if (mode === "flood") {
   const block = Buffer.alloc(65536, "x");
   const more = () => process.stdout.write(block, () => setImmediate(more));

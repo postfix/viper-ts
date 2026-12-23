@@ -64,17 +64,17 @@ test("run passes on only the listed variables and those in env", async () => {
   process.env.VIPER_TS_SECRET = "x";
   const script = "process.stdout.write(JSON.stringify(process.env))";
   const own = process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR };
-  // Where there is no cgroup, one more variable marks the processes of the run.
+  // One more variable marks the processes of the run, in both ways.
   const seen = async (more: Partial<Parameters<typeof run>[0]> = {}) => {
     const result = await node(script, more);
     const { VIPER_TS_RUN: id, ...rest } = JSON.parse(result.stdout.toString());
-    assert.equal(id !== undefined, result.containment === "proc");
+    assert.ok(id !== undefined);
     assert.notEqual(id, "given");
     return rest;
   };
   for (const contain of [undefined, "proc"] as const) {
     assert.deepEqual(await seen({ contain }), { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", ...own });
-    const env = { HOME: "/h", TMPDIR: "/own", ...(contain === "proc" ? { VIPER_TS_RUN: "given" } : {}) };
+    const env = { HOME: "/h", TMPDIR: "/own", VIPER_TS_RUN: "given" };
     assert.deepEqual(await seen({ contain, env }), { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TMPDIR: "/own", HOME: "/h" });
   }
 });
@@ -530,3 +530,26 @@ echo "podman version 1.0"
     if (existsSync(helpers)) started.push(...calls().map(([, pid]) => Number(pid)));
   }
 });
+
+// cgroup.kill and the group are gone then, and only the search in /proc is left.
+test("cgroup: a program that leaves and removes its group is stopped at the time limit", { skip: skip("cgroup") }, async () => {
+  const { pids } = await ended("removed", "timeout", "session");
+  await gone(pids);
+  assert.deepEqual(leftGroups(), []);
+});
+
+// cgroup.kill does not reach a process that has moved itself to another group of the same user.
+for (const [child, mode, ending] of [
+  ["moved", "hang", "timeout"], ["moved", "leave", "exit"],
+  ["moved-daemon", "hang", "timeout"], ["moved-daemon", "leave", "exit"],
+  // Only its parent shows where this one came from, so it is found while that lives.
+  ["moved-cleared", "hang", "timeout"],
+] as const) {
+  test(`cgroup: a ${child} child is stopped when the program ends with ${ending}`, { skip: skip("cgroup") }, async () => {
+    // With the drain time, so that a child that is left alive does not hang the test.
+    const { result, pids } = await ended(mode, ending, child, {}, true);
+    assert.equal(result.containment, "cgroup");
+    await gone(pids);
+    assert.deepEqual(leftGroups(), []);
+  });
+}

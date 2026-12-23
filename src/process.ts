@@ -78,8 +78,11 @@ export function saveAndCleanEnvironment(tmpdir: string): HostEnvironment {
 
 // The tree first: while the program lives, its descendants are still known by it.
 function stop(job: Pick<Job, "pid" | "tree">): void {
-  job.tree?.kill();
-  killGroup(job.pid);
+  try {
+    job.tree?.kill();
+  } finally {
+    killGroup(job.pid);
+  }
 }
 
 interface Job {
@@ -121,7 +124,11 @@ async function interrupt(exitCode: number): Promise<void> {
   const stopped = [...jobs];
   for (const job of stopped) {
     job.abandoned = true;
-    stop(job);
+    try {
+      stop(job);
+    } catch {
+      // The other programs still have to be stopped.
+    }
   }
   await Promise.all(stopped.map((job) => job.closed));
   // Last registered first: a container is removed before the folder that it uses.
@@ -153,8 +160,13 @@ export function leave(exitCode: number): void {
 // For the end of Viper-TS: no "close" event comes any more that would remove a group.
 function stopAll(): void {
   for (const job of jobs) {
-    stop(job);
-    job.tree?.close();
+    // One program that cannot be stopped must not leave the others running.
+    try {
+      stop(job);
+      job.tree?.close();
+    } catch {
+      // There is no output left to report to.
+    }
     job.tree = undefined;
   }
 }
