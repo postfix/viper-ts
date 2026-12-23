@@ -3,9 +3,10 @@ import { setImmediate } from "node:timers/promises";
 import { readPrecondition, type ProgramRun } from "../decision.ts";
 import { satisfies } from "../evaluate.ts";
 import { JsonInputError, loadSchema, parseProjectJson } from "../json.ts";
-import type { Clause, Expression, FunctionIr, Statement, Variable } from "../lower/ir.ts";
+import type { Clause, Expression, FunctionIr, Statement, ValueType, Variable } from "../lower/ir.ts";
+import { nextHigher, nextLower, numberText, type Value } from "../values.ts";
 import { readCounterexample } from "./model.ts";
-import type { NonVacuity, Value } from "./receipt.ts";
+import type { NonVacuity } from "./receipt.ts";
 
 export class WitnessError extends Error {
   readonly reasonCode: "INVALID_WITNESS_FILE" | "INPUT_TOO_LARGE";
@@ -59,17 +60,18 @@ export function checkWitnesses(inputs: readonly Value[][], parameters: readonly 
 
 const MAX_CANDIDATES = 1000;
 
-// The bigint literals of the expressions, from left to right. A minus before a literal belongs to it.
-function literals(expression: Expression, found: bigint[]): void {
+// The bigint and number literals of the expressions, from left to right. A minus before a literal belongs to it.
+function literals(expression: Expression, found: (bigint | number)[]): void {
   switch (expression.kind) {
     case "literal":
-      if (typeof expression.value === "bigint") found.push(expression.value);
+      if (typeof expression.value !== "boolean") found.push(expression.value);
       return;
     case "variable":
       return;
     case "unary":
       if (expression.operator === "-" && expression.operand.kind === "literal") {
-        found.push(-(expression.operand.value as bigint));
+        // The minus of a bigint and of a number; TypeScript has no type for "either of the two".
+        found.push(-(expression.operand.value as number));
       } else literals(expression.operand, found);
       return;
     case "binary":
@@ -81,7 +83,7 @@ function literals(expression: Expression, found: bigint[]): void {
   }
 }
 
-function bodyLiterals(statements: readonly Statement[], found: bigint[]): void {
+function bodyLiterals(statements: readonly Statement[], found: (bigint | number)[]): void {
   for (const statement of statements) {
     if (statement.kind === "if") {
       literals(statement.condition, found);
@@ -93,22 +95,42 @@ function bodyLiterals(statements: readonly Statement[], found: bigint[]): void {
 
 const FIXED = [0n, ...[1n, 2n, 2n ** 31n, 2n ** 53n, 2n ** 64n].flatMap((n) => [n, -n])];
 
-function bigintValues({ requires, ensures, body }: FunctionIr): Value[] {
-  const found: bigint[] = [];
-  for (const { expression } of [...requires, ...ensures]) literals(expression, found);
-  bodyLiterals(body, found);
-  const values = new Set([...found.flatMap((n) => [n, n - 1n, n + 1n]), ...FIXED]);
+// 0.5 to the greatest subnormal, each followed by its negation.
+const FIXED_NUMBERS = [
+  0, -0, 1, -1, NaN, Infinity, -Infinity,
+  ...[0.5, 2, 0.1, 2 ** 31, 2 ** 53, 5e-324, Number.MAX_VALUE, 2 ** -1022, 2 ** -1022 - 2 ** -1074].flatMap((n) => [n, -n]),
+];
+
+function bigintValues(found: readonly (bigint | number)[]): Value[] {
+  const own = found.filter((n) => typeof n === "bigint");
+  const values = new Set([...own.flatMap((n) => [n, n - 1n, n + 1n]), ...FIXED]);
   // No parameter can use more values than there are combinations.
   return [...values].slice(0, MAX_CANDIDATES).map((value) => ({ type: "bigint", value: String(value) }));
 }
 
+function numberValues(found: readonly (bigint | number)[]): Value[] {
+  const own = found.filter((n) => typeof n === "number");
+  const values = [...own.flatMap((n) => [n, n - 1, n + 1, nextLower(n), nextHigher(n)]), ...FIXED_NUMBERS];
+  // Repeats are told by the bits: a set of numbers would take 0 and -0 as one value.
+  const texts = new Set(values.map(numberText));
+  return [...texts].slice(0, MAX_CANDIDATES).map((value) => ({ type: "number", value }));
+}
+
 const BOOLEANS: Value[] = [{ type: "boolean", value: true }, { type: "boolean", value: false }];
+
+// The values that a parameter of each type takes, in their order.
+function valueLists({ requires, ensures, body }: FunctionIr): Record<ValueType, Value[]> {
+  const found: (bigint | number)[] = [];
+  for (const { expression } of [...requires, ...ensures]) literals(expression, found);
+  bodyLiterals(body, found);
+  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found) };
+}
 
 // The first 1,000 inputs in the design's order: by the sum of the positions in the parameters' value
 // lists, then by the first parameter's position, then the second's. The witness search and replay share it.
 export function* candidates(fn: FunctionIr): Generator<Value[]> {
-  const numbers = bigintValues(fn);
-  const lists = fn.parameters.map(({ type }) => (type === "bigint" ? numbers : BOOLEANS));
+  const values = valueLists(fn);
+  const lists = fn.parameters.map(({ type }) => values[type]);
   const at = lists.map(() => 0);
   // Puts `sum` as far to the right as it fits, from parameter `from` on: the smallest such positions.
   const place = (from: number, sum: number) => {

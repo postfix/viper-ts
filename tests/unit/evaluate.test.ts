@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GCProfiler } from "node:v8";
-import type { Value } from "../../src/evidence/receipt.ts";
+import type { Value } from "../../src/values.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "../../src/lower/ir.ts";
 import { brokenClause, evaluate, isDivisionByZero, satisfies, type Concrete } from "../../src/evaluate.ts";
+import { numberText } from "../../src/values.ts";
 
 const span = { file: "contracts.json", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
-const typeOf = (value: Concrete) => (typeof value === "bigint" ? "bigint" : "boolean");
+const typeOf = (value: Concrete) => typeof value as Variable["type"];
 const lit = (value: Concrete): Expression => ({ kind: "literal", value, type: typeOf(value), span });
 const variable = (kind: Variable["kind"], index: number, type: Variable["type"] = "bigint"): Variable => ({ kind, index, name: "v", type });
 const read = (v: Variable): Expression => ({ kind: "variable", variable: v, type: v.type, span });
@@ -194,4 +195,62 @@ test("a text that is too long for the size limit is not converted", (t) => {
   assert.equal(satisfies(negative, of(`-${tooLong}`)), false);
   assert.equal(brokenClause([clause("ensures[0]", bin("<", R, lit(0n)))], [], { type: "bigint", value: tooLong }), null);
   assert.equal(convert.mock.callCount(), 5);
+});
+
+// The 19 values of the design.
+const DOUBLES = [
+  NaN, 0, -0, 1, -1, 0.1, 0.2, 3, 5, 2 ** 53, 2 ** 53 + 2, Infinity, -Infinity, 5e-324, -5e-324,
+  2 ** -1022, 2 ** -1022 - 2 ** -1074, 1.7976931348623157e308, -1.7976931348623157e308,
+];
+const numberOperators: [BinaryOperator, (a: number, b: number) => number | boolean][] = [
+  ["+", (a, b) => a + b], ["-", (a, b) => a - b], ["*", (a, b) => a * b], ["/", (a, b) => a / b],
+  ["<", (a, b) => a < b], ["<=", (a, b) => a <= b], [">", (a, b) => a > b], [">=", (a, b) => a >= b],
+  ["===", (a, b) => a === b], ["!==", (a, b) => a !== b],
+];
+const P = read(variable("parameter", 0, "number"));
+const Q = read(variable("parameter", 1, "number"));
+const op = (operator: BinaryOperator, left: Expression, right: Expression): Expression => ({
+  kind: "binary", operator, left, right, span,
+  type: ["+", "-", "*", "/"].includes(operator) ? "number" : "boolean",
+});
+const negate = (operand: Expression): Expression => ({ kind: "unary", operator: "-", operand, type: "number", span });
+// assert.equal compares with Object.is, which tells 0 from -0 and accepts NaN.
+const same = (actual: unknown, expected: unknown, what: string) =>
+  assert.ok(Object.is(actual, expected), `${what}: ${String(actual)} instead of ${String(expected)}`);
+
+test("each number operator gives what Node gives, on all pairs of the 19 values", () => {
+  assert.equal(new Set(DOUBLES.map(numberText)).size, 19);
+  for (const a of DOUBLES) {
+    for (const b of DOUBLES) {
+      for (const [operator, node] of numberOperators) {
+        same(evaluate(op(operator, P, Q), [a, b]), node(a, b), `${a} ${operator} ${b}`);
+      }
+      same(evaluate(choose(lit(true), P, Q), [a, b]), a, "the first branch");
+      same(evaluate(choose(lit(false), P, Q), [a, b]), b, "the second branch");
+    }
+    same(evaluate(negate(P), [a]), -a, `-${a}`);
+    same(evaluate(lit(a), []), a, `literal ${a}`);
+    same(evaluate(read(variable("result", -1, "number")), [], a), a, `result ${a}`);
+  }
+});
+
+const double = (value: number): Value => ({ type: "number", value: numberText(value) });
+
+test("a number is decoded from its bits, so -0, NaN and the infinities keep their meaning", () => {
+  for (const a of DOUBLES) {
+    // 1 / x tells the zeros apart, and x !== x finds NaN.
+    const requires = [clause("requires[0]", op("===", op("/", lit(1), P), lit(1 / a)))];
+    assert.equal(satisfies(requires, [double(a)]), !Number.isNaN(a), String(a));
+    assert.equal(satisfies([clause("requires[0]", op("!==", P, P))], [double(a)]), Number.isNaN(a), String(a));
+  }
+  const ensures = [clause("ensures[0]", op(">=", read(variable("result", -1, "number")), lit(0)))];
+  assert.equal(brokenClause(ensures, [], double(NaN)), "ensures[0]");
+  assert.equal(brokenClause(ensures, [], double(-0)), null);
+});
+
+test("a number has no size limit, and a value of another type is a defect", () => {
+  assert.equal(evaluate(op("*", P, P), [1e308]), Infinity);
+  assert.throws(() => evaluate(P, [1n]), /No number value/);
+  assert.throws(() => evaluate(X, [1]), /No bigint value/);
+  assert.throws(() => evaluate(read(variable("parameter", 0, "boolean")), [1]), /No boolean value/);
 });
