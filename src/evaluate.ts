@@ -89,6 +89,7 @@ const numbers = new WeakMap<Value, bigint>();
 const MAX_DIGITS = Math.ceil(MAX_BITS * Math.log10(2));
 
 function concrete(value: Value): Concrete {
+  if (value.type === "number") throw new Error("number is not built yet");
   if (value.type !== "bigint") return value.value;
   let number = numbers.get(value);
   if (number === undefined) {

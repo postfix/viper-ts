@@ -201,6 +201,14 @@ test("row 3: a violation found by replay", () => {
   is(decide(facts({ main: main("out_of_memory"), replay: divided })), "VIOLATION", "RUNTIME_ERROR");
 });
 
+test("a returned number that breaks a clause is a violation", () => {
+  const nan = { type: "number", value: "7ff8000000000000" } as const;
+  const replay: Replay = { ...broke, witness: [nan], concreteOutcome: { returned: nan } };
+  const failed = main("verification_failure", [rejected]);
+  is(decide(facts({ main: failed, replay })), "VIOLATION", "POSTCONDITION_VIOLATED");
+  is(decide(facts({ main: main("timeout"), replay })), "VIOLATION", "POSTCONDITION_VIOLATED");
+});
+
 test("an incomplete or contradictory violation is inconsistent", () => {
   const failed = main("verification_failure", [rejected]);
   for (const replay of [

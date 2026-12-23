@@ -22,7 +22,7 @@ const EMPTY_PROXIES = PROXY_VARIABLES.flatMap((name) => [`--env=${name}=`, `--en
 // The constant module of the test run that shows that replay works.
 const ID_MODULE = "export function id(x) { return x; }\n";
 
-export type Value = { type: "bigint"; value: string } | { type: "boolean"; value: boolean };
+export type Value = import("../values.ts").Value;
 
 export type Outcome =
   | { returned: Value | { type: "other" } }
