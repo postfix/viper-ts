@@ -75,20 +75,26 @@ function find(): string | null {
 
 // The memory controller can be turned on for the groups below `base` only while `base`
 // holds no process. Viper-TS then moves into a group of its own, and only when no other
-// process is in `base`: it moves nothing that it did not start.
+// process is in `base`: it moves nothing that it did not start. Not while another Viper-TS
+// has a group there: that one is inside it to start a program, and could not come back.
 function enableMemory(root: string): boolean {
   const listed = (file: string) => read(join(root, file)).split(/\s+/).filter(Boolean);
+  const shared = () => readdirSync(root).some((name) =>
+    /^viper-ts-\d+-/.test(name) && !name.startsWith(`viper-ts-${process.pid}-`));
   try {
     if (listed("cgroup.subtree_control").includes("memory")) return true;
     if (!listed("cgroup.controllers").includes("memory")) return false;
-    if (listed("cgroup.procs").some((pid) => pid !== String(process.pid))) return false;
+    if (shared() || listed("cgroup.procs").some((pid) => pid !== String(process.pid))) return false;
     const own = join(root, `viper-ts-${process.pid}-self`);
     mkdirSync(own);
     home = own;
     enter(own);
     writeFileSync(join(root, "cgroup.subtree_control"), "+memory");
     enabledMemory = true;
-    return true;
+    // Looked at again: it can have made its group while the controller was turned on.
+    if (!shared()) return true;
+    restore(root);
+    return false;
   } catch {
     restore(root);
     return false;
@@ -148,18 +154,41 @@ function cgroupTree(root: string, memoryLimitBytes: number | undefined): Tree {
     search.kill(() => {
       if (filled) attempt(() => writeFileSync(join(group, "cgroup.kill"), "1"));
     });
+  // The way back is closed: another process has turned a controller on for the groups
+  // below `root`. Viper-TS is still in the program's group, so that is never killed. The
+  // program is, and Viper-TS moves to a group of its own and makes no more of them.
+  function abandon(pid: number | undefined): void {
+    if (pid !== undefined) {
+      search.began(pid);
+      search.kill();
+      attempt(() => process.kill(-pid, "SIGKILL"));
+    }
+    const own = join(root, `viper-ts-${process.pid}-self`);
+    attempt(() => mkdirSync(own));
+    attempt(() => {
+      enter(own);
+      home = own;
+    });
+    base = null;
+  }
   return {
     way: "cgroup",
     spawn(start) {
       // A child process starts in the group of its parent. So Viper-TS enters the group,
       // starts the program and leaves again, all before anything else of it can run.
       enter(group);
-      let child;
+      let child: ReturnType<typeof start> | undefined;
       try {
         child = start(search.env);
       } finally {
-        enter(home);
-        filled = true;
+        try {
+          enter(home);
+          filled = true;
+        } catch (error) {
+          abandon(child?.pid);
+          // Without a process ID nothing started, and the caller learns why from the child.
+          if (child === undefined || child.pid !== undefined) throw error;
+        }
       }
       search.began(child.pid);
       // Set only now: while Viper-TS was in the group, the limit would have counted for it.

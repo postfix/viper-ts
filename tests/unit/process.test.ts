@@ -604,3 +604,18 @@ for (const mode of ["ended", "alive"]) {
     assert.deepEqual(JSON.parse(output), { taken: true, alive: true });
   });
 }
+
+// Two Viper-TS can run in one group.
+const neighbour = (moment: string) => JSON.parse(
+  execFileSync("systemd-run", [...scope, process.execPath, fixture("neighbour.ts"), moment], { ...guard, encoding: "utf8" }));
+const noScope = !delegated && "systemd-run cannot make a cgroup of its own here";
+
+test("a program is stopped when Viper-TS cannot leave its group again", { skip: noScope }, () => {
+  assert.deepEqual(neighbour("spawn"), { failed: "EBUSY", runs: false, next: ["proc", 0], alone: true, others: [] });
+});
+
+for (const moment of ["before", "during"]) {
+  test(`no memory limit where another process has a group there ${moment} it is turned on`, { skip: noScope }, () => {
+    assert.deepEqual(neighbour(moment), { memory: { enforced: false, reached: false }, controllers: "", moved: false });
+  });
+}
