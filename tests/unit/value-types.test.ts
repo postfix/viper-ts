@@ -1,15 +1,17 @@
-// Every value type has an answer in each part that handles values. A type that is added to VALUE_TYPES
-// without one of them fails here, instead of being treated as another type (M2 design D11).
+// Every value type has an answer in each part that the tests below name: the emitter, the evaluator of
+// clauses, also from the file form of an input and of a returned value, the candidates, the counterexample
+// reader and the harness. A type that is added to VALUE_TYPES without one of these fails here, instead of
+// being treated as another type (M2 design D11). The written type in a source is in subset.test.ts.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { evaluate, type Concrete } from '../../src/evaluate.ts';
+import { brokenClause, evaluate, satisfies, type Concrete } from '../../src/evaluate.ts';
 import { readCounterexample } from '../../src/evidence/model.ts';
 import { candidates } from '../../src/evidence/witness.ts';
-import type { Expression, FunctionIr, Variable } from '../../src/lower/ir.ts';
+import type { Clause, Expression, FunctionIr, Variable } from '../../src/lower/ir.ts';
 import { emitProgram } from '../../src/silver/emit.ts';
 import { numberText, VALUE_TYPES, type Value, type ValueType } from '../../src/values.ts';
 
@@ -50,6 +52,13 @@ for (const type of VALUE_TYPES) {
     const literal = { kind: 'literal', type, value: concrete, span } as Expression;
     assert.ok(Object.is(evaluate(literal, []), concrete), 'literal');
     assert.ok(Object.is(evaluate(read, [concrete]), concrete), 'variable');
+    // Replay and the search read an input and a returned value in the file form.
+    const result: Expression = { kind: 'variable', type, variable: { kind: 'result', index: 0, name: 'result', type }, span };
+    const equals = (left: Expression, operator: '===' | '!=='): Clause =>
+      ({ id: operator, span, expression: { kind: 'binary', type: 'boolean', operator, left, right: read, span } });
+    assert.equal(satisfies([equals(read, '===')], [value]), true, 'input in the file form');
+    assert.equal(brokenClause([equals(result, '===')], [value], value), null, 'returned value in the file form');
+    assert.equal(brokenClause([equals(result, '!==')], [value], value), '!==', 'broken clause');
     const first = candidates(fn).next().value;
     assert.equal(first?.[0]?.type, type, 'candidates');
     assert.deepEqual(readCounterexample({ v0_x: model }, [{ name: 'v0_x', type }]), [value]);
