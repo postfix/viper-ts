@@ -299,6 +299,19 @@ test("the manifest has every case, and each rule has its cases", () => {
   assert.deepEqual(checkManifest(manifest, rules, folders), []);
 });
 
+test("test262.json and the t262- cases name each other", () => {
+  const { commit, files } = JSON.parse(read("corpus/test262.json").toString());
+  for (const { file, cases, reason } of files) assert.ok((cases === undefined) !== (reason === undefined), file);
+  const listed = [...new Set<string>(files.flatMap((f: { cases?: string[] }) => f.cases ?? []))].sort();
+  const adapted = manifest.cases.map((c) => c.id).filter((id) => id.startsWith("t262-")).sort();
+  assert.deepEqual(listed, adapted);
+  // Each adapted source keeps where it comes from and the copyright notice that the license asks for.
+  for (const id of adapted) {
+    const source = read(`corpus/cases/${id}/src.ts`).toString();
+    assert.ok(source.includes(commit) && /^\/\/ Copyright .*All rights reserved/m.test(source), id);
+  }
+});
+
 // Two cases at a time, so that at most two provers run.
 // Its own limit, so that a --test-timeout for single tests does not cancel the whole group.
 describe("corpus", { concurrency: 2, timeout: 86_400_000 }, () => {
