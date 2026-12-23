@@ -36,6 +36,7 @@ export function resultOf(found: Difference[]): { result: "match" | "mismatch" | 
 }
 
 const checkReplay = loadSchema("replay");
+const checkResult = loadSchema("runner-result");
 
 // undefined also for text that is not JSON, or that the schema refuses.
 function read<T>(bytes: Buffer | undefined, check: (value: unknown) => string | null = () => null): T | undefined {
@@ -47,6 +48,20 @@ function read<T>(bytes: Buffer | undefined, check: (value: unknown) => string | 
     return undefined;
   }
 }
+
+// A saved runner result file of the recorded bundle that does not have its form. A runner that was stopped or
+// crashed can leave a cut-off file, which is not JSON and which verify saves as it is. Its target then proves
+// nothing. A complete JSON value in another form is never accepted.
+const UNUSABLE = ["timeout", "out_of_memory", "internal_error"];
+const malformed = ({ receipt, files }: Bundle) => receipt.targets.some(({ backend, nonVacuity }, index) => {
+  const wrong = (name: string, unusable: boolean) => {
+    const bytes = files.get(`targets/${index}/${name}`);
+    return bytes !== undefined && read(bytes, checkResult) === undefined && !(unusable && read(bytes) === undefined);
+  };
+  // A precondition program that gave no result leaves no known input.
+  return wrong("runner-result.json", UNUSABLE.includes(backend?.decision ?? "")) ||
+    wrong("precondition-result.json", nonVacuity?.status === "unknown");
+});
 
 const same = (a: Buffer | undefined, b: Buffer | undefined) => (a === undefined ? b === undefined : b !== undefined && a.equals(b));
 const spans = (diagnostics: Diagnostic[]) => diagnostics.map(({ span }) => span);
@@ -290,6 +305,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   if (receipt.scope === "run" || !links || !contracts || projectPath === undefined || projectFile === undefined) return only("bundle");
   const twice = (paths: string[]) => new Set(paths).size !== paths.length;
   if (twice(links.links.map(({ path }) => path)) || twice([...links.unreadFiles, ...links.unreadFolders])) return only("bundle");
+  if (malformed(recorded)) return only("bundle");
   const { containerEngine: _, ...then } = receipt.toolchain;
   if (!isDeepStrictEqual(then, installed)) return only("toolchain");
 

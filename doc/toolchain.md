@@ -1,6 +1,6 @@
 # Toolchain
 
-Viper-TS runs on Linux x64 only. It does not download tools: you install them outside any project that you verify, and name them in a host configuration file. [`toolchain.lock.json`](../toolchain.lock.json) pins the versions and SHA-256 hashes. In the design, `viper-ts check-env` (M0) compares each tool with that file.
+Viper-TS runs on Linux x64 only. It does not download tools: you install them outside any project that you verify, and name them in a host configuration file. [`toolchain.lock.json`](../toolchain.lock.json) pins the versions and SHA-256 hashes. `viper-ts check-env` compares each tool with that file.
 
 The examples install into `/opt/viper-ts`. Any other folder outside the projects you verify works. Run the command blocks in this order, in one shell, from the root of a Viper-TS checkout. The first block sets `PREFIX`, which later blocks use. No block leaves you in another folder.
 
@@ -148,8 +148,12 @@ Write `$XDG_CONFIG_HOME/viper-ts/config.json`, or `~/.config/viper-ts/config.jso
 }
 ```
 
-All paths are absolute and outside the verified project. `javaPath` must lead to `bin/java` in the Java folder. `containerPath` and `containerEngine` (`podman` or `docker`) go together; leave out both when you have no container program.
+All paths are absolute and outside the verified project, and do not pass through it by a link. An empty `XDG_CONFIG_HOME` counts as not set. A relative one, or neither it nor `HOME`, gives `INVALID_HOST_CONFIG`. `javaPath` must lead to `bin/java` in the Java folder. `containerPath` and `containerEngine` (`podman` or `docker`) go together; leave out both when you have no container program.
+
+## Replay tests
+
+The replay tests use Podman. `VIPER_TS_CONTAINER_ENGINE` (`podman` or `docker`) and `VIPER_TS_CONTAINER_PATH` choose another container program for them. CI installs the proof tools with [`.github/install-tools.sh`](../.github/install-tools.sh), which reads `VIPER_TS_CONTAINER_ENGINE` too. The commands of Viper-TS do not read these variables.
 
 ## Changing a pinned version
 
-If a pinned version does not work, choose another one, run all M0 checks again, update `toolchain.lock.json` and record the reason here. The CI and release workflows repeat the SHA-256 of the Node, JDK, sbt and Z3 archives; change them in the same commit. For a new library version, change `runner/licenses/LIBRARIES` and its license texts.
+If a pinned version does not work, choose another one, run all M0 checks again, update `toolchain.lock.json` and record the reason here. `package.json` repeats the Node version (`engines`) and the TypeScript version (the `typescript` dependency), and `package-lock.json` follows from it. The CI workflow repeats the SHA-256 of the Node, JDK, sbt and Z3 archives, and the release workflow those of the JDK, sbt and Z3 archives. Change all of them in the same commit. For a new library version, change `runner/licenses/LIBRARIES` and its license texts.
