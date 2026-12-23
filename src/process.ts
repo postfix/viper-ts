@@ -30,6 +30,7 @@ export interface RunResult {
   stderr: Buffer;
   ended: "exit" | "timeout" | "output_limit";
   elapsedMs: number;
+  // The way the processes were stopped. What each way can miss is named in cgroup.ts.
   containment: "cgroup" | "proc" | "group";
   // There when a memory limit was asked for. Where it was not enforced, the program ran
   // without one. At the limit the whole tree is stopped with SIGKILL. A kill for want of
