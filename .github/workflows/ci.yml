@@ -49,6 +49,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo systemd-run --quiet --pipe --wait --collect --uid="$(id -u)" --gid="$(id -g)" \
             --property=Delegate=yes --property=TasksMax=512 --working-directory="$PWD" --setenv=HOME="$HOME" --setenv=PATH="$PATH" \
+            --setenv=XDG_RUNTIME_DIR="/run/user/$(id -u)" --setenv=DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus" \
             node --test --test-reporter=spec tests/unit/process.test.ts | tee "$RUNNER_TEMP/process.log"
           grep -qx 'ℹ skipped 0' "$RUNNER_TEMP/process.log"
 
