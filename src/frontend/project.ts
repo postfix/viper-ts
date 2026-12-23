@@ -217,15 +217,23 @@ async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<voi
 
 // A receipt is made to be passed on, so no message names the folders above the project: a path
 // below one of them is written relative to the project root. The compiler's texts have such paths too.
-// A file of the compiler's library, which can be anywhere, is named by its file name.
-function unrooted(root: string, library: string, text: string): string {
+// A file of the compiler's library, which can be anywhere, is named by its file name. Any other
+// absolute path that the compiler quotes, also as a file URL, or starts a message with, is written
+// relative to the root too. `bare`: also one after a space, for the text of a failed request.
+function unrooted(root: string, library: string, text: string, bare: boolean): string {
   // A folder is replaced only where a path begins, so that "./srv" or x/srv stay with the root /srv.
   const at = (folder: string) => new RegExp(`(?<![\\w./-])${folder.replace(/[$()*+.?[\\\]^{|}]/g, "\\$&")}(/|(?![\\w.-]))`, "g");
-  text = text.replace(at(library), "");
+  text = text.replace(at(library), "").replace(/(?<='|import\(")file:\/\/(?=\/)/g, "");
   let up = "";
   for (let folder = root; folder !== dirname(folder); folder = dirname(folder), up += "../") {
     text = text.replace(at(folder), (_, slash: string) => (slash ? up : up.slice(0, -1) || "."));
   }
+  // What is left shares no folder with the project. "/=" and "*/" are not paths, and neither is a
+  // string type, which has a second quote. Only TS18003 lists paths.
+  const top = `${relative(root, "/")}/`;
+  const starts = bare ? /(?<=^|\s|'|import\(")\/(?=[^\s/"'=*])/g : /(?<=^|'|import\(")\/(?=[^\s/"'=*])/g;
+  text = text.replace(starts, top);
+  if (text.startsWith("TS18003:")) text = text.replace(/(?<=[[,]")\//g, top);
   return text;
 }
 
@@ -233,8 +241,9 @@ function unrooted(root: string, library: string, text: string): string {
 function clean(root: string, library: string, error: unknown): unknown {
   if (!(error instanceof ProjectError)) return error;
   const { reasonCode, message, diagnostics, found, record } = error;
-  return new ProjectError(reasonCode, unrooted(root, library, message), {
-    diagnostics: diagnostics.map((d) => ({ ...d, message: unrooted(root, library, d.message) })),
+  const written = (text: string) => unrooted(root, library, text, reasonCode === "COMPILER_FAILED");
+  return new ProjectError(reasonCode, written(message), {
+    diagnostics: diagnostics.map((d) => ({ ...d, message: written(d.message) })),
     found,
     record,
   });

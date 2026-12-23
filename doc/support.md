@@ -217,7 +217,7 @@ Only the proof time is a setting.
 - Your contracts, witness inputs and the inputs that were run.
 - Full paths of your computer, including your user name. `targets/<n>/runner-result.json`, `precondition-result.json` and the logs are the unchanged output of the tools and can hold them.
 
-The receipt (`receipt.json`) names the files of the project by their path from the project root, and a tool or the host configuration by the setting, such as `javaPath`, not by its folder. A text from another program ends before its first absolute folder, and your home folder is written as `~` if a message still names it. Compiler messages can repeat a path outside your home folder that the project itself names.
+The receipt (`receipt.json`) names the files of the project by their path from the project root, and a tool or the host configuration by the setting, such as `javaPath`, not by its folder. The compiler's messages name a path outside the project relative to the project root. A text from another program ends before its first absolute folder, and your home folder is written as `~` if a message still names it.
 
 Removing files from a bundle makes `reproduce` refuse it.
 
