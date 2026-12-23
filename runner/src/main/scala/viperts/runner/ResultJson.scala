@@ -1,6 +1,7 @@
 package viperts.runner
 
 import spray.json._
+import viper.silicon.interfaces.SiliconFailureContext
 import viper.silver.ast.{AbstractSourcePosition, HasLineColumn}
 import viper.silver.verifier.{AbstractError, Failure, Success, TimeoutOccurred, VerificationError, VerificationResult}
 
@@ -32,6 +33,18 @@ object ResultJson {
 
   private def strings(values: Seq[String]): JsArray = JsArray(values.map(JsString(_)).toVector)
 
+  // Silicon keeps the reason of its last query in one variable. These are the kinds of error whose failed check is
+  // always that query. A missing permission, for one, can be reported without a query, and then the variable holds
+  // the reason of an earlier error, even of an earlier method. Review the list when Silicon is updated.
+  private val reportedAfterOwnQuery = Set("assertion.false", "division.by.zero")
+
+  // With --reportReasonUnknown: why Z3 answered neither yes nor no.
+  private def reasonUnknown(e: AbstractError): Option[String] = e match {
+    case v: VerificationError if reportedAfterOwnQuery(v.reason.id) =>
+      v.failureContexts.collectFirst { case c: SiliconFailureContext => c.reasonUnknown.flatMap(Option(_)) }.flatten
+    case _ => None
+  }
+
   private def error(e: AbstractError): JsObject = {
     val (kind, reason, message, counterexample) = e match {
       case v: VerificationError =>
@@ -53,7 +66,8 @@ object ResultJson {
       "message" -> JsString(message)
     )
     JsObject(fields ++ counterexample.map(c =>
-      "counterexample" -> JsObject(c.model.entries.map { case (name, value) => name -> JsString(value.toString) })))
+      "counterexample" -> JsObject(c.model.entries.map { case (name, value) => name -> JsString(value.toString) })) ++
+      reasonUnknown(e).map(text => "reasonUnknown" -> JsString(text)))
   }
 
   private def position(p: HasLineColumn): JsValue =

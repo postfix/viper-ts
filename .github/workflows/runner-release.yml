@@ -70,6 +70,8 @@ jobs:
       # The first task checks the hash of every library before anything is compiled, because some run code at compile time.
       - run: sbt --batch "Compile / managedResources" test assembly
         working-directory: runner
+      - name: Check the JAR against the lock file
+        run: echo "$(jq -r .tools.runner.sha256 toolchain.lock.json)  runner/target/scala-2.13/viper-ts-runner.jar" | sha256sum -c -
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: viper-ts-runner

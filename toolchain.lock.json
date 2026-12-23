@@ -14,6 +14,10 @@
       "version": "21.0.13.1+2",
       "sha256": "63ef2b703cf0773f72621921ca3c6a1f3d8744a1d072558235adcfaa66f61fa8"
     },
+    "runner": {
+      "version": "0.1.0",
+      "sha256": "523573dd6df06f59a590700213f39e2db82324b733651c10ad9ed86551378081"
+    },
     "z3": {
       "version": "4.13.3",
       "sha256": "4c13bd5b2526453ba7f88ffd852bbaec80a8132638cbe60ed3463dbc98952711",

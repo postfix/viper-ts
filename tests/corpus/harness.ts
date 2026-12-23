@@ -163,8 +163,8 @@ export async function runCase(c: CorpusCase, workspace: Workspace, command: stri
   return problems;
 }
 
-// The command under test. The runner is not published yet, so the project's lock file has no
-// entry for it: a copy of the program then gets one for the runner of the host configuration.
+// The command under test. When the lock file has no entry for the runner, a copy of the program
+// gets one for the runner of the host configuration.
 export function viperTs({ root, dir }: Workspace, host: HostEnvironment): string[] {
   const lock = loadLockFile(join(root, "toolchain.lock.json"));
   let program = root;

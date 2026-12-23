@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs the JDK, Z3 and the runner JAR that the proof tests need, and writes the host configuration.
-# Used by ci.yml, which sets JDK_URL, JDK_SHA256 and Z3_ZIP_SHA256, builds the JAR and records its
-# hash in the lock file of its checkout. With VIPER_TS_CONTAINER_ENGINE set, the configuration also
+# Used by ci.yml, which sets JDK_URL, JDK_SHA256 and Z3_ZIP_SHA256, and builds the JAR, which must
+# have the hash that the lock file pins. With VIPER_TS_CONTAINER_ENGINE set, the configuration also
 # names that container program.
 set -euo pipefail
 

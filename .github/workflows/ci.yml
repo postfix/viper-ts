@@ -42,7 +42,8 @@ jobs:
       - run: npm run build
       - run: npm run test:unit
 
-  # The runner JAR is not published, so this job builds it and runs the proof tests on it. The JAR
+  # The runner JAR is not published, so this job builds it and runs the proof tests on it. The build is
+  # reproducible: install-tools.sh refuses a JAR without the hash in toolchain.lock.json. The JAR
   # stays on the machine of the job: do not upload it as an artifact or anywhere else.
   proof:
     name: Build the runner and run the proof tests
@@ -91,15 +92,6 @@ jobs:
       # The first task checks the hash of every library before anything is compiled, because some run code at compile time.
       - run: sbt --batch "Compile / managedResources" test assembly
         working-directory: runner
-      # Only in this checkout. The address is required by the file format and is not fetched. Fails when
-      # the committed file has a runner entry: this job must then test the published JAR instead.
-      - name: Add the hash of the built JAR to the lock file
-        run: |
-          line=$(sha256sum runner/target/scala-2.13/viper-ts-runner.jar)
-          jq --arg sha "${line%% *}" 'if .tools | has("runner") then error("the lock file already has a runner entry") else
-            .tools.runner = {version: "local", sha256: $sha, url: "https://localhost/not-published"} end' \
-            toolchain.lock.json > "$RUNNER_TEMP/lock.json"
-          mv "$RUNNER_TEMP/lock.json" toolchain.lock.json
       # Not actions/setup-node: it unpacks an archive that nobody here has checked, and npm comes from it.
       - name: Install Node
         run: |

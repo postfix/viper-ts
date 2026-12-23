@@ -47,6 +47,22 @@ test("loadLockFile accepts a lock file without a runner entry", (t) => {
   assert.deepEqual(loadLockFile(f.write("lock.json", JSON.stringify(lockFile()))), lockFile());
 });
 
+// Nothing is published yet, so the runner has no address to load it from. Its version and hash are pinned.
+test("loadLockFile accepts a runner entry without an address, but not another tool without one", (t) => {
+  const f = folder(t);
+  const lock = { ...lockFile(), tools: { ...lockFile().tools, runner: pin } };
+  assert.deepEqual(loadLockFile(f.write("lock.json", JSON.stringify(lock))), lock);
+  const noZ3Address = { ...lock, tools: { ...lock.tools, z3: pin } };
+  assert.throws(() => loadLockFile(f.write("z3.json", JSON.stringify(noZ3Address))), fails("INVALID_LOCK_FILE"));
+});
+
+test("the committed lock file pins the runner of build.sbt by version and hash, with no address", () => {
+  const build = readFileSync(new URL("../../runner/build.sbt", import.meta.url), "utf8");
+  const { runner } = loadLockFile(LOCK_PATH).tools;
+  assert.deepEqual(Object.keys(runner ?? {}), ["version", "sha256"]);
+  assert.equal(runner!.version, /^ +version := "(.+)",$/m.exec(build)![1]);
+});
+
 test("loadLockFile refuses a missing, malformed, unknown-field or oversized file", (t) => {
   const f = folder(t);
   const bad = ["{", JSON.stringify({ ...lockFile(), extra: 1 }), JSON.stringify(lockFile()) + " ".repeat(1 << 20)];
