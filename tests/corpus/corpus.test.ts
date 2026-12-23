@@ -116,8 +116,10 @@ describe("harness", { concurrency: true }, () => {
   });
 
   test("refuses a bundle that does not reproduce", LIMIT, async (t) => {
-    const c = byId("true-abs");
-    assert.match((await judge(t, c, { ...correct(c), reproduce: "mismatch" })).join("\n"), /reproduce.*mismatch/s);
+    for (const id of ["true-abs", "false-abs-positive", "true-number-abs", "false-number-abs-nan"]) {
+      const c = byId(id);
+      assert.match((await judge(t, c, { ...correct(c), reproduce: "mismatch" })).join("\n"), /reproduce.*mismatch/s, id);
+    }
   });
 
   test("reports a PROVED for a false or rejected case as a false proof", LIMIT, async (t) => {
@@ -143,6 +145,37 @@ describe("harness", { concurrency: true }, () => {
     assert.match(checkManifest(unused, rules, folders).join("\n"), /true-sign.*return/);
     const proved = { ...manifest, cases: manifest.cases.map((c) => (c.id === "false-subtract" ? { ...c, expected: byId("true-abs").expected } : c)) };
     assert.match(checkManifest(proved, rules, folders).join("\n"), /false-subtract.*PROVED/);
+  });
+
+  test("refuses a manifest with too few cases, or too few with floating-point", () => {
+    const gone = manifest.cases.find((c) => c.group === "true")!.id;
+    const fewer = { ...manifest, cases: manifest.cases.filter((c) => c.id !== gone) };
+    assert.match(checkManifest(fewer, rules, folders.filter((id) => id !== gone)).join("\n"), /Only 99 cases/);
+    const keep = (cases: CorpusCase[]): Manifest => {
+      const ids = new Set(cases.map((c) => c.id));
+      return { ...manifest, cases: manifest.cases.map((c) => (ids.has(c.id) ? c : { ...c, categories: undefined })) };
+    };
+    const marked = manifest.cases.filter((c) => c.categories?.includes("floating-point"));
+    // One of each group and then others, so that only the number is too small.
+    const one = ["true", "false", "rejected", "open"].map((group) => marked.find((c) => c.group === group)!);
+    const rest = marked.filter((c) => !one.includes(c));
+    assert.deepEqual(checkManifest(keep([...one, ...rest.slice(0, 11)]), rules, folders), []);
+    assert.deepEqual(checkManifest(keep([...one, ...rest.slice(0, 10)]), rules, folders), ["Only 14 cases with floating-point"]);
+    for (const group of ["true", "false", "rejected", "open"]) {
+      const without = keep(marked.filter((c) => c.group !== group));
+      assert.deepEqual(checkManifest(without, rules, folders), [`No ${group} case with floating-point`], group);
+    }
+  });
+
+  test("the schema takes floating-point once as the only category", () => {
+    const parse = (categories: string[]) => {
+      const text = JSON.stringify({ ...manifest, cases: [{ ...manifest.cases[0], categories }] });
+      return parseJson<Manifest>(Buffer.from(text), { maxBytes: 1 << 20, validate: loadSchema("corpus") });
+    };
+    assert.deepEqual(parse(["floating-point"]).cases[0].categories, ["floating-point"]);
+    assert.deepEqual(parse([]).cases[0].categories, []);
+    assert.throws(() => parse(["floating-point", "floating-point"]));
+    assert.throws(() => parse(["integer"]));
   });
 });
 

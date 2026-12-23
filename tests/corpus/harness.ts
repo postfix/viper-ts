@@ -17,6 +17,7 @@ type Target = Result & { symbol: string };
 export interface CorpusCase {
   id: string;
   group: "true" | "false" | "rejected" | "open";
+  categories?: "floating-point"[];
   rules: string[];
   expected: Result & { targets: Target[] };
   args?: string[];
@@ -31,7 +32,7 @@ export interface Rule {
   cases: { true: string[]; false: string[] };
 }
 
-const REPRODUCED = ["true-abs", "false-abs-positive"];
+const REPRODUCED = ["true-abs", "false-abs-positive", "true-number-abs", "false-number-abs-nan"];
 
 export function checkManifest(manifest: Manifest, rules: Rule[], folders: string[]): string[] {
   const problems: string[] = [];
@@ -40,7 +41,12 @@ export function checkManifest(manifest: Manifest, rules: Rule[], folders: string
     const listed = ids.filter((other) => other === id).length;
     if (listed !== 1 || !folders.includes(id)) problems.push(`${id}: listed ${listed} times, folder: ${folders.includes(id)}`);
   }
-  if (ids.length < 47) problems.push(`Only ${ids.length} cases`);
+  if (ids.length < 100) problems.push(`Only ${ids.length} cases`);
+  const floating = manifest.cases.filter((c) => c.categories?.includes("floating-point"));
+  if (floating.length < 15) problems.push(`Only ${floating.length} cases with floating-point`);
+  for (const group of ["true", "false", "rejected", "open"] as const) {
+    if (!floating.some((c) => c.group === group)) problems.push(`No ${group} case with floating-point`);
+  }
   for (const { id, group, rules: used, expected } of manifest.cases) {
     const statuses = [expected.status, ...expected.targets.map((target) => target.status)];
     if (group === "true" && statuses.some((status) => status !== "PROVED")) problems.push(`${id}: a true case must be PROVED`);
