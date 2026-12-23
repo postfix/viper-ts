@@ -48,6 +48,7 @@ export function evaluate(expression: Expression, inputs: readonly Concrete[], re
   const value = (part: Expression) => evaluate(part, inputs, result);
   switch (expression.kind) {
     case "literal":
+      if (typeof expression.value === "number") throw new Error("number is not built yet");
       return typeof expression.value === "bigint" ? bounded(expression.value) : expression.value;
     case "variable":
       return lookup(expression.variable, inputs, result);

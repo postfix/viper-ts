@@ -8,8 +8,8 @@ import { fixture, hostTools, script, temporaryFolder } from "./helpers/tools.ts"
 const folder = temporaryFolder();
 const work = temporaryFolder();
 
-const run = (tools: { javaPath: string; runnerJarPath: string; z3Path: string }, program: string, timeoutMs = 120_000) =>
-  runRunner({ ...tools, programPath: program, workDir: work, timeoutMs });
+const run = (tools: { javaPath: string; runnerJarPath: string; z3Path: string }, program: string, timeoutMs = 120_000,
+  usesNumber = false) => runRunner({ ...tools, programPath: program, workDir: work, timeoutMs, usesNumber });
 
 // A stand-in for Java: `body` sees the arguments as `args` and the path after --output as `output`.
 const java = (name: string, body: string) => ({
@@ -70,6 +70,20 @@ setTimeout(() => {
   assert.ok(got.elapsedMs > 0);
   assert.equal(got.log.toString(), "to stdout\nto stderr\n");
   assert.deepEqual(readdirSync(work), []);
+});
+
+// The one option that depends on the program, always last.
+test("a program with numbers gets one more solver option", async () => {
+  const fixed = ["--exhaleMode=1", "--moreJoins=2", "--numberOfParallelVerifiers=1", "--numberOfErrorsToReport=0",
+    "--counterexample=variables", "--z3Exe=/z3/bin/z3", "--timeout=120", "--tempDirectory=", "--proverArgs=-memory:4096",
+    "--disableDefaultPlugins"];
+  for (const [usesNumber, more] of [[false, []], [true, ["--proverConfigArgs=smt.relevancy=0"]]] as const) {
+    const got = await run(java(`options-${usesNumber}`, writes(answer)), "/p/program.vpr", 120_000, usesNumber);
+    assert.equal(got.outcome, "success", got.failure ?? "");
+    const options = got.options.map((option) => option.replace(/^(--tempDirectory=).*/, "$1"));
+    assert.deepEqual(options, [...fixed, ...more]);
+    assert.deepEqual(got.result?.options, got.options);
+  }
 });
 
 const invalid = async (name: string, body: string, outcome: string, exitCode: number | null) => {

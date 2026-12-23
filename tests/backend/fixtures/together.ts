@@ -39,5 +39,5 @@ export function together(programs: FunctionIr[], edit = (method: string, _fn: Fu
 export async function run(folder: string, name: string, text: string): Promise<RunnerRun> {
   const programPath = join(folder, `${name}.vpr`);
   writeFileSync(programPath, text);
-  return runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 600_000 });
+  return runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 600_000, usesNumber: false });
 }

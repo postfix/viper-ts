@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Expression, FunctionIr, Statement, Variable } from '../../src/lower/ir.ts';
 import { emitProgram } from '../../src/silver/emit.ts';
+import { ruleFor } from '../../src/lower/lower.ts';
 import { clauseSpan, lower, lowerUnchecked } from './fixtures/lowered.ts';
 
 const LIMIT = { timeout: 600_000 };
@@ -204,4 +205,52 @@ test('abs gives the program shown in the design', LIMIT, async () => {
   label l_end
 }
 `);
+});
+
+test('the syntax and the operand types select a rule and its signature', () => {
+  const selected = (syntax: string | null, types: Parameters<typeof ruleFor>[1], result?: Parameters<typeof ruleFor>[2]) => {
+    const found = ruleFor(syntax, types, result);
+    return found && [found.rule.id, found.signature.result];
+  };
+  assert.deepEqual(selected('-', ['number']), ['negate-number', 'number']);
+  assert.deepEqual(selected('-', ['bigint']), ['negate', 'bigint']);
+  assert.deepEqual(selected('-', ['number', 'number']), ['subtract-number', 'number']);
+  assert.deepEqual(selected('===', ['boolean', 'boolean']), ['equal', 'boolean']);
+  assert.deepEqual(selected('===', ['number', 'number']), ['equal-number', 'boolean']);
+  assert.deepEqual(selected(null, ['boolean', 'number', 'number']), ['conditional-number', 'number']);
+  assert.deepEqual(selected(null, ['boolean', 'boolean', 'boolean']), ['conditional', 'boolean']);
+  for (const type of ['bigint', 'boolean', 'number'] as const) {
+    assert.deepEqual(selected(null, [], type), [`literal-${type}`, type]);
+  }
+  for (const [syntax, types] of [['+', ['number', 'bigint']], ['%', ['number', 'number']], ['<', ['bigint', 'number']],
+    ['!', ['number']], ['=', ['bigint', 'bigint']], [null, ['number', 'number', 'number']], [null, []]] as const) {
+    assert.equal(selected(syntax, [...types]), undefined, `${syntax} ${types.join()}`);
+  }
+});
+
+test('each number rule, the number literals and the three types in one function', LIMIT, async () => {
+  const source = `function f(x: number, y: number, n: bigint, p: boolean): number {
+    const a = 1e3, b = -x, c = x + y, d = x - y, e = x * y, g = x / y, h = p ? x : y;
+    const i = x < y, j = x <= y, k = x > y, l = x >= y, m = x === y, o = x !== y;
+    const q = n + 1n, r = 0x1F, s = 1_000, t = .5, u = 1e400;
+    return x;
+  }`;
+  const fn = await one(source, ['x !== x || x === -0'], ['old(x) / 0.1 > result']);
+  assert.deepEqual(summary(fn).body.map((line) => (line as string).replace(/^l\d+_/, '')), [
+    'a = 1000:number', 'b = (- p0_x):number', 'c = (+ p0_x p1_y):number', 'd = (- p0_x p1_y):number',
+    'e = (* p0_x p1_y):number', 'g = (/ p0_x p1_y):number', 'h = (? p3_p p0_x p1_y):number',
+    'i = (< p0_x p1_y):boolean', 'j = (<= p0_x p1_y):boolean', 'k = (> p0_x p1_y):boolean', 'l = (>= p0_x p1_y):boolean',
+    'm = (=== p0_x p1_y):boolean', 'o = (!== p0_x p1_y):boolean',
+    'q = (+ p2_n 1:bigint):bigint', 'r = 31:number', 's = 1000:number', 't = 0.5:number', 'u = Infinity:number',
+    'return p0_x',
+  ]);
+  assert.deepEqual(summary(fn).requires, ['requires[0] (|| (!== p0_x p0_x):boolean (=== p0_x (- 0:number):number):boolean):boolean']);
+  assert.deepEqual(summary(fn).ensures, ['ensures[0] (> (/ p0_x 0.1:number):number r-1_result):boolean']);
+});
+
+test('mixed operands throw a TypeError', LIMIT, async () => {
+  const sources = ['x + 1', 'x < 1.5', 'x === 0', 'x ? 1 : 2', '!0', 'x % x, 0'];
+  const examples = sources.map((_, i) => ({ symbol: `f${i}` }));
+  const source = sources.map((e, i) => `function f${i}(x: bigint): bigint { return ${e}; }`).join('\n');
+  assert.deepEqual(await lowerUnchecked(source, examples), sources.map(() => 'TypeError'));
 });

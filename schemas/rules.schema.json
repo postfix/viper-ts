@@ -43,7 +43,7 @@
     }
   },
   "definitions": {
-    "type": { "enum": ["bigint", "boolean"] },
+    "type": { "enum": ["bigint", "boolean", "number"] },
     "cases": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^(true|false)(-[a-z]+)+$" } }
   }
 }

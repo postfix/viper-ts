@@ -12,6 +12,8 @@ export interface RunnerInput {
   // The temporary folder of the run. Each call makes its own subfolder and removes it.
   workDir: string;
   timeoutMs: number;
+  // The program contains the type number.
+  usesNumber: boolean;
 }
 
 export interface Position {
@@ -126,6 +128,8 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
       `--tempDirectory=${temp}`,
       "--proverArgs=-memory:4096",
       "--disableDefaultPlugins",
+      // Chosen by the program alone, never by a result (M2 design "Solver options").
+      ...(input.usesNumber ? ["--proverConfigArgs=smt.relevancy=0"] : []),
     ];
     await mkdir(temp);
     await mkdir(javaTemp);

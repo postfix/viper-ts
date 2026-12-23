@@ -9,6 +9,7 @@ import { openProject } from '../../../src/frontend/project.ts';
 import { checkFunction } from '../../../src/frontend/subset.ts';
 import type { FunctionIr } from '../../../src/lower/ir.ts';
 import { lowerFunction } from '../../../src/lower/lower.ts';
+import { VALUE_TYPES } from '../../../src/values.ts';
 
 export interface Example { symbol: string; requires?: string[]; ensures?: string[] }
 
@@ -57,10 +58,12 @@ async function run(source: string, examples: Example[], checked: boolean): Promi
             return lowerFunction(target, contract, { parameters, returnType: 'bigint' }, parsed);
           }
           const file = target.node.getSourceFile();
-          const check = await checkFunction(file, target.node, target.checker, contract);
+          const { readable, printsSeparatedLiterals } = target;
+          const check = await checkFunction(file, target.node, target.checker, contract,
+            { readable, printsSeparatedLiterals, types: VALUE_TYPES });
           assert.deepEqual(check.rejections, [], contract.symbol);
           const returnType = check.returnType!;
-          assert.deepEqual(checkClauses(contract, { parameters: check.parameters, returnType }, parsed).rejections, []);
+          assert.deepEqual(checkClauses(contract, { parameters: check.parameters, returnType }, parsed, { types: VALUE_TYPES }).rejections, []);
           return lowerFunction(target, contract, { parameters: check.parameters, returnType }, parsed);
         });
         out.push(checked ? await lowered : await lowered.then(() => 'lowered', (error: Error) => error.name));

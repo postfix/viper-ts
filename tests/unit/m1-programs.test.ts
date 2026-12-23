@@ -58,7 +58,7 @@ async function targetsOf(id: string, symbols: string[]): Promise<Record<string, 
         assert.ok(contract, `${id}: target ${symbol} is missing`);
         const target = await project.target(contract.file, symbol);
         const fn = await project.analyze(async () => {
-          const check = await checkFunction(target.node.getSourceFile(), target.node, target.checker, contract);
+          const check = await checkFunction(target.node.getSourceFile(), target.node, target.checker, contract, target);
           assert.deepEqual(check.rejections, [], `${id} ${symbol}`);
           const signature = { parameters: check.parameters, returnType: check.returnType! };
           assert.deepEqual(checkClauses(contract, signature, parsed).rejections, [], `${id} ${symbol}`);

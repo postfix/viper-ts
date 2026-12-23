@@ -5,9 +5,11 @@ import {
 } from 'typescript/ast';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { JsonInputError, loadSchema, parseProjectJson } from '../json.ts';
+import type { ValueType } from '../values.ts';
+import { PADDING } from './precheck.ts';
 import { watched } from './project.ts';
 import type { SourcePosition } from './snapshot.ts';
-import { checkExpression, listed, only, type ExpressionContext, type Parameter, type ValueType } from './subset.ts';
+import { checkExpression, listed, only, type ExpressionContext, type Parameter } from './subset.ts';
 
 export type ContractReasonCode = 'INVALID_CONTRACT' | 'INPUT_TOO_LARGE';
 
@@ -129,7 +131,8 @@ export async function parseClauses(clauses: Clause[], compiler?: string, limitMs
   for (const [i, clause] of clauses.entries()) {
     const problem = unfit(clause.text);
     if (problem) parsed.set(clause, { problem });
-    else files.set(`${FOLDER}/c${i}.ts`, { clause, text: clause.text });
+    // The padding keeps a long number literal from crashing the compiler. No position of this text leaves here.
+    else files.set(`${FOLDER}/c${i}.ts`, { clause, text: PADDING + clause.text });
   }
   if (files.size === 0) return parsed;
   // Nothing on disk is read: every path that is not a clause is missing.
@@ -158,11 +161,15 @@ export async function parseClauses(clauses: Clause[], compiler?: string, limitMs
 /** `clause` is null when the cause is a parameter's name, and in the entry that counts the rejections not listed. */
 export interface ClauseRejection { clause: Clause | null; message: string }
 
-/** The content rules. Every rejection is INVALID_CONTRACT for the target. */
+/**
+ * The content rules. Every rejection is INVALID_CONTRACT for the target. `types` is as for checkFunction:
+ * left out, number literals are not accepted.
+ */
 export function checkClauses(
   contract: TargetContract,
   { parameters, returnType }: { parameters: Parameter[]; returnType: ValueType },
   parsed: Map<Clause, ParsedClause>,
+  options: { types?: readonly ValueType[] } = {},
 ): { rejections: ClauseRejection[]; rules: string[] } {
   const rejections: ClauseRejection[] = [];
   const used = new Set<string>();
@@ -184,6 +191,8 @@ export function checkClauses(
   function checkClause(expression: Expression, ensures: boolean, reject: (message: string) => void): void {
     const context = (insideOld: boolean): ExpressionContext => ({
       used,
+      // A clause is not compiled, so no name of the compiler's can change it.
+      ...(options.types?.includes('number') && { number: { printsSeparatedLiterals: false } }),
       reject: (_, message) => reject(message),
       rejectType: (_, message) => reject(message),
       identifier(node: Identifier) {
@@ -207,6 +216,6 @@ export function checkClauses(
       },
     });
     const type = checkExpression(context(false), expression, 0);
-    if (type === 'bigint') reject('a clause must be boolean');
+    if (type && type !== 'boolean') reject('a clause must be boolean');
   }
 }

@@ -13,7 +13,7 @@ import { readChecked } from "./frontend/snapshot.ts";
 import { checkFunction } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
-import { emitPrecondition, emitProgram, viperName } from "./silver/emit.ts";
+import { emitPrecondition, emitProgram, viperName, type Program } from "./silver/emit.ts";
 import { installedPrograms, type LockFile } from "./toolchain.ts";
 import { homeOf, json, projectRootOf, withoutHome, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
@@ -151,7 +151,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const { node, checker } = found;
   const target = spanned(file, symbol, found.sourceSha256, found.span);
   entry.target = target;
-  const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract));
+  const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found));
   if (check.reasonCode !== null) {
     const path = resolve(project.snapshot.root, file);
     return rejected(target, check.reasonCode, check.rejections.map(({ message, range }) =>
@@ -187,11 +187,11 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const save = (name: string, bytes: Uint8Array) => files.set(`targets/${index}/${name}`, bytes);
   const runner = options.runner ?? runRunner;
   // Writes a program and runs it. The files of the run are evidence also when it gives nothing.
-  const prove = async (name: string, resultName: string, logName: string, text: string, members: string[]) => {
+  const prove = async (name: string, resultName: string, logName: string, { text, members, usesNumber }: Program) => {
     const programPath = join(folder, name);
     await writeFile(programPath, text);
     save(name, Buffer.from(text));
-    const run = await runner({ ...tools, programPath, workDir: work, timeoutMs: options.timeoutMs });
+    const run = await runner({ ...tools, programPath, workDir: work, timeoutMs: options.timeoutMs, usesNumber });
     save(logName, run.log);
     if (run.resultBytes !== null) save(resultName, run.resultBytes);
     return { run, members };
@@ -205,7 +205,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const known = usable(recorded?.witness);
   if (recorded?.precondition) save("precondition.vpr", Buffer.from(precondition.text));
   const search = await findInput(ir, known ? [known, ...userInputs] : userInputs, viperNames, () =>
-    prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", precondition.text, precondition.members));
+    prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", precondition));
   // The receipt needs a witness file for "user", and this input need not come from one.
   if (known && search.nonVacuity.witness === known) search.nonVacuity.method = "candidate";
   const replayWitness = usable(recorded?.replayWitness);
@@ -226,7 +226,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   };
   if (!search.proveMain) return ended(decide(facts));
 
-  const main = await prove("program.vpr", "runner-result.json", "log.txt", program.text, program.members);
+  const main = await prove("program.vpr", "runner-result.json", "log.txt", program);
   const proof = readMainProof(main, obligations);
   let replay: Replay = { status: "not_needed" };
   const problems: Diagnostic[] = [];

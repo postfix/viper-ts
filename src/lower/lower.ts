@@ -5,23 +5,29 @@
 import { readFileSync } from 'node:fs';
 import {
   NodeFlags, SyntaxKind, tokenToString, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
-  type ConditionalExpression, type ExpressionStatement, type Identifier, type IfStatement, type Node,
+  type ConditionalExpression, type ExpressionStatement, type Identifier, type IfStatement, type Node, type NumericLiteral,
   type ParenthesizedExpression, type PrefixUnaryExpression, type ReturnStatement, type Statement as SyntaxStatement,
   type VariableStatement,
 } from 'typescript/ast';
 import type { SourcePosition } from '../evidence/receipt.ts';
 import type { Clause as ContractClause, ParsedClause, TargetContract } from '../frontend/contracts.ts';
+import { numberLiteralValue } from '../frontend/number-literal.ts';
 import type { ProjectTarget } from '../frontend/project.ts';
 import type { Parameter } from '../frontend/subset.ts';
 import { loadSchema, parseJson } from '../json.ts';
+import { numberBits } from '../values.ts';
 import type { Clause, Expression, FunctionIr, Statement, ValueType, Variable } from './ir.ts';
+
+export interface Signature { operands: ValueType[]; result: ValueType }
 
 export interface Rule {
   id: string;
   syntax: string | null;
-  signatures: { operands: ValueType[]; result: ValueType }[];
+  ecmascript: string;
+  signatures: Signature[];
   viper: string | null;
   helper: string | null;
+  cases: { true: string[]; false: string[] };
 }
 
 export const { rules } = parseJson<{ rules: Rule[] }>(
@@ -29,20 +35,28 @@ export const { rules } = parseJson<{ rules: Rule[] }>(
   { maxBytes: 1 << 20, validate: loadSchema('rules') },
 );
 
-/** The rule of an expression that is not a variable. The operator and the number of operands select it. */
-export function ruleFor(syntax: string | null, operands: number, id?: string): Rule {
-  const rule = rules.find((r) => (id === undefined
-    ? r.syntax === syntax && r.signatures[0]?.operands.length === operands
-    : r.id === id));
-  if (!rule) throw new TypeError(`no rule for ${id ?? syntax}`);
-  return rule;
+/**
+ * The rule of an expression that is not a variable, and its signature, which gives the type of the
+ * expression. The syntax and the operand types select it. `resultType` is given only for a literal, because
+ * the literal rules differ only in their result.
+ */
+export function ruleFor(
+  syntax: string | null, operandTypes: readonly ValueType[], resultType?: ValueType,
+): { rule: Rule; signature: Signature } | undefined {
+  for (const rule of rules) {
+    if (rule.syntax !== syntax) continue;
+    const signature = rule.signatures.find(({ operands, result }) => operands.length === operandTypes.length &&
+      operands.every((type, i) => type === operandTypes[i]) && (resultType === undefined ? operands.length > 0 : result === resultType));
+    if (signature) return { rule, signature };
+  }
+  return undefined;
 }
 
-function resultType(rule: Rule, operands: Expression[]): ValueType {
-  const signature = rule.signatures.find((s) => s.operands.length === operands.length &&
-    s.operands.every((type, i) => type === operands[i]!.type));
-  if (!signature) throw new TypeError(`${rule.id} does not accept ${operands.map((o) => o.type).join(' and ')}`);
-  return signature.result;
+function typeOfRule(syntax: string | null, operands: Expression[]): ValueType {
+  const types = operands.map((operand) => operand.type);
+  const found = ruleFor(syntax, types);
+  if (!found) throw new TypeError(`no rule for ${syntax ?? 'conditional'} on ${types.join(' and ')}`);
+  return found.signature.result;
 }
 
 // What differs between an expression in the body and one in a clause.
@@ -69,6 +83,15 @@ function expression(node: Node, names: Names): Expression {
       const digits = (node as BigIntLiteral).text.replaceAll('_', '').replace(/n$/, '');
       return { kind: 'literal', type: 'bigint', value: BigInt(digits), span };
     }
+    case SyntaxKind.NumericLiteral: {
+      // The value is read from the source. The compiler's own reading must give the same bits.
+      const file = node.getSourceFile();
+      const value = numberLiteralValue(file.text.slice(node.getStart(file), node.end));
+      if (numberBits(value) !== numberBits(Number((node as NumericLiteral).text))) {
+        throw new TypeError('the compiler reads a number literal as another value');
+      }
+      return { kind: 'literal', type: 'number', value, span };
+    }
     case SyntaxKind.TrueKeyword:
     case SyntaxKind.FalseKeyword:
       return { kind: 'literal', type: 'boolean', value: node.kind === SyntaxKind.TrueKeyword, span };
@@ -81,22 +104,21 @@ function expression(node: Node, names: Names): Expression {
       const operator = tokenToString(prefix.operator);
       if (operator !== '!' && operator !== '-') break;
       const value = operand(prefix.operand);
-      return { kind: 'unary', operator, operand: value, type: resultType(ruleFor(operator, 1), [value]), span };
+      return { kind: 'unary', operator, operand: value, type: typeOfRule(operator, [value]), span };
     }
     case SyntaxKind.BinaryExpression: {
       const binary = node as BinaryExpression;
-      // Assignment has no rule, so it is refused here.
-      const rule = ruleFor(tokenToString(binary.operatorToken.kind)!, 2);
       const left = operand(binary.left);
       const right = operand(binary.right);
-      const operator = rule.syntax as Extract<Expression, { kind: 'binary' }>['operator'];
-      return { kind: 'binary', operator, left, right, type: resultType(rule, [left, right]), span };
+      // Assignment has no rule, so it is refused here.
+      const operator = tokenToString(binary.operatorToken.kind) as Extract<Expression, { kind: 'binary' }>['operator'];
+      return { kind: 'binary', operator, left, right, type: typeOfRule(operator, [left, right]), span };
     }
     case SyntaxKind.ConditionalExpression: {
       const conditional = node as ConditionalExpression;
       const parts = [conditional.condition, conditional.whenTrue, conditional.whenFalse].map(operand);
       const [condition, whenTrue, whenFalse] = parts as [Expression, Expression, Expression];
-      const type = resultType(ruleFor(null, 3, 'conditional'), parts);
+      const type = typeOfRule(null, parts);
       return { kind: 'conditional', condition, whenTrue, whenFalse, type, span };
     }
     case SyntaxKind.CallExpression: {

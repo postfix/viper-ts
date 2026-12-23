@@ -127,11 +127,13 @@ method m_guarded(v0_a: Int, v1_b: Int)
 }
 `,
     members: ['js_bigint_div', 'm_guarded'],
+    usesNumber: false,
   });
   // Only the helpers that the preconditions use.
   assert.deepEqual(emitPrecondition(await example('remainders')), {
     text: 'method m_remainders(v0_a: Int, v1_b: Int)\n  requires (v1_b > 0)\n{\n  assert false\n}\n',
     members: ['m_remainders'],
+    usesNumber: false,
   });
 });
 

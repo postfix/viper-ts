@@ -77,7 +77,7 @@ let files = 0;
 async function prove(text: string): Promise<RunnerRun> {
   const programPath = join(folder, `p${files++}.vpr`);
   writeFileSync(programPath, text);
-  return runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 600_000 });
+  return runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 600_000, usesNumber: false });
 }
 
 // The obligations that Silicon rejected, each as its kind and clause.

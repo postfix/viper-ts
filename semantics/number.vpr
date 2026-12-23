@@ -1,0 +1,17 @@
+domain JSBits64 interpretation (SMTLIB: "(_ BitVec 64)") {
+  function js_bits64(i: Int): JSBits64 interpretation "(_ int2bv 64)"
+}
+
+domain JSNumber interpretation (SMTLIB: "(_ FloatingPoint 11 53)") {
+  function js_num(b: JSBits64): JSNumber interpretation "(_ to_fp 11 53)"
+  function js_num_neg(a: JSNumber): JSNumber interpretation "fp.neg"
+  function js_num_add(a: JSNumber, b: JSNumber): JSNumber interpretation "fp.add RNE"
+  function js_num_sub(a: JSNumber, b: JSNumber): JSNumber interpretation "fp.sub RNE"
+  function js_num_mul(a: JSNumber, b: JSNumber): JSNumber interpretation "fp.mul RNE"
+  function js_num_div(a: JSNumber, b: JSNumber): JSNumber interpretation "fp.div RNE"
+  function js_num_eq(a: JSNumber, b: JSNumber): Bool interpretation "fp.eq"
+  function js_num_lt(a: JSNumber, b: JSNumber): Bool interpretation "fp.lt"
+  function js_num_leq(a: JSNumber, b: JSNumber): Bool interpretation "fp.leq"
+  function js_num_gt(a: JSNumber, b: JSNumber): Bool interpretation "fp.gt"
+  function js_num_geq(a: JSNumber, b: JSNumber): Bool interpretation "fp.geq"
+}

@@ -9,6 +9,7 @@ import {
 } from "typescript/ast";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
 import { brokenClause, isDivisionByZero } from "../evaluate.ts";
+import { PADDING } from "../frontend/precheck.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import { sha256 } from "../hash.ts";
 import type { FunctionIr } from "../lower/ir.ts";
@@ -72,8 +73,11 @@ const MODULE = "/viper-ts-replay/module.ts";
 // that inside a function body. So this check can only refuse, and what the project wrote is judged from
 // its source. The additions of the compiler stand before any code of the project.
 async function addedByCompiler(javascript: string, { analysisLimitMs, compiler }: CheckOptions): Promise<string | undefined> {
+  // Without type annotations a number literal stands nearer to the start than in the source, so the text
+  // gets padding against the compiler's crash. Behind it, a shebang line would be a syntax error.
+  const text = PADDING + javascript.replace(/^#!.*/, "");
   const fs: FileSystemCallbacks = {
-    readFile: (path) => (path === MODULE ? javascript : undefined),
+    readFile: (path) => (path === MODULE ? text : undefined),
     fileExists: (path) => path === MODULE,
     directoryExists: (path) => path === "/viper-ts-replay",
     getAccessibleEntries: () => ({ files: [], directories: [], symlinks: [] }),

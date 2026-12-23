@@ -12,6 +12,8 @@ export interface Program {
   text: string;
   /** Every method and function in the program. */
   members: string[];
+  /** The program contains the type number. */
+  usesNumber: boolean;
 }
 
 const semantics = readFileSync(new URL('../../semantics/bigint.vpr', import.meta.url), 'utf8');
@@ -22,18 +24,21 @@ const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
 /** The name in the program, under which Silicon also lists the value in a counterexample. */
 export const viperName = ({ kind, index, name }: Variable) =>
   kind === 'result' ? 'r_result' : `${kind === 'copy' ? 'c' : 'v'}${index}_${plain(name)}`;
-const typeName = (type: ValueType) => (type === 'bigint' ? 'Int' : 'Bool');
+const notBuilt = (): never => { throw new Error('number is not built yet'); };
+const typeName = (type: ValueType) => (type === 'bigint' ? 'Int' : type === 'boolean' ? 'Bool' : notBuilt());
 const declaration = (variable: Variable) => `${viperName(variable)}: ${typeName(variable.type)}`;
 
 function ruleOf(e: Exclude<Expression, { kind: 'variable' }>): Rule {
-  if (e.kind === 'literal') return ruleFor(null, 0, `literal-${e.type}`);
-  if (e.kind === 'conditional') return ruleFor(null, 3, 'conditional');
-  return ruleFor(e.operator, e.kind === 'unary' ? 1 : 2);
+  const syntax = e.kind === 'literal' || e.kind === 'conditional' ? null : e.operator;
+  const types = (operandsOf(e).filter((operand) => typeof operand !== 'string') as Expression[]).map(({ type }) => type);
+  const found = ruleFor(syntax, types, e.kind === 'literal' ? e.type : undefined);
+  if (!found) throw new TypeError(`no rule for ${syntax ?? e.kind} on ${types.join(' and ')}`);
+  return found.rule;
 }
 
 function operandsOf(e: Expression): (Expression | string)[] {
   switch (e.kind) {
-    case 'literal': return [String(e.value)];
+    case 'literal': return [typeof e.value === 'number' ? notBuilt() : String(e.value)];
     case 'variable': return [];
     case 'unary': return [e.operand];
     case 'binary': return [e.left, e.right];
@@ -132,7 +137,8 @@ class Writer {
   program(method: string): Program & { offset: number } {
     const used = [...HELPERS].filter(([name]) => this.helpers.has(name));
     const prefix = used.map(([, text]) => `${text}\n`).join('');
-    return { text: prefix + this.text, members: [...used.map(([name]) => name), method], offset: prefix.length };
+    const members = [...used.map(([name]) => name), method];
+    return { text: prefix + this.text, members, usesNumber: false, offset: prefix.length };
   }
 }
 
@@ -179,10 +185,10 @@ export function emitProgram(fn: FunctionIr): Program & { obligations: Obligation
   out.statements(fn.body, '  ');
   out.write('  label l_end\n}\n');
 
-  const { text, members, offset } = out.program(`m_${plain(fn.name)}`);
+  const { text, members, usesNumber, offset } = out.program(`m_${plain(fn.name)}`);
   const position = positions(text);
   const sites = out.marks.map(({ start, end, ...site }) => ({ ...site, viperSpan: position(offset + start, offset + end) }));
-  return { text, members, obligations: listObligations(sites) };
+  return { text, members, usesNumber, obligations: listObligations(sites) };
 }
 
 /** Silicon proves it exactly when no input satisfies the preconditions. */
@@ -191,6 +197,6 @@ export function emitPrecondition(fn: FunctionIr): Program {
   out.write(header(fn));
   requires(out, fn);
   out.write('\n{\n  assert false\n}\n');
-  const { text, members } = out.program(`m_${plain(fn.name)}`);
-  return { text, members };
+  const { text, members, usesNumber } = out.program(`m_${plain(fn.name)}`);
+  return { text, members, usesNumber };
 }

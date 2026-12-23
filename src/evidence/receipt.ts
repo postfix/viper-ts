@@ -3,6 +3,7 @@
 import { fileListDigest } from "../hash.ts";
 import { loadSchema } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
+import type { ValueType } from "../values.ts";
 
 export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "UNSUPPORTED" | "INPUT_ERROR" | "TOOL_ERROR";
 
@@ -27,7 +28,7 @@ export interface Claim {
   kind: "functional" | "safety-only";
   profile: "m1";
   features: string[];
-  inputDomain: { name: string; type: Value["type"] }[];
+  inputDomain: { name: string; type: ValueType }[];
   assumptions: ["typed-callers", "termination-not-proved", "resource-limits-not-modeled", "trusted-tools"];
   preconditions: Clause[];
   postconditions: Clause[];
