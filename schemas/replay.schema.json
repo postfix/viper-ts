@@ -47,6 +47,12 @@
           "additionalProperties": false,
           "required": ["type", "value"],
           "properties": { "type": { "const": "boolean" }, "value": { "type": "boolean" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "properties": { "type": { "const": "number" }, "value": { "type": "string", "pattern": "^(?!7ff(?!0000000000000$|8000000000000$)|fff(?!0000000000000$))[0-9a-f]{16}$" } }
         }
       ]
     },
