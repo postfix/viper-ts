@@ -41,13 +41,17 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test:unit
-      # Needs no runner JAR, so it runs also while the lock file has no runner entry.
-      - run: node --test tests/backend/typescript-api.test.ts
 
-  runner-source:
-    name: Build the runner from source
+  # The runner JAR is not published, so this job builds it and runs the proof tests on it. The JAR
+  # stays on the machine of the job: do not upload it as an artifact or anywhere else.
+  proof:
+    name: Build the runner and run the proof tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Known durations: the build about 2.5 minutes on GitHub; the tests after it about 30 minutes in all
+    # on a computer with 32 CPUs, where GitHub gives 4. The rest is room for the slower machine.
+    timeout-minutes: 90
+    env:
+      VIPER_TS_CONTAINER_ENGINE: podman
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,48 +91,13 @@ jobs:
       # The first task checks the hash of every library before anything is compiled, because some run code at compile time.
       - run: sbt --batch "Compile / managedResources" test assembly
         working-directory: runner
-
-  # Remove the jobs lock and backend-not-run, and the needs and if lines that name lock, as soon as the
-  # lock file has the runner entry. Until then, the skipped "Backend tests" and "Corpus" jobs are not a
-  # pass, although GitHub counts a skipped job as successful: do not make them required checks.
-  lock:
-    name: Read the lock file
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      runner: ${{ steps.read.outputs.runner }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: read
-        # The assignment makes a failure of jq fail the step.
+      # Only in this checkout. The address is required by the file format and is not fetched.
+      - name: Add the hash of the built JAR to the lock file
         run: |
-          runner=$(jq -r '.tools | has("runner")' toolchain.lock.json)
-          echo "runner=$runner" >> "$GITHUB_OUTPUT"
-
-  backend-not-run:
-    name: "Proof tests NOT RUN: no runner JAR in the lock file"
-    needs: lock
-    if: needs.lock.outputs.runner != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - run: |
-          message="Backend, corpus and replay proof tests were NOT RUN: toolchain.lock.json has no runner entry. This is not a pass."
-          echo "::warning title=Proof tests not run::$message"
-          echo "**$message**" >> "$GITHUB_STEP_SUMMARY"
-
-  backend:
-    name: Backend tests
-    needs: lock
-    if: needs.lock.outputs.runner == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+          line=$(sha256sum runner/target/scala-2.13/viper-ts-runner.jar)
+          jq --arg sha "${line%% *}" '.tools.runner = {version: "local", sha256: $sha, url: "https://localhost/not-published"}' \
+            toolchain.lock.json > "$RUNNER_TEMP/lock.json"
+          mv "$RUNNER_TEMP/lock.json" toolchain.lock.json
       # Not actions/setup-node: it unpacks an archive that nobody here has checked, and npm comes from it.
       - name: Install Node
         run: |
@@ -140,75 +109,19 @@ jobs:
           echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
       - name: Check Node against the lock file
         run: echo "$(jq -r .tools.node.sha256 toolchain.lock.json)  $(command -v node)" | sha256sum -c -
+      - name: Pull the replay image
+        run: |
+          image=$(jq -r .replayImage toolchain.lock.json)
+          podman pull "$image"
+          docker pull "$image"
       - name: Install the JDK, Z3 and the runner JAR, and write the host configuration
         run: .github/install-tools.sh
       - run: npm ci
       - run: npm run test:backend
-
-  replay:
-    name: Replay tests (${{ matrix.engine }})
-    needs: lock
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [podman, docker]
-    env:
-      VIPER_TS_CONTAINER_ENGINE: ${{ matrix.engine }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Not actions/setup-node: it unpacks an archive that nobody here has checked, and npm comes from it.
-      - name: Install Node
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSL -o node.tar.xz "$NODE_URL"
-          echo "$NODE_SHA256  node.tar.xz" | sha256sum -c -
-          mkdir node
-          tar -xJf node.tar.xz -C node --strip-components=1
-          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
-      - name: Check Node against the lock file
-        run: echo "$(jq -r .tools.node.sha256 toolchain.lock.json)  $(command -v node)" | sha256sum -c -
-      - name: Pull the replay image
-        run: '"$VIPER_TS_CONTAINER_ENGINE" pull "$(jq -r .replayImage toolchain.lock.json)"'
-      - if: needs.lock.outputs.runner == 'true'
-        name: Install the JDK, Z3 and the runner JAR, and write the host configuration
-        run: .github/install-tools.sh
-      - run: npm ci
-      - if: needs.lock.outputs.runner == 'true'
-        run: npm run test:replay
-      # The other replay tests run proofs. See the job "Proof tests NOT RUN".
-      - if: needs.lock.outputs.runner != 'true'
-        run: node --test --test-timeout=2800000 tests/replay/container.test.ts
-
-  corpus:
-    name: Corpus
-    needs: lock
-    if: needs.lock.outputs.runner == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      VIPER_TS_CONTAINER_ENGINE: podman
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Not actions/setup-node: it unpacks an archive that nobody here has checked, and npm comes from it.
-      - name: Install Node
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSL -o node.tar.xz "$NODE_URL"
-          echo "$NODE_SHA256  node.tar.xz" | sha256sum -c -
-          mkdir node
-          tar -xJf node.tar.xz -C node --strip-components=1
-          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
-      - name: Check Node against the lock file
-        run: echo "$(jq -r .tools.node.sha256 toolchain.lock.json)  $(command -v node)" | sha256sum -c -
-      - name: Pull the replay image
-        run: '"$VIPER_TS_CONTAINER_ENGINE" pull "$(jq -r .replayImage toolchain.lock.json)"'
-      - name: Install the JDK, Z3 and the runner JAR, and write the host configuration
-        run: .github/install-tools.sh
-      - run: npm ci
       - run: npm run test:corpus
+      - name: Replay tests (podman)
+        run: npm run test:replay
+      - name: Replay tests (docker)
+        run: npm run test:replay
+        env:
+          VIPER_TS_CONTAINER_ENGINE: docker
