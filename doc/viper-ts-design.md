@@ -495,7 +495,7 @@ Targets run one after another. There is no limit for the whole run; a caller tha
 After SIGKILL Viper-TS cannot clean up, so two other rules limit what remains:
 
 *   The runner exits when its standard input closes, which happens when Viper-TS ends. In a trial, Java and Z3 were both gone within 2.5 seconds after their parent was killed.
-*   The replay container runs Node under `timeout` with 40 seconds, 10 seconds longer than the program's limit in the table. Code in the container can stop that program; Podman then still ends the container with `--timeout`, 160 seconds after it created it. `container.ts` takes that limit and the one for the container program as optional parameters, so that its tests do not depend on how fast the machine starts a container. The commands always use the limits in the table. In a trial with Podman and a shorter limit, the container ended and was removed after its client was killed.
+*   The replay container runs Node under `timeout` with 40 seconds, 10 seconds longer than the program's limit in the table. Code in the container can stop that program; Podman then still ends the container with `--timeout`, 160 seconds after it created it. `container.ts` takes the program's limit and the one for the container program as optional parameters and calculates the other two from them, so that its tests do not depend on how fast the machine starts a container. The commands always use the limits in the table. In a trial with Podman and a shorter limit, the container ended and was removed after its client was killed.
 
 Only the temporary and staging folders can then remain.
 

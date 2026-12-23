@@ -367,7 +367,7 @@ describe("replay container", { concurrency: 2 }, () => {
     assert.ok(clients.length > 0, "no client process");
     for (const pid of clients) process.kill(Number(pid), "SIGKILL");
     assert.deepEqual(await containersIn(folder), [name], "nothing but the container itself may end it");
-    await until("the container is gone", LIMIT, async () => ((await all(folder)).length === 0 ? true : undefined));
+    await until("the container is gone", 2 * LIMIT, async () => ((await all(folder)).length === 0 ? true : undefined));
   }
 
   test("a module that stops the limit inside does not outlive the limit outside", { timeout: 900_000 }, async (t) => {
