@@ -11,9 +11,9 @@
 
 Viper-TS is a command-line tool that tries to prove that a TypeScript function meets a written contract. The user keeps the TypeScript source unchanged and writes the contract in a separate `contracts.json` file. Viper-TS translates the function and the contract into Viper, a language made for verification. The existing tools Silicon and Z3 then check the translated program.
 
-Each run writes a JSON receipt. The receipt states what was proved, for which inputs, under which assumptions and with which tool versions. If the tool cannot support a language construct or finish a proof, the receipt says so and the run does not count as a proof.
+A run writes a JSON receipt, unless its command line is wrong, it is interrupted or it cannot write the bundle. The receipt states what was proved, for which inputs, under which assumptions and with which tool versions. If the tool cannot support a language construct or finish a proof, the receipt says so and the run does not count as a proof.
 
-The tool runs offline and on its own. It needs no hosted service and no LLM. No part of it is implemented yet.
+The tool runs offline and on its own. It needs no hosted service and no LLM. M0 and M1 are implemented: `check-env`, `verify` and `reproduce`, for functions on `boolean` and `bigint` values. Later milestones are not. There is no release and no published runner JAR.
 
 ## The Problem
 
@@ -40,14 +40,14 @@ The main risk is in the translator. If it represents JavaScript incorrectly, the
 5.  **Make results repeatable.** Success: `viper-ts reproduce` regenerates the Viper program from a saved bundle, runs Silicon again and reaches the same decisions, with the same source, contract and tool versions.
 6.  **Ship a first release with a stated scope.** The first release (v1) covers milestones M1–M4: booleans and `bigint`, `number`, records with fixed fields, and loops with calls between verified functions. Success: at least 80 source-based corpus cases, with the category minimums in §11, and all v1 release conditions in §12.
 7.  **Use one TypeScript compiler.** One exact, qualified TypeScript 7.1 release does both the analysis and the JavaScript output. Syntax, types, symbols and module resolution all come from its native API. Success: the tool contains no TypeScript 6 fallback and no TypeScript parser of its own, and a project with any other compiler version gets status `UNSUPPORTED` with reason code `UNSUPPORTED_COMPILER_VERSION`. The tool never silently replaces the project's compiler with its own.
-8.  **Reuse small parts of Gobra where they fit.** Candidates are the Silicon runner, the error dispatch and the signed integer helper. Success: each adapted part names its source commit, carries the required license notice and passes Viper-TS's own tests.
+8.  **Reuse small parts of Gobra where they fit.** The adapted parts are the Silicon runner and the signed integer helper. The [audit](gobra-audit.md) rejects Gobra's error dispatch. Success: each adapted part names its source commit, carries the required license notice and passes Viper-TS's own tests.
 
 ## Non-Goals
 
 *   **Proving that a function ends.** An accepted proof covers normal returns only. A function that loops forever can satisfy it.
 *   **Supporting all of TypeScript.** `any`, type assertions that change the effective type, classes beyond simple fixed shapes, closures over changeable state, recursion, exceptions, `async` code and I/O are rejected. §2.1 has the full list.
 *   **Supporting several TypeScript versions in v1.** Correct proofs take priority over wider use (author decision, 2026-12-22). A new compiler version is added only after the full test corpus passes with it.
-*   **Projects that need files outside their own folder.** The project root is the folder of the given `tsconfig.json`. A base `tsconfig.json`, source file or linked package outside it is not read, except for `node_modules` folders in parent folders. The result names the missing path. A project for which the compiler asks for such a path is refused as a whole with `INVALID_PROJECT`, also when it compiles without an error: the compiler is told that the path is missing and can silently take another file, with other types, other options or another module format than in the user's own build. This also holds for the listing of a folder outside, and for a `package.json` or `tsconfig.json` that is a link to a file that Viper-TS does not read. A path that exists but is neither a file nor a folder, and a listed name that is not valid UTF-8, count as such paths too when the compiler needs them. A listed link to a file outside whose name has no source or configuration extension, such as `README.md`, does not: it is left out of the listing, and it counts only when the compiler asks for it by name. The questions that Viper-TS itself asks about a target do not count either; they give a result for that target only. A folder or file that the user may not read does not: the user's own build cannot read it either. An ordinary npm or pnpm project has no such path. The check is made after the last use of the compiler, so that no target is `PROVED` before it.
+*   **Projects that need files outside their own folder.** The project root is the folder of the given `tsconfig.json`. A base `tsconfig.json`, source file or linked package outside it is not read, except for `node_modules` folders and `package.json` files in parent folders. The result names the missing path. A project for which the compiler asks for such a path is refused as a whole with `INVALID_PROJECT`, or with `TYPE_ERROR` when it does not compile without the path. It is refused also when it compiles without an error: the compiler is told that the path is missing and can silently take another file, with other types, other options or another module format than in the user's own build. This also holds for the listing of a folder outside, and for a `package.json` or `tsconfig.json` that is a link to a file that Viper-TS does not read. A path that exists but is neither a file nor a folder, and a listed name that is not valid UTF-8, count as such paths too when the compiler needs them. A listed link to a file outside whose name has no source or configuration extension, such as `README.md`, does not: it is left out of the listing, and it counts only when the compiler asks for it by name. The questions that Viper-TS itself asks about a target do not count either; they give a result for that target only. One of them does count: the search for the nearest `package.json` of a target in `node_modules`, where a refused file looks missing and the search goes on. A folder that the user may not read does not count: the user's own build cannot read it either. A file of the project that exists but cannot be read ends the run with `INVALID_PROJECT`, because it would be missing from the program without a diagnostic. An ordinary npm or pnpm project has no such path. The check is made after the last use of the compiler, so that no target is `PROVED` before it.
 *   **Strings, tagged unions and arrays in v1.** They are milestones M5 and M6 and stay unsupported until each passes its own tests.
 *   **Protecting against untyped callers.** A TypeScript type does not stop JavaScript code from passing another value. The receipt records input types as assumptions about the caller.
 *   **Building a solver, or changing Viper, Silicon or Z3.** Viper-TS uses them unmodified.
@@ -59,8 +59,8 @@ The main risk is in the translator. If it represents JavaScript incorrectly, the
 ## Open Questions
 
 *   **Does the TypeScript 7.1 API cover real projects?** Answered in M0: yes, for version 7.1.2. `tests/backend/typescript-api.test.ts` covers symbols, types, packages, path mappings, project references, a byte order mark, Windows line endings and the JavaScript output. Two results changed this design: options that are not written are not reported, and errors in a referenced project appear only when that project is opened. The [release announcement](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/) does not say whether the API is stable, so a new compiler version must pass this test first.
-*   **Do the Gobra candidates pass our tests?** The README cites a source audit in section 3.1 of `SPEC.md`. That name refers to `doc/SPEC-DRAFT.md`, which has no such section, so the audit must be written. A first reading at Gobra commit `baa53cceb32035d0edf36bad9f132a92a16d8d06` covered the Silicon runner (`backend/Silicon.scala`), the result conversion (`backend/BackendVerifier.scala`) and the integer division and remainder helpers (`translator/encodings/IntEncoding.scala`). A trial of the division and remainder formulas in Silicon matched Node on a few values with all four sign combinations. The runner code was not run. The error translation and shared-array code have not been read.
-*   **Do the pinned tool versions pass all M0 checks together?** The versions are listed under "Fixed choices", with the rule for replacing one that does not work. The trials used a prebuilt JAR that contains the same Silicon commit. Building Silicon from source was not tried. The planned `number` mapping gave the expected results for `0.1 + 0.2`, `NaN` and negative zero. If its full rules fail later, `number` stays disabled.
+*   **Do the Gobra candidates pass our tests?** Answered in M0: [doc/gobra-audit.md](gobra-audit.md) records for a pinned Gobra commit what is reused and what is rejected, and which tests cover the reused parts. The error dispatch is rejected. The shared-array code was read and is not decided; M6 needs its own design.
+*   **Do the pinned tool versions pass all M0 checks together?** The versions are listed under "Fixed choices", with the rule for replacing one that does not work. The early trials used a prebuilt JAR that contains the same Silicon commit. CI and `doc/toolchain.md` now build Silicon from the pinned source. The planned `number` mapping gave the expected results for `0.1 + 0.2`, `NaN` and negative zero. If its full rules fail later, `number` stays disabled.
 *   **Are the notices for adapted Gobra code complete?** The repository uses the MIT license, and adapted files keep MPL-2.0. The owner reviews the notices before the first public release.
 
 ## Critical User Journeys (CUJs)
@@ -115,6 +115,8 @@ These decisions replace the following parts of the spec:
 | R-SEM-04: lowering into typed temporaries | M1 keeps expressions nested, because they have no side effects. Temporaries come with the first feature that has them. |
 | §8: `INCONCLUSIVE` when the solver gives up | `NOT_PROVED`, because Silicon's result does not separate this case from a false assertion. |
 | §11: corpus cases marked `prove`, `counterexample`, `not_proved` or a rejection category | Each case has a `group` and the exact expected status and reason. |
+| §8: `UNSUPPORTED` covers an unsupported environment | An unsupported platform is `TOOL_ERROR` / `UNSUPPORTED_PLATFORM`. |
+| §8 and §9: corrupt evidence and a confinement failure are `TOOL_ERROR` | `reproduce` reports a corrupt bundle as a `bundle` difference (`mismatch`, exit code 1). A missing or failing container makes replay `unavailable` or `failed`. |
 | §9: `check-env` reports the confinement mode | The `replay` field reports it: replay runs in a container or not at all. |
 | §8: one `target`, `claim`, `obligations`, `backend`, `nonVacuity` and `replay` in each receipt | One receipt with a `targets` list. Each target has its own copy of these fields. `silverSpan` is named `viperSpan`. `witness` replaces `witnessDigest`. `scope`, `options`, `diagnostics`, `inputs.projectPath`, `inputs.projectFile`, `nonVacuity.limitReached` and `replay.clauseId` are added. The obligation state `UNSUPPORTED` and the field `obligations[].diagnostic` are not used; messages are in `diagnostics`. `toolchain` has the keys shown under "Receipt". |
 
@@ -156,11 +158,11 @@ Everything except step 7 runs on the host with approved tools. The project's cod
 
 ### Compiler versions
 
-The tool ships with a list of qualified compiler releases. In v1 the list has one entry. To add a release:
+`toolchain.lock.json` pins one qualified compiler release, because v1 has one. To qualify another release:
 
 1.  Run `tests/backend/typescript-api.test.ts`.
 2.  Run the full test corpus with the new release, with no changed expected results.
-3.  Add its version and content hash to the list in a new Viper-TS release.
+3.  Put its version and content hash into the lock file in a new Viper-TS release. To hold several releases at once, the lock file format must change first.
 
 A project cannot add an entry through its own files.
 
@@ -207,7 +209,7 @@ Rules:
 
 The runner follows the pattern of Gobra's `backend/Silicon.scala`: create Silicon, initialize it, verify the program and stop it. It differs in these ways:
 
-*   It reads a `.vpr` file. The Silicon interface that Gobra uses accepts only an already parsed program, so the runner first calls Silver's `ViperAstProvider`, with plugins turned off, and then Silicon's `SiliconFrontendAPI`. Any `ParseError`, `TypecheckerError` or `ConsistencyError` from the first step gives `input_error`.
+*   It reads a `.vpr` file. The Silicon interface that Gobra uses accepts only an already parsed program, so the runner first calls Silver's `ViperAstProvider`, with plugins turned off, and then runs Silicon's `SiliconFrontend` with Silver's `ViperFrontendAPI`. This is what `SiliconFrontendAPI` does, but with a logger that writes nothing. Any `ParseError`, `TypecheckerError` or `ConsistencyError` from the first step gives `input_error`.
 *   It reports the names of the methods and functions it checked. Only members with a body are listed. Silicon also reports success for a method or function without a body, although it only assumes its postcondition, and for predicates. A `Reporter` of its own collects them from Silver's `EntitySuccessMessage` and `EntityFailureMessage`. The decision step compares them with the expected list.
 *   It returns each error with its type, reason and position in the `.vpr` file.
 *   It does not rely on Silicon's exit code. In a trial, a syntax error and a failed proof both returned 1.
@@ -432,11 +434,12 @@ These are constants, not settings, except the proof time.
 | `contracts.json`, witness file | 1 MiB each | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
 | Host configuration, lock file | 1 MiB each | `TOOL_ERROR` / `INVALID_HOST_CONFIG` or `INVALID_LOCK_FILE` |
 | The TypeScript packages of the project, which are hashed | 512 MiB and 20,000 files, folders and links together. A link in the project could otherwise make Viper-TS read the whole home folder. | `UNSUPPORTED` / `UNSUPPORTED_COMPILER_VERSION` |
+| A `package.json` that is read in the search for the project's compiler | 1 MiB | `UNSUPPORTED` / `UNSUPPORTED_COMPILER_VERSION` |
 | Source files in the snapshot | 64 MiB in total. A file read under two paths counts twice, because it is saved twice. | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
-| JSON files read from a bundle, and the runner's result | 64 MiB each | `bundle` difference; `TOOL_ERROR` / `RUNNER_FAILED` |
+| Each file of a bundle, and the runner's result | 64 MiB. Checked also before a bundle is written. | `verify`: `EVIDENCE_WRITE_FAILED`. `reproduce`: a `bundle` difference. Runner result: `TOOL_ERROR` / `RUNNER_FAILED` |
 | All files of a bundle together | 512 MiB. Checked before a bundle is written, and before its files are read, so `verify` never writes a bundle that `reproduce` refuses for its size. | `TOOL_ERROR` / `EVIDENCE_WRITE_FAILED`; `bundle` difference |
 | Candidate inputs, for the witness search and for replay | The first 1,000 combinations in the defined order; the rest are never generated | The search or replay ends |
-| Text of one input, counted as in the next row | 128 KiB. An input that was found is written into the receipt, once from the search and once from replay, for up to 100 targets. | A generated input, or one from Silicon, is skipped, and in replay a diagnostic says so. An input in the witness file ends its target with `INPUT_ERROR` / `INVALID_WITNESS_FILE` |
+| Text of one input, counted as in the row for all replay inputs | 128 KiB. An input that was found is written into the receipt, once from the search and once from replay, for up to 100 targets. | A generated input, or one from Silicon, is skipped, and in replay a diagnostic says so. An input in the witness file ends its target with `INPUT_ERROR` / `INVALID_WITNESS_FILE` |
 | Paths in a bundle (`source/` and `links.json`) | 100,000 files; each path at most 4,096 bytes; `inputs.projectPath` at most 100 parts; all paths together at most 500,000 parts. They are counted before anything is built from them, because each parent folder of each path is kept in memory. | `verify`: `EVIDENCE_WRITE_FAILED`. `reproduce`: a `bundle` difference |
 | Length of the target's file, for replay | 1,048,576 UTF-16 units. The checks before replay walk the whole file on the main thread without a pause, and at this length they take seconds. | Replay is `unavailable`; the proof is not affected |
 | Text of a value that a replayed function returns | 128 KiB. It is written into the receipt when it breaks a clause. | The input counts as one without a usable result. If no other input breaks the contract, replay is `failed` and the status stays `NOT_PROVED` or `INCONCLUSIVE` |
@@ -447,11 +450,12 @@ These are constants, not settings, except the proof time.
 | Referenced projects | 1,000 in all, counted with repetitions and before any of them is looked up | `INVALID_PROJECT` for the run |
 | Paths that were not read, kept for one run | 10,000 paths, each at most 4,096 bytes. More ends the analysis at once, so that a project cannot fill the memory; a later error of the compiler is then not reported. Messages name a path with at most 100 characters | `INPUT_ERROR` / `INVALID_PROJECT` |
 | Length of a target function | 262,144 UTF-16 units, from its first word to its last brace. The checks run on the main thread without a pause, and at this length they take seconds. | `UNSUPPORTED` / `UNSUPPORTED_SYNTAX` for the target |
-| Rejections listed for one target, and compiler errors listed for a run | 100 each: rejections in the order of the checks, errors in the order in which the compiler gives them. There could be hundreds of thousands, which would not fit into a receipt. | A last message says how many more there are. The reason code is not affected |
+| Rejections listed for one target, and compiler errors and paths that were not read, listed for a run | 100 each: rejections in the order of the checks, errors in the order in which the compiler gives them. There could be hundreds of thousands, which would not fit into a receipt. | A last message says how many more there are. The reason code is not affected |
 | Length of a `bigint` literal in a target function | 10,000 UTF-16 units, with its prefix, separators and `n`. The time to convert a number between text and value grows faster than its length: one conversion of 10 million digits blocked the main thread for 2.5 to 5.6 seconds. | `UNSUPPORTED` / `UNSUPPORTED_SYNTAX` for the target |
 | Length of a `bigint` value in the witness file | 10,000 characters, with its sign. In a test, one clause with 900 remainders took 0.1 seconds on numbers of this size and 16 seconds on numbers of 300,000 digits. | `INPUT_ERROR` / `INVALID_WITNESS_FILE` for the run |
 | Targets in one run | 100 | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
-| Output of a child process | 16 MiB | `TOOL_ERROR` / `RUNNER_FAILED`, or replay `failed` |
+| Output of a child process | 16 MiB; 1 MiB for the `--version` call of the container program | `TOOL_ERROR` / `RUNNER_FAILED`, or replay `failed`. For `--version`: replay `unavailable`, `wrong_engine` |
+| Output after a child process has ended | Read for 1 more second. Only a program that left the process group can hold the output open longer. | The output is cut, the run counts as a normal end and nothing marks the missing part |
 | Replay container | 30 seconds, 512 MiB memory, 64 processes | The container is removed by name. Replay `failed`; the status stays `NOT_PROVED` or `INCONCLUSIVE` |
 
 **Branch joining.** By default, Silicon follows every path through a series of `if` statements separately. With `--moreJoins=2` it joins them again. Trial with `if (p) { v = v + 1n; }` repeated, a 25-second limit and a true contract:
@@ -584,6 +588,7 @@ When a referenced project lists the target's file, the target is judged and comp
 *   `getSyntacticDiagnostics` returns nothing for its file.
 *   The file has exactly one statement, and it is an expression statement.
 *   Only whitespace comes before and after the expression. A final `;` or comment is refused.
+*   A clause that starts with a byte order mark is refused, although JavaScript counts the mark as whitespace: the compiler would count positions from after the mark.
 
 In a trial, TypeScript 7.1.2 built a normal expression covering the whole text for the broken clause `(x > 0n`. Only the diagnostics showed the error. `a) || (b` gave four errors, and adding parentheses around it would have hidden them.
 
@@ -601,7 +606,7 @@ Replay runs only if the target is exported, its file contains only function decl
 
 ### Interfaces
 
-Each JSON file below has a schema in `schemas/`, and every reader checks it. Each file is an object with a `schemaVersion` of `1` and rejects unknown fields. Harness output lines and command output are checked in the same way but have no `schemaVersion`. A value is written as `{"type": "bigint", "value": "-7"}` or `{"type": "boolean", "value": true}`.
+Each JSON file below has a schema in `schemas/`, and every reader checks it. One exception: `verify` saves the result file of a runner that gave no usable result as it is. A runner that was stopped or crashed can leave a cut-off file, which is not JSON. `reproduce` checks each saved result file of the bundle before the repeat. It accepts a file that is not JSON only when the target's `backend.decision` is `timeout`, `out_of_memory` or `internal_error` (`runner-result.json`), or its `nonVacuity.status` is `unknown` (`precondition-result.json`). Nothing is read from such a file. Every other wrong form, including each complete JSON value that the schema refuses, is a `bundle` difference. Each file is an object with a `schemaVersion` of `1` and rejects unknown fields. Harness output lines and command output are checked in the same way but have no `schemaVersion`. A value is written as `{"type": "bigint", "value": "-7"}` or `{"type": "boolean", "value": true}`.
 
 #### Project root
 
@@ -609,11 +614,11 @@ The folder that holds the configuration file given with `--project`. The file ca
 
 #### Host configuration
 
-`$XDG_CONFIG_HOME/viper-ts/config.json`, or `~/.config/viper-ts/config.json` when that variable is not set. Fields: `javaPath`, `runnerJarPath`, `z3Path` and the optional `containerPath`, all absolute. `containerPath` and `containerEngine` (`podman` or `docker`) are given together; one without the other is refused. If the program's `--version` output does not name that engine, replay is `unavailable`. (Podman can be installed under the name `docker`.) A path inside the verified project is refused.
+`$XDG_CONFIG_HOME/viper-ts/config.json`, or `~/.config/viper-ts/config.json` when that variable is not set. Fields: `javaPath`, `runnerJarPath`, `z3Path` and the optional `containerPath`, all absolute. `containerPath` and `containerEngine` (`podman` or `docker`) are given together; one without the other is refused. If the program's `--version` output does not name that engine, replay is `unavailable`. (Podman can be installed under the name `docker`.) A path inside the verified project is refused, and so is one that passes through the project by a link, or through a link whose target is too long or not valid UTF-8 (`INVALID_HOST_CONFIG`). `XDG_CONFIG_HOME` counts as not set when it is empty. A relative value, or neither it nor `HOME`, gives `INVALID_HOST_CONFIG`: a relative folder would be read from the current folder, which can be the verified project.
 
 #### Temporary files
 
-Each run creates one private folder with `mkdtemp` in the system's temporary folder (`os.tmpdir()`, read before the environment is cleaned). Its subfolders are used for `TMPDIR`, Java's `java.io.tmpdir`, Silicon's `--tempDirectory` and the replay work folder. Java ignores `TMPDIR`, and without `-XX:-UsePerfData` it always writes a file to `/tmp`. It is deleted when the run ends, also after an error.
+Each run creates one private folder with `mkdtemp` in the system's temporary folder (`os.tmpdir()`, read before the environment is cleaned). Its subfolders are used for `TMPDIR`, Java's `java.io.tmpdir`, Silicon's `--tempDirectory` and the replay work folder. Java ignores `TMPDIR`, and without `-XX:-UsePerfData` it always writes a file to `/tmp`. It is deleted when the run ends, also after an error. A folder that cannot be removed stays; the command names it on standard error and keeps its result and exit code. It can hold generated programs and other data of the run. A temporary folder with a comma in its path cannot be mounted into the container, so replay cannot run: `check-env` reports `test_run_failed` and `verify` never reports `VIOLATION`. No output names the comma.
 
 #### Tool checks
 
@@ -662,10 +667,10 @@ Called as `java -Xss128m -Xmx4g -XX:+ExitOnOutOfMemoryError -XX:-UsePerfData -Dj
 | `outcome` | `success`, `verification_failure`, `input_error`, `timeout`, `out_of_memory` or `internal_error` |
 | `siliconVersion`, `options` | What was run, including `--exhaleMode=1` |
 | `checkedMembers` | Names of methods and functions that Silicon reported as checked, with or without errors |
-| `errors` | For each error: `kind` (Silver's error ID, such as `postcondition.violated`), `reason` (the ID of Silver's reason, such as `assertion.false`, or `null`), `member`, `start` and `end` (line and column), `message`, and `counterexample` when Silicon gives one (variable names and values as text). `member`, `start` and `end` are `null` when Silver gives none, for example for a timeout. A verification error without a position matches no obligation. |
+| `errors` | For each error: `kind` (Silver's error ID, such as `postcondition.violated`, or `runner.error` for a failure that Silver and Silicon do not describe), `reason` (the ID of Silver's reason, such as `assertion.false`, or `null`), `member`, `start` and `end` (line and column), `message`, and `counterexample` when Silicon gives one (variable names and values as text). `member`, `start` and `end` are `null` when Silver gives none, for example for a timeout. A verification error without a position matches no obligation. |
 | `elapsedMs` | Run time |
 
-A missing or invalid result file is a `TOOL_ERROR`, unless Viper-TS stopped the runner at its time limit, or Java ran out of memory (exit code 3 without a result file, a code that the runner never uses itself).
+A missing or invalid result file, or one whose `options` are not the ones that were sent (unless the outcome is `internal_error`), is a `TOOL_ERROR`, unless Viper-TS stopped the runner at its time limit, or Java ran out of memory (exit code 3 without a result file, a code that the runner never uses itself).
 
 #### Replay
 
@@ -731,7 +736,7 @@ The §8 fields that need a definition in M1:
 | `requestId` | A random UUID |
 | `artifacts[].mediaType` | `application/json` for `.json` files, `text/plain` for all others |
 | `inputs` | `snapshotDigest`: hash over all files in `source/`. `contractDigest`: hash of the contract file. `effectiveConfigDigest`: hash of the compiler options that the 7.1 API reports, as JSON with sorted keys and no spaces. The API reports absolute paths for options such as `outDir` and `pathsBasePath`, so every absolute path is first made relative to the root of `source/`. The result is then the same in any folder. `dependencyDigests`: path and hash of each file from a `node_modules` folder. `projectPath`: see "Bundle". `projectFile`: the name of the configuration file in that folder, such as `tsconfig.json`. |
-| `toolchain` | `viperTs` (version), `typescript`, `node`, `java`, `runner`, `z3` (each with `version` and `sha256`), `silicon` and `silver` (commits), `replayImage`, `containerEngine` (name and version, recorded but not compared, because it does not affect a proof), and `semanticsDigest`, the hash over all files in `semantics/`. `silicon`, `silver` and `replayImage` are copied from the lock file whenever it was read, also when replay is unavailable. Other tools that were not reached are left out. `toolchain.json` holds the same data. |
+| `toolchain` | `viperTs` (version), `typescript`, `node`, `java`, `runner`, `z3` (each with `version` and `sha256`), `silicon` and `silver` (commits), `replayImage`, `containerEngine` (name and version, recorded but not compared, because it does not affect a proof), and `semanticsDigest`, the hash over all files in `semantics/`. `silicon`, `silver` and `replayImage` are copied from the lock file whenever it was read, also when replay is unavailable. Tools that were not reached, or do not match the lock file, are left out. `toolchain.json` holds the same data. |
 | `target` | As in §8: `relativePath`, `symbol`, `sourceSha256`, `utf16Span` and `byteSpan` (each with `start` and `end`). When the function was not found, only the first two. |
 | `claim.kind` | `functional`, or `safety-only` when `ensures` is empty |
 | `claim.profile`, `claim.features` | `m1`, and the IDs of all rules used in the function body and the clauses, for expressions and statements, sorted by name. The braces of a function body or of an `if` branch do not count as `block`. |
@@ -739,7 +744,7 @@ The §8 fields that need a definition in M1:
 | `claim.assumptions` | Always these four IDs: `typed-callers` (callers pass values of the declared types), `termination-not-proved`, `resource-limits-not-modeled` (running out of memory, and Node's `bigint` size limit) and `trusted-tools` (the Viper-TS translator and rules, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and, for replay, the container program) |
 | `claim.preconditions`, `claim.postconditions`, `claim.effects` | Lists of `id` and `text`, with the clause as written. `effects` is empty in M1. |
 | `obligations[].state` | `PROVED`, `REJECTED`, `UNKNOWN` or `NOT_RUN` |
-| `backend` | `selectedMembers` (every method and function in the program, including the division helpers), `observedMembers` (the runner's `checkedMembers`), `decision` (the runner's `outcome`), `exitCode`, `elapsedMs`, `budget` (seconds), `logDigests` and `options`. When the runner was stopped or wrote no valid result, `observedMembers` is empty, `decision` is `timeout`, `out_of_memory` or `internal_error`, `exitCode` is `null` if a signal ended the process, and Viper-TS measures `elapsedMs` itself. |
+| `backend` | `selectedMembers` (every method and function in the program, including the division helpers), `observedMembers` (the runner's `checkedMembers`), `decision` (the runner's `outcome`), `exitCode`, `elapsedMs` (always measured by Viper-TS, so it includes the start of Java), `budget` (seconds), `logDigests` and `options`. When the runner was stopped or wrote no valid result, `observedMembers` is empty, `decision` is `timeout`, `out_of_memory` or `internal_error`, and `exitCode` is `null` if a signal ended the process. |
 | `nonVacuity` | `method`: `user`, `candidate`, `silicon` or `none`. `status`: `witness_found`, `impossible` or `unknown`. `witness`: the input. `limitReached`: whether 1,000 candidates were tried. |
 | `replay` | `status`: `not_needed`, `violation_found`, `no_violation_found`, `unavailable` or `failed`. `unavailable` is checked first. If no input satisfies the preconditions, no container is started, there is no `replay.json`, and the status is `no_violation_found`. When a violation is found: `witness`, `concreteOutcome` (`returned` or `threw`, as in the harness output), `clauseId` (`null` for a division by zero) and `executionIdentity` (`image` and `moduleSha256`). |
 
@@ -800,13 +805,13 @@ Targets are independent: each has its own Viper program and Silicon run, and a r
 
 | Status | Reason code | Scope | When |
 |---|---|---|---|
-| `UNSUPPORTED` | `UNSUPPORTED_COMPILER_VERSION` | Run | The project's `typescript` package is missing or does not match the lock file |
-| | `UNSUPPORTED_COMPILER_OPTIONS` | Run; target for the module format of its file | `strict`, `noCheck`, compile target or module format does not meet the rules |
-| | `UNSUPPORTED_SYNTAX` | Target | The file is of another kind than `.ts` or `.mts`, a construct is not on the list, a name is not local, a variable is used before its declaration, a `const` is assigned, the contract has `effects` or `invariants`, or the file hides type errors |
+| `UNSUPPORTED` | `UNSUPPORTED_COMPILER_VERSION` | Run | The project's `typescript` package is missing or does not match the lock file, or its files are not certain: Node and the system read a link to it differently, or a `package.json` in the search is over 1 MiB, unreadable or not a regular file |
+| | `UNSUPPORTED_COMPILER_OPTIONS` | Run; target for the module format and the names of its file | `strict`, `noCheck`, compile target or module format does not meet the rules, or the main project lists the target's file under several names and none is the contract's |
+| | `UNSUPPORTED_SYNTAX` | Target | The file is of another kind than `.ts` or `.mts`, a construct is not on the list, a name is not local, a variable is used before its declaration, a `const` is assigned, the contract has `effects` or `invariants`, the file hides type errors, or the contract's name is a link, not listed by the project, to a file with another extension |
 | | `UNSUPPORTED_TYPE` | Target | A type is not `bigint` or `boolean`, the result type is not written, or an operator does not accept its operand types |
 | | `MISSING_RETURN` | Target | A path can reach the end without a value |
 | `INPUT_ERROR` | `INVALID_ARGUMENTS` | Run | The command line is wrong |
-| | `INVALID_PROJECT` | Run | `tsconfig.json` is missing or invalid, the compiler reports an error in the options, the compiler asked for a path that Viper-TS does not read, or a source file is not valid UTF-8 |
+| | `INVALID_PROJECT` | Run | `tsconfig.json` is missing or invalid, the compiler reports an error in the options, the compiler asked for a path that Viper-TS does not read, a file of the project cannot be read, or a source file is not valid UTF-8 |
 | | `INVALID_CONTRACT` | Run for the file's format; target for its clauses and names | The contract file is missing or cannot be read, or the file or a clause breaks its format, name, syntax or type rules |
 | | `INVALID_WITNESS_FILE` | Run for the file's format; target for its values | The witness file is missing or cannot be read, breaks its format, or a value has the wrong type |
 | | `TARGET_NOT_FOUND` | Target | The file does not exist or is not part of the project, or no function declaration at its top level, or more than one, has the target's name, or a class or namespace with the same name merges with it. `declare module "name"` and `declare global` do not count: they add to something else |
@@ -835,7 +840,7 @@ A reason code with scope "run" sets the run's status and reason directly: exit c
 
 #### Bundle
 
-The `--out` directory must not exist yet. Missing parent folders are created first; if that fails, the result is `EVIDENCE_WRITE_FAILED`. The directory contains:
+The `--out` directory must not exist yet. Its folders have mode 0700 and its files 0600, so only the account that ran `verify` can read it. For another account, `reproduce` gives a `bundle` difference. Missing parent folders are created first; if that fails, the result is `EVIDENCE_WRITE_FAILED`. The directory contains:
 
 *   `receipt.json`, `contracts.json`, `toolchain.json`, and `witnesses.json` when one was given.
 *   `source/`: every project and dependency file that the compiler read, each saved with `.saved` added to its name. In a trial, saved copies with their original names made the next TypeScript run in the same project fail with "Duplicate function implementation". All recorded paths leave out the suffix. A dependency can be in a `node_modules` folder above the project root. So `source/` stands for the lowest folder that contains all files read, and `inputs.projectPath` gives the project root inside it, or `.` when they are the same. The compiler itself is recorded by version and hash and is not copied.
@@ -870,13 +875,13 @@ It uses the saved source, contracts, witnesses and options, and works in a tempo
 **Checks before a proof.** Any difference here ends the command:
 
 *   A bundle can come from another person, so every path in it is checked before a file is written. Absolute paths, `..` parts and links give a `bundle` difference.
-*   A bundle that cannot be read, or whose `scope` is `run`, gives a `bundle` difference, because there is no proof to repeat.
+*   A bundle that cannot be read, or whose `scope` is `run`, gives a `bundle` difference, because there is no proof to repeat. So does a folder without a file, more than 101,000 entries, a file name that is not UTF-8, a path listed twice in `links.json`, and a saved runner result file that does not have its form (see "Interfaces").
 *   The recorded compiler and tools must match the lock file and the installed tools. This includes the Viper-TS version, `semanticsDigest`, the Silicon and Silver commits and the replay image. Otherwise there is a `toolchain` difference. A missing or invalid host configuration also gives one.
 *   The saved source has no `typescript` package, so `reproduce` calls `verify.ts` with a parameter that skips the project compiler check.
 
 **A recorded `TOOL_ERROR`.** A bundle with a `TOOL_ERROR` proves nothing about that target. It gives `match` only when the tool fails in the same way again. Otherwise it gives `mismatch`, or `undecided` beside a `resource_limit` difference alone, and neither means that the bundle is false.
 
-**Failures.** `UNSUPPORTED_PLATFORM`, `INVALID_LOCK_FILE`, `COMPILER_FAILED` and `INTERNAL_ERROR`, and a `TOOL_ERROR` for a target that has none in the bundle, give, for example, `{"status": "TOOL_ERROR", "reasonCode": "INTERNAL_ERROR"}` and exit code 3.
+**Failures.** `UNSUPPORTED_PLATFORM`, `INVALID_LOCK_FILE`, `COMPILER_FAILED` and `INTERNAL_ERROR`, a `TOOL_ERROR` for a target that has none in the bundle, a repeated run that fails as a whole with `TOOL_ERROR`, and a repeated run without a receipt (for example `EVIDENCE_WRITE_FAILED`), give, for example, `{"status": "TOOL_ERROR", "reasonCode": "INTERNAL_ERROR"}` and exit code 3.
 
 **Result.**
 
@@ -906,6 +911,8 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | `.gitmodules` | Create | Registers the Silicon submodule at `runner/silicon`. |
 | `runner/silicon` | Create | The submodule itself, at the commit under "Fixed choices". Its own Silver submodule must be initialized too. |
 | `.gitignore` | Modify | Adds `node_modules/`, `dist/`, `target/` and `.bsp/`. |
+| `.npmrc` | Create | Keeps registry addresses out of `package-lock.json`. |
+| `.github/install-tools.sh` | Create | Installs the proof tools and the built runner JAR for CI, and writes the host configuration. |
 | `.github/workflows/ci.yml` | Create | On Linux x64: downloads the pinned tools and runs the test scripts. Each script is added in the step that creates its first test, because a pattern that matches no file runs no test and still passes. A second job builds the runner from source, runs `sbt test` with the pinned Z3, named by `Z3_EXE` (the tests that need Z3 fail without it), and, while no JAR is published, runs the tests that need the JAR with the one that it built. Checkouts with submodules fetch the full history: Git cannot fetch an older SHA-1 submodule commit by name into this SHA-256 repository. |
 | `.github/workflows/runner-release.yml` | Create | Builds, attests and publishes the runner JAR from a tag, as described under "Runner JAR". |
 | `NOTICE` | Create | Lists adapted Gobra files, their source commit and the MPL-2.0 license. |
@@ -914,7 +921,7 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 
 | File | Action | What and why |
 |---|---|---|
-| `runner/build.sbt` | Create | Builds `viper-ts-runner.jar` with `sbt-assembly`. The runner depends on the `silicon` project of the build in `runner/silicon` (a `ProjectRef`). Main class: `viperts.runner.Main`. When files collide, `module-info.class` and Silicon's Logback configuration files are left out, and the default rule applies to the rest, as in Gobra. Step 4 confirms these settings. |
+| `runner/build.sbt` | Create | Builds `viper-ts-runner.jar` with `sbt-assembly`. The runner depends on the `silicon` project of the build in `runner/silicon` (a `ProjectRef`). Main class: `viperts.runner.Main`. When files collide, `module-info.class` and Silicon's Logback configuration files are left out, the files under `viper-ts/` and `dafny_axioms/LICENSE.txt` take the first copy, because the default rule would rename license and notice files, and the default rule applies to the rest, as in Gobra. The build also puts the notices and license texts into the JAR and checks the SHA-256 of every library against `runner/licenses/LIBRARIES`. |
 | `runner/project/build.properties` | Create | Pins sbt 1.13.2. |
 | `runner/project/plugins.sbt` | Create | Adds `sbt-assembly`, which builds a single JAR, and `sbt-buildinfo`. |
 | `runner/src/main/scala/viperts/runner/Main.scala` | Create | Reads the arguments, runs one verification and always tries to write a result file. Exits when its standard input closes. |
@@ -922,6 +929,10 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | `runner/src/main/scala/viperts/runner/ResultJson.scala` | Create | Turns Silver results and per-method messages into the result format, using the failure rules under "JVM runner". |
 | `runner/src/test/scala/viperts/runner/ResultJsonTest.scala` | Create | Calls `ResultJson` directly with an empty error list, an error that is not a `VerificationError`, a timeout error, an out-of-memory error, a crash of Z3, and each mix of them, with the outcome from those rules. Uses the ScalaTest version that Silver already brings in. |
 | `runner/LICENSE` | Create | MPL-2.0 text for the adapted file. |
+| `runner/licenses/` | Create | License texts and the list of libraries with their hashes. |
+| `runner/src/test/scala/viperts/runner/MainTest.scala` | Create | Runs `Main` in a process of its own. |
+| `runner/src/test/scala/viperts/runner/SiliconRunTest.scala` | Create | Runs `SiliconRun` on `.vpr` files. |
+| `runner/src/test/scala/viperts/runner/PinnedZ3.scala` | Create | Takes the pinned Z3 from `Z3_EXE` and fails without it. |
 
 #### Schemas and rules
 
@@ -949,19 +960,21 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | File | Action | What and why |
 |---|---|---|
 | `src/cli.ts` | Create (M0) | Reads the command line, runs a command and sets the exit code. M0 has `check-env`; M1 adds `verify` and `reproduce`. |
+| `src/hash.ts` | Create (M0) | SHA-256 of bytes and of a list of files. |
+| `src/frontend/links.ts` | Create (M1) | Gives the real path of a path from the recorded links of a bundle. |
 | `src/json.ts` | Create (M0) | Reads untrusted JSON: size limit, strict UTF-8, strict `JSON.parse`, then a duplicate-key check with the TypeScript scanner, because `JSON.parse` silently keeps the last duplicate. Then applies the schema. |
-| `src/process.ts` | Create (M0) | Starts a program without a shell, with a clean environment, a time limit and an output limit. `cli.ts` first saves `HOME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR` and `DOCKER_HOST` for `toolchain.ts` and `container.ts`. Then it removes all variables from its own environment except the three below, so the TypeScript process, which the API client starts itself, has the same limits. Every program gets only `PATH=/usr/bin:/bin`, `LANG=C.UTF-8` and `TMPDIR`. Podman and Docker also get `HOME` and `XDG_RUNTIME_DIR`, and Docker also `DOCKER_HOST`, when the host has them. Never blocks the main thread. Stops the whole process group at the limit, and on SIGINT or SIGTERM. |
+| `src/process.ts` | Create (M0) | Starts a program without a shell, with a clean environment, a time limit and an output limit. `cli.ts` first saves `HOME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR` and `DOCKER_HOST` for `toolchain.ts` and `container.ts`. Then it removes all variables from its own environment except the three below, so the TypeScript process, which the API client starts itself, has the same limits. Every program gets only `PATH=/usr/bin:/bin`, `LANG=C.UTF-8` and `TMPDIR`. Podman and Docker also get `HOME` and `XDG_RUNTIME_DIR`, and Docker also `DOCKER_HOST`, when the host has them. Never blocks the main thread. Stops the whole process group at the limit, and on SIGINT, SIGTERM or SIGHUP. |
 | `src/toolchain.ts` | Create (M0) | Loads the host configuration and lock file, checks paths, versions and hashes, and produces the `check-env` report. |
 | `src/backend/runner.ts` | Create (M0) | Writes the runner configuration, calls the JAR and validates the result. The only place that sets Silicon options. |
 | `src/evidence/receipt.ts` | Create (M0) | Receipt types and checks across fields. |
 | `src/evidence/bundle.ts` | Create (M0) | Writes to a staging directory next to `--out`, hashes each file, and renames the directory as the last step. |
-| `src/evidence/container.ts` | Create (M0) | Starts Podman or Docker with the rules under "Replay container", the values under "Limits" and no image download. Each container has a unique name and is removed by that name after success, timeout, error, SIGINT or SIGTERM, because stopping the Docker client does not stop the container. |
+| `src/evidence/container.ts` | Create (M0) | Starts Podman or Docker with the rules under "Replay container", the values under "Limits" and no image download. Each container has a unique name and is removed by that name after success, timeout, error, SIGINT, SIGTERM or SIGHUP, because stopping the Docker client does not stop the container. |
 | `src/evidence/harness.mjs` | Create (M0) | Runs inside the container. Imports `module.mjs` with a static import, calls one export for each input and prints one JSON line per call. It receives no contract text. |
 | `src/frontend/snapshot.ts` | Create (M0) | Gives the 7.1 API its file functions, including `realpath`, and records the answers for `links.json`. Converts a TypeScript range in a file to a source position. Each file is read once, on first request, then kept with its hash. It is opened without following a link and without waiting, and the open file must be the regular file that was checked, so that a file which is exchanged between the check and the read is not used. Files must be valid UTF-8, with or without a byte order mark; invalid bytes are never replaced. It may read the project root, `node_modules` folders and `package.json` files in the project's parent folders, and the approved compiler's library files. It gives the contents only of files whose real name, after links are resolved, ends in an extension that the compiler reads as source or configuration (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs` or `.json`), and that has the same extension as the path the compiler asked for. Otherwise a project could contain a link such as `src/x.ts` to `../.env`, or `"extends": "./.env"`, and the bundle would then hold the user's secrets. Every other path, also one reached through a link, is reported to the compiler as not found and listed in `diagnostics`. If the project needs that file, the result is `TYPE_ERROR` or `INVALID_PROJECT`. After the last target, every file is hashed again on disk and every recorded link and unread path is looked up again. A difference gives `SOURCE_CHANGED`. |
 | `src/frontend/compiler.ts` | Create (M1) | Finds the project's `typescript` package and its platform package, including in a parent directory as Node does. Hashes their files and compares them with the lock file. These packages are only hashed, so the rule about paths outside the project does not apply to them. |
 | `src/frontend/project.ts` | Create (M1) | Opens the snapshot with the approved compiler, using the asynchronous client `typescript/async` with `runExternalCode` set to `false`, so the project cannot start programs through its configuration. Stops on type errors, finds each target and returns its syntax tree, symbols and JavaScript output. The output comes from `Program.getJavaScriptEmit`, which works even when the project sets `noEmit` or `emitDeclarationOnly`; both are accepted. Applies the rules under "Compiler options and errors". |
 | `src/frontend/contracts.ts` | Create (M1) | Parses each clause as one expression. Applies the rules under "Contract clauses". |
-| `src/frontend/subset.ts` | Create (M1) | The list of allowed syntax and the four extra checks under "Scope". Returns every rejected location, not only the first. |
+| `src/frontend/subset.ts` | Create (M1) | The list of allowed syntax and the four extra checks under "Scope". Returns every rejected location, not only the first, up to the limit of 100 per target. |
 | `src/lower/ir.ts` | Create (M1) | Types for the nodes under "Lowering and Viper output". |
 | `src/lower/lower.ts` | Create (M1) | Turns a checked function and its contract into that form. Variables are identified by symbol, so shadowed names stay separate. Assigned parameters get a copy, so contracts still see the original value. |
 | `src/silver/emit.ts` | Create (M1) | Writes one Viper program per target, and the separate precondition program when it is needed, using the table under "Lowering and Viper output". The name prefixes cannot match a Viper reserved word. The program never contains `assume`, `inhale`, a domain, a method or function without a body, or a call to the method being checked: with any of these, Silicon can report success for a false contract, and the result does not show it. The same input always gives the same bytes. |
@@ -995,7 +1008,13 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | `tests/unit/contracts.test.ts` | Create (M1) | Unknown names, calls, `result` in `requires`, a parameter named `result`, `old` in `requires`, `old(result)`, nested `old`, `effects` that are not empty, the texts `(x > 0n`, `a) \|\| (b`, `a; b`, `a;`, `a // c` and an empty clause, a clause with 201 nested levels, a target listed twice, `./src/abs.ts` as a path, a clause with escaped characters and its position, text that tries to add Viper code. |
 | `tests/unit/project.test.ts` | Create (M1) | The span of a function with a comment before it, missing target, missing file, a file that `tsconfig.json` does not include, a match only inside another function, two matching targets, type error, each refused compiler option including `noCheck`, a `.cts`, `.js`, `.tsx` and `.d.ts` file, a missing `strict`, `target` and `module`, one error for each API call that is checked, a compiler that fails, a project with `noEmit`, a type error and a refused option in a project that is referenced directly and indirectly, missing `tsconfig.json`. |
 | `tests/unit/witness.test.ts` | Create (M1) | Candidate order, repeats, the 1,000 limit with eight parameters, a user witness that fails the preconditions, has the wrong length or type, or names an unknown target, and the Silicon fallback with a stand-in runner. |
-| `tests/helpers/stand-ins.ts` | Create (M1) | Stand-in tools for several test files. See "Stand-in tools". |
+| `tests/backend/helpers/tools.ts` | Create (M0) | Tool paths and stand-in scripts for the backend tests. See "Stand-in tools". |
+| `tests/corpus/harness.ts` | Create (M1) | Runs one corpus case and lists what is not as expected. |
+| `tests/unit/hash.test.ts` | Create (M0) | The two hashes of `src/hash.ts`. |
+| `tests/unit/install-tools.test.ts` | Create (M0) | `install-tools.sh` and the lock file step of `ci.yml`. |
+| `tests/unit/verify.test.ts` | Create (M1) | `verify` with stand-in tools. |
+| `tests/unit/replay.test.ts` | Create (M1) | Replay eligibility and the order of the inputs. |
+| `tests/unit/reproduce.test.ts` | Create (M1) | `reproduce` and its comparison with stand-in tools. |
 | `tests/unit/cli.test.ts` | Create (M0) | M0: `check-env` and invalid command lines as a program: output, exit codes, an unexpected error, and SIGTERM during a check. M1 adds: Bad arguments, an unreadable contract file, an empty `targets` list, `--timeout-ms` outside its range, an existing `--out` directory, a source file that changes after the first target has finished (with a stand-in runner), printed output and exit codes. SIGTERM to a script that runs `verify` with a hanging stand-in compiler gives exit code 143 and leaves no process or temporary folder. |
 | `tests/unit/subset.test.ts` | Create (M1) | One rejected example for each construct and check listed under "Scope", and accepted examples: one for each supported construct, one for a narrowed variable, and one for `const a = 1n, b = a;`. Includes 201 nested levels, a function without a body, `var`, `using`, unary `+`, a variable used before its declaration (also `const x = x` in an inner block), assignment to a `const`, and the rejected neighbors under "Rule coverage". |
 | `tests/unit/emit.test.ts` | Create (M1) | Same input gives the same bytes; reserved words; function names with other characters; `!(a && b)`, `(a \|\| b) && c` and `(a === b) === c`; shadowing; early return; obligation positions as described under "Matching errors to obligations"; an `if` with an empty branch, which gets the statement `r_result := r_result`, because Silicon crashed with `--moreJoins=2` on an empty branch whose condition starts with `!`. No program for any accepted example contains a construct that `emit.ts` must never write. |
@@ -1092,7 +1111,7 @@ Tests that need a failing or slow tool call the functions in `verify.ts` and `re
 | Invalid lock file, changed tool hash | A test lock file with that change |
 | A unit test needs a runner result | A function that returns a chosen result. `verify.ts` and `witness.ts` take the runner function as a parameter. |
 
-`tests/helpers/stand-ins.ts` writes the scripts and lock files to a temporary folder.
+The test files make their own scripts and lock files in a temporary folder. The backend tests share `tests/backend/helpers/tools.ts`.
 
 #### Rule coverage
 
@@ -1156,7 +1175,7 @@ Each schema is written in the step that first reads its format. Steps 4 and 5 ca
 
 *   **Build**: `npm run build`, and `sbt "Compile / managedResources" test assembly` in `runner/`.
 *   **Fast tests**: `npm run test:unit`.
-*   **Tests with real tools**: `npm run test:backend`, `npm run test:replay` and `npm run test:corpus`. A missing tool fails these tests; it does not skip them.
+*   **Tests with real tools**: `npm run test:backend`, `npm run test:replay` and `npm run test:corpus`. A missing tool fails these tests; it does not skip them. One Podman test, for code that stops the time limit inside the container, skips itself unless `kernel.yama.ptrace_scope` is 0. CI sets that value; Ubuntu's default is 1.
 *   **No false proofs**: no corpus case with a false contract or unsupported code may return `PROVED`. One such result blocks M1.
 *   **Rules match Node**: `rule-values.test.ts` fills every expression rule with concrete values: `-7`, `-3`, `-1`, `0`, `1`, `2`, `3` and `7`, and both booleans. Node computes each result. Silicon must prove that the Viper form gives the same result, except for division by zero.
 *   **Statements match Node**: `statement-values.test.ts` does the same for whole functions. For each statement rule it has one small function that uses the rule. Node runs it with each of the values above. A generated contract fixes the input and claims Node's result, and Silicon must prove it. The test then repeats this with one fault, made by editing the text of the generated program, and at least one result must be `verification_failure`; a malformed program does not count:

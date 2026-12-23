@@ -1,6 +1,6 @@
 # Viper-TS — technical specification
 
-**Status:** proposed architecture and implementation contract, 22 December 2026. Not an implemented or qualified verifier.
+**Status:** proposed architecture and implementation contract, 22 December 2026. M0 and M1 are implemented, as [viper-ts-design.md](viper-ts-design.md) describes; [support.md](support.md) says what works. Not a qualified verifier, and there is no release.
 
 **Repository:** `viper-ts`
 
@@ -259,9 +259,9 @@ Tool-level terminal states are orthogonal to application-level status. The CLI e
 | `VIOLATION` | Concrete replay of original execution satisfies entry domain/preconditions and violates a named source-level safety/effect/postcondition claim. |
 | `NOT_PROVED` | Backend rejected an obligation or the solver gave up on it (Silicon's result does not separate the two); a real violation is not established (may be weak invariant, permissions, abstraction or a non-replayable model). Include obligation and replay state. |
 | `INCONCLUSIVE` | Timeout, exhausted budget, precondition witness unknown or unavailable trustworthy correspondence. |
-| `UNSUPPORTED` | Unsupported source semantics, closure, environment/capability or domain representation; list exact diagnostic spans. |
+| `UNSUPPORTED` | Unsupported source semantics, closure, capability or domain representation; list exact diagnostic spans. An unsupported platform is `TOOL_ERROR`. |
 | `INPUT_ERROR` | Malformed or ambiguous request, source/type/contract error, stale hash, or established vacuous contract. |
-| `TOOL_ERROR` | Missing/untrusted tool, confinement failure, protocol error, backend crash, corrupt evidence, or internally inconsistent results. |
+| `TOOL_ERROR` | Missing/untrusted tool, unsupported platform, protocol error, backend crash, evidence that cannot be written, or internally inconsistent results. Missing or failing confinement makes replay `unavailable` or `failed`; a corrupt bundle is a `bundle` difference of `reproduce`. |
 
 Receipt fields (stable schema version required):
 
@@ -298,7 +298,7 @@ No concrete replay available → `NOT_PROVED`/`INCONCLUSIVE`, never a fabricated
 
 ## 9. CLI and consumer integration
 
-Proposed CLI contract (commands are planned, not installed):
+CLI contract (`check-env`, `verify` and `reproduce` are implemented for M1; there is no release):
 
 ```sh
 viper-ts check-env --json
@@ -307,7 +307,7 @@ viper-ts verify --project ./tsconfig.json --contracts ./contracts.json \
 viper-ts reproduce --bundle ./verification/run
 ```
 
-`check-env` reports availability, qualified versions, the enabled profile and, in its `replay` field, whether replay can run: replay runs in a container or not at all. It does not download or run untrusted repository code. `verify` runs one frozen request, validates all target entries and finalizes the local bundle. `reproduce` independently regenerates and checks the bundle; cannot accept mismatched assumptions or a missing version. Support offline operation with explicit absolute approved tool paths. Tool execution authorization is out-of-project, host-controlled, never a repository contract option. Command exit codes: 0 all requested targets `PROVED`; 1 at least one `VIOLATION`/`NOT_PROVED` and no worse operational/unsupported status; 2 unsupported/inconclusive/input error (no tool error); 3 tool/evidence errors. JSON is authoritative for per-target classification; process interruption may prevent a receipt and is never accepted.
+`check-env` reports availability, qualified versions, the enabled profile and, in its `replay` field, whether replay can run: replay runs in a container or not at all. It does not download or run untrusted repository code. `verify` runs one frozen request, validates all target entries and finalizes the local bundle. `reproduce` independently regenerates and checks the bundle; cannot accept mismatched assumptions or a missing version. Support offline operation with explicit absolute approved tool paths. Tool execution authorization is out-of-project, host-controlled, never a repository contract option. Command exit codes: 0 all requested targets `PROVED`; 1 at least one `VIOLATION`/`NOT_PROVED` and no worse operational/unsupported status; 2 unsupported/inconclusive/input error (no tool error); 3 tool errors and evidence that cannot be written (a corrupt bundle is `mismatch` of `reproduce`, exit code 1). JSON is authoritative for per-target classification; process interruption may prevent a receipt and is never accepted.
 
 Standalone package exposes a CLI and schema, no dependency on Plumb. Integrators may schedule requests and read receipts. A future API may wrap the CLI without changing theorem/evidence semantics.
 
@@ -383,7 +383,7 @@ Record requirement, rule ID, source test case IDs, expected/actual statuses, too
 
 ## 13. Open decisions and risks
 
-* **Qualification pins:** actual compatible Silicon/Silver/JVM/Z3 set is to be established in M0. FP interpreted domains are documented upstream; this exact binary64 prelude and adapter have not been executed here. If qualification fails, fix the mapping or leave `scalar.number` disabled; do not silently approximate.
+* **Qualification pins:** M0 pinned a compatible Silicon/Silver/JVM/Z3 set; it is not qualified. FP interpreted domains are documented upstream; a trial mapping runs in `tests/backend/rules.test.ts`, but the `number` prelude and adapter are not implemented. If qualification fails, fix the mapping or leave `scalar.number` disabled; do not silently approximate.
 * **Compiler correspondence:** one qualified TypeScript 7.1 release does both the analysis and the JavaScript output. There is no TypeScript 6 fallback; any other version is `UNSUPPORTED` with reason `UNSUPPORTED_COMPILER_VERSION`.
 * **Record boundary:** conditional ordinary-object semantics are a deliberate initial restriction. General JS object/proxy admission is not solved. Future runtime enforcement or richer language semantics is separately scoped.
 * **Counterexamples:** available model completeness and format depend on pinned backend; no general complete decoder promised. Verification-failure distinction and deterministic replay are mandatory.
@@ -403,4 +403,4 @@ Pin a precise ECMAScript edition and Test262 commit in the actual release lock/m
 * TypeScript Compiler API: https://github.com/microsoft/TypeScript/wiki/Using-the-Compiler-API — use a compatible pinned API; the TS6-and-earlier documentation does not establish TS7 API compatibility.
 * Test262: https://github.com/tc39/test262 — adapt applicable semantic cases with provenance/license preservation; not automatically a TypeScript proof benchmark.
 
-**Implementation status:** design/specification only. No local Viper toolchain, frontend source or actual corpus was executed/qualified in preparing this document, and no Plumb benchmark completion is asserted.
+**Implementation status:** M0 and M1 are implemented, with tests that run the pinned tools. No toolchain, frontend or corpus is qualified, and no Plumb benchmark completion is asserted.
