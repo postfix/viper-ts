@@ -1,0 +1,14 @@
+// Two claims that are plainly false, and one that is true by Fermat's last theorem and that Z3 gives up on.
+method falsehood() {
+  assert false
+}
+
+method product(x: Int, y: Int) {
+  assert x * y != 6
+}
+
+method cubes(x: Int, y: Int, z: Int)
+  requires x > 0 && y > 0 && z > 0
+{
+  assert x * x * x + y * y * y != z * z * z
+}

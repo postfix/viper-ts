@@ -1,6 +1,7 @@
 package viperts.runner
 
 import spray.json._
+import viper.silicon.interfaces.SiliconFailureContext
 import viper.silver.ast.{AbstractSourcePosition, HasLineColumn}
 import viper.silver.verifier.{AbstractError, Failure, Success, TimeoutOccurred, VerificationError, VerificationResult}
 
@@ -32,6 +33,13 @@ object ResultJson {
 
   private def strings(values: Seq[String]): JsArray = JsArray(values.map(JsString(_)).toVector)
 
+  // With --reportReasonUnknown: why Z3 answered neither yes nor no. It is null when the failed check asked Z3 nothing.
+  private def reasonUnknown(e: AbstractError): Option[String] = e match {
+    case v: VerificationError =>
+      v.failureContexts.collectFirst { case c: SiliconFailureContext => c.reasonUnknown.flatMap(Option(_)) }.flatten
+    case _ => None
+  }
+
   private def error(e: AbstractError): JsObject = {
     val (kind, reason, message, counterexample) = e match {
       case v: VerificationError =>
@@ -53,7 +61,8 @@ object ResultJson {
       "message" -> JsString(message)
     )
     JsObject(fields ++ counterexample.map(c =>
-      "counterexample" -> JsObject(c.model.entries.map { case (name, value) => name -> JsString(value.toString) })))
+      "counterexample" -> JsObject(c.model.entries.map { case (name, value) => name -> JsString(value.toString) })) ++
+      reasonUnknown(e).map(text => "reasonUnknown" -> JsString(text)))
   }
 
   private def position(p: HasLineColumn): JsValue =

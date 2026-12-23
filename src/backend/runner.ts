@@ -28,6 +28,8 @@ export interface RunnerError {
   end: Position | null;
   message: string;
   counterexample?: Record<string, string>;
+  // Why Z3 answered neither yes nor no. A plainly false claim can have one too.
+  reasonUnknown?: string;
 }
 
 export type Outcome = "success" | "verification_failure" | "input_error" | "timeout" | "out_of_memory" | "internal_error";
@@ -130,6 +132,7 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
       `--tempDirectory=${temp}`,
       "--proverArgs=-memory:4096",
       "--disableDefaultPlugins",
+      "--reportReasonUnknown",
     ];
     await mkdir(temp);
     await mkdir(javaTemp);

@@ -91,6 +91,19 @@ class ResultJsonTest extends AnyFunSuite {
             "counterexample": {"v0_x": "(- 5)"}}]}""".parseJson)
   }
 
+  // Silicon gives null when the failed check asked Z3 nothing.
+  test("renders the reason that Z3 gave for an unknown answer as its own field, and leaves out a missing one") {
+    def withReason(reason: Option[String]) = {
+      val error = errors.AssertFailed(ast.Assert(ast.FalseLit()())(), reasons.AssertionFalse(ast.FalseLit()()))
+      error.failureContexts = Seq(SiliconFailureContext(Nil, None, reason))
+      ResultJson.render("verification_failure", "1.1", Nil, Nil, Seq(error), 1)
+        .fields("errors").asInstanceOf[JsArray].elements.head.asJsObject.fields.get("reasonUnknown")
+    }
+    assert(withReason(Some("(incomplete quantifiers)")) == Some(JsString("(incomplete quantifiers)")))
+    assert(withReason(Some(null)) == None)
+    assert(withReason(None) == None)
+  }
+
   test("renders an error without member, position, reason or counterexample as nulls") {
     val json = ResultJson.render("timeout", "1.1", Nil, Nil, Seq(TimeoutOccurred(1, "second(s)")), 1)
     assert(json.fields("errors") ==

@@ -3,6 +3,7 @@ package viperts.runner
 import java.nio.file.{Files, Path}
 
 import org.scalatest.funsuite.AnyFunSuite
+import spray.json._
 
 class SiliconRunTest extends AnyFunSuite {
 
@@ -57,5 +58,81 @@ class SiliconRunTest extends AnyFunSuite {
         |predicate P(x: Int)
         |method real() {}""".stripMargin, proverOptions)
     assert(report.outcome == "success" && report.checkedMembers == Seq("real"))
+  }
+
+  // The reasons that Z3 gives with the pinned Silicon and Z3, for claims that are false for an obvious reason
+  // and for claims on which Z3 gives up. A false claim gets "(incomplete quantifiers)", because Silicon's
+  // own axioms have quantifiers: that reason does not tell a refutation from a give-up.
+  private val NoQuantifiers = "(incomplete quantifiers)"
+  private val Arithmetic = "(incomplete (theory arithmetic))"
+
+  private val plainlyFalse = Seq(
+    "literal" -> "method m() { assert false }",
+    "number" -> "method m(x: Int) { assert x > 0 }",
+    "postcondition" -> "method m(x: Int) returns (r: Int) ensures r > x { r := x }",
+    "product" -> "method m(x: Int, y: Int) { assert x * y != 6 }",
+    "square" -> "method m(x: Int) { assert x * x > x }",
+    "field" -> "field v: Int\nmethod m(a: Ref, b: Ref) requires acc(a.v) && acc(b.v) { assert a.v == b.v }",
+    "permission" -> "field v: Int\nmethod m(a: Ref) { assert a.v == 0 }",
+    "axiom" -> ("domain D { function g(x: Int): Int axiom a { forall x: Int :: {g(x)} g(x) > x } }\n" +
+      "method m(x: Int) { assert g(x) > x + 1 }")
+  )
+
+  // True by Fermat's last theorem, which Z3 cannot prove.
+  private val cubes =
+    "method m(x: Int, y: Int, z: Int) requires x > 0 && y > 0 && z > 0 { assert x * x * x + y * y * y != z * z * z }"
+  // False, as 42 is a sum of three cubes, but only of numbers with 17 digits.
+  private val cubes42 = "method m(x: Int, y: Int, z: Int) { assert x * x * x + y * y * y + z * z * z != 42 }"
+
+  // The proof options of src/backend/runner.ts. The reason is the one of Silicon's last query to Z3, and without
+  // --counterexample that is a further check of `false` for every error, whose reason says nothing.
+  private val productOptions = Seq("--exhaleMode=1", "--moreJoins=2", "--numberOfParallelVerifiers=1",
+    "--numberOfErrorsToReport=0", "--counterexample=variables")
+
+  // Silicon turns the time of --assertTimeout into a fixed number of Z3's resource units, not into a time.
+  private val smallLimit = Seq("--assertTimeout=1")
+
+  private def checked(text: String, extra: Seq[String]): (String, Seq[String], Option[String]) = {
+    val report = program(text, proverOptions ++ productOptions ++ extra)
+    val rendered = ResultJson.render(report.outcome, "", Nil, report.checkedMembers, report.errors, 0).fields
+    val errors = rendered("errors").asInstanceOf[JsArray].elements.map(_.asJsObject.fields)
+    val reason = errors match {
+      case Seq(only) => only.get("reasonUnknown").map { case JsString(text) => text; case other => fail(other.toString) }
+      case other => fail(s"expected one error, got $other")
+    }
+    (report.outcome, errors.map(error => (error - "reasonUnknown").toString), reason)
+  }
+
+  // Also shows that the option changes neither the outcome nor anything else of an error.
+  private def reasonOf(text: String, limit: Seq[String] = Nil): Option[String] = {
+    val (outcome, errors, reason) = checked(text, limit :+ "--reportReasonUnknown")
+    assert(checked(text, limit) == ((outcome, errors, None)))
+    assert(outcome == "verification_failure")
+    reason
+  }
+
+  for ((name, text) <- plainlyFalse) {
+    test(s"the plainly false claim '$name' gets the reason of incomplete quantifiers") {
+      assert(reasonOf(text) == Some(NoQuantifiers))
+      assert(reasonOf(text, smallLimit) == Some(NoQuantifiers))
+    }
+  }
+
+  test("a give-up on nonlinear arithmetic names the arithmetic, also for a claim that is false") {
+    assert(reasonOf(cubes) == Some(Arithmetic))
+    assert(reasonOf(cubes42) == Some(Arithmetic))
+  }
+
+  test("a give-up at the resource limit is canceled, also for a claim that is false") {
+    assert(reasonOf(cubes, smallLimit) == Some("canceled"))
+    assert(reasonOf(cubes42, smallLimit) == Some("canceled"))
+  }
+
+  test("the option does not change a proof that succeeds") {
+    val text = "method m(x: Int) returns (r: Int) requires x > 0 ensures r > 1 { r := x + 1 }"
+    for (extra <- Seq(Nil, Seq("--reportReasonUnknown"))) {
+      val report = program(text, proverOptions ++ extra)
+      assert(report.outcome == "success" && report.checkedMembers == Seq("m") && report.errors.isEmpty)
+    }
   }
 }
