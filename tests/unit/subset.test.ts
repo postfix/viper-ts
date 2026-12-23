@@ -715,6 +715,13 @@ test('an alias from a file that starts with a long literal is refused at its use
   const found = await check(source, undefined, { files: { 'b.ts': 'const MAX=1e18;\nexport type T = number;\n' } });
   assert.equal(found.reasonCode, 'UNSUPPORTED_TYPE');
   assert.deepEqual(found.rejections.map((r) => source.slice(r.range!.start, r.range!.end)), ['T']);
+  // The type is an alias of number, so the message names the real cause and the alias's file.
+  const cause = 'the compiler crashes on a long number at the start of ./b.ts, which declares the type; put a comment in front of the number';
+  assert.deepEqual(found.rejections.map((r) => r.message), [cause]);
+  // Each use has the message, also through an alias that is not in that file.
+  const passed = "import type { T } from './b';\ntype U = T;\nexport function f(x: U, y: T): number { return 0; }";
+  const twice = await check(passed, undefined, { files: { 'b.ts': 'const MAX=1e18;\nexport type T = number;\n' } });
+  assert.deepEqual(twice.rejections.map((r) => r.message), [cause, cause]);
   const commented = await check(source, undefined, { files: { 'b.ts': '// the limit\nconst MAX=1e18;\nexport type T = number;\n' } });
   assert.equal(commented.reasonCode, null);
 });

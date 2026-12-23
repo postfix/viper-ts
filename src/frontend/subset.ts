@@ -1,5 +1,6 @@
 // The list of allowed syntax. A node passes only when a case below names its kind and every
 // one of its children; anything else is rejected.
+import { dirname, relative } from 'node:path';
 import { SymbolFlags, type Checker, type Symbol } from 'typescript/async';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
@@ -324,8 +325,11 @@ function returns(statements: Iterable<Statement>, depth = 0): boolean {
   });
 }
 
-/** A written type that is accepted, and the number of aliases it goes through. */
-interface Written { type: ValueType; aliases: number }
+/**
+ * Where a written type ends, and the number of aliases it goes through: at an accepted type, or at an alias
+ * whose file must not be asked for.
+ */
+type Written = ({ type: ValueType } | { unreadable: string }) & { aliases: number };
 /**
  * The answer for each name followed in one function, so that no chain is followed twice. The key is
  * the symbol object, which the client keeps while the project is open: it promises no id that is
@@ -337,7 +341,7 @@ type Known = Map<Symbol, Written | undefined>;
 // text of a literal type on the main thread.
 async function writtenType(
   node: TypeNode, checker: Checker, known: Known, readable: ProjectTarget['readable'],
-): Promise<ValueType | undefined> {
+): Promise<Written | undefined> {
   // The names passed on the way, each of which gets the answer.
   const passed: Symbol[] = [];
   let end: Written | undefined;
@@ -369,7 +373,11 @@ async function writtenType(
     }
     if (symbol?.declarations?.length !== 1) break;
     // The declaration's file is asked for, and a long number at its start would crash the compiler.
-    if (!readable(symbol.declarations[0]!.path)) break;
+    const { path } = symbol.declarations[0]!;
+    if (!readable(path)) {
+      end = { unreadable: path, aliases: 0 };
+      break;
+    }
     const declaration = await symbol.declarations[0]!.resolve();
     if (declaration?.kind !== SyntaxKind.TypeAliasDeclaration) break;
     const alias = declaration as TypeAliasDeclaration;
@@ -377,8 +385,8 @@ async function writtenType(
     node = alias.type;
   }
   const aliases = passed.length + (end?.aliases ?? 0);
-  passed.forEach((name, i) => known.set(name, end && { type: end.type, aliases: aliases - i }));
-  return aliases <= MAX_ALIASES ? end?.type : undefined;
+  passed.forEach((name, i) => known.set(name, end && { ...end, aliases: aliases - i }));
+  return end && aliases <= MAX_ALIASES ? { ...end, aliases } : undefined;
 }
 
 export async function checkFunction(
@@ -402,9 +410,13 @@ export async function checkFunction(
     rejectName: reject(2, 'UNSUPPORTED_SYNTAX'),
     rejectType: reject(3, 'UNSUPPORTED_TYPE'),
     typeOf: async (node) => {
-      const type = await writtenType(node, checker, known, readable);
-      if (type) return type;
-      walk.rejectType(node, 'the type must be bigint, boolean or number, or an alias of one');
+      const written = await writtenType(node, checker, known, readable);
+      if (written && 'type' in written) return written.type;
+      if (written) {
+        // Named from the target's folder, so that the message holds no folder above the project.
+        const from = relative(dirname(file.fileName), written.unreadable);
+        walk.rejectType(node, `the compiler crashes on a long number at the start of ${from.startsWith('../') ? from : `./${from}`}, which declares the type; put a comment in front of the number`);
+      } else walk.rejectType(node, 'the type must be bigint, boolean or number, or an alias of one');
       return undefined;
     },
     used: new Set(),
