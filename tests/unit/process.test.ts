@@ -105,10 +105,10 @@ async function until(condition: () => boolean, what: string): Promise<void> {
 
 let trees = 0;
 // Returns when the program and its child have started. `done` is run()'s result.
-async function tree(mode: string, more: Partial<Parameters<typeof run>[0]> = {}) {
+async function tree(mode: string, more: Partial<Parameters<typeof run>[0]> = {}, child = "same") {
   const pidFile = join(folder, `pids-${trees++}`);
   const done = run({
-    program: process.execPath, args: [fixture("tree.ts"), pidFile, mode],
+    program: process.execPath, args: [fixture("tree.ts"), pidFile, mode, child],
     cwd: folder, timeoutMs: 5000, maxOutputBytes: 1 << 20, ...more,
   });
   await until(() => existsSync(pidFile), "the tree has started");
@@ -193,7 +193,8 @@ test("run stops children that a finished program left behind", async () => {
 
 test("run returns although a child in another session holds the output open", async () => {
   const kill = mock.method(process, "kill");
-  const { done, pids } = await tree("escape");
+  // Only the process group is stopped here, so the child lives on and holds the output.
+  const { done, pids } = await tree("leave", { contain: "group" }, "session");
   try {
     await reaped(pids[0]!);
     mock.timers.tick(5000);
@@ -209,7 +210,8 @@ test("run returns although a child in another session holds the output open", as
 });
 
 test("run keeps output that arrives shortly after the program has ended", async () => {
-  const { done, pids, pidFile } = await tree("late");
+  // The child must live on to write.
+  const { done, pids, pidFile } = await tree("late", { contain: "group" });
   await reaped(pids[0]!);
   mock.timers.tick(999);
   await new Promise((resolve) => setImmediate(resolve));
@@ -345,3 +347,23 @@ test("nothing in src ends the process with process.exit()", () => {
     name.endsWith(".ts") && readFileSync(join(src, name), "utf8").includes("process.exit("));
   assert.deepEqual(calls, []);
 });
+
+// One way of each end that run() itself brings about. The tree has a child in another session.
+const ENDS = [["hang", "timeout"], ["flood", "output_limit"], ["leave", "exit"]] as const;
+
+async function ended(mode: string, ending: string, child: string, more: Partial<Parameters<typeof run>[0]> = {}) {
+  const { done, pids } = await tree(mode, { maxOutputBytes: 100000, ...more }, child);
+  if (ending === "timeout") mock.timers.tick(5000);
+  const result = await done;
+  assert.equal(result.ended, ending);
+  return { result, pids };
+}
+
+for (const [mode, ending] of ENDS) {
+  for (const child of ["session", "daemon"]) {
+    test(`a ${child} child is stopped when the program ends with ${ending}`, async () => {
+      const { pids } = await ended(mode, ending, child);
+      await gone(pids);
+    });
+  }
+}

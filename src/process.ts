@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { setImmediate as turn } from "node:timers/promises";
+import { createTree, type Tree } from "./cgroup.ts";
 
 export interface RunOptions {
   program: string;
@@ -9,11 +10,16 @@ export interface RunOptions {
   timeoutMs: number;
   maxOutputBytes: number;
   stdin?: Uint8Array | "open";
+  // How the processes of the program are stopped. Without it they are in a cgroup, or
+  // are looked for in /proc where there is none (see cgroup.ts). "proc" takes that second
+  // way. "group" stops the process group only, for a program such as a container engine
+  // that starts helpers which must outlive it.
+  contain?: "proc" | "group";
 }
 
-// A program in another session can hold its output open after it has ended. The
-// output is then closed DRAIN_MS later and may be incomplete, although `ended`
-// is "exit". Nothing in the result marks this.
+// A process that was not stopped (see contain) can hold the output open after the
+// program has ended. The output is then closed DRAIN_MS later and may be incomplete,
+// although `ended` is "exit". Nothing in the result marks this.
 export interface RunResult {
   exitCode: number | null;
   signal: string | null;
@@ -21,6 +27,7 @@ export interface RunResult {
   stderr: Buffer;
   ended: "exit" | "timeout" | "output_limit";
   elapsedMs: number;
+  containment: "cgroup" | "proc" | "group";
 }
 
 // What every program, and Viper-TS itself, gets from the environment.
@@ -29,7 +36,7 @@ function baseEnvironment(tmpdir: string | undefined): Record<string, string> {
 }
 
 // How long output may still arrive after the program has ended. Only a child that
-// left the process group can hold the pipes open for longer.
+// was not stopped can hold the pipes open for longer.
 const DRAIN_MS = 1000;
 
 // A cleanup that has not ended by then is left, and the next one starts.
@@ -63,8 +70,15 @@ export function saveAndCleanEnvironment(tmpdir: string): HostEnvironment {
   return host;
 }
 
+// The tree first: while the program lives, its descendants are still known by it.
+function stop(job: Pick<Job, "pid" | "tree">): void {
+  job.tree?.kill();
+  killGroup(job.pid);
+}
+
 interface Job {
   pid: number | undefined;
+  tree: Tree | undefined;
   // Set on SIGINT, SIGTERM or SIGHUP. The caller of run() then never gets an answer.
   abandoned: boolean;
   closed: Promise<void>;
@@ -101,7 +115,7 @@ async function interrupt(exitCode: number): Promise<void> {
   const stopped = [...jobs];
   for (const job of stopped) {
     job.abandoned = true;
-    killGroup(job.pid);
+    stop(job);
   }
   await Promise.all(stopped.map((job) => job.closed));
   // Last registered first: a container is removed before the folder that it uses.
@@ -126,8 +140,17 @@ async function interrupt(exitCode: number): Promise<void> {
 // interrupted commands). The process is replaced by a shell that only exits. Node's "exit" event does not
 // come then, so the programs that still run are killed here. After a signal its exit code holds.
 export function leave(exitCode: number): void {
-  for (const job of jobs) killGroup(job.pid);
+  stopAll();
   process.execve!("/bin/sh", ["sh", "-c", `exit ${interruptCode ?? exitCode}`], {});
+}
+
+// For the end of Viper-TS: no "close" event comes any more that would remove a group.
+function stopAll(): void {
+  for (const job of jobs) {
+    stop(job);
+    job.tree?.close();
+    job.tree = undefined;
+  }
 }
 
 function watchSignals(): void {
@@ -139,8 +162,8 @@ function watchSignals(): void {
   // The terminal was closed.
   process.on("SIGHUP", () => void interrupt(129));
   process.on("exit", () => {
-    // Detached groups would otherwise outlive a process that exits for another reason.
-    for (const job of jobs) killGroup(job.pid);
+    // Detached programs would otherwise outlive a process that exits for another reason.
+    stopAll();
     // Also when the caller ended the process with code 0: an interrupted command has not succeeded.
     if (interruptCode !== undefined) process.exitCode = interruptCode;
   });
@@ -166,19 +189,30 @@ function start(options: RunOptions): Promise<RunResult> {
   const { stdin } = options;
   return new Promise((resolve, reject) => {
     const started = performance.now();
-    const child = spawn(options.program, options.args, {
+    const tree = options.contain === "group" ? undefined : createTree(options.contain);
+    const launch = (more: Record<string, string>) => spawn(options.program, options.args, {
       cwd: options.cwd,
-      env: { ...baseEnvironment(process.env.TMPDIR), ...options.env },
-      // A new process group, so that children of the program can be stopped with it.
+      env: { ...baseEnvironment(process.env.TMPDIR), ...options.env, ...more },
+      // A new session and process group, so that children of the program can be stopped with it.
       detached: true,
       stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     });
+    let child: ReturnType<typeof launch>;
+    try {
+      child = tree === undefined ? launch({}) : tree.spawn(launch);
+    } catch (error) {
+      tree?.close();
+      throw error;
+    }
     child.on("error", reject);
     // A program that did not start has no process ID, and may have no streams either.
-    if (child.pid === undefined) return;
+    if (child.pid === undefined) {
+      tree?.close();
+      return;
+    }
     let close!: () => void;
     const closed = new Promise<void>((done) => (close = done));
-    const job: Job = { pid: child.pid, abandoned: false, closed };
+    const job: Job = { pid: child.pid, tree, abandoned: false, closed };
     jobs.add(job);
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
@@ -188,7 +222,7 @@ function start(options: RunOptions): Promise<RunResult> {
     const keep = (chunks: Buffer[]) => (data: Buffer) => {
       if (data.length > room) {
         cut = true;
-        killGroup(child.pid);
+        stop(job);
       }
       const kept = data.subarray(0, room);
       chunks.push(kept);
@@ -198,12 +232,12 @@ function start(options: RunOptions): Promise<RunResult> {
     child.stderr!.on("data", keep(stderr));
     const timer = setTimeout(() => {
       timedOut = true;
-      killGroup(child.pid);
+      stop(job);
     }, options.timeoutMs);
     let drain: NodeJS.Timeout | undefined;
     child.on("exit", () => {
       clearTimeout(timer);
-      killGroup(child.pid);
+      stop(job);
       drain = setTimeout(() => {
         child.stdout!.destroy();
         child.stderr!.destroy();
@@ -215,6 +249,7 @@ function start(options: RunOptions): Promise<RunResult> {
     child.on("close", (exitCode, signal) => {
       clearTimeout(timer);
       clearTimeout(drain);
+      job.tree?.close();
       jobs.delete(job);
       close();
       if (job.abandoned) return;
@@ -227,6 +262,7 @@ function start(options: RunOptions): Promise<RunResult> {
         stderr: Buffer.concat(stderr),
         ended: cut ? "output_limit" : timedOut && exitCode === null ? "timeout" : "exit",
         elapsedMs: performance.now() - started,
+        containment: tree?.way ?? "group",
       });
     });
   });
