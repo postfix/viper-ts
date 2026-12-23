@@ -20,7 +20,7 @@ export function f(): boolean {
   ok = ok && x <= 1;
   ok = ok && 1 <= y;
   ok = ok && x <= y;
-  ok = ok && two > 1;
+  ok = ok && 2 > 1;
   ok = ok && two > 1;
   ok = ok && 2 > y;
   ok = ok && two > y;

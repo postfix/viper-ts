@@ -16,23 +16,23 @@ export function f(): boolean {
   if (false) if (true) ok = false; else ok = false; else if (true) n = n + 1n; else ok = false;
   if (false) if (true) ok = false; else ok = false; else if (false) ok = false; else n = n + 1n;
   // if/S12.5_A12_T2.js
-  if (true) { if (false) { ok = false; } else {} } else { if (true) { ok = false; } else { ok = false; } }
-  if (true) { if (true) { n = n + 1n; } else { ok = false; } } else { if (true) { ok = false; } else { ok = false; } }
-  if (false) { if (true) { ok = false; } else { ok = false; } } else { if (true) { n = n + 1n; } else { ok = false; } }
-  if (false) { if (true) { ok = false; } else { ok = false; } } else { if (false) { ok = false; } else { n = n + 1n; } }
+  if (true) { if (false) { ok = false; } } else { if (true) { ok = false; } }
+  if (true) { if (true) { n = n + 1n; } } else { if (true) { ok = false; } }
+  if (false) { if (true) { ok = false; } } else { if (true) { n = n + 1n; } }
+  if (false) { if (true) { ok = false; } } else { if (false) { ok = false; } }
   // if/S12.5_A12_T3.js
   if (true) if (false) ok = false; else {}
   if (true) if (true) n = n + 1n; else ok = false;
   if (false) if (true) ok = false; else ok = false;
   if (false) if (true) ok = false; else ok = false;
   // if/S12.5_A12_T4.js
-  if (true) { if (false) { ok = false; } else {} }
-  if (true) { if (true) { n = n + 1n; } else { ok = false; } }
-  if (false) { if (true) { ok = false; } else { ok = false; } }
-  if (false) { if (true) { ok = false; } else { ok = false; } }
+  if (true) if (false) ok = false;
+  if (true) if (true) n = n + 1n;
+  if (false) if (true) ok = false;
+  if (false) if (true) ok = false;
   // if/S12.5_A1.1_T2.js, CHECK#2
   if (false) ok = false; else n = n + 1n;
   // if/S12.5_A1_T2.js, CHECK#2
   if (!(true)) ok = false; else n = n + 1n;
-  return ok && n === 10n;
+  return ok && n === 9n;
 }

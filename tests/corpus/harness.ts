@@ -9,6 +9,7 @@ import { statusOf } from "../../src/decision.ts";
 import { exitCode } from "../../src/evidence/receipt.ts";
 import type { HostEnvironment } from "../../src/process.ts";
 import { hostConfigPath, loadLockFile } from "../../src/toolchain.ts";
+import { reviewHash, treeHashes } from "../unit/helpers/content.ts";
 import { openGatesOfCopy } from "../unit/helpers/gates.ts";
 
 interface Result {
@@ -22,7 +23,7 @@ export interface CorpusCase {
   origin: string;
   mark: string;
   allowed?: string[];
-  review?: { role: string; claim: string; witness: string };
+  review?: { role: string; claim: string; witness: string; sha256: string };
   group: "true" | "false" | "rejected" | "open";
   categories?: "floating-point"[];
   rules: string[];
@@ -52,26 +53,38 @@ function markOf({ status, reasonCode, targets }: CorpusCase["expected"]): string
   return status === "UNSUPPORTED" || status === "INPUT_ERROR" ? reasonCode : undefined;
 }
 
-export const unreviewed = (cases: CorpusCase[]) => cases.filter((c) => c.review === undefined).map((c) => c.id);
+// A record of another content than the present one counts as none.
+export function unreviewed(cases: CorpusCase[]): string[] {
+  const files = treeHashes();
+  return cases.filter((c) => c.review?.sha256 !== reviewHash(c, files)).map((c) => c.id);
+}
 
 // The origin of a Test262 case names its files. The totals count the cases of one commit together.
 const sourceOf = (origin: string) => origin.replace(/^(test262 [0-9a-f]+):.*$/s, "$1");
 
 // Section 11 of the spec: every case counts, so unsupported and unknown cases stay in the
 // denominator. `actual` has the status of each case that ran.
-export function totals(cases: CorpusCase[], actual: ReadonlyMap<string, string>) {
+export function counts(cases: CorpusCase[], actual: ReadonlyMap<string, string>) {
   const found = cases.map((c) => ({ mark: c.mark, status: actual.get(c.id) ?? "NOT_RUN", origin: sourceOf(c.origin) }));
-  const count = (keys: string[]) => {
-    const counts: Record<string, number> = {};
-    for (const key of keys) counts[key] = (counts[key] ?? 0) + 1;
-    return counts;
-  };
   return {
     cases: cases.length,
     byMark: count(found.map((f) => f.mark)),
     byStatus: count(found.map((f) => f.status)),
     byOrigin: count(found.map((f) => f.origin)),
-    rows: Object.entries(count(found.map((f) => show(f)))).map(([key, n]) => ({ ...(JSON.parse(key) as (typeof found)[number]), cases: n })),
+  };
+}
+
+function count(keys: string[]) {
+  const found: Record<string, number> = {};
+  for (const key of keys) found[key] = (found[key] ?? 0) + 1;
+  return found;
+}
+
+export function totals(cases: CorpusCase[], actual: ReadonlyMap<string, string>) {
+  const rows = count(cases.map((c) => show({ mark: c.mark, status: actual.get(c.id) ?? "NOT_RUN", origin: sourceOf(c.origin) })));
+  return {
+    ...counts(cases, actual),
+    rows: Object.entries(rows).map(([key, n]) => ({ ...(JSON.parse(key) as { mark: string; status: string; origin: string }), cases: n })),
     unreviewed: unreviewed(cases),
   };
 }
@@ -107,9 +120,6 @@ export function checkManifest(manifest: Manifest, rules: Rule[], folders: string
     if (group !== "rejected" && used.length === 0) problems.push(`${id}: no rules`);
     for (const rule of used) if (!rules.some((known) => known.id === rule)) problems.push(`${id}: unknown rule ${rule}`);
   }
-  // Nobody has reviewed a case yet; the first record that is filled in asks for all of them.
-  const missing = unreviewed(manifest.cases);
-  if (missing.length < ids.length) problems.push(...missing.map((id) => `${id}: no review record`));
   for (const rule of rules) {
     for (const group of ["true", "false"] as const) {
       if (rule.cases[group].length === 0) problems.push(`Rule ${rule.id} has no ${group} case`);

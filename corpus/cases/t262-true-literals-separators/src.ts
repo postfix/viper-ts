@@ -7,6 +7,8 @@
 //   literals/numeric/numeric-separators/numeric-separator-literal-bil-bds-nsl-bds.js
 //   literals/numeric/numeric-separators/numeric-separator-literal-dd-dot-dd-ep-sign-minus-dd-nsl-dd.js
 //   literals/numeric/numeric-separators/numeric-separator-literal-dd-dot-dd-ep-sign-minus-dds-nsl-dd.js
+//   literals/numeric/numeric-separators/numeric-separator-literal-dd-dot-dd-ep-sign-plus-dd-nsl-dd.js
+//   literals/numeric/numeric-separators/numeric-separator-literal-dd-dot-dd-ep-sign-plus-dds-nsl-dd.js
 //   literals/numeric/numeric-separators/numeric-separator-literal-dd-nsl-dd-one-of.js
 //   literals/numeric/numeric-separators/numeric-separator-literal-dds-dot-dd-nsl-dd-ep-dd.js
 //   literals/numeric/numeric-separators/numeric-separator-literal-dds-nsl-dd.js
@@ -46,6 +48,10 @@ export function f(): boolean {
   ok = ok && 1.0e-1_0 === 1.0e-10;
   // numeric-separators/numeric-separator-literal-dd-dot-dd-ep-sign-minus-dds-nsl-dd.js
   ok = ok && 1.0e-10_0 === 1.0e-100;
+  // numeric-separators/numeric-separator-literal-dd-dot-dd-ep-sign-plus-dd-nsl-dd.js
+  ok = ok && 1.0e+1_0 === 1.0e+10;
+  // numeric-separators/numeric-separator-literal-dd-dot-dd-ep-sign-plus-dds-nsl-dd.js
+  ok = ok && 1.0e+10_0 === 1.0e+100;
   // numeric-separators/numeric-separator-literal-dd-nsl-dd-one-of.js
   ok = ok && 1_0 === 10;
   ok = ok && 1_1 === 11;

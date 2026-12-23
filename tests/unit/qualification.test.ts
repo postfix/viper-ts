@@ -3,13 +3,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadSchema } from "../../src/json.ts";
-import { entryOf, inputs, read, REQUIRED_RUNS, ruleDigest, type Inputs } from "./helpers/qualification.ts";
+import { reviewHash, testedHash } from "./helpers/content.ts";
+import { entryOf, expectedCorpus, inputs, linkedOf, read, REQUIRED_RUNS, ruleDigest, type Inputs } from "./helpers/qualification.ts";
 
 const CAPABILITIES = ["scalar.bool", "scalar.bigint", "scalar.number"];
 const committed = inputs();
 const lock = JSON.parse(read("toolchain.lock.json").toString());
 
-function problems({ rules, cases, test262, qualification }: Inputs): string[] {
+function problems(input: Inputs): string[] {
+  const { rules, cases, files, qualification } = input;
   const found: string[] = [];
   const invalid = loadSchema("qualification")(qualification);
   if (invalid !== null) return [invalid];
@@ -20,7 +22,7 @@ function problems({ rules, cases, test262, qualification }: Inputs): string[] {
     if (rule.digest !== ruleDigest(rule)) found.push(`${rule.id}: rules.json has the digest ${rule.digest}, the definition gives ${ruleDigest(rule)}`);
     const entry = qualification.rules.find(({ id }) => id === rule.id);
     if (entry === undefined) continue;
-    const expected = entryOf(rule, { rules, cases, test262, qualification });
+    const expected = entryOf(rule, input);
     for (const key of Object.keys(expected) as (keyof typeof expected)[]) {
       if (JSON.stringify(entry[key]) !== JSON.stringify(expected[key])) {
         found.push(`${rule.id}: ${key} is ${JSON.stringify(entry[key])}, expected ${JSON.stringify(expected[key])}`);
@@ -43,6 +45,10 @@ function problems({ rules, cases, test262, qualification }: Inputs): string[] {
       if (!there) found.push(`${rule.id}: ${file} has no test "${name}"`);
     }
   }
+  const unreviewed = cases.filter((one) => one.review?.sha256 !== reviewHash(one, files)).map((one) => one.id);
+  if (unreviewed.length > 0 && qualification.capabilities.some(({ gate }) => gate === "open")) {
+    found.push(`a gate is open, and these cases have no independent review: ${unreviewed.join(" ")}`);
+  }
   return found;
 }
 
@@ -51,23 +57,36 @@ test("qualification.json fits the rules, the cases, the tests and the pins, and 
   const { qualification } = committed;
   assert.equal(qualification.test262Commit, JSON.parse(read("corpus/test262.json").toString()).commit);
   assert.equal(qualification.ecmascriptEdition, JSON.parse(read("semantics/rules.json").toString()).ecmascriptEdition);
-  assert.deepEqual(qualification.evidence.runs.map((run) => run.command), REQUIRED_RUNS);
-  assert.equal(qualification.evidence.corpus.cases, committed.cases.length);
-  // A new pin makes the recorded results those of other tools.
-  for (const tool of ["typescript", "node", "java", "z3"]) {
-    assert.equal((qualification.evidence.toolchain[tool] as { sha256: string }).sha256, lock.tools[tool].sha256, tool);
-  }
-  for (const source of ["silicon", "silver"]) assert.equal(qualification.evidence.toolchain[source], lock.sources[source], source);
 });
 
-// The committed file with every case reviewed and every gate open.
+// The committed file with runs of the present content that all passed, every case reviewed and every
+// gate open.
 function reviewed(): Inputs {
   const copy = structuredClone(committed);
-  for (const one of copy.cases) one.review = { role: "a test", claim: "a test", witness: "a test" };
+  for (const one of copy.cases) one.review = { role: "a test", claim: "a test", witness: "a test", sha256: reviewHash(one, copy.files) };
+  const { evidence } = copy.qualification;
+  evidence.tested = testedHash(copy.files, copy.cases);
+  evidence.runs = REQUIRED_RUNS.map((command) => {
+    const tests = command === "npm run build" ? 0 : 1;
+    return { command, tests, passed: tests, failed: 0, skipped: 0, skippedTests: [] };
+  });
+  evidence.linked = linkedOf(copy.rules);
+  evidence.corpus = { ...expectedCorpus(copy.cases, {}), allowed: {} };
   copy.qualification.rules = copy.rules.map((rule) => entryOf(rule, copy));
   for (const capability of copy.qualification.capabilities) capability.gate = "open";
   return copy;
 }
+
+const spoiled = (change: (copy: Inputs) => void) => {
+  const copy = reviewed();
+  change(copy);
+  return problems(copy).join("\n");
+};
+const changeRule = (copy: Inputs) => {
+  const rule = copy.rules.find((one) => one.id === "add")!;
+  rule.viper = "({0} - {1})";
+  rule.digest = ruleDigest(rule);
+};
 
 test("with every case reviewed, every rule is qualified and every gate may open", () => {
   assert.deepEqual(problems(reviewed()), []);
@@ -75,22 +94,77 @@ test("with every case reviewed, every rule is qualified and every gate may open"
 });
 
 test("an open gate with a rule that is not qualified is refused", () => {
-  const spoiled = (change: (copy: Inputs) => void) => {
-    const copy = reviewed();
-    change(copy);
-    return problems(copy).join("\n");
-  };
   // One case of one number rule without its review.
   assert.match(spoiled((copy) => delete copy.cases.find((c) => c.rules.includes("add-number"))!.review), /scalar\.number is open, and its rule add-number/);
   assert.match(spoiled((copy) => (copy.qualification.evidence.runs[1]!.failed = 1)), /scalar\.bool is open.*failures in npm run test:unit/);
-  // A changed definition: its digest, and then the one that the evidence is about.
-  const changed = (copy: Inputs) => (copy.rules.find((rule) => rule.id === "add")!.viper = "({1} + {0})");
-  assert.match(spoiled(changed), /add: rules\.json has the digest/);
-  assert.match(spoiled((copy) => {
-    changed(copy);
-    const rule = copy.rules.find((one) => one.id === "add")!;
-    rule.digest = ruleDigest(rule);
-  }), /add: digest is.*\n.*scalar\.bigint is open, and its rule add is not qualified/s);
+  // A changed definition without its digest.
+  assert.match(spoiled((copy) => (copy.rules.find((rule) => rule.id === "add")!.viper = "({1} + {0})")), /add: rules\.json has the digest/);
   assert.match(spoiled((copy) => (copy.cases.find((c) => c.id === "true-number-square")!.group = "open")), /multiply-number: true-number-square is not a true case/);
   assert.match(spoiled((copy) => (copy.test262.folders = copy.test262.folders.filter((f) => !f.endsWith("modulus")))), /remainder.*not assessed/);
+});
+
+test("runs that tested other content close every gate, also when the entries are written again", () => {
+  const rewritten = (change: (copy: Inputs) => void) => spoiled((copy) => {
+    change(copy);
+    copy.qualification.rules = copy.rules.map((rule) => entryOf(rule, copy));
+  });
+  const changes: [string, (copy: Inputs) => void][] = [
+    ["a rule with its new digest", (copy) => {
+      changeRule(copy);
+      copy.files["semantics/rules.json"] = "0";
+    }],
+    ["the prelude", (copy) => (copy.files["semantics/number.vpr"] = "0")],
+    ["the translator", (copy) => (copy.files["src/silver/emit.ts"] = "0")],
+    ["a test", (copy) => (copy.files["tests/backend/rule-values.test.ts"] = "0")],
+    ["the lock file", (copy) => (copy.files["toolchain.lock.json"] = "0")],
+    ["a new file", (copy) => (copy.files["src/new.ts"] = "0")],
+    ["the expected result of a case", (copy) => (copy.cases[0]!.expected = { ...copy.cases[0]!.expected, status: "VIOLATION" })],
+  ];
+  for (const [name, change] of changes) {
+    assert.match(rewritten(change), /scalar\.bigint is open, and its rule add is not qualified:.*tested other content/, name);
+  }
+});
+
+test("runs that did not run, skips and results that the corpus does not give close the gates", () => {
+  const run = (copy: Inputs, command: string) => copy.qualification.evidence.runs.find((one) => one.command === command)!;
+  const refused = (change: (copy: Inputs) => void, why: RegExp) => assert.match(spoiled(change), why);
+  for (const command of REQUIRED_RUNS.slice(1)) {
+    refused((copy) => Object.assign(run(copy, command), { tests: 0, passed: 0 }), new RegExp(`no tests in ${command}`));
+  }
+  refused((copy) => (run(copy, "npm run test:unit").tests = 2), /counts of npm run test:unit do not add up/);
+  refused((copy) => Object.assign(run(copy, "npm run test:backend"), { passed: 0, skipped: 1, skippedTests: ["Silicon proves"] }), /skipped in npm run test:backend: Silicon proves/);
+  refused((copy) => Object.assign(run(copy, "npm run test:replay"), { passed: 0, skipped: 1 }), /skipped tests of npm run test:replay are not named/);
+  refused((copy) => (copy.qualification.evidence.corpus.byStatus = { PROVED: copy.cases.length }), /byStatus is not what the corpus expects/);
+  refused((copy) => (copy.qualification.evidence.corpus.byMark = {}), /byMark is not/);
+  refused((copy) => (copy.qualification.evidence.corpus.byOrigin = { written: 1 }), /byOrigin is not/);
+  refused((copy) => (copy.qualification.evidence.corpus.cases -= 1), /cases is not/);
+  refused((copy) => (copy.qualification.evidence.corpus.allowed = { "true-abs": "NOT_PROVED" }), /true-abs may not end as NOT_PROVED/);
+  refused(
+    (copy) => (copy.qualification.evidence.linked = copy.qualification.evidence.linked.filter(({ file }) => file !== "tests/backend/rule-values.test.ts")),
+    /scalar\.bigint is open.*no passing test "Silicon proves what Node computes, for every rule" in tests\/backend\/rule-values\.test\.ts/,
+  );
+  // The one skip that the replay tests have on Podman.
+  const permitted = reviewed();
+  Object.assign(run(permitted, "npm run test:replay"), { passed: 0, skipped: 1, skippedTests: ["Docker passes on no proxy of ~/.docker/config.json"] });
+  assert.deepEqual(problems(permitted), []);
+});
+
+test("a review of another content is no review", () => {
+  const changes: [string, (copy: Inputs) => void][] = [
+    ["contracts.json", (copy) => (copy.files["corpus/cases/true-abs/contracts.json"] = "0")],
+    ["src.ts", (copy) => (copy.files["corpus/cases/true-abs/src.ts"] = "0")],
+    ["a new file", (copy) => (copy.files["corpus/cases/true-abs/witnesses.json"] = "0")],
+    ["the expected status", (copy) => {
+      const one = copy.cases.find((c) => c.id === "true-abs")!;
+      one.expected = { ...one.expected, status: "NOT_PROVED" };
+    }],
+    ["the allowed statuses", (copy) => (copy.cases.find((c) => c.id === "true-abs")!.allowed = ["PROVED", "INCONCLUSIVE"])],
+  ];
+  for (const [name, change] of changes) {
+    assert.match(spoiled(change), /scalar\.bool is open.*no independent review of 1 of the/, name);
+  }
+});
+
+test("an open gate asks for a review record on every case, also on one that uses no rule", () => {
+  assert.match(spoiled((copy) => delete copy.cases.find((c) => c.rules.length === 0)!.review), /a gate is open, and these cases have no independent review: reject-/);
 });

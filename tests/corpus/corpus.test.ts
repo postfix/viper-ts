@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { after, before, describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadSchema, parseJson } from "../../src/json.ts";
-import { checkManifest, createWorkspace, runCase, totals, viperTs, type CorpusCase, type Manifest, type Rule } from "./harness.ts";
+import { reviewHash, treeHashes } from "../unit/helpers/content.ts";
+import { checkManifest, createWorkspace, runCase, totals, unreviewed, viperTs, type CorpusCase, type Manifest, type Rule } from "./harness.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const read = (path: string) => readFileSync(join(root, path));
@@ -153,7 +154,7 @@ describe("harness", { concurrency: true }, () => {
     assert.match((await judge(t, c, answer("PROVED", null, 2))).join("\n"), /exit code: expected 0/);
     assert.match((await judge(t, c, answer("PROVED", "TIMEOUT", 0))).join("\n"), /expected.*got.*TIMEOUT/s);
     // Without the set, only the expected status.
-    const strict = byId("open-number-commutative");
+    const strict = { ...byId("open-number-commutative"), allowed: undefined };
     assert.match((await judge(t, strict, answer("PROVED", null, 0))).join("\n"), /expected.*got.*PROVED/s);
   });
 
@@ -173,6 +174,16 @@ describe("harness", { concurrency: true }, () => {
     }
   });
 
+  // Section 11 of the spec: a set of statuses for a case that depends on the environment. A faster
+  // computer may decide what a slower one gives up on; with the status INCONCLUSIVE, TIMEOUT stays.
+  test("every case that runs out of time has a set of statuses, none of them VIOLATION", LIMIT, async (t) => {
+    const timed = manifest.cases.filter((c) => c.expected.reasonCode === "TIMEOUT");
+    assert.deepEqual(timed.map((c) => c.id), ["open-number-commutative", "open-short-time-limit"]);
+    for (const c of timed) assert.deepEqual(c.allowed, ["INCONCLUSIVE", "NOT_PROVED", "PROVED"], c.id);
+    const other = withTarget(correct(timed[0]!), { reasonCode: "SOLVER_UNKNOWN" });
+    assert.match((await judge(t, timed[0]!, other)).join("\n"), /expected.*TIMEOUT.*got.*SOLVER_UNKNOWN/s);
+  });
+
   test("tells the status that the command printed", LIMIT, async (t) => {
     const seen: string[] = [];
     const run = (id: string, answer: Answer) => runCase(byId(id), workspace, standIn(t, answer), undefined, (status) => seen.push(status));
@@ -190,7 +201,7 @@ describe("harness", { concurrency: true }, () => {
       ["false-abs-positive", "VIOLATION"],
       ["reject-loop", "UNSUPPORTED"],
     ]);
-    const review = { role: "reviewer", claim: "true", witness: "none" };
+    const review = { role: "reviewer", claim: "true", witness: "none", sha256: reviewHash(cases[0]!, treeHashes()) };
     assert.deepEqual(totals([{ ...cases[0], review }, ...cases.slice(1)], actual), {
       cases: 5,
       byMark: { prove: 2, counterexample: 1, UNSUPPORTED_SYNTAX: 1, not_proved: 1 },
@@ -268,7 +279,7 @@ describe("harness", { concurrency: true }, () => {
       const text = JSON.stringify({ ...manifest, cases: [{ ...manifest.cases[0], ...change }] });
       return parseJson<Manifest>(Buffer.from(text), { maxBytes: 1 << 20, validate: loadSchema("corpus") }).cases[0];
     };
-    const review = { role: "reviewer of the corpus", claim: "true for every input", witness: "none: the claim is true" };
+    const review = { role: "reviewer of the corpus", claim: "true for every input", witness: "none: the claim is true", sha256: "0".repeat(64) };
     assert.deepEqual(parse({ review }).review, review);
     assert.deepEqual(parse({ allowed: ["PROVED", "INCONCLUSIVE"] }).allowed, ["PROVED", "INCONCLUSIVE"]);
     assert.throws(() => parse({ mark: undefined }));
@@ -276,20 +287,20 @@ describe("harness", { concurrency: true }, () => {
     assert.throws(() => parse({ allowed: ["PROVED"] }));
     assert.throws(() => parse({ allowed: ["PROVED", "PROVED"] }));
     assert.throws(() => parse({ allowed: ["PROVED", "OTHER"] }));
-    for (const missing of ["role", "claim", "witness"]) {
+    for (const missing of ["role", "claim", "witness", "sha256"]) {
       assert.throws(() => parse({ review: { ...review, [missing]: undefined } }), missing);
       assert.throws(() => parse({ review: { ...review, [missing]: "" } }), missing);
     }
   });
 
-  test("asks for every review record as soon as one is filled in", () => {
-    const review = { role: "reviewer", claim: "true", witness: "none" };
-    const without = manifest.cases.map((c) => ({ ...c, review: undefined }));
-    const check = (cases: CorpusCase[]) => checkManifest({ ...manifest, cases }, rules, folders);
-    assert.deepEqual(check(without), []);
-    const one = check(without.map((c) => (c.id === "true-abs" ? { ...c, review } : c)));
-    assert.deepEqual(one, without.filter((c) => c.id !== "true-abs").map((c) => `${c.id}: no review record`));
-    assert.deepEqual(check(without.map((c) => ({ ...c, review }))), []);
+  // The gates ask for the records, see tests/unit/qualification.test.ts.
+  test("counts a review record only for the content that it names", () => {
+    const files = treeHashes();
+    const [first, second] = ["true-abs", "true-min"].map(byId);
+    const record = (c: CorpusCase) => ({ ...c, review: { role: "reviewer", claim: "true", witness: "none", sha256: reviewHash(c, files) } });
+    assert.deepEqual(unreviewed([record(first), second]), ["true-min"]);
+    assert.deepEqual(unreviewed([{ ...record(first), args: ["--timeout-ms", "1"] }, record(second)]), ["true-abs"]);
+    assert.deepEqual(unreviewed([{ ...record(first), review: record(second).review }]), ["true-abs"]);
   });
 
   test("the schema takes floating-point once as the only category", () => {
@@ -337,7 +348,9 @@ describe("corpus", { concurrency: 2, timeout: 86_400_000 }, () => {
     for (const { mark, status, origin, cases } of found.rows) console.log(`${cases} x ${mark} / ${status} / ${origin}`);
     console.log(`${found.unreviewed.length} cases without a review record: ${found.unreviewed.join(" ")}`);
     const file = process.env.VIPER_TS_CORPUS_TOTALS;
-    if (file) writeFileSync(file, `${JSON.stringify(found, null, 2)}\n`);
+    // The record of the runs also needs the status of each case that may end in more than one way.
+    const allowed = Object.fromEntries(manifest.cases.filter((c) => c.allowed).map((c) => [c.id, actual.get(c.id) ?? "NOT_RUN"]));
+    if (file) writeFileSync(file, `${JSON.stringify({ ...found, allowed }, null, 2)}\n`);
   });
   before(() => {
     command = viperTs(workspace, { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME });
