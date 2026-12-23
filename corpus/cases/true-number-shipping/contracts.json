@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "weight >= 0 && weight <= 1000",
+        "distance >= 0 && distance <= 10_000"
+      ],
+      "ensures": [
+        "result >= 0",
+        "result <= 7000"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

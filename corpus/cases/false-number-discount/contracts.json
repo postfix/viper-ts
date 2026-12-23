@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "price >= 0 && price <= 1_000_000",
+        "percent >= 0 && percent <= 100"
+      ],
+      "ensures": [
+        "result >= 0"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

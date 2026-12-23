@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "rate >= 0 && rate <= 100"
+      ],
+      "ensures": [
+        "result >= 0",
+        "n > 0n || result === 0",
+        "result <= 101"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}
