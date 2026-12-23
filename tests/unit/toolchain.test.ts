@@ -281,6 +281,18 @@ test("checkContainerEngine gives the name and version that the program reports",
   }
 });
 
+test("checkContainerEngine gives a slow program more than 30 seconds", async (t) => {
+  const s = installation(t);
+  const script = `#!/bin/sh\nuntil [ -e ${s.at("go")} ]; do sleep 0.01; done\necho "podman version 1"\n`;
+  const config = { ...s.config, containerPath: s.write("engine", script, 0o755), containerEngine: "podman" as const };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const result = checkContainerEngine(config, {});
+  t.mock.timers.tick(30_000);
+  writeFileSync(s.at("go"), "");
+  const found = await result;
+  assert.ok("engine" in found, JSON.stringify(found));
+});
+
 test("checkContainerEngine says why there is no usable engine", async (t) => {
   const s = installation(t);
   const reason = async (more: Partial<HostConfig>) => checkContainerEngine({ ...s.config, ...more }, {});

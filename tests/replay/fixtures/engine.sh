@@ -1,14 +1,27 @@
 #!/bin/bash
 # Stands for Podman or Docker. $STATE is a folder of one test.
 # With $STATE/output a run prints that file; without it a run never ends.
+# $STATE/start-delay: seconds that pass before the container of a run starts.
+# $STATE/never-starts: the container of a run does not start.
+# $STATE/rm-kills: a removal also ends the client, as it does with a real container.
 case $1 in
   image)
     # As when the program is killed before it has an answer.
     if [[ -f $STATE/killed-inspect ]]; then kill -KILL $$; fi
+    # An answer that does not come before the test says so.
+    if [[ -f $STATE/slow-inspect ]]; then until [[ -f $STATE/go ]]; do sleep 0.05; done; fi
+    ;;
+  inspect)
+    if [[ -f $STATE/started ]]; then echo running; else echo created; fi
     ;;
   run)
     printf '%s\n' "$@" > "$STATE/arguments"
+    if [[ -f $STATE/start-delay ]]; then sleep "$(cat "$STATE/start-delay")"; fi
+    # "running" is reported from the file "started" on, so for a run that never ends it is
+    # written last: a removal that follows finds the client and the line of the run.
+    start() { if [[ ! -f $STATE/never-starts ]]; then : > "$STATE/started"; fi; }
     if [[ -f $STATE/output ]]; then
+      start
       cat > /dev/null
       exec cat "$STATE/output"
     fi
@@ -17,6 +30,7 @@ case $1 in
     done
     echo $$ > "$STATE/client"
     echo "run $name" >> "$STATE/log"
+    start
     exec sleep 600
     ;;
   rm)
@@ -26,5 +40,6 @@ case $1 in
     # A removal takes a while. An exit that did not wait would cut it off before its line.
     sleep 1
     echo "$* client=$client" >> "$STATE/log"
+    if [[ -f $STATE/rm-kills && $client == running ]]; then kill -KILL "$(cat "$STATE/client")"; fi
     ;;
 esac

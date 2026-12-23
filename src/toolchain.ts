@@ -380,7 +380,8 @@ export async function checkContainerEngine(
       args: ["--version"],
       cwd: "/",
       env,
-      timeoutMs: 30_000,
+      // As long as the other calls of the engine in container.ts: a busy computer is slow to start it.
+      timeoutMs: 120_000,
       maxOutputBytes: MAX_BYTES,
     });
   } catch {

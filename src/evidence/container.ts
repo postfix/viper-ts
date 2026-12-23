@@ -8,10 +8,16 @@ import { parseJson } from "../json.ts";
 import { onInterrupt, run, type RunOptions, type RunResult } from "../process.ts";
 import type { ContainerEngine, ReplayReason } from "../toolchain.ts";
 
-// The limit of the design. Only tests pass another one.
+// The limits of the design. Only tests pass other ones.
+// For the program, from the moment its container runs.
 const TIME_LIMIT_MS = 30_000;
-// How much longer the limit inside the container is. It ends a container that nothing is left to remove.
-const INSIDE_EXTRA_SECONDS = 10;
+// For what the engine does itself: to create, start and remove a container, and to
+// answer a question. A busy computer needs far longer for these than for the program.
+const ENGINE_LIMIT_MS = 120_000;
+// How often the engine is asked whether the container runs.
+const POLL_MS = 1000;
+// The limits that end a container that nothing is left to remove are this much longer.
+const EXTRA_SECONDS = 10;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 // The output limit counts bytes. Each refused line costs time on the main thread.
 const MAX_REFUSED_LINES = 100;
@@ -36,6 +42,7 @@ export interface ReplayRequest {
   export: string;
   inputs: Value[][];
   timeoutMs?: number;
+  engineTimeoutMs?: number;
 }
 
 export interface ReplayResult {
@@ -53,7 +60,7 @@ function command(
   engine: ContainerEngine,
   folder: string,
   args: string[],
-  { stdin, timeoutMs = TIME_LIMIT_MS }: { stdin?: Uint8Array; timeoutMs?: number } = {},
+  { stdin, timeoutMs = ENGINE_LIMIT_MS }: { stdin?: Uint8Array; timeoutMs?: number } = {},
 ): RunOptions {
   const { path: program, env } = engine;
   return { program, args, cwd: folder, env, stdin, timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES };
@@ -70,17 +77,46 @@ async function remove(engine: ContainerEngine, folder: string, name: string, sta
   }
 }
 
-function containerArguments(engine: ContainerEngine, image: string, folder: string, name: string, seconds: number): string[] {
+// Removes the container when its program has had its time. The time starts when the
+// engine says that the container runs, so nothing inside can delay or move it. The
+// returned function ends this. If the program ran out of time, it returns the removal.
+function limitProgram(engine: ContainerEngine, folder: string, name: string, timeoutMs: number) {
+  let done = false;
+  let removal: Promise<void> | undefined;
+  let timer: NodeJS.Timeout;
+  const look = async () => {
+    let running = false;
+    try {
+      const inspect = ["inspect", "--type=container", "--format={{.State.Status}}", name];
+      running = (await run(command(engine, folder, inspect))).stdout.toString().trim() === "running";
+    } catch {
+      // Asked again. The limit of the client still holds.
+    }
+    if (done) return;
+    timer = running
+      ? setTimeout(() => (removal = remove(engine, folder, name, run)), timeoutMs)
+      : setTimeout(look, POLL_MS);
+  };
+  timer = setTimeout(look, POLL_MS);
+  return () => {
+    done = true;
+    clearTimeout(timer);
+    return removal;
+  };
+}
+
+function containerArguments(engine: ContainerEngine, image: string, folder: string, name: string, inside: number, outside: number): string[] {
   // Podman enforces --timeout from outside: code in the container can stop the
-  // "timeout" program that is its first process. Docker has no such option.
-  const own = engine.name === "podman" ? [`--timeout=${seconds}`, "--no-hosts"] : EMPTY_PROXIES;
+  // "timeout" program that is its first process. Docker has no such option. Podman counts
+  // it from the creation of the container, so it has to cover the start too.
+  const own = engine.name === "podman" ? [`--timeout=${outside}`, "--no-hosts"] : EMPTY_PROXIES;
   return [
     "run", "--rm", "--interactive", "--pull=never", `--name=${name}`, "--network=none",
     "--read-only", ...(engine.name === "podman" ? ["--read-only-tmpfs=false"] : []), "--cap-drop=ALL",
     "--security-opt=no-new-privileges", "--ipc=none", "--user=65534:65534", "--memory=512m",
     "--memory-swap=512m", "--pids-limit=64", "--log-driver=none", ...own,
     `--mount=type=bind,src=${folder},dst=/work,readonly`, "--workdir=/work",
-    "--entrypoint=timeout", image, "--signal=KILL", String(seconds), "node", "/work/harness.mjs",
+    "--entrypoint=timeout", image, "--signal=KILL", String(inside), "node", "/work/harness.mjs",
   ];
 }
 
@@ -121,24 +157,37 @@ function readLines(stdout: Buffer, count: number): { outcomes: (Outcome | null)[
 }
 
 export async function replayInContainer(engine: ContainerEngine, image: string, request: ReplayRequest): Promise<ReplayResult> {
-  const { folder, module, inputs, timeoutMs = TIME_LIMIT_MS } = request;
+  const { folder, module, inputs, timeoutMs = TIME_LIMIT_MS, engineTimeoutMs = ENGINE_LIMIT_MS } = request;
   writeWorkFolder(folder, module);
   const name = `viper-ts-${randomUUID()}`;
   const stdin = Buffer.from(JSON.stringify({ schemaVersion: 1, export: request.export, inputs }));
-  const seconds = Math.ceil(timeoutMs / 1000) + INSIDE_EXTRA_SECONDS;
+  const seconds = Math.ceil(timeoutMs / 1000) + EXTRA_SECONDS;
+  // The client also creates, starts and, with --rm, removes the container.
+  const clientTimeoutMs = engineTimeoutMs + timeoutMs;
   const forget = onInterrupt((start) => remove(engine, folder, name, start));
   let result: RunResult;
+  let removal: Promise<void> | undefined;
   try {
-    const args = containerArguments(engine, image, folder, name, seconds);
-    result = await run(command(engine, folder, args, { stdin, timeoutMs }));
+    const outside = Math.ceil(clientTimeoutMs / 1000) + EXTRA_SECONDS;
+    const args = containerArguments(engine, image, folder, name, seconds, outside);
+    const client = run(command(engine, folder, args, { stdin, timeoutMs: clientTimeoutMs }));
+    const endLimit = limitProgram(engine, folder, name, timeoutMs);
+    try {
+      result = await client;
+    } finally {
+      removal = endLimit();
+    }
   } finally {
-    await remove(engine, folder, name, run);
+    // Both at once, so that a removal that hangs is not waited for twice.
+    await Promise.all([removal, remove(engine, folder, name, run)]);
     forget();
   }
+  // The limit inside the container can come first, when the engine was slow to say that it runs.
+  const overran = removal !== undefined || (result.exitCode === 137 && result.elapsedMs >= seconds * 1000);
   const { outcomes, valid } = readLines(result.stdout, inputs.length);
   const failure =
     result.ended !== "exit" ? result.ended
-    : result.exitCode !== 0 ? "exit"
+    : result.exitCode !== 0 ? (overran ? "timeout" : "exit")
     : !valid ? "invalid_output"
     : outcomes.includes(null) ? "incomplete"
     : null;
@@ -146,11 +195,12 @@ export async function replayInContainer(engine: ContainerEngine, image: string, 
 }
 
 // The image and harness checks, as checkEnv() in toolchain.ts calls them.
-// Returns undefined when replay can run. The limit is for the test run.
+// Returns undefined when replay can run. The limits are for the test run.
 export async function probeReplay(
   engine: ContainerEngine,
   image: string,
   timeoutMs?: number,
+  engineTimeoutMs?: number,
 ): Promise<ReplayReason | undefined> {
   const folder = mkdtempSync(join(tmpdir(), "viper-ts-probe-"));
   const deleteFolder = () => rmSync(folder, { recursive: true, force: true });
@@ -163,7 +213,7 @@ export async function probeReplay(
     if (inspected.exitCode !== 0) return "image_missing";
     const seven: Value = { type: "bigint", value: "7" };
     const module = Buffer.from(ID_MODULE);
-    const request = { folder, module, export: "id", inputs: [[seven]], timeoutMs };
+    const request = { folder, module, export: "id", inputs: [[seven]], timeoutMs, engineTimeoutMs };
     const { outcomes, failure } = await replayInContainer(engine, image, request);
     const [outcome] = outcomes;
     const same = outcome !== null && "returned" in outcome && JSON.stringify(outcome.returned) === JSON.stringify(seven);
