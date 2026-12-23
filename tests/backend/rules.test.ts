@@ -10,7 +10,7 @@ const folder = temporaryFolder();
 
 // Every contract in `rejected` must be false and every other one true.
 async function prove(programPath: string, members: string[], rejected: string[]): Promise<void> {
-  const got = await runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 600_000, usesNumber: false });
+  const got = await runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 600_000 });
   assert.equal(got.outcome, "verification_failure", got.log.toString() + JSON.stringify(got.result?.errors));
   for (const member of members) assert.ok(got.result!.checkedMembers.includes(member), member);
   const failed = new Set(got.result!.errors.map((error) => `${error.member}: ${error.kind}`));

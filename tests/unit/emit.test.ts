@@ -128,23 +128,22 @@ method m_guarded(v0_a: Int, v1_b: Int)
 }
 `,
     members: ['js_bigint_div', 'm_guarded'],
-    usesNumber: false,
   });
   // Only the helpers that the preconditions use.
   assert.deepEqual(emitPrecondition(await example('remainders')), {
     text: 'method m_remainders(v0_a: Int, v1_b: Int)\n  requires (v1_b > 0)\n{\n  assert false\n}\n',
     members: ['m_remainders'],
-    usesNumber: false,
   });
 });
+
+const hasPrelude = ({ text }: { text: string }) => text.startsWith(`${prelude}\n`);
 
 test('no program has a construct with which Silicon could report a false success', LIMIT, async () => {
   for (const fn of await examples) {
     for (const [program, method] of [[emitProgram(fn), true], [emitPrecondition(fn), false]] as const) {
       // The one domain text that a program can hold is semantics/number.vpr, unchanged and at its start.
-      const { members, usesNumber } = program;
-      const text = usesNumber ? program.text.slice(prelude.length + 1) : program.text;
-      assert.equal(program.text, usesNumber ? `${prelude}\n${text}` : text, fn.name);
+      const { members } = program;
+      const text = hasPrelude(program) ? program.text.slice(prelude.length + 1) : program.text;
       // Whole words: `v0_inhale` and `m_assume` are names.
       assert.doesNotMatch(text, /\b(assume|inhale|exhale|domain|axiom|predicate|field|acc|while|new)\b/, fn.name);
       assert.equal(text.match(/\bassert\b/g)?.length ?? 0, method ? 0 : 1, fn.name);
@@ -303,7 +302,7 @@ test('the position of a clause is the one that Silicon gives, without the bracke
 test('the number program of the design, with the prelude in front of it', LIMIT, async () => {
   const [fn] = await lower('export function abs(x: number): number { return x < 0 ? -x : x; }',
     [{ symbol: 'abs', ensures: ['x !== x || result >= 0'] }]);
-  const { text, members, usesNumber } = emitProgram(fn!);
+  const { text, members } = emitProgram(fn!);
   assert.equal(text, `${prelude}
 method m_abs(v0_x: JSNumber) returns (r_result: JSNumber)
   ensures ((!js_num_eq(v0_x, v0_x)) || js_num_geq(r_result, js_num(js_bits64(0))))
@@ -313,18 +312,17 @@ method m_abs(v0_x: JSNumber) returns (r_result: JSNumber)
   label l_end
 }
 `);
-  assert.deepEqual([members, usesNumber], [['m_abs'], true]);
+  assert.deepEqual(members, ['m_abs']);
 });
 
 test('the prelude is there exactly when the program has a number, for each of the two programs', LIMIT, async () => {
   const uses = async (name: string) => {
     const programs = [emitProgram(await example(name)), emitPrecondition(await example(name))];
-    for (const { text, members, usesNumber } of programs) {
-      assert.equal(text.startsWith(`${prelude}\n`), usesNumber, name);
+    for (const { members } of programs) {
       // Domain functions are not members: Silicon does not report them as checked.
       assert.ok(members.every((member) => !member.startsWith('js_num') && member !== 'js_bits64'), name);
     }
-    return programs.map((program) => program.usesNumber);
+    return programs.map(hasPrelude);
   };
   assert.deepEqual(await uses('abs'), [false, false]);
   assert.deepEqual(await uses('numberAbs'), [true, true]);
@@ -334,7 +332,7 @@ test('the prelude is there exactly when the program has a number, for each of th
   assert.deepEqual(await uses('numberClause'), [true, true]);
   // A number only in the result and in ensures.
   const [fn] = await lower('function f(x: bigint): number { return 1; }', [{ symbol: 'f', ensures: ['result === 1'] }]);
-  assert.deepEqual([emitProgram(fn!).usesNumber, emitPrecondition(fn!).usesNumber], [true, false]);
+  assert.deepEqual([emitProgram(fn!), emitPrecondition(fn!)].map(hasPrelude), [true, false]);
   // The prelude, then the division helpers, then the method.
   assert.ok(emitProgram(await example('numberMixed')).text.startsWith(`${prelude}\n${helper('js_bigint_div')}\nmethod `));
 });
@@ -374,8 +372,9 @@ test('the statements of a number function', LIMIT, async () => {
 
 test('Viper compares no numbers with == or !=', LIMIT, async () => {
   for (const fn of await examples) {
-    for (const { text, usesNumber } of [emitProgram(fn), emitPrecondition(fn)]) {
-      if (!usesNumber) continue;
+    for (const program of [emitProgram(fn), emitPrecondition(fn)]) {
+      if (!hasPrelude(program)) continue;
+      const { text } = program;
       // Each number expression becomes N and each comparison of two numbers B, from the inside out.
       const names = new Set([...text.matchAll(/(\w+): JSNumber/g)].map((found) => found[1]!));
       let left = text.slice(prelude.length)
