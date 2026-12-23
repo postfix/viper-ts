@@ -216,9 +216,8 @@ describe("harness", { concurrency: true }, () => {
   });
 
   test("refuses a manifest with too few cases, or too few with floating-point", () => {
-    const gone = manifest.cases.find((c) => c.group === "true")!.id;
-    const fewer = { ...manifest, cases: manifest.cases.filter((c) => c.id !== gone) };
-    assert.match(checkManifest(fewer, rules, folders.filter((id) => id !== gone)).join("\n"), /Only 99 cases/);
+    const fewer = { ...manifest, cases: manifest.cases.slice(0, 99) };
+    assert.match(checkManifest(fewer, rules, fewer.cases.map((c) => c.id)).join("\n"), /Only 99 cases/);
     const keep = (cases: CorpusCase[]): Manifest => {
       const ids = new Set(cases.map((c) => c.id));
       return { ...manifest, cases: manifest.cases.map((c) => (ids.has(c.id) ? c : { ...c, categories: undefined })) };

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "divideAndMultiply",
+      "requires": [
+        "b !== 0n"
+      ],
+      "ensures": [
+        "result === a"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}
