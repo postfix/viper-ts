@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs the JDK, Z3 and the runner JAR that the proof tests need, and writes the host configuration.
-# Used by ci.yml, which sets JDK_URL, JDK_SHA256 and Z3_ZIP_SHA256. With VIPER_TS_CONTAINER_ENGINE
-# set, the configuration also names that container program.
+# Used by ci.yml, which sets JDK_URL, JDK_SHA256 and Z3_ZIP_SHA256, builds the JAR and records its
+# hash in the lock file of its checkout. With VIPER_TS_CONTAINER_ENGINE set, the configuration also
+# names that container program.
 set -euo pipefail
 
 lock="$GITHUB_WORKSPACE/toolchain.lock.json"
@@ -17,7 +18,7 @@ mkdir z3-unpacked
 unzip -q z3.zip -d z3-unpacked
 mv z3-unpacked/z3-*-x64-glibc-* z3
 echo "$(jq -r .tools.z3.sha256 "$lock")  z3/bin/z3" | sha256sum -c -
-curl -fsSL -o viper-ts-runner.jar "$(jq -r .tools.runner.url "$lock")"
+cp "$GITHUB_WORKSPACE/runner/target/scala-2.13/viper-ts-runner.jar" .
 echo "$(jq -r .tools.runner.sha256 "$lock")  viper-ts-runner.jar" | sha256sum -c -
 config="${XDG_CONFIG_HOME:-$HOME/.config}/viper-ts"
 mkdir -p "$config"

@@ -644,13 +644,13 @@ A hash mismatch gives `TOOL_HASH_MISMATCH`. `image inspect <image>` must return 
 
 #### Runner JAR
 
-A build from the same source can give different bytes, because Silicon stores build details in it. So users and CI download one published JAR. For each runner change:
+A build from the same source can give different bytes, because Silicon stores build details in it. So users and CI download one published JAR. While none is published, CI tests the JAR that it builds (below). For each runner change:
 
 1.  The change is committed and tagged `runner-v<version>`.
 2.  A CI workflow builds the JAR from that tag, attaches it as `viper-ts-runner.jar` to a draft GitHub release and publishes a GitHub build attestation, a signed record of the commit that was built. The author approves the release by publishing the draft.
 3.  A second commit writes the JAR's hash and address to the lock file.
 
-CI also builds the runner from source on every change, to show that it still compiles.
+CI also builds the runner from source on every change. While no JAR is published, the same job adds the hash of that JAR to the lock file of its own checkout and runs `test:backend`, `test:corpus` and `test:replay` with it, the last with Podman and with Docker. The job fails when the committed lock file already has a `runner` entry, so the step that adds the first published JAR also changes this job. The JAR is not uploaded anywhere.
 
 #### Runner
 
@@ -905,7 +905,7 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | `.gitmodules` | Create | Registers the Silicon submodule at `runner/silicon`. |
 | `runner/silicon` | Create | The submodule itself, at the commit under "Fixed choices". Its own Silver submodule must be initialized too. |
 | `.gitignore` | Modify | Adds `node_modules/`, `dist/`, `target/` and `.bsp/`. |
-| `.github/workflows/ci.yml` | Create | On Linux x64: downloads the pinned tools and runs the test scripts. Each script is added in the step that creates its first test, because `node --test` fails when it finds no file. `typescript-api.test.ts` needs no runner JAR, so it runs in the first job, also while the JAR is not published. A second job builds the runner from source and runs `sbt test` with the pinned Z3, named by `Z3_EXE`; the tests that need Z3 fail without it. Checkouts with submodules fetch the full history: Git cannot fetch an older SHA-1 submodule commit by name into this SHA-256 repository. |
+| `.github/workflows/ci.yml` | Create | On Linux x64: downloads the pinned tools and runs the test scripts. Each script is added in the step that creates its first test, because a pattern that matches no file runs no test and still passes. A second job builds the runner from source, runs `sbt test` with the pinned Z3, named by `Z3_EXE` (the tests that need Z3 fail without it), and, while no JAR is published, runs the tests that need the JAR with the one that it built. Checkouts with submodules fetch the full history: Git cannot fetch an older SHA-1 submodule commit by name into this SHA-256 repository. |
 | `.github/workflows/runner-release.yml` | Create | Builds, attests and publishes the runner JAR from a tag, as described under "Runner JAR". |
 | `NOTICE` | Create | Lists adapted Gobra files, their source commit and the MPL-2.0 license. |
 
@@ -1140,7 +1140,7 @@ In `rules.json`, `syntax` is the operator for unary and binary operators and `nu
 1.  **Repository setup.** The lock file is created without the `runner` entry; its schema allows that until step 4. Includes a `src/cli.ts` that only reports `INVALID_ARGUMENTS`. Done when the build passes. Step 5 adds the harness and its copy step to the build.
 2.  **TypeScript API test.** Done when `typescript-api.test.ts` passes. If the API lacks needed information, stop and return to the author.
 3.  **JSON, processes and tool paths.** Includes `src/toolchain.ts`, so later tests find the tools through the host configuration. Done when `json.test.ts`, `process.test.ts` and the cases in `toolchain.test.ts` for hashes, missing tools and tool paths pass.
-4.  **JVM runner.** The first published JAR is added to the lock file here, the entry becomes required, and CI downloads it from then on. Done when `sbt test`, `runner.test.ts` and `rules.test.ts` pass with the pinned Silicon and Z3.
+4.  **JVM runner.** The first published JAR is added to the lock file here, the entry becomes required, and CI downloads it from then on; until then CI tests the JAR that it builds. Done when `sbt test`, `runner.test.ts` and `rules.test.ts` pass with the pinned Silicon and Z3.
 5.  **Snapshot, receipt, bundle and container.** Done when `snapshot.test.ts`, `receipt.test.ts`, `bundle.test.ts` and `container.test.ts` pass.
 6.  **`check-env`.** Done when the `check-env` cases in `toolchain.test.ts` pass and `check-env --json` reports the pinned tools.
 7.  **Gobra audit and document fixes.** Done when every adapted file has an audit entry and a notice, `doc/toolchain.md` is written, and the M0 changes to `README.md` and `doc/SPEC-DRAFT.md` are made. M0 ends here.
