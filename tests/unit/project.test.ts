@@ -648,7 +648,12 @@ test("the paths that were not read name a file URL relative to the root", LIMIT,
   for (const url of [`file://${ELSEWHERE}`, `file://host${ELSEWHERE}`]) {
     // A host stays as a folder: the compiler has joined it to the path.
     const inside = url.includes("host") ? `/host${ELSEWHERE}` : ELSEWHERE;
-    const written = (messages: string, app: string) => assert.doesNotMatch(messages, /file:|viper-ts-project-|fix-findings/, app);
+    // The compiler joins such a path to the working folder, which must not show either.
+    const working = process.cwd().split("/").slice(-2).join("/");
+    const written = (messages: string, app: string) => {
+      assert.doesNotMatch(messages, /file:|viper-ts-project-/, app);
+      assert.ok(!messages.includes(working), app);
+    };
     const listed = await refusal(t, { files: [`${url}/a.ts`, "a.ts"] }, {});
     const referenced = await refusal(t, { references: [{ path: `${url}/p` }] }, {});
     // Nothing else is wrong here, so the message of the error names the paths.
