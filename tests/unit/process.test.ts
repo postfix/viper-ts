@@ -63,11 +63,20 @@ test("run returns the exit code, both outputs and the elapsed time", async () =>
 test("run passes on only the listed variables and those in env", async () => {
   process.env.VIPER_TS_SECRET = "x";
   const script = "process.stdout.write(JSON.stringify(process.env))";
-  const plain = JSON.parse((await node(script)).stdout.toString());
   const own = process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR };
-  assert.deepEqual(plain, { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", ...own });
-  const more = JSON.parse((await node(script, { env: { HOME: "/h", TMPDIR: "/own" } })).stdout.toString());
-  assert.deepEqual(more, { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TMPDIR: "/own", HOME: "/h" });
+  // Where there is no cgroup, one more variable marks the processes of the run.
+  const seen = async (more: Partial<Parameters<typeof run>[0]> = {}) => {
+    const result = await node(script, more);
+    const { VIPER_TS_RUN: id, ...rest } = JSON.parse(result.stdout.toString());
+    assert.equal(id !== undefined, result.containment === "proc");
+    assert.notEqual(id, "given");
+    return rest;
+  };
+  for (const contain of [undefined, "proc"] as const) {
+    assert.deepEqual(await seen({ contain }), { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", ...own });
+    const env = { HOME: "/h", TMPDIR: "/own", ...(contain === "proc" ? { VIPER_TS_RUN: "given" } : {}) };
+    assert.deepEqual(await seen({ contain, env }), { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TMPDIR: "/own", HOME: "/h" });
+  }
 });
 
 test("run does not use a shell", async () => {
