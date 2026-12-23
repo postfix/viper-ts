@@ -122,7 +122,7 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 | §3: backend dependencies pinned by version and digest | The runner JAR has no entry in `toolchain.lock.json`. |
 | R-SEM-04: lowering into typed temporaries | Expressions stay nested. |
 | R-SEM-05, R-VIP-02: origin for every statement, obligations for contract checks and completeness | Only the obligations of the proof are mapped. |
-| R-VIP-01, §4: a capability ID, a gate and a digest for each rule | One digest covers all rules, and a rule is on when it is in the rules file. |
+| §5: separate capability IDs for token, operand representation, typing and effect combinations | Each rule is one token with its operand types. The capabilities are the three of §2. |
 | R-CON-03: source and origin of every assumption | The receipt lists assumptions as text. |
 | R-EVD-01: resolved contract, assumption manifest and invocation manifest in the bundle | The bundle has the original contracts and the options. |
 | R-SEC-04: harness identity in the receipt | Not recorded. |
@@ -131,8 +131,9 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 | §8: `INCONCLUSIVE` when the solver answers "unknown" | `NOT_PROVED`. Silicon's result does not separate this case from a false assertion. |
 | §8: receipt field names, `witnessDigest`, obligation state `UNSUPPORTED` and field `diagnostic` | Other names, or missing. See "Receipt". |
 | §9: `check-env` reports the confinement mode | Only whether replay can run. |
-| §11: corpus cases marked `prove`, `counterexample`, `not_proved` or a rejection category; Test262 cases | Each case has a `group` and one exact expected status and reason. The Test262 cases for BigInt and boolean operators came after M1; `corpus/test262.json` lists them. |
-| §12: machine-readable traceability | Not present. |
+| §11: independent review of the source claim and witness of each case | No case of the corpus has a review record, so no rule is qualified and all three capability gates are closed. |
+| §11: at least 5 independently sourced real-world functions in the pilot corpus | None. |
+| §12: machine-readable traceability | Only rules are linked, to their cases, tests and Test262 files, in `semantics/qualification.json`. Requirements are not. |
 
 ### Components and data flow
 
@@ -271,6 +272,25 @@ Each container has no network, a read-only root filesystem, no added privileges,
 The test harness and the project's code share one Node process, so hostile code could fake a result. Replay is therefore allowed only when the target, the functions it calls and all code that runs when its modules load are in the supported subset.
 
 If no container runtime or image is available, proofs can still finish. Replay is marked unavailable, `VIOLATION` cannot be reported, and `check-env` shows the missing part.
+
+### Capability gates and qualification
+
+A backend pass is not enough to enable a rule (spec §2 and §11). `semantics/rules.json` gives each rule one capability, `scalar.bool`, `scalar.bigint` or `scalar.number`, and a digest of its definition: the rule without its links to cases, and the hash of the Viper file that its forms call, if any. A rule that works on more than one type belongs to `scalar.bool`; the types of its operands ask for their own capability.
+
+`semantics/qualification.json` holds, for each capability, a gate, `open` or `closed`, and for each rule:
+
+*   the evidence for (a) to (e) of §11: the true cases, the false cases, the tests that compare with Node, the tests in which a wrong translation could pass, and the rejected neighbor;
+*   the Test262 folders that are about the rule, and their files that a case of the rule uses;
+*   the digest of the definition that the evidence is about;
+*   `qualified`, and in `missing` what it lacks.
+
+It also holds what the evidence was obtained with: the commit, the tool versions and hashes, the test runs and the corpus totals with their counts.
+
+A function is read only when every capability that it needs is open: that of each type of its parameters and result, and that of each rule that it or a clause uses. Otherwise its target is `UNSUPPORTED`, with `UNSUPPORTED_TYPE` when a type needs the closed capability and `UNSUPPORTED_SYNTAX` when only a rule does, and the message names the capability. No option, environment variable or project file opens a gate. A test opens one through an internal parameter of `verify` and `reproduce`, or in its own copy of the program, as the corpus harness does: the cases are part of what qualifies a rule.
+
+A rule is qualified when every corpus case that uses it has a review record, every Test262 folder about it has been looked at, and the five required runs are recorded without a failure. `tests/unit/qualification.test.ts` computes this, and fails when the file says otherwise, when a digest does not fit the present definition, when a linked test or case does not exist, when a pinned tool differs from the recorded one, or when a gate is open with a rule that is not qualified. `node tests/qualify.ts` writes the rule entries. A gate is then opened by hand.
+
+The digest covers the definition of a rule, not the code of the translator: a change to `src/` leaves a gate as it is, and the tests and the corpus have to catch it.
 
 ### Milestones
 
@@ -555,7 +575,8 @@ The small typed form has these nodes. Every node has a source location, and ever
 *   `{0}`, `{1}` and `{2}` stand for the operands in source order. For a literal, `{0}` is its converted value.
 *   `signatures` lists every accepted combination of types. `conditional` has two: a `boolean` condition with two `bigint` or two `boolean` values.
 *   `helper` is `null` or the function from `semantics/bigint.vpr` that the form needs.
-*   A rule is enabled when it is in this file. The file is qualified only for the versions in `toolchain.lock.json`.
+*   A rule is enabled when it is in this file and the gate of its capability is open, see "Capability gates and qualification". The file is qualified only for the versions in `toolchain.lock.json`.
+*   `capability` and `digest`, which the examples above leave out, are those of "Capability gates and qualification".
 
 For `abs` in CUJ 1, the output is:
 
@@ -755,7 +776,7 @@ The §8 fields that need a definition in M1:
 | `toolchain` | `viperTs` (version), `typescript`, `node`, `java`, `runner`, `z3` (each with `version` and `sha256`), `silicon` and `silver` (commits), `replayImage`, `containerEngine` (name and version, recorded but not compared, because it does not affect a proof), and `semanticsDigest`, the hash over all files in `semantics/`. `silicon`, `silver` and `replayImage` are copied from the lock file whenever it was read, also when replay is unavailable. Tools that were not reached, or do not match the lock file, are left out. `toolchain.json` holds the same data. |
 | `target` | As in §8: `relativePath`, `symbol`, `sourceSha256`, `utf16Span` and `byteSpan` (each with `start` and `end`). When the function was not found, only the first two. |
 | `claim.kind` | `functional`, or `safety-only` when `ensures` is empty |
-| `claim.profile`, `claim.features` | `m2` (`m1` in bundles of version 0.1.0), and the IDs of all rules used in the function body and the clauses, for expressions and statements, sorted by name. The braces of a function body or of an `if` branch do not count as `block`. |
+| `claim.profile`, `claim.features` | `m2` (`m1` in bundles of version 0.1.0), and the IDs of all rules used in the function body and the clauses, for expressions and statements, together with the IDs of the capabilities that the target needs, such as `scalar.bigint`, sorted by name. The braces of a function body or of an `if` branch do not count as `block`. |
 | `claim.inputDomain` | A list of `name` and `type`, one for each parameter |
 | `claim.assumptions` | Always these four IDs: `typed-callers` (callers pass values of the declared types), `termination-not-proved`, `resource-limits-not-modeled` (running out of memory, and Node's `bigint` size limit) and `trusted-tools` (the Viper-TS translator and rules, with the conversion of number literals and the meaning of `semantics/number.vpr`; Z3's floating-point theory; Node's number arithmetic; the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and, for replay, the container program) |
 | `claim.preconditions`, `claim.postconditions`, `claim.effects` | Lists of `id` and `text`, with the clause as written. `effects` is empty in M1. |
@@ -772,7 +793,7 @@ For `abs`, the target entry looks like this. Positions and hashes are shortened:
   "status": "PROVED", "reasonCode": null, "diagnostics": [],
   "claim": { "kind": "functional", "profile": "m2",
     "features": ["conditional", "equal", "greater-equal", "less",
-                 "literal-bigint", "negate", "or", "return"],
+                 "literal-bigint", "negate", "or", "return", "scalar.bigint", "scalar.bool"],
     "inputDomain": [ { "name": "x", "type": "bigint" } ],
     "assumptions": ["typed-callers", "termination-not-proved",
                     "resource-limits-not-modeled", "trusted-tools"],
@@ -965,10 +986,12 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | `schemas/obligations.schema.json` | Create (M1) | Format of `obligations.json`. |
 | `schemas/command-output.schema.json` | Create (M0) | Output of `check-env`, `verify` and `reproduce`. |
 | `schemas/rules.schema.json` | Create (M1) | Format of `semantics/rules.json`. |
+| `schemas/qualification.schema.json` | Create (M2) | Format of `semantics/qualification.json`. |
 | `schemas/corpus.schema.json` | Create (M1) | Format of `corpus/manifest.json`. |
 | `schemas/links.schema.json` | Create (M0) | Format of `links.json`. |
 | `schemas/witnesses.schema.json` | Create (M1) | Format of `--witnesses`. `bigint` values are decimal strings. |
 | `semantics/rules.json` | Create (M1) | One entry for each rule in the table under "Rule coverage", in the format shown under "Lowering and Viper output". |
+| `semantics/qualification.json` | Create (M2) | The gates and the evidence for each rule, see "Capability gates and qualification". |
 | `semantics/bigint.vpr` | Create (M0) | Division and remainder functions adapted from Gobra, with their notice. Both require a divisor other than zero. |
 
 #### Tool source
@@ -991,6 +1014,7 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | `src/frontend/project.ts` | Create (M1) | Opens the snapshot with the approved compiler, using the asynchronous client `typescript/async` with `runExternalCode` set to `false`, so the project cannot start programs through its configuration. Stops on type errors, finds each target and returns its syntax tree, symbols and JavaScript output. The output comes from `Program.getJavaScriptEmit`, which works even when the project sets `noEmit` or `emitDeclarationOnly`; both are accepted. Applies the rules under "Compiler options and errors". |
 | `src/frontend/contracts.ts` | Create (M1) | Parses each clause as one expression. Applies the rules under "Contract clauses". |
 | `src/frontend/subset.ts` | Create (M1) | The list of allowed syntax and the four extra checks under "Scope". Returns every rejected location, not only the first, up to the limit of 100 per target. |
+| `src/frontend/capabilities.ts` | Create (M2) | Reads the gates and says which capabilities a target needs. |
 | `src/lower/ir.ts` | Create (M1) | Types for the nodes under "Lowering and Viper output". |
 | `src/lower/lower.ts` | Create (M1) | Turns a checked function and its contract into that form. Variables are identified by symbol, so shadowed names stay separate. Assigned parameters get a copy, so contracts still see the original value. |
 | `src/silver/emit.ts` | Create (M1) | Writes one Viper program per target, and the separate precondition program when it is needed, using the table under "Lowering and Viper output". The name prefixes cannot match a Viper reserved word. Except for the unchanged text of `semantics/number.vpr`, the program never contains a domain. It never contains `assume`, `inhale`, a method or function without a body, or a call to the method being checked: with any of these, Silicon can report success for a false contract, and the result does not show it. The same input always gives the same bytes. |
@@ -1033,6 +1057,8 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | `tests/unit/reproduce.test.ts` | Create (M1) | `reproduce` and its comparison with stand-in tools. |
 | `tests/unit/cli.test.ts` | Create (M0) | M0: `check-env` and invalid command lines as a program: output, exit codes, an unexpected error, and SIGTERM during a check. M1 adds: Bad arguments, an unreadable contract file, an empty `targets` list, `--timeout-ms` outside its range, an existing `--out` directory, a source file that changes after the first target has finished (with a stand-in runner), printed output and exit codes. SIGTERM to a script that runs `verify` with a hanging stand-in compiler gives exit code 143 and leaves no process or temporary folder. |
 | `tests/unit/subset.test.ts` | Create (M1) | One rejected example for each construct and check listed under "Scope", and accepted examples: one for each supported construct, one for a narrowed variable, and one for `const a = 1n, b = a;`. Includes 201 nested levels, a function without a body, `var`, `using`, unary `+`, a variable used before its declaration (also `const x = x` in an inner block), assignment to a `const`, and the rejected neighbors under "Rule coverage". |
+| `tests/unit/qualification.test.ts` | Create (M2) | Compares `semantics/qualification.json` with the rules, the corpus, the tests and the lock file, and refuses an open gate with a rule that is not qualified. `tests/unit/helpers/qualification.ts` computes the entries and `tests/qualify.ts` writes them. |
+| `tests/unit/test262.test.ts` | Create (M2) | Runs the contract of each `t262-` case in the pinned Node: a true one holds for every candidate input, a false one is broken by one. |
 | `tests/unit/emit.test.ts` | Create (M1) | Same input gives the same bytes; reserved words; function names with other characters; `!(a && b)`, `(a \|\| b) && c` and `(a === b) === c`; shadowing; early return; obligation positions as described under "Matching errors to obligations"; an `if` with an empty branch, which gets the statement `r_result := r_result`, because Silicon crashed with `--moreJoins=2` on an empty branch whose condition starts with `!`. No program for any accepted example contains a construct that `emit.ts` must never write. |
 | `tests/unit/evaluate.test.ts` | Create (M1) | Compares the evaluator with Node for each operator and sign combination. Includes a clause that goes over the size limit. |
 | `tests/unit/model.test.ts` | Create (M1) | Negative and very large values, missing or extra variables, and text that is not a value. |
@@ -1044,7 +1070,7 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | `tests/replay/reproduce.test.ts` | Create (M1) | A failing compiler process, a `NOT_PROVED` bundle made without a container program, an invalid lock file, a project file named `tsconfig.build.json` next to a `tsconfig.json`, a bundle for `strict: false` (scope "run") and one for a `.cts` file (scope "targets"), a match, a match that needs the saved witness file, a dependency in a `node_modules` folder above the project, a linked package, an import of a file that the compiler does not read, a `VIOLATION` bundle without a container program, a single `PROVED` target whose proof times out in the repeat (`undecided`), an edited run status, a changed source file, a changed `.vpr` file, a changed tool hash, an edited precondition and an edited witness in `receipt.json`, a witness that came from Silicon, a project with `outDir`, `rootDir` and `paths` in another folder, a second `verify` in a project that contains an earlier bundle, and a bundle with a `..` path. |
 | `tests/unit/decision.test.ts` | Create (M1) | Every row of the status table, several rows at once, a proof that ran out of memory, mixed targets, a violation together with a failed input, and every status and reason code. No incomplete input gives `PROVED`. A success whose `checkedMembers` lacks an expected member gives `RESULT_INCONSISTENT`. |
 | `tests/corpus/corpus.test.ts` | Create (M1) | Runs each corpus case with the real tools, compares the status and reason, and reproduces one `PROVED` and one `VIOLATION` bundle. Each case is copied to a temporary directory whose parent holds a copy of the pinned `typescript` packages. |
-| `corpus/manifest.json` | Create (M1) | A `cases` list. For each case: `id`, `origin`, `group`, `rules`, `expected` (status and reason for the run and for each target), and optionally `categories` (such as `floating-point`), `args` (extra command options) and `compilerVersion`, which makes the test place a stub `typescript` package with that version in the copy. `group` is `true`, `false`, `rejected` or `open`, as in the tables below; `origin` is `written` or the source of a copied example. Written before the first run. |
+| `corpus/manifest.json` | Create (M1) | `ecmascriptEdition`, `test262Commit` and a `cases` list. For each case: `id`, `origin`, `mark` (`prove`, `counterexample`, `not_proved` or the reason code of a refused case), `group`, `rules`, `expected` (status and reason for the run and for each target), and optionally `allowed` (statuses of a case that depends on the environment), `review` (who reviewed the claim and the witness), `categories` (such as `floating-point`), `args` (extra command options) and `compilerVersion`, which makes the test place a stub `typescript` package with that version in the copy. `group` is `true`, `false`, `rejected` or `open`, as in the tables below; `origin` is `written`, a review finding or the Test262 commit and files. Written before the first run. |
 | `corpus/cases/<id>/` | Create (M1) | `tsconfig.json`, `contracts.json` and `src.ts`, and `witnesses.json` where needed, for each case ID below. |
 
 The M1 corpus has these 47 cases. The cases of M2 are in its design. More can be added. Parameters are `bigint` unless stated.

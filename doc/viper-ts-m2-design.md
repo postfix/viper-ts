@@ -511,7 +511,7 @@ Unit 6: `tests/replay/replay.test.ts` shows a violation that needs `-0`, one tha
 
 ### Corpus
 
-M2 adds 42 cases, so the manifest has 100. Each new case has the category `floating-point` and the `origin` `written`. `reject-number` stays and has no category. Parameters and results are `number` unless stated. All functions are named `f` and exported, all files are `src.ts`, and `tsconfig.json` is that of `true-abs` unless stated.
+M2 adds 42 cases, so the manifest had 100. It now has 153: 4 more written cases, and 49 adapted from Test262. Each new case has the category `floating-point` and the `origin` `written`. `reject-number` stays and has no category. Parameters and results are `number` unless stated. All functions are named `f` and exported, all files are `src.ts`, and `tsconfig.json` is that of `true-abs` unless stated.
 
 **True contracts, expected `PROVED`:**
 
@@ -583,7 +583,9 @@ Each of these except the last has the contract `result === result`.
 
 The floating-point subjects of SPEC-DRAFT §11 are covered as follows: decimal sum by `decimal-sum`; `2^53 + 1` and ties by `ties-even` and `increment`; NaN by `nan`, `self-equal` and `not-less`; zeros by `zero-sign`, `negative-zero` and `negate-zero`; overflow, underflow, subnormals and infinities by the cases with these names; literals by `literals`; and equality of values against `===` by `nan-value`.
 
-Test262 is covered by the cases whose IDs start with `t262-`, added to the corpus after M2. Test262 checks these operators with top-level statements that throw, so each case restates assertions as a function with a contract and writes the members of `Number` that M2 refuses as `0 / 0`, `1 / 0` and literals. `corpus/test262.json` names the commit and, for each file of the folders that were looked at, its cases or why it does not apply. The backend tests compare the same kinds of values with the pinned Node.
+Test262 is covered by the cases whose IDs start with `t262-`, added to the corpus after M2. Test262 checks these operators and statements with top-level statements that throw, so each case restates assertions as a function with a contract and writes the members of `Number` that M2 refuses as `0 / 0`, `1 / 0` and literals. `corpus/test262.json` names the commit and, for each file of the folders that were looked at, its cases or why it does not apply. No file of the folders about `return`, a boolean literal or the conditional operator on numbers applies. For the folders of `%`, `assignment`, `block`, `const`, `if`, `let`, `return` and `block-scope`, a script gave 1,030 files their reason from the path, the front matter and the code, without a reading of the file. `tests/unit/test262.test.ts` runs the contract of each case in the pinned Node.
+
+**Qualification.** The gate `scalar.number` stays closed until every number rule is qualified, as "Capability gates and qualification" in `doc/viper-ts-design.md` says. The same holds for `scalar.bool` and `scalar.bigint`, which M1 enabled without review records. All three are closed now, because no case has a record.
 
 **Independent check.** SPEC-DRAFT §11 asks for it. When the cases of unit 5 are written, and before unit 6 runs them, a person or agent who wrote neither the cases nor this table checks each of the 42: the claim against ECMAScript, the expected result, and each input that breaks a contract, by running the function in Node. The commit message or pull request text that brings in unit 5 names who checked and each correction.
 
