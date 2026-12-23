@@ -27,7 +27,8 @@
         "start": { "$ref": "#/definitions/position" },
         "end": { "$ref": "#/definitions/position" },
         "message": { "type": "string" },
-        "counterexample": { "type": "object", "additionalProperties": { "type": "string" } }
+        "counterexample": { "type": "object", "additionalProperties": { "type": "string" } },
+        "reasonUnknown": { "type": "string" }
       }
     },
     "position": {

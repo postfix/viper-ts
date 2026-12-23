@@ -118,7 +118,6 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 |---|---|
 | R-SEC-03: memory limits where enforceable | The TypeScript compiler has only a time limit. |
 | R-SEC-02: external roots with an explicit policy | External roots are always refused. |
-| §3: backend dependencies pinned by version and digest | The runner JAR has no entry in `toolchain.lock.json`. |
 | R-SEM-04: lowering into typed temporaries | Expressions stay nested. |
 | R-SEM-05, R-VIP-02: origin for every statement, obligations for contract checks and completeness | Only the obligations of the proof are mapped. |
 | R-VIP-01, §4: a capability ID, a gate and a digest for each rule | One digest covers all rules, and a rule is on when it is in the rules file. |
@@ -469,7 +468,9 @@ These are constants, not settings, except the proof time.
 | Targets in one run | 100 | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
 | Output of a child process | 16 MiB; 1 MiB for the `--version` call of the container program | `TOOL_ERROR` / `RUNNER_FAILED`, or replay `failed`. For `--version`: replay `unavailable`, `wrong_engine` |
 | Output after a child process has ended | Read for 1 more second. Only a process that was not stopped can hold the output open longer. | The output is cut, the run counts as a normal end and nothing marks the missing part |
-| Replay container | 30 seconds, 512 MiB memory, 64 processes | The container is removed by name. Replay `failed`; the status stays `NOT_PROVED` or `INCONCLUSIVE` |
+| Replay container | 30 seconds for the program, counted from the moment the container runs, 512 MiB memory, 64 processes | The container is removed by name. Replay `failed`; the status stays `NOT_PROVED` or `INCONCLUSIVE` |
+| Creating, starting and removing a replay container | 120 seconds for the `run` command in addition to the program's 30, so 150 in all; 120 seconds for `rm` | The client is stopped and the container is removed by name. Replay `failed`. One run of a container takes at most 270 seconds |
+| Other calls of the container program: `--version`, `image inspect`, and `inspect` of a container | 120 seconds each | For `--version`: replay `unavailable`, `wrong_engine`. For `image inspect`: `test_run_failed`. For a container: it is asked again |
 
 **Branch joining.** By default, Silicon follows every path through a series of `if` statements separately. With `--moreJoins=2` it joins them again. Trial with `if (p) { v = v + 1n; }` repeated, a 25-second limit and a true contract:
 
@@ -507,7 +508,7 @@ For the container program only the process group is stopped, because it starts h
 After SIGKILL Viper-TS cannot clean up, so two other rules limit what remains:
 
 *   The runner exits when its standard input closes, which happens when Viper-TS ends. In a trial, Java and Z3 were both gone within 2.5 seconds after their parent was killed.
-*   The replay container runs Node under `timeout` with 40 seconds, 10 seconds longer than the limit in the table. `container.ts` takes the limit as an optional parameter, so that its tests do not depend on how fast the machine starts a container. The commands always use the limit in the table. In a trial with Podman and a shorter limit, the container ended and was removed after its client was killed.
+*   The replay container runs Node under `timeout` with 40 seconds, 10 seconds longer than the program's limit in the table. Code in the container can stop that program; Podman then still ends the container with `--timeout`, 160 seconds after it created it. `container.ts` takes the program's limit and the one for the container program as optional parameters and calculates the other two from them, so that its tests do not depend on how fast the machine starts a container. The commands always use the limits in the table. In a trial with Podman and a shorter limit, the container ended and was removed after its client was killed.
 
 Only the temporary and staging folders, and the group of a program, can then remain.
 
@@ -668,23 +669,25 @@ For TypeScript, each path in the hash starts with the package name. For Java, pa
     "typescript": { "version": "7.1.2", "sha256": "..." },
     "node": { "version": "24.24.0", "sha256": "..." },
     "java": { "version": "21.0.13.1+2", "sha256": "..." },
-    "runner": { "version": "0.1.0", "sha256": "...", "url": "https://..." },
+    "runner": { "version": "0.1.0", "sha256": "..." },
     "z3": { "version": "4.13.3", "sha256": "...", "url": "https://..." } },
   "sources": { "silicon": "<commit>", "silver": "<commit>" },
   "replayImage": "docker.io/library/node@sha256:..." }
 ```
 
-A hash mismatch gives `TOOL_HASH_MISMATCH`. `image inspect <image>` must return exit code 0; otherwise the image is missing and replay is `unavailable`. When the command does not end by itself, the reason is `test_run_failed`. `check-env` also runs the harness once on the module `export function id(x) { return x; }`, a constant in `container.ts`, with the input `7n`. The run must return `7n`. If that fails, for example because SELinux blocks the work folder, replay is `unavailable` too. At startup, the lock file and host configuration are read with strict `JSON.parse` and their schemas only. The duplicate-key check uses the TypeScript package, so it starts after that package has been checked, and applies to project input.
+A hash mismatch gives `TOOL_HASH_MISMATCH`. `image inspect <image>` must return exit code 0; otherwise the image is missing and replay is `unavailable`. When the command does not end by itself within 120 seconds, the reason is `test_run_failed`. `check-env` also runs the harness once on the module `export function id(x) { return x; }`, a constant in `container.ts`, with the input `7n`. The run must return `7n`. If that fails, for example because SELinux blocks the work folder, replay is `unavailable` too. At startup, the lock file and host configuration are read with strict `JSON.parse` and their schemas only. The duplicate-key check uses the TypeScript package, so it starts after that package has been checked, and applies to project input.
 
 #### Runner JAR
 
-A build from the same source can give different bytes, because Silicon stores build details in it. So users and CI download one published JAR. While none is published, CI tests the JAR that it builds (below). For each runner change:
+Two builds from the same source give the same bytes, from any folder and in any time zone. The build writes UTC times, and it stops with another Java version or when the Silicon submodule is changed or on a branch. `toolchain.lock.json` holds the version and SHA-256 of the JAR. No JAR is published, so the entry has no `url` and users build the JAR themselves.
+
+Each change to the JAR needs its new hash in the lock file, in the same pull request. CI builds the runner from source, stops when the hash differs from the one in the lock file, and runs `test:backend`, `test:corpus` and `test:replay` with that JAR, the last with Podman and with Docker.
+
+For a release, once the author decides on one:
 
 1.  The change is committed and tagged `runner-v<version>`.
 2.  A CI workflow builds the JAR from that tag, attaches it as `viper-ts-runner.jar` to a draft GitHub release and publishes a GitHub build attestation, a signed record of the commit that was built. The author approves the release by publishing the draft.
-3.  A second commit writes the JAR's hash and address to the lock file.
-
-CI also builds the runner from source on every change. While no JAR is published, the same job adds the hash of that JAR to the lock file of its own checkout and runs `test:backend`, `test:corpus` and `test:replay` with it, the last with Podman and with Docker. The job fails when the committed lock file already has a `runner` entry, so the step that adds the first published JAR also changes this job. The JAR is not uploaded anywhere.
+3.  A second commit adds the JAR's address to the lock file.
 
 #### Runner
 
@@ -695,7 +698,7 @@ Called as `java -Xss128m -Xmx4g -XX:+ExitOnOutOfMemoryError -XX:-UsePerfData -Dj
 | `outcome` | `success`, `verification_failure`, `input_error`, `timeout`, `out_of_memory` or `internal_error` |
 | `siliconVersion`, `options` | What was run, including `--exhaleMode=1` |
 | `checkedMembers` | Names of methods and functions that Silicon reported as checked, with or without errors |
-| `errors` | For each error: `kind` (Silver's error ID, such as `postcondition.violated`, or `runner.error` for a failure that Silver and Silicon do not describe), `reason` (the ID of Silver's reason, such as `assertion.false`, or `null`), `member`, `start` and `end` (line and column), `message`, and `counterexample` when Silicon gives one (variable names and values as text). `member`, `start` and `end` are `null` when Silver gives none, for example for a timeout. A verification error without a position matches no obligation. |
+| `errors` | For each error: `kind` (Silver's error ID, such as `postcondition.violated`, or `runner.error` for a failure that Silver and Silicon do not describe), `reason` (the ID of Silver's reason, such as `assertion.false`, or `null`), `member`, `start` and `end` (line and column), `message`, `counterexample` when Silicon gives one (variable names and values as text), and `reasonUnknown`, the reason that Z3 gave when it did not prove the check, as text. The runner gives it only for `assertion.false` and `division.by.zero`, because for other kinds Silicon can keep the reason of an earlier check. It does not say whether the claim is false: plainly false claims also get one. No status depends on it. `member`, `start` and `end` are `null` when Silver gives none, for example for a timeout. A verification error without a position matches no obligation. |
 | `elapsedMs` | Run time |
 
 A missing or invalid result file, or one whose `options` are not the ones that were sent (unless the outcome is `internal_error`), is a `TOOL_ERROR`, unless Viper-TS stopped the runner at its time limit, or Java ran out of memory (exit code 3 without a result file, a code that the runner never uses itself).
@@ -715,12 +718,12 @@ run --rm --interactive --pull=never --name=viper-ts-<uuid> --network=none
   --read-only --read-only-tmpfs=false --cap-drop=ALL
   --security-opt=no-new-privileges --ipc=none --user=65534:65534 --memory=512m
   --memory-swap=512m --pids-limit=64 --log-driver=none
-  --timeout=40 --no-hosts
+  --timeout=160 --no-hosts
   --mount=type=bind,src=<work folder>,dst=/work,readonly --workdir=/work
   --entrypoint=timeout <image> --signal=KILL 40 node /work/harness.mjs
 ```
 
-The work folder holds only the harness, the compiled module and a `package.json` with `"type": "module"`. Its files are readable by every user. The input file is sent through standard input. `--timeout` is enforced from outside the container. In a trial, code in the container used Perl and `ptrace` to stop the `timeout` program inside, and the container kept running after Viper-TS and the Podman client had been killed. Docker has no such option, so there this remains possible when Viper-TS is killed at that moment; the limits on memory, processes and network still hold. `--no-hosts` keeps the host's `/etc/hosts` out. Docker can copy proxy addresses, which may contain a password, from the user's `~/.docker/config.json` into every new container. So for Docker the arguments also set `HTTP_PROXY`, `HTTPS_PROXY`, `FTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, each also in lower case, to an empty value with `--env`. The container can still read the addresses of the DNS servers and some host paths in `/proc/self/mountinfo`, but without a network it cannot send them anywhere. After the time limit, `rm --force --time=0 <name>` removes the container (`rm --force <name>` for Docker). `--ipc=none` removes `/dev/shm`, which Docker may otherwise leave writable. In a trial with Podman 5.4.2 and this image, network access failed, no mounted or common folder was writable except `/dev/mqueue`, which is private to the container and ends with it, new processes were refused at the limit, and stopping the Podman client alone did not stop Node. Docker was not tried. If the arguments do not pass `container.test.ts` with Docker, Docker is left out of M1 and `check-env` refuses it.
+The work folder holds only the harness, the compiled module and a `package.json` with `"type": "module"`. Its files are readable by every user. The input file is sent through standard input. `--timeout` is enforced from outside the container. In a trial, code in the container used Perl and `ptrace` to stop the `timeout` program inside, and the container kept running after Viper-TS and the Podman client had been killed. Docker has no such option, so there this remains possible when Viper-TS is killed at that moment; the limits on memory, processes and network still hold. `--no-hosts` keeps the host's `/etc/hosts` out. Docker can copy proxy addresses, which may contain a password, from the user's `~/.docker/config.json` into every new container. So for Docker the arguments also set `HTTP_PROXY`, `HTTPS_PROXY`, `FTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, each also in lower case, to an empty value with `--env`. The container can still read the addresses of the DNS servers and some host paths in `/proc/self/mountinfo`, but without a network it cannot send them anywhere. A busy computer can need longer than 30 seconds to create and start a container, so the program's time is not measured on the `run` command. While that command runs, Viper-TS asks once a second with `inspect --type=container --format={{.State.Status}} <name>`, and 30 seconds after the first answer `running` it removes the container. The answer comes from the container program, so code in the container can neither delay nor extend its time by what it prints. So when the container runs within the 120 seconds for its creation and start, the program gets at least 30 seconds, and more by as long as the answer took, up to the 40 seconds of the `timeout` program inside the container. Code that stops that program is ended by the removal, or at the latest at the limit of 150 seconds on the `run` command, after which the container is removed. Podman counts `--timeout` from the moment it creates the container, not from the start of the program, so this limit has to cover the start too: it is 160 seconds, 10 more than the limit on the `run` command, and matters only when Viper-TS can no longer end the container itself. In a trial with Podman 5.4.2 and `--timeout=40`, a start that was delayed by 45 seconds lost the result. After any of these limits, `rm --force --time=0 <name>` removes the container (`rm --force <name>` for Docker). `--ipc=none` removes `/dev/shm`, which Docker may otherwise leave writable. In a trial with Podman 5.4.2 and this image, network access failed, no mounted or common folder was writable except `/dev/mqueue`, which is private to the container and ends with it, new processes were refused at the limit, and stopping the Podman client alone did not stop Node. Docker was not tried. If the arguments do not pass `container.test.ts` with Docker, Docker is left out of M1 and `check-env` refuses it.
 
 #### Witness file
 

@@ -37,7 +37,8 @@ export interface LockFile {
     typescript: Pin;
     node: Pin;
     java: Pin;
-    runner?: Pin & { url: string };
+    // No address while nothing is published.
+    runner?: Pin & { url?: string };
     z3: Pin & { url: string };
   };
   sources: { silicon: string; silver: string };
@@ -379,7 +380,8 @@ export async function checkContainerEngine(
       args: ["--version"],
       cwd: "/",
       env,
-      timeoutMs: 30_000,
+      // As long as the other calls of the engine in container.ts: a busy computer is slow to start it.
+      timeoutMs: 120_000,
       maxOutputBytes: MAX_BYTES,
       // The first call of Podman can start a helper that later calls need.
       contain: "group",

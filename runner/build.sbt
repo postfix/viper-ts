@@ -3,6 +3,12 @@ lazy val silicon = ProjectRef(file("silicon"), "silicon")
 
 ThisBuild / scalaVersion := "2.13.18"
 
+// toolchain.lock.json pins the SHA-256 of the JAR, so a build must not depend on the computer or the checkout.
+// sbt-assembly stores each fixed entry time shifted by the time zone of the build.
+val utcTimes = java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"))
+// Another Java version compiles some classes to other bytes.
+val jarJava = "21.0.13.1"
+
 lazy val runner = (project in file("."))
   .dependsOn(silicon)
   .settings(
@@ -37,6 +43,19 @@ lazy val runner = (project in file("."))
       IO.copy(copies)
       copies.map(_._2)
     }.taskValue,
+    // Another Java or another state of the Silicon checkout would give another JAR than the pinned one.
+    assembly := assembly.dependsOn(Def.task {
+      val java = sys.props("java.version")
+      if (java != jarJava) sys.error(s"the runner JAR is built with Java $jarJava only, not with $java")
+      // Silicon writes the commit and branch of its checkout into the JAR.
+      val lock = IO.read(baseDirectory.value.getParentFile / "toolchain.lock.json")
+      val commit = "\"silicon\": \"([0-9a-f]{8})".r.findFirstMatchIn(lock).map(_.group(1))
+        .getOrElse(sys.error("toolchain.lock.json: no silicon commit"))
+      val info = (silicon / Compile / buildInfo).value.map(IO.read(_)).mkString
+      for (line <- Seq(s"""gitRevision: String = "$commit"""", """gitBranch: String = "(detached)""""))
+        if (!info.contains(line)) sys.error(
+          s"runner/silicon must be an unchanged, detached checkout of $commit (its BuildInfo lacks: $line)")
+    }).value,
     assembly / mainClass := Some("viperts.runner.Main"),
     assembly / assemblyJarName := "viper-ts-runner.jar",
     // Silicon needs the deep stack; MainTest needs the test classpath in java.class.path.
