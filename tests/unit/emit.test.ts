@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { RunnerError } from '../../src/backend/runner.ts';
 import type { Obligation, ViperPosition } from '../../src/evidence/receipt.ts';
-import { emitPrecondition, emitProgram } from '../../src/silver/emit.ts';
+import { emitPrecondition, emitProgram, numberLiteral } from '../../src/silver/emit.ts';
 import { judgeProof, preconditionErrors } from '../../src/silver/obligations.ts';
 import { EXAMPLES, SOURCE } from './fixtures/examples.ts';
 import { clauseSpan, lower } from './fixtures/lowered.ts';
@@ -13,6 +13,7 @@ const examples = lower(SOURCE, EXAMPLES);
 const example = async (name: string) => (await examples).find((fn) => fn.name === name)!;
 
 const semantics = readFileSync(new URL('../../semantics/bigint.vpr', import.meta.url), 'utf8');
+const prelude = readFileSync(new URL('../../semantics/number.vpr', import.meta.url), 'utf8');
 const helper = (name: string) => new RegExp(`^function ${name}\\([^]*?^}\\n`, 'm').exec(semantics)![0];
 
 // The text of the program at a position.
@@ -139,7 +140,11 @@ method m_guarded(v0_a: Int, v1_b: Int)
 
 test('no program has a construct with which Silicon could report a false success', LIMIT, async () => {
   for (const fn of await examples) {
-    for (const [{ text, members }, method] of [[emitProgram(fn), true], [emitPrecondition(fn), false]] as const) {
+    for (const [program, method] of [[emitProgram(fn), true], [emitPrecondition(fn), false]] as const) {
+      // The one domain text that a program can hold is semantics/number.vpr, unchanged and at its start.
+      const { members, usesNumber } = program;
+      const text = usesNumber ? program.text.slice(prelude.length + 1) : program.text;
+      assert.equal(program.text, usesNumber ? `${prelude}\n${text}` : text, fn.name);
       // Whole words: `v0_inhale` and `m_assume` are names.
       assert.doesNotMatch(text, /\b(assume|inhale|exhale|domain|axiom|predicate|field|acc|while|new)\b/, fn.name);
       assert.equal(text.match(/\bassert\b/g)?.length ?? 0, method ? 0 : 1, fn.name);
@@ -293,4 +298,132 @@ test('the position of a clause is the one that Silicon gives, without the bracke
   const found = obligations.filter((o) => o.kind === 'postcondition')
     .sort((a, b) => a.viperSpan.startLine - b.viperSpan.startLine);
   assert.deepEqual(found.map((o) => at(text, o.viperSpan)), MEASURED.map(([, position]) => position));
+});
+
+test('the number program of the design, with the prelude in front of it', LIMIT, async () => {
+  const [fn] = await lower('export function abs(x: number): number { return x < 0 ? -x : x; }',
+    [{ symbol: 'abs', ensures: ['x !== x || result >= 0'] }]);
+  const { text, members, usesNumber } = emitProgram(fn!);
+  assert.equal(text, `${prelude}
+method m_abs(v0_x: JSNumber) returns (r_result: JSNumber)
+  ensures ((!js_num_eq(v0_x, v0_x)) || js_num_geq(r_result, js_num(js_bits64(0))))
+{
+  r_result := (js_num_lt(v0_x, js_num(js_bits64(0))) ? js_num_neg(v0_x) : v0_x)
+  goto l_end
+  label l_end
+}
+`);
+  assert.deepEqual([members, usesNumber], [['m_abs'], true]);
+});
+
+test('the prelude is there exactly when the program has a number, for each of the two programs', LIMIT, async () => {
+  const uses = async (name: string) => {
+    const programs = [emitProgram(await example(name)), emitPrecondition(await example(name))];
+    for (const { text, members, usesNumber } of programs) {
+      assert.equal(text.startsWith(`${prelude}\n`), usesNumber, name);
+      // Domain functions are not members: Silicon does not report them as checked.
+      assert.ok(members.every((member) => !member.startsWith('js_num') && member !== 'js_bits64'), name);
+    }
+    return programs.map((program) => program.usesNumber);
+  };
+  assert.deepEqual(await uses('abs'), [false, false]);
+  assert.deepEqual(await uses('numberAbs'), [true, true]);
+  // A number only in the body: the precondition program has none.
+  assert.deepEqual(await uses('numberLocal'), [true, false]);
+  // A number only in a precondition, between two literals.
+  assert.deepEqual(await uses('numberClause'), [true, true]);
+  // A number only in the result and in ensures.
+  const [fn] = await lower('function f(x: bigint): number { return 1; }', [{ symbol: 'f', ensures: ['result === 1'] }]);
+  assert.deepEqual([emitProgram(fn!).usesNumber, emitPrecondition(fn!).usesNumber], [true, false]);
+  // The prelude, then the division helpers, then the method.
+  assert.ok(emitProgram(await example('numberMixed')).text.startsWith(`${prelude}\n${helper('js_bigint_div')}\nmethod `));
+});
+
+test('the statements of a number function', LIMIT, async () => {
+  assert.equal(emitProgram(await example('numberStatements')).text.slice(prelude.length + 1),
+    `method m_numberStatements(v0_a: JSNumber, v1_b: JSNumber, v2_p: Bool) returns (r_result: JSNumber)
+  requires (js_num_eq(v0_a, v0_a) && js_num_lt(v1_b, js_num(js_bits64(9218868437227405312))))
+  ensures (js_num_eq(r_result, r_result) || (!js_num_eq(r_result, r_result)))
+{
+  var c0_a: JSNumber
+  var v3_r: JSNumber
+  var v4_r: JSNumber
+  c0_a := v0_a
+  v3_r := js_num_add(c0_a, v1_b)
+  v4_r := js_num_sub(c0_a, v1_b)
+  v4_r := js_num_mul(v4_r, js_num(js_bits64(4611686018427387904)))
+  v3_r := js_num_div(v3_r, c0_a)
+  if (js_num_leq(c0_a, v1_b)) {
+    r_result := v3_r
+    goto l_end
+  } else {
+    if ((js_num_gt(c0_a, v1_b) && js_num_geq(c0_a, js_num(js_bits64(4607182418800017408))))) {
+      r_result := js_num(js_bits64(4602678819172646912))
+      goto l_end
+    }
+  }
+  if ((js_num_eq(c0_a, v1_b) || (!js_num_eq(c0_a, v1_b)))) {
+    c0_a := (v2_p ? js_num_neg(c0_a) : v1_b)
+  }
+  r_result := c0_a
+  goto l_end
+  label l_end
+}
+`);
+});
+
+test('Viper compares no numbers with == or !=', LIMIT, async () => {
+  for (const fn of await examples) {
+    for (const { text, usesNumber } of [emitProgram(fn), emitPrecondition(fn)]) {
+      if (!usesNumber) continue;
+      // Each number expression becomes N and each comparison of two numbers B, from the inside out.
+      const names = new Set([...text.matchAll(/(\w+): JSNumber/g)].map((found) => found[1]!));
+      let left = text.slice(prelude.length)
+        .replace(/\b\w+\b/g, (word) => (names.has(word) ? 'N' : word))
+        .replace(/js_num\(js_bits64\(\d+\)\)/g, 'N');
+      for (let before = ''; before !== left;) {
+        before = left;
+        left = left.replace(/js_num_(neg|add|sub|mul|div)\(N(, N)?\)/g, 'N').replace(/js_num_(eq|lt|leq|gt|geq)\(N, N\)/g, 'B');
+      }
+      // Both operands of == and != have one type, so the left one is enough. A conditional ends `N)`.
+      assert.doesNotMatch(left, /\bN\)* [!=]=/, fn.name);
+    }
+  }
+});
+
+test('dividing numbers gives no obligation', LIMIT, async () => {
+  const listed = emitProgram(await example('numberMixed')).obligations.map((o) => `${o.id} ${o.clauseId ?? '-'}`);
+  assert.deepEqual(listed, ['postcondition:0 ensures[0]', 'source_division:0 -']);
+  const [fn] = await lower('function f(x: number): number { return 1 / x; }',
+    [{ symbol: 'f', requires: ['1 / x > 0'], ensures: ['result === 1 / x'] }]);
+  assert.deepEqual(emitProgram(fn!).obligations.map((o) => o.kind), ['postcondition']);
+});
+
+// The positions of number forms: every one starts where its own text starts.
+const NUMBER_MEASURED: [string, string][] = [
+  ['x < y', 'js_num_lt(v0_x, v1_y)'],
+  ['-x < y', 'js_num_lt(js_num_neg(v0_x), v1_y)'],
+  ['result !== x', '!js_num_eq(r_result, v0_x)'],
+  ['!(x !== y)', '!(!js_num_eq(v0_x, v1_y))'],
+  ['(x !== y) === p', '(!js_num_eq(v0_x, v1_y)) == v5_p'],
+  ['(x < y) && p', 'js_num_lt(v0_x, v1_y) && v5_p'],
+  ['p || (x !== y)', 'v5_p || (!js_num_eq(v0_x, v1_y))'],
+  ['((x !== y) && p) || (x > z)', '((!js_num_eq(v0_x, v1_y)) && v5_p) || js_num_gt(v0_x, v2_z)'],
+  ['(x !== y) ? p : (y <= z)', '(!js_num_eq(v0_x, v1_y)) ? v5_p : js_num_leq(v1_y, v2_z)'],
+  ['(p ? x : y) < z', 'js_num_lt((v5_p ? v0_x : v1_y), v2_z)'],
+];
+
+test('the position of a number clause', LIMIT, async () => {
+  const source = 'function f(x: number, y: number, z: number, a: number, b: number, p: boolean): number { return x; }';
+  const [fn] = await lower(source, [{ symbol: 'f', ensures: NUMBER_MEASURED.map(([clause]) => clause) }]);
+  const { text, obligations } = emitProgram(fn!);
+  const found = [...obligations].sort((a, b) => a.viperSpan.startLine - b.viperSpan.startLine);
+  assert.deepEqual(found.map((o) => at(text, o.viperSpan)), NUMBER_MEASURED.map(([, position]) => position));
+});
+
+test('the argument of js_bits64 is 64 bits', () => {
+  assert.equal(numberLiteral(0n), '0');
+  assert.equal(numberLiteral(2n ** 64n - 1n), '18446744073709551615');
+  assert.throws(() => numberLiteral(-1n), TypeError);
+  assert.throws(() => numberLiteral(2n ** 64n), TypeError);
 });
