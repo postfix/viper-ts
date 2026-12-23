@@ -26,7 +26,7 @@ export interface Clause { id: string; text: string }
 
 export interface Claim {
   kind: "functional" | "safety-only";
-  profile: "m1";
+  profile: "m1" | "m2";
   features: string[];
   inputDomain: { name: string; type: ValueType }[];
   assumptions: ["typed-callers", "termination-not-proved", "resource-limits-not-modeled", "trusted-tools"];

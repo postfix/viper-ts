@@ -405,7 +405,7 @@ export interface CheckEnvOptions {
 export type CheckEnvReport =
   | {
       ready: boolean;
-      profile: "m1";
+      profile: "m2";
       replay: "available" | "unavailable";
       replayReason?: ReplayReason;
       tools: Omit<ToolState, "path">[];
@@ -439,7 +439,7 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
       exitCode: ready ? 0 : 3,
       report: {
         ready,
-        profile: "m1",
+        profile: "m2",
         ...(reason === undefined ? { replay: "available" } : { replay: "unavailable", replayReason: reason }),
         tools: tools.map(({ path: _, ...tool }) => tool),
       },

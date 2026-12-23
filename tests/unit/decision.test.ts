@@ -201,6 +201,14 @@ test("row 3: a violation found by replay", () => {
   is(decide(facts({ main: main("out_of_memory"), replay: divided })), "VIOLATION", "RUNTIME_ERROR");
 });
 
+test("a returned number that breaks a clause is a violation", () => {
+  const nan = { type: "number", value: "7ff8000000000000" } as const;
+  const replay: Replay = { ...broke, witness: [nan], concreteOutcome: { returned: nan } };
+  const failed = main("verification_failure", [rejected]);
+  is(decide(facts({ main: failed, replay })), "VIOLATION", "POSTCONDITION_VIOLATED");
+  is(decide(facts({ main: main("timeout"), replay })), "VIOLATION", "POSTCONDITION_VIOLATED");
+});
+
 test("an incomplete or contradictory violation is inconsistent", () => {
   const failed = main("verification_failure", [rejected]);
   for (const replay of [
@@ -359,7 +367,7 @@ test("every decision can be written to a receipt", () => {
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: sha, utf16Span: { start: 0, end: 1 }, byteSpan: { start: 0, end: 1 } },
         status, reasonCode, diagnostics, obligations,
         claim: {
-          kind: "functional", profile: "m1", features: given.rules, inputDomain: [{ name: "x", type: "bigint" }],
+          kind: "functional", profile: "m2", features: given.rules, inputDomain: [{ name: "x", type: "bigint" }],
           assumptions: ["typed-callers", "termination-not-proved", "resource-limits-not-modeled", "trusted-tools"],
           preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: [],
         },

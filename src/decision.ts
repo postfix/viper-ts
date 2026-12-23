@@ -5,6 +5,7 @@ import { isDivisionByZero } from "./evaluate.ts";
 import { exitCode, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type Status } from "./evidence/receipt.ts";
 import { judgeProof, preconditionErrors } from "./silver/obligations.ts";
 import { withoutFolders } from "./terminal.ts";
+import { VALUE_TYPES } from "./values.ts";
 
 const STATUSES: Record<ReasonCode, Status> = {
   RUNTIME_ERROR: "VIOLATION", POSTCONDITION_VIOLATED: "VIOLATION",
@@ -178,7 +179,7 @@ export function decide(facts: Facts): Decision {
     if (complete && "threw" in concreteOutcome && isDivisionByZero(concreteOutcome.threw) && clauseId === null) {
       return end("RUNTIME_ERROR");
     }
-    if (complete && "returned" in concreteOutcome && ["bigint", "boolean"].includes(concreteOutcome.returned?.type) &&
+    if (complete && "returned" in concreteOutcome && VALUE_TYPES.includes(concreteOutcome.returned?.type) &&
       facts.postconditions.includes(clauseId!)) return end("POSTCONDITION_VIOLATED");
     return disagree("The replayed violation is incomplete or contradicts the proof");
   }
