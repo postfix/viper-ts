@@ -9,7 +9,7 @@ logback-LICENSE.txt                   https://raw.githubusercontent.com/qos-ch/l
 slf4j-LICENSE.txt                     https://raw.githubusercontent.com/qos-ch/slf4j/v_1.7.30/LICENSE.txt
 z3-LICENSE.txt                        https://raw.githubusercontent.com/Z3Prover/z3/z3-4.16.0/LICENSE.txt
 fastparse-LICENSE.txt                 https://raw.githubusercontent.com/com-lihaoyi/fastparse/master/LICENSE (the 2.2.2 tag has no license file)
-sourcecode-LICENSE.txt                https://raw.githubusercontent.com/com-lihaoyi/sourcecode/master/LICENSE (the 0.1.7 tag has no license file)
+sourcecode-LICENSE.txt                https://raw.githubusercontent.com/com-lihaoyi/sourcecode/v0.1.7/LICENSE
 geny-LICENSE.txt                      https://raw.githubusercontent.com/com-lihaoyi/geny/0.5.1/LICENSE
 requests-LICENSE.txt                  https://raw.githubusercontent.com/com-lihaoyi/requests-scala/0.3.0/LICENSE
 upickle-LICENSE.txt                   https://raw.githubusercontent.com/com-lihaoyi/upickle/1.0.0/LICENSE
@@ -23,3 +23,4 @@ commons-pool2-NOTICE.txt              META-INF/NOTICE.txt in commons-pool2-2.9.0
 scala-parser-combinators-NOTICE.txt   https://raw.githubusercontent.com/scala/scala-parser-combinators/v1.1.2/NOTICE
 scala-collection-compat-NOTICE.txt    https://raw.githubusercontent.com/scala/scala-collection-compat/v2.1.4/NOTICE
 scalatest-NOTICE.txt                  https://raw.githubusercontent.com/scalatest/scalatest/release-3.1.2/NOTICE
+embedded-code-NOTICE.txt              written for Viper-TS; its sources are named in the file
