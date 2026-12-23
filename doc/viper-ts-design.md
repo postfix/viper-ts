@@ -650,7 +650,7 @@ A build from the same source can give different bytes, because Silicon stores bu
 2.  A CI workflow builds the JAR from that tag, attaches it as `viper-ts-runner.jar` to a draft GitHub release and publishes a GitHub build attestation, a signed record of the commit that was built. The author approves the release by publishing the draft.
 3.  A second commit writes the JAR's hash and address to the lock file.
 
-CI also builds the runner from source on every change. While no JAR is published, the same job adds the hash of that JAR to the lock file of its own checkout and runs `test:backend`, `test:corpus` and `test:replay` with it, the last with Podman and with Docker. The JAR is not uploaded anywhere.
+CI also builds the runner from source on every change. While no JAR is published, the same job adds the hash of that JAR to the lock file of its own checkout and runs `test:backend`, `test:corpus` and `test:replay` with it, the last with Podman and with Docker. The job fails when the committed lock file already has a `runner` entry, so the step that adds the first published JAR also changes this job. The JAR is not uploaded anywhere.
 
 #### Runner
 
@@ -905,7 +905,7 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | `.gitmodules` | Create | Registers the Silicon submodule at `runner/silicon`. |
 | `runner/silicon` | Create | The submodule itself, at the commit under "Fixed choices". Its own Silver submodule must be initialized too. |
 | `.gitignore` | Modify | Adds `node_modules/`, `dist/`, `target/` and `.bsp/`. |
-| `.github/workflows/ci.yml` | Create | On Linux x64: downloads the pinned tools and runs the test scripts. Each script is added in the step that creates its first test, because `node --test` fails when it finds no file. A second job builds the runner from source, runs `sbt test` with the pinned Z3, named by `Z3_EXE` (the tests that need Z3 fail without it), and, while no JAR is published, runs the tests that need the JAR with the one that it built. Checkouts with submodules fetch the full history: Git cannot fetch an older SHA-1 submodule commit by name into this SHA-256 repository. |
+| `.github/workflows/ci.yml` | Create | On Linux x64: downloads the pinned tools and runs the test scripts. Each script is added in the step that creates its first test, because a pattern that matches no file runs no test and still passes. A second job builds the runner from source, runs `sbt test` with the pinned Z3, named by `Z3_EXE` (the tests that need Z3 fail without it), and, while no JAR is published, runs the tests that need the JAR with the one that it built. Checkouts with submodules fetch the full history: Git cannot fetch an older SHA-1 submodule commit by name into this SHA-256 repository. |
 | `.github/workflows/runner-release.yml` | Create | Builds, attests and publishes the runner JAR from a tag, as described under "Runner JAR". |
 | `NOTICE` | Create | Lists adapted Gobra files, their source commit and the MPL-2.0 license. |
 

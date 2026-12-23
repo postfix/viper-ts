@@ -50,3 +50,34 @@ test("install-tools fails when the runner JAR is missing or has other bytes", (t
     assert.equal(existsSync(config), false, String(built));
   }
 });
+
+// The step of ci.yml that pins the built JAR, run on a copy of a lock file.
+function addHash(t: TestContext, lock: object) {
+  const workflow = readFileSync(fileURLToPath(new URL("../../.github/workflows/ci.yml", import.meta.url)), "utf8");
+  const step = /- name: Add the hash of the built JAR to the lock file\n +run: \|\n((?: {10}.*\n)+)/.exec(workflow);
+  assert.ok(step, "ci.yml has no such step");
+  const dir = mkdtempSync(join(tmpdir(), "viper-ts-lock-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "runner/target/scala-2.13"), { recursive: true });
+  writeFileSync(join(dir, "runner/target/scala-2.13/viper-ts-runner.jar"), "built");
+  writeFileSync(join(dir, "toolchain.lock.json"), JSON.stringify(lock));
+  // The options that GitHub gives a `run` step.
+  const { status, stderr } = spawnSync("bash", ["-e", "-c", step[1]!], {
+    cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, RUNNER_TEMP: dir },
+  });
+  return { status, stderr, lock: JSON.parse(readFileSync(join(dir, "toolchain.lock.json"), "utf8")) };
+}
+
+test("ci.yml adds the hash of the built JAR to a lock file without a runner entry", (t) => {
+  const { status, stderr, lock } = addHash(t, { tools: {} });
+  assert.equal(status, 0, stderr);
+  assert.equal(lock.tools.runner.sha256, sha("built"));
+});
+
+test("ci.yml fails when the committed lock file already has a runner entry", (t) => {
+  const committed = { tools: { runner: { version: "1", sha256: sha("published"), url: "https://localhost/jar" } } };
+  const { status, stderr, lock } = addHash(t, committed);
+  assert.notEqual(status, 0);
+  assert.match(stderr, /already has a runner entry/);
+  assert.deepEqual(lock, committed);
+});

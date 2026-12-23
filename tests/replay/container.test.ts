@@ -350,7 +350,7 @@ describe("replay container", { concurrency: 2 }, () => {
     const yama = "/proc/sys/kernel/yama/ptrace_scope";
     const scope = existsSync(yama) ? readFileSync(yama, "utf8").trim() : "0";
     if (scope !== "0") {
-      return t.skip(`ptrace is not allowed here: ${yama} is ${scope}. Ubuntu sets 1, so CI on Ubuntu skips this test`);
+      return t.skip(`ptrace is not allowed here: ${yama} is ${scope}. Ubuntu sets 1; CI sets 0`);
     }
     const folder = newFolder();
     const child = client(folder, 120_000, engine, ["stop", "stop"]);
