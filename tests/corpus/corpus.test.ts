@@ -148,9 +148,8 @@ describe("harness", { concurrency: true }, () => {
   });
 
   test("refuses a manifest with too few cases, or too few with floating-point", () => {
-    const gone = manifest.cases.find((c) => c.group === "true")!.id;
-    const fewer = { ...manifest, cases: manifest.cases.filter((c) => c.id !== gone) };
-    assert.match(checkManifest(fewer, rules, folders.filter((id) => id !== gone)).join("\n"), /Only 99 cases/);
+    const fewer = { ...manifest, cases: manifest.cases.slice(0, 99) };
+    assert.match(checkManifest(fewer, rules, fewer.cases.map((c) => c.id)).join("\n"), /Only 99 cases/);
     const keep = (cases: CorpusCase[]): Manifest => {
       const ids = new Set(cases.map((c) => c.id));
       return { ...manifest, cases: manifest.cases.map((c) => (ids.has(c.id) ? c : { ...c, categories: undefined })) };
@@ -181,6 +180,19 @@ describe("harness", { concurrency: true }, () => {
 
 test("the manifest has every case, and each rule has its cases", () => {
   assert.deepEqual(checkManifest(manifest, rules, folders), []);
+});
+
+test("test262.json and the t262- cases name each other", () => {
+  const { commit, files } = JSON.parse(read("corpus/test262.json").toString());
+  for (const { file, cases, reason } of files) assert.ok((cases === undefined) !== (reason === undefined), file);
+  const listed = [...new Set<string>(files.flatMap((f: { cases?: string[] }) => f.cases ?? []))].sort();
+  const adapted = manifest.cases.map((c) => c.id).filter((id) => id.startsWith("t262-")).sort();
+  assert.deepEqual(listed, adapted);
+  // Each adapted source keeps where it comes from and the copyright notice that the license asks for.
+  for (const id of adapted) {
+    const source = read(`corpus/cases/${id}/src.ts`).toString();
+    assert.ok(source.includes(commit) && /^\/\/ Copyright .*All rights reserved/m.test(source), id);
+  }
 });
 
 // Two cases at a time, so that at most two provers run.
