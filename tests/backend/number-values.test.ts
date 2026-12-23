@@ -12,7 +12,7 @@ import { numberBits, nextHigher } from '../../src/values.ts';
 import { lower, type Example } from '../unit/fixtures/lowered.ts';
 import { exact, other, VALUES, written } from './fixtures/numbers.ts';
 import { run, together } from './fixtures/together.ts';
-import { hostTools, temporaryFolder } from './helpers/tools.ts';
+import { hostTools, script, temporaryFolder } from './helpers/tools.ts';
 
 interface Rule { id: string; syntax: string | null; signatures: { operands: string[]; result: string }[] }
 const { rules } = JSON.parse(readFileSync(new URL('../../semantics/rules.json', import.meta.url), 'utf8')) as { rules: Rule[] };
@@ -76,7 +76,7 @@ const lowerAll = (examples: Example[]) => lower(examples.map((e) => empty(e.symb
 /** Runs the methods in one program and gives the methods of which Silicon rejected a clause. */
 async function rejected(name: string, programs: FunctionIr[]): Promise<{ got: RunnerRun; members: string[] }> {
   const { text, obligations } = together(programs);
-  const got = await run(folder, name, text, true);
+  const got = await run(folder, name, text);
   assert.ok(got.outcome === 'success' || got.outcome === 'verification_failure', why(got));
   const judged = judgeProof(obligations, got);
   assert.deepEqual(judged.unmatched, [], why(got));
@@ -216,20 +216,44 @@ const CONTRACTS: [boolean, string, string, string, Omit<Example, 'symbol'>][] = 
   [false, 'subtract_self', x, 'return x - x;', { requires: ['x === x'], ensures: ['result === 0'] }],
 ];
 
+// The runner gives every program the solver option, so this stand-in for Java takes it out of the
+// configuration again and starts Java. The runner compares the options in the result with the ones it
+// sent, so the result gets the option back, but only if Silicon ran with exactly the others.
+function javaWithoutOption(javaPath: string): string {
+  return script(folder, 'java-without-option', `const fs = require("node:fs");
+const args = process.argv.slice(2);
+const file = (flag) => args[args.indexOf(flag) + 1];
+const read = (flag) => JSON.parse(fs.readFileSync(file(flag), "utf8"));
+const config = read("--config");
+const option = config.siliconOptions.pop();
+if (option !== "--proverConfigArgs=smt.relevancy=0") process.exit(9);
+fs.writeFileSync(file("--config"), JSON.stringify(config));
+const { status } = require("node:child_process").spawnSync(${JSON.stringify(javaPath)}, args, { stdio: "inherit" });
+if (fs.existsSync(file("--output"))) {
+  const result = read("--output");
+  if (JSON.stringify(result.options) === JSON.stringify(config.siliconOptions)) result.options.push(option);
+  else if (result.outcome !== "internal_error") process.exit(9);
+  fs.writeFileSync(file("--output"), JSON.stringify(result));
+}
+process.exit(status ?? 1);`);
+}
+
 test('twelve contracts give the same results with and without the solver option', { timeout: 2_400_000 }, async () => {
   const programs = await lower(
     CONTRACTS.map(([, name, signature, body]) => `export function ${name}${signature} { ${body} }`).join('\n'),
     CONTRACTS.map(([, symbol, , , contract]) => ({ symbol, ...contract })),
   );
+  const tools = hostTools();
+  const without = { ...tools, javaPath: javaWithoutOption(tools.javaPath) };
   const decided = new Set<boolean>();
   for (const [i, fn] of programs.entries()) {
     const [holds, name] = CONTRACTS[i]!;
-    const { text, obligations, usesNumber } = emitProgram(fn);
-    assert.ok(usesNumber, name);
+    const { text, obligations } = emitProgram(fn);
+    assert.match(text, /^domain JSNumber /m, name);
     const programPath = join(folder, `option_${name}.vpr`);
     writeFileSync(programPath, text);
     for (const option of [true, false]) {
-      const got = await runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 60_000, usesNumber: option });
+      const got = await runRunner({ ...(option ? tools : without), programPath, workDir: folder, timeoutMs: 60_000 });
       const at = `${name}, ${option ? 'with' : 'without'} the option: ${why(got)}`;
       if (!option && got.outcome === 'timeout') continue;
       assert.equal(got.outcome, holds ? 'success' : 'verification_failure', at);

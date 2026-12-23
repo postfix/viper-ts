@@ -14,8 +14,6 @@ export interface Program {
   text: string;
   /** Every method and function in the program. */
   members: string[];
-  /** The program contains the type number. */
-  usesNumber: boolean;
 }
 
 const semantics = readFileSync(new URL('../../semantics/bigint.vpr', import.meta.url), 'utf8');
@@ -163,7 +161,7 @@ class Writer {
     const prefix = (this.usesNumber ? `${PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('');
     const members = [...used.map(([name]) => name), method];
     // Domain functions are not members: Silicon does not report them as checked.
-    return { text: prefix + this.text, members, usesNumber: this.usesNumber, offset: prefix.length };
+    return { text: prefix + this.text, members, offset: prefix.length };
   }
 }
 
@@ -211,10 +209,10 @@ export function emitProgram(fn: FunctionIr): Program & { obligations: Obligation
   out.statements(fn.body, '  ');
   out.write('  label l_end\n}\n');
 
-  const { text, members, usesNumber, offset } = out.program(`m_${plain(fn.name)}`);
+  const { text, members, offset } = out.program(`m_${plain(fn.name)}`);
   const position = positions(text);
   const sites = out.marks.map(({ start, end, ...site }) => ({ ...site, viperSpan: position(offset + start, offset + end) }));
-  return { text, members, usesNumber, obligations: listObligations(sites) };
+  return { text, members, obligations: listObligations(sites) };
 }
 
 /** Silicon proves it exactly when no input satisfies the preconditions. */
@@ -223,6 +221,6 @@ export function emitPrecondition(fn: FunctionIr): Program {
   out.write(header(out, fn));
   requires(out, fn);
   out.write('\n{\n  assert false\n}\n');
-  const { text, members, usesNumber } = out.program(`m_${plain(fn.name)}`);
-  return { text, members, usesNumber };
+  const { text, members } = out.program(`m_${plain(fn.name)}`);
+  return { text, members };
 }

@@ -21,7 +21,7 @@ export interface Together {
 /** `edit` changes the text of each method, for a test with a fault. */
 export function together(programs: FunctionIr[], edit = (method: string, _fn: FunctionIr) => method): Together {
   const emitted = programs.map(emitProgram);
-  let text = `${emitted.some((program) => program.usesNumber) ? `${prelude}\n` : ''}${semantics}\n`;
+  let text = `${emitted.some((program) => program.text.startsWith(prelude)) ? `${prelude}\n` : ''}${semantics}\n`;
   const obligations: Together['obligations'] = [];
   for (const [i, fn] of programs.entries()) {
     const program = emitted[i]!;
@@ -38,9 +38,8 @@ export function together(programs: FunctionIr[], edit = (method: string, _fn: Fu
   return { text, obligations };
 }
 
-/** `usesNumber` gives the run the option of a number program. */
-export async function run(folder: string, name: string, text: string, usesNumber = false): Promise<RunnerRun> {
+export async function run(folder: string, name: string, text: string): Promise<RunnerRun> {
   const programPath = join(folder, `${name}.vpr`);
   writeFileSync(programPath, text);
-  return runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 600_000, usesNumber });
+  return runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 600_000 });
 }

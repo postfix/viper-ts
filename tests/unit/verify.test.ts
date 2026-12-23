@@ -402,33 +402,6 @@ function withEngine(t: TestContext, targets: Target[] = [{ ensures: ["result > 0
   return s;
 }
 
-// The option of number belongs to the program that runs, not to the target: the precondition program of
-// `mixed` holds no number although its main program does.
-test("the runner gets usesNumber of each program that it runs", LIMIT, async (t) => {
-  const source = "export function mixed(x: bigint): number { return 1; }\n" +
-    "export function both(x: number): number { return x; }\n" +
-    "export function none(x: bigint): bigint { return x; }\n";
-  // No input that is tried meets these, so each target also has a precondition program.
-  const s = setup(t, {
-    files: { "src/abs.ts": source },
-    targets: [["mixed", "x * x === 2n"], ["both", "x * x === 2"], ["none", "x * x === 2n"]]
-      .map(([symbol, requires]) => ({ symbol, requires: [requires!], ensures: ["result === result"] })),
-  });
-  const ran: [string, boolean, boolean][] = [];
-  const answer = standIn();
-  const runner = (input: RunnerInput) => {
-    const program = readFileSync(input.programPath, "utf8");
-    ran.push([/method (\w+)/.exec(program)![1]!, program.includes("assert false"), input.usesNumber]);
-    return answer(input);
-  };
-  await run({ ...s.options, runner });
-  assert.deepEqual(ran, [
-    ["m_mixed", true, false], ["m_mixed", false, true],
-    ["m_both", true, true], ["m_both", false, true],
-    ["m_none", true, false], ["m_none", false, false],
-  ]);
-});
-
 test("impossible preconditions give VACUOUS_CONTRACT without a main proof", LIMIT, async (t) => {
   const s = setup(t, { targets: [{ requires: ["x > 0n", "x < 0n"] }] });
   const runner = standIn((program) => (program.includes("assert false") ? { outcome: "success" } : {}));

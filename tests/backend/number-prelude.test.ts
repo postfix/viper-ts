@@ -46,7 +46,7 @@ const why = (got: RunnerRun) => got.log.toString() + JSON.stringify(got.result?.
 test('Silicon proves what Node computes, for every function of the prelude', LIMIT, async () => {
   const claims = [...CLAIMS.values()].flat();
   assert.equal(claims.length, 19 + 9 * 361);
-  const got = await run(folder, 'all', program(prelude, claims), true);
+  const got = await run(folder, 'all', program(prelude, claims));
   assert.equal(got.outcome, 'success', why(got));
   assert.equal(got.result!.checkedMembers.filter((member) => member.startsWith('claims')).length, Math.ceil(claims.length / 100));
 });
@@ -80,7 +80,7 @@ const faults = [
 
 for (const [i, { fault, text }] of faults.entries()) {
   test(`Silicon rejects a claim when ${fault}`, LIMIT, async () => {
-    const got = await run(folder, `fault${i}`, text, true);
+    const got = await run(folder, `fault${i}`, text);
     // A malformed program would give input_error, which does not count.
     assert.equal(got.outcome, 'verification_failure', why(got));
     assert.ok(got.result!.errors.every((error) => error.kind === 'postcondition.violated'), why(got));

@@ -65,8 +65,8 @@ const ruleOf = (member: string) => member.slice('m_'.length, member.lastIndexOf(
 
 // The two types have the same names of functions, so each has its own programs.
 const TYPES = [
-  { type: 'bigint', cases: CASES, functions, lowered, usesNumber: false, suffix: '' },
-  { type: 'number', cases: NUMBER_CASES, functions: numberFunctions, lowered: loweredNumbers, usesNumber: true, suffix: '_number' },
+  { type: 'bigint', cases: CASES, functions, lowered, suffix: '' },
+  { type: 'number', cases: NUMBER_CASES, functions: numberFunctions, lowered: loweredNumbers, suffix: '_number' },
 ];
 
 test('the cases cover every statement rule', () => {
@@ -77,10 +77,10 @@ test('the cases cover every statement rule', () => {
   }
 });
 
-for (const { type, cases, functions, lowered, usesNumber, suffix } of TYPES) {
+for (const { type, cases, functions, lowered, suffix } of TYPES) {
   test(`Silicon proves what Node computes, for every statement rule on ${type}`, LIMIT, async () => {
     const { text, obligations } = together(await lowered);
-    const got = await run(folder, `right${suffix}`, text, usesNumber);
+    const got = await run(folder, `right${suffix}`, text);
     const failed = judgeProof(obligations, got).obligations.flatMap((o, i) => (o.state === 'REJECTED' ? [obligations[i]!.member] : []));
     assert.deepEqual(failed, []);
     assert.equal(got.outcome, 'success', got.log.toString() + JSON.stringify(got.result?.errors));
@@ -97,7 +97,7 @@ for (const { type, cases, functions, lowered, usesNumber, suffix } of TYPES) {
       return faulty;
     });
     assert.equal(faults.size, cases.length);
-    const got = await run(folder, `faulty${suffix}`, text, usesNumber);
+    const got = await run(folder, `faulty${suffix}`, text);
     // A malformed program would give input_error, which does not count.
     assert.equal(got.outcome, 'verification_failure', got.log.toString() + JSON.stringify(got.result?.errors));
     const judged = judgeProof(obligations, got);

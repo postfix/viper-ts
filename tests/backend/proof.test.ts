@@ -84,16 +84,16 @@ const lowered = lower(
 const of = async (name: string) => (await lowered).find((fn) => fn.name === name)!;
 
 let files = 0;
-async function prove(text: string, usesNumber = false): Promise<RunnerRun> {
+async function prove(text: string): Promise<RunnerRun> {
   const programPath = join(folder, `p${files++}.vpr`);
   writeFileSync(programPath, text);
-  return runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 600_000, usesNumber });
+  return runRunner({ ...hostTools(), programPath, workDir: folder, timeoutMs: 600_000 });
 }
 
 // The obligations that Silicon rejected, each as its kind and clause.
 async function rejected(fn: FunctionIr): Promise<string[]> {
-  const { text, members, obligations, usesNumber } = emitProgram(fn);
-  const run = await prove(text, usesNumber);
+  const { text, members, obligations } = emitProgram(fn);
+  const run = await prove(text);
   const why = `${fn.name}: ${run.log}${JSON.stringify(run.result?.errors)}\n${text}`;
   assert.ok(run.outcome === 'success' || run.outcome === 'verification_failure', why);
   assert.deepEqual([...run.result!.checkedMembers].sort(), [...members].sort(), why);
@@ -171,8 +171,8 @@ const withNumbers = shapes([...FORMS, ...NUMBER_FORMS])
   .filter(({ name }) => [...numberNames].some((number) => name.includes(number)));
 
 const SAMPLES = [
-  { of: '', sample: sampled(shapes()), usesNumber: false, edit: (text: string) => text },
-  { of: ' with numbers', sample: sampled(withNumbers), usesNumber: true, edit: blanked },
+  { of: '', sample: sampled(shapes()), numbers: false, edit: (text: string) => text },
+  { of: ' with numbers', sample: sampled(withNumbers), numbers: true, edit: blanked },
 ];
 
 test('blanking takes every interpretation out of the prelude and keeps the length', () => {
@@ -181,14 +181,14 @@ test('blanking takes every interpretation out of the prelude and keeps the lengt
   assert.doesNotMatch(blanked(prelude), /interpretation|SMTLIB|"/);
 });
 
-for (const { of, sample, usesNumber, edit } of SAMPLES) {
+for (const { of, sample, numbers, edit } of SAMPLES) {
   // No number shape holds a bigint division, so an unguarded number sample would be the same program.
-  for (const guarded of usesNumber ? [true] : [true, false]) {
+  for (const guarded of numbers ? [true] : [true, false]) {
     const name = guarded ? 'no division fails' : 'any divisor may be zero';
     test(`each error is at exactly one obligation, when ${name}${of}`, LIMIT, async () => {
       const { text, obligations } = together(sample.map(({ shape, i }) => method(`s${i}`, shape, guarded)));
-      assert.equal(text.includes('domain JSNumber'), usesNumber);
-      const got = await prove(edit(text), usesNumber);
+      assert.equal(text.includes('domain JSNumber'), numbers);
+      const got = await prove(edit(text));
       assert.equal(got.outcome, 'verification_failure', got.log.toString() + JSON.stringify(got.result?.errors.slice(0, 3)));
       const lines = text.split('\n');
       const stray = got.result!.errors.filter((error) => obligations.filter((o) =>
@@ -214,7 +214,7 @@ test('a false number clause is rejected at its position', LIMIT, async () => {
   const programs = await lower(clauses.map(({ symbol }) =>
     `export function ${symbol}(x: number, y: number, z: number, p: boolean): number { return z; }`).join('\n'), clauses);
   const { text, obligations } = together(programs);
-  const got = await prove(text, true);
+  const got = await prove(text);
   assert.equal(got.outcome, 'verification_failure', got.log.toString() + JSON.stringify(got.result?.errors));
   const judged = judgeProof(obligations, got);
   assert.deepEqual(judged.unmatched, []);
