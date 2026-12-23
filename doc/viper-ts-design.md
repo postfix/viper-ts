@@ -450,7 +450,7 @@ These are constants, not settings, except the proof time.
 | Referenced projects | 1,000 in all, counted with repetitions and before any of them is looked up | `INVALID_PROJECT` for the run |
 | Paths that were not read, kept for one run | 10,000 paths, each at most 4,096 bytes. More ends the analysis at once, so that a project cannot fill the memory; a later error of the compiler is then not reported. Messages name a path with at most 100 characters | `INPUT_ERROR` / `INVALID_PROJECT` |
 | Length of a target function | 262,144 UTF-16 units, from its first word to its last brace. The checks run on the main thread without a pause, and at this length they take seconds. | `UNSUPPORTED` / `UNSUPPORTED_SYNTAX` for the target |
-| Rejections listed for one target, and compiler errors listed for a run | 100 each: rejections in the order of the checks, errors in the order in which the compiler gives them. There could be hundreds of thousands, which would not fit into a receipt. | A last message says how many more there are. The reason code is not affected |
+| Rejections listed for one target, and compiler errors and paths that were not read, listed for a run | 100 each: rejections in the order of the checks, errors in the order in which the compiler gives them. There could be hundreds of thousands, which would not fit into a receipt. | A last message says how many more there are. The reason code is not affected |
 | Length of a `bigint` literal in a target function | 10,000 UTF-16 units, with its prefix, separators and `n`. The time to convert a number between text and value grows faster than its length: one conversion of 10 million digits blocked the main thread for 2.5 to 5.6 seconds. | `UNSUPPORTED` / `UNSUPPORTED_SYNTAX` for the target |
 | Length of a `bigint` value in the witness file | 10,000 characters, with its sign. In a test, one clause with 900 remainders took 0.1 seconds on numbers of this size and 16 seconds on numbers of 300,000 digits. | `INPUT_ERROR` / `INVALID_WITNESS_FILE` for the run |
 | Targets in one run | 100 | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
@@ -606,7 +606,7 @@ Replay runs only if the target is exported, its file contains only function decl
 
 ### Interfaces
 
-Each JSON file below has a schema in `schemas/`, and every reader checks it. One exception: `verify` saves the result file of a runner that gave no usable result as it is, and such a file can have any form. `reproduce` accepts it when the target's `backend.decision` is `timeout`, `out_of_memory` or `internal_error` (`runner-result.json`), or its `nonVacuity.status` is `unknown` (`precondition-result.json`). Each file is an object with a `schemaVersion` of `1` and rejects unknown fields. Harness output lines and command output are checked in the same way but have no `schemaVersion`. A value is written as `{"type": "bigint", "value": "-7"}` or `{"type": "boolean", "value": true}`.
+Each JSON file below has a schema in `schemas/`, and every reader checks it. One exception: `verify` saves the result file of a runner that gave no usable result as it is. A runner that was stopped or crashed can leave a cut-off file, which is not JSON. `reproduce` checks each saved result file of the bundle before the repeat. It accepts a file that is not JSON only when the target's `backend.decision` is `timeout`, `out_of_memory` or `internal_error` (`runner-result.json`), or its `nonVacuity.status` is `unknown` (`precondition-result.json`). Nothing is read from such a file. Every other wrong form, including each complete JSON value that the schema refuses, is a `bundle` difference. Each file is an object with a `schemaVersion` of `1` and rejects unknown fields. Harness output lines and command output are checked in the same way but have no `schemaVersion`. A value is written as `{"type": "bigint", "value": "-7"}` or `{"type": "boolean", "value": true}`.
 
 #### Project root
 
@@ -921,7 +921,7 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 
 | File | Action | What and why |
 |---|---|---|
-| `runner/build.sbt` | Create | Builds `viper-ts-runner.jar` with `sbt-assembly`. The runner depends on the `silicon` project of the build in `runner/silicon` (a `ProjectRef`). Main class: `viperts.runner.Main`. When files collide, `module-info.class` and Silicon's Logback configuration files are left out, the two notice files that both builds bring take the first copy, and the default rule applies to the rest, as in Gobra. The build also puts the notices and license texts into the JAR and checks the SHA-256 of every library against `runner/licenses/LIBRARIES`. |
+| `runner/build.sbt` | Create | Builds `viper-ts-runner.jar` with `sbt-assembly`. The runner depends on the `silicon` project of the build in `runner/silicon` (a `ProjectRef`). Main class: `viperts.runner.Main`. When files collide, `module-info.class` and Silicon's Logback configuration files are left out, the files under `viper-ts/` and `dafny_axioms/LICENSE.txt` take the first copy, because the default rule would rename license and notice files, and the default rule applies to the rest, as in Gobra. The build also puts the notices and license texts into the JAR and checks the SHA-256 of every library against `runner/licenses/LIBRARIES`. |
 | `runner/project/build.properties` | Create | Pins sbt 1.13.2. |
 | `runner/project/plugins.sbt` | Create | Adds `sbt-assembly`, which builds a single JAR, and `sbt-buildinfo`. |
 | `runner/src/main/scala/viperts/runner/Main.scala` | Create | Reads the arguments, runs one verification and always tries to write a result file. Exits when its standard input closes. |
@@ -1111,7 +1111,7 @@ Tests that need a failing or slow tool call the functions in `verify.ts` and `re
 | Invalid lock file, changed tool hash | A test lock file with that change |
 | A unit test needs a runner result | A function that returns a chosen result. `verify.ts` and `witness.ts` take the runner function as a parameter. |
 
-Each test file writes its own scripts and lock files to a temporary folder: `tests/backend/helpers/tools.ts`, `tests/backend/runner.test.ts`, `tests/unit/verify.test.ts` and `tests/unit/reproduce.test.ts`.
+The test files make their own scripts and lock files in a temporary folder. The backend tests share `tests/backend/helpers/tools.ts`.
 
 #### Rule coverage
 
