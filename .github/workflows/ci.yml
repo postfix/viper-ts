@@ -47,9 +47,9 @@ jobs:
   proof:
     name: Build the runner and run the proof tests
     runs-on: ubuntu-24.04
-    # Known durations: the build about 2.5 minutes on GitHub; the tests after it about 30 minutes in all
-    # on a computer with 32 CPUs, where GitHub gives 4. The rest is room for the slower machine.
-    timeout-minutes: 90
+    # Without number the whole job took 16 minutes on GitHub. With number it is not measured there yet.
+    # The rest is room for the proofs about numbers, which take longer.
+    timeout-minutes: 180
     env:
       VIPER_TS_CONTAINER_ENGINE: podman
     steps:

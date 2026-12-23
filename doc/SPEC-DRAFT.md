@@ -1,6 +1,6 @@
 # Viper-TS — technical specification
 
-**Status:** proposed architecture and implementation contract, 22 December 2026. M0 and M1 are implemented, as [viper-ts-design.md](viper-ts-design.md) describes; [support.md](support.md) says what works. Not a qualified verifier, and there is no release.
+**Status:** proposed architecture and implementation contract, 22 December 2026. M0, M1 and M2 are implemented, as [viper-ts-design.md](viper-ts-design.md) and [viper-ts-m2-design.md](viper-ts-m2-design.md) describe; [support.md](support.md) says what works. Not a qualified verifier, and there is no release.
 
 **Repository:** `viper-ts`
 
@@ -298,7 +298,7 @@ No concrete replay available → `NOT_PROVED`/`INCONCLUSIVE`, never a fabricated
 
 ## 9. CLI and consumer integration
 
-CLI contract (`check-env`, `verify` and `reproduce` are implemented for M1; there is no release):
+CLI contract (`check-env`, `verify` and `reproduce` are implemented; there is no release):
 
 ```sh
 viper-ts check-env --json
