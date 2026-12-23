@@ -6,15 +6,17 @@
 // - "proc": where no such group can be made, /proc is searched until several searches in a
 //   row have found nothing.
 // A search takes the processes that have the run's variable in their environment, those in
-// the program's session, and the descendants of these. It takes none by the session that
-// started after the program had ended, or once another process has the program's ID:
-// never signalling a foreign process comes before finding every process of the tree.
+// the program's session, and the descendants of these, each only while its parent's ID is
+// still that parent's. It takes none by the session that started after the program had
+// ended, or once another process has the program's ID: never signalling a foreign process
+// comes before finding every process of the tree.
 // Not found: a process that has left the session, shows no run variable and has lost its
-// parent before the search. It shows none when its environment is cleared, or cannot be
-// read because it is not dumpable, as with a program file of mode 0111. In the "cgroup" way
-// it must also have moved itself out of the group; its parent is gone there when it was in
-// the group, which is stopped first. In the "proc" way a parent in the program's process
-// group is gone too, because that group is killed as soon as the program ends.
+// parent before a search has taken it as a descendant. It shows none when its environment
+// is cleared, or cannot be read because it is not dumpable, as with a program file of mode
+// 0111. In the "cgroup" way it must also have moved itself out of the group; its parent is
+// gone there when it was in the group, which is stopped first. In the "proc" way a parent
+// in the program's process group is gone too, because that group is killed as soon as the
+// program ends.
 // A search can also miss a process that forks and ends so often that it is never read: in
 // the "cgroup" way a very fast chain of forks that has left the group, which is searched
 // for only once. Neither way stops a program that asks another service of the host to start
@@ -356,6 +358,9 @@ function procSearch() {
       for (const one of others) {
         const parent = tree.get(one.parent);
         if (parent === undefined || tree.has(one.pid) || one.start < parent.start) continue;
+        // The parent can have ended since it was read, and its ID be another process's:
+        // both are read again, the child first.
+        if (entry(one.pid)?.parent !== parent.pid || entry(parent.pid)?.start !== parent.start) continue;
         add(one);
         grown = true;
       }

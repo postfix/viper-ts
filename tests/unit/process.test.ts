@@ -714,6 +714,18 @@ for (const [when, at] of [["drain", "after the search"], ["search", "during the 
   }
 }
 
+// The parent ID of a process can be a foreign process's by the time it is looked up.
+test("proc: a child of the process that got the ID of a member of the tree is left alone", {
+  skip: !separate && "unshare cannot make a process ID namespace here",
+}, () => {
+  const own = mkdtempSync(join(folder, "reuse-"));
+  const output = execFileSync(
+    "unshare", [...namespace, process.execPath, fixture("reuse.ts"), own, "alive", "parent"],
+    { ...guard, encoding: "utf8" },
+  );
+  assert.deepEqual(JSON.parse(output), { taken: true, alive: true });
+});
+
 // Two Viper-TS can run in one group.
 const neighbour = (moment: string) => JSON.parse(
   execFileSync("systemd-run", [...scope, process.execPath, fixture("neighbour.ts"), moment], { ...guard, encoding: "utf8" }));
