@@ -3,9 +3,9 @@ Viper-ts is a prototype verifier for TypeScript programs, based on the Viper ver
 
 **A TypeScript-to-Viper verification frontend for source-level contracts, heap ownership, and JavaScript-accurate semantics.**
 
-Viper-TS is designed to make formal verification practical for ordinary TypeScript functions. It translates a supported subset of TypeScript into the [Viper](https://www.pm.inf.ethz.ch/research/viper.html) intermediate verification language, then uses [Silicon](https://github.com/viperproject/silicon) and Z3 to check preconditions, postconditions, loop invariants, and heap effects against the actual source implementation.
+Viper-TS is designed to make formal verification practical for ordinary TypeScript functions. It translates a supported subset of TypeScript into the [Viper](https://www.pm.inf.ethz.ch/research/viper.html) intermediate verification language, then uses [Silicon](https://github.com/viperproject/silicon) and Z3 to check preconditions and postconditions against the actual source implementation. Checks of loop invariants and heap effects are planned and not supported yet.
 
-> **Project status: specification and source-audit stage.** Apart from "Setup and use", the capabilities shown below describe the intended design; [doc/support.md](doc/support.md) says what M1 supports. Native TypeScript 7.1 and selected Gobra components have been reviewed as implementation foundations; no working release or qualified proof backend is claimed yet. See [doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) for the implementation requirements and release gates.
+> **Project status: M0 and M1 are implemented. There is no release and no published runner.** Apart from "Setup and use", the capabilities shown below describe the intended design; [doc/support.md](doc/support.md) says what M1 supports: functions on `boolean` and `bigint` values. `number`, records, loops and calls are not supported yet. Native TypeScript 7.1 and selected Gobra components are the implementation foundations; no working release or qualified proof backend is claimed yet. See [doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) for the requirements and release gates, and [doc/viper-ts-design.md](doc/viper-ts-design.md), which replaces parts of the spec and describes what is built.
 
 ## Why Viper-TS?
 
@@ -58,7 +58,7 @@ The verifier should establish that for every admitted BigInt input, if the funct
 The commands are part of milestone M1. What they support is described in [doc/support.md](doc/support.md).
 
 1. Install the pinned tools, build Viper-TS and the runner JAR, pull the replay image and write the host configuration, as [doc/toolchain.md](doc/toolchain.md) describes.
-2. The runner JAR is not published, so `toolchain.lock.json` has no entry for it. Without one, every run ends with `TOOL_MISSING`. For a JAR that you built, add its hash, in the Viper-TS folder:
+2. The runner JAR is not published, so `toolchain.lock.json` has no entry for it. Without one, `verify` ends with `TOOL_MISSING`, `check-env` reports the runner as `missing`, and `reproduce` answers `undecided` with a `toolchain` difference. For a JAR that you built, add its hash, in the Viper-TS folder:
 
    ```sh
    jq --arg sha "$(sha256sum "$PREFIX/viper-ts-runner.jar" | cut -d' ' -f1)" \
@@ -78,7 +78,7 @@ The commands are part of milestone M1. What they support is described in [doc/su
 
    Where this README and doc/support.md write `viper-ts`, they mean `node "$VIPER_TS/dist/cli.js"`.
 
-The result bundle will contain a generated Viper program, original-source mappings, verification obligations and decisions, recorded assumptions, toolchain identities, and a reproducible JSON receipt. When a counterexample can be concretely replayed, it will also contain the witness and observed violation.
+The result bundle contains a generated Viper program, original-source mappings, verification obligations and decisions, recorded assumptions, toolchain identities, and a JSON receipt that `reproduce` can check. When a counterexample can be concretely replayed, it also contains the witness and observed violation.
 
 ## Intended semantics
 
@@ -125,6 +125,8 @@ Proofs have explicit runtime input domains, environmental assumptions, and effec
 
 ## Roadmap
 
+An item is checked when it is implemented and qualified. None is yet. M1 implements the Boolean/BigInt item, without that qualification.
+
 - [ ] Pin and qualify the native TypeScript 7.1 API, Silver, Silicon, Z3 and the small adapted Gobra runner.
 - [ ] Implement deterministic Boolean/BigInt lowering, qualified Gobra-derived signed division/remainder, contracts and source mapping.
 - [ ] Qualify native binary64 arithmetic/comparison against JavaScript behavior; no uninterpreted float approximation.
@@ -135,7 +137,7 @@ Proofs have explicit runtime input domains, environmental assumptions, and effec
 
 ## Development specification
 
-[doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) defines the supported language, contract format, semantics, trust boundaries, receipt format, milestone tests and release acceptance gates. The [Gobra audit](doc/gobra-audit.md) records, for a pinned Gobra commit, what is reused and what is rejected. [doc/toolchain.md](doc/toolchain.md) gives the toolchain versions and installation commands; this configuration is not qualified yet. Repository ownership and licensing, including notices for adapted code, are to be reviewed before the initial public release.
+[doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) defines the supported language, contract format, semantics, trust boundaries, receipt format, milestone tests and release acceptance gates. [doc/viper-ts-design.md](doc/viper-ts-design.md) replaces parts of it, lists them, and describes M0 and M1. The [Gobra audit](doc/gobra-audit.md) records, for a pinned Gobra commit, what is reused and what is rejected. [doc/toolchain.md](doc/toolchain.md) gives the toolchain versions and installation commands; this configuration is not qualified yet. Repository ownership and licensing, including notices for adapted code, are to be reviewed before the initial public release.
 
 ## Related projects
 
