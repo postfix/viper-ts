@@ -209,8 +209,11 @@ function cgroupTree(root: string, memoryLimitBytes: number | undefined): Tree {
     close() {
       kill();
       let reached: boolean | undefined;
-      // Where the file cannot be read, the limit is not said to have held.
-      if (limited) attempt(() => (reached = /^oom_kill [1-9]/m.test(read(join(group, "memory.events")))));
+      // A process was killed for want of memory, and this group's own limit was hit: without
+      // that the kill was for a limit around Viper-TS. Where a file cannot be read, the limit
+      // is not said to have held.
+      const counted = (file: string, name: string) => new RegExp(`^${name} [1-9]`, "m").test(read(join(group, file)));
+      if (limited) attempt(() => (reached = counted("memory.events", "oom_kill") && counted("memory.events.local", "oom")));
       removeGroup(group);
       if (limited && --memoryTrees === 0) restore(root);
       return reached === undefined ? {} : { memoryLimitReached: reached };

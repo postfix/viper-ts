@@ -32,7 +32,8 @@ export interface RunResult {
   elapsedMs: number;
   containment: "cgroup" | "proc" | "group";
   // There when a memory limit was asked for. Where it was not enforced, the program ran
-  // without one. At the limit the whole tree is stopped with SIGKILL.
+  // without one. At the limit the whole tree is stopped with SIGKILL. A kill for want of
+  // memory under a limit around Viper-TS is not `reached`.
   memory?: { enforced: boolean; reached: boolean };
 }
 

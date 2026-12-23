@@ -502,6 +502,16 @@ test("a memory limit stops the whole tree and says that it was reached", {
   });
 });
 
+test("a kill for a limit around Viper-TS is not reported as the program's limit", {
+  skip: !delegated && "systemd-run cannot make a cgroup of its own here",
+}, () => {
+  // The last -p of a name holds. Without swap, and without systemd ending the whole scope.
+  const low = [...scope.slice(0, -1), "-p", "MemoryMax=384M", "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "--"];
+  const output = execFileSync(
+    "systemd-run", [...low, process.execPath, fixture("memory.ts"), "outer"], { ...guard, timeout: 180000, encoding: "utf8" });
+  assert.deepEqual(JSON.parse(output), { memory: { enforced: true, reached: false }, signal: "SIGKILL" });
+});
+
 test("run says that a memory limit was not enforced where it cannot be", async () => {
   const limited = await node("", { contain: "proc", memoryLimitBytes: 1 << 30 });
   assert.deepEqual(limited.memory, { enforced: false, reached: false });
