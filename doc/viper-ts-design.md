@@ -119,7 +119,6 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 | R-SEC-03: end the process tree at the deadline | Only the process group is stopped. A program that starts its own session keeps running. |
 | R-SEC-03: memory limits where enforceable | The TypeScript compiler has only a time limit. |
 | R-SEC-02: external roots with an explicit policy | External roots are always refused. |
-| §3: backend dependencies pinned by version and digest | The runner JAR has no entry in `toolchain.lock.json`. |
 | R-SEM-04: lowering into typed temporaries | Expressions stay nested. |
 | R-SEM-05, R-VIP-02: origin for every statement, obligations for contract checks and completeness | Only the obligations of the proof are mapped. |
 | R-VIP-01, §4: a capability ID, a gate and a digest for each rule | One digest covers all rules, and a rule is on when it is in the rules file. |
@@ -654,7 +653,7 @@ For TypeScript, each path in the hash starts with the package name. For Java, pa
     "typescript": { "version": "7.1.2", "sha256": "..." },
     "node": { "version": "24.24.0", "sha256": "..." },
     "java": { "version": "21.0.13.1+2", "sha256": "..." },
-    "runner": { "version": "0.1.0", "sha256": "...", "url": "https://..." },
+    "runner": { "version": "0.1.0", "sha256": "..." },
     "z3": { "version": "4.13.3", "sha256": "...", "url": "https://..." } },
   "sources": { "silicon": "<commit>", "silver": "<commit>" },
   "replayImage": "docker.io/library/node@sha256:..." }
@@ -664,13 +663,15 @@ A hash mismatch gives `TOOL_HASH_MISMATCH`. `image inspect <image>` must return 
 
 #### Runner JAR
 
-A build from the same source can give different bytes, because Silicon stores build details in it. So users and CI download one published JAR. While none is published, CI tests the JAR that it builds (below). For each runner change:
+Two builds from the same source give the same bytes, from any folder and in any time zone. The build writes UTC times, and it stops with another Java version or when the Silicon submodule is changed or on a branch. `toolchain.lock.json` holds the version and SHA-256 of the JAR. No JAR is published, so the entry has no `url` and users build the JAR themselves.
+
+Each change to the JAR needs its new hash in the lock file, in the same pull request. CI builds the runner from source, stops when the hash differs from the one in the lock file, and runs `test:backend`, `test:corpus` and `test:replay` with that JAR, the last with Podman and with Docker.
+
+For a release, once the author decides on one:
 
 1.  The change is committed and tagged `runner-v<version>`.
 2.  A CI workflow builds the JAR from that tag, attaches it as `viper-ts-runner.jar` to a draft GitHub release and publishes a GitHub build attestation, a signed record of the commit that was built. The author approves the release by publishing the draft.
-3.  A second commit writes the JAR's hash and address to the lock file.
-
-CI also builds the runner from source on every change. While no JAR is published, the same job adds the hash of that JAR to the lock file of its own checkout and runs `test:backend`, `test:corpus` and `test:replay` with it, the last with Podman and with Docker. The job fails when the committed lock file already has a `runner` entry, so the step that adds the first published JAR also changes this job. The JAR is not uploaded anywhere.
+3.  A second commit adds the JAR's address to the lock file.
 
 #### Runner
 
@@ -681,7 +682,7 @@ Called as `java -Xss128m -Xmx4g -XX:+ExitOnOutOfMemoryError -XX:-UsePerfData -Dj
 | `outcome` | `success`, `verification_failure`, `input_error`, `timeout`, `out_of_memory` or `internal_error` |
 | `siliconVersion`, `options` | What was run, including `--exhaleMode=1` |
 | `checkedMembers` | Names of methods and functions that Silicon reported as checked, with or without errors |
-| `errors` | For each error: `kind` (Silver's error ID, such as `postcondition.violated`, or `runner.error` for a failure that Silver and Silicon do not describe), `reason` (the ID of Silver's reason, such as `assertion.false`, or `null`), `member`, `start` and `end` (line and column), `message`, and `counterexample` when Silicon gives one (variable names and values as text). `member`, `start` and `end` are `null` when Silver gives none, for example for a timeout. A verification error without a position matches no obligation. |
+| `errors` | For each error: `kind` (Silver's error ID, such as `postcondition.violated`, or `runner.error` for a failure that Silver and Silicon do not describe), `reason` (the ID of Silver's reason, such as `assertion.false`, or `null`), `member`, `start` and `end` (line and column), `message`, `counterexample` when Silicon gives one (variable names and values as text), and `reasonUnknown`, the reason that Z3 gave when it did not prove the check, as text. The runner gives it only for `assertion.false` and `division.by.zero`, because for other kinds Silicon can keep the reason of an earlier check. It does not say whether the claim is false: plainly false claims also get one. No status depends on it. `member`, `start` and `end` are `null` when Silver gives none, for example for a timeout. A verification error without a position matches no obligation. |
 | `elapsedMs` | Run time |
 
 A missing or invalid result file, or one whose `options` are not the ones that were sent (unless the outcome is `internal_error`), is a `TOOL_ERROR`, unless Viper-TS stopped the runner at its time limit, or Java ran out of memory (exit code 3 without a result file, a code that the runner never uses itself).

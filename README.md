@@ -58,15 +58,7 @@ The verifier should establish that for every admitted BigInt input, if the funct
 The commands are part of milestone M1. What they support is described in [doc/support.md](doc/support.md).
 
 1. Install the pinned tools, build Viper-TS and the runner JAR, pull the replay image and write the host configuration, as [doc/toolchain.md](doc/toolchain.md) describes.
-2. The runner JAR is not published, so `toolchain.lock.json` has no entry for it. Without one, `verify` ends with `TOOL_MISSING`, `check-env` reports the runner as `missing`, and `reproduce` answers `undecided` with a `toolchain` difference. For a JAR that you built, add its hash, in the Viper-TS folder:
-
-   ```sh
-   jq --arg sha "$(sha256sum "$PREFIX/viper-ts-runner.jar" | cut -d' ' -f1)" \
-     '.tools.runner = {version: "local", sha256: $sha, url: "https://localhost/not-published"}' \
-     toolchain.lock.json > lock.tmp && mv lock.tmp toolchain.lock.json
-   ```
-
-   The address is required by the file format and is not fetched. Do not commit this change.
+2. The runner JAR is not published, so you build it yourself. It must have the SHA-256 in `toolchain.lock.json`. A mismatch is an error, not a reason to edit the lock file.
 3. Run the tool from your project folder, with the pinned Node. `VIPER_TS` is the folder where you built it:
 
    ```sh
