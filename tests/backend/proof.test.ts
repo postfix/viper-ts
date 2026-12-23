@@ -67,9 +67,19 @@ const CASES: [string, string, string, Omit<Example, 'symbol'>][] = [
   ['late_false', 'x: bigint', 'if (x > 0n) { return 1n; } return 0n;', { ensures: ['result === 1n'] }],
 ];
 
+// A division on `bigint` among number forms, with the real meaning of the prelude. No number shape below
+// holds one. Each function has its division in one place: the body, `ensures` or `requires`.
+const NUMBER_DIVISIONS: typeof CASES = [
+  ['number_source', 'x: number, n: bigint, m: bigint', 'return n / m > 5n ? x : -x;', {}],
+  ['number_ensures', 'x: number, n: bigint, m: bigint', 'return x;', { ensures: ['(n / m > 5n ? x : -x) < 3'] }],
+  ['number_requires', 'x: number, n: bigint, m: bigint', 'return x;', { requires: ['(x < 1 ? n / m : n % m) > 0n'] }],
+];
+
+const ALL = [...CASES, ...NUMBER_DIVISIONS];
 const lowered = lower(
-  CASES.map(([name, parameters, body]) => `export function ${name}(${parameters}): bigint {\n  ${body}\n}`).join('\n'),
-  CASES.map(([symbol, , , contract]) => ({ symbol, ...contract })),
+  ALL.map(([name, parameters, body]) =>
+    `export function ${name}(${parameters}): ${parameters.includes('number') ? 'number' : 'bigint'} {\n  ${body}\n}`).join('\n'),
+  ALL.map(([symbol, , , contract]) => ({ symbol, ...contract })),
 );
 const of = async (name: string) => (await lowered).find((fn) => fn.name === name)!;
 
@@ -82,8 +92,8 @@ async function prove(text: string, usesNumber = false): Promise<RunnerRun> {
 
 // The obligations that Silicon rejected, each as its kind and clause.
 async function rejected(fn: FunctionIr): Promise<string[]> {
-  const { text, members, obligations } = emitProgram(fn);
-  const run = await prove(text);
+  const { text, members, obligations, usesNumber } = emitProgram(fn);
+  const run = await prove(text, usesNumber);
   const why = `${fn.name}: ${run.log}${JSON.stringify(run.result?.errors)}\n${text}`;
   assert.ok(run.outcome === 'success' || run.outcome === 'verification_failure', why);
   assert.deepEqual([...run.result!.checkedMembers].sort(), [...members].sort(), why);
@@ -123,6 +133,10 @@ expect('in_branch', ['source_division -']);
 expect('right_of_and', ['source_division -']);
 expect('nested', ['source_division -']);
 expect('guarded_everywhere', []);
+expect('number_source', ['source_division -']);
+expect('number_ensures', ['contract_division ensures[0]']);
+// Both branches divide, and each division is an obligation of its own.
+expect('number_requires', ['contract_division requires[0]', 'contract_division requires[0]']);
 
 test('the precondition program is proved only when no input satisfies the preconditions', LIMIT, async () => {
   const [impossible, divides, possible] = await lower(
@@ -168,7 +182,8 @@ test('blanking takes every interpretation out of the prelude and keeps the lengt
 });
 
 for (const { of, sample, usesNumber, edit } of SAMPLES) {
-  for (const guarded of [true, false]) {
+  // No number shape holds a bigint division, so an unguarded number sample would be the same program.
+  for (const guarded of usesNumber ? [true] : [true, false]) {
     const name = guarded ? 'no division fails' : 'any divisor may be zero';
     test(`each error is at exactly one obligation, when ${name}${of}`, LIMIT, async () => {
       const { text, obligations } = together(sample.map(({ shape, i }) => method(`s${i}`, shape, guarded)));
