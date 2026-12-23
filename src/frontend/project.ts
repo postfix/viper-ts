@@ -215,6 +215,12 @@ async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<voi
   await refuse(SOURCE_CALLS, "TYPE_ERROR");
 }
 
+// After these words the compiler quotes the name of a property.
+const PROPERTY_QUOTE = /(?:Property|Did you mean) '$/;
+
+// A quoted file URL with no host or with localhost, up to the one slash that begins its path.
+const LOCAL_FILE_URL = /(?<='|import\(")file:(?:\/\/(?:localhost)?)?(?=\/(?!\/))/gi;
+
 // A receipt is made to be passed on, so no message names the folders above the project: a path
 // below one of them is written relative to the project root. The compiler's texts have such paths too.
 // A file of the compiler's library, which can be anywhere, is named by its file name. Any other
@@ -223,16 +229,20 @@ async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<voi
 function unrooted(root: string, library: string, text: string, bare: boolean): string {
   // A folder is replaced only where a path begins, so that "./srv" or x/srv stay with the root /srv.
   const at = (folder: string) => new RegExp(`(?<![\\w./-])${folder.replace(/[$()*+.?[\\\]^{|}]/g, "\\$&")}(/|(?![\\w.-]))`, "g");
-  text = text.replace(at(library), "").replace(/(?<='|import\(")file:\/\/(?=\/)/g, "");
+  // For String.replace: `put` instead of what was found, except where a property name begins.
+  const unlessProperty = (put: string) => (found: string, at: number, whole: string) =>
+    PROPERTY_QUOTE.test(whole.slice(0, at)) ? found : put;
+  text = text.replace(at(library), "").replace(LOCAL_FILE_URL, unlessProperty(""));
   let up = "";
   for (let folder = root; folder !== dirname(folder); folder = dirname(folder), up += "../") {
     text = text.replace(at(folder), (_, slash: string) => (slash ? up : up.slice(0, -1) || "."));
   }
   // What is left shares no folder with the project. "/=" and "*/" are not paths, and neither is a
-  // string type, which has a second quote. Only TS18003 lists paths.
+  // string type, which has a second quote. A quoted property name can start with "/" too. Only
+  // TS18003 lists paths.
   const top = `${relative(root, "/")}/`;
   const starts = bare ? /(?<=^|\s|'|import\(")\/(?=[^\s/"'=*])/g : /(?<=^|'|import\(")\/(?=[^\s/"'=*])/g;
-  text = text.replace(starts, top);
+  text = text.replace(starts, unlessProperty(top));
   if (text.startsWith("TS18003:")) text = text.replace(/(?<=[[,]")\//g, top);
   return text;
 }

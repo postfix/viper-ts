@@ -517,6 +517,9 @@ test("the compiler's texts name a path outside the project relative to its root"
     ["reference", {}, `/// <reference path="${ELSEWHERE}/x.d.ts" />\nexport {};\n`, "File '<up>/x.d.ts' not found."],
     ["import", {}, `export * from "${ELSEWHERE}/x";\n`, "Cannot find module '<up>/x' "],
     ["file URL", {}, `export * from "file://${ELSEWHERE}/x";\n`, "Cannot find module '<up>/x' "],
+    ["file URL, one slash", {}, `export * from "file:${ELSEWHERE}/x";\n`, "Cannot find module '<up>/x' "],
+    ["file URL, localhost", {}, `export * from "file://localhost${ELSEWHERE}/x";\n`, "Cannot find module '<up>/x' "],
+    ["file URL, capitals", {}, `export * from "FILE://LocalHost${ELSEWHERE}/x";\n`, "Cannot find module '<up>/x' "],
   ];
   for (const [name, configured, source, text] of cases) {
     const p = folder(t, { "tsconfig.json": JSON.stringify(configured), "a.ts": source || "export {};\n" });
@@ -541,6 +544,27 @@ test("the compiler's texts name a path outside the project relative to its root"
   // A string type or a tuple of them is not a path.
   const types = `Type '"/api"' is not assignable to type '["/api", "/x"]' or '\`/x/\${string}\`'.`;
   assert.equal(await written(types), types);
+});
+
+// A quoted property name can start with "/", and it is not a path.
+test("the compiler's texts keep a property name that starts with a slash", LIMIT, async (t) => {
+  const source = `const x = { "/users": 1 };\nexport const y = x["/user"];\nexport const { "/none": z } = x;\nexport const { "file:/none": w } = x;\n`;
+  const p = folder(t, { "tsconfig.json": "{}", "a.ts": source });
+  await assert.rejects(open(t, p.at("tsconfig.json")), (error) => {
+    assert.ok(error instanceof ProjectError, String(error));
+    const messages = error.diagnostics.map((d) => d.message).join("\n");
+    assert.match(messages, /^TS2551: Property '\/user' does not exist on type .* Did you mean '\/users'\?$/m);
+    assert.match(messages, /^TS2339: Property '\/none' does not exist on type /m);
+    assert.match(messages, /^TS2339: Property 'file:\/none' does not exist on type /m);
+    return true;
+  });
+  // A folder above the project and the type of an imported module are still paths there.
+  const q = folder(t, { "tsconfig.json": "{}", ...OK });
+  const project = await open(t, q.at("tsconfig.json"));
+  const text = `Property '/a' does not exist on type 'import("${ELSEWHERE}/a").A'. Did you mean '${q.at("..")}/b'?`;
+  const failing = project.analyze(async () => { throw new ProjectError("TYPE_ERROR", text); });
+  const up = relative(q.at("."), ELSEWHERE);
+  await assert.rejects(failing, { message: `Property '/a' does not exist on type 'import("${up}/a").A'. Did you mean '../b'?` });
 });
 
 test("the text of a failed request to the compiler names a path outside the project relative to its root", LIMIT, async (t) => {
