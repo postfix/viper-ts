@@ -65,7 +65,7 @@ npm run build
 
 ## Runner JAR
 
-The runner JAR is not published yet, and `toolchain.lock.json` has no `runner` entry. Published releases will be `viper-ts-runner.jar`, and the lock file will give its address and hash. To use a JAR that you built, add its hash to the lock file, as "Setup and use" in [README.md](../README.md) shows.
+The runner JAR is not published yet. `toolchain.lock.json` gives its version and SHA-256 and no address, so you build it yourself.
 
 For development, build it from source with sbt 1.13.2 and the JDK above. The build needs network access. It downloads libraries, and Silicon's build downloads the Z3 Java library from `sosy-lab.org`.
 
@@ -80,7 +80,13 @@ git submodule update --init --recursive
   cp runner/target/scala-2.13/viper-ts-runner.jar "$PREFIX/"
 ```
 
-A second build of the same source can give different bytes. A JAR that you build therefore does not match a published hash, and a `check-env` run against a lock file without a `runner` entry reports the runner as missing.
+A build with Java 21.0.13.1, from a clean checkout in which the Silicon submodule is unchanged and detached, gives a JAR whose SHA-256 is the one in `toolchain.lock.json`. The build stops with another Java version, or when the submodule is on another commit or on a branch. Check the result:
+
+```sh
+echo "$(jq -r .tools.runner.sha256 toolchain.lock.json)  $PREFIX/viper-ts-runner.jar" | sha256sum -c -
+```
+
+A mismatch is an error: `check-env` reports it, and `verify` does not run that JAR. Do not edit the lock file to fit the JAR. Look for a change in the checkout or another Java, and build again.
 
 ### What the runner build checks, and what it does not
 

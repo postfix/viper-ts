@@ -61,8 +61,9 @@ class SiliconRunTest extends AnyFunSuite {
   }
 
   // The reasons that Z3 gives with the pinned Silicon and Z3, for claims that are false for an obvious reason
-  // and for claims on which Z3 gives up. A false claim gets "(incomplete quantifiers)", because Silicon's
-  // own axioms have quantifiers: that reason does not tell a refutation from a give-up.
+  // and for claims on which Z3 gives up. The plainly false claims here get "(incomplete quantifiers)", because
+  // Silicon's own axioms have quantifiers: that reason does not tell a refutation from a give-up. The other
+  // reasons appear for false claims too, such as `cubes42`. A missing permission gets no reason at all.
   private val NoQuantifiers = "(incomplete quantifiers)"
   private val Arithmetic = "(incomplete (theory arithmetic))"
 
@@ -73,7 +74,6 @@ class SiliconRunTest extends AnyFunSuite {
     "product" -> "method m(x: Int, y: Int) { assert x * y != 6 }",
     "square" -> "method m(x: Int) { assert x * x > x }",
     "field" -> "field v: Int\nmethod m(a: Ref, b: Ref) requires acc(a.v) && acc(b.v) { assert a.v == b.v }",
-    "permission" -> "field v: Int\nmethod m(a: Ref) { assert a.v == 0 }",
     "axiom" -> ("domain D { function g(x: Int): Int axiom a { forall x: Int :: {g(x)} g(x) > x } }\n" +
       "method m(x: Int) { assert g(x) > x + 1 }")
   )
@@ -92,23 +92,52 @@ class SiliconRunTest extends AnyFunSuite {
   // Silicon turns the time of --assertTimeout into a fixed number of Z3's resource units, not into a time.
   private val smallLimit = Seq("--assertTimeout=1")
 
-  private def checked(text: String, extra: Seq[String]): (String, Seq[String], Option[String]) = {
+  private def checked(text: String, extra: Seq[String]): (String, Seq[String], Seq[Option[String]]) = {
     val report = program(text, proverOptions ++ productOptions ++ extra)
     val rendered = ResultJson.render(report.outcome, "", Nil, report.checkedMembers, report.errors, 0).fields
     val errors = rendered("errors").asInstanceOf[JsArray].elements.map(_.asJsObject.fields)
-    val reason = errors match {
-      case Seq(only) => only.get("reasonUnknown").map { case JsString(text) => text; case other => fail(other.toString) }
-      case other => fail(s"expected one error, got $other")
-    }
-    (report.outcome, errors.map(error => (error - "reasonUnknown").toString), reason)
+    val reasons =
+      errors.map(_.get("reasonUnknown").map { case JsString(text) => text; case other => fail(other.toString) })
+    (report.outcome, errors.map(error => (error - "reasonUnknown").toString), reasons)
   }
 
   // Also shows that the option changes neither the outcome nor anything else of an error.
-  private def reasonOf(text: String, limit: Seq[String] = Nil): Option[String] = {
-    val (outcome, errors, reason) = checked(text, limit :+ "--reportReasonUnknown")
-    assert(checked(text, limit) == ((outcome, errors, None)))
+  private def reasonsOf(text: String, limit: Seq[String] = Nil): Seq[Option[String]] = {
+    val (outcome, errors, reasons) = checked(text, limit :+ "--reportReasonUnknown")
+    assert(checked(text, limit) == ((outcome, errors, reasons.map(_ => None))))
     assert(outcome == "verification_failure")
-    reason
+    reasons
+  }
+
+  private def reasonOf(text: String, limit: Seq[String] = Nil): Option[String] = reasonsOf(text, limit) match {
+    case Seq(only) => only
+    case other => fail(s"expected one error, got $other")
+  }
+
+  private val needsPermission = "assert a.v == 0"
+  private val positive = "requires x > 0 && y > 0 && z > 0"
+  private val fermat = "x * x * x + y * y * y != z * z * z"
+
+  // Silicon asks Z3 nothing when there is no permission to look at, and still holds the reason of an earlier query.
+  test("a missing permission gets no reason after a give-up in the same method") {
+    val text = s"field v: Int\nmethod m(x: Int, y: Int, z: Int, a: Ref) $positive { assert $fermat\n $needsPermission }"
+    assert(reasonsOf(text) == Seq(Some(Arithmetic), None))
+  }
+
+  test("a missing permission gets no reason after a give-up in an earlier method") {
+    val text = s"field v: Int\nmethod m(x: Int, y: Int, z: Int) $positive { assert $fermat }\n" +
+      s"method n(a: Ref) { $needsPermission }"
+    assert(reasonsOf(text) == Seq(Some(Arithmetic), None))
+  }
+
+  test("a missing permission gets no reason after a proof that reached the resource limit") {
+    val text = s"field v: Int\nmethod m(x: Int, y: Int, z: Int, a: Ref) $positive " +
+      s"{ if ($fermat) { } else { }\n $needsPermission }"
+    assert(reasonsOf(text, smallLimit) == Seq(None))
+  }
+
+  test("a missing permission gets no reason when nothing was given up before") {
+    assert(reasonOf(s"field v: Int\nmethod m(a: Ref) { $needsPermission }") == None)
   }
 
   for ((name, text) <- plainlyFalse) {
@@ -116,6 +145,10 @@ class SiliconRunTest extends AnyFunSuite {
       assert(reasonOf(text) == Some(NoQuantifiers))
       assert(reasonOf(text, smallLimit) == Some(NoQuantifiers))
     }
+  }
+
+  test("a failed division gets the reason of its own query") {
+    assert(reasonOf("method m(x: Int) { var y: Int := 1 / x }") == Some(NoQuantifiers))
   }
 
   test("a give-up on nonlinear arithmetic names the arithmetic, also for a claim that is false") {

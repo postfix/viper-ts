@@ -33,9 +33,14 @@ object ResultJson {
 
   private def strings(values: Seq[String]): JsArray = JsArray(values.map(JsString(_)).toVector)
 
-  // With --reportReasonUnknown: why Z3 answered neither yes nor no. It is null when the failed check asked Z3 nothing.
+  // Silicon keeps the reason of its last query in one variable. These are the kinds of error whose failed check is
+  // always that query. A missing permission, for one, can be reported without a query, and then the variable holds
+  // the reason of an earlier error, even of an earlier method. Review the list when Silicon is updated.
+  private val reportedAfterOwnQuery = Set("assertion.false", "division.by.zero")
+
+  // With --reportReasonUnknown: why Z3 answered neither yes nor no.
   private def reasonUnknown(e: AbstractError): Option[String] = e match {
-    case v: VerificationError =>
+    case v: VerificationError if reportedAfterOwnQuery(v.reason.id) =>
       v.failureContexts.collectFirst { case c: SiliconFailureContext => c.reasonUnknown.flatMap(Option(_)) }.flatten
     case _ => None
   }

@@ -104,6 +104,15 @@ class ResultJsonTest extends AnyFunSuite {
     assert(withReason(None) == None)
   }
 
+  // Silicon can report a missing permission without a query, and then holds the reason of an earlier one.
+  test("leaves out the reason for an error that Silicon can report without asking Z3") {
+    val access = ast.FieldAccess(ast.LocalVar("a", ast.Ref)(), ast.Field("v", ast.Int)())()
+    val error = errors.AssertFailed(ast.Assert(ast.FalseLit()())(), reasons.InsufficientPermission(access))
+    error.failureContexts = Seq(SiliconFailureContext(Nil, None, Some("(incomplete quantifiers)")))
+    val json = ResultJson.render("verification_failure", "1.1", Nil, Nil, Seq(error), 1)
+    assert(!json.fields("errors").asInstanceOf[JsArray].elements.head.asJsObject.fields.contains("reasonUnknown"))
+  }
+
   test("renders an error without member, position, reason or counterexample as nulls") {
     val json = ResultJson.render("timeout", "1.1", Nil, Nil, Seq(TimeoutOccurred(1, "second(s)")), 1)
     assert(json.fields("errors") ==
