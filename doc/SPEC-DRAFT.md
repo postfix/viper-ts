@@ -383,7 +383,7 @@ Record requirement, rule ID, source test case IDs, expected/actual statuses, too
 
 ## 13. Open decisions and risks
 
-* **Qualification pins:** M0 pinned a compatible Silicon/Silver/JVM/Z3 set; it is not qualified. FP interpreted domains are documented upstream; a trial mapping runs in `tests/backend/rules.test.ts`, but the `number` prelude and adapter are not implemented. If qualification fails, fix the mapping or leave `scalar.number` disabled; do not silently approximate.
+* **Qualification pins:** M0 pinned a compatible Silicon/Silver/JVM/Z3 set; it is not qualified. FP interpreted domains are documented upstream; the `number` prelude and rules are implemented and are compared with Node in `tests/backend/number-prelude.test.ts` and `tests/backend/number-values.test.ts`, but are not qualified. If qualification fails, fix the mapping or leave `scalar.number` disabled; do not silently approximate.
 * **Compiler correspondence:** one qualified TypeScript 7.1 release does both the analysis and the JavaScript output. There is no TypeScript 6 fallback; any other version is `UNSUPPORTED` with reason `UNSUPPORTED_COMPILER_VERSION`.
 * **Record boundary:** conditional ordinary-object semantics are a deliberate initial restriction. General JS object/proxy admission is not solved. Future runtime enforcement or richer language semantics is separately scoped.
 * **Counterexamples:** available model completeness and format depend on pinned backend; no general complete decoder promised. Verification-failure distinction and deterministic replay are mandatory.
@@ -403,4 +403,4 @@ Pin a precise ECMAScript edition and Test262 commit in the actual release lock/m
 * TypeScript Compiler API: https://github.com/microsoft/TypeScript/wiki/Using-the-Compiler-API — use a compatible pinned API; the TS6-and-earlier documentation does not establish TS7 API compatibility.
 * Test262: https://github.com/tc39/test262 — adapt applicable semantic cases with provenance/license preservation; not automatically a TypeScript proof benchmark.
 
-**Implementation status:** M0 and M1 are implemented, with tests that run the pinned tools. No toolchain, frontend or corpus is qualified, and no Plumb benchmark completion is asserted.
+**Implementation status:** M0, M1 and M2 are implemented, with tests that run the pinned tools. No toolchain, frontend or corpus is qualified, and no Plumb benchmark completion is asserted.

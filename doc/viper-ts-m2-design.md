@@ -170,7 +170,7 @@ These texts are test cases:
 *   **Clauses.** `parseClauses` puts 24 spaces in front of the text that it gives to the compiler. The check that the expression covers the whole text uses the padded text. The checks for length, surrogates and a byte order mark still read the original text. No position of the padded file leaves `contracts.ts`. A clause that starts with `#!` is then refused by the compiler (TS18026).
 *   **Files.** `crashesCompiler(text)` in the new `src/frontend/precheck.ts` reads the tokens that start in the first 24 UTF-16 units, without a byte order mark, with the scanner of the `typescript` package. It returns true when a number literal among them has the property above. `project.ts` asks it before `getSourceFile` of a target's file, and `subset.ts` before it resolves the declaration of an alias.
     *   Target file: `UNSUPPORTED_SYNTAX`, for this target only, with a message to put a comment in front of the literal.
-    *   Alias file: `UNSUPPORTED_TYPE` at the use of the alias.
+    *   Alias file: `UNSUPPORTED_TYPE` at the use of the alias, with the same advice and the alias's file, named from the target's folder.
 *   **Compiled JavaScript.** Before replay, `addedByCompiler` in `replay.ts` gives the emitted JavaScript to the compiler. Without type annotations a literal stands nearer to the start than in the source: `function g(a: number = 1e20)` passes the check above, but `function g(a = 1e20)` crashes. In the text for the compiler, `addedByCompiler` therefore first removes the match of `/^#!.*/`, which would be a syntax error behind spaces, and then puts 24 spaces in front. The module that Node runs, and its hash, do not change. In a trial with the pinned compiler, the file above and a file that starts with `#!` were both read this way.
 
 The number 24 is the longest text that was seen. That it is the greatest possible is not proved. A regular expression such as `/1e20/` in the first 24 units can be refused without need.
@@ -323,7 +323,7 @@ The last unit makes these changes. Line numbers are those of commit 35ccd50. Onl
 *   Line 152: “JavaScript code that passes a `number` or `undefined` is not covered.” becomes “JavaScript code that passes a string or `undefined` is not covered.”
 *   Line 155: “This includes the translation in Viper-TS, its rules,” becomes “This includes the translation in Viper-TS, its rules, the conversion of number literals, the floating-point arithmetic of Z3 and Node,”
 *   Line 163: “`number`, strings, objects, arrays, unions, literal types” becomes “Strings, objects, arrays, unions, literal types”, and in the same line “Keep the target to `bigint` and `boolean`.” becomes “Keep the target to `number`, `bigint` and `boolean`.”
-*   Line 170: “`!x` or `x && y` on a `bigint`” becomes “`!x` or `x && y` on a `bigint` or `number`”
+*   Line 170: “`!x` or `x && y` on a `bigint`” becomes “`!x` or `x && y` on a `bigint` or `number`”, and in the same line the second cell becomes “For `bigint`: `x === 0n`, `x !== 0n && y !== 0n`. For `number`, where NaN counts as false: `x === 0 \|\| x !== x` for `!x`, and `x !== 0 && x === x` for a truthy `x`.”
 *   Line 171: “`**`, bitwise operators, unary `+`” becomes “`**`, bitwise operators, unary `+`, `%` on numbers, `Math`, `Number.isNaN`, `Object.is`”, and in the same line “Write it with `*`, or leave it out.” becomes “Write it with `*`, or see "Numbers".”
 *   Line 186: “about 300, depending on the contract and the computer” becomes “about 300 on `bigint`, about 15 that each calculate with a `number`, depending on the contract and the computer”
 *   Line 196: “`bigint` literal in a target” becomes “`bigint` or `number` literal in a target”
@@ -350,10 +350,10 @@ After line 116 and its new paragraph comes this new section:
 >
 > - **A comparison with NaN is false, also `===`.** `result !== 0 / 0` is always true and checks nothing. Write `result === result`. `!(x > y)` is not the same as `x <= y`.
 > - **Results are rounded.** `0.1 + 0.2 === 0.3` is false. `x + 1 > x` is false for `9007199254740992`.
-> - **Two types in one operator are refused**, such as `x + 1n`. A number is not a condition: write `x !== 0`.
+> - **Two types in one operator are refused**, such as `x + 1n`. A number is not a condition: write `x !== 0 && x === x`, which, as JavaScript does, is false for `0`, `-0` and NaN.
 > - **TypeScript refuses some comparisons.** After `const a = 5`, `a === 6` is the type error TS2367. Write `const a: number = 5`.
 > - **Literals.** A decimal literal with more than 20 significant digits is refused when JavaScript engines may read it differently. Under `target` ES2020 or without a `target`, a literal with `_` that is too large for a number, such as `1_0e400`, is refused.
-> - **A number literal at the start of a file** can crash the compiler, for example `const MAX = 1e18;` in the first line. Such a target is refused. Put a comment in front of it.
+> - **A number literal at the start of a file** can crash the compiler, for example `const MAX = 1e18;` in the first line. Such a target is refused. A type alias that is imported from such a file is refused too. Put a comment in front of the number.
 >
 > #### Slow contracts
 >
@@ -367,6 +367,12 @@ After line 116 and its new paragraph comes this new section:
 >
 > ```sh
 > node -e 'const b = Buffer.alloc(8); b.writeDoubleBE(0.1); console.log(b.toString("hex"))'
+> ```
+>
+> A receipt shows an input and a returned value in the same form. This prints the number for the digits, here `7`:
+>
+> ```sh
+> node -e 'console.log(Buffer.from("401c000000000000", "hex").readDoubleBE())'
 > ```
 >
 > NaN is always `7ff8000000000000`.

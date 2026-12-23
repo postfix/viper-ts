@@ -138,10 +138,10 @@ The names `NaN` and `Infinity` and functions such as `Number.isNaN` cannot be us
 
 - **A comparison with NaN is false, also `===`.** `result !== 0 / 0` is always true and checks nothing. Write `result === result`. `!(x > y)` is not the same as `x <= y`.
 - **Results are rounded.** `0.1 + 0.2 === 0.3` is false. `x + 1 > x` is false for `9007199254740992`.
-- **Two types in one operator are refused**, such as `x + 1n`. A number is not a condition: write `x !== 0`. `%` on numbers, `Math` and the members of `Number` are refused too.
+- **Two types in one operator are refused**, such as `x + 1n`. A number is not a condition: write `x !== 0 && x === x`, which, as JavaScript does, is false for `0`, `-0` and NaN. `%` on numbers, `Math` and the members of `Number` are refused too.
 - **TypeScript refuses some comparisons.** After `const a = 5`, `a === 6` is the type error TS2367. Write `const a: number = 5`.
 - **Literals.** A decimal literal with more than 20 significant digits is refused when JavaScript engines may read it differently. Under `target` ES2020 or without a `target`, a literal with `_` that is too large for a number, such as `1_0e400`, is refused.
-- **A number literal at the start of a file** can crash the compiler, for example `const MAX = 1e18;` in the first line. Such a target is refused. Put a comment in front of it.
+- **A number literal at the start of a file** can crash the compiler, for example `const MAX = 1e18;` in the first line. Such a target is refused. A type alias that is imported from such a file is refused too. Put a comment in front of the number.
 
 #### Slow contracts
 
@@ -155,6 +155,12 @@ A false contract can still give `VIOLATION` when its proof runs out of time, if 
 
 ```sh
 node -e 'const b = Buffer.alloc(8); b.writeDoubleBE(0.1); console.log(b.toString("hex"))'
+```
+
+A receipt shows an input and a returned value in the same form. This prints the number for the digits, here `7`:
+
+```sh
+node -e 'console.log(Buffer.from("401c000000000000", "hex").readDoubleBE())'
 ```
 
 NaN is always `7ff8000000000000`.
@@ -212,7 +218,7 @@ A proof is about the files and settings that were read in that run. It does not 
 | `x += 1n`, `x++`, assignment inside an expression | `x = x + 1n;` |
 | `==`, `!=` | `===`, `!==` |
 | `var` | `let` or `const` |
-| `!x` or `x && y` on a `bigint` or `number` | `x === 0n`, `x !== 0n && y !== 0n` |
+| `!x` or `x && y` on a `bigint` or `number` | For `bigint`: `x === 0n`, `x !== 0n && y !== 0n`. For `number`, where NaN counts as false: `x === 0 \|\| x !== x` for `!x`, and `x !== 0 && x === x` for a truthy `x`. |
 | `**`, bitwise operators, unary `+`, `%` on numbers, `Math`, `Number.isNaN`, `Object.is` | Write it with `*`, or see "Numbers". |
 | Optional, default and rest parameters | Required parameters. |
 | `async`, generators, type parameters, `export default`, `declare`, `this`, `arguments`, `await` as a name | A plain named function. |
