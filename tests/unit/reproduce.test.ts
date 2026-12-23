@@ -888,3 +888,75 @@ test("replay.json: a run has one of a value, an error and noResult, and noResult
     { violates: null },
   ]) assert.notEqual(of(run), null, JSON.stringify(run));
 });
+
+// Replaces one saved file of a written bundle and makes its hash right again.
+function resave(out: string, path: string, text: string): void {
+  const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
+  Object.assign(receipt.artifacts.find((of: any) => of.relativePath === path), { sha256: h(text), sizeBytes: Buffer.byteLength(text) });
+  writeFileSync(join(out, path), text);
+  writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
+}
+
+// Not JSON, and the two fields that are compared without the others that the schema requires.
+const wrongForms = (saved: string) => {
+  const { outcome, checkedMembers } = JSON.parse(saved);
+  return ["{", JSON.stringify({ outcome, checkedMembers })];
+};
+
+test("a saved runner result with a wrong form is a bundle difference", { timeout: 600_000 }, async () => {
+  const { out, repeat } = await proved();
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+  const path = "targets/0/runner-result.json";
+  for (const text of wrongForms(readFileSync(join(out, path), "utf8"))) {
+    resave(out, path, text);
+    assert.deepEqual((await reproduce(repeat)).output, BUNDLE, text);
+  }
+});
+
+test("a saved precondition result with a wrong form is a bundle difference", { timeout: 600_000 }, async () => {
+  const runner = standIn(() => ({ outcome: "success" }));
+  const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND },
+    [{ ...contract("abs", ["result === x"]), requires: ["x > 5n && x < 3n"] }]);
+  assert.equal((await verify({ ...options, runner })).output.status, "INPUT_ERROR");
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner };
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+  const path = "targets/0/precondition-result.json";
+  for (const text of wrongForms(readFileSync(join(out, path), "utf8"))) {
+    resave(out, path, text);
+    assert.deepEqual((await reproduce(repeat)).output, BUNDLE, text);
+  }
+});
+
+// A runner that was stopped, or that crashed, can leave half a result. verify saves it as it is.
+function halfResult(failing: (program: string) => boolean, outcome: Outcome): ReproduceOptions["runner"] & {} {
+  return async (input) => {
+    const run = await standIn()(input);
+    if (!failing(readFileSync(input.programPath, "utf8"))) return run;
+    return { ...run, outcome, result: null, resultBytes: Buffer.from('{"schemaVersion":1,'), failure: outcome, exitCode: null };
+  };
+}
+
+test("half a result of a runner that gave none is not a bundle difference", { timeout: 600_000 }, async () => {
+  for (const outcome of ["timeout", "out_of_memory", "internal_error"] as const) {
+    const runner = halfResult(() => true, outcome);
+    const { out, repeat } = await proved({}, runner);
+    assert.ok((await readBundle(out)).files.has("targets/0/runner-result.json"));
+    const { output } = await reproduce({ ...repeat, runner });
+    assert.ok("differences" in output && output.differences.every(({ item }) => item !== "bundle"), JSON.stringify(output));
+  }
+});
+
+test("half a result of a precondition program that gave none is not a bundle difference", { timeout: 600_000 }, async () => {
+  const precondition = (program: string) => !/^method m_abs/m.test(program) || program.includes("assert false");
+  for (const outcome of ["timeout", "out_of_memory", "internal_error"] as const) {
+    const runner = halfResult(precondition, outcome);
+    const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND },
+      [{ ...contract("abs", ["result === x"]), requires: ["x > 5n && x < 3n"] }]);
+    await verify({ ...options, runner });
+    const { lockPath, host, workDir, configPath, out } = options;
+    assert.ok((await readBundle(out)).files.has("targets/0/precondition-result.json"));
+    const { output } = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, runner });
+    assert.ok("differences" in output && output.differences.every(({ item }) => item !== "bundle"), JSON.stringify(output));
+  }
+});
