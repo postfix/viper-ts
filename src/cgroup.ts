@@ -232,15 +232,18 @@ function procSearch() {
     }
   };
   let leader: { pid: number; start: number } | undefined;
+  // The program's ID, which names its session, for as long as it is certain to be the
+  // program's: the kernel uses it again only once the session has no process left.
+  let session: number | undefined;
 
   // One scan of /proc: the processes of the tree that have not ended, each of them
   // stopped. `known` holds those stopped before. `found` counts those stopped now, and
   // `complete` says that no process came or went while the scan went on.
   function scan(known: Map<number, number>): { left: Entry[]; found: number; complete: boolean } {
-    // The program's ID names its session. It is not the program's any more when
-    // another process has that ID by now.
+    // Another process has the program's ID by now.
     const current = entry(leader!.pid);
-    const session = current === undefined || current.start === leader!.start ? leader!.pid : undefined;
+    if (current !== undefined && current.start !== leader!.start) session = undefined;
+    let inSession = false;
     const tree = new Map<number, Entry>();
     let found = 0;
     const add = (one: Entry) => {
@@ -268,6 +271,7 @@ function procSearch() {
         }
         // Nothing that is older than the program was begun by it.
         if (one.start < leader!.start) continue;
+        inSession ||= one.session === session;
         if (known.get(one.pid) === one.start || one.session === session) add(one);
         else if (marked(one.pid)) add({ ...one, byIdOnly: true });
         else others.push(one);
@@ -282,6 +286,8 @@ function procSearch() {
         grown = true;
       }
     }
+    // The program has ended and nothing is in its session: the number can be given out.
+    if (current === undefined && complete && !inSession) session = undefined;
     return { left: [...tree.values()].filter((one) => !one.ended), found, complete };
   }
 
@@ -313,9 +319,11 @@ function procSearch() {
       for (const one of left) signal(one, "SIGKILL");
       empty = left.length === 0 ? empty + 1 : 0;
       quiet = left.length === 0 && complete ? quiet + 1 : 0;
-      if (quiet === QUIET_SCANS || empty === EMPTY_SCANS) return;
+      if (quiet === QUIET_SCANS || empty === EMPTY_SCANS) break;
       pause(1);
     }
+    // The same after the whole search, which killed what was in the session.
+    if (leader !== undefined && entry(leader.pid) === undefined) session = undefined;
   }
 
   return {
@@ -324,7 +332,9 @@ function procSearch() {
     // so it is still listed.
     began(pid: number | undefined): void {
       const found = pid === undefined ? undefined : entry(pid);
-      if (found !== undefined) leader = { pid: found.pid, start: found.start };
+      if (found === undefined) return;
+      leader = { pid: found.pid, start: found.start };
+      session = found.pid;
     },
     // Never throws.
     kill(killGroup: () => void = () => {}): void {

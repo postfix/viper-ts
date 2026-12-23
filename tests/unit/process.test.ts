@@ -587,3 +587,20 @@ for (const [way, contain] of WAYS) {
     }
   });
 }
+
+// A process ID namespace of its own, in which the next process ID can be chosen.
+const namespace = ["--user", "--map-root-user", "--pid", "--fork", "--mount-proc", "--kill-child"];
+const separate = spawnSync("unshare", [...namespace, "true"]).status === 0;
+
+// A session ID is a process ID, and is used again. The session is then not the program's.
+for (const mode of ["ended", "alive"]) {
+  test(`proc: a daemon of a session that got the program's ID stays alive (its leader ${mode})`, {
+    skip: !separate && "unshare cannot make a process ID namespace here",
+  }, () => {
+    const own = mkdtempSync(join(folder, "reuse-"));
+    const output = execFileSync(
+      "unshare", [...namespace, process.execPath, fixture("reuse.ts"), own, mode], { ...guard, encoding: "utf8" },
+    );
+    assert.deepEqual(JSON.parse(output), { taken: true, alive: true });
+  });
+}
