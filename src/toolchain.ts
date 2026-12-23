@@ -383,6 +383,8 @@ export async function checkContainerEngine(
       // As long as the other calls of the engine in container.ts: a busy computer is slow to start it.
       timeoutMs: 120_000,
       maxOutputBytes: MAX_BYTES,
+      // The first call of Podman can start a helper that later calls need.
+      contain: "group",
     });
   } catch {
     return { reason: "program_missing" };

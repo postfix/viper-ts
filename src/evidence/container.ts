@@ -63,7 +63,8 @@ function command(
   { stdin, timeoutMs = ENGINE_LIMIT_MS }: { stdin?: Uint8Array; timeoutMs?: number } = {},
 ): RunOptions {
   const { path: program, env } = engine;
-  return { program, args, cwd: folder, env, stdin, timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES };
+  // What the engine starts, such as Podman's helpers, serves other containers too and is left running.
+  return { program, args, cwd: folder, env, stdin, timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES, contain: "group" };
 }
 
 // Stopping the client does not stop the container, so it is removed by its name.

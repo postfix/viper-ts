@@ -1,4 +1,4 @@
-// Usage: parent.ts <folder> <wait | exit>. Runs two trees and logs its cleanups to <folder>/log.
+// Usage: parent.ts <folder> <wait | exit> [<"proc" or ""> <child>]. Runs two trees (see tree.ts) and logs its cleanups to <folder>/log.
 import { mock } from "node:test";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import { onInterrupt, run } from "../../../../src/process.ts";
 const realSetTimeout = globalThis.setTimeout;
 mock.timers.enable({ apis: ["setTimeout"] });
 
-const [folder, mode] = process.argv.slice(2) as [string, string];
+const [folder, mode, way, kind = "same"] = process.argv.slice(2) as [string, string, string?, string?];
 const log = (line: string) => appendFileSync(join(folder, "log"), `${line}\n`);
 const options = { program: process.execPath, cwd: folder, timeoutMs: 60000, maxOutputBytes: 1000 };
 
@@ -30,7 +30,8 @@ onInterrupt(async (cleanupRun) => {
 
 for (const name of ["a", "b"]) {
   const tree = new URL("tree.ts", import.meta.url).pathname;
-  void run({ ...options, args: [tree, join(folder, name), "hang"] }).then(() => log("run returned"));
+  const contain = way === "proc" ? "proc" : undefined;
+  void run({ ...options, contain, args: [tree, join(folder, name), "hang", kind] }).then(() => log("run returned"));
 }
 if (mode === "exit") {
   while (!existsSync(join(folder, "a")) || !existsSync(join(folder, "b"))) {
