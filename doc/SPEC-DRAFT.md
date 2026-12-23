@@ -1,6 +1,6 @@
 # Viper-TS — technical specification
 
-**Status:** proposed architecture and implementation contract, 22 December 2026. M0 and M1 are implemented, as [viper-ts-design.md](viper-ts-design.md) describes; [support.md](support.md) says what works. Not a qualified verifier, and there is no release.
+**Status:** proposed architecture and implementation contract, 22 December 2026. Not an implemented or qualified verifier.
 
 **Repository:** `viper-ts`
 
@@ -199,7 +199,7 @@ R-SEM-03. Source operators are selected by resolved bindings and proved runtime 
 
 ### 5.2 Expressions, control and calls
 
-R-SEM-04. M1 keeps expressions nested, because they have no side effects. Explicit typed temporaries in JavaScript evaluation order come with the first feature that has side effects. Evaluate operands once, left-to-right. Conditional expressions and Boolean short circuit become control flow where needed. Preserve lvalue evaluation before RHS and JavaScript assignment result. Introduce only supported desugarings, with golden tests and equivalence evidence. Reject compound assignments, increment/decrement, destructuring, optional chaining and other forms until individually specified. Shadowing uses binding identities. Reject any use before initialization not established safe, including temporal dead-zone cases.
+R-SEM-04. Lower into explicit typed temporaries in JavaScript evaluation order. Evaluate operands once, left-to-right. Conditional expressions and Boolean short circuit become control flow where needed. Preserve lvalue evaluation before RHS and JavaScript assignment result. Introduce only supported desugarings, with golden tests and equivalence evidence. Reject compound assignments, increment/decrement, destructuring, optional chaining and other forms until individually specified. Shadowing uses binding identities. Reject any use before initialization not established safe, including temporal dead-zone cases.
 
 R-SEM-05. `return` and early return must terminate the modeled path, set result binding exactly once and establish the postcondition at every normal exit. Lower a single exit with structured guarded control or equivalent verified transformation; do not run statements after a source return. No implicit fallthrough for a non-void target; initial supported functions have a result on all reachable normal exits. Void/undefined returns require qualified representation. Source parameters assigned in the body become mutable copies of immutable entry parameters. Each emitted statement has origin metadata; generated checks have an explicit reason.
 
@@ -257,32 +257,28 @@ Tool-level terminal states are orthogonal to application-level status. The CLI e
 |---|---|
 | `PROVED` | All applicable obligations for a precisely recorded and supported theorem discharged, closure checked, qualification gates valid, preconditions inhabited; assumptions and partial-correctness scope declared. |
 | `VIOLATION` | Concrete replay of original execution satisfies entry domain/preconditions and violates a named source-level safety/effect/postcondition claim. |
-| `NOT_PROVED` | Backend rejected an obligation or the solver gave up on it (Silicon's result does not separate the two); a real violation is not established (may be weak invariant, permissions, abstraction or a non-replayable model). Include obligation and replay state. |
-| `INCONCLUSIVE` | Timeout, exhausted budget, precondition witness unknown or unavailable trustworthy correspondence. |
-| `UNSUPPORTED` | Unsupported source semantics, closure, capability or domain representation; list exact diagnostic spans. An unsupported platform is `TOOL_ERROR`. |
+| `NOT_PROVED` | Backend rejected an obligation; a real violation is not established (may be weak invariant, permissions, abstraction or a non-replayable model). Include obligation and replay state. |
+| `INCONCLUSIVE` | Unknown, timeout, exhausted budget, precondition witness unknown or unavailable trustworthy correspondence. |
+| `UNSUPPORTED` | Unsupported source semantics, closure, environment/capability or domain representation; list exact diagnostic spans. |
 | `INPUT_ERROR` | Malformed or ambiguous request, source/type/contract error, stale hash, or established vacuous contract. |
-| `TOOL_ERROR` | Missing/untrusted tool, unsupported platform, protocol error, backend crash, evidence that cannot be written, or internally inconsistent results. Missing or failing confinement makes replay `unavailable` or `failed`; a corrupt bundle is a `bundle` difference of `reproduce`. |
+| `TOOL_ERROR` | Missing/untrusted tool, confinement failure, protocol error, backend crash, corrupt evidence, or internally inconsistent results. |
 
 Receipt fields (stable schema version required):
 
 ```text
-schemaVersion, requestId, status, reasonCode, diagnostics, scope, options
-inputs: { snapshotDigest, contractDigest, effectiveConfigDigest, dependencyDigests, projectPath, projectFile }
-toolchain: { viperTs, typescript, node, java, runner, z3, silicon, silver, replayImage, containerEngine, semanticsDigest }
-targets[]:
-  target: { relativePath, symbol, sourceSha256, utf16Span, byteSpan }
-  status, reasonCode, diagnostics
-  claim: { kind, profile, features, inputDomain, assumptions, preconditions, postconditions, effects }
-  obligations[]: { id, kind, clauseId, sourceSpan, viperSpan, state }
-  backend: { selectedMembers, observedMembers, decision, exitCode, elapsedMs, budget, logDigests, options }
-  nonVacuity: { method, status, witness, limitReached }
-  replay: { status, witness, concreteOutcome, clauseId, executionIdentity }
+schemaVersion, requestId, status, reasonCode
+target: { relativePath, symbol, sourceSha256, utf16Span, byteSpan }
+inputs: { snapshotDigest, contractDigest, effectiveConfigDigest, dependencyDigests }
+toolchain: { frontend, parser, compiler, node, jvm, silicon, silver, z3, semanticsDigest }
+claim: { kind, profile, features, inputDomain, assumptions, preconditions, postconditions, effects }
+obligations[]: { id, kind, clauseId, sourceSpan, silverSpan, state, diagnostic }
+backend: { selectedMembers, observedMembers, decision, exitCode, elapsedMs, budget, logDigests }
+nonVacuity: { method, status, witnessDigest }
+replay: { status, witnessDigest, concreteOutcome, executionIdentity }
 artifacts[]: { relativePath, sha256, sizeBytes, mediaType }
 ```
 
-One receipt covers the whole run. `targets` has one entry for each requested target, and each entry has its own copy of the target fields.
-
-Fields irrelevant to a rejected request may be absent with a reason, never fake values. No `PROVED` receipt may omit evidence needed to reproduce the scope and decision. The typed object and schema constrain enum values and cross-field invariants. Obligation states are `PROVED`, `REJECTED`, `UNKNOWN` and `NOT_RUN`; a request cannot aggregate a required unknown/absent obligation into proof. All hashes are calculated over exact bytes or documented canonical serialization, never over ambiguous pretty-printed paths. Artifact paths remain root-relative and cannot escape via symlink or traversal.
+Fields irrelevant to a rejected request may be absent with a reason, never fake values. No `PROVED` receipt may omit evidence needed to reproduce the scope and decision. The typed object and schema constrain enum values and cross-field invariants. Obligation states include `PROVED`, `REJECTED`, `UNKNOWN`, `NOT_RUN` and `UNSUPPORTED`; a request cannot aggregate a required unknown/absent obligation into proof. All hashes are calculated over exact bytes or documented canonical serialization, never over ambiguous pretty-printed paths. Artifact paths remain root-relative and cannot escape via symlink or traversal.
 
 R-EVD-01. A proof bundle contains frozen input inventory (and the source snapshot where local policy permits), resolved contract and feature/assumption manifest, emitted `.vpr` and map, toolchain lock/digests, invocation manifest, raw tool decision/logs, obligation results, concrete non-vacuity observation and terminal receipt. Preserve local data under caller-designated private evidence root. Source disclosure or export is explicit, never automatic. A redacted report is not independently reproducible if it omits the exact required inputs; label it accordingly.
 
@@ -298,7 +294,7 @@ No concrete replay available → `NOT_PROVED`/`INCONCLUSIVE`, never a fabricated
 
 ## 9. CLI and consumer integration
 
-CLI contract (`check-env`, `verify` and `reproduce` are implemented for M1; there is no release):
+Proposed CLI contract (commands are planned, not installed):
 
 ```sh
 viper-ts check-env --json
@@ -307,7 +303,7 @@ viper-ts verify --project ./tsconfig.json --contracts ./contracts.json \
 viper-ts reproduce --bundle ./verification/run
 ```
 
-`check-env` reports availability, qualified versions, the enabled profile and, in its `replay` field, whether replay can run: replay runs in a container or not at all. It does not download or run untrusted repository code. `verify` runs one frozen request, validates all target entries and finalizes the local bundle. `reproduce` independently regenerates and checks the bundle; cannot accept mismatched assumptions or a missing version. Support offline operation with explicit absolute approved tool paths. Tool execution authorization is out-of-project, host-controlled, never a repository contract option. Command exit codes: 0 all requested targets `PROVED`; 1 at least one `VIOLATION`/`NOT_PROVED` and no worse operational/unsupported status; 2 unsupported/inconclusive/input error (no tool error); 3 tool errors and evidence that cannot be written (a corrupt bundle is `mismatch` of `reproduce`, exit code 1). JSON is authoritative for per-target classification; process interruption may prevent a receipt and is never accepted.
+`check-env` reports availability, qualified versions, confinement/trust mode and enabled profile; does not download or run untrusted repository code. `verify` runs one frozen request, validates all target entries and finalizes the local bundle. `reproduce` independently regenerates and checks the bundle; cannot accept mismatched assumptions or a missing version. Support offline operation with explicit absolute approved tool paths. Tool execution authorization is out-of-project, host-controlled, never a repository contract option. Command exit codes: 0 all requested targets `PROVED`; 1 at least one `VIOLATION`/`NOT_PROVED` and no worse operational/unsupported status; 2 unsupported/inconclusive/input error (no tool error); 3 tool/evidence errors. JSON is authoritative for per-target classification; process interruption may prevent a receipt and is never accepted.
 
 Standalone package exposes a CLI and schema, no dependency on Plumb. Integrators may schedule requests and read receipts. A future API may wrap the CLI without changing theorem/evidence semantics.
 
@@ -324,7 +320,7 @@ R-SEC-01. Treat project files, TS configuration, contract JSON, backend diagnost
 
 R-SEC-02. Host-run tools and parser packages must be installed outside the project under a trusted policy or explicitly approved by the user in host-local configuration. A repository cannot approve its own path via `tsconfig`, `package.json`, contracts or CLI request. The parser may read frozen project source and dependencies as data through a confined/restricted compiler host; no need to execute package code for AST/type information. Resolve symlinks/canonical paths, including pnpm store edges; external roots require explicit policy and read-only visibility.
 
-R-SEC-03. Run untrusted repository compiler/binaries, harness and emitted JS with real OS confinement (network denied, no secrets or host sockets, isolated writable temp/output roots, read-only project and approved dependencies, validated imports within the work copy or approved dependency roots). Do not claim isolation merely because a flag was set. Fail closed if confinement is unavailable: replay runs in a container or not at all. Sanitize `NODE_OPTIONS`, `NODE_PATH`, JVM options, loader/preload environment and `PATH`; use absolute canonical tools. Bound subprocess output, memory where enforceable, wall time and process-group lifetime. Terminate the process group on deadline and keep incomplete runs nonterminal/non-proved.
+R-SEC-03. Run untrusted repository compiler/binaries, harness and emitted JS with real OS confinement (network denied, no secrets or host sockets, isolated writable temp/output roots, read-only project and approved dependencies, validated imports within the work copy or approved dependency roots). Do not claim isolation merely because a flag was set. Fail closed if confinement is unavailable; unconfined project execution requires explicit, separate host-local user consent, records risk and is not an equivalent security mode. Sanitize `NODE_OPTIONS`, `NODE_PATH`, JVM options, loader/preload environment and `PATH`; use absolute canonical tools. Bound subprocess output, memory where enforceable, wall time and process-tree lifetime. Terminate the tree on deadline and keep incomplete runs nonterminal/non-proved.
 
 R-SEC-04. Protect proof evidence from the replayed project. The untrusted process cannot write receipt, contract, generated proof, raw backend result or source snapshot. Capture observations through a bounded, validated channel; record harness identity and avoid trusting arbitrary stdout as a witness. A process executing arbitrary unqualified code in the same JavaScript realm as the harness cannot be treated as a trusted observer merely because it returns well-formed JSON. For accepted replay, require a qualified emitted program and closed module initialization with no access to harness internals or observation channel; otherwise report replay unavailable. Use fresh compile output, never execute output remaining after a compile failure. Any project access outside admission policy is a blocking error. If replay cannot safely run, proof generation may still be possible, but source-counterexample status and executable relation are limited as specified.
 
@@ -340,9 +336,9 @@ Build a new repository-local, versioned corpus before advertising support. Groun
 | Control/contracts | Loop invariant initiation/preservation failure, missing invariant, loop-free and loop postconditions, nontermination not claimed, caller precondition failure, callee false contract, `old` snapshot, undefined contract expression, impossible precondition, empty ensures and conditional proof. |
 | Strings/unions (if enabled) | Lone surrogates, surrogate pairs length 2, concatenation, null vs undefined, invalid tag, legitimate narrowing, malformed UTF-16 serialization. |
 | Arrays (if enabled) | Same array alias, length and index bounds, negative zero index, no holes/out-of-range approximations, unsupported sparse/mutation methods, invalid index conversion, frame distinct element. |
-| Reject/error/security | `any`, casts, unmodeled methods, ambiguous target, source/contract hash mismatch, contract injection, path/symlink escape, malicious tool path, timeout, solver unknown, backend crash, dropped obligation, stale emitted JS, output injection, replay failure. |
+| Reject/error/security | `any`, casts, unmodeled methods, TS7/parser disagreement, ambiguous target, source/contract hash mismatch, contract injection, path/symlink escape, malicious tool path, timeout, solver unknown, backend crash, dropped obligation, stale emitted JS, output injection, replay failure. |
 
-For each enabled rule have (a) valid source-level proof, (b) false claim/negative when meaningful, (c) differential semantic observations covering edge classes, (d) mutation or adversarial test where a wrong translation could incorrectly pass, and (e) an unsupported near-neighbor case. Give each case a `group` and the exact expected status and reason. Fix expected outcomes before campaign, with independent review of the source claim and witness. A false claim with a known concrete violating input must never return `PROVED`, even if a backend incorrectly maps a failure. Track cases unsupported or unknown in a denominator, not as successes. No numerical proof-rate target legitimizes a false positive.
+For each enabled rule have (a) valid source-level proof, (b) false claim/negative when meaningful, (c) differential semantic observations covering edge classes, (d) mutation or adversarial test where a wrong translation could incorrectly pass, and (e) an unsupported near-neighbor case. Mark each case `prove`, `counterexample`, `not_proved`, or named rejection category (separate allowed status sets for environment-specific cases). Fix expected outcomes before campaign, with independent review of the source claim and witness. A false claim with a known concrete violating input must never return `PROVED`, even if a backend incorrectly maps a failure. Track cases unsupported or unknown in a denominator, not as successes. No numerical proof-rate target legitimizes a false positive.
 
 Proposed minimum pilot corpus: 80 source-connected cases across M1–M4 (at least 20 deliberately false contracts, at least 15 unsupported/error cases, at least 15 heap/alias/effect cases, at least 15 FP cases; quotas may overlap but manifest records categories), plus M0 infrastructure fixtures. These are new repository qualification floors, not a benchmark score, and not a change to Plumb's campaign. Each advertised extension adds its own manifest and requirements rather than silently claiming coverage from scalar tests. Include at least 5 independently sourced real-world small functions with suitable license/attribution and confirmed scope, not only generated fixtures. If a real function needs unsupported behavior, preserve it as an explicit rejection case rather than rewrite it into a toy and call it verified production code. Report actual counts and provenance.
 
@@ -374,7 +370,7 @@ V1 is releasable only if all of the following are true for the advertised suppor
 | R-SRC-01–04 | Snapshot, binding identity, project differential resolution, stale-input negatives, closure manifest |
 | R-CON-01–03 | Domain/contract manifests, concrete well-definedness/inhabitation checks, vacuity and weakening adversarial cases |
 | R-SEM-01–07 | Primitive rule manifest, Node differential tests, source goldens, control/evaluation-order and modular proof negatives |
-| R-HEAP-01–02 | Conditional permission checks, permission/frame obligations, heap counterexample replay |
+| R-HEAP-01–02 | Alias partition accounting, permission/frame obligations, heap counterexample replay |
 | R-VIP-01–04 | Generated Silver digest, obligation map, real backend probes/terminal decisions, malformed/partial/incomplete failure tests |
 | R-EVD-01–02 | Bundle schemas/digests, clean reproduction, stale and corrupt receipt tests |
 | R-SEC-01–04 | Injection/path/trust tests, confinement evidence, resource termination and stale-JS/evidence isolation tests |
@@ -383,11 +379,11 @@ Record requirement, rule ID, source test case IDs, expected/actual statuses, too
 
 ## 13. Open decisions and risks
 
-* **Qualification pins:** M0 pinned a compatible Silicon/Silver/JVM/Z3 set; it is not qualified. FP interpreted domains are documented upstream; a trial mapping runs in `tests/backend/rules.test.ts`, but the `number` prelude and adapter are not implemented. If qualification fails, fix the mapping or leave `scalar.number` disabled; do not silently approximate.
+* **Qualification pins:** actual compatible Silicon/Silver/JVM/Z3 set is to be established in M0. FP interpreted domains are documented upstream; this exact binary64 prelude and adapter have not been executed here. If qualification fails, fix the mapping or leave `scalar.number` disabled; do not silently approximate.
 * **Compiler correspondence:** one qualified TypeScript 7.1 release does both the analysis and the JavaScript output. There is no TypeScript 6 fallback; any other version is `UNSUPPORTED` with reason `UNSUPPORTED_COMPILER_VERSION`.
 * **Record boundary:** conditional ordinary-object semantics are a deliberate initial restriction. General JS object/proxy admission is not solved. Future runtime enforcement or richer language semantics is separately scoped.
 * **Counterexamples:** available model completeness and format depend on pinned backend; no general complete decoder promised. Verification-failure distinction and deterministic replay are mandatory.
-* **Proof cost:** FP solving, conditional permissions and quantifiers may time out. Start narrow; measure with real source corpus before optimizing. Avoid solver-guidance hacks that change theorem semantics.
+* **Proof cost:** FP solving, alias partitions and quantifiers may time out. Start narrow; measure with real source corpus before optimizing. Avoid solver-guidance hacks that change theorem semantics.
 * **Contracts:** sidecar syntax and exact API/exit codes are proposals; validate with intended integrators before locking schema v1. The optional Plumb adapter must inspect actual current repository contracts and statuses before implementation. License choice and publishing organization are owner decisions; no repository created by this specification.
 
 ## 14. Normative and implementation references
@@ -403,4 +399,4 @@ Pin a precise ECMAScript edition and Test262 commit in the actual release lock/m
 * TypeScript Compiler API: https://github.com/microsoft/TypeScript/wiki/Using-the-Compiler-API — use a compatible pinned API; the TS6-and-earlier documentation does not establish TS7 API compatibility.
 * Test262: https://github.com/tc39/test262 — adapt applicable semantic cases with provenance/license preservation; not automatically a TypeScript proof benchmark.
 
-**Implementation status:** M0 and M1 are implemented, with tests that run the pinned tools. No toolchain, frontend or corpus is qualified, and no Plumb benchmark completion is asserted.
+**Implementation status:** design/specification only. No local Viper toolchain, frontend source or actual corpus was executed/qualified in preparing this document, and no Plumb benchmark completion is asserted.

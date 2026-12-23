@@ -3,7 +3,7 @@ Viper-ts is a prototype verifier for TypeScript programs, based on the Viper ver
 
 **A TypeScript-to-Viper verification frontend for source-level contracts, heap ownership, and JavaScript-accurate semantics.**
 
-Viper-TS is designed to make formal verification practical for ordinary TypeScript functions. It translates a supported subset of TypeScript into the [Viper](https://www.pm.inf.ethz.ch/research/viper.html) intermediate verification language, then uses [Silicon](https://github.com/viperproject/silicon) and Z3 to check preconditions and postconditions against the actual source implementation. Checks of loop invariants and heap effects are planned and not supported yet.
+Viper-TS is designed to make formal verification practical for ordinary TypeScript functions. It translates a supported subset of TypeScript into the [Viper](https://www.pm.inf.ethz.ch/research/viper.html) intermediate verification language, then uses [Silicon](https://github.com/viperproject/silicon) and Z3 to check preconditions, postconditions, loop invariants, and heap effects against the actual source implementation.
 
 > **Project status: M0 and M1 are implemented. There is no release and no published runner.** Apart from "Setup and use", the capabilities shown below describe the intended design; [doc/support.md](doc/support.md) says what M1 supports: functions on `boolean` and `bigint` values. `number`, records, loops and calls are not supported yet. Native TypeScript 7.1 and selected Gobra components are the implementation foundations; no working release or qualified proof backend is claimed yet. See [doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) for the requirements and release gates, and [doc/viper-ts-design.md](doc/viper-ts-design.md), which replaces parts of the spec and describes what is built.
 
@@ -16,7 +16,7 @@ Viper-TS aims to close that gap without building a new solver or verification en
 ## Built on existing verification infrastructure
 
 - **Native TypeScript 7.1** — uses its public compiler API for syntax trees, types, symbols, project resolution and frozen filesystem snapshots. The compiler is written in Go, but the verified source continues to follow JavaScript semantics. No legacy TS6 parser fallback or custom TypeScript parser.
-- **[Gobra](https://github.com/viperproject/gobra)** — the established Scala-based verifier for Go supplies inspected implementations for the direct Silicon invocation, signed integer helper and a later shared-array location encoding. The plan is to adapt these small components with attribution and qualify them independently, not fork Gobra or translate TypeScript into Go. Gobra's float, string and Go-specific struct/slice encodings cannot be used unchanged for JavaScript.
+- **[Gobra](https://github.com/viperproject/gobra)** — the established Scala-based verifier for Go supplies inspected implementations for the direct Silicon invocation, typed error dispatch, signed integer helper and a later shared-array location encoding. The plan is to adapt these small components with attribution and qualify them independently, not fork Gobra or translate TypeScript into Go. Gobra's float, string and Go-specific struct/slice encodings cannot be used unchanged for JavaScript.
 - **Viper / Silicon / Z3** — upstream verification language, symbolic execution and solver; native binary64 interpretation for selected numeric operations.
 
 ## Example
@@ -127,7 +127,7 @@ Proofs have explicit runtime input domains, environmental assumptions, and effec
 
 An item is checked when it is implemented and qualified. None is yet. M1 implements the Boolean/BigInt item, without that qualification.
 
-- [ ] Pin and qualify the native TypeScript 7.1 API, Silver, Silicon, Z3 and the small adapted Gobra runner.
+- [ ] Pin and qualify the native TypeScript 7.1 API, Silver, Silicon, Z3 and the small adapted Gobra runner/error dispatch.
 - [ ] Implement deterministic Boolean/BigInt lowering, qualified Gobra-derived signed division/remainder, contracts and source mapping.
 - [ ] Qualify native binary64 arithmetic/comparison against JavaScript behavior; no uninterpreted float approximation.
 - [ ] Implement reference-identity heap records, aliasing and permission/effect checking.

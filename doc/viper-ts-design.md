@@ -106,19 +106,33 @@ These decisions replace the following parts of the spec:
 
 | Spec text | Replacement |
 |---|---|
-| R-SRC-02 and §13: TypeScript 6 as a possible parser | No fallback. Status `UNSUPPORTED`, reason `UNSUPPORTED_COMPILER_VERSION`. The test case "TS7/parser disagreement" in the spec's list of rejections is removed, because there is no second parser. |
+| R-SRC-02 and §13: TypeScript 6 as a possible parser | No fallback. Status `UNSUPPORTED`, reason `UNSUPPORTED_COMPILER_VERSION`. |
 | §3: JVM adapter only if the Silicon command line is not enough | The JVM runner is always used. |
 | R-HEAP-01: conditional permissions or separate proofs for each alias case; §12, M3: all alias cases enumerated | Conditional permissions only. One proof covers every alias case. |
-| R-SEC-03: end the process tree at the deadline | The process group is stopped. A program that leaves its group, for example by starting its own session, is not stopped. |
 | §1: the caller controls the sandbox | Viper-TS starts the container. The caller still controls scheduling and time limits. |
 | R-SEM-02: division rule based on operand signs | The Gobra-derived rule under "Values" below, if it passes the tests. |
-| R-SEM-04: lowering into typed temporaries | M1 keeps expressions nested, because they have no side effects. Temporaries come with the first feature that has them. |
-| §8: `INCONCLUSIVE` when the solver gives up | `NOT_PROVED`, because Silicon's result does not separate this case from a false assertion. |
-| §11: corpus cases marked `prove`, `counterexample`, `not_proved` or a rejection category | Each case has a `group` and the exact expected status and reason. |
-| §8: `UNSUPPORTED` covers an unsupported environment | An unsupported platform is `TOOL_ERROR` / `UNSUPPORTED_PLATFORM`. |
-| §8 and §9: corrupt evidence and a confinement failure are `TOOL_ERROR` | `reproduce` reports a corrupt bundle as a `bundle` difference (`mismatch`, exit code 1). A missing or failing container makes replay `unavailable` or `failed`. |
-| §9: `check-env` reports the confinement mode | The `replay` field reports it: replay runs in a container or not at all. |
-| §8: one `target`, `claim`, `obligations`, `backend`, `nonVacuity` and `replay` in each receipt | One receipt with a `targets` list. Each target has its own copy of these fields. `silverSpan` is named `viperSpan`. `witness` replaces `witnessDigest`. `scope`, `options`, `diagnostics`, `inputs.projectPath`, `inputs.projectFile`, `nonVacuity.limitReached` and `replay.clauseId` are added. The obligation state `UNSUPPORTED` and the field `obligations[].diagnostic` are not used; messages are in `diagnostics`. `toolchain` has the keys shown under "Receipt". |
+
+Nothing else in the spec is replaced. Where the code still does less than the spec, the spec is right and the code will follow. These parts are not built as the spec says yet:
+
+| Spec text | The code today |
+|---|---|
+| R-SEC-03: end the process tree at the deadline | Only the process group is stopped. A program that starts its own session keeps running. |
+| R-SEC-03: memory limits where enforceable | The TypeScript compiler has only a time limit. |
+| R-SEC-02: external roots with an explicit policy | External roots are always refused. |
+| §3: backend dependencies pinned by version and digest | The runner JAR has no entry in `toolchain.lock.json`. |
+| R-SEM-04: lowering into typed temporaries | Expressions stay nested. |
+| R-SEM-05, R-VIP-02: origin for every statement, obligations for contract checks and completeness | Only the obligations of the proof are mapped. |
+| R-VIP-01, §4: a capability ID, a gate and a digest for each rule | One digest covers all rules, and a rule is on when it is in the rules file. |
+| R-CON-03: source and origin of every assumption | The receipt lists assumptions as text. |
+| R-EVD-01: resolved contract, assumption manifest and invocation manifest in the bundle | The bundle has the original contracts and the options. |
+| R-SEC-04: harness identity in the receipt | Not recorded. |
+| §8: `UNSUPPORTED` for an unsupported environment | `TOOL_ERROR` / `UNSUPPORTED_PLATFORM`. |
+| §8, §9: `TOOL_ERROR` and exit code 3 for corrupt evidence and a confinement failure | `reproduce` answers `mismatch` with exit code 1. Replay is `unavailable` or `failed`. |
+| §8: `INCONCLUSIVE` when the solver answers "unknown" | `NOT_PROVED`. Silicon's result does not separate this case from a false assertion. |
+| §8: receipt field names, `witnessDigest`, obligation state `UNSUPPORTED` and field `diagnostic` | Other names, or missing. See "Receipt". |
+| §9: `check-env` reports the confinement mode | Only whether replay can run. |
+| §11: corpus cases marked `prove`, `counterexample`, `not_proved` or a rejection category; Test262 cases | Each case has a `group` and one exact expected status and reason. No Test262 cases. |
+| §12: machine-readable traceability | Not present. |
 
 ### Components and data flow
 
