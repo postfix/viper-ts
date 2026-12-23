@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "inputs": [
+        [
+          {
+            "type": "number",
+            "value": "4027c5117f8a600b"
+          },
+          {
+            "type": "number",
+            "value": "4059000000000000"
+          }
+        ]
+      ]
+    }
+  ]
+}

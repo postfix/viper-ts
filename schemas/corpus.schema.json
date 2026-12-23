@@ -17,6 +17,7 @@
           "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
           "origin": { "type": "string", "minLength": 1 },
           "group": { "enum": ["true", "false", "rejected", "open"] },
+          "categories": { "type": "array", "items": { "enum": ["floating-point"] }, "uniqueItems": true },
           "rules": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
           "expected": {
             "type": "object",
