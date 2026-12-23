@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Identifier } from 'typescript/ast';
+import type { Identifier, Node } from 'typescript/ast';
 import { checkClauses, parseClauses, type Clause, type TargetContract } from '../../../src/frontend/contracts.ts';
 import { openProject } from '../../../src/frontend/project.ts';
 import { checkFunction } from '../../../src/frontend/subset.ts';
@@ -26,14 +26,17 @@ export async function lower(source: string, examples: Example[]): Promise<Functi
 
 /**
  * For each example, what lowerFunction does without the checks before it: the name of its error, or
- * 'lowered'. Every parameter and the result count as bigint.
+ * 'lowered'. Every parameter and the result count as bigint. `edit` can change the syntax tree of each
+ * target before it is lowered.
  */
-export async function lowerUnchecked(source: string, examples: Example[]): Promise<string[]> {
+export async function lowerUnchecked(source: string, examples: Example[], edit?: (fn: Node) => void): Promise<string[]> {
   // The compiler reports most of these forms as errors, which would stop openProject.
-  return (await run(`// @ts-nocheck\n${source}`, examples, false)) as string[];
+  return (await run(`// @ts-nocheck\n${source}`, examples, false, edit)) as string[];
 }
 
-async function run(source: string, examples: Example[], checked: boolean): Promise<(FunctionIr | string)[]> {
+async function run(
+  source: string, examples: Example[], checked: boolean, edit?: (fn: Node) => void,
+): Promise<(FunctionIr | string)[]> {
   const contracts = examples.map(({ symbol, requires = [], ensures = [] }): TargetContract => {
     const clauses = (list: string, texts: string[]): Clause[] =>
       texts.map((text, n) => ({ id: `${list}[${n}]`, text, span: clauseSpan(symbol, `${list}[${n}]`) }));
@@ -53,6 +56,7 @@ async function run(source: string, examples: Example[], checked: boolean): Promi
         const target = await project.target('a.ts', contract.symbol);
         const lowered = project.analyze(async () => {
           if (!checked) {
+            edit?.(target.node);
             const parameters = target.node.parameters
               .map((p) => ({ name: (p.name as Identifier).text, type: 'bigint' as const }));
             return lowerFunction(target, contract, { parameters, returnType: 'bigint' }, parsed);

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { SyntaxKind, type Node } from 'typescript/ast';
 import type { Expression, FunctionIr, Statement, Variable } from '../../src/lower/ir.ts';
 import { emitProgram } from '../../src/silver/emit.ts';
 import { ruleFor } from '../../src/lower/lower.ts';
@@ -253,4 +254,15 @@ test('mixed operands throw a TypeError', LIMIT, async () => {
   const examples = sources.map((_, i) => ({ symbol: `f${i}` }));
   const source = sources.map((e, i) => `function f${i}(x: bigint): bigint { return ${e}; }`).join('\n');
   assert.deepEqual(await lowerUnchecked(source, examples), sources.map(() => 'TypeError'));
+});
+
+// The real compiler reads every accepted literal as Viper-TS does, so another reading is put into the tree.
+test('a number literal that the compiler reads as another value throws a TypeError', LIMIT, async () => {
+  const readAs = (text: string) => (fn: Node): void => {
+    if (fn.kind === SyntaxKind.NumericLiteral) Object.defineProperty(fn, 'text', { value: text });
+    fn.forEachChild(readAs(text));
+  };
+  const lowering = (text: string) => lowerUnchecked('function f(): number { return 1; }', [{ symbol: 'f' }], readAs(text));
+  assert.deepEqual(await lowering('1'), ['lowered']);
+  assert.deepEqual(await lowering('2'), ['TypeError']);
 });
