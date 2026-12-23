@@ -178,6 +178,47 @@ test("a false contract repeats with its replayed violation, and is undecided wit
   await repeats(s, mismatch("receipt", 0));
 });
 
+const NUMBER_ABS = "export function abs(x: number): number {\n  return x < 0 ? -x : x;\n}\n";
+const RELEVANCY = "--proverConfigArgs=smt.relevancy=0";
+
+test("a proof on number repeats; an edited witness, a removed option and an M1 receipt are noticed", LIMIT, async (t) => {
+  const s = setup(t, {
+    files: { "src/abs.ts": NUMBER_ABS },
+    targets: [contract("src/abs.ts", "abs", ["x !== x || result >= 0"], ["x >= 0"])],
+  });
+  await roundTrip(s, "PROVED");
+  const pristine = s.at("pristine");
+  cpSync(s.at("out"), pristine, { recursive: true });
+  const { receipt } = await readBundle(pristine);
+  assert.equal(receipt.targets[0]!.claim!.profile, "m2");
+  assert.equal(receipt.targets[0]!.backend!.options.at(-1), RELEVANCY);
+  const cases: [string, (receipt: any) => void, object][] = [
+    // -1 does not meet `requires`.
+    ["an edited number witness", (r) => { r.targets[0].nonVacuity.witness[0].value = "bff0000000000000"; }, mismatch("receipt", 0)],
+    ["a removed solver option", (r) => {
+      r.targets[0].backend.options = r.targets[0].backend.options.filter((option: string) => option !== RELEVANCY);
+    }, mismatch("receipt", 0)],
+    // M1 reads as a bundle, and its version of the tool is another one.
+    ["a receipt of M1", (r) => { r.targets[0].claim.profile = "m1"; r.toolchain.viperTs = "0.1.0"; }, undecided("toolchain")],
+  ];
+  for (const [name, change, expected] of cases) {
+    rmSync(s.at("out"), { recursive: true });
+    cpSync(pristine, s.at("out"), { recursive: true });
+    // toolchain.json is the receipt's toolchain once more.
+    const changed = JSON.parse(readFileSync(join(pristine, "receipt.json"), "utf8"));
+    change(changed);
+    const toolchain = JSON.stringify({ schemaVersion: 1, ...changed.toolchain });
+    edit(s.at("out"), change, { "toolchain.json": toolchain });
+    await t.test(name, () => repeats(s, expected));
+  }
+});
+
+test("a false contract on number repeats with its replayed violation", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/abs.ts": NUMBER_ABS }, targets: [contract("src/abs.ts", "abs", ["result >= 0"])] });
+  await roundTrip(s, "VIOLATION");
+  assert.deepEqual((await readBundle(s.at("out"))).receipt.targets[0]!.replay!.witness, [{ type: "number", value: "7ff8000000000000" }]);
+});
+
 test("a NOT_PROVED bundle made without a container program repeats", LIMIT, async (t) => {
   const s = setup(t, { targets: [contract("src/abs.ts", "abs", ["result > 0n"])], container: false });
   await roundTrip(s, "NOT_PROVED");

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { SyntaxKind } from 'typescript/ast';
 import { checkClauses, ContractError, parseClauses, readContracts, type TargetContract } from '../../src/frontend/contracts.ts';
 import type { Parameter } from '../../src/frontend/subset.ts';
-import { VALUE_TYPES, type ValueType } from '../../src/values.ts';
+import type { ValueType } from '../../src/values.ts';
 
 const target = (more: object = {}) =>
   ({ file: 'src/abs.ts', symbol: 'abs', requires: [], ensures: [], effects: [], invariants: [], ...more });
@@ -93,13 +93,10 @@ async function contract(requires: string[], ensures: string[]): Promise<TargetCo
 }
 
 // The function returns a bigint unless another type is given. One program holds all clauses of a test.
-// `types` is null to leave the field out, as verify does until number is built.
-async function check(requires: string[], ensures: string[], parameters = PARAMETERS, returnType: ValueType = 'bigint',
-  types: readonly ValueType[] | null = VALUE_TYPES) {
+async function check(requires: string[], ensures: string[], parameters = PARAMETERS, returnType: ValueType = 'bigint') {
   const found = await contract(requires, ensures);
   const parsed = await parseClauses([...found.requires, ...found.ensures]);
-  const options = types === null ? {} : { types };
-  return { ...checkClauses(found, { parameters, returnType }, parsed, options), contract: found, parsed };
+  return { ...checkClauses(found, { parameters, returnType }, parsed), contract: found, parsed };
 }
 
 test('accepts boolean expressions over parameters, result and old, and gives their rules', LIMIT, async () => {
@@ -234,11 +231,4 @@ test('a clause of 10,000 units still passes', LIMIT, async () => {
   const text = 'true'.padEnd(10_000);
   assert.deepEqual((await check([], [text])).rejections, []);
   assert.match((await check([], [`${text} `])).rejections[0]!.message, /longer than 10000/);
-});
-
-// Until number is built, verify passes no types: then a number literal is refused, as in M1.
-test('without types the clause 1 < 2 is refused', LIMIT, async () => {
-  const found = await check([], ['1 < 2'], PARAMETERS, 'bigint', null);
-  assert.deepEqual(found.rejections.map((r) => r.message), Array(2).fill('ensures[0]: FirstLiteralToken is not supported'));
-  assert.deepEqual((await check([], ['1 < 2'])).rejections, []);
 });

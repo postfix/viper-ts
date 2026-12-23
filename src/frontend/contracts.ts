@@ -161,15 +161,11 @@ export async function parseClauses(clauses: Clause[], compiler?: string, limitMs
 /** `clause` is null when the cause is a parameter's name, and in the entry that counts the rejections not listed. */
 export interface ClauseRejection { clause: Clause | null; message: string }
 
-/**
- * The content rules. Every rejection is INVALID_CONTRACT for the target. `types` is as for checkFunction:
- * left out, number literals are not accepted.
- */
+/** The content rules. Every rejection is INVALID_CONTRACT for the target. */
 export function checkClauses(
   contract: TargetContract,
   { parameters, returnType }: { parameters: Parameter[]; returnType: ValueType },
   parsed: Map<Clause, ParsedClause>,
-  options: { types?: readonly ValueType[] } = {},
 ): { rejections: ClauseRejection[]; rules: string[] } {
   const rejections: ClauseRejection[] = [];
   const used = new Set<string>();
@@ -192,7 +188,7 @@ export function checkClauses(
     const context = (insideOld: boolean): ExpressionContext => ({
       used,
       // A clause is not compiled, so no name of the compiler's can change it.
-      ...(options.types?.includes('number') && { number: { printsSeparatedLiterals: false } }),
+      printsSeparatedLiterals: false,
       reject: (_, message) => reject(message),
       rejectType: (_, message) => reject(message),
       identifier(node: Identifier) {

@@ -7,7 +7,7 @@ import {
   type PrefixUnaryExpression, type ReturnStatement, type SourceFile, type Statement, type TypeAliasDeclaration, type TypeNode, type TypeReferenceNode, type VariableStatement,
 } from 'typescript/ast';
 import { ruleFor, rules } from '../lower/lower.ts';
-import { VALUE_TYPES, type ValueType } from '../values.ts';
+import type { ValueType } from '../values.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import type { ProjectTarget } from './project.ts';
 
@@ -28,9 +28,6 @@ export interface FunctionCheck {
   parameters: Parameter[];
   returnType: ValueType | null;
 }
-
-// The accepted types until number is built: verify passes no others (M2 design "Files").
-const BUILT: readonly ValueType[] = VALUE_TYPES.filter((type) => type !== 'number');
 
 // Design limit "Nesting of expressions and statements": operators, conditional expressions, blocks and `if`s.
 const MAX_DEPTH = 200;
@@ -67,8 +64,8 @@ export interface ExpressionContext {
   /** IDs of the rules used. */
   used: Set<string>;
   identifier(node: Identifier): ValueType | undefined;
-  /** Left out when number literals are not accepted. See numberLiteralProblem for the field. */
-  number?: { printsSeparatedLiterals: boolean };
+  /** See numberLiteralProblem. */
+  printsSeparatedLiterals: boolean;
   /** Only a clause accepts a call: `old`. */
   call?(node: CallExpression, depth: number): ValueType | undefined;
 }
@@ -84,7 +81,7 @@ interface Variable {
 // One per statement list. A function body shares its scope with the parameters.
 interface Scope { parent?: Scope; variables: Map<string, Variable> }
 
-interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' | 'number'> {
+interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' | 'printsSeparatedLiterals'> {
   rejectName: Reject;
   /** The written type, or undefined after rejecting it. */
   typeOf: (node: TypeNode) => Promise<ValueType | undefined>;
@@ -175,11 +172,10 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       return operation(null, [condition, whenTrue, whenFalse]);
     }
     case SyntaxKind.NumericLiteral: {
-      if (!context.number) break;
       const file = node.getSourceFile();
       const start = node.getStart(file);
       const problem = numberLiteralProblem(node.end - start, () => file.text.slice(start, node.end),
-        context.number.printsSeparatedLiterals);
+        context.printsSeparatedLiterals);
       if (problem) context.reject(node, problem);
       return literal('number');
     }
@@ -194,8 +190,8 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
 // An expression in a function body, where names are the parameters and local variables.
 function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): ValueType | undefined {
   const identifier = (name: Identifier) => resolve(walk, name, scope)?.type;
-  const { reject, rejectType, used, number } = walk;
-  return checkExpression({ reject, rejectType, used, identifier, ...(number && { number }) }, node, depth);
+  const { reject, rejectType, used, printsSeparatedLiterals } = walk;
+  return checkExpression({ reject, rejectType, used, identifier, printsSeparatedLiterals }, node, depth);
 }
 
 function checkValue(walk: Walk, node: Node, scope: Scope, depth: number, expected: ValueType | undefined): void {
@@ -387,8 +383,7 @@ async function writtenType(
 
 export async function checkFunction(
   file: SourceFile, fn: FunctionDeclaration, checker: Checker, contract: { effects: unknown[]; invariants: unknown[] },
-  { readable, printsSeparatedLiterals, types = BUILT }:
-    Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals'> & { types?: readonly ValueType[] },
+  { readable, printsSeparatedLiterals }: Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals'>,
 ): Promise<FunctionCheck> {
   // `check` is the position in the design's order of checks: the first that fails gives the reason.
   const found: (Rejection & { check: number })[] = [];
@@ -408,12 +403,12 @@ export async function checkFunction(
     rejectType: reject(3, 'UNSUPPORTED_TYPE'),
     typeOf: async (node) => {
       const type = await writtenType(node, checker, known, readable);
-      if (type && types.includes(type)) return type;
+      if (type) return type;
       walk.rejectType(node, 'the type must be bigint, boolean or number, or an alias of one');
       return undefined;
     },
     used: new Set(),
-    ...(types.includes('number') && { number: { printsSeparatedLiterals } }),
+    printsSeparatedLiterals,
   };
 
   // A directive can hide any type error, also one outside the target.

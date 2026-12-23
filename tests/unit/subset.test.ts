@@ -8,7 +8,7 @@ import { SyntaxKind, type FunctionDeclaration } from 'typescript/ast';
 import { checkFunction } from '../../src/frontend/subset.ts';
 import { crashesCompiler } from '../../src/frontend/precheck.ts';
 import { loadSchema, parseJson } from '../../src/json.ts';
-import { VALUE_TYPES, type ValueType } from '../../src/values.ts';
+import type { ValueType } from '../../src/values.ts';
 
 // The table under "Rule coverage": rule ID, syntax, true case, false case.
 const COVERAGE: [string, string | null, string, string][] = [
@@ -84,10 +84,9 @@ after(() => api.close());
 async function check(
   source: string,
   contract: { effects: unknown[]; invariants: unknown[] } = { effects: [], invariants: [] },
-  { files = {}, wrap = (fn: FunctionDeclaration) => fn, asked = [], types = VALUE_TYPES, printsSeparatedLiterals = false }: {
+  { files = {}, wrap = (fn: FunctionDeclaration) => fn, asked = [], printsSeparatedLiterals = false }: {
     files?: Record<string, string>; wrap?: (fn: FunctionDeclaration) => FunctionDeclaration;
-    // null leaves the field out, as verify does until number is built.
-    asked?: string[]; types?: readonly ValueType[] | null; printsSeparatedLiterals?: boolean;
+    asked?: string[]; printsSeparatedLiterals?: boolean;
   } = {},
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'viper-ts-subset-')));
@@ -113,7 +112,7 @@ async function check(
       },
     });
     const readable = (path: string) => !crashesCompiler(readFileSync(path, 'utf8'));
-    const found = await checkFunction(file, wrap(fn), spy, contract, { readable, printsSeparatedLiterals, ...(types && { types }) });
+    const found = await checkFunction(file, wrap(fn), spy, contract, { readable, printsSeparatedLiterals });
     assert.deepEqual(asked.filter((name) => name !== 'getSymbolAtLocation' && name !== 'getAliasedSymbol'), [], source.slice(0, 200));
     return found;
   } finally {
@@ -718,18 +717,4 @@ test('an alias from a file that starts with a long literal is refused at its use
   assert.deepEqual(found.rejections.map((r) => source.slice(r.range!.start, r.range!.end)), ['T']);
   const commented = await check(source, undefined, { files: { 'b.ts': '// the limit\nconst MAX=1e18;\nexport type T = number;\n' } });
   assert.equal(commented.reasonCode, null);
-});
-
-// Until number is built, verify passes no types: then nothing about number is accepted, as in M1.
-test('without types a number parameter, alias and literal are refused', LIMIT, async () => {
-  for (const [source, reasonCode, message] of [
-    ['function f(x: number): bigint { return 0n; }', 'UNSUPPORTED_TYPE', 'the type must be bigint, boolean or number, or an alias of one'],
-    ['type N = number;\nfunction f(x: N): bigint { return 0n; }', 'UNSUPPORTED_TYPE', 'the type must be bigint, boolean or number, or an alias of one'],
-    [fn('return 1;'), 'UNSUPPORTED_SYNTAX', 'FirstLiteralToken is not supported'],
-    [fn('return x < 5 ? x : y;'), 'UNSUPPORTED_SYNTAX', 'FirstLiteralToken is not supported'],
-  ] as const) {
-    const found = await check(source, undefined, { types: null });
-    assert.equal(found.reasonCode, reasonCode, source);
-    assert.deepEqual(found.rejections.map((r) => r.message), [message], source);
-  }
 });

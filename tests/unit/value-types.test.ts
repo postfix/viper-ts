@@ -1,0 +1,69 @@
+// Every value type has an answer in each part that handles values. A type that is added to VALUE_TYPES
+// without one of them fails here, instead of being treated as another type (M2 design D11).
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { evaluate, type Concrete } from '../../src/evaluate.ts';
+import { readCounterexample } from '../../src/evidence/model.ts';
+import { candidates } from '../../src/evidence/witness.ts';
+import type { Expression, FunctionIr, Variable } from '../../src/lower/ir.ts';
+import { emitProgram } from '../../src/silver/emit.ts';
+import { numberText, VALUE_TYPES, type Value, type ValueType } from '../../src/values.ts';
+
+interface Sample {
+  // The value in JavaScript, in a file and in a counterexample of Silicon.
+  concrete: Concrete;
+  value: Value;
+  model: string;
+}
+
+// -0 for number: its sign is easy to lose on the way.
+const SAMPLES: Partial<Record<ValueType, Sample>> = {
+  bigint: { concrete: -12345678901234567890n, value: { type: 'bigint', value: '-12345678901234567890' }, model: '(- 12345678901234567890)' },
+  boolean: { concrete: false, value: { type: 'boolean', value: false }, model: 'false' },
+  number: { concrete: -0, value: { type: 'number', value: numberText(-0) }, model: '(_ -zero 11 53)' },
+};
+
+const span = { file: 'contracts.json', startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
+
+// The function returns its argument.
+function identity(type: ValueType) {
+  const variable: Variable = { kind: 'parameter', index: 0, name: 'x', type };
+  const read: Expression = { kind: 'variable', type, variable, span };
+  const fn: FunctionIr = {
+    name: 'f', span, parameters: [variable], locals: [], returnType: type, requires: [], ensures: [],
+    body: [{ kind: 'return', value: read, span }],
+  };
+  return { fn, read };
+}
+
+for (const type of VALUE_TYPES) {
+  test(`${type} has a name in the program, a value in a clause, candidates and a counterexample text`, () => {
+    const sample = SAMPLES[type];
+    assert.ok(sample, `no sample of ${type}`);
+    const { concrete, value, model } = sample;
+    const { fn, read } = identity(type);
+    assert.match(emitProgram(fn).text, new RegExp(String.raw`^method m_f\(v0_x: [A-Z]\w*\) returns \(r_result: [A-Z]\w*\)`, 'm'));
+    const literal = { kind: 'literal', type, value: concrete, span } as Expression;
+    assert.ok(Object.is(evaluate(literal, []), concrete), 'literal');
+    assert.ok(Object.is(evaluate(read, [concrete]), concrete), 'variable');
+    const first = candidates(fn).next().value;
+    assert.equal(first?.[0]?.type, type, 'candidates');
+    assert.deepEqual(readCounterexample({ v0_x: model }, [{ name: 'v0_x', type }]), [value]);
+  });
+
+  test(`${type} returns unchanged through harness.mjs`, (t) => {
+    const sample = SAMPLES[type];
+    assert.ok(sample, `no sample of ${type}`);
+    const folder = mkdtempSync(join(tmpdir(), 'viper-ts-values-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    copyFileSync(new URL('../../src/evidence/harness.mjs', import.meta.url), join(folder, 'harness.mjs'));
+    writeFileSync(join(folder, 'module.mjs'), 'export function f(x) { return x; }\n');
+    const printed = execFileSync(process.execPath, [join(folder, 'harness.mjs')],
+      { input: JSON.stringify({ export: 'f', inputs: [[sample.value]] }) });
+    assert.deepEqual(JSON.parse(printed.toString()), { index: 0, returned: sample.value });
+  });
+}

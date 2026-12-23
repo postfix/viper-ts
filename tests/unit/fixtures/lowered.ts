@@ -9,7 +9,6 @@ import { openProject } from '../../../src/frontend/project.ts';
 import { checkFunction } from '../../../src/frontend/subset.ts';
 import type { FunctionIr } from '../../../src/lower/ir.ts';
 import { lowerFunction } from '../../../src/lower/lower.ts';
-import { VALUE_TYPES } from '../../../src/values.ts';
 
 export interface Example { symbol: string; requires?: string[]; ensures?: string[] }
 
@@ -63,11 +62,10 @@ async function run(
           }
           const file = target.node.getSourceFile();
           const { readable, printsSeparatedLiterals } = target;
-          const check = await checkFunction(file, target.node, target.checker, contract,
-            { readable, printsSeparatedLiterals, types: VALUE_TYPES });
+          const check = await checkFunction(file, target.node, target.checker, contract, { readable, printsSeparatedLiterals });
           assert.deepEqual(check.rejections, [], contract.symbol);
           const returnType = check.returnType!;
-          assert.deepEqual(checkClauses(contract, { parameters: check.parameters, returnType }, parsed, { types: VALUE_TYPES }).rejections, []);
+          assert.deepEqual(checkClauses(contract, { parameters: check.parameters, returnType }, parsed).rejections, []);
           return lowerFunction(target, contract, { parameters: check.parameters, returnType }, parsed);
         });
         out.push(checked ? await lowered : await lowered.then(() => 'lowered', (error: Error) => error.name));
