@@ -51,6 +51,25 @@ function markOf({ status, reasonCode, targets }: CorpusCase["expected"]): string
 
 export const unreviewed = (cases: CorpusCase[]) => cases.filter((c) => c.review === undefined).map((c) => c.id);
 
+// Section 11 of the spec: every case counts, so unsupported and unknown cases stay in the
+// denominator. `actual` has the status of each case that ran.
+export function totals(cases: CorpusCase[], actual: ReadonlyMap<string, string>) {
+  const found = cases.map((c) => ({ mark: c.mark, status: actual.get(c.id) ?? "NOT_RUN", origin: c.origin }));
+  const count = (keys: string[]) => {
+    const counts: Record<string, number> = {};
+    for (const key of keys) counts[key] = (counts[key] ?? 0) + 1;
+    return counts;
+  };
+  return {
+    cases: cases.length,
+    byMark: count(found.map((f) => f.mark)),
+    byStatus: count(found.map((f) => f.status)),
+    byOrigin: count(found.map((f) => f.origin)),
+    rows: Object.entries(count(found.map((f) => show(f)))).map(([key, n]) => ({ ...(JSON.parse(key) as (typeof found)[number]), cases: n })),
+    unreviewed: unreviewed(cases),
+  };
+}
+
 export function checkManifest(manifest: Manifest, rules: Rule[], folders: string[]): string[] {
   const problems: string[] = [];
   const ids = manifest.cases.map((c) => c.id);
@@ -137,7 +156,14 @@ function parse(text: string): any {
 
 const show = (value: unknown) => JSON.stringify(value);
 
-export async function runCase(c: CorpusCase, workspace: Workspace, command: string[], signal?: AbortSignal): Promise<string[]> {
+// `ran` gets the status that the command printed for the whole run.
+export async function runCase(
+  c: CorpusCase,
+  workspace: Workspace,
+  command: string[],
+  signal?: AbortSignal,
+  ran?: (status: string) => void,
+): Promise<string[]> {
   const project = mkdtempSync(join(parentFolder(c, workspace), `${c.id}-`));
   cpSync(join(workspace.root, "corpus/cases", c.id), project, { recursive: true });
   const out = join(mkdtempSync(join(workspace.dir, "out-")), "bundle");
@@ -159,6 +185,8 @@ export async function runCase(c: CorpusCase, workspace: Workspace, command: stri
       reasonCode: t.reasonCode,
     })),
   }));
+
+  ran?.(results[0].status ?? "NO_RESULT");
 
   const problems: string[] = [];
   // The most important check: nothing false or unsupported may be proved.

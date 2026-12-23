@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { after, before, describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadSchema, parseJson } from "../../src/json.ts";
-import { checkManifest, createWorkspace, runCase, viperTs, type CorpusCase, type Manifest, type Rule } from "./harness.ts";
+import { checkManifest, createWorkspace, runCase, totals, viperTs, type CorpusCase, type Manifest, type Rule } from "./harness.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const read = (path: string) => readFileSync(join(root, path));
@@ -172,6 +172,40 @@ describe("harness", { concurrency: true }, () => {
     }
   });
 
+  test("tells the status that the command printed", LIMIT, async (t) => {
+    const seen: string[] = [];
+    const run = (id: string, answer: Answer) => runCase(byId(id), workspace, standIn(t, answer), undefined, (status) => seen.push(status));
+    await run("false-abs-positive", correct(byId("false-abs-positive")));
+    await run("true-abs", { ...correct(byId("true-abs")), output: { status: "NOT_PROVED", reasonCode: "OBLIGATION_REJECTED", targets: [] } });
+    await runCase(byId("true-abs"), workspace, [process.execPath, "-e", "process.exit(3)", "--"], undefined, (status) => seen.push(status));
+    assert.deepEqual(seen, ["VIOLATION", "NOT_PROVED", "NO_RESULT"]);
+  });
+
+  test("counts every case by mark, actual status and origin", () => {
+    const cases = ["true-abs", "true-min", "false-abs-positive", "reject-loop", "open-number-commutative"].map(byId);
+    const actual = new Map([
+      ["true-abs", "PROVED"],
+      ["true-min", "NO_RESULT"],
+      ["false-abs-positive", "VIOLATION"],
+      ["reject-loop", "UNSUPPORTED"],
+    ]);
+    const review = { role: "reviewer", claim: "true", witness: "none" };
+    assert.deepEqual(totals([{ ...cases[0], review }, ...cases.slice(1)], actual), {
+      cases: 5,
+      byMark: { prove: 2, counterexample: 1, UNSUPPORTED_SYNTAX: 1, not_proved: 1 },
+      byStatus: { PROVED: 1, NO_RESULT: 1, VIOLATION: 1, UNSUPPORTED: 1, NOT_RUN: 1 },
+      byOrigin: { written: 5 },
+      rows: [
+        { mark: "prove", status: "PROVED", origin: "written", cases: 1 },
+        { mark: "prove", status: "NO_RESULT", origin: "written", cases: 1 },
+        { mark: "counterexample", status: "VIOLATION", origin: "written", cases: 1 },
+        { mark: "UNSUPPORTED_SYNTAX", status: "UNSUPPORTED", origin: "written", cases: 1 },
+        { mark: "not_proved", status: "NOT_RUN", origin: "written", cases: 1 },
+      ],
+      unreviewed: ["true-min", "false-abs-positive", "reject-loop", "open-number-commutative"],
+    });
+  });
+
   test("refuses a manifest with a missing case or a case that does not use its rule", () => {
     const without = { ...manifest, cases: manifest.cases.filter((c) => c.id !== "false-early-return") };
     assert.match(checkManifest(without, rules, folders).join("\n"), /false-early-return/);
@@ -270,6 +304,17 @@ test("the manifest has every case, and each rule has its cases", () => {
 // Its own limit, so that a --test-timeout for single tests does not cancel the whole group.
 describe("corpus", { concurrency: 2, timeout: 86_400_000 }, () => {
   let command: string[];
+  const actual = new Map<string, string>();
+  // VIPER_TS_CORPUS_TOTALS names a file that also gets the totals.
+  after(() => {
+    const found = totals(manifest.cases, actual);
+    console.log(`corpus totals, ${found.cases} cases`);
+    for (const name of ["byMark", "byStatus", "byOrigin"] as const) console.log(`${name} ${JSON.stringify(found[name])}`);
+    for (const { mark, status, origin, cases } of found.rows) console.log(`${cases} x ${mark} / ${status} / ${origin}`);
+    console.log(`${found.unreviewed.length} cases without a review record: ${found.unreviewed.join(" ")}`);
+    const file = process.env.VIPER_TS_CORPUS_TOTALS;
+    if (file) writeFileSync(file, `${JSON.stringify(found, null, 2)}\n`);
+  });
   before(() => {
     command = viperTs(workspace, { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME });
   });
@@ -277,7 +322,7 @@ describe("corpus", { concurrency: 2, timeout: 86_400_000 }, () => {
     // A proof may take its whole time limit, and then a second time in reproduce.
     test(c.id, { timeout: 3_600_000 }, async (t) => {
       const start = Date.now();
-      const problems = await runCase(c, workspace, command, t.signal);
+      const problems = await runCase(c, workspace, command, t.signal, (status) => actual.set(c.id, status));
       // Printed at once: a false proof must not wait for the end of the run.
       console.log(`${c.id} ${Math.round((Date.now() - start) / 1000)}s ${problems[0]?.split("\n")[0] ?? "as expected"}`);
       if (problems.length > 0) assert.fail(problems.join("\n"));
