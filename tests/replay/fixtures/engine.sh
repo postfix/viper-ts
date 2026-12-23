@@ -17,8 +17,11 @@ case $1 in
   run)
     printf '%s\n' "$@" > "$STATE/arguments"
     if [[ -f $STATE/start-delay ]]; then sleep "$(cat "$STATE/start-delay")"; fi
-    if [[ ! -f $STATE/never-starts ]]; then : > "$STATE/started"; fi
+    # "running" is reported from the file "started" on, so for a run that never ends it is
+    # written last: a removal that follows finds the client and the line of the run.
+    start() { if [[ ! -f $STATE/never-starts ]]; then : > "$STATE/started"; fi; }
     if [[ -f $STATE/output ]]; then
+      start
       cat > /dev/null
       exec cat "$STATE/output"
     fi
@@ -27,6 +30,7 @@ case $1 in
     done
     echo $$ > "$STATE/client"
     echo "run $name" >> "$STATE/log"
+    start
     exec sleep 600
     ;;
   rm)

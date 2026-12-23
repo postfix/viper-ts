@@ -3,7 +3,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -290,6 +290,32 @@ describe("replay container", { concurrency: 2 }, () => {
     assert.equal(failure, "exit");
   });
 
+  test("Podman's own limit does not take the time of a late start from the program", { timeout: 900_000 }, async (t) => {
+    if (engine.name !== "podman") return t.skip("Docker has no time limit from outside the container");
+    // Stands before the OCI runtime and lets 35 seconds pass before a container starts.
+    const state = mkdtempSync(join(root, "late-"));
+    const script = (name: string, text: string) => {
+      const file = join(state, name);
+      writeFileSync(file, `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+      return file;
+    };
+    const runtime = await command("info", "--format", "{{.Host.OCIRuntime.Path}}");
+    mkdirSync(join(state, "runtime"));
+    // With the runtime's own name, by which Podman knows what it can do.
+    const late = script(
+      `runtime/${basename(runtime)}`,
+      `for a in "$@"; do if [ "$a" = start ]; then sleep 35; break; fi; done\nexec '${runtime}' "$@"`,
+    );
+    const through = { ...engine, path: script("engine", `exec '${engine.path}' --runtime='${late}' "$@"`) };
+    const folder = newFolder();
+    // A limit from outside that is 10 seconds longer than the program's and counts from the creation ends at 30.
+    const request = { folder, module: fixture("calls"), export: "abs", inputs: [[int(-3)]], timeoutMs: 20_000 };
+    const { outcomes, failure } = await replayInContainer(through, image, request);
+    assert.equal(failure, null);
+    assert.deepEqual(outcomes, [returned(3)]);
+    assert.deepEqual(await all(folder), [], "a container is left");
+  });
+
   const client = (folder: string, timeoutMs: number, through = engine, call = ["calls", "mixed"]) =>
     spawn(
       process.execPath,
@@ -470,7 +496,7 @@ for (const name of ["podman", "docker"] as const) {
       "--read-only", ...podman("--read-only-tmpfs=false"), "--cap-drop=ALL",
       "--security-opt=no-new-privileges", "--ipc=none", "--user=65534:65534", "--memory=512m",
       "--memory-swap=512m", "--pids-limit=64", "--log-driver=none",
-      ...podman("--timeout=40", "--no-hosts"),
+      ...podman("--timeout=160", "--no-hosts"),
       ...(name === "docker" ? proxies.map((proxy) => `--env=${proxy}=`) : []),
       `--mount=type=bind,src=${folder},dst=/work,readonly`, "--workdir=/work",
       "--entrypoint=timeout", image, "--signal=KILL", "40", "node", "/work/harness.mjs",

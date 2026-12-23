@@ -16,8 +16,8 @@ const TIME_LIMIT_MS = 30_000;
 const ENGINE_LIMIT_MS = 120_000;
 // How often the engine is asked whether the container runs.
 const POLL_MS = 1000;
-// How much longer the limit inside the container is. It ends a container that nothing is left to remove.
-const INSIDE_EXTRA_SECONDS = 10;
+// The limits that end a container that nothing is left to remove are this much longer.
+const EXTRA_SECONDS = 10;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 // The output limit counts bytes. Each refused line costs time on the main thread.
 const MAX_REFUSED_LINES = 100;
@@ -105,17 +105,18 @@ function limitProgram(engine: ContainerEngine, folder: string, name: string, tim
   };
 }
 
-function containerArguments(engine: ContainerEngine, image: string, folder: string, name: string, seconds: number): string[] {
+function containerArguments(engine: ContainerEngine, image: string, folder: string, name: string, inside: number, outside: number): string[] {
   // Podman enforces --timeout from outside: code in the container can stop the
-  // "timeout" program that is its first process. Docker has no such option.
-  const own = engine.name === "podman" ? [`--timeout=${seconds}`, "--no-hosts"] : EMPTY_PROXIES;
+  // "timeout" program that is its first process. Docker has no such option. Podman counts
+  // it from the creation of the container, so it has to cover the start too.
+  const own = engine.name === "podman" ? [`--timeout=${outside}`, "--no-hosts"] : EMPTY_PROXIES;
   return [
     "run", "--rm", "--interactive", "--pull=never", `--name=${name}`, "--network=none",
     "--read-only", ...(engine.name === "podman" ? ["--read-only-tmpfs=false"] : []), "--cap-drop=ALL",
     "--security-opt=no-new-privileges", "--ipc=none", "--user=65534:65534", "--memory=512m",
     "--memory-swap=512m", "--pids-limit=64", "--log-driver=none", ...own,
     `--mount=type=bind,src=${folder},dst=/work,readonly`, "--workdir=/work",
-    "--entrypoint=timeout", image, "--signal=KILL", String(seconds), "node", "/work/harness.mjs",
+    "--entrypoint=timeout", image, "--signal=KILL", String(inside), "node", "/work/harness.mjs",
   ];
 }
 
@@ -160,14 +161,16 @@ export async function replayInContainer(engine: ContainerEngine, image: string, 
   writeWorkFolder(folder, module);
   const name = `viper-ts-${randomUUID()}`;
   const stdin = Buffer.from(JSON.stringify({ schemaVersion: 1, export: request.export, inputs }));
-  const seconds = Math.ceil(timeoutMs / 1000) + INSIDE_EXTRA_SECONDS;
+  const seconds = Math.ceil(timeoutMs / 1000) + EXTRA_SECONDS;
+  // The client also creates, starts and, with --rm, removes the container.
+  const clientTimeoutMs = engineTimeoutMs + timeoutMs;
   const forget = onInterrupt((start) => remove(engine, folder, name, start));
   let result: RunResult;
   let removal: Promise<void> | undefined;
   try {
-    const args = containerArguments(engine, image, folder, name, seconds);
-    // The client also creates, starts and, with --rm, removes the container.
-    const client = run(command(engine, folder, args, { stdin, timeoutMs: engineTimeoutMs + timeoutMs }));
+    const outside = Math.ceil(clientTimeoutMs / 1000) + EXTRA_SECONDS;
+    const args = containerArguments(engine, image, folder, name, seconds, outside);
+    const client = run(command(engine, folder, args, { stdin, timeoutMs: clientTimeoutMs }));
     const endLimit = limitProgram(engine, folder, name, timeoutMs);
     try {
       result = await client;
