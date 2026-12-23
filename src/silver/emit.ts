@@ -1,7 +1,8 @@
 // Writes one Viper program for a target, and its precondition program (design "Lowering and Viper
 // output"). The forms of expressions come from semantics/rules.json. The program must never contain
-// `assume`, `inhale`, a domain, a method or function without a body, or a call to the method that is
-// checked: with any of these, Silicon can report success for a false contract.
+// `assume`, `inhale`, a domain other than the unchanged text of semantics/number.vpr, a method or function
+// without a body, or a call to the method that is checked: with any of these, Silicon can report success
+// for a false contract.
 import { readFileSync } from 'node:fs';
 import type { Obligation, ViperPosition } from '../evidence/receipt.ts';
 import type { Expression, FunctionIr, Statement, ValueType, Variable } from '../lower/ir.ts';
