@@ -15,6 +15,9 @@ export interface RunOptions {
   // way. "group" stops the process group only, for a program such as a container engine
   // that starts helpers which must outlive it.
   contain?: "proc" | "group";
+  // A hard limit on the memory of all processes of the program together. It is set only
+  // where a cgroup allows it: the result says whether it was.
+  memoryLimitBytes?: number;
 }
 
 // A process that was not stopped (see contain) can hold the output open after the
@@ -28,6 +31,9 @@ export interface RunResult {
   ended: "exit" | "timeout" | "output_limit";
   elapsedMs: number;
   containment: "cgroup" | "proc" | "group";
+  // There when a memory limit was asked for. Where it was not enforced, the program ran
+  // without one. At the limit the whole tree is stopped with SIGKILL.
+  memory?: { enforced: boolean; reached: boolean };
 }
 
 // What every program, and Viper-TS itself, gets from the environment.
@@ -189,7 +195,7 @@ function start(options: RunOptions): Promise<RunResult> {
   const { stdin } = options;
   return new Promise((resolve, reject) => {
     const started = performance.now();
-    const tree = options.contain === "group" ? undefined : createTree(options.contain);
+    const tree = options.contain === "group" ? undefined : createTree(options.contain, options.memoryLimitBytes);
     const launch = (more: Record<string, string>) => spawn(options.program, options.args, {
       cwd: options.cwd,
       env: { ...baseEnvironment(process.env.TMPDIR), ...options.env, ...more },
@@ -249,7 +255,7 @@ function start(options: RunOptions): Promise<RunResult> {
     child.on("close", (exitCode, signal) => {
       clearTimeout(timer);
       clearTimeout(drain);
-      job.tree?.close();
+      const reached = job.tree?.close().memoryLimitReached;
       jobs.delete(job);
       close();
       if (job.abandoned) return;
@@ -263,6 +269,9 @@ function start(options: RunOptions): Promise<RunResult> {
         ended: cut ? "output_limit" : timedOut && exitCode === null ? "timeout" : "exit",
         elapsedMs: performance.now() - started,
         containment: tree?.way ?? "group",
+        ...(options.memoryLimitBytes === undefined
+          ? {}
+          : { memory: { enforced: reached !== undefined, reached: reached ?? false } }),
       });
     });
   });

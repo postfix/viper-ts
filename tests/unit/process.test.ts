@@ -471,3 +471,28 @@ for (const [way, contain] of WAYS) {
     }
   }
 }
+
+// A scope of its own, in which the fixture is alone: only then can the memory controller
+// be turned on for the groups of its programs.
+const scope = ["--user", "--scope", "-q", "-p", "Delegate=yes", "-p", "MemoryMax=2G", "-p", "TasksMax=256", "--"];
+const delegated = spawnSync("systemd-run", [...scope, "true"]).status === 0;
+
+test("a memory limit stops the whole tree and says that it was reached", {
+  skip: !delegated && "systemd-run cannot make a cgroup of its own here",
+}, () => {
+  const output = execFileSync("systemd-run", [...scope, process.execPath, fixture("memory.ts")], { ...guard, timeout: 180000, encoding: "utf8" });
+  const common = { ended: "exit", containment: "cgroup" };
+  assert.deepEqual(JSON.parse(output), {
+    over: { ...common, memory: { enforced: true, reached: true }, signal: "SIGKILL", exitCode: null },
+    under: { ...common, memory: { enforced: true, reached: false }, signal: null, exitCode: 0 },
+    moved: false,
+    left: [],
+    controllers: "",
+  });
+});
+
+test("run says that a memory limit was not enforced where it cannot be", async () => {
+  const limited = await node("", { contain: "proc", memoryLimitBytes: 1 << 30 });
+  assert.deepEqual(limited.memory, { enforced: false, reached: false });
+  assert.equal((await node("", { contain: "proc" })).memory, undefined);
+});
