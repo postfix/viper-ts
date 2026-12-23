@@ -313,7 +313,7 @@ test("checkEnv reports ready with exit code 0 and probes replay with the engine 
     exitCode: 0,
     report: {
       ready: true,
-      profile: "m1",
+      profile: "m2",
       replay: "available",
       tools: (["typescript", "node", "java", "runner", "z3"] as const).map((name) => entry(s, name)),
     },

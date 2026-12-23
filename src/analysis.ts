@@ -173,7 +173,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const texts = (clauses: Clause[]) => clauses.map(({ id, text }) => ({ id, text }));
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
-    profile: "m1",
+    profile: "m2",
     features: [...new Set([...check.rules, ...clauseCheck.rules])].sort(),
     inputDomain: check.parameters,
     assumptions: ASSUMPTIONS,

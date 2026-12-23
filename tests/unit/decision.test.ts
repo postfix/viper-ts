@@ -367,7 +367,7 @@ test("every decision can be written to a receipt", () => {
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: sha, utf16Span: { start: 0, end: 1 }, byteSpan: { start: 0, end: 1 } },
         status, reasonCode, diagnostics, obligations,
         claim: {
-          kind: "functional", profile: "m1", features: given.rules, inputDomain: [{ name: "x", type: "bigint" }],
+          kind: "functional", profile: "m2", features: given.rules, inputDomain: [{ name: "x", type: "bigint" }],
           assumptions: ["typed-callers", "termination-not-proved", "resource-limits-not-modeled", "trusted-tools"],
           preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: [],
         },
