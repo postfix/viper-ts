@@ -3,7 +3,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -303,17 +303,43 @@ describe("replay container", { concurrency: 2 }, () => {
   slow("a missing image and a failed test run are reported", async () => {
     const started = performance.now();
     const reason = await probeReplay(engine, noImage, LIMIT);
-    // The inspection always has 30 seconds. Past them it has given no answer.
-    const unanswered = reason === "test_run_failed" && performance.now() - started >= 30_000;
+    // The inspection always has 120 seconds. Past them it has given no answer.
+    const unanswered = reason === "test_run_failed" && performance.now() - started >= 120_000;
     assert.ok(reason === "image_missing" || unanswered, `${reason}`);
     // No container starts within a millisecond.
-    assert.equal(await probeReplay(engine, image, 1), "test_run_failed");
+    assert.equal(await probeReplay(engine, image, 1, 1), "test_run_failed");
   });
 
   slow("a replay does not download a missing image", async () => {
     const { outcomes, failure } = await replay("calls", "abs", [[int(1)]], {}, noImage);
     assert.deepEqual(outcomes, [null]);
     assert.equal(failure, "exit");
+  });
+
+  test("Podman's own limit does not take the time of a late start from the program", { timeout: 900_000 }, async (t) => {
+    if (engine.name !== "podman") return t.skip("Docker has no time limit from outside the container");
+    // Stands before the OCI runtime and lets 35 seconds pass before a container starts.
+    const state = mkdtempSync(join(root, "late-"));
+    const script = (name: string, text: string) => {
+      const file = join(state, name);
+      writeFileSync(file, `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+      return file;
+    };
+    const runtime = await command("info", "--format", "{{.Host.OCIRuntime.Path}}");
+    mkdirSync(join(state, "runtime"));
+    // With the runtime's own name, by which Podman knows what it can do.
+    const late = script(
+      `runtime/${basename(runtime)}`,
+      `for a in "$@"; do if [ "$a" = start ]; then sleep 35; break; fi; done\nexec '${runtime}' "$@"`,
+    );
+    const through = { ...engine, path: script("engine", `exec '${engine.path}' --runtime='${late}' "$@"`) };
+    const folder = newFolder();
+    // A limit from outside that is 10 seconds longer than the program's and counts from the creation ends at 30.
+    const request = { folder, module: fixture("calls"), export: "abs", inputs: [[int(-3)]], timeoutMs: 20_000 };
+    const { outcomes, failure } = await replayInContainer(through, image, request);
+    assert.equal(failure, null);
+    assert.deepEqual(outcomes, [returned(3)]);
+    assert.deepEqual(await all(folder), [], "a container is left");
   });
 
   const client = (folder: string, timeoutMs: number, through = engine, call = ["calls", "mixed"]) =>
@@ -367,7 +393,7 @@ describe("replay container", { concurrency: 2 }, () => {
     assert.ok(clients.length > 0, "no client process");
     for (const pid of clients) process.kill(Number(pid), "SIGKILL");
     assert.deepEqual(await containersIn(folder), [name], "nothing but the container itself may end it");
-    await until("the container is gone", LIMIT, async () => ((await all(folder)).length === 0 ? true : undefined));
+    await until("the container is gone", 2 * LIMIT, async () => ((await all(folder)).length === 0 ? true : undefined));
   }
 
   test("a module that stops the limit inside does not outlive the limit outside", { timeout: 900_000 }, async (t) => {
@@ -496,7 +522,7 @@ for (const name of ["podman", "docker"] as const) {
       "--read-only", ...podman("--read-only-tmpfs=false"), "--cap-drop=ALL",
       "--security-opt=no-new-privileges", "--ipc=none", "--user=65534:65534", "--memory=512m",
       "--memory-swap=512m", "--pids-limit=64", "--log-driver=none",
-      ...podman("--timeout=40", "--no-hosts"),
+      ...podman("--timeout=160", "--no-hosts"),
       ...(name === "docker" ? proxies.map((proxy) => `--env=${proxy}=`) : []),
       `--mount=type=bind,src=${folder},dst=/work,readonly`, "--workdir=/work",
       "--entrypoint=timeout", image, "--signal=KILL", "40", "node", "/work/harness.mjs",
@@ -524,6 +550,51 @@ test("stand-in: an inspection that does not end by itself is not a missing image
   const { engine, state } = standIn(line(0, int(7)));
   writeFileSync(join(state, "killed-inspect"), "");
   assert.equal(await probeReplay(engine, image), "test_run_failed");
+});
+
+// One replay with a stand-in that is prepared by the files in `state`.
+async function standInReplay(files: Record<string, string>, output: string | undefined, limits: Partial<ReplayRequest>) {
+  const { engine, state } = standIn(output);
+  for (const [file, text] of Object.entries(files)) writeFileSync(join(state, file), text);
+  const request = { folder: newFolder(), module: fixture("calls"), export: "abs", inputs: [[int(0)]] };
+  const result = await replayInContainer(engine, image, { ...request, ...limits });
+  const log = () => readFileSync(join(state, "log"), "utf8").trimEnd().split("\n");
+  return { ...result, log };
+}
+
+test("stand-in: the time to start the container is not taken from the program", async () => {
+  const { outcomes, failure } = await standInReplay({ "start-delay": "4" }, line(0), { timeoutMs: 2000 });
+  assert.deepEqual(outcomes, [returned(0)]);
+  assert.equal(failure, null);
+});
+
+test("stand-in: a program past its limit is removed by name while the client still waits", async () => {
+  // The limit for the engine is the default one, so only the limit of the program can end this.
+  const { failure, log } = await standInReplay({ "rm-kills": "" }, undefined, { timeoutMs: 500 });
+  assert.equal(failure, "timeout");
+  const [run, removal] = log();
+  assert.equal(removal, `rm --force --time=0 ${run!.slice("run ".length)} client=running`);
+});
+
+test("stand-in: a container that never starts ends at the limit of the engine and is removed by name", async () => {
+  const started = performance.now();
+  const limits = { timeoutMs: 500, engineTimeoutMs: 10_000 };
+  const { outcomes, failure, log } = await standInReplay({ "never-starts": "", "rm-kills": "" }, undefined, limits);
+  assert.ok(performance.now() - started >= 10_500);
+  assert.deepEqual(outcomes, [null]);
+  assert.equal(failure, "timeout");
+  const [run, ...removals] = log();
+  assert.deepEqual(removals, [`rm --force --time=0 ${run!.slice("run ".length)} client=stopped`]);
+});
+
+test("stand-in: the probe gives a slow inspection of the image more than 30 seconds", async (t) => {
+  const { engine, state } = standIn(line(0, int(7)));
+  writeFileSync(join(state, "slow-inspect"), "");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const probed = probeReplay(engine, image);
+  t.mock.timers.tick(30_000);
+  writeFileSync(join(state, "go"), "");
+  assert.equal(await probed, undefined);
 });
 
 // The harness alone, without a container.

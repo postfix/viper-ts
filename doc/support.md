@@ -254,6 +254,7 @@ Only the proof time is a setting.
 | Inputs that are generated | first 1,000 combinations | The search ends |
 | `bigint` value while a clause is evaluated on an input | 1,048,576 bits | The clause has no value for that input |
 | Replay container | 30 seconds, 512 MiB, 64 processes | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
+| Replay container, with its creation, start and removal | The 30 seconds above count only the function. The rest has 120 seconds, and a removal 120; at most 270 seconds for one run | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
 | One file of a bundle | 64 MiB | `EVIDENCE_WRITE_FAILED` |
 | All files of a bundle | 512 MiB. Reading such a bundle can need more than 512 MiB of memory. | `EVIDENCE_WRITE_FAILED` |
 | Paths in a bundle | 100,000 files; 4,096 bytes for a path | `EVIDENCE_WRITE_FAILED` |
