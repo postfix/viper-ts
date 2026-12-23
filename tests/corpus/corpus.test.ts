@@ -138,6 +138,40 @@ describe("harness", { concurrency: true }, () => {
     assert.match((await judge(t, mixed, answer))[0], /^FALSE PROOF/);
   });
 
+  test("accepts only the allowed statuses for a case that depends on the environment", LIMIT, async (t) => {
+    const c: CorpusCase = { ...byId("open-number-commutative"), allowed: ["INCONCLUSIVE", "PROVED"] };
+    const answer = (status: string, reasonCode: string | null, exit: number): Answer => ({
+      output: { status, reasonCode, targets: [{ file: "src.ts", symbol: "f", status, reasonCode }] },
+      exit,
+      features: c.rules,
+    });
+    assert.deepEqual(await judge(t, c, correct(c)), []);
+    assert.deepEqual(await judge(t, c, answer("PROVED", null, 0)), []);
+    assert.match((await judge(t, c, answer("NOT_PROVED", "OBLIGATION_REJECTED", 1))).join("\n"), /expected.*got.*NOT_PROVED/s);
+    // The exit code and the reason still have to fit the status that came.
+    assert.match((await judge(t, c, answer("PROVED", null, 2))).join("\n"), /exit code: expected 0/);
+    assert.match((await judge(t, c, answer("PROVED", "TIMEOUT", 0))).join("\n"), /expected.*got.*TIMEOUT/s);
+    // Without the set, only the expected status.
+    const strict = byId("open-number-commutative");
+    assert.match((await judge(t, strict, answer("PROVED", null, 0))).join("\n"), /expected.*got.*PROVED/s);
+  });
+
+  test("refuses a set of allowed statuses that could hide a wrong result", () => {
+    const check = (id: string, allowed: string[]) =>
+      checkManifest({ ...manifest, cases: manifest.cases.map((c) => (c.id === id ? { ...c, allowed } : c)) }, rules, folders);
+    assert.deepEqual(check("open-number-commutative", ["INCONCLUSIVE", "PROVED"]), []);
+    for (const [id, allowed] of [
+      ["open-number-commutative", ["PROVED", "NOT_PROVED"]],
+      ["open-number-commutative", ["INCONCLUSIVE", "TOOL_ERROR"]],
+      ["open-number-commutative", ["INCONCLUSIVE", "PROVED", "VIOLATION"]],
+      ["false-abs-positive", ["VIOLATION", "PROVED"]],
+      ["reject-loop", ["UNSUPPORTED", "PROVED"]],
+      ["true-abs", ["PROVED", "VIOLATION"]],
+    ] as const) {
+      assert.match(check(id, [...allowed]).join("\n"), new RegExp(`${id}: allowed`), `${id} ${allowed}`);
+    }
+  });
+
   test("refuses a manifest with a missing case or a case that does not use its rule", () => {
     const without = { ...manifest, cases: manifest.cases.filter((c) => c.id !== "false-early-return") };
     assert.match(checkManifest(without, rules, folders).join("\n"), /false-early-return/);
@@ -204,6 +238,16 @@ describe("harness", { concurrency: true }, () => {
       assert.throws(() => parse({ review: { ...review, [missing]: undefined } }), missing);
       assert.throws(() => parse({ review: { ...review, [missing]: "" } }), missing);
     }
+  });
+
+  test("asks for every review record as soon as one is filled in", () => {
+    const review = { role: "reviewer", claim: "true", witness: "none" };
+    const without = manifest.cases.map((c) => ({ ...c, review: undefined }));
+    const check = (cases: CorpusCase[]) => checkManifest({ ...manifest, cases }, rules, folders);
+    assert.deepEqual(check(without), []);
+    const one = check(without.map((c) => (c.id === "true-abs" ? { ...c, review } : c)));
+    assert.deepEqual(one, without.filter((c) => c.id !== "true-abs").map((c) => `${c.id}: no review record`));
+    assert.deepEqual(check(without.map((c) => ({ ...c, review }))), []);
   });
 
   test("the schema takes floating-point once as the only category", () => {

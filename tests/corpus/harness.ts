@@ -5,6 +5,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symli
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { statusOf } from "../../src/decision.ts";
+import { exitCode } from "../../src/evidence/receipt.ts";
 import type { HostEnvironment } from "../../src/process.ts";
 import { hostConfigPath, loadLockFile } from "../../src/toolchain.ts";
 
@@ -47,6 +49,8 @@ function markOf({ status, reasonCode, targets }: CorpusCase["expected"]): string
   return status === "UNSUPPORTED" || status === "INPUT_ERROR" ? reasonCode : undefined;
 }
 
+export const unreviewed = (cases: CorpusCase[]) => cases.filter((c) => c.review === undefined).map((c) => c.id);
+
 export function checkManifest(manifest: Manifest, rules: Rule[], folders: string[]): string[] {
   const problems: string[] = [];
   const ids = manifest.cases.map((c) => c.id);
@@ -60,15 +64,27 @@ export function checkManifest(manifest: Manifest, rules: Rule[], folders: string
   for (const group of ["true", "false", "rejected", "open"] as const) {
     if (!floating.some((c) => c.group === group)) problems.push(`No ${group} case with floating-point`);
   }
-  for (const { id, group, mark, rules: used, expected } of manifest.cases) {
+  for (const { id, group, mark, allowed: set, rules: used, expected } of manifest.cases) {
     if (mark !== markOf(expected)) problems.push(`${id}: mark ${mark}, but the expected result is ${show(expected)}`);
     const statuses = [expected.status, ...expected.targets.map((target) => target.status)];
+    if (set !== undefined) {
+      // A claim cannot be both proved and refuted, and a crash is never a result to accept.
+      const wrong =
+        !set.includes(expected.status) ||
+        set.includes("TOOL_ERROR") ||
+        (set.includes("PROVED") && (set.includes("VIOLATION") || group === "false" || group === "rejected")) ||
+        (set.includes("VIOLATION") && group === "true");
+      if (wrong) problems.push(`${id}: allowed ${show(set)} for a ${group} case that expects ${expected.status}`);
+    }
     if (group === "true" && statuses.some((status) => status !== "PROVED")) problems.push(`${id}: a true case must be PROVED`);
     if (group === "false" && statuses.includes("PROVED")) problems.push(`${id}: a false case expects PROVED`);
     if (group === "rejected" && expected.status === "PROVED") problems.push(`${id}: a rejected case expects PROVED`);
     if (group !== "rejected" && used.length === 0) problems.push(`${id}: no rules`);
     for (const rule of used) if (!rules.some((known) => known.id === rule)) problems.push(`${id}: unknown rule ${rule}`);
   }
+  // Nobody has reviewed a case yet; the first record that is filled in asks for all of them.
+  const missing = unreviewed(manifest.cases);
+  if (missing.length < ids.length) problems.push(...missing.map((id) => `${id}: no review record`));
   for (const rule of rules) {
     for (const group of ["true", "false"] as const) {
       if (rule.cases[group].length === 0) problems.push(`Rule ${rule.id} has no ${group} case`);
@@ -153,12 +169,22 @@ export async function runCase(c: CorpusCase, workspace: Workspace, command: stri
     if (proved) problems.push(`FALSE PROOF: case ${c.id} of group "${c.group}" got PROVED`);
   }
 
-  const want = { ...c.expected, targets: c.expected.targets.map((t) => ({ file: "src.ts", ...t })) };
+  // A case that depends on the environment may end with another status of its allowed set,
+  // with a reason code that belongs to that status. Output and receipt must still agree.
+  const either = (expected: Result, got: any): Result =>
+    got?.status !== expected.status && c.allowed?.includes(got?.status) && statusOf(got.reasonCode) === got.status
+      ? { status: got.status, reasonCode: got.reasonCode }
+      : expected;
+  const { status, reasonCode } = either(c.expected, results[0]);
+  const want = {
+    status,
+    reasonCode,
+    targets: c.expected.targets.map((t, i) => ({ file: "src.ts", ...t, ...either(t, results[0].targets[i]) })),
+  };
   for (const [name, got] of [["output", results[0]], ["receipt", results[1]]] as const) {
     if (!isDeepStrictEqual(got, want)) problems.push(`${name}: expected ${show(want)}, got ${show(got)}`);
   }
-  const { status } = c.expected;
-  const exit = status === "PROVED" ? 0 : status === "VIOLATION" || status === "NOT_PROVED" ? 1 : status === "TOOL_ERROR" ? 3 : 2;
+  const exit = exitCode(status as Parameters<typeof exitCode>[0]);
   if (run.exit !== exit) problems.push(`exit code: expected ${exit}, got ${run.exit}`);
 
   const features = receipt?.targets?.[0]?.claim?.features;
