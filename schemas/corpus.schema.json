@@ -12,10 +12,33 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "origin", "group", "rules", "expected"],
+        "required": ["id", "origin", "mark", "group", "rules", "expected"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
-          "origin": { "type": "string", "minLength": 1 },
+          "origin": { "description": "`written`, or where the case comes from", "type": "string", "minLength": 1 },
+          "mark": {
+            "description": "prove, counterexample, not_proved, or for a refused case its reason code",
+            "type": "string",
+            "pattern": "^(prove|counterexample|not_proved|[A-Z]+(_[A-Z]+)*)$"
+          },
+          "allowed": {
+            "description": "Only for a case whose status depends on the environment: every status that it can have",
+            "type": "array",
+            "minItems": 2,
+            "uniqueItems": true,
+            "items": { "$ref": "#/definitions/status" }
+          },
+          "review": {
+            "description": "The independent review of the source claim and the witness",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["role", "claim", "witness"],
+            "properties": {
+              "role": { "type": "string", "minLength": 1 },
+              "claim": { "type": "string", "minLength": 1 },
+              "witness": { "type": "string", "minLength": 1 }
+            }
+          },
           "group": { "enum": ["true", "false", "rejected", "open"] },
           "categories": { "type": "array", "items": { "enum": ["floating-point"] }, "uniqueItems": true },
           "rules": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },

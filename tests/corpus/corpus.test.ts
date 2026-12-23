@@ -167,6 +167,45 @@ describe("harness", { concurrency: true }, () => {
     }
   });
 
+  test("refuses a mark that disagrees with the expected result", () => {
+    const marked = (id: string, mark: string) => ({ ...manifest, cases: manifest.cases.map((c) => (c.id === id ? { ...c, mark } : c)) });
+    for (const [id, wrong] of [
+      ["true-abs", "counterexample"],
+      ["false-abs-positive", "prove"],
+      ["open-clause-division", "counterexample"],
+      ["open-number-commutative", "prove"],
+      ["reject-loop", "UNSUPPORTED_TYPE"],
+      ["reject-loop", "not_proved"],
+      ["reject-vacuous", "counterexample"],
+    ]) {
+      assert.deepEqual(checkManifest(marked(id, wrong), rules, folders).filter((p) => p.includes("mark")).length, 1, `${id} ${wrong}`);
+    }
+    // A run that is PROVED with a target that is not.
+    const mixed = byId("mixed-targets");
+    const half = { ...mixed, mark: "prove", expected: { ...mixed.expected, status: "PROVED", reasonCode: null } };
+    const cases = manifest.cases.map((c) => (c.id === mixed.id ? half : c));
+    assert.match(checkManifest({ ...manifest, cases }, rules, folders).join("\n"), /mixed-targets: mark/);
+  });
+
+  test("the schema needs a mark, and takes a set of allowed statuses and a review record", () => {
+    const parse = (change: object) => {
+      const text = JSON.stringify({ ...manifest, cases: [{ ...manifest.cases[0], ...change }] });
+      return parseJson<Manifest>(Buffer.from(text), { maxBytes: 1 << 20, validate: loadSchema("corpus") }).cases[0];
+    };
+    const review = { role: "reviewer of the corpus", claim: "true for every input", witness: "none: the claim is true" };
+    assert.deepEqual(parse({ review }).review, review);
+    assert.deepEqual(parse({ allowed: ["PROVED", "INCONCLUSIVE"] }).allowed, ["PROVED", "INCONCLUSIVE"]);
+    assert.throws(() => parse({ mark: undefined }));
+    assert.throws(() => parse({ mark: "proved" }));
+    assert.throws(() => parse({ allowed: ["PROVED"] }));
+    assert.throws(() => parse({ allowed: ["PROVED", "PROVED"] }));
+    assert.throws(() => parse({ allowed: ["PROVED", "OTHER"] }));
+    for (const missing of ["role", "claim", "witness"]) {
+      assert.throws(() => parse({ review: { ...review, [missing]: undefined } }), missing);
+      assert.throws(() => parse({ review: { ...review, [missing]: "" } }), missing);
+    }
+  });
+
   test("the schema takes floating-point once as the only category", () => {
     const parse = (categories: string[]) => {
       const text = JSON.stringify({ ...manifest, cases: [{ ...manifest.cases[0], categories }] });

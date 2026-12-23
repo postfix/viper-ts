@@ -16,6 +16,10 @@ type Target = Result & { symbol: string };
 
 export interface CorpusCase {
   id: string;
+  origin: string;
+  mark: string;
+  allowed?: string[];
+  review?: { role: string; claim: string; witness: string };
   group: "true" | "false" | "rejected" | "open";
   categories?: "floating-point"[];
   rules: string[];
@@ -34,6 +38,15 @@ export interface Rule {
 
 const REPRODUCED = ["true-abs", "false-abs-positive", "true-number-abs", "false-number-abs-nan"];
 
+// The mark of section 11 of the spec that an expected result stands for. A refused case is
+// marked with the name of its rejection, which is the reason code. A tool error has no mark.
+function markOf({ status, reasonCode, targets }: CorpusCase["expected"]): string | null | undefined {
+  if (status === "PROVED") return targets.every((target) => target.status === "PROVED") ? "prove" : undefined;
+  if (status === "VIOLATION") return "counterexample";
+  if (status === "NOT_PROVED" || status === "INCONCLUSIVE") return "not_proved";
+  return status === "UNSUPPORTED" || status === "INPUT_ERROR" ? reasonCode : undefined;
+}
+
 export function checkManifest(manifest: Manifest, rules: Rule[], folders: string[]): string[] {
   const problems: string[] = [];
   const ids = manifest.cases.map((c) => c.id);
@@ -47,7 +60,8 @@ export function checkManifest(manifest: Manifest, rules: Rule[], folders: string
   for (const group of ["true", "false", "rejected", "open"] as const) {
     if (!floating.some((c) => c.group === group)) problems.push(`No ${group} case with floating-point`);
   }
-  for (const { id, group, rules: used, expected } of manifest.cases) {
+  for (const { id, group, mark, rules: used, expected } of manifest.cases) {
+    if (mark !== markOf(expected)) problems.push(`${id}: mark ${mark}, but the expected result is ${show(expected)}`);
     const statuses = [expected.status, ...expected.targets.map((target) => target.status)];
     if (group === "true" && statuses.some((status) => status !== "PROVED")) problems.push(`${id}: a true case must be PROVED`);
     if (group === "false" && statuses.includes("PROVED")) problems.push(`${id}: a false case expects PROVED`);
