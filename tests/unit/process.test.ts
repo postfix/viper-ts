@@ -1,11 +1,24 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, beforeEach, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { run } from "../../src/process.ts";
+
+// Whether a group can be made below the own cgroup, found without the code under test.
+const ownGroup = join("/sys/fs/cgroup", /^0::(.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1] ?? "none");
+const writable = (() => {
+  try {
+    const probe = join(ownGroup, `viper-ts-test-${process.pid}`);
+    mkdirSync(probe);
+    rmdirSync(probe);
+    return existsSync(join(ownGroup, "cgroup.kill"));
+  } catch {
+    return false;
+  }
+})();
 
 // No time limit and no drain time of run() passes unless a test says so with tick().
 // Nothing here then depends on how fast the machine is.
@@ -227,9 +240,9 @@ test("run rejects, and the process lives, when no file descriptor is free", () =
   assert.equal(output, "EMFILE 0");
 });
 
-function parent(mode: string) {
+function parent(mode: string, way = "", kind = "same") {
   const own = mkdtempSync(join(folder, "parent-"));
-  const child = spawn(process.execPath, [fixture("parent.ts"), own, mode], { stdio: "inherit" });
+  const child = spawn(process.execPath, [fixture("parent.ts"), own, mode, way, kind], { stdio: "inherit" });
   const exit = new Promise<number | null>((resolve) => child.on("exit", resolve));
   // Not the timeout option of spawn(): its timer is the mocked one here.
   realSetTimeout(() => child.kill("SIGKILL"), guard.timeout).unref();
@@ -348,22 +361,113 @@ test("nothing in src ends the process with process.exit()", () => {
   assert.deepEqual(calls, []);
 });
 
-// One way of each end that run() itself brings about. The tree has a child in another session.
+// Each end that run() itself brings about, both ways.
 const ENDS = [["hang", "timeout"], ["flood", "output_limit"], ["leave", "exit"]] as const;
+const WAYS = [["cgroup", undefined], ["proc", "proc"]] as const;
+const skip = (way: string) => (way === "cgroup" && !writable ? "no cgroup of its own can be made here" : false);
 
-async function ended(mode: string, ending: string, child: string, more: Partial<Parameters<typeof run>[0]> = {}) {
+// The groups that this process has made and not removed.
+const leftGroups = (pid = process.pid) =>
+  writable ? readdirSync(ownGroup).filter((name) => name.startsWith(`viper-ts-${pid}-`)) : [];
+
+// `survives` says that the child lives on: it can hold the output open, until the drain time.
+async function ended(
+  mode: string, ending: string, child: string, more: Partial<Parameters<typeof run>[0]> = {}, survives = false,
+) {
   const { done, pids } = await tree(mode, { maxOutputBytes: 100000, ...more }, child);
   if (ending === "timeout") mock.timers.tick(5000);
+  if (survives) {
+    await reaped(pids[0]!);
+    mock.timers.tick(1000);
+  }
   const result = await done;
   assert.equal(result.ended, ending);
   return { result, pids };
 }
 
-for (const [mode, ending] of ENDS) {
-  for (const child of ["session", "daemon"]) {
-    test(`a ${child} child is stopped when the program ends with ${ending}`, async () => {
-      const { pids } = await ended(mode, ending, child);
-      await gone(pids);
+for (const [way, contain] of WAYS) {
+  for (const [mode, ending] of ENDS) {
+    for (const child of ["session", "daemon"]) {
+      test(`${way}: a ${child} child is stopped when the program ends with ${ending}`, { skip: skip(way) }, async () => {
+        const { result, pids } = await ended(mode, ending, child, { contain });
+        assert.equal(result.containment, way);
+        await gone(pids);
+        assert.deepEqual(leftGroups(), []);
+      });
+    }
+  }
+
+  // With an empty environment a process carries no run ID. It is still found while its
+  // parent lives, or while it is in the program's session.
+  test(`${way}: a child with a cleared environment is stopped at the time limit`, { skip: skip(way) }, async () => {
+    const { pids } = await ended("hang", "timeout", "cleared", { contain });
+    await gone(pids);
+  });
+
+  // The limit of the "proc" way, and only of it: after its parent has ended, nothing shows
+  // which program such a process in a session of its own came from.
+  for (const [child, mode, ending] of [["cleared", "leave", "exit"], ["lost", "hang", "timeout"]] as const) {
+    const fate = way === "cgroup" ? "is stopped" : "is not found";
+    test(`${way}: a ${child} child without its parent ${fate}`, { skip: skip(way) }, async () => {
+      const { pids } = await ended(mode, ending, child, { contain }, way === "proc");
+      if (way === "cgroup") return gone(pids);
+      await gone([pids[0]!]);
+      assert.ok(running(pids[1]!));
     });
+  }
+
+  test(`${way}: processes that run() did not start stay alive`, { skip: skip(way) }, async () => {
+    for (const child of ["session", "daemon"]) {
+      const { done, pids } = await tree("hang", { contain }, child);
+      // Started while the tree runs, in sessions of their own like the children that are
+      // stopped: one with another run's ID and one with none.
+      const foreign = [{ VIPER_TS_RUN: "00000000-0000-0000-0000-000000000000" }, {}].map((env) =>
+        spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", env }).pid!);
+      started.push(...foreign);
+      mock.timers.tick(5000);
+      await done;
+      await gone(pids);
+      assert.deepEqual(foreign.map(running), [true, true]);
+    }
+  });
+
+  test(`${way}: a program that cannot start leaves no group`, { skip: skip(way) }, async () => {
+    await assert.rejects(
+      run({ program: join(folder, "none"), args: [], cwd: folder, timeoutMs: 5000, maxOutputBytes: 100, contain }),
+      { code: "ENOENT" },
+    );
+    assert.deepEqual(leftGroups(), []);
+  });
+}
+
+test("run stops only the process group when asked to, and says so", async () => {
+  // As for a container engine, whose helpers must outlive the program.
+  const { result, pids } = await ended("hang", "timeout", "session", { contain: "group" }, true);
+  assert.equal(result.containment, "group");
+  await gone([pids[0]!]);
+  assert.ok(running(pids[1]!));
+  assert.deepEqual(leftGroups(), []);
+});
+
+// The same for the ends that come from outside: a signal to Viper-TS, and its own exit.
+for (const [way, contain] of WAYS) {
+  for (const child of ["session", "daemon"]) {
+    for (const [mode, code, ending] of [["wait", 143, "SIGTERM"], ["exit", 7, "an exit"]] as const) {
+      test(`${way}: ${ending} of the parent stops a ${child} child and leaves no group`, { skip: skip(way) }, async () => {
+        const { own, child: running, exit, pids } = parent(mode, contain ?? "", child);
+        try {
+          const all = await pids();
+          if (mode === "wait") {
+            writeFileSync(join(own, "go"), "");
+            running.kill("SIGTERM");
+          }
+          assert.equal(await exit, code);
+          await gone(all);
+          assert.deepEqual(leftGroups(running.pid), []);
+        } finally {
+          running.kill("SIGKILL");
+        }
+      });
+    }
   }
 }
