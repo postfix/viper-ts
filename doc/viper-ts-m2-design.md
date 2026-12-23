@@ -578,7 +578,7 @@ Each of these except the last has the contract `result === result`.
 
 The floating-point subjects of SPEC-DRAFT §11 are covered as follows: decimal sum by `decimal-sum`; `2^53 + 1` and ties by `ties-even` and `increment`; NaN by `nan`, `self-equal` and `not-less`; zeros by `zero-sign`, `negative-zero` and `negate-zero`; overflow, underflow, subnormals and infinities by the cases with these names; literals by `literals`; and equality of values against `===` by `nan-value`.
 
-No Test262 case is copied. Test262 checks these operators with top-level statements that throw, not with functions that have a contract, and the two number files that were read (`S11.6.1_A4_T5.js`, `S11.9.4_A4.1_T1.js`) also use members of `Number`, which M2 refuses. The backend tests compare the same kinds of values with the pinned Node.
+Test262 is covered by the cases whose IDs start with `t262-`, added to the corpus after M2. Test262 checks these operators with top-level statements that throw, so each case restates assertions as a function with a contract and writes the members of `Number` that M2 refuses as `0 / 0`, `1 / 0` and literals. `corpus/test262.json` names the commit and, for each file of the folders that were looked at, its cases or why it does not apply. The backend tests compare the same kinds of values with the pinned Node.
 
 **Independent check.** SPEC-DRAFT §11 asks for it. When the cases of unit 5 are written, and before unit 6 runs them, a person or agent who wrote neither the cases nor this table checks each of the 42: the claim against ECMAScript, the expected result, and each input that breaks a contract, by running the function in Node. The commit message or pull request text that brings in unit 5 names who checked and each correction.
 

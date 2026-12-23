@@ -131,7 +131,7 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 | §8: `INCONCLUSIVE` when the solver answers "unknown" | `NOT_PROVED`. Silicon's result does not separate this case from a false assertion. |
 | §8: receipt field names, `witnessDigest`, obligation state `UNSUPPORTED` and field `diagnostic` | Other names, or missing. See "Receipt". |
 | §9: `check-env` reports the confinement mode | Only whether replay can run. |
-| §11: corpus cases marked `prove`, `counterexample`, `not_proved` or a rejection category; Test262 cases | Each case has a `group` and one exact expected status and reason. No Test262 cases. |
+| §11: corpus cases marked `prove`, `counterexample`, `not_proved` or a rejection category; Test262 cases | Each case has a `group` and one exact expected status and reason. The Test262 cases for BigInt and boolean operators came after M1; `corpus/test262.json` lists them. |
 | §12: machine-readable traceability | Not present. |
 
 ### Components and data flow
