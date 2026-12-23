@@ -266,7 +266,8 @@ describe("replay container", { concurrency: 2 }, () => {
     process.env.TMPDIR = temporary;
     // The folder is made before the first wait, so the variable can be restored here.
     const probed = probeReplay(engine, image, LIMIT);
-    process.env.TMPDIR = before;
+    if (before === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = before;
     assert.equal(readdirSync(temporary).length, 1);
     assert.equal(await probed, undefined);
     assert.deepEqual(readdirSync(temporary), []);
