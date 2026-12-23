@@ -321,9 +321,13 @@ export class SourceSnapshot {
       : `more than ${MAX_REFUSED} paths were not read`);
   }
 
+  // How a path relative to the root is written in a message. The compiler joins a file URL to a
+  // folder, so such a path can name folders above the project.
+  written = (path: string) => path;
+
   // A path in a message, which must not name the folders above the project.
   #name(path: string): string {
-    return relative(this.root, path) || '.';
+    return this.written(relative(this.root, path) || '.');
   }
 
   #inLibrary(path: string): boolean {
