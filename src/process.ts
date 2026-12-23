@@ -78,7 +78,9 @@ export function saveAndCleanEnvironment(tmpdir: string): HostEnvironment {
   return host;
 }
 
-// The tree first: while the program lives, its descendants are still known by it.
+// The tree first: while the program lives, its descendants are still known by it. Until
+// Node has collected the program, its process ID names its group. From the "exit" event
+// on it can be another group's: the group is signalled there first, and never again.
 function stop(job: Pick<Job, "pid" | "tree">): void {
   try {
     job.tree?.kill();
@@ -255,10 +257,16 @@ function start(options: RunOptions): Promise<RunResult> {
       stop(job);
     }, options.timeoutMs);
     let drain: NodeJS.Timeout | undefined;
+    // Something still held the output open when the drain time was over.
+    let heldOpen = false;
     child.on("exit", () => {
       clearTimeout(timer);
+      killGroup(job.pid);
+      job.pid = undefined;
+      job.tree?.ended();
       stop(job);
       drain = setTimeout(() => {
+        heldOpen = true;
         child.stdout!.destroy();
         child.stderr!.destroy();
       }, DRAIN_MS);
@@ -269,7 +277,7 @@ function start(options: RunOptions): Promise<RunResult> {
     child.on("close", (exitCode, signal) => {
       clearTimeout(timer);
       clearTimeout(drain);
-      const reached = job.tree?.close().memoryLimitReached;
+      const reached = job.tree?.close(heldOpen).memoryLimitReached;
       jobs.delete(job);
       close();
       if (job.abandoned) return;

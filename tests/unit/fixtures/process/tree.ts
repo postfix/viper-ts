@@ -1,12 +1,14 @@
 // Usage: tree.ts <pidFile> <hang | leave | flood | removed> [<child>], or tree.ts <pidFile> late.
 // Writes [own process ID, child's process ID] to <pidFile>. <child> is "same" (the default),
 // "session" (its own session), "daemon" (forked twice: its parent is gone), "cleared" (its
-// own session and an empty environment) or "lost" (cleared, and forked twice). For "removed"
+// own session and an empty environment), "lost" (cleared, and forked twice) or "unreadable"
+// (forked twice, and a program file that its user cannot read: the kernel then refuses its
+// environment). For "removed"
 // the program and its child move to the group above and the program removes its own group;
 // it then hangs. "moved", "moved-daemon" and "moved-cleared" are "session", "daemon" and "cleared"
 // with the child moved to the group above the program's.
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const [pidFile, mode, kind = "same"] = process.argv.slice(2) as [string, string, string?];
@@ -19,9 +21,17 @@ const detached = like !== "same" || mode === "late";
 const env = like === "cleared" || like === "lost" ? {} : process.env;
 
 function start(): number {
-  if (like === "daemon" || like === "lost") {
+  if (like === "daemon" || like === "lost" || like === "unreadable") {
+    let command = [process.execPath, "-e", script];
+    if (like === "unreadable") {
+      mkdirSync(`${pidFile}.d`);
+      command = [join(`${pidFile}.d`, "sleep"), "600"];
+      copyFileSync("/bin/sleep", command[0]!);
+      chmodSync(command[0]!, 0o111);
+    }
     // The one between starts the child, tells its ID and ends.
-    const between = `const child = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(script)}],
+    const [program, ...args] = command;
+    const between = `const child = require("node:child_process").spawn(${JSON.stringify(program)}, ${JSON.stringify(args)},
       { stdio: "ignore", detached: true, env: ${like === "lost" ? "{}" : "process.env"} });
       child.unref(); process.stdout.write(String(child.pid));`;
     return Number(spawnSync(process.execPath, ["-e", between], { encoding: "utf8" }).stdout);

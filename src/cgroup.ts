@@ -1,15 +1,24 @@
-// Stops every process that a started program began (R-SEC-03). Both ways search /proc: the
-// program's session, the descendants of what was found, and every process that has the
-// run's variable in its environment.
-// - "cgroup": the program also starts inside a cgroup v2 group of its own, below the group
-//   of Viper-TS. cgroup.kill stops everything in it, and the group is removed. A process
-//   that the search does not find is stopped too, unless it has left the group.
-// - "proc": where no such group can be made, there is only the search.
-// Not found by the search: a process that has left the session, has its environment cleared
-// and has lost its parent before the search. In the "cgroup" way it must also have moved
-// itself out of the group. The search can also miss a process that forks and ends so often
-// that no scan of many reads it. Neither way stops a program that asks another service of
-// the host to start a process.
+// Stops the processes that a started program began (R-SEC-03).
+// - "cgroup": the program starts inside a cgroup v2 group of its own, below the group of
+//   Viper-TS. cgroup.kill stops everything in the group. When the group is empty, /proc is
+//   searched for processes that have left it, and again only when one was found, or when
+//   something still holds the output open after the program's end. The group is removed.
+// - "proc": where no such group can be made, /proc is searched until several searches in a
+//   row have found nothing.
+// A search takes the processes that have the run's variable in their environment, those in
+// the program's session, and the descendants of these. It takes none by the session that
+// started after the program had ended, or once another process has the program's ID:
+// never signalling a foreign process comes before finding every process of the tree.
+// Not found: a process that has left the session, shows no run variable and has lost its
+// parent before the search. It shows none when its environment is cleared, or cannot be
+// read because it is not dumpable, as with a program file of mode 0111. In the "cgroup" way
+// it must also have moved itself out of the group; its parent is gone there when it was in
+// the group, which is stopped first. In the "proc" way a parent in the program's process
+// group is gone too, because that group is killed as soon as the program ends.
+// A search can also miss a process that forks and ends so often that it is never read: in
+// the "cgroup" way a very fast chain of forks that has left the group, which is searched
+// for only once. Neither way stops a program that asks another service of the host to start
+// a process.
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -19,10 +28,13 @@ export interface Tree {
   // Calls start(), which starts the program before it returns, with the variables that
   // the program must get.
   spawn<T extends { pid?: number }>(start: (env: Record<string, string>) => T): T;
-  // Kills every process of the tree. It does not wait for them to end.
+  // The program has ended, as its "exit" event says.
+  ended(): void;
+  // Kills the processes of the tree.
   kill(): void;
-  // Kills, removes the group, and says whether the memory limit was reached. Once only.
-  close(): { memoryLimitReached?: boolean };
+  // Kills what may be left, removes the group, and says whether the memory limit was
+  // reached. `heldOpen`: something still held the output open. Once only.
+  close(heldOpen?: boolean): { memoryLimitReached?: boolean };
 }
 
 const RUN_VARIABLE = "VIPER_TS_RUN";
@@ -31,15 +43,17 @@ const RUN_VARIABLE = "VIPER_TS_RUN";
 const STOP_MS = 10_000;
 // After this many scans that each found another process, those found are killed all the same.
 const STOP_ROUNDS = 10;
-// The search ends after this many scans in a row that found nothing and saw no process
-// come or go. Where processes start all the time no scan is like that, and it ends after
+// Without a group the search ends after this many scans in a row that found nothing and saw
+// no process come or go. Where processes start all the time no scan is like that, and it ends after
 // EMPTY_SCANS in a row that found nothing. A scan of a few thousand processes takes a
-// tenth of a second on a loaded machine, and every program pays for these.
+// tenth of a second on a loaded machine, and every program without a group pays for these.
 const QUIET_SCANS = 3;
 const EMPTY_SCANS = 5;
 
 const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const read = (path: string) => readFileSync(path, "utf8");
+// The time now, in the unit of the start time of a process: hundredths of a second since boot.
+const now = () => Math.round(Number(read("/proc/uptime").split(" ")[0]) * 100);
 
 // The group that Viper-TS runs in, when programs can be started in groups below it, and
 // the group that it is in itself: another one while a memory limit needs that.
@@ -150,10 +164,20 @@ function cgroupTree(root: string, memoryLimitBytes: number | undefined): Tree {
   if (limited) memoryTrees++;
   // True while the group holds only what the program began. Never kill it otherwise.
   let filled = false;
-  const kill = () =>
-    search.kill(() => {
-      if (filled) attempt(() => writeFileSync(join(group, "cgroup.kill"), "1"));
-    });
+  // True when the last search ended with nothing left.
+  let clean = false;
+  const kill = () => {
+    if (filled) {
+      attempt(() => {
+        writeFileSync(join(group, "cgroup.kill"), "1");
+        const events = join(group, "cgroup.events");
+        for (const deadline = performance.now() + STOP_MS; performance.now() < deadline; pause(1)) {
+          if (!/^populated 1$/m.test(read(events))) break;
+        }
+      });
+    }
+    clean = search.kill(true);
+  };
   // The way back is closed: another process has turned a controller on for the groups
   // below `root`. Viper-TS is still in the program's group, so that is never killed. The
   // program is, and Viper-TS moves to a group of its own and makes no more of them.
@@ -205,9 +229,10 @@ function cgroupTree(root: string, memoryLimitBytes: number | undefined): Tree {
       }
       return child;
     },
+    ended: search.ended,
     kill,
-    close() {
-      kill();
+    close(heldOpen) {
+      if (heldOpen || !clean) kill();
       let reached: boolean | undefined;
       // A process was killed for want of memory, and this group's own limit was hit: without
       // that the kill was for a limit around Viper-TS. Where a file cannot be read, the limit
@@ -230,6 +255,8 @@ interface Entry {
   ended: boolean;
   // Nothing but the run's variable shows that the process belongs to the tree.
   byIdOnly?: boolean;
+  // Nothing but the program's session shows it.
+  bySession?: boolean;
 }
 
 function entry(pid: number): Entry | undefined {
@@ -267,18 +294,26 @@ function procSearch() {
   // The program's ID, which names its session, for as long as it is certain to be the
   // program's: the kernel uses it again only once the session has no process left.
   let session: number | undefined;
+  // When the program ended. What started later is not taken by its session.
+  let end: number | undefined;
+
+  // The session number, while no other process has the program's ID.
+  function ownSession(): number | undefined {
+    const current = entry(leader!.pid);
+    if (current !== undefined && current.start !== leader!.start) session = undefined;
+    return session;
+  }
 
   // One scan of /proc: the processes of the tree that have not ended, each of them
   // stopped. `known` holds those stopped before. `found` counts those stopped now, and
   // `complete` says that no process came or went while the scan went on.
   function scan(known: Map<number, number>): { left: Entry[]; found: number; complete: boolean } {
-    // Another process has the program's ID by now.
     const current = entry(leader!.pid);
-    if (current !== undefined && current.start !== leader!.start) session = undefined;
     let inSession = false;
     const tree = new Map<number, Entry>();
     let found = 0;
     const add = (one: Entry) => {
+      if (one.bySession && ownSession() === undefined) return;
       tree.set(one.pid, one);
       if (one.ended || known.get(one.pid) === one.start || !signal(one, "SIGSTOP")) return;
       known.set(one.pid, one.start);
@@ -292,6 +327,8 @@ function procSearch() {
       // The newest first, so that a chain of forks is caught at its newest link.
       const listed = readdirSync("/proc").map(Number).filter((pid) => Number.isInteger(pid) && !seen.has(pid));
       if (again && listed.length > 0) complete = false;
+      // Looked at after the list: the program's ID can have been taken by then.
+      ownSession();
       for (const pid of listed.sort((a, b) => b - a)) {
         seen.add(pid);
         if (pid === process.pid) continue;
@@ -303,9 +340,13 @@ function procSearch() {
         }
         // Nothing that is older than the program was begun by it.
         if (one.start < leader!.start) continue;
+        // Another process that has the program's ID by now.
+        if (pid === leader!.pid && one.start !== leader!.start) continue;
         inSession ||= one.session === session;
-        if (known.get(one.pid) === one.start || one.session === session) add(one);
+        // What was stopped before is not looked at again, so that none stays stopped.
+        if (known.get(one.pid) === one.start) add(one);
         else if (marked(one.pid)) add({ ...one, byIdOnly: true });
+        else if (one.session === session && (end === undefined || one.start <= end)) add({ ...one, bySession: true });
         else others.push(one);
       }
     }
@@ -323,10 +364,11 @@ function procSearch() {
     return { left: [...tree.values()].filter((one) => !one.ended), found, complete };
   }
 
-  // User, start time and run ID are looked at again right before the signal: the process
-  // ID can have gone to another process. False when nothing was signalled.
+  // User, start time, run ID and the program's ID are looked at again right before the
+  // signal: a process ID can have gone to another process. False when nothing was signalled.
   function signal(one: Entry, name: "SIGSTOP" | "SIGKILL"): boolean {
     if (!ownUser(one.pid) || entry(one.pid)?.start !== one.start || (one.byIdOnly && !marked(one.pid))) return false;
+    if (one.bySession && ownSession() === undefined) return false;
     try {
       process.kill(one.pid, name);
       return true;
@@ -335,9 +377,9 @@ function procSearch() {
     }
   }
 
-  // `killGroup` is called once all that the search finds is stopped, so that it has seen
-  // who began whom, and again after every scan.
-  function search(killGroup: () => void): void {
+  // True when it ended with nothing left. `once`: after one scan that finds nothing, which
+  // is enough where a group has stopped everything that did not leave it.
+  function search(once: boolean): boolean {
     const stopped = new Map<number, number>();
     const deadline = performance.now() + STOP_MS;
     let empty = 0;
@@ -347,15 +389,15 @@ function procSearch() {
       // while the search goes on. Then all are killed.
       const { left, found, complete } = scan(stopped);
       if (found > 0 && round < STOP_ROUNDS) continue;
-      killGroup();
       for (const one of left) signal(one, "SIGKILL");
       empty = left.length === 0 ? empty + 1 : 0;
       quiet = left.length === 0 && complete ? quiet + 1 : 0;
-      if (quiet === QUIET_SCANS || empty === EMPTY_SCANS) break;
+      if ((once && empty === 1) || quiet === QUIET_SCANS || empty === EMPTY_SCANS) break;
       pause(1);
     }
     // The same after the whole search, which killed what was in the session.
     if (leader !== undefined && entry(leader.pid) === undefined) session = undefined;
+    return empty > 0;
   }
 
   return {
@@ -368,10 +410,16 @@ function procSearch() {
       leader = { pid: found.pid, start: found.start };
       session = found.pid;
     },
-    // Never throws.
-    kill(killGroup: () => void = () => {}): void {
-      attempt(() => search(killGroup));
-      killGroup();
+    ended(): void {
+      // Where the time cannot be read, nothing is taken by its session from now on.
+      end = 0;
+      attempt(() => (end = now()));
+    },
+    // Never throws. See search().
+    kill(once = false): boolean {
+      let clean = false;
+      attempt(() => (clean = search(once)));
+      return clean;
     },
   };
 }
@@ -385,7 +433,8 @@ function procTree(): Tree {
       search.began(child.pid);
       return child;
     },
-    kill: () => search.kill(),
+    ended: search.ended,
+    kill: () => void search.kill(),
     close() {
       search.kill();
       return {};

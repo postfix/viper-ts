@@ -418,9 +418,15 @@ for (const [way, contain] of WAYS) {
 
   // The limit of the "proc" way, and only of it: after its parent has ended, nothing shows
   // which program such a process in a session of its own came from.
-  for (const [child, mode, ending] of [["cleared", "leave", "exit"], ["lost", "hang", "timeout"]] as const) {
+  // The same for a program file that cannot be read: its environment is then refused, and a
+  // process that cannot be shown to be of the run is not taken to be.
+  for (const [child, mode, ending] of [
+    ["cleared", "leave", "exit"], ["lost", "hang", "timeout"], ["unreadable", "hang", "timeout"],
+  ] as const) {
     const fate = way === "cgroup" ? "is stopped" : "is not found";
-    test(`${way}: a ${child} child without its parent ${fate}`, { skip: skip(way) }, async () => {
+    // Root can read the file, and so the environment of its process too.
+    const skipped = child === "unreadable" && process.getuid!() === 0 ? "root can read every file" : skip(way);
+    test(`${way}: a ${child} child without its parent ${fate}`, { skip: skipped }, async () => {
       const { pids } = await ended(mode, ending, child, { contain }, way === "proc");
       if (way === "cgroup") return gone(pids);
       await gone([pids[0]!]);
@@ -553,8 +559,6 @@ test("cgroup: a program that leaves and removes its group is stopped at the time
 for (const [child, mode, ending] of [
   ["moved", "hang", "timeout"], ["moved", "leave", "exit"],
   ["moved-daemon", "hang", "timeout"], ["moved-daemon", "leave", "exit"],
-  // Only its parent shows where this one came from, so it is found while that lives.
-  ["moved-cleared", "hang", "timeout"],
 ] as const) {
   test(`cgroup: a ${child} child is stopped when the program ends with ${ending}`, { skip: skip("cgroup") }, async () => {
     // With the drain time, so that a child that is left alive does not hang the test.
@@ -564,6 +568,97 @@ for (const [child, mode, ending] of [
     assert.deepEqual(leftGroups(), []);
   });
 }
+
+// Counts the lists of /proc that are read. A search reads two.
+function lists(): { count: () => number; restore: () => void } {
+  const list = fs.readdirSync;
+  let count = 0;
+  const mocked = mock.method(fs, "readdirSync", ((path: string, options?: never) => {
+    if (path === "/proc") count++;
+    return list(path, options);
+  }) as typeof fs.readdirSync);
+  syncBuiltinESMExports();
+  return {
+    count: () => count,
+    restore() {
+      mocked.mock.restore();
+      syncBuiltinESMExports();
+    },
+  };
+}
+
+test("cgroup: a program that leaves nothing behind is searched for once", { skip: skip("cgroup") }, async () => {
+  const seen = lists();
+  try {
+    await run({ program: "/bin/true", args: [], cwd: folder, timeoutMs: 5000, maxOutputBytes: 100 });
+    assert.equal(seen.count(), 2);
+  } finally {
+    seen.restore();
+  }
+});
+
+// The group is stopped first. Then nothing shows any more where a process came from that has
+// left the group and the session and has no variables. It holds the output open, so the
+// search is made again when that is closed.
+test("cgroup: a moved-cleared child is not found, and is searched for again", { skip: skip("cgroup") }, async () => {
+  const seen = lists();
+  try {
+    const { pids } = await ended("leave", "exit", "moved-cleared", {}, true);
+    assert.ok(running(pids[1]!));
+    assert.equal(seen.count(), 4);
+    assert.deepEqual(leftGroups(), []);
+  } finally {
+    seen.restore();
+  }
+});
+
+test("cgroup: a moved-cleared child is not found at the time limit", { skip: skip("cgroup") }, async () => {
+  const { pids } = await ended("hang", "timeout", "moved-cleared", {}, true);
+  await gone([pids[0]!]);
+  assert.ok(running(pids[1]!));
+});
+
+for (const [way, contain] of WAYS) {
+  test(`${way}: at the program's end its group is signalled first, and once`, { skip: skip(way) }, async () => {
+    const events: (number | string)[] = [];
+    const list = fs.readdirSync;
+    const listed = mock.method(fs, "readdirSync", ((path: string, options?: never) => {
+      if (path === "/proc") events.push("search");
+      return list(path, options);
+    }) as typeof fs.readdirSync);
+    const kill = process.kill.bind(process);
+    const killed = mock.method(process, "kill", (pid: number, signal?: string | number) => {
+      events.push(pid);
+      return kill(pid, signal);
+    });
+    syncBuiltinESMExports();
+    try {
+      const { done, pids } = await tree("leave", { contain });
+      await done;
+      const group = -pids[0]!;
+      assert.equal(events.find((event) => event === "search" || event === group), group);
+      assert.equal(events.filter((event) => event === group).length, 1);
+    } finally {
+      listed.mock.restore();
+      killed.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+}
+
+test("run does not signal the group again when the output limit is reached after the end", async () => {
+  const kill = mock.method(process, "kill");
+  try {
+    // "started\n" fills the limit, and the child writes more once the program is gone.
+    const { done, pids, pidFile } = await tree("late", { contain: "group", maxOutputBytes: 8 });
+    await reaped(pids[0]!);
+    writeFileSync(`${pidFile}.go`, "");
+    assert.equal((await done).ended, "output_limit");
+    assert.equal(kill.mock.calls.filter((call) => call.arguments[0] === -pids[0]!).length, 1);
+  } finally {
+    kill.mock.restore();
+  }
+});
 
 // The processes that have `text` in their command line.
 const holding = (text: string) => readdirSync("/proc").filter((name) => {
@@ -604,16 +699,19 @@ const namespace = ["--user", "--map-root-user", "--pid", "--fork", "--mount-proc
 const separate = spawnSync("unshare", [...namespace, "true"]).status === 0;
 
 // A session ID is a process ID, and is used again. The session is then not the program's.
-for (const mode of ["ended", "alive"]) {
-  test(`proc: a daemon of a session that got the program's ID stays alive (its leader ${mode})`, {
-    skip: !separate && "unshare cannot make a process ID namespace here",
-  }, () => {
-    const own = mkdtempSync(join(folder, "reuse-"));
-    const output = execFileSync(
-      "unshare", [...namespace, process.execPath, fixture("reuse.ts"), own, mode], { ...guard, encoding: "utf8" },
-    );
-    assert.deepEqual(JSON.parse(output), { taken: true, alive: true });
-  });
+for (const [when, at] of [["drain", "after the search"], ["search", "during the search"]] as const) {
+  for (const mode of ["ended", "alive"]) {
+    test(`proc: a session that got the program's ID ${at} is left alone (its leader ${mode})`, {
+      skip: !separate && "unshare cannot make a process ID namespace here",
+    }, () => {
+      const own = mkdtempSync(join(folder, "reuse-"));
+      const output = execFileSync(
+        "unshare", [...namespace, process.execPath, fixture("reuse.ts"), own, mode, when],
+        { ...guard, encoding: "utf8" },
+      );
+      assert.deepEqual(JSON.parse(output), { taken: true, alive: true });
+    });
+  }
 }
 
 // Two Viper-TS can run in one group.
@@ -660,5 +758,42 @@ test("proc: a process that got the ID of one found before is not signalled", asy
   await gone(pids);
   // Neither killed nor left stopped.
   assert.ok(reused);
+  assert.match(readFileSync(`/proc/${foreign}/stat`, "utf8"), /\) [RSD] /);
+});
+
+test("proc: the program's ID is looked at again right before a member of its session is signalled", async () => {
+  const { done, pids } = await tree("hang", { contain: "proc" }, "session");
+  const foreign = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", env: {} }).pid!;
+  started.push(foreign);
+  // The foreign process is shown in the program's session. Once that has been read, the
+  // program's ID is shown to be another process's: it was taken after the list was read.
+  const read = fs.readFileSync;
+  let taken = false;
+  const stat = mock.method(fs, "readFileSync", ((path: string, options: "utf8") => {
+    const text = read(path, options);
+    const other = path === `/proc/${foreign}/stat`;
+    if (!other && (!taken || path !== `/proc/${pids[0]}/stat`)) return text;
+    const at = text.lastIndexOf(")") + 2;
+    const fields = text.slice(at).split(" ");
+    if (other) {
+      taken = true;
+      fields[3] = String(pids[0]);
+    } else {
+      fields[19] = String(Number(fields[19]) + 1);
+    }
+    return text.slice(0, at) + fields.join(" ");
+  }) as typeof fs.readFileSync);
+  syncBuiltinESMExports();
+  try {
+    mock.timers.tick(5000);
+    await done;
+  } finally {
+    stat.mock.restore();
+    syncBuiltinESMExports();
+  }
+  await gone(pids);
+  assert.ok(taken);
+  // Neither killed nor left stopped.
+  assert.ok(existsSync(`/proc/${foreign}`), "the foreign process was killed");
   assert.match(readFileSync(`/proc/${foreign}/stat`, "utf8"), /\) [RSD] /);
 });

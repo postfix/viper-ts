@@ -1,45 +1,88 @@
-// Usage: reuse.ts <folder> <ended | alive>. Run as the first process of a process ID namespace
-// of its own. A program ends while a child that is not found holds its output open. A process
-// that run() did not start then gets the program's ID and a session of that number, in which
-// it leaves a daemon; it ends ("ended") or goes on ("alive"). Prints whether it got that ID
-// and whether the daemon is alive after run() has returned.
-import { spawn } from "node:child_process";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+// Usage: reuse.ts <folder> <ended | alive> <drain | search>. Run as the first process of a
+// process ID namespace of its own. A program ends while a child that is not found holds its
+// output open. A process that run() did not start then gets the program's ID and a session of
+// that number, in which it leaves a daemon; it ends ("ended") or goes on ("alive"). It does so
+// after the search at the program's end ("drain"), or while that search reads the list of
+// processes ("search"). Prints whether it got that ID and whether what it started, and it
+// itself where it goes on, still run after run() has returned.
+import { spawn, spawnSync } from "node:child_process";
+import fs, { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { mock } from "node:test";
 import { run } from "../../../../src/process.ts";
 
 const realSetTimeout = globalThis.setTimeout;
 mock.timers.enable({ apis: ["setTimeout"] });
-const [folder, mode] = process.argv.slice(2) as [string, string];
+const [folder, mode, when] = process.argv.slice(2) as [string, string, string];
 const until = async (condition: () => boolean) => {
   while (!condition()) await new Promise((resolve) => realSetTimeout(resolve, 10));
 };
+const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 const pidFile = join(folder, "pids");
+const file = join(folder, "daemon");
+const script = `sleep 600 >/dev/null 2>&1 & echo $! >"$0.part"; mv "$0.part" "$0"${mode === "alive" ? "; exec sleep 600" : ""}`;
+let leader = 0;
+let got: number | undefined;
+let ended: Promise<unknown> = Promise.resolve();
+
+// Returns when the daemon is there, without a turn of the event loop.
+function take(): void {
+  writeFileSync("/proc/sys/kernel/ns_last_pid", String(leader - 1));
+  if (mode === "alive") {
+    const foreign = spawn("/bin/sh", ["-c", script, file], { detached: true, stdio: "ignore" });
+    foreign.unref();
+    got = foreign.pid;
+  } else if (when === "search") {
+    // setsid makes the session, and spawnSync collects the leader before it returns.
+    got = spawnSync("/usr/bin/setsid", ["/bin/sh", "-c", script, file], { stdio: "ignore" }).pid;
+  } else {
+    const foreign = spawn("/bin/sh", ["-c", script, file], { detached: true, stdio: "ignore" });
+    ended = new Promise((resolve) => foreign.on("exit", resolve));
+    foreign.unref();
+    got = foreign.pid;
+  }
+  while (!existsSync(file)) pause(5);
+}
+
+if (when === "search") {
+  const list = fs.readdirSync;
+  mock.method(fs, "readdirSync", ((path: string, options?: never) => {
+    if (path === "/proc" && got === undefined && existsSync(pidFile)) {
+      leader = JSON.parse(readFileSync(pidFile, "utf8"))[0];
+      if (!existsSync(`/proc/${leader}`)) {
+        // Some ticks of the clock, so that the daemon starts after the program has ended.
+        pause(50);
+        take();
+      }
+    }
+    return list(path, options);
+  }) as typeof fs.readdirSync);
+  syncBuiltinESMExports();
+}
+
 const done = run({
   program: process.execPath, args: [new URL("tree.ts", import.meta.url).pathname, pidFile, "leave", "cleared"],
   cwd: folder, timeoutMs: 60000, maxOutputBytes: 1000, contain: "proc",
 });
 await until(() => existsSync(pidFile));
-const leader: number = JSON.parse(readFileSync(pidFile, "utf8"))[0];
-await until(() => !existsSync(`/proc/${leader}`));
-
-const file = join(folder, "daemon");
-const script = `sleep 600 >/dev/null 2>&1 & echo $! >"$0.part"; mv "$0.part" "$0"${mode === "alive" ? "; exec sleep 600" : ""}`;
-writeFileSync("/proc/sys/kernel/ns_last_pid", String(leader - 1));
-const foreign = spawn("/bin/sh", ["-c", script, file], { detached: true, stdio: "ignore" });
-const ended = new Promise((resolve) => foreign.on("exit", resolve));
-foreign.unref();
-await until(() => existsSync(file));
-if (mode === "ended") await ended;
+leader = JSON.parse(readFileSync(pidFile, "utf8"))[0];
+if (when === "drain") {
+  await until(() => !existsSync(`/proc/${leader}`));
+  take();
+  if (mode === "ended") await ended;
+}
+// In "search" mode the program's ID is taken before this can see it free.
+await until(() => got !== undefined);
 
 mock.timers.tick(1000);
 await done;
-const daemon = `/proc/${readFileSync(file, "utf8").trim()}/stat`;
+const runs = (pid: string | number) =>
+  existsSync(`/proc/${pid}/stat`) && /\) [RSD] /.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
 process.stdout.write(JSON.stringify({
-  taken: foreign.pid === leader,
-  alive: existsSync(daemon) && !/\) [ZX] /.test(readFileSync(daemon, "utf8")),
+  taken: got === leader,
+  alive: runs(readFileSync(file, "utf8").trim()) && (mode === "ended" || runs(leader)),
 }));
 // The namespace ends with this process, and everything in it.
 process.exit(0);
