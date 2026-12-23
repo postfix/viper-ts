@@ -206,6 +206,14 @@ describe("harness", { concurrency: true }, () => {
     });
   });
 
+  test("counts the Test262 cases of one commit as one origin", () => {
+    const origins = ["test262 3bdf15a6e251: test/a.js (all assertions)", "test262 3bdf15a6e251: test/b.js, CHECK#1", "written"];
+    const cases = origins.map((origin, i) => ({ ...byId("true-abs"), id: `case-${i}`, origin }));
+    const counted = totals(cases, new Map());
+    assert.deepEqual(counted.byOrigin, { "test262 3bdf15a6e251": 2, written: 1 });
+    assert.equal(counted.rows.length, 2);
+  });
+
   test("refuses a manifest with a missing case or a case that does not use its rule", () => {
     const without = { ...manifest, cases: manifest.cases.filter((c) => c.id !== "false-early-return") };
     assert.match(checkManifest(without, rules, folders).join("\n"), /false-early-return/);
@@ -301,6 +309,9 @@ test("the manifest has every case, and each rule has its cases", () => {
 
 test("test262.json and the t262- cases name each other", () => {
   const { commit, files } = JSON.parse(read("corpus/test262.json").toString());
+  // The manifest is the lock of the campaign: it pins the Test262 commit and the ECMAScript edition.
+  assert.equal(manifest.test262Commit, commit);
+  assert.equal(manifest.ecmascriptEdition, JSON.parse(read("semantics/rules.json").toString()).ecmascriptEdition);
   for (const { file, cases, reason } of files) assert.ok((cases === undefined) !== (reason === undefined), file);
   const listed = [...new Set<string>(files.flatMap((f: { cases?: string[] }) => f.cases ?? []))].sort();
   const adapted = manifest.cases.map((c) => c.id).filter((id) => id.startsWith("t262-")).sort();

@@ -31,6 +31,8 @@ export interface CorpusCase {
 }
 export interface Manifest {
   schemaVersion: 1;
+  ecmascriptEdition: string;
+  test262Commit: string;
   cases: CorpusCase[];
 }
 export interface Rule {
@@ -51,10 +53,13 @@ function markOf({ status, reasonCode, targets }: CorpusCase["expected"]): string
 
 export const unreviewed = (cases: CorpusCase[]) => cases.filter((c) => c.review === undefined).map((c) => c.id);
 
+// The origin of a Test262 case names its files. The totals count the cases of one commit together.
+const sourceOf = (origin: string) => origin.replace(/^(test262 [0-9a-f]+):.*$/s, "$1");
+
 // Section 11 of the spec: every case counts, so unsupported and unknown cases stay in the
 // denominator. `actual` has the status of each case that ran.
 export function totals(cases: CorpusCase[], actual: ReadonlyMap<string, string>) {
-  const found = cases.map((c) => ({ mark: c.mark, status: actual.get(c.id) ?? "NOT_RUN", origin: c.origin }));
+  const found = cases.map((c) => ({ mark: c.mark, status: actual.get(c.id) ?? "NOT_RUN", origin: sourceOf(c.origin) }));
   const count = (keys: string[]) => {
     const counts: Record<string, number> = {};
     for (const key of keys) counts[key] = (counts[key] ?? 0) + 1;

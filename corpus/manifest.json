@@ -1,4 +1,4 @@
-{ "schemaVersion": 1, "cases": [
+{ "schemaVersion": 1, "ecmascriptEdition": "2026", "test262Commit": "3bdf15a6e251c469fea90cc613486b84272785a7", "cases": [
 {"id":"true-abs","origin":"written","mark":"prove","group":"true","rules":["conditional","equal","greater-equal","less","literal-bigint","negate","or","return"],"expected":{"status":"PROVED","reasonCode":null,"targets":[{"symbol":"abs","status":"PROVED","reasonCode":null}]}},
 {"id":"true-min","origin":"written","mark":"prove","group":"true","rules":["and","conditional","equal","less","less-equal","or","return"],"expected":{"status":"PROVED","reasonCode":null,"targets":[{"symbol":"min","status":"PROVED","reasonCode":null}]}},
 {"id":"true-clamp","origin":"written","mark":"prove","group":"true","rules":["and","equal","greater","greater-equal","if","less","less-equal","or","return"],"expected":{"status":"PROVED","reasonCode":null,"targets":[{"symbol":"clamp","status":"PROVED","reasonCode":null}]}},
