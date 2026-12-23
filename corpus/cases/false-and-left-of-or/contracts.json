@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "either",
+      "requires": [],
+      "ensures": [
+        "a && b || !result"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

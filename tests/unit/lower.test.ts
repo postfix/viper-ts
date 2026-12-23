@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { Expression, FunctionIr, Statement, Variable } from '../../src/lower/ir.ts';
+import { emitProgram } from '../../src/silver/emit.ts';
+import { clauseSpan, lower, lowerUnchecked } from './fixtures/lowered.ts';
+
+const LIMIT = { timeout: 600_000 };
+
+// The typed form as short text, without source locations.
+const name = (v: Variable) => `${v.kind}:${v.index}:${v.name}:${v.type}`;
+function expression(e: Expression): string {
+  switch (e.kind) {
+    case 'literal': return `${e.value}:${e.type}`;
+    case 'variable': return `${e.variable.kind[0]}${e.variable.index}_${e.variable.name}`;
+    case 'unary': return `(${e.operator} ${expression(e.operand)}):${e.type}`;
+    case 'binary': return `(${e.operator} ${expression(e.left)} ${expression(e.right)}):${e.type}`;
+    case 'conditional':
+      return `(? ${expression(e.condition)} ${expression(e.whenTrue)} ${expression(e.whenFalse)}):${e.type}`;
+  }
+}
+const statements = (list: Statement[]): unknown[] => list.map((s) =>
+  s.kind === 'assign' ? `${expression({ kind: 'variable', variable: s.variable, type: s.variable.type, span: s.span })} = ${expression(s.value)}`
+    : s.kind === 'return' ? `return ${expression(s.value)}`
+      : { if: expression(s.condition), then: statements(s.thenBody), else: statements(s.elseBody) });
+const summary = (fn: FunctionIr) => ({
+  parameters: fn.parameters.map(name),
+  locals: fn.locals.map(name),
+  body: statements(fn.body),
+  requires: fn.requires.map((c) => `${c.id} ${expression(c.expression)}`),
+  ensures: fn.ensures.map((c) => `${c.id} ${expression(c.expression)}`),
+});
+
+async function one(source: string, requires: string[] = [], ensures: string[] = []) {
+  const [fn] = await lower(source, [{ symbol: 'f', requires, ensures }]);
+  return fn!;
+}
+
+// subset.ts and contracts.ts refuse all of these first. A TypeError reaches the caller of analyze()
+// as INTERNAL_ERROR; another error would count as a failure of the compiler.
+test('what it does not know, it refuses with a TypeError', LIMIT, async () => {
+  const bodies = ['x.b = 1n;', 'x[0] = 1n;', 'x! = 1n;', 'x += 1n;', 'var y = 1n;', 'throw x;'];
+  const heads = ['(x: bigint = 1n)', '(x?: bigint)', '(...x: bigint[])', '(readonly x: bigint)', '({ x }: { x: bigint })'];
+  const declarations = [
+    ...bodies.map((body, i) => `function body${i}(x: bigint): bigint { ${body} return x; }`),
+    ...heads.map((head, i) => `function head${i}${head}: bigint { return 1n; }`),
+    'async function modified0(x: bigint): bigint { return x; }',
+    'function* modified1(x: bigint): bigint { return x; }',
+  ];
+  const clauses = ['"old"(x) > 0n', 'old?.(x) > 0n', 'x + 1n'];
+  const examples = [
+    ...declarations.map((text) => ({ symbol: /function\*? (\w+)/.exec(text)![1]! })),
+    ...clauses.map((clause, i) => ({ symbol: `clause${i}`, ensures: [clause] })),
+    { symbol: 'entry', requires: ['old(x) > 0n'] },
+    { symbol: 'exported', ensures: ['result === old(x)'] },
+  ];
+  const source = [...declarations, ...[...clauses, 'entry'].map((_, i) => i).map((i) =>
+    `function ${i < clauses.length ? `clause${i}` : 'entry'}(x: bigint): bigint { return x; }`),
+  'export function exported(x: bigint): bigint { return x; }'].join('\n');
+  const found = await lowerUnchecked(source, examples);
+  assert.deepEqual(Object.fromEntries(examples.map((e, i) => [e.symbol, found[i]])),
+    Object.fromEntries(examples.map((e) => [e.symbol, e.symbol === 'exported' ? 'lowered' : 'TypeError'])));
+});
+
+test('a division after a return is still in the program', LIMIT, async () => {
+  const fn = await one('function f(x: bigint): bigint { return x; return 1n / x; }');
+  assert.deepEqual(emitProgram(fn).obligations.map((o) => o.kind), ['source_division']);
+});
+
+test('parentheses are dropped, also very many of them', LIMIT, async () => {
+  const fn = await one(`function f(x: bigint): bigint { return ${'('.repeat(3000)}(x) + ((1n))${')'.repeat(3000)}; }`,
+    [], ['((result) === (((x))) + 1n)']);
+  assert.deepEqual(summary(fn).body, ['return (+ p0_x 1:bigint):bigint']);
+  assert.deepEqual(summary(fn).ensures, ['ensures[0] (=== r-1_result (+ p0_x 1:bigint):bigint):boolean']);
+});
+
+test('variables are numbered in source order, and shadowed names stay separate', LIMIT, async () => {
+  const fn = await one(`function f(x: bigint, y: boolean): bigint {
+    const a = x, b = y;
+    let r = a;
+    { const a = !b; let r = a; r = !r; }
+    if (b) { const r = 1n; return r; }
+    return r;
+  }`);
+  assert.deepEqual(summary(fn), {
+    parameters: ['parameter:0:x:bigint', 'parameter:1:y:boolean'],
+    locals: ['local:2:a:bigint', 'local:3:b:boolean', 'local:4:r:bigint', 'local:5:a:boolean', 'local:6:r:boolean',
+      'local:7:r:bigint'],
+    body: ['l2_a = p0_x', 'l3_b = p1_y', 'l4_r = l2_a', 'l5_a = (! l3_b):boolean', 'l6_r = l5_a',
+      'l6_r = (! l6_r):boolean', { if: 'l3_b', then: ['l7_r = 1:bigint', 'return l7_r'], else: [] }, 'return l4_r'],
+    requires: [],
+    ensures: [],
+  });
+});
+
+test('an assigned parameter gets a copy, and clauses keep the parameter', LIMIT, async () => {
+  const fn = await one(`function f(x: bigint, y: bigint, z: bigint): bigint {
+    let a = y;
+    if (z > 0n) { z = a; }
+    { x = x + z; }
+    return x;
+  }`, ['x > z'], ['result === old(x) + z']);
+  assert.deepEqual(summary(fn), {
+    parameters: ['parameter:0:x:bigint', 'parameter:1:y:bigint', 'parameter:2:z:bigint'],
+    locals: ['copy:0:x:bigint', 'copy:2:z:bigint', 'local:3:a:bigint'],
+    body: ['c0_x = p0_x', 'c2_z = p2_z', 'l3_a = p1_y',
+      { if: '(> c2_z 0:bigint):boolean', then: ['c2_z = l3_a'], else: [] }, 'c0_x = (+ c0_x c2_z):bigint', 'return c0_x'],
+    requires: ['requires[0] (> p0_x p2_z):boolean'],
+    ensures: ['ensures[0] (=== r-1_result (+ p0_x p2_z):bigint):boolean'],
+  });
+  // One object for each variable.
+  const [first, ...rest] = fn.body;
+  assert.ok(first!.kind === 'assign' && first!.variable === fn.locals[0]);
+  const last = rest.at(-1)!;
+  assert.ok(last.kind === 'return' && last.value.kind === 'variable' && last.value.variable === fn.locals[0]);
+});
+
+test('a variable inside the function with the name of an assigned parameter is not the parameter', LIMIT, async () => {
+  const fn = await one('function f(x: bigint): bigint { { let x = 1n; x = 2n; } return x; }');
+  assert.deepEqual(summary(fn).locals, ['local:1:x:bigint']);
+  assert.deepEqual(summary(fn).body, ['l1_x = 1:bigint', 'l1_x = 2:bigint', 'return p0_x']);
+});
+
+test('literals keep their value in every written form', LIMIT, async () => {
+  const fn = await one(`function f(x: boolean): boolean {
+    const a = 0x1Fn, b = 0o17n, c = 0b101n, d = 1_000_000n, e = 0n, g = 0XABn, h = 123456789012345678901234567890n;
+    return x ? true : false;
+  }`);
+  assert.deepEqual(summary(fn).body, ['l1_a = 31:bigint', 'l2_b = 15:bigint', 'l3_c = 5:bigint', 'l4_d = 1000000:bigint',
+    'l5_e = 0:bigint', 'l6_g = 171:bigint', 'l7_h = 123456789012345678901234567890:bigint',
+    'return (? p0_x true:boolean false:boolean):boolean']);
+});
+
+test('every operator keeps its own meaning', LIMIT, async () => {
+  const binary = ['+', '-', '*', '/', '%', '<', '<=', '>', '>='];
+  const either = ['===', '!=='];
+  const source = `function f(x: bigint, y: bigint, p: boolean, q: boolean): boolean {
+    ${binary.map((op, i) => `const n${i} = x ${op} y;`).join('\n')}
+    ${either.map((op, i) => `const e${i} = x ${op} y, g${i} = p ${op} q;`).join('\n')}
+    const a = p && q, o = p || q, t = !p, m = -x;
+    return p;
+  }`;
+  const clauses = [...either.flatMap((op) => [`x ${op} y`, `p ${op} q`]), 'p && q', 'p || q', '!p', '-x === y'];
+  const fn = await one(source, clauses);
+  const comparison = (op: string) => (['<', '<=', '>', '>='].includes(op) ? 'boolean' : 'bigint');
+  assert.deepEqual(summary(fn).body.slice(0, -1).map((line) => (line as string).replace(/^\S+ = /, '')), [
+    ...binary.map((op) => `(${op} p0_x p1_y):${comparison(op)}`),
+    ...either.flatMap((op) => [`(${op} p0_x p1_y):boolean`, `(${op} p2_p p3_q):boolean`]),
+    '(&& p2_p p3_q):boolean', '(|| p2_p p3_q):boolean', '(! p2_p):boolean', '(- p0_x):bigint',
+  ]);
+  assert.deepEqual(summary(fn).requires.map((c) => c.replace(/^\S+ /, '')), [
+    ...either.flatMap((op) => [`(${op} p0_x p1_y):boolean`, `(${op} p2_p p3_q):boolean`]),
+    '(&& p2_p p3_q):boolean', '(|| p2_p p3_q):boolean', '(! p2_p):boolean', '(=== (- p0_x):bigint p1_y):boolean',
+  ]);
+});
+
+test('if, else and else if, with and without braces', LIMIT, async () => {
+  const fn = await one(`function f(x: bigint): bigint {
+    if (x > 0n) return 1n; else if (x < 0n) { return -1n; } else { { return 0n; } }
+  }`);
+  assert.deepEqual(summary(fn).body, [{
+    if: '(> p0_x 0:bigint):boolean', then: ['return 1:bigint'],
+    else: [{ if: '(< p0_x 0:bigint):boolean', then: ['return (- 1:bigint):bigint'], else: ['return 0:bigint'] }],
+  }]);
+});
+
+test('source locations: the node in the source, the whole clause string in contracts.json', LIMIT, async () => {
+  const source = 'export function f(x: bigint): bigint {\n  return x / (2n);\n}';
+  const fn = await one(source, ['x > 0n'], ['result / 2n <= x']);
+  const text = (span: { startUtf16: number; endUtf16: number }) => source.slice(span.startUtf16, span.endUtf16);
+  const [ret] = fn.body;
+  assert.ok(ret!.kind === 'return' && ret.value.kind === 'binary');
+  assert.equal(text(fn.span), source);
+  assert.equal(text(ret!.span), 'return x / (2n);');
+  assert.equal(text(ret.value.span), 'x / (2n)');
+  assert.equal(ret.value.span.file, 'a.ts');
+  for (const [list, id] of [[fn.requires, 'requires[0]'], [fn.ensures, 'ensures[0]']] as const) {
+    const clause = list[0]!;
+    assert.deepEqual(clause.span, clauseSpan('f', id));
+    assert.ok(clause.expression.kind === 'binary');
+    assert.deepEqual(clause.expression.span, clause.span);
+    assert.deepEqual(clause.expression.left.span, clause.span);
+  }
+});
+
+test('200 nested levels and a chain of 200 else ifs', LIMIT, async () => {
+  const sum = `function f(x: bigint): bigint { return x${' + 1n'.repeat(200)}; }`;
+  assert.equal((await one(sum)).body.length, 1);
+  const chain = `function f(x: bigint): bigint { ${'if (x > 0n) return 1n; else '.repeat(199)}return 0n; }`;
+  let [statement] = (await one(chain)).body;
+  let levels = 0;
+  while (statement!.kind === 'if') [levels, statement] = [levels + 1, statement!.elseBody[0]];
+  assert.equal(levels, 199);
+});
+
+test('abs gives the program shown in the design', LIMIT, async () => {
+  const fn = await one('export function f(x: bigint): bigint { return x < 0n ? -x : x; }',
+    [], ['result >= 0n', 'result === x || result === -x']);
+  assert.equal(emitProgram({ ...fn, name: 'abs' }).text, `method m_abs(v0_x: Int) returns (r_result: Int)
+  ensures (r_result >= 0)
+  ensures ((r_result == v0_x) || (r_result == (-v0_x)))
+{
+  r_result := ((v0_x < 0) ? (-v0_x) : v0_x)
+  goto l_end
+  label l_end
+}
+`);
+});

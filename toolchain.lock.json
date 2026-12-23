@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "platform": "linux-x64",
+  "tools": {
+    "typescript": {
+      "version": "7.1.2",
+      "sha256": "4a0494bd947d6e2c87d564f6f05697009e61a824eaef29b5150665264139a854"
+    },
+    "node": {
+      "version": "24.24.0",
+      "sha256": "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f"
+    },
+    "java": {
+      "version": "21.0.13.1+2",
+      "sha256": "63ef2b703cf0773f72621921ca3c6a1f3d8744a1d072558235adcfaa66f61fa8"
+    },
+    "z3": {
+      "version": "4.13.3",
+      "sha256": "4c13bd5b2526453ba7f88ffd852bbaec80a8132638cbe60ed3463dbc98952711",
+      "url": "https://github.com/Z3Prover/z3/releases/download/z3-4.13.3/z3-4.13.3-x64-glibc-2.35.zip"
+    }
+  },
+  "sources": {
+    "silicon": "0ca1f3f262b8501cd31179cf82f9a72108b75fc9",
+    "silver": "85bd3157864706c98dea91cb28e2d7aa566df47b"
+  },
+  "replayImage": "docker.io/library/node@sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0"
+}

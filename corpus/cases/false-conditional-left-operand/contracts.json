@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "identity",
+      "requires": [],
+      "ensures": [
+        "(x > 0n ? result : -result) > 0n"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

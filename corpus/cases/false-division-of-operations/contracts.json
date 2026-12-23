@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "ratio",
+      "requires": [],
+      "ensures": [],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

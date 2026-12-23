@@ -1,0 +1,574 @@
+// Opens a project with the approved compiler and finds its targets (design "Scope" and "Compiler options and errors").
+import type { ChildProcess } from "node:child_process";
+import { statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { API, DiagnosticCategory, ModuleKind, ScriptTarget, type Checker, type CompilerOptions, type Project } from "typescript/async";
+import { SyntaxKind, type FunctionDeclaration, type Node } from "typescript/ast";
+import type { Diagnostic, Receipt, SourcePosition } from "../evidence/receipt.ts";
+import type { SnapshotContents } from "../evidence/bundle.ts";
+import { fileListDigest, sha256 } from "../hash.ts";
+import { stableStringify } from "../json.ts";
+import { isInterrupted, onInterrupt } from "../process.ts";
+import { installedPrograms, type Pin } from "../toolchain.ts";
+import { checkProjectCompiler, CompilerError } from "./compiler.ts";
+import { kernelPath, shortPath, SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
+
+export type ProjectReasonCode =
+  | "UNSUPPORTED_COMPILER_VERSION" | "UNSUPPORTED_COMPILER_OPTIONS" | "INVALID_PROJECT" | "TYPE_ERROR"
+  | "PATH_NOT_ALLOWED" | "TARGET_NOT_FOUND" | "UNSUPPORTED_SYNTAX" | "SOURCE_CHANGED" | "INPUT_TOO_LARGE"
+  | "COMPILER_FAILED";
+
+// The part of a receipt and of a bundle that comes from the files read.
+export interface ProjectRecord {
+  inputs: Required<Pick<Receipt["inputs"], "snapshotDigest" | "dependencyDigests" | "projectPath" | "projectFile">>
+    & Pick<Receipt["inputs"], "effectiveConfigDigest">;
+  source: SnapshotContents;
+}
+
+export class ProjectError extends Error {
+  readonly reasonCode: ProjectReasonCode;
+  readonly diagnostics: Diagnostic[];
+  // For a target that was found: where its function is.
+  readonly found?: { sourceSha256: string; span: SourcePosition };
+  // What openProject had read before it failed.
+  readonly record?: ProjectRecord;
+
+  constructor(reasonCode: ProjectReasonCode, message: string, extra: {
+    diagnostics?: Diagnostic[]; found?: ProjectError["found"]; record?: ProjectRecord;
+  } = {}) {
+    super(message);
+    this.name = "ProjectError";
+    this.reasonCode = reasonCode;
+    this.diagnostics = extra.diagnostics ?? [{ message, span: null }];
+    this.found = extra.found;
+    this.record = extra.record;
+  }
+}
+
+export interface ProjectTarget {
+  symbol: string;
+  // The file as the contract writes it, which can differ from node.getSourceFile().fileName through a link.
+  relativePath: string;
+  node: FunctionDeclaration;
+  // Valid until close(). Every use belongs inside OpenProject.analyze().
+  checker: Checker;
+  sourceSha256: string;
+  // The function, from its first keyword to its closing brace.
+  span: SourcePosition;
+  // The position of any node of the function's file, without the trivia before it.
+  position(node: Node): SourcePosition;
+  // The compiled JavaScript of the file. Left out when the compiler writes none.
+  javascript?: string;
+}
+
+export interface OpenProject {
+  snapshot: SourceSnapshot;
+  // One for each path that the compiler was refused.
+  diagnostics(): Diagnostic[];
+  target(file: string, symbol: string): Promise<ProjectTarget>;
+  // Runs work that asks the compiler, within the analysis time limit and while the compiler lives.
+  // A failure of the compiler is a ProjectError with COMPILER_FAILED.
+  analyze<T>(work: () => Promise<T>): Promise<T>;
+  // What is left of the analysis time of the run, for a step with its own client (see watched).
+  // It does not change while analyze() runs, so it is exact only between two calls of analyze().
+  analysisLeftMs(): number;
+  // Call after the last target: it holds every file read until then. Nothing when a bundle cannot
+  // hold one of the recorded paths.
+  record(): ProjectRecord | undefined;
+  close(): Promise<void>;
+}
+
+// The saved source of a bundle. `missed` gets the paths whose contents it was asked for and does not have.
+export interface Saved extends SavedSource {
+  missed(paths: string[]): void;
+}
+
+export interface OpenOptions {
+  projectFile: string;
+  // The approved TypeScript. "skip" is only for reproduce, whose saved source has no typescript
+  // package. The command line of verify must never be able to reach it.
+  projectCompiler: Pin | "skip";
+  // Only reproduce passes this. The compiler then answers from it, and the project folder is not read.
+  source?: Saved;
+  // The compiler program and the analysis time limit. Only tests pass others.
+  compiler?: string;
+  analysisLimitMs?: number;
+}
+
+const STRICT = [
+  "strict", "strictNullChecks", "strictFunctionTypes", "strictBindCallApply", "strictPropertyInitialization",
+  "strictBuiltinIteratorReturn", "noImplicitAny", "noImplicitThis", "useUnknownInCatchVariables",
+] as const;
+
+// Under these the module format depends on the file, so each target is judged by itself.
+const NODE_MODULES: ModuleKind[] = [ModuleKind.Node16, ModuleKind.Node18, ModuleKind.Node20, ModuleKind.NodeNext];
+const MODULES = [ModuleKind.ES2020, ModuleKind.ES2022, ModuleKind.ESNext, ModuleKind.Preserve, ...NODE_MODULES];
+
+// An option that is not written has the compiler's default, which meets the rules.
+function optionProblem(options: CompilerOptions): string | undefined {
+  const off = STRICT.find((name) => options[name] === false);
+  if (off !== undefined) return `${off} must not be turned off`;
+  if (options.noCheck) return "noCheck is not allowed";
+  const { target, module } = options;
+  if (target !== undefined && (target < ScriptTarget.ES2020 || target === ScriptTarget.JSON)) return "the compile target must be ES2020 or later";
+  if (module !== undefined && !MODULES.includes(module)) return "module must be es2020, es2022, esnext, preserve or a Node format";
+}
+
+const DECLARATION = /\.d(\.[^./]+)?\.m?ts$/;
+
+const outside = (root: string, path: string) => relative(root, path).split(sep)[0] === "..";
+
+// The callbacks are typed to also allow sentinel values; the snapshot always gives functions.
+interface Files {
+  readFile(path: string): string | undefined;
+  fileExists(path: string): boolean;
+  realpath(path: string): string;
+}
+
+type Found = Awaited<ReturnType<Project["program"]["getSemanticDiagnostics"]>>[number];
+
+function diagnostic(snapshot: SourceSnapshot, { fileName, pos, end, code, text }: Found): Diagnostic {
+  const message = `TS${code}: ${text}`;
+  if (fileName === undefined) return { message, span: null };
+  if (!outside(snapshot.root, fileName)) {
+    try {
+      return { message, span: snapshot.position(fileName, pos, end) };
+    } catch (error) {
+      // A diagnostic about a whole file or about a file that was not read.
+      if (!(error instanceof RangeError)) throw error;
+    }
+  }
+  return { message: `${fileName}: ${message}`, span: null };
+}
+
+// Design limit "compiler errors listed for a run", which also holds for the refused paths.
+function listed100<T>(found: T[], write: (item: T) => Diagnostic, what: string, total = found.length): Diagnostic[] {
+  const listed = found.slice(0, 100).map(write);
+  if (total > 100) listed.push({ message: `${total - 100} more ${what}`, span: null });
+  return listed;
+}
+
+const OPTION_CALLS = ["getConfigFileParsingDiagnostics", "getProgramDiagnostics"] as const;
+const SOURCE_CALLS = ["getSyntacticDiagnostics", "getBindDiagnostics", "getSemanticDiagnostics", "getGlobalDiagnostics"] as const;
+
+const MAX_REFERENCES = 1000;
+
+// Opens the project and every project that it references, directly or not.
+async function openAll(api: API, snapshot: SourceSnapshot, config: string, projects: Project[]): Promise<void> {
+  const files = snapshot.callbacks as unknown as Files;
+  const configs = [config];
+  // Design limit "Referenced projects", with repetitions.
+  let listed = 0;
+  for (const next of configs) {
+    const read = files.readFile(next);
+    snapshot.check();
+    const project = read === undefined
+      ? undefined
+      : (await api.createSnapshot({ openProjects: [next] })).getConfiguredProject(next);
+    if (project === undefined) throw new ProjectError("INVALID_PROJECT", `${relative(snapshot.root, next)} cannot be opened`);
+    projects.push(project);
+    const references = project.program.getProjectReferences() ?? [];
+    listed += references.length;
+    if (listed > MAX_REFERENCES) {
+      throw new ProjectError("INVALID_PROJECT", `more than ${MAX_REFERENCES} project references`);
+    }
+    for (const { path } of references) {
+      const referenced = files.fileExists(path) ? path : join(path, "tsconfig.json");
+      if (!configs.includes(referenced)) configs.push(referenced);
+    }
+  }
+}
+
+// Design "Order of checks": the files' format, the option rules, the compiler's option errors, type errors.
+async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<void> {
+  const refuse = async (calls: readonly (typeof OPTION_CALLS | typeof SOURCE_CALLS)[number][], reasonCode: ProjectReasonCode) => {
+    // Only those that are listed are kept, the rest are counted.
+    const found: Found[] = [];
+    let total = 0;
+    for (const { program } of projects) {
+      for (const call of calls) {
+        // One at a time: there can be more errors than a call takes arguments.
+        for (const error of await program[call]()) {
+          if (error.category === DiagnosticCategory.Error && total++ < 100) found.push(error);
+        }
+      }
+    }
+    // A file that exists but cannot be read is missing from the program without a diagnostic.
+    snapshot.check();
+    if (found.length === 0) return;
+    const diagnostics = listed100(found, (d) => diagnostic(snapshot, d), "errors", total);
+    throw new ProjectError(reasonCode, diagnostics[0]!.message, { diagnostics });
+  };
+  await refuse(["getConfigFileParsingDiagnostics"], "INVALID_PROJECT");
+  for (const project of projects) {
+    const problem = optionProblem(project.program.getCompilerOptions());
+    if (problem !== undefined) {
+      throw new ProjectError("UNSUPPORTED_COMPILER_OPTIONS", `${relative(snapshot.root, project.configFileName!)}: ${problem}`);
+    }
+  }
+  // The compiler reports a content mapper only when it can read a file of it, which the
+  // snapshot does not allow for an extension of its own. `raw` holds what "extends" brings too.
+  if (projects.some((project) => (project.parsedCommandLine?.raw as { contentMappers?: unknown } | undefined)?.contentMappers !== undefined)) {
+    throw new ProjectError("INVALID_PROJECT", "a content mapper is a program that is not run");
+  }
+  await refuse(["getProgramDiagnostics"], "INVALID_PROJECT");
+  await refuse(SOURCE_CALLS, "TYPE_ERROR");
+}
+
+// A receipt is made to be passed on, so no message names the folders above the project: a path
+// below one of them is written relative to the project root. The compiler's texts have such paths too.
+// A file of the compiler's library, which can be anywhere, is named by its file name.
+function unrooted(root: string, library: string, text: string): string {
+  // A folder is replaced only where a path begins, so that "./srv" or x/srv stay with the root /srv.
+  const at = (folder: string) => new RegExp(`(?<![\\w./-])${folder.replace(/[$()*+.?[\\\]^{|}]/g, "\\$&")}(/|(?![\\w.-]))`, "g");
+  text = text.replace(at(library), "");
+  let up = "";
+  for (let folder = root; folder !== dirname(folder); folder = dirname(folder), up += "../") {
+    text = text.replace(at(folder), (_, slash: string) => (slash ? up : up.slice(0, -1) || "."));
+  }
+  return text;
+}
+
+// Any other error is a fault of Viper-TS and stays as it is.
+function clean(root: string, library: string, error: unknown): unknown {
+  if (!(error instanceof ProjectError)) return error;
+  const { reasonCode, message, diagnostics, found, record } = error;
+  return new ProjectError(reasonCode, unrooted(root, library, message), {
+    diagnostics: diagnostics.map((d) => ({ ...d, message: unrooted(root, library, d.message) })),
+    found,
+    record,
+  });
+}
+
+// True when the path exists and is not known to lead to a place inside the folder.
+function leads(path: string, folder: string): boolean {
+  try {
+    statSync(path);
+  } catch {
+    return false;
+  }
+  try {
+    return outside(folder, kernelPath(path));
+  } catch {
+    return true;
+  }
+}
+
+// Design limits: the analysis of a whole run, and how often the compiler's process is looked at.
+const ANALYSIS_LIMIT_MS = 10 * 60_000;
+const POLL_MS = 1000;
+
+// The API client does not show its process. The package is pinned by hash, so its fields are fixed.
+interface Client {
+  process?: ChildProcess;
+  connecting?: Promise<void>;
+  close(): Promise<void>;
+}
+
+// Errors that only a fault in a program gives. The API reports its own as a plain Error.
+const isFault = (error: unknown) => error instanceof TypeError || error instanceof ReferenceError
+  || error instanceof RangeError || error instanceof SyntaxError;
+
+const hasReason = (error: unknown) => error instanceof Error && "reasonCode" in error;
+
+// A compiler that has died during a request never answers it, so each use of the compiler waits
+// for its process and for the time limit too. Only the time inside run() counts.
+function watch(api: API, limitMs: number, quoted = true) {
+  const client = (api as unknown as { client: Client }).client;
+  let left = limitMs;
+  let failure: ProjectError | undefined;
+  const ended = () => client.process !== undefined && (client.process.exitCode !== null || client.process.signalCode !== null);
+  // Kills first: a compiler that is stopped or stuck would not end by itself.
+  const stop = async () => {
+    // A client that is starting has no process yet.
+    await client.connecting?.catch(() => {});
+    client.process?.kill("SIGKILL");
+    await client.close().catch(() => {});
+  };
+  const fail = (why: string) => {
+    failure ??= new ProjectError("COMPILER_FAILED", `TypeScript failed: ${why}`);
+    void stop();
+    return failure;
+  };
+  const unregister = onInterrupt(stop);
+  // After a signal the caller gets no answer, because the process is ending.
+  const never = () => new Promise<never>(() => {});
+
+  async function run<T>(work: () => Promise<T>): Promise<T> {
+    if (isInterrupted()) return never();
+    if (failure) throw failure;
+    const started = performance.now();
+    let timer: NodeJS.Timeout | undefined;
+    let poll: NodeJS.Timeout | undefined;
+    const stopped = new Promise<never>((_, reject) => {
+      const give = (why: string) => void (isInterrupted() || reject(fail(why)));
+      timer = setTimeout(() => give("the analysis time limit was reached"), left);
+      poll = setInterval(() => ended() && give("the compiler process ended"), POLL_MS);
+    });
+    try {
+      return await Promise.race([work(), stopped]);
+    } catch (error) {
+      if (isInterrupted()) return never();
+      if (error instanceof SnapshotError) throw new ProjectError(error.reasonCode, error.message);
+      // A refusal by the work itself, or a fault of Viper-TS.
+      if (error instanceof ProjectError || ((isFault(error) || hasReason(error)) && !ended())) throw error;
+      throw fail(ended() ? "the compiler process ended" : quoted ? (error as Error).message : "a request failed");
+    } finally {
+      clearTimeout(timer);
+      clearInterval(poll);
+      left -= performance.now() - started;
+    }
+  }
+
+  const close = async () => {
+    unregister();
+    await stop();
+  };
+  return { run, close, left: () => Math.max(0, left) };
+}
+
+// The same watch for a client that another step starts, such as the one that parses the clauses:
+// COMPILER_FAILED when the compiler dies or the limit passes. The client is closed afterwards.
+// An error that carries its own reasonCode passes through. No project root is known here, so
+// the compiler's text, which can name any folder, is left out.
+export async function watched<T>(api: API, work: () => Promise<T>, limitMs = ANALYSIS_LIMIT_MS): Promise<T> {
+  const compiler = watch(api, limitMs, false);
+  try {
+    return await compiler.run(work);
+  } finally {
+    await compiler.close();
+  }
+}
+
+// Nothing when a bundle cannot hold one of the recorded paths: it then has no source.
+function record(snapshot: SourceSnapshot, projectFile: string, options?: CompilerOptions): ProjectRecord | undefined {
+  const source = snapshot.contents();
+  const { projectPath, files } = source;
+  if (unsaveablePath(source) !== undefined) return undefined;
+  // The folder that source/ stands for.
+  const base = resolve(snapshot.root, ...projectPath.split("/").filter((part) => part !== ".").map(() => ".."));
+  const relate = (value: unknown): unknown => {
+    if (typeof value === "string") return isAbsolute(value) ? relative(base, value) || "." : value;
+    if (Array.isArray(value)) return value.map(relate);
+    if (value === null || typeof value !== "object") return value;
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, relate(entry)]));
+  };
+  return {
+    source,
+    inputs: {
+      snapshotDigest: fileListDigest(files),
+      ...(options && { effectiveConfigDigest: sha256(stableStringify(relate(options))) }),
+      dependencyDigests: files.filter((file) => file.path.split("/").includes("node_modules"))
+        .map(({ path, sha256 }) => ({ path, sha256 }))
+        .sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path))),
+      projectPath,
+      projectFile,
+    },
+  };
+}
+
+export async function openProject(options: OpenOptions): Promise<OpenProject> {
+  const approved = installedPrograms().typescriptPlatform;
+  const library = join(approved, "lib");
+  const asked = resolve(options.projectFile);
+  let snapshot: SourceSnapshot;
+  try {
+    snapshot = new SourceSnapshot(dirname(asked), library, options.source);
+  } catch (error) {
+    throw new ProjectError("INVALID_PROJECT", `The project folder cannot be opened: ${(error as NodeJS.ErrnoException).code}`);
+  }
+  const config = join(snapshot.root, basename(asked));
+  if (leads(config, snapshot.root)) throw new ProjectError("PATH_NOT_ALLOWED", "The configuration file leads outside its folder");
+  if (options.projectCompiler !== "skip") {
+    try {
+      await checkProjectCompiler(snapshot.root, options.projectCompiler);
+    } catch (error) {
+      if (error instanceof CompilerError) throw clean(snapshot.root, library, new ProjectError(error.reasonCode, error.message));
+      throw error;
+    }
+  }
+  const api = new API({
+    cwd: snapshot.root,
+    fs: snapshot.callbacks,
+    tsserverPath: options.compiler ?? join(approved, "lib", "tsc"),
+    // The project must not start programs through its configuration.
+    runExternalCode: false,
+  });
+  const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS);
+  const close = async () => {
+    await compiler.close();
+    options.source?.missed(snapshot.missingReads());
+  };
+  const projects: Project[] = [];
+  const refused = () => listed100(snapshot.refusedPaths(),
+    (path) => ({ message: `Not read: ${shortPath(relative(snapshot.root, path))}`, span: null }), "paths were not read");
+  const read = () => record(snapshot, basename(config), projects[0]?.program.getCompilerOptions());
+  try {
+    await compiler.run(async () => {
+      await openAll(api, snapshot, config, projects);
+      await judge(snapshot, projects);
+      // After the compiler's own errors, which keep their reason.
+      snapshot.checkRefused();
+    });
+  } catch (error) {
+    await close();
+    if (!(error instanceof ProjectError)) throw error;
+    const found = read();
+    throw clean(snapshot.root, library, new ProjectError(error.reasonCode, error.message, {
+      diagnostics: [...error.diagnostics, ...refused()],
+      ...(found && { record: found }),
+    }));
+  }
+  const main = projects[0]!;
+  const files = snapshot.callbacks as unknown as Files;
+
+  // The programs' files are the same for every target, so each real path is asked once.
+  const realPaths = new Map<string, string>();
+  function realOf(path: string): string {
+    let real = realPaths.get(path);
+    if (real === undefined) realPaths.set(path, real = files.realpath(path));
+    return real;
+  }
+
+  // The name under which the main project's program holds the target's file. A file can be held
+  // under several names, through links: the target's own, or else the only one with its real path.
+  function programName(names: readonly string[], path: string): string | undefined {
+    if (names.includes(path)) return path;
+    const real = files.realpath(path);
+    const same = names.filter((name) => realOf(name) === real);
+    if (same.length > 1) {
+      const why = `${relative(snapshot.root, path)}: the file is listed under several names, and none is this one`;
+      throw new ProjectError("UNSUPPORTED_COMPILER_OPTIONS", why);
+    }
+    return same[0];
+  }
+
+  // The "type" of the nearest package.json. The compiler reports none for a file that it holds
+  // under a name outside node_modules.
+  function packageType(path: string): unknown {
+    for (let at = dirname(path); ; at = dirname(at)) {
+      const manifest = join(at, "package.json");
+      if (files.fileExists(manifest)) {
+        try {
+          return JSON.parse(files.readFile(manifest)!)?.type;
+        } catch {
+          return "commonjs"; // Not JSON, so the format is unknown: refuse.
+        }
+      }
+      if (at === dirname(at)) return undefined;
+    }
+  }
+
+  async function find(file: string, symbol: string): Promise<ProjectTarget> {
+    const path = resolve(snapshot.root, file);
+    if (outside(snapshot.root, path) || leads(path, snapshot.root)) {
+      throw new ProjectError("PATH_NOT_ALLOWED", `${file} leads outside the project`);
+    }
+    const missing = (why: string) => new ProjectError("TARGET_NOT_FOUND", `${file}: ${why}`);
+    // These questions are ours, not the compiler's: a refused path ends only this target.
+    const programFiles = await main.program.getSourceFileNames();
+    const name = snapshot.own(() => programName(programFiles, path));
+    if (name === undefined) throw missing("not a file of the project");
+    // A referenced project that lists the file compiles it, also when the main project lists it too.
+    // The types and the module format can differ between the names of a file, so a referenced
+    // project must list it under the name that the main project uses.
+    const real = snapshot.own(() => files.realpath(path));
+    const listing = projects.slice(1).flatMap((project) => {
+      const entries = (project.parsedCommandLine.fileNames as readonly string[])
+        .filter((entry) => realOf(entry) === real);
+      if (entries.length === 0) return [];
+      // The contract's path, listed beside the main project's name: its types can differ, and
+      // nobody would notice which were used.
+      return [{ project, sameName: entries.includes(name), both: path !== name && entries.includes(path) }];
+    });
+    const renamed = listing.some(({ sameName }) => !sameName);
+    const own = renamed ? main : listing[0]?.project ?? main;
+    const source = (await own.program.getSourceFile(name))!;
+    const found = source.statements.filter((statement): statement is FunctionDeclaration =>
+      statement.kind === SyntaxKind.FunctionDeclaration && (statement as FunctionDeclaration).name?.text === symbol);
+    const node = found[0];
+    // A namespace or class of the same name merges with the function: no part stands for the whole.
+    // `declare module "name"` and `declare global` add to something else.
+    const merged = source.statements.some((statement) => {
+      if (statement.kind !== SyntaxKind.ModuleDeclaration && statement.kind !== SyntaxKind.ClassDeclaration) return false;
+      const { name } = statement as unknown as { name?: Node & { text: string } };
+      if (name?.kind !== SyntaxKind.Identifier || name.text !== symbol) return false;
+      // In `declare global` the name is the keyword itself; the API has no flag for it.
+      return statement.kind === SyntaxKind.ClassDeclaration
+        || /\b(namespace|module)\b/.test(source.text.slice(statement.getStart(source), name.getStart(source)));
+    });
+    if (node === undefined || found.length > 1 || merged) {
+      throw missing(`not exactly one declaration, a function, named ${symbol} at its top level`);
+    }
+    // Saved under the contract's name too, which the receipt records. The snapshot does not read
+    // through a link to a file with another extension; then only the compiler's name has contents.
+    const unread = snapshot.own(() => files.readFile(path) === undefined);
+    const held = unread ? name : path;
+    snapshot.check();
+    const contents = snapshot.contents();
+    const savedAs = (used: string) => join(contents.projectPath, relative(snapshot.root, used));
+    const hashOf = (used: string) => contents.files.find((entry) => entry.path === savedAs(used))?.sha256;
+    const sourceSha256 = hashOf(held)!;
+    // The proof is of the file under the compiler's name, and the receipt names the contract's. On a disk
+    // only a change during the run makes them differ; a saved source can be forged so.
+    if (sourceSha256 !== hashOf(name)) {
+      options.source?.missed([savedAs(held)]);
+      throw new ProjectError("SOURCE_CHANGED", `${file}: the compiler's name of the file has other contents`);
+    }
+    const position = (of: Node) => snapshot.position(held, of.getStart(source), of.end);
+    const span = position(node);
+    const refuse = (reasonCode: ProjectReasonCode, why: string) =>
+      new ProjectError(reasonCode, `${file}: ${why}`, { found: { sourceSha256, span } });
+
+    // Through a link the contract and the compiler can use names of different kinds. Both count.
+    const names = [path, name];
+    if (listing.length > 1) {
+      throw refuse("UNSUPPORTED_COMPILER_OPTIONS", "several referenced projects list the file, so its types are not certain");
+    }
+    if (renamed) {
+      throw refuse("UNSUPPORTED_COMPILER_OPTIONS", "a referenced project lists the file only under another name");
+    }
+    if (listing.some(({ both }) => both)) {
+      throw refuse("UNSUPPORTED_COMPILER_OPTIONS", "a referenced project lists the file under two names");
+    }
+    if (names.some((used) => used.endsWith(".cts"))) throw refuse("UNSUPPORTED_COMPILER_OPTIONS", "a .cts file is compiled to CommonJS");
+    if (source.isDeclarationFile || names.some((used) => !/\.m?ts$/.test(used) || DECLARATION.test(used))) {
+      throw refuse("UNSUPPORTED_SYNTAX", "a target must be in a .ts or .mts file that is not a declaration file");
+    }
+    if (unread) throw refuse("UNSUPPORTED_SYNTAX", "a link to a file with another extension is not read");
+    const { module } = own.program.getCompilerOptions();
+    const byPackage = module !== undefined && NODE_MODULES.includes(module) && !name.endsWith(".mts");
+    const installed = [...names, real].some((used) => used.split(sep).includes("node_modules"));
+    if (byPackage && (await own.program.getSourceFileMetadata(name))?.packageJsonType !== "module") {
+      throw refuse("UNSUPPORTED_COMPILER_OPTIONS", 'under this module option the nearest package.json needs "type": "module"');
+    }
+    // The compiler writes CommonJS for such a file also under esnext and preserve.
+    // The compiler reads the package.json next to its own name, which can be another one than that of
+    // the real file. Either one refuses.
+    // Not as a question of our own: a package.json that is refused looks missing, and the walk goes on.
+    if (installed && [name, real].some((used) => packageType(used) === "commonjs")) {
+      throw refuse("UNSUPPORTED_COMPILER_OPTIONS", 'a file in node_modules with "type": "commonjs" is compiled to CommonJS');
+    }
+    const { outputFiles } = await own.program.getJavaScriptEmit([name]);
+    snapshot.check();
+    const javascript = [...outputFiles].find(([output]) => /\.m?js$/.test(output))?.[1].text;
+    return {
+      symbol, relativePath: file, node, checker: own.checker, sourceSha256, span, position,
+      ...(javascript === undefined ? {} : { javascript }),
+    };
+  }
+
+  const run = <T>(work: () => Promise<T>) => compiler.run(work).catch((error) => {
+    throw clean(snapshot.root, library, error);
+  });
+
+  return {
+    snapshot,
+    target: (file, symbol) => run(() => find(file, symbol)),
+    diagnostics: refused,
+    analyze: run,
+    analysisLeftMs: compiler.left,
+    record: read,
+    close,
+  };
+}

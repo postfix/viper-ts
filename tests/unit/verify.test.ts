@@ -1,0 +1,794 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
+import { readBundle } from "../../src/evidence/bundle.ts";
+import { parseClauses } from "../../src/frontend/contracts.ts";
+import { SourceSnapshot } from "../../src/frontend/snapshot.ts";
+import { loadSchema } from "../../src/json.ts";
+import { installedPrograms } from "../../src/toolchain.ts";
+import { verify, type VerifyOptions } from "../../src/verify.ts";
+import { gone } from "./helpers/gone.ts";
+
+// Each run starts a compiler, which on a busy machine takes long.
+const LIMIT = { timeout: 600_000 };
+const INTERRUPT = fileURLToPath(new URL("fixtures/verify/interrupt.ts", import.meta.url));
+const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
+const validate = loadSchema("command-output");
+const h = (text: string) => createHash("sha256").update(text).digest("hex");
+const realLock = JSON.parse(readFileSync(join(REPOSITORY, "toolchain.lock.json"), "utf8"));
+
+const ABS = "export function abs(x: bigint): bigint {\n  return x < 0n ? -x : x;\n}\n";
+
+interface Target { file?: string; symbol?: string; requires?: string[]; ensures?: string[]; effects?: object[] }
+const contractOf = ({ file = "src/abs.ts", symbol = "abs", requires = [], ensures = ["result >= 0n"], effects = [] }: Target) =>
+  ({ file, symbol, requires, ensures, effects, invariants: [] });
+
+// A project, stand-in tools with a lock file that pins them, and a host configuration.
+function setup(t: TestContext, { files = {}, targets = [{}], config = {} }: { files?: Record<string, string>; targets?: Target[]; config?: object } = {}) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-verify-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const at = (path: string) => join(dir, path);
+  const write = (path: string, content: string, mode = 0o644) => {
+    mkdirSync(dirname(at(path)), { recursive: true });
+    writeFileSync(at(path), content, { mode });
+    return at(path);
+  };
+  for (const [path, content] of Object.entries({ "tsconfig.json": "{}", "src/abs.ts": ABS, ...files })) write(`app/${path}`, content);
+  write("app/contracts.json", JSON.stringify({ schemaVersion: 1, targets: targets.map(contractOf) }));
+  symlinkSync(join(REPOSITORY, "node_modules"), at("node_modules"));
+  const host = {
+    schemaVersion: 1,
+    javaPath: write("jdk/bin/java", "java"),
+    runnerJarPath: write("runner.jar", "runner"),
+    z3Path: write("z3", "z3"),
+    ...config,
+  };
+  write("jdk/lib/modules", "modules");
+  const lock = {
+    ...realLock,
+    tools: {
+      ...realLock.tools,
+      java: { version: "21", sha256: h(`${h("java")} bin/java\n${h("modules")} lib/modules\n`) },
+      runner: { version: "0.1.0", sha256: h("runner"), url: "https://example.invalid/r" },
+      z3: { version: "4.13.3", sha256: h("z3"), url: "https://example.invalid/z3" },
+    },
+  };
+  mkdirSync(at("work"));
+  const options: VerifyOptions = {
+    projectFile: at("app/tsconfig.json"),
+    contracts: at("app/contracts.json"),
+    out: at("out/run"),
+    timeoutMs: 60_000,
+    lockPath: write("lock.json", JSON.stringify(lock)),
+    configPath: write("config.json", JSON.stringify(host)),
+    host: {},
+    workDir: at("work"),
+    runner: standIn(),
+  };
+  return { dir, at, write, options };
+}
+
+// A runner that answers as Silicon would: `decide` gives the errors of each program.
+function standIn(decide: (program: string, input: RunnerInput) => { outcome?: Outcome; errors?: RunnerError[] } = () => ({})) {
+  return async (input: RunnerInput): Promise<RunnerRun> => {
+    const program = readFileSync(input.programPath, "utf8");
+    const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!);
+    const precondition = program.includes("assert false");
+    const given = decide(program, input);
+    const errors = given.errors ?? (precondition && given.outcome === undefined
+      ? [{ kind: "assert.failed", reason: "assertion.false", member: members.at(-1)!, start: null, end: null, message: "" }]
+      : []);
+    const outcome = given.outcome ?? (errors.length > 0 ? "verification_failure" : "success");
+    const budget = Math.ceil(input.timeoutMs / 1000);
+    const options = ["--exhaleMode=1"];
+    const answered = outcome === "success" || outcome === "verification_failure";
+    const result = answered
+      ? { schemaVersion: 1 as const, outcome, siliconVersion: "1", options, checkedMembers: members, errors, elapsedMs: 1 }
+      : null;
+    return {
+      outcome, result, resultBytes: result && Buffer.from(JSON.stringify(result)), failure: answered ? null : outcome,
+      exitCode: answered ? 0 : null, elapsedMs: 5, budget, options, log: Buffer.from(`log of ${members.join()}`),
+    };
+  };
+}
+
+async function run(options: VerifyOptions) {
+  const { output, exitCode } = await verify(options);
+  assert.equal(validate(output), null, JSON.stringify(output));
+  // readBundle checks the receipt, every hash and that no file is left out.
+  const bundle = output.receipt === null ? undefined : await readBundle(options.out);
+  if (bundle) assert.equal(output.receipt, join(options.out, "receipt.json"));
+  return { output, exitCode, bundle, receipt: bundle?.receipt };
+}
+
+test("a true contract is PROVED, and the bundle holds what was run", LIMIT, async (t) => {
+  const s = setup(t);
+  const { output, exitCode, bundle, receipt } = await run(s.options);
+  assert.deepEqual([exitCode, output.status, output.reasonCode, output.targets], [
+    0, "PROVED", null, [{ file: "src/abs.ts", symbol: "abs", status: "PROVED", reasonCode: null }],
+  ]);
+  assert.deepEqual([...bundle!.files.keys()].sort(), [
+    "contracts.json", "targets/0/log.txt", "targets/0/obligations.json", "targets/0/program.vpr",
+    "targets/0/runner-result.json", "toolchain.json",
+  ]);
+  // A package.json above the temporary folder is saved too, and then source/ stands for that folder.
+  const saved = (path: string) => bundle!.source.get(join(receipt!.inputs.projectPath!, path));
+  assert.equal(saved("src/abs.ts")!.toString(), ABS);
+  assert.ok(saved("tsconfig.json"));
+  assert.equal(receipt!.scope, "targets");
+  assert.equal(receipt!.inputs.contractDigest, h(readFileSync(s.options.contracts, "utf8")));
+  assert.deepEqual(receipt!.options, { timeoutMs: 60_000 });
+  assert.deepEqual(Object.keys(receipt!.toolchain).sort(), [
+    "java", "node", "replayImage", "runner", "semanticsDigest", "silicon", "silver", "typescript", "viperTs", "z3",
+  ]);
+  assert.deepEqual(JSON.parse(bundle!.files.get("toolchain.json")!.toString()), { schemaVersion: 1, ...receipt!.toolchain });
+  const [target] = receipt!.targets;
+  assert.deepEqual(target!.target.utf16Span, { start: 0, end: ABS.length - 1 });
+  assert.deepEqual(target!.claim!.features, ["conditional", "greater-equal", "less", "literal-bigint", "negate", "return"]);
+  assert.deepEqual(target!.claim!.postconditions, [{ id: "ensures[0]", text: "result >= 0n" }]);
+  assert.deepEqual(target!.claim!.inputDomain, [{ name: "x", type: "bigint" }]);
+  assert.deepEqual(target!.obligations.map((o) => [o.id, o.state]), [["postcondition:0", "PROVED"]]);
+  assert.deepEqual(target!.backend!.selectedMembers, ["m_abs"]);
+  assert.deepEqual(target!.backend!.logDigests, [h("log of m_abs")]);
+  assert.deepEqual([target!.nonVacuity!.method, target!.replay], ["candidate", { status: "not_needed" }]);
+  assert.deepEqual(readdirSync(s.at("work")), []);
+});
+
+const two = [{}, { symbol: "other" }];
+const TWO = { "src/abs.ts": `${ABS}export function other(x: bigint): bigint {\n  return x < 0n ? 0n : x;\n}\n` };
+
+// The output of a run that ends for a reason with scope run: every target has that reason.
+function ended(result: Awaited<ReturnType<typeof run>>, status: string, reasonCode: string, targets = 1) {
+  const { output, exitCode, receipt } = result;
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [status === "TOOL_ERROR" ? 3 : 2, status, reasonCode], JSON.stringify(output));
+  assert.deepEqual(output.targets.map((one) => [one.status, one.reasonCode]), Array(targets).fill([status, reasonCode]));
+  assert.equal(receipt!.scope, "run");
+  return receipt!;
+}
+
+test("a wrong or missing tool ends the run before the contracts are read", LIMIT, async (t) => {
+  const s = setup(t);
+  writeFileSync(s.at("z3"), "other");
+  writeFileSync(s.options.contracts, "not JSON");
+  const result = await run(s.options);
+  const receipt = ended(result, "TOOL_ERROR", "TOOL_HASH_MISMATCH", 0);
+  assert.equal(receipt.toolchain.z3, undefined);
+  assert.ok(receipt.toolchain.java);
+  assert.deepEqual([...result.bundle!.files.keys()], ["toolchain.json"]);
+});
+
+test("a broken lock file or host configuration still gives a receipt", LIMIT, async (t) => {
+  const s = setup(t);
+  writeFileSync(s.options.lockPath, "{}");
+  const lock = ended(await run(s.options), "TOOL_ERROR", "INVALID_LOCK_FILE", 0);
+  assert.deepEqual(Object.keys(lock.toolchain).sort(), ["semanticsDigest", "viperTs"]);
+  const other = setup(t, { config: { extra: 1 } });
+  ended(await run(other.options), "TOOL_ERROR", "INVALID_HOST_CONFIG", 0);
+});
+
+test("an existing --out directory gives OUTPUT_EXISTS and nothing is written", LIMIT, async (t) => {
+  const s = setup(t);
+  s.write("out/run/keep", "kept");
+  const { output, exitCode } = await run({ ...s.options, lockPath: s.at("none") });
+  assert.deepEqual([exitCode, output.status, output.reasonCode, output.receipt, output.targets], [2, "INPUT_ERROR", "OUTPUT_EXISTS", null, []]);
+  assert.deepEqual(readdirSync(s.at("out/run")), ["keep"]);
+});
+
+test("a bundle that cannot be written gives EVIDENCE_WRITE_FAILED without a receipt", LIMIT, async (t) => {
+  const s = setup(t);
+  s.write("out", "a file");
+  const { output, exitCode } = await run(s.options);
+  assert.deepEqual([exitCode, output.status, output.reasonCode, output.receipt], [3, "TOOL_ERROR", "EVIDENCE_WRITE_FAILED", null]);
+  assert.deepEqual(output.targets, [{ file: "src/abs.ts", symbol: "abs", status: "TOOL_ERROR", reasonCode: "EVIDENCE_WRITE_FAILED" }]);
+});
+
+test("a contract file that cannot be read, or breaks its format or size", LIMIT, async (t) => {
+  const s = setup(t);
+  rmSync(s.options.contracts);
+  let result = await run(s.options);
+  ended(result, "INPUT_ERROR", "INVALID_CONTRACT", 0);
+  assert.ok(!result.bundle!.files.has("contracts.json"));
+
+  const empty = JSON.stringify({ schemaVersion: 1, targets: [] });
+  writeFileSync(s.options.contracts, empty);
+  result = await run({ ...s.options, out: s.at("out/empty") });
+  assert.equal(result.output.reasonCode, "INVALID_CONTRACT");
+  assert.equal(result.bundle!.files.get("contracts.json")!.toString(), empty);
+  assert.equal(result.receipt!.inputs.contractDigest, h(empty));
+
+  writeFileSync(s.options.contracts, " ".repeat((1 << 20) + 1));
+  result = await run({ ...s.options, out: s.at("out/large") });
+  ended(result, "INPUT_ERROR", "INPUT_TOO_LARGE", 0);
+  assert.ok(!result.bundle!.files.has("contracts.json"));
+});
+
+for (const [option, reasonCode] of [["contracts", "INVALID_CONTRACT"], ["witnesses", "INVALID_WITNESS_FILE"]] as const) {
+  test(`${option}: a path that leads through a link, or names a pipe, is refused unread`, LIMIT, async (t) => {
+    const s = setup(t);
+    s.write("private/secret.json", "TOP-SECRET-TEXT");
+    mkdirSync(s.at("packages/a"), { recursive: true });
+    // A link to the file, a linked folder inside the project and one beside it.
+    symlinkSync(s.at("private/secret.json"), s.at("app/link.json"));
+    symlinkSync(s.at("private"), s.at("app/folder"));
+    symlinkSync(s.at("private"), s.at("shared"));
+    // A link of the user's own that leads through a link in the project.
+    symlinkSync(s.at("app/folder"), s.at("mine"));
+    // Links that stay inside the project are links too.
+    s.write("app/in/secret.json", "TOP-SECRET-TEXT");
+    symlinkSync(s.at("app/in"), s.at("app/inner"));
+    // A folder that was one, and is a link now.
+    s.write("app/was/secret.json", "{}");
+    rmSync(s.at("app/was"), { recursive: true });
+    symlinkSync(s.at("private"), s.at("app/was"));
+    execFileSync("mkfifo", [s.at("app/pipe.json")]);
+    const before = process.cwd();
+    t.after(() => process.chdir(before));
+    process.chdir(s.at("packages/a"));
+    const paths = ["app/link.json", "app/folder/secret.json", "mine/secret.json", "app/inner/secret.json", "app/was/secret.json", "app/pipe.json"]
+      .map((path) => s.at(path)).concat("../../shared/secret.json", "../../app/folder/secret.json");
+    for (const [i, path] of paths.entries()) {
+      const result = await run({ ...s.options, [option]: path, out: s.at(`out/${i}`) });
+      assert.deepEqual([result.output.status, result.output.reasonCode], ["INPUT_ERROR", reasonCode], path);
+      assert.ok(!result.bundle!.files.has(`${option}.json`), path);
+      const written = [JSON.stringify(result.output), JSON.stringify(result.receipt), ...[...result.bundle!.files.values()].map(String)];
+      assert.doesNotMatch(written.join(), /TOP-SECRET/, path);
+    }
+  });
+}
+
+test("ordinary input files inside, beside and above the project work, by absolute and relative paths", LIMIT, async (t) => {
+  const s = setup(t);
+  const text = readFileSync(s.options.contracts, "utf8");
+  s.write("app/src/inside.json", text);
+  s.write("beside/contracts.json", text);
+  s.write("above.json", text);
+  const before = process.cwd();
+  t.after(() => process.chdir(before));
+  process.chdir(s.at("app"));
+  const paths = [s.at("app/src/inside.json"), "src/inside.json", s.at("beside/contracts.json"), "../beside/contracts.json", s.at("above.json"), "../above.json"];
+  for (const [i, contracts] of paths.entries()) {
+    assert.equal((await run({ ...s.options, contracts, out: s.at(`out/${i}`) })).output.status, "PROVED", contracts);
+  }
+});
+
+test("a witness file that is missing or wrong ends the run, after the contracts", LIMIT, async (t) => {
+  const s = setup(t);
+  let result = await run({ ...s.options, witnesses: s.at("none.json") });
+  ended(result, "INPUT_ERROR", "INVALID_WITNESS_FILE");
+  assert.ok(!result.bundle!.files.has("witnesses.json"));
+  const bad = s.write("witnesses.json", "{}");
+  result = await run({ ...s.options, witnesses: bad, out: s.at("out/bad") });
+  ended(result, "INPUT_ERROR", "INVALID_WITNESS_FILE");
+  assert.equal(result.bundle!.files.get("witnesses.json")!.toString(), "{}");
+  assert.deepEqual(result.receipt!.targets, [{
+    target: { relativePath: "src/abs.ts", symbol: "abs" }, status: "INPUT_ERROR", reasonCode: "INVALID_WITNESS_FILE", diagnostics: [], obligations: [],
+  }]);
+});
+
+test("a type error ends the run for every target, with the source in the bundle", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/abs.ts": 'export function abs(x: bigint): bigint {\n  return "x";\n}\n' }, targets: two });
+  const result = await run(s.options);
+  const receipt = ended(result, "INPUT_ERROR", "TYPE_ERROR", 2);
+  assert.match(receipt.diagnostics[0]!.message, /TS2322/);
+  assert.ok(receipt.inputs.snapshotDigest);
+  assert.equal(result.bundle!.source.size > 0, true);
+});
+
+test("an unexpected exception gives INTERNAL_ERROR and keeps the targets that had finished", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const runner = standIn();
+  let stderr = "";
+  t.mock.method(process.stderr, "write", (text: string) => ((stderr += text), true));
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      if (readFileSync(input.programPath, "utf8").includes("m_other")) throw new Error("broken \u001b\u009b");
+      return runner(input);
+    },
+  });
+  // The stack names folders of this computer, so it is only for the terminal.
+  const installation = fileURLToPath(new URL("../..", import.meta.url));
+  assert.ok(!JSON.stringify([result.receipt, result.output]).includes(installation));
+  assert.match(stderr, /^Error: broken \\u001b\\u009b\n +at .*verify\.test\.ts/);
+  const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
+  assert.match(receipt.diagnostics[0]!.message, /says nothing about the code.*broken/s);
+  const [first, second] = receipt.targets;
+  assert.deepEqual(first!.obligations.map((o) => o.state), ["PROVED"]);
+  assert.ok(first!.backend);
+  // An unfinished target keeps only its `target`, and that with what was found: its position and hash.
+  const { target, ...rest } = second!;
+  assert.deepEqual(rest, { status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
+  const text = TWO["src/abs.ts"];
+  const span = { start: text.indexOf("export function other"), end: text.length - 1 };
+  assert.deepEqual(target, { relativePath: "src/abs.ts", symbol: "other", sourceSha256: h(text), utf16Span: span, byteSpan: span });
+});
+
+test("a source file that changes after the first target gives SOURCE_CHANGED", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const runner = standIn();
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      if (readFileSync(input.programPath, "utf8").includes("m_other")) writeFileSync(s.at("app/src/abs.ts"), ABS);
+      return runner(input);
+    },
+  });
+  const receipt = ended(result, "INPUT_ERROR", "SOURCE_CHANGED", 2);
+  assert.deepEqual(receipt.targets.map((target) => target.obligations.map((o) => o.state)), [["PROVED"], ["PROVED"]]);
+});
+
+test("a target that cannot be judged ends alone, with the source of each rejection", LIMIT, async (t) => {
+  const source = `${ABS}export function loop(x: bigint): bigint { while (x > 0n) { x = x - 1n; } return x; }
+export function text(x: string): string { return x; }
+export function fall(x: bigint): bigint { if (true) { return x; } }
+`;
+  const cases: [Target, string, string][] = [
+    [{}, "PROVED", "null"],
+    [{ symbol: "none" }, "INPUT_ERROR", "TARGET_NOT_FOUND"],
+    [{ file: "src/none.ts" }, "INPUT_ERROR", "TARGET_NOT_FOUND"],
+    [{ symbol: "loop" }, "UNSUPPORTED", "UNSUPPORTED_SYNTAX"],
+    [{ symbol: "text" }, "UNSUPPORTED", "UNSUPPORTED_TYPE"],
+    [{ symbol: "fall", ensures: ["nothing"] }, "UNSUPPORTED", "MISSING_RETURN"],
+    [{ ensures: ["result >= zz", "result + 1n"] }, "INPUT_ERROR", "INVALID_CONTRACT"],
+    [{ effects: [{ root: "x", field: "v", mode: "read" }] }, "UNSUPPORTED", "UNSUPPORTED_SYNTAX"],
+  ];
+  // One contract file cannot list a function twice.
+  const s = setup(t, { files: { "src/abs.ts": source, "src/b.ts": ABS, "src/c.ts": ABS } });
+  cases[6]![0].file = "src/b.ts";
+  cases[7]![0].file = "src/c.ts";
+  writeFileSync(s.options.contracts, JSON.stringify({ schemaVersion: 1, targets: cases.map(([target]) => contractOf(target)) }));
+  const { output, exitCode, receipt } = await run(s.options);
+  assert.deepEqual(output.targets.map((one) => [one.status, String(one.reasonCode)]), cases.map(([, status, reason]) => [status, reason]));
+  assert.deepEqual([exitCode, output.status, output.reasonCode, receipt!.scope], [2, "INPUT_ERROR", "TARGET_NOT_FOUND", "targets"]);
+  const [, missing, , loop, , , clause] = receipt!.targets;
+  assert.equal(missing!.target.sourceSha256, undefined);
+  assert.equal(loop!.target.sourceSha256, h(source));
+  assert.equal(loop!.claim, undefined);
+  const [rejection] = loop!.diagnostics;
+  assert.equal(source.slice(rejection!.span!.startUtf16, rejection!.span!.endUtf16), "while (x > 0n) { x = x - 1n; }");
+  assert.equal(rejection!.span!.file, "src/abs.ts");
+  assert.deepEqual(clause!.diagnostics.map(({ span }) => span!.file), ["contracts.json", "contracts.json"]);
+});
+
+test("witness values are judged for each target, after its clauses", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const witnesses = s.write("witnesses.json", JSON.stringify({
+    schemaVersion: 1,
+    targets: [
+      { file: "src/abs.ts", symbol: "abs", inputs: [[{ type: "bigint", value: "-7" }]] },
+      { file: "src/abs.ts", symbol: "other", inputs: [[{ type: "boolean", value: true }]] },
+    ],
+  }));
+  const { output, receipt, bundle } = await run({ ...s.options, witnesses });
+  assert.deepEqual(output.targets.map((one) => one.reasonCode), [null, "INVALID_WITNESS_FILE"]);
+  assert.deepEqual(receipt!.targets[0]!.nonVacuity, { method: "user", status: "witness_found", witness: [{ type: "bigint", value: "-7" }], limitReached: false });
+  assert.match(receipt!.targets[1]!.diagnostics[0]!.message, /needs a bigint for x/);
+  assert.ok(bundle!.files.has("witnesses.json"));
+});
+
+// An error at each postcondition, at the position that Silicon gives: without the outermost parentheses.
+const refuseEnsures = (program: string): RunnerError[] => program.split("\n").flatMap((line, n) => (line.startsWith("  ensures (")
+  ? [{
+      kind: "postcondition.violated", reason: "assertion.false", member: "m_abs", message: "",
+      start: { line: n + 1, column: line.indexOf("(") + 2 }, end: { line: n + 1, column: line.length },
+    }]
+  : []));
+const refusing = standIn((program) => (program.includes("assert false") ? {} : { errors: refuseEnsures(program) }));
+
+// A container program that runs the module of the work folder with this process's Node.
+const ENGINE = `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === "--version") console.log("podman version 5.0.0");
+if (args[0] === "run") {
+  const folder = args.find((one) => one.startsWith("--mount=")).match(/src=([^,]+)/)[1];
+  const request = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  import(folder + "/module.mjs").then((module) => request.inputs.forEach((input, index) => {
+    const value = module[request.export](...input.map((one) => (one.type === "bigint" ? BigInt(one.value) : one.value)));
+    console.log(JSON.stringify({ index, returned: { type: typeof value, value: typeof value === "bigint" ? String(value) : value } }));
+  }));
+}
+`;
+
+function withEngine(t: TestContext, targets: Target[] = [{ ensures: ["result > 0n"] }]) {
+  const s = setup(t, { targets });
+  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+  writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", ENGINE, 0o755), containerEngine: "podman" }));
+  return s;
+}
+
+test("impossible preconditions give VACUOUS_CONTRACT without a main proof", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ requires: ["x > 0n", "x < 0n"] }] });
+  const runner = standIn((program) => (program.includes("assert false") ? { outcome: "success" } : {}));
+  const { output, exitCode, receipt, bundle } = await run({ ...s.options, runner });
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [2, "INPUT_ERROR", "VACUOUS_CONTRACT"]);
+  const [target] = receipt!.targets;
+  assert.deepEqual([target!.nonVacuity!.method, target!.nonVacuity!.status, target!.backend, target!.replay], ["silicon", "impossible", undefined, undefined]);
+  assert.deepEqual(target!.obligations.map((o) => o.state), ["NOT_RUN"]);
+  assert.deepEqual([...bundle!.files.keys()].filter((path) => path.startsWith("targets/")).sort(), [
+    "targets/0/obligations.json", "targets/0/precondition-log.txt", "targets/0/precondition-result.json",
+    "targets/0/precondition.vpr", "targets/0/program.vpr",
+  ]);
+});
+
+test("a precondition program that fails ends the target; one that runs out of time does not", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ requires: ["x * x === 2n"] }] });
+  const when = (outcome: Outcome) => standIn((program) => (program.includes("assert false") ? { outcome } : {}));
+  const failed = await run({ ...s.options, runner: when("internal_error") });
+  assert.deepEqual([failed.exitCode, failed.output.reasonCode], [3, "RUNNER_FAILED"]);
+  assert.equal(failed.receipt!.targets[0]!.backend, undefined);
+  const slow = await run({ ...s.options, out: s.at("out/slow"), runner: when("timeout") });
+  assert.deepEqual([slow.exitCode, slow.output.reasonCode], [2, "PRECONDITION_INHABITATION_UNKNOWN"]);
+  const [target] = slow.receipt!.targets;
+  assert.deepEqual([target!.nonVacuity!.status, target!.backend!.decision, target!.replay], ["unknown", "success", { status: "not_needed" }]);
+});
+
+test("a rejected obligation without a container program is NOT_PROVED, with replay unavailable", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ ensures: ["result > 0n"] }] });
+  const { output, exitCode, receipt, bundle } = await run({ ...s.options, runner: refusing });
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [1, "NOT_PROVED", "OBLIGATION_REJECTED"]);
+  const [target] = receipt!.targets;
+  assert.deepEqual(target!.replay, { status: "unavailable" });
+  assert.match(target!.diagnostics[0]!.message, /container program.*not_configured/);
+  assert.deepEqual(target!.obligations.map((o) => o.state), ["REJECTED"]);
+  assert.ok(!bundle!.files.has("targets/0/replay.json"));
+});
+
+test("replay gets only the analysis time that the run has left", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ ensures: ["result > 0n"] }] });
+  const given: (number | undefined)[] = [];
+  const compilers: (string | undefined)[] = [];
+  await run({
+    ...s.options,
+    runner: refusing,
+    replay: async ({ analysisLimitMs, compiler }) => {
+      given.push(analysisLimitMs);
+      compilers.push(compiler);
+      return { replay: { status: "unavailable" } };
+    },
+  });
+  const [left] = given;
+  assert.ok(left !== undefined && left > 0 && left < 600_000, `analysisLimitMs ${left}`);
+  // The same program that reads the clauses, named explicitly.
+  assert.match(compilers[0] ?? "none", /[/\\]lib[/\\]tsc$/);
+});
+
+test("the clauses are read within the analysis time that the run has left", LIMIT, async (t) => {
+  const s = setup(t);
+  const given: (number | undefined)[] = [];
+  const compilers: (string | undefined)[] = [];
+  await run({
+    ...s.options,
+    parse: async (clauses, compiler, limitMs) => {
+      given.push(limitMs);
+      compilers.push(compiler);
+      return parseClauses(clauses, compiler, limitMs);
+    },
+  });
+  const [left] = given;
+  assert.ok(left !== undefined && left > 0 && left < 600_000, `limitMs ${left}`);
+  // The approved compiler, named: the client would choose one itself.
+  assert.match(compilers[0] ?? "none", /[/\\]lib[/\\]tsc$/);
+});
+
+test("a failing input found by replay gives VIOLATION and replay.json", LIMIT, async (t) => {
+  const s = withEngine(t);
+  const { output, exitCode, receipt, bundle } = await run({ ...s.options, runner: refusing });
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [1, "VIOLATION", "POSTCONDITION_VIOLATED"], JSON.stringify(receipt!.targets[0]));
+  const { replay, diagnostics } = receipt!.targets[0]!;
+  assert.deepEqual([replay!.status, replay!.witness, replay!.clauseId], ["violation_found", [{ type: "bigint", value: "0" }], "ensures[0]"]);
+  assert.equal(replay!.executionIdentity!.image, realLock.replayImage);
+  assert.deepEqual(diagnostics, []);
+  const recorded = JSON.parse(bundle!.files.get("targets/0/replay.json")!.toString());
+  assert.equal(recorded.runs[0].violates, "ensures[0]");
+  assert.deepEqual(receipt!.toolchain.containerEngine, { name: "podman", version: "5.0.0" });
+});
+
+test("a main proof that runs out of time replays, and is INCONCLUSIVE without a violation", LIMIT, async (t) => {
+  const s = withEngine(t, [{}]);
+  const { output, exitCode, receipt } = await run({ ...s.options, runner: standIn(() => ({ outcome: "timeout" })) });
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [2, "INCONCLUSIVE", "TIMEOUT"]);
+  const [target] = receipt!.targets;
+  assert.deepEqual(target!.replay, { status: "no_violation_found" });
+  assert.deepEqual([target!.backend!.exitCode, target!.backend!.observedMembers], [null, []]);
+});
+
+test("SIGTERM during the analysis gives exit code 143, no output, no bundle, no process and no folder", LIMIT, async (t) => {
+  const s = setup(t);
+  const compiler = s.write("tsc", `#!/bin/sh\necho $$ > ${s.at("pid.tmp")}\nmv ${s.at("pid.tmp")} ${s.at("pid")}\nexec sleep 600\n`, 0o755);
+  const { runner: _, ...options } = s.options;
+  const child = spawn(process.execPath, [INTERRUPT, JSON.stringify({ ...options, compiler })], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => void child.kill("SIGKILL"));
+  // So that a compiler which verify does not kill does not outlive a failed test.
+  t.after(() => {
+    try {
+      process.kill(Number(readFileSync(s.at("pid"), "utf8")), "SIGKILL");
+    } catch {
+      // It was killed, as the test expects.
+    }
+  });
+  let stdout = "";
+  child.stdout.on("data", (data) => (stdout += data));
+  const ended = new Promise<number | null>((done) => child.on("close", done));
+  while (!existsSync(s.at("pid")) && child.exitCode === null) await new Promise((done) => setTimeout(done, 20));
+  child.kill("SIGTERM");
+  assert.deepEqual([await ended, stdout], [143, ""]);
+  assert.deepEqual(readdirSync(s.at("work")), []);
+  assert.ok(!existsSync(s.at("out")));
+  assert.ok(await gone(Number(readFileSync(s.at("pid"), "utf8"))), "the compiler still runs");
+});
+
+const tsc = () => join(installedPrograms().typescriptPlatform, "lib", "tsc");
+
+test("a project with another TypeScript version is refused", LIMIT, async (t) => {
+  const files = { "node_modules/typescript/package.json": '{"name":"typescript","version":"5.0.0"}' };
+  const s = setup(t, { files });
+  const { output } = await run(s.options);
+  assert.deepEqual([output.status, output.reasonCode], ["UNSUPPORTED", "UNSUPPORTED_COMPILER_VERSION"]);
+});
+
+test("a success that leaves out a member of the program is not accepted", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x / 2n;\n}\n" }, targets: [{ ensures: ["true"] }] });
+  const runner = standIn();
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      const answer = await runner(input);
+      const checked = answer.result!.checkedMembers;
+      assert.ok(checked.length > 1, checked.join());
+      return { ...answer, result: { ...answer.result!, checkedMembers: checked.filter((name) => name.startsWith("m_")) } };
+    },
+  });
+  assert.deepEqual([result.output.status, result.output.reasonCode], ["TOOL_ERROR", "RESULT_INCONSISTENT"]);
+});
+
+test("a compiler that dies between two targets ends the run for both", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const compiler = s.write("tsc.sh", `#!/bin/sh\necho $$ >> ${s.at("pids")}\nexec ${tsc()} "$@"\n`, 0o755);
+  const alive = (pid: number) => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+  const runner = standIn();
+  const result = await run({
+    ...s.options,
+    compiler,
+    runner: async (input) => {
+      // Only the compiler of the project still runs: the one that read the clauses has ended.
+      const pids = readFileSync(s.at("pids"), "utf8").trim().split("\n").map(Number).filter(alive);
+      for (const pid of pids) process.kill(pid, "SIGKILL");
+      for (const pid of pids) assert.ok(await gone(pid));
+      return runner(input);
+    },
+  });
+  assert.equal(result.receipt!.scope, "run");
+  assert.deepEqual(result.output.targets.map((target) => target.reasonCode), ["COMPILER_FAILED", "COMPILER_FAILED"]);
+});
+
+test("a tool that is inside the project is refused", LIMIT, async (t) => {
+  const s = setup(t);
+  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+  s.write("config.json", JSON.stringify({ ...config, z3Path: s.write("app/z3", "z3") }));
+  const { output } = await run(s.options);
+  assert.deepEqual([output.status, output.reasonCode], ["TOOL_ERROR", "INVALID_HOST_CONFIG"]);
+});
+
+test("a result that no valid receipt can hold gives a receipt with INTERNAL_ERROR", LIMIT, async (t) => {
+  const s = setup(t);
+  const runner = standIn();
+  t.mock.method(process.stderr, "write", () => true);
+  const result = await run({ ...s.options, runner: async (input) => ({ ...(await runner(input)), elapsedMs: -1 }) });
+  assert.deepEqual([result.output.status, result.output.reasonCode], ["TOOL_ERROR", "INTERNAL_ERROR"]);
+  assert.equal(result.receipt?.reasonCode, "INTERNAL_ERROR");
+});
+
+test("a work folder that cannot be removed is named, and the result stays", LIMIT, async (t) => {
+  const s = setup(t);
+  const runner = standIn();
+  let kept = "";
+  let stderr = "";
+  t.mock.method(process.stderr, "write", (text: string) => ((stderr += text), true));
+  // The message names the folder: its characters must not reach the terminal as they are.
+  const workDir = s.at("work\u001b\u009b");
+  mkdirSync(workDir);
+  try {
+    const result = await run({
+      ...s.options,
+      workDir,
+      runner: async (input) => {
+        kept = join(input.workDir, "kept");
+        mkdirSync(kept);
+        writeFileSync(join(kept, "file"), "");
+        chmodSync(kept, 0o555);
+        return runner(input);
+      },
+    });
+    assert.deepEqual([result.output.status, result.receipt!.status], ["PROVED", "PROVED"]);
+    assert.ok(stderr.includes("work\\u001b\\u009b/verify-"), stderr);
+    assert.doesNotMatch(stderr, /[\x1b\x9b]/);
+  } finally {
+    chmodSync(kept, 0o755);
+  }
+});
+
+test("an input file that cannot be read is named relative to the project, with the error code", LIMIT, async (t) => {
+  const s = setup(t);
+  chmodSync(s.options.contracts, 0o000);
+  const { output, receipt } = await run(s.options);
+  assert.deepEqual([output.reasonCode, output.diagnostics], ["INVALID_CONTRACT", [{ message: "contracts.json cannot be read: EACCES", span: null }]]);
+  assert.ok(!JSON.stringify(receipt).includes(s.dir));
+  const missing = await run({ ...s.options, contracts: s.at("beside.json"), out: s.at("out/missing") });
+  assert.ok(missing.output.diagnostics[0]!.message.startsWith("../beside.json cannot be read"), missing.output.diagnostics[0]!.message);
+  assert.ok(!JSON.stringify(missing.receipt).includes(s.dir));
+});
+
+test("a message about the host configuration writes the home folder as ~", LIMIT, async (t) => {
+  const s = setup(t);
+  const home = s.at("home");
+  const options = { ...s.options, configPath: undefined, host: { HOME: home } };
+  for (const [name, config] of [
+    ["broken", "{"],
+    ["inside", JSON.stringify({ schemaVersion: 1, javaPath: s.at("jdk/bin/java"), runnerJarPath: s.at("runner.jar"), z3Path: s.write("app/z3", "z3") })],
+  ] as const) {
+    s.write("home/.config/viper-ts/config.json", config);
+    // The tool of the second configuration is inside the project, which is inside the home folder.
+    const projectFile = s.write("home/project/tsconfig.json", "{}");
+    s.write("home/project/z3", "z3");
+    if (name === "inside") s.write("home/.config/viper-ts/config.json", config.replace(s.at("app/z3"), s.at("home/project/z3")));
+    const { output, receipt } = await run({ ...options, projectFile, out: s.at(`out/${name}`) });
+    assert.equal(output.reasonCode, "INVALID_HOST_CONFIG", name);
+    assert.match(output.diagnostics[0]!.message, /~\//, name);
+    assert.ok(!JSON.stringify([output.diagnostics, receipt]).includes(home), JSON.stringify(output.diagnostics));
+  }
+});
+
+test("link/../c.json is the c.json beside the link, as the path is written", LIMIT, async (t) => {
+  const s = setup(t);
+  // Outside the project: a link in it that leads outside would refuse the whole project.
+  s.write("beside/c.json", readFileSync(s.options.contracts, "utf8"));
+  s.write("private/sub/x", "");
+  s.write("private/c.json", "TOP-SECRET-TEXT");
+  symlinkSync(s.at("private/sub"), s.at("beside/link"));
+  const { output } = await run({ ...s.options, contracts: `${s.at("beside")}/link/../c.json` });
+  assert.equal(output.status, "PROVED");
+});
+
+test("an error with a reason code that is none of the design's is an internal error", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const runner = standIn();
+  t.mock.method(process.stderr, "write", () => true);
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      // Also a name that every object has.
+      if (readFileSync(input.programPath, "utf8").includes("m_other")) throw Object.assign(new Error("odd"), { reasonCode: "toString" });
+      return runner(input);
+    },
+  });
+  const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
+  // The finished target keeps its results, which the bare receipt after an invalid one would not have.
+  assert.deepEqual(receipt.targets[0]!.obligations.map((o) => o.state), ["PROVED"]);
+});
+
+test("the receipt writes the home folder in the runner's options as ~, and the runner gets the real paths", LIMIT, async (t) => {
+  const s = setup(t);
+  const runner = standIn();
+  const given: string[] = [];
+  const result = await run({
+    ...s.options,
+    host: { HOME: s.dir },
+    runner: async (input) => {
+      given.push(input.z3Path);
+      const answer = await runner(input);
+      return { ...answer, options: [...answer.options, `--z3Exe=${input.z3Path}`, `--tempDirectory=${input.workDir}/silicon`] };
+    },
+  });
+  assert.equal(result.output.status, "PROVED");
+  const { options } = result.receipt!.targets[0]!.backend!;
+  assert.deepEqual(options.slice(0, 2), ["--exhaleMode=1", "--z3Exe=~/z3"]);
+  assert.match(options[2]!, /^--tempDirectory=~\/work\//);
+  assert.deepEqual(given, [s.at("z3")]);
+});
+
+// The run is refused as a whole: the types that the compiler saw are not those of the project.
+function refusedProject(result: Awaited<ReturnType<typeof run>>, path: string, targets = 1) {
+  const receipt = ended(result, "INPUT_ERROR", "INVALID_PROJECT", targets);
+  assert.ok(receipt.diagnostics.some(({ message }) => message.includes(path)), JSON.stringify(receipt.diagnostics));
+}
+
+test("a path of the configuration that leads outside, with a fallback inside, refuses the project", LIMIT, async (t) => {
+  const s = setup(t, {
+    files: {
+      "tsconfig.json": '{"compilerOptions":{"paths":{"t":["../shared/t.ts","./fallback/t.ts"]}}}',
+      "fallback/t.ts": "export type T = bigint;\n",
+      "src/abs.ts": 'import type { T } from "t";\nexport function abs(x: T): T {\n  return x < 0n ? -x : x;\n}\n',
+    },
+  });
+  s.write("shared/t.ts", "export type T = number;\n");
+  refusedProject(await run(s.options), "shared");
+});
+
+test("a configuration that extends a linked package from outside refuses the project", LIMIT, async (t) => {
+  const s = setup(t, { files: { "tsconfig.json": '{"extends":"cfg/tsconfig.json"}' } });
+  s.write("cfg/tsconfig.json", '{"compilerOptions":{"strict":true}}');
+  s.write("cfg/package.json", '{"name":"cfg"}');
+  mkdirSync(s.at("app/node_modules"));
+  symlinkSync(s.at("cfg"), s.at("app/node_modules/cfg"));
+  refusedProject(await run(s.options), "cfg");
+});
+
+test("an include of a file outside refuses the project", LIMIT, async (t) => {
+  const s = setup(t, { files: { "tsconfig.json": '{"include":["src","../elsewhere"]}' } });
+  s.write("elsewhere/out.ts", ABS);
+  refusedProject(await run(s.options), "elsewhere");
+});
+
+test("a monorepo verified from its root may use a sibling through a link", LIMIT, async (t) => {
+  const s = setup(t, {
+    files: {
+      "packages/b/package.json": '{"name":"b","type":"module","exports":{".":"./index.ts"}}',
+      "packages/b/index.ts": "export type N = bigint;\n",
+      "packages/a/abs.ts": 'import type { N } from "b";\nexport function abs(x: N): N {\n  return x < 0n ? -x : x;\n}\n',
+      "tsconfig.json": '{"files":["packages/a/abs.ts"]}',
+    },
+    targets: [{ file: "packages/a/abs.ts" }],
+  });
+  mkdirSync(s.at("app/node_modules"));
+  symlinkSync("../packages/b", s.at("app/node_modules/b"));
+  const { output, receipt } = await run(s.options);
+  assert.deepEqual([output.status, output.reasonCode], ["PROVED", null], JSON.stringify(receipt));
+});
+
+test("a path that is refused after the targets are done leaves no target PROVED", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const runner = standIn();
+  let late = false;
+  // The compiler asks for nothing new at the end of a run that a test can make, so the list is put in.
+  const refused = SourceSnapshot.prototype.refusedPaths;
+  t.mock.method(SourceSnapshot.prototype, "refusedPaths", function (this: SourceSnapshot) {
+    return late ? ["/outside/late.ts"] : refused.call(this);
+  });
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      late ||= readFileSync(input.programPath, "utf8").includes("m_other");
+      return runner(input);
+    },
+  });
+  refusedProject(result, "late.ts", 2);
+});
+
+test("a message of a target writes the home folder as ~ too", LIMIT, async (t) => {
+  const s = withEngine(t);
+  // A replay cannot start in a folder with a comma in its path, and says which folder that is.
+  const workDir = s.at("w,k");
+  mkdirSync(workDir);
+  const { receipt } = await run({ ...s.options, host: { HOME: s.dir }, workDir, runner: refusing });
+  const messages = JSON.stringify(receipt!.targets[0]!.diagnostics);
+  assert.match(messages, /comma.*~\/w,k\//);
+  assert.ok(!JSON.stringify(receipt).includes(s.dir), messages);
+});
+
+test("the home folder is written as ~ also behind a link, and not at all when it is /", LIMIT, async (t) => {
+  const s = setup(t);
+  const configPath = s.write("real/config.json", "{");
+  symlinkSync(s.at("real"), s.at("linked"));
+  const message = async (HOME: string, out: string) =>
+    (await run({ ...s.options, configPath, host: { HOME }, out: s.at(out) })).output.diagnostics[0]!.message;
+  const behind = await message(s.at("linked"), "out/linked");
+  assert.ok(behind.includes("~/config.json") && !behind.includes(s.dir), behind);
+  // And the folder as it is given: here the message names the link.
+  const given = (await run({ ...s.options, configPath: s.at("linked/config.json"), host: { HOME: s.at("linked") }, out: s.at("out/given") }))
+    .output.diagnostics[0]!.message;
+  assert.ok(given.includes("~/config.json") && !given.includes(s.dir), given);
+  const root = await message("/", "out/root");
+  assert.ok(root.includes(configPath) && !root.includes("~"), root);
+});

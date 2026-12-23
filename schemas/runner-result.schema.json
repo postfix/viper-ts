@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Runner result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "outcome", "siliconVersion", "options", "checkedMembers", "errors", "elapsedMs"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "outcome": {
+      "enum": ["success", "verification_failure", "input_error", "timeout", "out_of_memory", "internal_error"]
+    },
+    "siliconVersion": { "type": "string" },
+    "options": { "type": "array", "items": { "type": "string" } },
+    "checkedMembers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "errors": { "type": "array", "items": { "$ref": "#/definitions/error" } },
+    "elapsedMs": { "type": "integer", "minimum": 0 }
+  },
+  "definitions": {
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "reason", "member", "start", "end", "message"],
+      "properties": {
+        "kind": { "type": "string" },
+        "reason": { "type": ["string", "null"] },
+        "member": { "type": ["string", "null"] },
+        "start": { "$ref": "#/definitions/position" },
+        "end": { "$ref": "#/definitions/position" },
+        "message": { "type": "string" },
+        "counterexample": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "position": {
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["line", "column"],
+          "properties": {
+            "line": { "type": "integer", "minimum": 1 },
+            "column": { "type": "integer", "minimum": 1 }
+          }
+        }
+      ]
+    }
+  }
+}

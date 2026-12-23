@@ -1,0 +1,293 @@
+// Writes and reads the proof bundle (design "Bundle"). A bundle is complete or does not exist.
+import { lstatSync, renameSync } from "node:fs";
+import { lstat, mkdir, mkdtemp, opendir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { setImmediate as turn } from "node:timers/promises";
+import { linked } from "../frontend/links.ts";
+import { sha256 } from "../hash.ts";
+import { loadSchema, parseProjectJson } from "../json.ts";
+import { interrupted, isInterrupted, onInterrupt } from "../process.ts";
+import { validateReceipt, type Artifact, type Receipt } from "./receipt.ts";
+
+export interface Links {
+  schemaVersion: 1;
+  links: { path: string; target: string }[];
+  unreadFiles: string[];
+  unreadFolders: string[];
+}
+
+// What the source snapshot returns. All paths are relative to the folder that source/ stands for.
+export interface SnapshotContents extends Omit<Links, "schemaVersion"> {
+  projectPath: string;
+  files: { path: string; bytes: Uint8Array; sha256: string }[];
+}
+
+export interface BundleContents {
+  receipt: Omit<Receipt, "artifacts">;
+  // Everything but receipt.json, links.json and source/, which the writer makes itself.
+  files: { path: string; bytes: Uint8Array }[];
+  source?: SnapshotContents;
+}
+
+export interface Bundle {
+  receipt: Receipt;
+  files: Map<string, Buffer>;
+  // Saved source by its recorded path, without the suffix.
+  source: Map<string, Buffer>;
+  links?: Links;
+}
+
+export class BundleError extends Error {
+  readonly reasonCode: "OUTPUT_EXISTS" | "EVIDENCE_WRITE_FAILED" | "bundle";
+  constructor(reasonCode: BundleError["reasonCode"], message: string) {
+    super(message);
+    this.reasonCode = reasonCode;
+  }
+}
+
+// Design limits "JSON files read from a bundle", which no other file of a run exceeds either,
+// and "All files of a bundle together".
+const MAX_FILE_BYTES = 64 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+const SUFFIX = ".saved";
+// Design limits "Paths in a bundle", because each parent folder of each path is kept in memory.
+const MAX_FILES = 100_000;
+const MAX_PATH_BYTES = 4096;
+const MAX_PROJECT_PARTS = 100;
+const MAX_PARTS = 500_000;
+// Beside source/, a bundle has a few files for the run and at most nine for each of 100 targets.
+const MAX_BUNDLE_FILES = MAX_FILES + 1000;
+
+// Relative, with no empty, "." or ".." part: the same rule as "path" in the receipt schema.
+const safe = (path: unknown): boolean => typeof path === "string" && /^(?![\s\S]*(^|\/)\.{0,2}(\/|$))[^\0\n]*$/.test(path);
+const checkLinks = loadSchema("links");
+
+function exists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+// The writer and the reader apply the same limits, so that no bundle is written that cannot be read.
+function checkSizes(sizes: number[], reasonCode: BundleError["reasonCode"]): void {
+  if (sizes.some((size) => size > MAX_FILE_BYTES)) throw new BundleError(reasonCode, "a file is over the size limit");
+  if (sizes.reduce((sum, size) => sum + size, 0) > MAX_TOTAL_BYTES) {
+    throw new BundleError(reasonCode, `the files together are over ${MAX_TOTAL_BYTES} bytes`);
+  }
+}
+
+// The writer and the reader count the paths before anything is built from them.
+export function pathsProblem(projectPath: string | undefined, files: string[], links: Links): string | undefined {
+  if (files.length > MAX_FILES) return "the saved files are over the limit";
+  const sides = links.links.flatMap(({ path, target }) => [path, target]);
+  let parts = 0;
+  for (const paths of [files, sides, links.unreadFiles, links.unreadFolders]) {
+    for (const path of paths) {
+      if (Buffer.byteLength(path) > MAX_PATH_BYTES) return "a path is over the length limit";
+      parts += path.split("/").length;
+      if (parts > MAX_PARTS) return "the parts of the paths are over the limit";
+    }
+  }
+  if (projectPath === undefined) return undefined;
+  // The length first, so that a huge text is not split.
+  if (Buffer.byteLength(projectPath) > MAX_PATH_BYTES) return "projectPath is over the limit";
+  const folders = projectPath.split("/");
+  // A saved file has ".saved" behind its name, and reproduce makes the folders of projectPath.
+  if (folders.length > MAX_PROJECT_PARTS || folders.some((part) => Buffer.byteLength(part) > 249)) {
+    return "projectPath is over the limit";
+  }
+  return undefined;
+}
+
+function layOut({ receipt, files, source }: BundleContents): { receipt: Receipt; entries: BundleContents["files"] } {
+  const reserved = (path: string) => /^(receipt\.json$|links\.json$|source(\/|$))/.test(path);
+  const entries = files.map(({ path, bytes }) => {
+    if (!safe(path) || reserved(path)) throw new Error(`not a path of a bundle file: ${JSON.stringify(path)}`);
+    return { path, bytes };
+  });
+  if (source !== undefined) {
+    const links: Links = { schemaVersion: 1, links: source.links, unreadFiles: source.unreadFiles, unreadFolders: source.unreadFolders };
+    const problem = checkLinks(links);
+    if (problem !== null) throw new Error(problem);
+    entries.push({ path: "links.json", bytes: Buffer.from(`${JSON.stringify(links, null, 2)}\n`) });
+    const { projectPath } = receipt.inputs;
+    if (projectPath !== undefined && projectPath !== source.projectPath) throw new Error("projectPath is not the snapshot's");
+    const over = pathsProblem(source.projectPath, source.files.map(({ path }) => path), links);
+    if (over !== undefined) throw new BundleError("EVIDENCE_WRITE_FAILED", over);
+    for (const { path, bytes, sha256: recorded } of source.files) {
+      if (!safe(path)) throw new Error(`not a source path: ${JSON.stringify(path)}`);
+      if (sha256(bytes) !== recorded) throw new Error(`the snapshot's hash of ${path} is not the hash of its bytes`);
+      entries.push({ path: `source/${path}${SUFFIX}`, bytes });
+    }
+  }
+  checkSizes(entries.map(({ bytes }) => bytes.length), "EVIDENCE_WRITE_FAILED");
+  entries.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
+  const artifacts = entries.map(({ path, bytes }): Artifact => ({
+    relativePath: path,
+    sha256: sha256(bytes),
+    sizeBytes: bytes.length,
+    mediaType: path.endsWith(".json") ? "application/json" : "text/plain",
+  }));
+  const complete = { ...receipt, artifacts };
+  const problem = validateReceipt(complete);
+  if (problem !== null) throw new Error(`invalid receipt: ${problem}`);
+  return { receipt: complete, entries };
+}
+
+export async function writeBundle(out: string, contents: BundleContents): Promise<Receipt> {
+  const target = resolve(out);
+  // As with run(): after a signal nothing starts and the caller gets no answer, because the process is ending.
+  const never = () => new Promise<never>(() => {});
+  if (isInterrupted()) return never();
+  let done: Promise<Receipt> | undefined;
+  // The cleanup waits for the writer to stop, so that nothing is created after the folder is removed.
+  const release = onInterrupt(async () => {
+    await done?.catch(() => {});
+  });
+  const stopIfInterrupted = () => {
+    if (isInterrupted()) throw new Error("interrupted");
+  };
+  const refuseExisting = () => {
+    if (exists(target)) throw new BundleError("OUTPUT_EXISTS", `${target} exists`);
+  };
+
+  const write = async (): Promise<Receipt> => {
+    const { receipt, entries } = layOut(contents);
+    entries.push({ path: "receipt.json", bytes: Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`) });
+    checkSizes(entries.map(({ bytes }) => bytes.length), "EVIDENCE_WRITE_FAILED");
+    let staging: string | undefined;
+    try {
+      await mkdir(dirname(target), { recursive: true });
+      refuseExisting();
+      // Next to the target, so that the rename stays on one file system. mkdtemp makes it private.
+      staging = await mkdtemp(join(dirname(target), ".viper-ts-staging-"));
+      for (const { path, bytes } of entries) {
+        await mkdir(dirname(join(staging, path)), { recursive: true, mode: 0o700 });
+        await writeFile(join(staging, path), bytes, { flag: "wx", mode: 0o600 });
+        stopIfInterrupted();
+      }
+      // A signal that came with the last write is not delivered yet. Nothing asynchronous may follow up to the rename.
+      if (await interrupted()) throw new Error("interrupted");
+      // ponytail: rename replaces an empty folder made between these two lines; Node has no RENAME_NOREPLACE.
+      refuseExisting();
+      renameSync(staging, target);
+      return receipt;
+    } catch (error) {
+      if (staging !== undefined) await rm(staging, { recursive: true, force: true });
+      if (error instanceof BundleError) throw error;
+      throw new BundleError("EVIDENCE_WRITE_FAILED", (error as Error).message);
+    }
+  };
+
+  try {
+    done = write();
+    return await done;
+  } finally {
+    if (isInterrupted()) await never();
+    release();
+  }
+}
+
+// A name that is not UTF-8 would read like another one, and hide behind it.
+const names = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+function decodeName(name: Buffer): string {
+  try {
+    return names.decode(name);
+  } catch {
+    throw new BundleError("bundle", `a name that is not UTF-8: ${JSON.stringify(name.toString())}`);
+  }
+}
+
+// The size of every file below the folder. A link, a pipe or a device is refused and never followed,
+// and so is a folder without a file, which no artifact names.
+// A folder is read entry by entry, so that the listing stops at the limit however many names there are.
+export async function filesBelow(
+  folder: string, max = MAX_BUNDLE_FILES, prefix = "", found = new Map<string, number>(),
+): Promise<Map<string, number>> {
+  const folders: string[] = [];
+  // The type of opendir does not know the "buffer" encoding, which gives each name as bytes.
+  for await (const entry of await opendir(join(folder, prefix), { encoding: "buffer" as BufferEncoding })) {
+    const path = prefix + decodeName(entry.name as unknown as Buffer);
+    if (entry.isDirectory()) folders.push(path);
+    else if (entry.isFile()) found.set(path, (await lstat(join(folder, path))).size);
+    else throw new BundleError("bundle", `not a file or folder: ${path}`);
+    // Every folder holds a file.
+    if (found.size + folders.length > max) throw new BundleError("bundle", "the files are over the limit");
+  }
+  // After the folder is closed, so that a deep tree does not keep one open for each level.
+  for (const path of folders) {
+    const before = found.size;
+    await filesBelow(folder, max, `${path}/`, found);
+    if (found.size === before) throw new BundleError("bundle", `a folder without a file: ${path}`);
+  }
+  return found;
+}
+
+async function readSmall(path: string): Promise<Buffer> {
+  const stats = await lstat(path);
+  if (!stats.isFile() || stats.size > MAX_FILE_BYTES) throw new BundleError("bundle", `not a file within the size limit: ${path}`);
+  return readFile(path);
+}
+
+// On a disk a link and its target have the same contents. A forged bundle could show the proof of one
+// file as that of another, so all saved files with one real path must have the same bytes.
+async function checkRealPaths(links: Links["links"], files: Map<string, Buffer>): Promise<void> {
+  const absolute = (path: string) => (path === "." ? "/" : `/${path}`);
+  const real = linked(links.map(({ path, target }) => [absolute(path), absolute(target)] as const));
+  // A target is a real path, and a real path leads through no link.
+  for (const { target } of links) {
+    if (real(absolute(target)) !== absolute(target)) throw new BundleError("bundle", `a target that leads through a link: ${target}`);
+  }
+  const first = new Map<string, Buffer>();
+  let count = 0;
+  for (const [path, bytes] of files) {
+    // A signal is handled from the event loop.
+    if (++count % 1000 === 0) await turn();
+    const at = real(absolute(path));
+    const other = first.get(at);
+    if (other === undefined) first.set(at, bytes);
+    else if (!other.equals(bytes)) throw new BundleError("bundle", `not the bytes of the file that it links to: ${path}`);
+  }
+}
+
+// The bundle can come from another person: nothing in it is used before every path and hash is checked.
+export async function readBundle(folder: string): Promise<Bundle> {
+  try {
+    const found = await filesBelow(folder);
+    // Before any file is read. Each file's own limit is checked when it is read.
+    checkSizes([...found.values()].map((size) => Math.min(size, MAX_FILE_BYTES)), "bundle");
+    if (!found.delete("receipt.json")) throw new BundleError("bundle", "no receipt.json");
+    const receipt = await parseProjectJson<Receipt>(await readSmall(join(folder, "receipt.json")), {
+      maxBytes: MAX_FILE_BYTES,
+      validate: validateReceipt,
+    });
+    const bundle: Bundle = { receipt, files: new Map(), source: new Map() };
+    for (const { relativePath, sha256: hash, sizeBytes } of receipt.artifacts) {
+      if (!found.delete(relativePath)) throw new BundleError("bundle", `missing: ${relativePath}`);
+      const bytes = await readSmall(join(folder, relativePath));
+      if (bytes.length !== sizeBytes || sha256(bytes) !== hash) throw new BundleError("bundle", `changed: ${relativePath}`);
+      if (relativePath === "links.json") {
+        bundle.links = await parseProjectJson<Links>(bytes, { maxBytes: MAX_FILE_BYTES, validate: checkLinks });
+      } else if (relativePath.startsWith("source/")) {
+        const name = relativePath.slice("source/".length, -SUFFIX.length);
+        if (!safe(name)) throw new BundleError("bundle", `not a saved source file: ${relativePath}`);
+        bundle.source.set(name, bytes);
+      } else {
+        bundle.files.set(relativePath, bytes);
+      }
+    }
+    if (found.size > 0) throw new BundleError("bundle", `not listed in the receipt: ${[...found.keys()][0]}`);
+    const over = pathsProblem(receipt.inputs.projectPath, [...bundle.source.keys()],
+      bundle.links ?? { schemaVersion: 1, links: [], unreadFiles: [], unreadFolders: [] });
+    if (over !== undefined) throw new BundleError("bundle", over);
+    if (bundle.links) await checkRealPaths(bundle.links.links, bundle.source);
+    return bundle;
+  } catch (error) {
+    if (error instanceof BundleError) throw error;
+    throw new BundleError("bundle", (error as Error).message);
+  }
+}

@@ -1,0 +1,358 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { satisfies } from "../../src/evaluate.ts";
+import type { Outcome, RunnerError, RunnerRun } from "../../src/backend/runner.ts";
+import type { Value } from "../../src/evidence/receipt.ts";
+import type { BinaryOperator, Expression, FunctionIr, Statement, ValueType, Variable } from "../../src/lower/ir.ts";
+import { candidates, checkWitnesses, findInput, inputText, isTooLarge, readWitnesses, WitnessError } from "../../src/evidence/witness.ts";
+
+const span = { file: "src/f.ts", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
+const lit = (value: bigint | boolean): Expression => ({ kind: "literal", value, type: typeof value === "bigint" ? "bigint" : "boolean", span });
+const parameter = (index: number, type: ValueType = "bigint"): Variable => ({ kind: "parameter", index, name: `p${index}`, type });
+const read = (v: Variable): Expression => ({ kind: "variable", variable: v, type: v.type, span });
+const bin = (operator: BinaryOperator, left: Expression, right: Expression): Expression => ({
+  kind: "binary", operator, left, right, span, type: ["+", "-", "*", "/", "%"].includes(operator) ? "bigint" : "boolean",
+});
+const minus = (operand: Expression): Expression => ({ kind: "unary", operator: "-", operand, type: "bigint", span });
+const X = read(parameter(0));
+
+function func(types: ValueType[], extra: { requires?: Expression[]; ensures?: Expression[]; body?: Statement[] } = {}): FunctionIr {
+  const clauses = (list: string, expressions: Expression[] = []) =>
+    expressions.map((expression, i) => ({ id: `${list}[${i}]`, expression, span }));
+  return {
+    name: "f", span, parameters: types.map((type, i) => parameter(i, type)), locals: [], returnType: "bigint",
+    requires: clauses("requires", extra.requires), ensures: clauses("ensures", extra.ensures), body: extra.body ?? [],
+  };
+}
+
+const big = (value: bigint): Value => ({ type: "bigint", value: String(value) });
+const bool = (value: boolean): Value => ({ type: "boolean", value });
+const plain = (input: Value[]) => input.map((v) => (v.type === "bigint" ? BigInt(v.value) : v.value));
+const all = (fn: FunctionIr) => [...candidates(fn)].map(plain);
+
+const FIXED = [0n, 1n, -1n, 2n, -2n, 2n ** 31n, -(2n ** 31n), 2n ** 53n, -(2n ** 53n), 2n ** 64n, -(2n ** 64n)];
+
+test("one bigint parameter: the fixed values in their order", () => {
+  assert.deepEqual(all(func(["bigint"])), FIXED.map((v) => [v]));
+});
+
+test("literals come first: requires, ensures, body, each from left to right with its neighbours", () => {
+  const body: Statement[] = [
+    { kind: "assign", variable: { kind: "local", index: 1, name: "y", type: "bigint" }, value: lit(400n), span },
+    {
+      kind: "if", span, condition: bin(">", X, lit(500n)),
+      thenBody: [{ kind: "return", value: bin("-", X, lit(600n)), span }],
+      elseBody: [{ kind: "return", value: { kind: "conditional", condition: lit(true), whenTrue: lit(700n), whenFalse: lit(800n), type: "bigint", span }, span }],
+    },
+    { kind: "return", value: lit(900n), span },
+  ];
+  const fn = func(["bigint"], {
+    requires: [bin(">", bin("+", lit(100n), X), minus(lit(200n))), bin(">", X, lit(101n))],
+    // The minus of a subtraction does not belong to the literal; a repeated value is kept once.
+    ensures: [bin("===", minus(minus(lit(300n))), lit(2n))],
+    body,
+  });
+  const literals = [100n, 99n, 101n, -200n, -201n, -199n, 102n, -300n, -301n, -299n, 2n, 1n, 3n,
+    ...[400n, 500n, 600n, 700n, 800n, 900n].flatMap((n) => [n, n - 1n, n + 1n])];
+  // minus(minus(300)): the inner minus belongs to the literal, the outer one does not.
+  const got = all(fn).map(([v]) => v);
+  assert.deepEqual(got, [...literals, ...FIXED.filter((v) => !literals.includes(v))]);
+});
+
+test("a boolean parameter is true then false, and boolean literals add nothing", () => {
+  assert.deepEqual(all(func(["boolean", "boolean"], { requires: [lit(false)] })),
+    [[true, true], [true, false], [false, true], [false, false]]);
+  assert.deepEqual(all(func([])), [[]]);
+});
+
+test("combinations go by the sum of the positions, then by the first parameter's position", () => {
+  const types: ValueType[] = ["bigint", "boolean", "bigint"];
+  const lists = [FIXED, [true, false], FIXED];
+  const every: number[][] = [];
+  for (let a = 0; a < 11; a++) for (let b = 0; b < 2; b++) for (let c = 0; c < 11; c++) every.push([a, b, c]);
+  const sum = (p: number[]) => p[0]! + p[1]! + p[2]!;
+  every.sort((p, q) => sum(p) - sum(q) || p[0]! - q[0]! || p[1]! - q[1]! || p[2]! - q[2]!);
+  assert.deepEqual(all(func(types)), every.map((p) => p.map((position, i) => lists[i]![position])));
+});
+
+test("no more than 1,000 combinations, with eight parameters and with thousands", () => {
+  const eight = all(func(Array<ValueType>(8).fill("bigint")));
+  assert.equal(eight.length, 1000);
+  assert.equal(new Set(eight.map(String)).size, 1000);
+  assert.deepEqual(eight[0], Array(8).fill(0n));
+  assert.deepEqual(eight[1], [0n, 0n, 0n, 0n, 0n, 0n, 0n, 1n]);
+  assert.deepEqual(eight[8], [1n, 0n, 0n, 0n, 0n, 0n, 0n, 0n]);
+  assert.equal(all(func(Array<ValueType>(20_000).fill("boolean"))).length, 1000);
+});
+
+const MODEL = ["v0_x"];
+const error = (kind: string, value?: string): RunnerError => ({
+  kind, reason: null, member: "m_f", start: null, end: null, message: kind,
+  ...(value !== undefined && { counterexample: { v0_x: value } }),
+});
+
+// The stand-in runner: a chosen result for the precondition program.
+function runner(outcome: Outcome, errors: RunnerError[] = [], checkedMembers = ["m_f"]) {
+  const run: RunnerRun = {
+    outcome,
+    result: { schemaVersion: 1, outcome, siliconVersion: "1", options: [], checkedMembers, errors, elapsedMs: 1 },
+    resultBytes: null, failure: null, exitCode: 0, elapsedMs: 1, budget: 60, options: [], log: Buffer.alloc(0),
+  };
+  const program = { run, members: ["m_f"] };
+  const calls = { count: 0 };
+  return { calls, program, run: () => { calls.count += 1; return Promise.resolve(program); } };
+}
+
+const above = (n: bigint) => func(["bigint"], { requires: [bin(">", X, lit(n))] });
+// No candidate satisfies x * x === 1000000.
+const square = func(["bigint"], { requires: [bin("===", bin("*", X, X), bin("*", lit(31n), lit(37n)))] });
+
+test("a user witness comes first, and one that does not satisfy is skipped", async () => {
+  const none = runner("success");
+  const got = await findInput(above(5n), [[big(1n)], [big(77n)], [big(88n)]], MODEL, none.run);
+  assert.deepEqual(got, { nonVacuity: { method: "user", status: "witness_found", witness: [big(77n)], limitReached: false }, proveMain: true });
+  assert.equal(none.calls.count, 0);
+});
+
+test("otherwise the first candidate that satisfies the preconditions", async () => {
+  const none = runner("success");
+  const got = await findInput(above(5n), [[big(1n)]], MODEL, none.run);
+  assert.deepEqual(got, { nonVacuity: { method: "candidate", status: "witness_found", witness: [big(6n)], limitReached: false }, proveMain: true });
+  assert.equal(none.calls.count, 0);
+});
+
+test("Silicon's counterexamples count only when they satisfy the preconditions", async () => {
+  const silicon = runner("verification_failure", [
+    error("assert.failed", "5"), error("application.precondition"), error("assert.failed", "x@1"), error("assert.failed", "1000"),
+  ]);
+  const fn = func(["bigint"], { requires: [bin("===", bin("*", X, X), bin("*", lit(1000n), lit(1000n)))] });
+  const exact = func(["bigint"], { requires: [bin("===", X, bin("*", lit(1000n), lit(1000n)))] });
+  // The literal 1000 is a candidate that satisfies the first, so the program does not run.
+  assert.equal((await findInput(fn, [], MODEL, silicon.run)).nonVacuity.method, "candidate");
+  const hit = runner("verification_failure", [error("assert.failed", "5"), error("assert.failed", "1000000")]);
+  assert.deepEqual(await findInput(exact, [], MODEL, hit.run), {
+    nonVacuity: { method: "silicon", status: "witness_found", witness: [big(1_000_000n)], limitReached: false },
+    precondition: hit.program, proveMain: true,
+  });
+  assert.equal(hit.calls.count, 1);
+  assert.deepEqual(await findInput(exact, [], MODEL, silicon.run), {
+    nonVacuity: { method: "none", status: "unknown", limitReached: false }, precondition: silicon.program, proveMain: true,
+  });
+});
+
+test("only Silicon can say that no input exists", async () => {
+  const proved = runner("success");
+  assert.deepEqual(await findInput(square, [], MODEL, proved.run), {
+    nonVacuity: { method: "silicon", status: "impossible", limitReached: false }, precondition: proved.program, proveMain: false,
+  });
+  for (const outcome of ["timeout", "out_of_memory"] as const) {
+    const limited = runner(outcome);
+    assert.deepEqual(await findInput(square, [], MODEL, limited.run), {
+      nonVacuity: { method: "none", status: "unknown", limitReached: false }, precondition: limited.program, proveMain: true,
+    });
+  }
+});
+
+test("a tool error in the precondition program ends the target", async () => {
+  for (const broken of [runner("internal_error"), runner("input_error"), runner("success", [], []),
+    runner("verification_failure", [error("exceptional.error", "1000000")])]) {
+    assert.deepEqual(await findInput(square, [], MODEL, broken.run), {
+      nonVacuity: { method: "none", status: "unknown", limitReached: false }, precondition: broken.program, proveMain: false,
+    });
+  }
+});
+
+test("limitReached says that 1,000 candidates were tried", async () => {
+  const fn = func(Array<ValueType>(8).fill("bigint"), { requires: [lit(false)] });
+  const got = await findInput(fn, [], [], runner("timeout").run);
+  assert.equal(got.nonVacuity.limitReached, true);
+});
+
+const file = (targets: unknown, top: object = {}) => Buffer.from(JSON.stringify({ schemaVersion: 1, targets, ...top }));
+const CONTRACTS = [{ file: "src/a.ts", symbol: "f" }, { file: "src/a.ts", symbol: "g" }, { file: "src/b.ts", symbol: "f" }];
+const entry = (symbol: string, inputs: unknown[] = [], name = "src/a.ts") => ({ file: name, symbol, inputs });
+const refused = (reasonCode: string) => (e: unknown) => e instanceof WitnessError && e.reasonCode === reasonCode;
+
+test("the witness file gives each target its inputs, in contract order", async () => {
+  const got = await readWitnesses(file([entry("f", [[big(-7n)]], "src/b.ts"), entry("g", [[bool(true), big(0n)], []])]), CONTRACTS);
+  assert.deepEqual(got, [[], [[bool(true), big(0n)], []], [[big(-7n)]]]);
+  assert.deepEqual(await readWitnesses(file([]), CONTRACTS), [[], [], []]);
+});
+
+test("a witness file that breaks its format is refused", async () => {
+  const bad = [
+    Buffer.from("{"), Buffer.from('{"schemaVersion":1,"targets":[],"targets":[]}'), Buffer.from('\uFEFF{"schemaVersion":1,"targets":[]}'),
+    Buffer.from([0x22, 0xff, 0x22]), file([], { schemaVersion: 2 }), file([], { other: 1 }), file(undefined),
+    file([{ file: "src/a.ts", symbol: "f" }]), file([{ ...entry("f"), other: 1 }]), file([entry("f", [], "./src/a.ts")]),
+    file([entry("h")]), file([entry("f", [], "src/c.ts")]), file([entry("f"), entry("f")]),
+    file([entry("f", [{}])]), file([entry("f", [[5]])]), file([entry("f", [[{ type: "number", value: "1" }]])]),
+    ...["1.0", "-0", "007", "0x1", "", " 1"].map((value) => file([entry("f", [[{ type: "bigint", value }]])])),
+    file([entry("f", [[{ type: "bigint", value: 1 }]])]), file([entry("f", [[{ type: "boolean", value: "true" }]])]),
+    file([entry("f", [[{ type: "bigint", value: "1", other: 1 }]])]),
+  ];
+  for (const [i, bytes] of bad.entries()) {
+    await assert.rejects(readWitnesses(bytes, CONTRACTS), refused("INVALID_WITNESS_FILE"), `case ${i}`);
+  }
+  await assert.rejects(readWitnesses(Buffer.alloc((1 << 20) + 1, " "), CONTRACTS), refused("INPUT_TOO_LARGE"));
+});
+
+test("values are checked against the parameters of one target", () => {
+  const types = [parameter(0), parameter(1, "boolean")];
+  assert.equal(checkWitnesses([], types), null);
+  assert.equal(checkWitnesses([[big(1n), bool(true)], [big(2n), bool(false)]], types), null);
+  assert.match(checkWitnesses([[big(1n)]], types)!, /inputs\[0\]/);
+  assert.match(checkWitnesses([[big(1n), bool(true), bool(true)]], types)!, /inputs\[0\]/);
+  assert.match(checkWitnesses([[big(1n), bool(true)], [bool(true), bool(true)]], types)!, /inputs\[1\]/);
+});
+
+// A signal handler runs from the event loop, as an immediate does: the search must let both run.
+test("the search gives control back to the event loop", async () => {
+  for (const users of [[], [[big(1n)], [big(2n)]]]) {
+    let handled = false;
+    setImmediate(() => { handled = true; });
+    let seen: boolean | undefined;
+    const fn = users.length ? above(1n) : square;
+    const got = await findInput(fn, users, MODEL, () => { seen = handled; return runner("success").run(); });
+    assert.equal(seen ?? handled, true, got.nonVacuity.method);
+  }
+});
+
+test("each value is converted from its text once", () => {
+  let reads = 0;
+  const value: Value = { type: "bigint", get value() { reads += 1; return "5"; } };
+  for (let i = 0; i < 3; i++) assert.equal(satisfies(above(1n).requires, [value]), true);
+  assert.equal(reads, 1);
+});
+
+test("a counterexample gives each parameter its own value", async () => {
+  const million = bin("*", lit(1000n), lit(1000n));
+  const fn = func(["bigint", "bigint"], {
+    requires: [bin("===", X, million), bin("===", read(parameter(1)), bin("+", million, lit(5n)))],
+  });
+  const silicon = runner("verification_failure", [{ ...error("assert.failed"), counterexample: { v0_x: "1000000", v1_y: "1000005" } }]);
+  const got = await findInput(fn, [], ["v0_x", "v1_y"], silicon.run);
+  assert.deepEqual(got.nonVacuity.witness, [big(1_000_000n), big(1_000_005n)]);
+});
+
+test("limitReached is true when the 1,000th candidate is the first that fits", async () => {
+  // Ten booleans have 1,024 inputs, in the order of the sum of their positions.
+  const every = Array.from({ length: 1024 }, (_, n) => Array.from({ length: 10 }, (_, i) => (n >> (9 - i)) & 1));
+  const sum = (p: number[]) => p.reduce((a, b) => a + b);
+  every.sort((p, q) => sum(p) - sum(q) || p.join("").localeCompare(q.join("")));
+  const types = Array<ValueType>(10).fill("boolean");
+  for (const [index, limitReached] of [[998, false], [999, true]] as const) {
+    const wanted = every[index]!.map((position) => position === 0);
+    const requires = wanted.map((value, i) => bin("===", read(parameter(i, "boolean")), lit(value)));
+    const got = await findInput(func(types, { requires }), [], [], runner("success").run);
+    assert.deepEqual(got.nonVacuity, { method: "candidate", status: "witness_found", witness: wanted.map(bool), limitReached });
+  }
+});
+
+test("one parameter with more than 1,000 values has 1,000 candidates", () => {
+  const body: Statement[] = Array.from({ length: 400 }, (_, i) => ({ kind: "return", value: lit(BigInt(10 * i + 100)), span }));
+  const got = all(func(["bigint"], { body }));
+  assert.equal(got.length, 1000);
+  assert.deepEqual(got[999], [3430n]);
+});
+
+test("the literals of a condition come before those of the branches", () => {
+  const value: Expression = { kind: "conditional", condition: bin(">", X, lit(41n)), whenTrue: lit(51n), whenFalse: lit(61n), type: "bigint", span };
+  const got = all(func(["bigint"], { body: [{ kind: "return", value, span }] }));
+  assert.deepEqual(got.slice(0, 9).map(([v]) => v), [41n, 40n, 42n, 51n, 50n, 52n, 61n, 60n, 62n]);
+});
+
+test("a witness file of exactly 1 MiB is read", async () => {
+  const bytes = Buffer.alloc(1 << 20, " ");
+  file([]).copy(bytes);
+  assert.deepEqual(await readWitnesses(bytes, CONTRACTS), [[], [], []]);
+});
+
+test("a witness file names a target as contracts.json does", () => {
+  const rules = (name: string) => {
+    const schema = JSON.parse(readFileSync(new URL(`../../schemas/${name}.schema.json`, import.meta.url), "utf8"));
+    const { file, symbol } = schema.properties.targets.items.properties;
+    return { file, symbol };
+  };
+  assert.deepEqual(rules("witnesses"), rules("contracts"));
+});
+
+// Counts the turns of the event loop from now until stop().
+function turns() {
+  let count = 0;
+  let next = setImmediate(function tick() {
+    count += 1;
+    next = setImmediate(tick);
+  });
+  return { get count() { return count; }, stop: () => clearImmediate(next) };
+}
+
+test("the event loop gets a turn before each input and between the clauses of one", async () => {
+  const many: Expression[] = [...Array<Expression>(20).fill(lit(true)), lit(false)];
+  for (const [fn, least] of [[square, [...candidates(square)].length], [func([], { requires: many }), 21]] as const) {
+    const counted = turns();
+    let seen = 0;
+    await findInput(fn, [], MODEL, () => { seen = counted.count; return runner("success").run(); });
+    counted.stop();
+    assert.ok(seen >= least, `${seen} turns, expected ${least}`);
+  }
+});
+
+test("a number in the witness file has at most 10,000 characters, with its sign", async () => {
+  const of = (value: string) => file([entry("f", [[{ type: "bigint", value }]])]);
+  for (const value of ["9".repeat(10_000), `-${"9".repeat(9_999)}`]) {
+    assert.equal((await readWitnesses(of(value), CONTRACTS))[0]!.length, 1);
+  }
+  for (const value of ["9".repeat(10_001), `-${"9".repeat(10_000)}`]) {
+    await assert.rejects(readWitnesses(of(value), CONTRACTS), refused("INVALID_WITNESS_FILE"));
+  }
+});
+
+// Design "Limits": 128 KiB for one input, where each value counts its text and 100 bytes.
+const ONE = 128 * 1024;
+const nines = (size: number): Value => ({ type: "bigint", value: "9".repeat(size - 100) });
+
+test("an input of the witness file that is longer than the limit is refused", () => {
+  const two = [{ name: "a", type: "bigint" as const }, { name: "b", type: "bigint" as const }];
+  assert.equal(checkWitnesses([[nines(ONE)]], [two[0]!]), null);
+  assert.match(checkWitnesses([[big(1n)], [nines(ONE + 1)]], [two[0]!])!, /inputs\[1\] is longer than 128 KiB/);
+  assert.equal(checkWitnesses([[nines(ONE / 2), nines(ONE / 2)]], two), null);
+  assert.match(checkWitnesses([[nines(ONE / 2), nines(ONE / 2 + 1)]], two)!, /128 KiB/);
+});
+
+test("a generated input that is longer than the limit is skipped", async () => {
+  for (const [size, fits] of [[ONE, true], [ONE + 1, false]] as const) {
+    const literal = 5n * 10n ** BigInt(size - 101);
+    const fn = func(["bigint"], { body: [{ kind: "return", value: lit(literal), span }] });
+    const got = await findInput(fn, [], MODEL, runner("success").run);
+    assert.deepEqual(got.nonVacuity.witness, [big(fits ? literal : 0n)]);
+  }
+});
+
+test("an input from Silicon that is longer than the limit cannot be used", async () => {
+  for (const [size, status] of [[ONE, "witness_found"], [ONE + 1, "unknown"]] as const) {
+    // No candidate is the product of the two literals.
+    const digits = size - 101;
+    const left = 10n ** BigInt(digits >> 1);
+    const right = 10n ** BigInt(digits - (digits >> 1));
+    const silicon = runner("verification_failure", [error("assert.failed", String(left * right))]);
+    const got = await findInput(func(["bigint"], { requires: [bin("===", X, bin("*", lit(left), lit(right)))] }), [], MODEL, silicon.run);
+    assert.equal(got.nonVacuity.status, status);
+    assert.equal(got.proveMain, true);
+  }
+});
+
+test("the inputs of 100 targets, each of the worst size, stay under the limit of one bundle file", () => {
+  // The values that take the most room in the receipt for what they count, as many as one input may have.
+  for (const value of [big(0n), bool(false), nines(ONE)]) {
+    const count = Math.floor(ONE / inputText([value]));
+    assert.equal(isTooLarge(Array(count).fill(value)), false);
+    assert.equal(isTooLarge(Array(count + 1).fill(value)), true);
+    const witness = Array<Value>(count).fill(value);
+    // A receipt keeps the input of the search, the input of replay and the value that replay returned, of at
+    // most 128 KiB, written as verify writes it.
+    const replay = { witness, concreteOutcome: { returned: { type: "bigint", value: "9".repeat(ONE) } } };
+    const bytes = Buffer.byteLength(JSON.stringify({ targets: [{ nonVacuity: { witness }, replay }] }, null, 2));
+    assert.ok(100 * bytes < 64 * 1024 * 1024, `${value.type}: ${100 * bytes}`);
+  }
+});

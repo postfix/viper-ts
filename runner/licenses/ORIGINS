@@ -1,0 +1,25 @@
+# Where each text in this folder was taken from, unchanged.
+Apache-2.0.txt                        https://www.apache.org/licenses/LICENSE-2.0.txt
+EPL-1.0.txt                           https://www.eclipse.org/org/documents/epl-1.0/EPL-1.0.txt
+EPL-2.0.txt                           https://raw.githubusercontent.com/jgrapht/jgrapht/jgrapht-1.5.0/license-EPL.txt
+LGPL-2.1.txt                          https://raw.githubusercontent.com/jgrapht/jgrapht/jgrapht-1.5.0/license-LGPL.txt
+CC-BY-2.5.txt                         https://raw.githubusercontent.com/spdx/license-list-data/main/text/CC-BY-2.5.txt
+jsr305-jcip-NOTICE.txt                header of javax/annotation/concurrent/GuardedBy.java in the jsr305 sources JAR
+logback-LICENSE.txt                   https://raw.githubusercontent.com/qos-ch/logback/v_1.2.3/LICENSE.txt
+slf4j-LICENSE.txt                     https://raw.githubusercontent.com/qos-ch/slf4j/v_1.7.30/LICENSE.txt
+z3-LICENSE.txt                        https://raw.githubusercontent.com/Z3Prover/z3/z3-4.16.0/LICENSE.txt
+fastparse-LICENSE.txt                 https://raw.githubusercontent.com/com-lihaoyi/fastparse/master/LICENSE (the 2.2.2 tag has no license file)
+sourcecode-LICENSE.txt                https://raw.githubusercontent.com/com-lihaoyi/sourcecode/master/LICENSE (the 0.1.7 tag has no license file)
+geny-LICENSE.txt                      https://raw.githubusercontent.com/com-lihaoyi/geny/0.5.1/LICENSE
+requests-LICENSE.txt                  https://raw.githubusercontent.com/com-lihaoyi/requests-scala/0.3.0/LICENSE
+upickle-LICENSE.txt                   https://raw.githubusercontent.com/com-lihaoyi/upickle/1.0.0/LICENSE
+jawn-README.md                        https://raw.githubusercontent.com/typelevel/jawn/v0.14.3/README.md (ujson's parser comes from Jawn)
+scallop-LICENSE.txt                   https://raw.githubusercontent.com/scallop/scallop/v4.0.4/license.txt
+checker-framework-LICENSE.txt         https://raw.githubusercontent.com/typetools/checker-framework/checker-framework-2.11.1/LICENSE.txt
+scala-LICENSE.txt, scala-NOTICE.txt   LICENSE and NOTICE in scala-library-2.13.18.jar
+scala-doc-LICENSE.md                  https://raw.githubusercontent.com/scala/scala/v2.13.18/doc/LICENSE.md
+commons-io-NOTICE.txt                 META-INF/NOTICE.txt in commons-io-2.8.0.jar
+commons-pool2-NOTICE.txt              META-INF/NOTICE.txt in commons-pool2-2.9.0.jar
+scala-parser-combinators-NOTICE.txt   https://raw.githubusercontent.com/scala/scala-parser-combinators/v1.1.2/NOTICE
+scala-collection-compat-NOTICE.txt    https://raw.githubusercontent.com/scala/scala-collection-compat/v2.1.4/NOTICE
+scalatest-NOTICE.txt                  https://raw.githubusercontent.com/scalatest/scalatest/release-3.1.2/NOTICE

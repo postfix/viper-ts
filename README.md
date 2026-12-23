@@ -5,7 +5,7 @@ Viper-ts is a prototype verifier for TypeScript programs, based on the Viper ver
 
 Viper-TS is designed to make formal verification practical for ordinary TypeScript functions. It translates a supported subset of TypeScript into the [Viper](https://www.pm.inf.ethz.ch/research/viper.html) intermediate verification language, then uses [Silicon](https://github.com/viperproject/silicon) and Z3 to check preconditions, postconditions, loop invariants, and heap effects against the actual source implementation.
 
-> **Project status: specification and source-audit stage.** The CLI and capabilities shown below describe the intended interface. Native TypeScript 7.1 and selected Gobra components have been reviewed as implementation foundations; no working release or qualified proof backend is claimed yet. See [SPEC.md](SPEC.md) for the implementation requirements and release gates.
+> **Project status: specification and source-audit stage.** Apart from "Setup and use", the capabilities shown below describe the intended design; [doc/support.md](doc/support.md) says what M1 supports. Native TypeScript 7.1 and selected Gobra components have been reviewed as implementation foundations; no working release or qualified proof backend is claimed yet. See [doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) for the implementation requirements and release gates.
 
 ## Why Viper-TS?
 
@@ -16,7 +16,7 @@ Viper-TS aims to close that gap without building a new solver or verification en
 ## Built on existing verification infrastructure
 
 - **Native TypeScript 7.1** — uses its public compiler API for syntax trees, types, symbols, project resolution and frozen filesystem snapshots. The compiler is written in Go, but the verified source continues to follow JavaScript semantics. No legacy TS6 parser fallback or custom TypeScript parser.
-- **[Gobra](https://github.com/viperproject/gobra)** — the established Scala-based verifier for Go supplies inspected implementations for the direct Silicon invocation, typed error dispatch, signed integer helper and a later shared-array location encoding. The plan is to adapt these small components with attribution and qualify them independently, not fork Gobra or translate TypeScript into Go. Gobra's float, string and Go-specific struct/slice encodings cannot be used unchanged for JavaScript.
+- **[Gobra](https://github.com/viperproject/gobra)** — the established Scala-based verifier for Go supplies inspected implementations for the direct Silicon invocation, signed integer helper and a later shared-array location encoding. The plan is to adapt these small components with attribution and qualify them independently, not fork Gobra or translate TypeScript into Go. Gobra's float, string and Go-specific struct/slice encodings cannot be used unchanged for JavaScript.
 - **Viper / Silicon / Z3** — upstream verification language, symbolic execution and solver; native binary64 interpretation for selected numeric operations.
 
 ## Example
@@ -53,14 +53,30 @@ And supply a contract in `contracts.json`:
 
 The verifier should establish that for every admitted BigInt input, if the function returns normally, its result is nonnegative and equals either the original value or its negation. It must also check supported runtime safety obligations. Unlike bounded tests, the intended proof is not limited to a sampled set of input values.
 
-The planned CLI (not yet available):
+## Setup and use
 
-```sh
-viper-ts check-env --json
-viper-ts verify --project ./tsconfig.json --contracts ./contracts.json \
-  --out ./verification/run --timeout-ms 60000
-viper-ts reproduce --bundle ./verification/run
-```
+The commands are part of milestone M1. What they support is described in [doc/support.md](doc/support.md).
+
+1. Install the pinned tools, build Viper-TS and the runner JAR, pull the replay image and write the host configuration, as [doc/toolchain.md](doc/toolchain.md) describes.
+2. The runner JAR is not published, so `toolchain.lock.json` has no entry for it. Without one, every run ends with `TOOL_MISSING`. For a JAR that you built, add its hash, in the Viper-TS folder:
+
+   ```sh
+   jq --arg sha "$(sha256sum "$PREFIX/viper-ts-runner.jar" | cut -d' ' -f1)" \
+     '.tools.runner = {version: "local", sha256: $sha, url: "https://localhost/not-published"}' \
+     toolchain.lock.json > lock.tmp && mv lock.tmp toolchain.lock.json
+   ```
+
+   The address is required by the file format and is not fetched. Do not commit this change.
+3. Run the tool from your project folder, with the pinned Node. `VIPER_TS` is the folder where you built it:
+
+   ```sh
+   node "$VIPER_TS/dist/cli.js" check-env
+   node "$VIPER_TS/dist/cli.js" verify --project ./tsconfig.json --contracts ./contracts.json \
+     --out ./verification/run --timeout-ms 60000
+   node "$VIPER_TS/dist/cli.js" reproduce --bundle ./verification/run
+   ```
+
+   Where this README and doc/support.md write `viper-ts`, they mean `node "$VIPER_TS/dist/cli.js"`.
 
 The result bundle will contain a generated Viper program, original-source mappings, verification obligations and decisions, recorded assumptions, toolchain identities, and a reproducible JSON receipt. When a counterexample can be concretely replayed, it will also contain the witness and observed violation.
 
@@ -109,7 +125,7 @@ Proofs have explicit runtime input domains, environmental assumptions, and effec
 
 ## Roadmap
 
-- [ ] Pin and qualify the native TypeScript 7.1 API, Silver, Silicon, Z3 and the small adapted Gobra runner/error dispatch.
+- [ ] Pin and qualify the native TypeScript 7.1 API, Silver, Silicon, Z3 and the small adapted Gobra runner.
 - [ ] Implement deterministic Boolean/BigInt lowering, qualified Gobra-derived signed division/remainder, contracts and source mapping.
 - [ ] Qualify native binary64 arithmetic/comparison against JavaScript behavior; no uninterpreted float approximation.
 - [ ] Implement reference-identity heap records, aliasing and permission/effect checking.
@@ -119,7 +135,7 @@ Proofs have explicit runtime input domains, environmental assumptions, and effec
 
 ## Development specification
 
-[SPEC.md](SPEC.md) defines the supported language, contract format, semantics, trust boundaries, receipt format, milestone tests and release acceptance gates. Section 3.1 contains the commit-pinned Gobra source audit, reuse/rejection decisions and initial upstream regression ports. Toolchain versions and installation commands will be published when a real supported configuration has been qualified. Repository ownership and licensing, including notices for adapted code, are to be reviewed before the initial public release.
+[doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) defines the supported language, contract format, semantics, trust boundaries, receipt format, milestone tests and release acceptance gates. The [Gobra audit](doc/gobra-audit.md) records, for a pinned Gobra commit, what is reused and what is rejected. [doc/toolchain.md](doc/toolchain.md) gives the toolchain versions and installation commands; this configuration is not qualified yet. Repository ownership and licensing, including notices for adapted code, are to be reviewed before the initial public release.
 
 ## Related projects
 

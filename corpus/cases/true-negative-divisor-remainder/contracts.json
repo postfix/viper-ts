@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "mod3",
+      "requires": [],
+      "ensures": [
+        "a < 0n || (result >= 0n && result < 3n)",
+        "a > 0n || (result <= 0n && result > -3n)"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

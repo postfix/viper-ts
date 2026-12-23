@@ -1,0 +1,140 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "targets/<n>/obligations.json. The definitions are those of receipt.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "obligations"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "obligations": { "type": "array", "items": { "$ref": "#/definitions/obligation" } }
+  },
+  "definitions": {
+    "path": {
+      "type": "string",
+      "pattern": "^(?![\\s\\S]*(^|/)\\.{0,2}(/|$))[^\\u0000\\n]*$"
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "line": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "sourcePosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "startByte",
+        "endByte",
+        "startUtf16",
+        "endUtf16"
+      ],
+      "properties": {
+        "file": {
+          "$ref": "#/definitions/path"
+        },
+        "startByte": {
+          "$ref": "#/definitions/offset"
+        },
+        "endByte": {
+          "$ref": "#/definitions/offset"
+        },
+        "startUtf16": {
+          "$ref": "#/definitions/offset"
+        },
+        "endUtf16": {
+          "$ref": "#/definitions/offset"
+        }
+      }
+    },
+    "viperPosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "startLine",
+        "startColumn",
+        "endLine",
+        "endColumn"
+      ],
+      "properties": {
+        "startLine": {
+          "$ref": "#/definitions/line"
+        },
+        "startColumn": {
+          "$ref": "#/definitions/line"
+        },
+        "endLine": {
+          "$ref": "#/definitions/line"
+        },
+        "endColumn": {
+          "$ref": "#/definitions/line"
+        }
+      }
+    },
+    "obligation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "sourceSpan",
+        "viperSpan",
+        "state"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "postcondition",
+            "source_division",
+            "contract_division"
+          ]
+        },
+        "clauseId": {
+          "type": "string"
+        },
+        "sourceSpan": {
+          "$ref": "#/definitions/sourcePosition"
+        },
+        "viperSpan": {
+          "$ref": "#/definitions/viperPosition"
+        },
+        "state": {
+          "enum": [
+            "PROVED",
+            "REJECTED",
+            "UNKNOWN",
+            "NOT_RUN"
+          ]
+        }
+      },
+      "if": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "const": "source_division"
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "not": {
+          "type": "object",
+          "required": [
+            "clauseId"
+          ]
+        }
+      },
+      "else": {
+        "type": "object",
+        "required": [
+          "clauseId"
+        ]
+      }
+    }
+  }
+}

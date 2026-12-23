@@ -1,0 +1,170 @@
+// Runs every corpus case with the real tools. The first tests check the harness itself
+// with a stand-in command, so that a wrong result cannot pass unseen.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { loadSchema, parseJson } from "../../src/json.ts";
+import { checkManifest, createWorkspace, runCase, viperTs, type CorpusCase, type Manifest, type Rule } from "./harness.ts";
+
+const root = fileURLToPath(new URL("../..", import.meta.url));
+const read = (path: string) => readFileSync(join(root, path));
+const manifest = parseJson<Manifest>(read("corpus/manifest.json"), { maxBytes: 1 << 20, validate: loadSchema("corpus") });
+const rules: Rule[] = JSON.parse(read("semantics/rules.json").toString()).rules;
+const folders = readdirSync(join(root, "corpus/cases"));
+const workspace = createWorkspace(root);
+// VIPER_TS_CORPUS_KEEP keeps the copied cases and their bundles, to look into a difference.
+after(() => {
+  if (!process.env.VIPER_TS_CORPUS_KEEP) workspace.remove();
+});
+
+// Starting a process takes long on a busy machine.
+const LIMIT = { timeout: 300_000 };
+const byId = (id: string) => manifest.cases.find((c) => c.id === id)!;
+
+interface Answer {
+  output: { status: string; reasonCode: string | null; targets: object[] };
+  exit: number;
+  features?: string[];
+  kind?: string;
+  reproduce?: string;
+}
+
+// What a correct command would answer for a case.
+function correct(c: CorpusCase): Answer {
+  const { status, reasonCode, targets } = c.expected;
+  const exit = status === "PROVED" ? 0 : status === "VIOLATION" || status === "NOT_PROVED" ? 1 : status === "TOOL_ERROR" ? 3 : 2;
+  return { output: { status, reasonCode, targets: targets.map((t) => ({ file: "src.ts", ...t })) }, exit, features: c.rules };
+}
+
+// A command that gives the same answer whatever it is asked.
+function standIn(t: TestContext, answer: Answer): string[] {
+  const dir = mkdtempSync(join(tmpdir(), "viper-ts-stand-in-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "stand-in.mjs"), `
+import { mkdirSync, writeFileSync } from "node:fs";
+const answer = ${JSON.stringify(answer)};
+const [command, ...args] = process.argv.slice(2);
+if (command === "reproduce") {
+  const result = answer.reproduce ?? "match";
+  console.log(JSON.stringify({ result, differences: [] }));
+  process.exitCode = result === "match" ? 0 : 1;
+} else {
+  const out = args[args.indexOf("--out") + 1];
+  mkdirSync(out);
+  const claim = { features: answer.features, kind: answer.kind ?? "functional" };
+  const targets = answer.output.targets.map(({ file, symbol, status, reasonCode }) =>
+    ({ target: { relativePath: file, symbol }, status, reasonCode, claim }));
+  writeFileSync(out + "/receipt.json", JSON.stringify({ status: answer.output.status, reasonCode: answer.output.reasonCode, targets }));
+  console.log(JSON.stringify({ ...answer.output, diagnostics: [], receipt: out + "/receipt.json" }));
+  process.exitCode = answer.exit;
+}
+`);
+  return [process.execPath, join(dir, "stand-in.mjs")];
+}
+
+const judge = (t: TestContext, c: CorpusCase, answer: Answer) => runCase(c, workspace, standIn(t, answer));
+
+function withTarget(answer: Answer, change: object): Answer {
+  const [first, ...rest] = answer.output.targets;
+  return { ...answer, output: { ...answer.output, targets: [{ ...first, ...change }, ...rest] } };
+}
+
+describe("harness", { concurrency: true }, () => {
+  test("runs the program with a lock file that names the configured runner", LIMIT, (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "viper-ts-config-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "viper-ts"));
+    const jar = join(dir, "runner.jar");
+    writeFileSync(jar, "runner");
+    const config = { schemaVersion: 1, javaPath: "/j/bin/java", runnerJarPath: jar, z3Path: "/z" };
+    writeFileSync(join(dir, "viper-ts/config.json"), JSON.stringify(config));
+    const [, cli] = viperTs(workspace, { XDG_CONFIG_HOME: dir });
+    const lock = JSON.parse(readFileSync(join(cli, "../../toolchain.lock.json"), "utf8"));
+    const published = JSON.parse(read("toolchain.lock.json").toString()).tools.runner;
+    assert.equal(lock.tools.runner.sha256, published?.sha256 ?? createHash("sha256").update("runner").digest("hex"));
+    assert.ok(existsSync(cli));
+  });
+
+  test("accepts the expected answer", LIMIT, async (t) => {
+    for (const id of ["true-abs", "false-abs-positive", "reject-compiler-version", "mixed-targets", "reject-duplicate-key"]) {
+      assert.deepEqual(await judge(t, byId(id), correct(byId(id))), [], id);
+    }
+  });
+
+  test("refuses a wrong status, reason and exit code, and says what was expected and what came", LIMIT, async (t) => {
+    const c = byId("false-abs-positive");
+    const good = correct(c);
+    const status = await judge(t, c, withTarget(good, { status: "NOT_PROVED" }));
+    assert.match(status.join("\n"), /expected.*VIOLATION.*got.*NOT_PROVED/s);
+    const reason = await judge(t, c, withTarget(good, { reasonCode: "RUNTIME_ERROR" }));
+    assert.match(reason.join("\n"), /expected.*POSTCONDITION_VIOLATED.*got.*RUNTIME_ERROR/s);
+    assert.match((await judge(t, c, { ...good, exit: 0 })).join("\n"), /exit code/);
+    assert.match((await judge(t, c, { ...good, output: { ...good.output, targets: [] } })).join("\n"), /expected.*got/s);
+  });
+
+  test("refuses a claim without the rules of the case", LIMIT, async (t) => {
+    const c = byId("true-abs");
+    const problems = await judge(t, c, { ...correct(c), features: c.rules.filter((rule) => rule !== "negate") });
+    assert.match(problems.join("\n"), /features.*negate/s);
+    const safety = byId("true-safety-only");
+    assert.match((await judge(t, safety, correct(safety))).join("\n"), /safety-only/);
+    assert.deepEqual(await judge(t, safety, { ...correct(safety), kind: "safety-only" }), []);
+  });
+
+  test("refuses a bundle that does not reproduce", LIMIT, async (t) => {
+    const c = byId("true-abs");
+    assert.match((await judge(t, c, { ...correct(c), reproduce: "mismatch" })).join("\n"), /reproduce.*mismatch/s);
+  });
+
+  test("reports a PROVED for a false or rejected case as a false proof", LIMIT, async (t) => {
+    const proved = { status: "PROVED", reasonCode: null };
+    for (const id of ["false-abs-positive", "reject-loop", "reject-duplicate-key"]) {
+      const good = correct(byId(id));
+      const answer = { output: { ...proved, targets: [{ file: "src.ts", symbol: "abs", ...proved }] }, exit: 0, features: good.features };
+      assert.match((await judge(t, byId(id), answer))[0], /^FALSE PROOF/, id);
+    }
+    // Only the target, not the run.
+    const c = byId("false-abs-positive");
+    assert.match((await judge(t, c, withTarget(correct(c), proved)))[0], /^FALSE PROOF/);
+    const mixed = byId("mixed-targets");
+    const answer = correct(mixed);
+    answer.output.targets[1] = { file: "src.ts", symbol: "countDown", ...proved };
+    assert.match((await judge(t, mixed, answer))[0], /^FALSE PROOF/);
+  });
+
+  test("refuses a manifest with a missing case or a case that does not use its rule", () => {
+    const without = { ...manifest, cases: manifest.cases.filter((c) => c.id !== "false-early-return") };
+    assert.match(checkManifest(without, rules, folders).join("\n"), /false-early-return/);
+    const unused = { ...manifest, cases: manifest.cases.map((c) => (c.id === "true-sign" ? { ...c, rules: [] } : c)) };
+    assert.match(checkManifest(unused, rules, folders).join("\n"), /true-sign.*return/);
+    const proved = { ...manifest, cases: manifest.cases.map((c) => (c.id === "false-subtract" ? { ...c, expected: byId("true-abs").expected } : c)) };
+    assert.match(checkManifest(proved, rules, folders).join("\n"), /false-subtract.*PROVED/);
+  });
+});
+
+test("the manifest has every case, and each rule has its cases", () => {
+  assert.deepEqual(checkManifest(manifest, rules, folders), []);
+});
+
+// Two cases at a time, so that at most two provers run.
+// Its own limit, so that a --test-timeout for single tests does not cancel the whole group.
+describe("corpus", { concurrency: 2, timeout: 86_400_000 }, () => {
+  let command: string[];
+  before(() => {
+    command = viperTs(workspace, { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME });
+  });
+  for (const c of manifest.cases) {
+    // A proof may take its whole time limit, and then a second time in reproduce.
+    test(c.id, { timeout: 3_600_000 }, async (t) => {
+      const start = Date.now();
+      const problems = await runCase(c, workspace, command, t.signal);
+      // Printed at once: a false proof must not wait for the end of the run.
+      console.log(`${c.id} ${Math.round((Date.now() - start) / 1000)}s ${problems[0]?.split("\n")[0] ?? "as expected"}`);
+      if (problems.length > 0) assert.fail(problems.join("\n"));
+    });
+  }
+});

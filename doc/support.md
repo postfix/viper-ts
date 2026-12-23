@@ -1,0 +1,230 @@
+# What Viper-TS supports
+
+Viper-TS checks that a TypeScript function meets a contract that you write. It proves the contract for every input of the declared types, not for samples. In this version (M1) functions work only with `bigint` and `boolean`.
+
+To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
+
+## Example
+
+`src/abs.ts`:
+
+```ts
+export function abs(x: bigint): bigint {
+  return x < 0n ? -x : x;
+}
+```
+
+`contracts.json`, next to `tsconfig.json`:
+
+```json
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src/abs.ts",
+      "symbol": "abs",
+      "requires": [],
+      "ensures": ["result >= 0n", "result === x || result === -x"],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}
+```
+
+`tsconfig.json`:
+
+```json
+{"compilerOptions":{"strict":true,"target":"es2022","module":"es2022"},"include":["src"]}
+```
+
+The project must have TypeScript 7.1.2 installed. Then run this in the project folder:
+
+```sh
+viper-ts verify --project ./tsconfig.json --contracts ./contracts.json --out ./verification/run
+```
+
+It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes a folder of evidence, called the bundle. If the function is `return x;`, the result is `VIOLATION`, and the receipt (`receipt.json` in the bundle) holds an input that breaks the contract: `x = -1`.
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `check-env` | Says whether the tools are installed and match the pinned versions. |
+| `verify --project <tsconfig.json> --contracts <file> --out <folder>` | Checks the targets. Optional: `--witnesses <file>`, `--timeout-ms <n>`. `--out` must not exist yet. |
+| `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), `mismatch` (1) or `undecided` (2: neither confirmed nor refuted). |
+
+### Checking someone else's result
+
+`reproduce` proves the source that is inside the bundle, not yours. To know that the result is about your file, compare `sourceSha256` in the receipt (under the target) with the output of `sha256sum` for your file.
+
+`match` does not confirm message texts, logs, the solver's counterexamples, or inputs in `replay.json` that only one of the two runs has. It holds for the saved files only. It does not show that the sender's project, or yours, has no other file that the compiler would take first, or that a path which the bundle shows as an ordinary file or folder is not a link there.
+
+The bundle sets the proof time, up to an hour for each solver run. To stop sooner, press Ctrl+C or give `--timeout-ms`.
+
+If the compiler crashes, it can write unescaped text to the terminal. Only standard output and the exit code give the result. For a bundle or project that you do not trust, send standard error to a file (`2>errors.txt`) and do not print that file directly to the terminal.
+
+A project whose `tsconfig.json` names its own folders by absolute paths can be verified, but `reproduce` reports a difference for it. Use relative paths. `reproduce` also reports a difference for a run in which a contract names a link to a file outside the project (`PATH_NOT_ALLOWED`), because the bundle does not record that link.
+
+`undecided` does not confirm the result. Treat it as unproven. It can come from this computer, for example when a proof runs out of time or a tool differs, but the sender can also cause it, for example with a very short time limit or a changed tool hash in the receipt. When the output names `resource_limit`, try again with a longer `--timeout-ms`.
+
+A bundle with a `TOOL_ERROR` proves nothing about that target. It gives `match` only when the tool fails in the same way again. Any other result does not mean that the bundle is false.
+
+## What is supported
+
+A **target** is a function declaration at the top level of a `.ts` or `.mts` file, with or without `export`. It can contain:
+
+- `boolean` and `bigint` parameters and results. The result type must be written.
+- `const` and `let` with a start value. A `let` can be assigned again, as a statement of its own.
+- Blocks, `if` and `else`, and `return` with a value, also early. Every path must return.
+- `!`, `&&`, `||`, the conditional operator, parentheses, unary `-`.
+- `+ - * / %` and `< <= > >= === !==`.
+- `bigint` and `boolean` literals.
+
+It can use only its own parameters and local variables, each after its declaration.
+
+A type alias of `bigint` or `boolean` works, also an imported one and an alias of an alias.
+
+### Project settings
+
+- `strict: true`, and no option that `strict` includes turned off. No `noCheck`.
+- `target` ES2020 or later.
+- `module` `es2020`, `es2022`, `esnext` or `preserve`. `node16`, `node18`, `node20` and `nodenext` work only for `.mts` files, or `.ts` files under a `package.json` with `"type": "module"`.
+- No type errors in the project.
+- The compiler must need nothing that Viper-TS does not read. If it asks for a file, a folder listing or a package outside the project folder, also through `paths`, `extends` or a link, the whole run ends with `INPUT_ERROR` and names the paths (`Not read: ...`), even if the project compiles. The reason code is `INVALID_PROJECT`, or `TYPE_ERROR` when the project does not compile without the path. The reason: the compiler is told that the path is missing, and it could silently take another file with other types. `node_modules` folders and `package.json` files in parent folders are read. An ordinary npm or pnpm project has no such path. A link in a folder that the compiler lists also refuses the run when it leads to a folder outside the project, or to a source or configuration file outside it. A link such as `README.md -> ../README.md` does no harm. An `include` with the source folders, for example `["src"]`, avoids listing the others.
+- No `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` in a file that holds a target.
+- If you set `outDir`, set `rootDir` too. Without it TypeScript 7.1.2 can report `TS5011`, and the result is `INVALID_PROJECT`.
+
+### Contracts
+
+All six fields of a target are required. `effects` and `invariants` must be empty. `file` is relative to the folder of `tsconfig.json`, with `/` and no `.` or `..` parts.
+
+Each clause is one boolean TypeScript expression, without `;` or comments. It can use the same operators as a target, the parameters, and in `ensures` also `result` and `old(expression)`. No parameter can be named `result` or `old`.
+
+With an empty `ensures`, only safety is checked, for example that nothing divides by zero.
+
+A clause must have a value for every input. Guard a division: write `result !== 0n && 10n / result > 0n`, not `10n / result > 0n`.
+
+The path of the contract file and of the witness file must not lead through a link. Give the real path.
+
+### Witness file
+
+Optional. It gives inputs to try first, both to show that `requires` can be met and in replay:
+
+```json
+{"schemaVersion":1,"targets":[{"file":"src/abs.ts","symbol":"abs","inputs":[[{"type":"bigint","value":"-7"}]]}]}
+```
+
+## What each status means
+
+Each target gets its own status and reason code.
+
+| Status | Meaning | What it does not mean |
+|---|---|---|
+| `PROVED` | Every input that meets `requires` and gives a normal return meets `ensures`, and nothing divides by zero. | Not that the function ends. See "What is assumed". |
+| `VIOLATION` | The function was run with an input that meets `requires`, and it broke a clause or divided by zero. | Not that this is the only such input. |
+| `NOT_PROVED` | The proof failed, and no run showed a failing input. `CONTRACT_NOT_WELL_DEFINED`: a clause has no value for some input. | Not that the function is wrong. The solver can fail to prove a true contract. |
+| `INCONCLUSIVE` | Time or memory ran out, or no input that meets `requires` is known. | Nothing about the function. |
+| `UNSUPPORTED` | The code, types, options or compiler version are outside what Viper-TS handles. | Not that the code is wrong. |
+| `INPUT_ERROR` | Something that you gave is wrong: project, contract, witness file, a type error. `VACUOUS_CONTRACT`: no input can meet `requires`. | |
+| `TOOL_ERROR` | A tool is missing, has another hash, or failed. | Nothing about the function. |
+
+Only `PROVED` is a proof. The messages that explain a result are in `diagnostics`, in the printed object or in the receipt under the target.
+
+Exit codes: 0 all proved; 1 a `VIOLATION` or `NOT_PROVED`; 2 an `UNSUPPORTED`, `INCONCLUSIVE` or `INPUT_ERROR`; 3 a `TOOL_ERROR`. With mixed targets, 3 wins over 2, and 2 over 1. After Ctrl+C the exit code is 130, and the command prints and writes nothing. On a very large function, Ctrl+C can take some seconds to act. Closing the terminal stops a run too, also under `nohup`.
+
+### When a failing input can be shown
+
+To report `VIOLATION`, Viper-TS compiles the function and runs it in a container (Podman or Docker). This is called replay. It runs only if:
+
+- a container program and the pinned image are set up;
+- the target is exported;
+- its file holds only functions, type declarations, `import type` and `export { ... }` without `from`, and no `import(...)` or `import.meta`;
+- the compiled file has no import;
+- the file is at most 1,048,576 UTF-16 units long.
+
+Otherwise a false contract gives `NOT_PROVED` without an example. This also holds for a file that only an import reaches, for example in a linked package.
+
+## What is assumed and not checked
+
+The receipt lists these for each proof:
+
+- **Callers respect the types.** JavaScript code that passes a `number` or `undefined` is not covered.
+- **Termination is not proved.**
+- **Resource limits are not modelled.** A real run can end because memory is full or a `bigint` is too large for Node.
+- **The tools are correct.** This includes the translation in Viper-TS, its rules, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and the container program.
+
+A proof is about the files and settings that were read in that run. It does not replace tests.
+
+## What is not supported
+
+| Not supported | Write instead |
+|---|---|
+| `number`, strings, objects, arrays, unions, literal types | Keep the target to `bigint` and `boolean`. Test the rest. |
+| Computed types: `typeof x`, `NonNullable<bigint>`, `true \| false` | `bigint` or `boolean`, or an alias of one. |
+| Loops, recursion, calls | No replacement. Move the calculation that has no calls into its own function and prove that. |
+| Module constants and globals | A literal, or a parameter with a `requires` clause. |
+| `x += 1n`, `x++`, assignment inside an expression | `x = x + 1n;` |
+| `==`, `!=` | `===`, `!==` |
+| `var` | `let` or `const` |
+| `!x` or `x && y` on a `bigint` | `x === 0n`, `x !== 0n && y !== 0n` |
+| `**`, bitwise operators, unary `+` | Write it with `*`, or leave it out. |
+| Optional, default and rest parameters | Required parameters. |
+| `async`, generators, type parameters, `export default`, `declare`, `this`, `arguments`, `await` as a name | A plain named function. |
+| `.js`, `.jsx`, `.tsx`, `.cts`, `.d.ts` files | A `.ts` or `.mts` source file. |
+| Files outside the project folder, also reached through `paths`, `extends` or a link | Keep them inside the folder of `tsconfig.json`. Otherwise the run ends with `INPUT_ERROR`, see "Project settings". |
+
+Viper-TS also does not protect against untyped callers, supports only one TypeScript version, and has no server, plugin or result cache.
+
+## Limits
+
+Only the proof time is a setting.
+
+| What | Limit | When it is exceeded |
+|---|---|---|
+| Proof time, for each solver run | `--timeout-ms`: default 60,000; 1,000 to 3,600,000 | `INCONCLUSIVE` / `TIMEOUT` |
+| `if` statements in a row that are proved in the default time | about 300, depending on the contract and the computer | `INCONCLUSIVE` / `TIMEOUT` |
+| Memory for a proof | up to about 12 GiB: 4 GiB Java and 4 GiB for each of two Z3 processes | `INCONCLUSIVE` / `OUT_OF_MEMORY` |
+| TypeScript analysis of a run | 10 minutes | `TOOL_ERROR` / `COMPILER_FAILED` |
+| TypeScript packages of the project | 512 MiB and 20,000 entries | `UNSUPPORTED` / `UNSUPPORTED_COMPILER_VERSION` |
+| Source files that are read | 64 MiB together | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
+| Targets in one run | 100 | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
+| Contract file, witness file | 1 MiB each | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
+| Referenced projects | 1,000 | `INVALID_PROJECT` |
+| Rejections listed for a target, compiler errors listed for a run | 100 each | A last line says how many more there are |
+| Target function | 262,144 UTF-16 units | `UNSUPPORTED` |
+| `bigint` literal in a target | 10,000 UTF-16 units | `UNSUPPORTED` |
+| Clause | 10,000 UTF-16 units | `INVALID_CONTRACT` |
+| Nesting in a function or clause | 200 levels | `UNSUPPORTED`, or `INVALID_CONTRACT` |
+| `bigint` in the witness file | 10,000 characters | `INVALID_WITNESS_FILE` |
+| One replay input, or a returned value | 128 KiB of text | Skipped, or not judged |
+| All replay inputs of one target | 8 MiB | The rest are not run |
+| Inputs that are generated | first 1,000 combinations | The search ends |
+| Value while a clause is evaluated on an input | 1,048,576 bits | The clause has no value for that input |
+| Replay container | 30 seconds, 512 MiB, 64 processes | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
+| All files of a bundle | 512 MiB. Reading such a bundle can need more than 512 MiB of memory. | `EVIDENCE_WRITE_FAILED` |
+| Paths in a bundle | 100,000 files; 4,096 bytes for a path | `EVIDENCE_WRITE_FAILED` |
+
+## Before you share a bundle
+
+**A bundle contains your source code.** Look through it before you send it to anyone. It reveals:
+
+- The full content of every project and dependency file that the compiler read, under `source/`.
+- The contents of `.json` files that the project names or links to. Keep secrets out of them.
+- `package.json` files in folders above the project. A private one, for example in your home folder, can be in the bundle.
+- The names, not the contents, of other files in folders that the compiler listed, such as `.env`.
+- The names of folders above the project, when the compiler found something there.
+- Your contracts, witness inputs and the inputs that were run.
+- Full paths of your computer, including your user name. `targets/<n>/runner-result.json`, `precondition-result.json` and the logs are the unchanged output of the tools and can hold them.
+
+In the receipt (`receipt.json`), messages and paths write your home folder as `~`.
+
+Removing files from a bundle makes `reproduce` refuse it.
+
+## Known problems
+
+- **More than about 300 `if` statements in a row** can run out of time. A longer `--timeout-ms` or splitting the function can help.
+- **Multiplication or division of two variables** can run out of time even for a true contract. One contract with `x / result` did.
+- **Monorepo packages** that link to a sibling package cannot be checked from their own folder: the run ends with `TYPE_ERROR` or `INVALID_PROJECT`. Give `--project` a `tsconfig.json` in the root folder of the monorepo, whose own `include` contains the target, for example `"include": ["packages/*/src"]`; the paths in the contract file are then relative to the root. A root file with `"files": []` and only `references` does not work: the result is `TARGET_NOT_FOUND`.
+- **A very large contract file with extreme targets** can end with `EVIDENCE_WRITE_FAILED` and no receipt. Use smaller contract files.
+- **The runner JAR is not published.** You build it yourself and add its hash to `toolchain.lock.json`, as [README.md](../README.md) shows.

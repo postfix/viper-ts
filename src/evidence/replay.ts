@@ -1,0 +1,271 @@
+// Runs the compiled function on inputs that satisfy the preconditions and compares what it did with the
+// contract (design "Replay eligibility" and "Replay").
+import { setImmediate } from "node:timers/promises";
+import { API } from "typescript/async";
+import {
+  ModifierFlags, SyntaxKind,
+  type ExportDeclaration, type FunctionDeclaration, type ImportDeclaration, type MetaProperty, type NamedExports, type Node,
+  type SourceFile,
+} from "typescript/ast";
+import { serverFS, type FileSystemCallbacks } from "typescript/fs";
+import { brokenClause, isDivisionByZero } from "../evaluate.ts";
+import { watched, type ProjectTarget } from "../frontend/project.ts";
+import { sha256 } from "../hash.ts";
+import type { FunctionIr } from "../lower/ir.ts";
+import type { Outcome, ReplayRequest, ReplayResult } from "./container.ts";
+import { readCounterexample } from "./model.ts";
+import type { Replay, Value } from "./receipt.ts";
+import { candidates, inputText, isTooLarge, satisfiesInTurns } from "./witness.ts";
+
+type Eligibility = { exportName: string } | { reason: string };
+
+// Declarations that run nothing when the file is loaded.
+function loadsNothing(statement: Node): boolean {
+  switch (statement.kind) {
+    case SyntaxKind.FunctionDeclaration:
+    case SyntaxKind.TypeAliasDeclaration:
+    case SyntaxKind.InterfaceDeclaration:
+      return true;
+    case SyntaxKind.ImportDeclaration:
+      return (statement as ImportDeclaration).importClause?.phaseModifier === SyntaxKind.TypeKeyword;
+    case SyntaxKind.ExportDeclaration:
+      return (statement as ExportDeclaration).moduleSpecifier === undefined;
+    default:
+      return false;
+  }
+}
+
+// An `import` that can run: the keyword, a declaration or import.meta. An `import("...")` in a type is
+// another kind of node. Without recursion, as parentheses nest freely.
+function imports(root: Node): boolean {
+  const todo: Node[] = [root];
+  for (let node = todo.pop(); node; node = todo.pop()) {
+    if (node.kind === SyntaxKind.ImportKeyword || node.kind === SyntaxKind.ImportDeclaration ||
+      node.kind === SyntaxKind.ImportEqualsDeclaration ||
+      (node.kind === SyntaxKind.MetaProperty && (node as MetaProperty).keywordToken === SyntaxKind.ImportKeyword)) return true;
+    node.forEachChild((child) => { todo.push(child); });
+  }
+  return false;
+}
+
+// The first name under which the source exports the target, without the exports that only name its type.
+// `target` is the one declaration of `symbol` in its file.
+function exportOf(target: FunctionDeclaration, symbol: string): string | undefined {
+  for (const statement of target.getSourceFile().statements) {
+    if (statement.pos === target.pos) {
+      const flags = target.modifierFlags;
+      if (flags & ModifierFlags.Export) return flags & ModifierFlags.Default ? "default" : symbol;
+    } else if (statement.kind === SyntaxKind.ExportDeclaration && !(statement as ExportDeclaration).isTypeOnly) {
+      const list = (statement as ExportDeclaration).exportClause as NamedExports | undefined;
+      const found = list?.elements?.find((element) => !element.isTypeOnly && (element.propertyName ?? element.name).text === symbol);
+      if (found) return found.name.text;
+    }
+  }
+  return undefined;
+}
+
+// A folder that exists only for the compiler.
+const MODULE = "/viper-ts-replay/module.ts";
+
+// What the compiler itself added, such as an import of its helpers or a helper at the top of the file. The
+// JavaScript is parsed as TypeScript, which can read it in another way than Node does: a project can use
+// that inside a function body. So this check can only refuse, and what the project wrote is judged from
+// its source. The additions of the compiler stand before any code of the project.
+async function addedByCompiler(javascript: string, { analysisLimitMs, compiler }: CheckOptions): Promise<string | undefined> {
+  const fs: FileSystemCallbacks = {
+    readFile: (path) => (path === MODULE ? javascript : undefined),
+    fileExists: (path) => path === MODULE,
+    directoryExists: (path) => path === "/viper-ts-replay",
+    getAccessibleEntries: () => ({ files: [], directories: [], symlinks: [] }),
+    realpath: serverFS.identity,
+    stat: serverFS.fakeStat,
+    writeFile: serverFS.noop,
+    removeFile: serverFS.noop,
+  };
+  const api = new API({ cwd: "/", fs, runExternalCode: false, ...(compiler && { tsserverPath: compiler }) });
+  return watched(api, async () => {
+    const program = await api.createProgram([MODULE], { noLib: true, noResolve: true });
+    const file = (await program.getSourceFile(MODULE))!;
+    if ((await program.getSyntacticDiagnostics(MODULE)).length > 0) return "the compiled JavaScript cannot be read";
+    if (imports(file)) return "the compiled JavaScript contains an import";
+    const other = file.statements.some((statement) => statement.kind !== SyntaxKind.FunctionDeclaration &&
+      !(statement.kind === SyntaxKind.ExportDeclaration && loadsNothing(statement)));
+    return other ? "the compiled JavaScript runs code when it is loaded" : undefined;
+  }, analysisLimitMs);
+}
+
+export interface CheckOptions {
+  // What is left of the analysis time of the run.
+  analysisLimitMs?: number;
+  // Only tests pass another compiler.
+  compiler?: string;
+}
+
+// The checks below walk the whole file on the main thread without a pause, and at this length they take seconds.
+const MAX_FILE_LENGTH = 1024 * 1024;
+
+// Whether loading the target's file runs no code of the project, and how the harness can call the target.
+// The source tree, from which the compiler writes the JavaScript, decides what the project wrote and which
+// name the target has. A compiler that fails gives a ProjectError with COMPILER_FAILED.
+export async function eligibility(
+  { node, javascript, symbol }: Pick<ProjectTarget, "node" | "javascript" | "symbol">,
+  options: CheckOptions = {},
+): Promise<Eligibility> {
+  const { statements, text } = node.getSourceFile();
+  if (text.length > MAX_FILE_LENGTH) return { reason: "the file is longer than 1,048,576 UTF-16 units" };
+  if (!statements.every(loadsNothing)) return { reason: "the file has more than functions and types" };
+  // An `import type` declaration runs nothing; every other statement is searched.
+  if (statements.some((statement) => statement.kind !== SyntaxKind.ImportDeclaration && imports(statement))) {
+    return { reason: "the file uses import() or import.meta" };
+  }
+  const exportName = exportOf(node, symbol);
+  if (exportName === undefined) return { reason: `${symbol} is not exported` };
+  if (javascript === undefined) return { reason: "the compiler wrote no JavaScript" };
+  const added = await addedByCompiler(javascript, options);
+  return added === undefined ? { exportName } : { reason: added };
+}
+
+export interface ReplayOptions extends CheckOptions {
+  fn: FunctionIr;
+  target: Pick<ProjectTarget, "node" | "javascript" | "symbol">;
+  // Silicon's counterexamples from the main proof, in error order, and the parameters' Viper names.
+  counterexamples: readonly Record<string, string>[];
+  viperNames: readonly string[];
+  // The input of the witness search, and the values of the witness file.
+  witness?: Value[];
+  userInputs: readonly Value[][];
+  // An empty folder for the container. The caller deletes it.
+  folder: string;
+  // The witness of a recorded violation, which reproduce tries before every other input. Its values
+  // have the types of the parameters.
+  recorded?: Value[];
+  // replayInContainer with its engine and image. Left out when there is no container program or image.
+  run?: (request: ReplayRequest) => Promise<ReplayResult>;
+}
+
+export interface ReplayRun {
+  input: Value[];
+  returned?: Value | { type: "other" };
+  threw?: { name: string; message: string };
+  noResult?: true;
+  violates: string | null;
+}
+
+export interface ReplayReport {
+  replay: Replay;
+  // The content of replay.json, when a container ran.
+  record?: { schemaVersion: 1; executionIdentity: ReplayResult["identity"]; runs: ReplayRun[] };
+  // Why replay is unavailable or failed, for the target's diagnostics.
+  problem?: string;
+}
+
+// Design "Limits": the text of all inputs of a target, counted as for one input.
+const MAX_INPUT_TEXT = 8 * 1024 * 1024;
+const MAX_RETURNED_TEXT = 128 * 1024;
+const LEFT_OUT = "Some replay inputs were left out: together their text is longer than 8 MiB";
+const SKIPPED = "Replay inputs longer than 128 KiB were skipped";
+
+// The inputs to run, in order: each once, and only those that satisfy the preconditions, until one no longer fits.
+// An input that is too long by itself is skipped. `notes` says what is missing.
+async function inputsOf(
+  { fn, recorded, counterexamples, viperNames, witness, userInputs }: ReplayOptions,
+): Promise<{ inputs: Value[][]; notes: string[] }> {
+  const model = fn.parameters.map(({ type }, i) => ({ name: viperNames[i]!, type }));
+  const suggested = counterexamples.flatMap((counterexample) => {
+    const input = readCounterexample(counterexample, model);
+    return input ? [input] : [];
+  });
+  const seen = new Set<string>();
+  const inputs: Value[][] = [];
+  let room = MAX_INPUT_TEXT;
+  const notes = new Set<string>();
+  for (const list of [recorded ? [recorded] : [], suggested, witness ? [witness] : [], userInputs, candidates(fn)]) {
+    for (const input of list) {
+      // Counted before the text is joined, which for many long values is itself too much.
+      if (isTooLarge(input)) {
+        notes.add(SKIPPED);
+        continue;
+      }
+      const size = inputText(input);
+      if (size > room) return { inputs, notes: [...notes, LEFT_OUT] };
+      // Only the hash is kept: an input that does not run takes no room, but its text can be megabytes.
+      const key = sha256(input.map(({ value }) => String(value)).join());
+      if (!seen.has(key) && (await satisfiesInTurns(fn.requires, input))) {
+        inputs.push(input);
+        room -= size;
+      }
+      seen.add(key);
+    }
+  }
+  return { inputs, notes: [...notes] };
+}
+
+// What one input did. `violates` is undefined when it cannot be judged.
+async function judge(fn: FunctionIr, input: Value[], outcome: Outcome): Promise<string | null | undefined> {
+  if ("threw" in outcome) {
+    // Any other error is one that the proof does not model.
+    return isDivisionByZero(outcome.threw) ? "division-by-zero" : undefined;
+  }
+  const { returned } = outcome;
+  // Design "Limits": a longer value is not written into the receipt.
+  if (returned.type !== fn.returnType || String((returned as Value).value).length > MAX_RETURNED_TEXT) return undefined;
+  // Clause by clause, each after a turn of the event loop, as in the search.
+  for (const clause of fn.ensures) {
+    await setImmediate();
+    const broken = brokenClause([clause], input, returned as Value);
+    if (broken !== null) return broken;
+  }
+  return null;
+}
+
+export async function replayTarget(options: ReplayOptions): Promise<ReplayReport> {
+  const { fn, run, folder } = options;
+  const unavailable = (problem: string): ReplayReport => ({ replay: { status: "unavailable" }, problem });
+  const failed = (problem: string) => ({ replay: { status: "failed" as const }, problem });
+  if (!run) return unavailable("Replay needs a container program and its image");
+  const eligible = await eligibility(options.target, options);
+  if ("reason" in eligible) return unavailable(`Replay does not run this file: ${eligible.reason}`);
+  const { inputs, notes } = await inputsOf(options);
+  const noted = (report: ReplayReport): ReplayReport => {
+    const problem = [report.problem, ...notes].filter(Boolean).join(". ");
+    return problem ? { ...report, problem } : report;
+  };
+  if (inputs.length === 0) return noted({ replay: { status: "no_violation_found" } });
+
+  let ran: ReplayResult;
+  try {
+    ran = await run({ folder, module: Buffer.from(options.target.javascript!), export: eligible.exportName, inputs });
+  } catch (error) {
+    return noted(failed(`Replay could not run: ${(error as Error).message}`));
+  }
+
+  let unjudged = 0;
+  const runs: ReplayRun[] = [];
+  for (const [i, input] of inputs.entries()) {
+    await setImmediate();
+    const outcome = ran.outcomes[i];
+    const violates = outcome ? await judge(fn, input, outcome) : undefined;
+    if (violates === undefined) unjudged += 1;
+    runs.push({ input, ...(outcome ?? { noResult: true }), violates: violates ?? null });
+  }
+  const record = { schemaVersion: 1 as const, executionIdentity: ran.identity, runs };
+
+  // A violation in a complete result counts, whatever happened to the other inputs.
+  const first = runs.find(({ violates }) => violates !== null);
+  if (first) {
+    const replay: Replay = {
+      status: "violation_found",
+      witness: first.input,
+      // Only a value of the result type or a division by zero is judged as a violation.
+      concreteOutcome: first.threw ? { threw: first.threw } : { returned: first.returned as Value },
+      clauseId: first.threw ? null : first.violates,
+      executionIdentity: ran.identity,
+    };
+    return noted({ replay, record });
+  }
+  if (ran.failure !== null || unjudged > 0) {
+    const why = ran.failure ?? "a result that cannot be judged";
+    return noted({ ...failed(`Replay did not finish: ${why} (${unjudged} of ${inputs.length} inputs without a usable result)`), record });
+  }
+  return noted({ replay: { status: "no_violation_found" }, record });
+}

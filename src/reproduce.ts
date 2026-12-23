@@ -1,0 +1,354 @@
+// Repeats the run of a bundle and compares the two (design "`reproduce`"). A bundle can come from another
+// person: nothing in it chooses a program or an option, and nothing is written but into the temporary folder.
+import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { setImmediate as turn } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
+import { BundleError, readBundle, type Bundle } from "./evidence/bundle.ts";
+import { isTooLarge } from "./evidence/witness.ts";
+import type { replayTarget } from "./evidence/replay.ts";
+import type { Backend, Diagnostic, ReasonCode, TargetResult, Toolchain, Value } from "./evidence/receipt.ts";
+import { loadSchema } from "./json.ts";
+import type { HostEnvironment } from "./process.ts";
+import { removeFolderOrName } from "./terminal.ts";
+import {
+  checkPlatform, checkTools, folderDigest, hostConfigPath, loadHostConfig, loadLockFile, requireTools, ToolError,
+  toolchainUsed, type LockFile,
+} from "./toolchain.ts";
+import { verify, type Recorded } from "./verify.ts";
+
+export interface Difference {
+  // null outside `targets`.
+  target: number | null;
+  item: "bundle" | "toolchain" | "replay" | "resource_limit" | "program" | "obligations" | "status" | "reasonCode" | "receipt";
+}
+
+type Item = Difference["item"];
+
+// Differences that come from this computer alone.
+const LOCAL: Item[] = ["toolchain", "replay", "resource_limit"];
+
+export function resultOf(found: Difference[]): { result: "match" | "mismatch" | "undecided"; exitCode: 0 | 1 | 2 } {
+  if (found.some(({ item }) => !LOCAL.includes(item))) return { result: "mismatch", exitCode: 1 };
+  return found.length > 0 ? { result: "undecided", exitCode: 2 } : { result: "match", exitCode: 0 };
+}
+
+const checkReplay = loadSchema("replay");
+
+// undefined also for text that is not JSON, or that the schema refuses.
+function read<T>(bytes: Buffer | undefined, check: (value: unknown) => string | null = () => null): T | undefined {
+  if (bytes === undefined) return undefined;
+  try {
+    const value: unknown = JSON.parse(bytes.toString());
+    return check(value) === null ? (value as T) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const same = (a: Buffer | undefined, b: Buffer | undefined) => (a === undefined ? b === undefined : b !== undefined && a.equals(b));
+const spans = (diagnostics: Diagnostic[]) => diagnostics.map(({ span }) => span);
+
+const limitOf = ({ reasonCode, backend }: TargetResult): string | undefined => {
+  if (backend?.decision === "timeout" || backend?.decision === "out_of_memory") return backend.decision;
+  return reasonCode === "TIMEOUT" ? "timeout" : reasonCode === "OUT_OF_MEMORY" ? "out_of_memory" : undefined;
+};
+
+// A replay that was due and did not run to its end, which depends on the computer.
+const lacking = (status: string | undefined) => status === "unavailable" || status === "failed";
+
+function replayDiffers({ replay: a }: TargetResult, { replay: b }: TargetResult): boolean {
+  if (a === undefined || b === undefined || a.status === "not_needed" || b.status === "not_needed") return false;
+  return lacking(a.status) !== lacking(b.status);
+}
+
+// Without the time limit and the paths of this computer. When both proofs ran out, also without what
+// depends on the way it happened.
+const backendOf = (backend: Backend | undefined, ranOut: boolean) => backend && {
+  selectedMembers: backend.selectedMembers,
+  decision: backend.decision,
+  ...(!ranOut && { observedMembers: backend.observedMembers, exitCode: backend.exitCode }),
+  options: backend.options.map((option) => option.replace(/^(--(?:timeout|z3Exe|tempDirectory)=)[\s\S]*/, "$1")),
+};
+
+interface Result { outcome?: unknown; checkedMembers?: unknown }
+
+// Silicon stops at its own limit, with a result file, or at the process limit, without one.
+const preconditionRanOut = (bytes: Buffer | undefined) => {
+  const outcome = read<Result | null>(bytes)?.outcome;
+  return bytes === undefined || outcome === "timeout" || outcome === "out_of_memory";
+};
+
+const sameResult = (a: Buffer, b: Buffer) => {
+  const [first, second] = [read<Result>(a), read<Result>(b)];
+  return first !== undefined && second !== undefined && first !== null && second !== null &&
+    first.outcome === second.outcome && isDeepStrictEqual(first.checkedMembers, second.checkedMembers);
+};
+
+interface ReplayFile { executionIdentity: unknown; runs: { input: unknown; noResult?: true }[] }
+
+// The inputs can differ by Silicon's suggestions. An input that both runs have did the same in both, unless one
+// run stopped before its result.
+function sameRuns(a: Buffer, b: Buffer): boolean {
+  const [first, second] = [read<ReplayFile>(a, checkReplay), read<ReplayFile>(b, checkReplay)];
+  if (!first || !second || !isDeepStrictEqual(first.executionIdentity, second.executionIdentity)) return false;
+  const runs = new Map(second.runs.map((run) => [JSON.stringify(run.input), run]));
+  return first.runs.every((run) => {
+    const other = runs.get(JSON.stringify(run.input));
+    return other === undefined || run.noResult || other.noResult || isDeepStrictEqual(run, other);
+  });
+}
+
+// The files of one target, against each other and against the repeated run's receipt.
+function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[] {
+  const a = recorded.receipt.targets[index]!;
+  const b = repeated.receipt.targets[index]!;
+  const found = new Set<Item>();
+  const differ = (item: Item, when: boolean) => when && found.add(item);
+  const old = (name: string) => recorded.files.get(`targets/${index}/${name}`);
+  const now = (name: string) => repeated.files.get(`targets/${index}/${name}`);
+  const bothHave = (name: string) => (old(name) === undefined) === (now(name) === undefined);
+
+  const ranPrecondition = old("precondition-log.txt") !== undefined && now("precondition-log.txt") !== undefined;
+  // A program that ran out always leaves nonVacuity unknown, so a missing result beside a witness is forged.
+  const oldRanOut = a.nonVacuity?.status === "unknown" && preconditionRanOut(old("precondition-result.json"));
+  const nowRanOut = b.nonVacuity?.status === "unknown" && preconditionRanOut(now("precondition-result.json"));
+  const replay = replayDiffers(a, b);
+  const limit = limitOf(a) !== limitOf(b) || (ranPrecondition && oldRanOut !== nowRanOut);
+  // The same limit in both runs.
+  const ranOut = !limit && limitOf(a) !== undefined;
+
+  differ("replay", replay && !limit);
+  differ("resource_limit", limit);
+  differ("program", !same(old("program.vpr"), now("program.vpr")) || !same(old("precondition.vpr"), now("precondition.vpr")));
+  differ("receipt", !isDeepStrictEqual(a.target, b.target) || !isDeepStrictEqual(a.claim, b.claim));
+  // The sender chooses the recorded time limit, so what the repeat shows without regard to time is compared
+  // also here: no limit makes PROVED from VIOLATION, and the recorded witnesses are tried first in every run.
+  // Only the new run may find a violation or an input, because Silicon can suggest other ones.
+  // The recorded witness is tried first. When it is found again, how it was found the first time does not matter.
+  const known = a.nonVacuity?.status === "witness_found" && b.nonVacuity?.status === "witness_found" &&
+    isDeepStrictEqual(a.nonVacuity.witness, b.nonVacuity.witness);
+  const violated = b.status === "VIOLATION";
+  differ("status", [a.status, b.status].sort().join() === "PROVED,VIOLATION" || (a.backend?.decision === "success" && violated));
+  differ("receipt", a.nonVacuity?.status === "witness_found" && !known);
+  differ("receipt", a.replay?.status === "violation_found" && !lacking(b.replay?.status) && !isDeepStrictEqual(a.replay, b.replay));
+  differ("receipt", a.nonVacuity?.status === "impossible" && (b.nonVacuity?.status === "witness_found" || violated));
+  // A crashed runner did not finish its proof.
+  const finished = ({ backend }: TargetResult) => backend?.decision === "success" || backend?.decision === "verification_failure";
+  differ("obligations", finished(a) && finished(b) && !isDeepStrictEqual(a.obligations, b.obligations));
+  if (limit) return order(found);
+
+  differ("status", !replay && a.status !== b.status);
+  differ("reasonCode", !replay && a.reasonCode !== b.reasonCode);
+
+  differ("obligations", !isDeepStrictEqual(a.obligations, b.obligations) || !same(old("obligations.json"), now("obligations.json")));
+
+  // The text of a replay problem is a diagnostic without a position.
+  const messages = ({ diagnostics }: TargetResult) => spans(diagnostics).filter((span) => !replay || span !== null);
+  differ("receipt", !isDeepStrictEqual(messages(a), messages(b)) || !isDeepStrictEqual(backendOf(a.backend, ranOut), backendOf(b.backend, ranOut)));
+
+  differ("receipt", !known && !isDeepStrictEqual(a.nonVacuity, b.nonVacuity));
+  if (!replay) {
+    const bare = (status: TargetResult["replay"]) => (status && lacking(status.status) ? { status: "lacking" } : status);
+    differ("receipt", !isDeepStrictEqual(bare(a.replay), bare(b.replay)));
+    const [first, second] = [old("replay.json"), now("replay.json")];
+    // A replay that did not finish can have stopped before it saved anything.
+    const unfinished = lacking(a.replay?.status) && lacking(b.replay?.status);
+    differ("receipt", (!unfinished && !bothHave("replay.json")) || (first !== undefined && second !== undefined && !sameRuns(first, second)));
+  }
+
+  differ("receipt", !bothHave("log.txt") || (!ranOut && !bothHave("runner-result.json")));
+  const result = (name: string) => {
+    const [first, second] = [old(name), now(name)];
+    return first !== undefined && second !== undefined && !sameResult(first, second);
+  };
+  differ("receipt", (!ranOut && result("runner-result.json")) || (!(ranPrecondition && oldRanOut) && result("precondition-result.json")));
+  if (!ranPrecondition) {
+    // The recorded input of Silicon is tried first, so the precondition program does not run again.
+    const skipped = a.nonVacuity?.method === "silicon" && now("precondition-log.txt") === undefined;
+    const first = old("precondition-result.json");
+    differ("receipt", skipped
+      ? old("precondition-log.txt") === undefined || read<Result>(first)?.outcome !== "verification_failure"
+      : !bothHave("precondition-log.txt") || !bothHave("precondition-result.json"));
+  }
+  return order(found);
+}
+
+const ORDER: Item[] = ["replay", "resource_limit", "program", "obligations", "status", "reasonCode", "receipt"];
+const order = (found: Set<Item>) => ORDER.filter((item) => found.has(item));
+
+// Every difference between the recorded bundle and that of the repeated run.
+export async function differences(recorded: Bundle, repeated: Bundle): Promise<Difference[]> {
+  const found: Difference[] = [];
+  const run = new Set<Item>();
+  const [a, b] = [recorded.receipt, repeated.receipt];
+
+  // toolchain.json is the receipt's toolchain once more.
+  if (!isDeepStrictEqual(read(recorded.files.get("toolchain.json")), { schemaVersion: 1, ...a.toolchain })) run.add("bundle");
+
+  const sources = recorded.source.size === repeated.source.size &&
+    [...recorded.source].every(([path, bytes]) => repeated.source.get(path)?.equals(bytes));
+  if (
+    a.scope !== b.scope || !sources || !isDeepStrictEqual(recorded.links, repeated.links) || !isDeepStrictEqual(a.inputs, b.inputs) ||
+    !isDeepStrictEqual(spans(a.diagnostics), spans(b.diagnostics)) || a.targets.length !== b.targets.length ||
+    ["contracts.json", "witnesses.json"].some((path) => !same(recorded.files.get(path), repeated.files.get(path)))
+  ) {
+    run.add("receipt");
+  }
+  for (const item of run) found.push({ target: null, item });
+
+  for (let index = 0; index < Math.min(a.targets.length, b.targets.length); index++) {
+    // A signal is handled from the event loop, so each target waits for one turn of it.
+    await turn();
+    for (const item of compareTarget(index, recorded, repeated)) found.push({ target: index, item });
+  }
+  return found;
+}
+
+export interface ReproduceOptions {
+  bundle: string;
+  // Replaces the saved time limit.
+  timeoutMs?: number;
+  lockPath: string;
+  host: HostEnvironment;
+  // The private folder of the run.
+  workDir: string;
+  // Only tests pass these.
+  configPath?: string;
+  compiler?: string;
+  runner?: (input: RunnerInput) => Promise<RunnerRun>;
+  replay?: typeof replayTarget;
+}
+
+export type ReproduceOutput =
+  | { result: "match" | "mismatch" | "undecided"; differences: Difference[] }
+  | { status: "TOOL_ERROR"; reasonCode: ReasonCode };
+
+interface Reproduced { output: ReproduceOutput; exitCode: 0 | 1 | 2 | 3 }
+
+function ended(found: Difference[]): Reproduced {
+  const { result, exitCode } = resultOf(found);
+  return { output: { result, differences: found }, exitCode };
+}
+const only = (item: Item) => ended([{ target: null, item }]);
+const failure = (reasonCode: ReasonCode): Reproduced => ({ output: { status: "TOOL_ERROR", reasonCode }, exitCode: 3 });
+
+// What this computer would record, or nothing when a tool is not the one of the lock file. The container
+// program does not affect a proof.
+async function installedToolchain(lock: LockFile, options: ReproduceOptions): Promise<Toolchain | undefined> {
+  try {
+    const tools = await checkTools(lock, loadHostConfig(options.configPath ?? hostConfigPath(options.host)));
+    requireTools(tools);
+    const semanticsDigest = await folderDigest(fileURLToPath(new URL("../semantics", import.meta.url)));
+    const { schemaVersion: _, ...used } = toolchainUsed({ lock, tools, semanticsDigest });
+    return used;
+  } catch (error) {
+    if (error instanceof ToolError) return undefined;
+    throw error;
+  }
+}
+
+// Design limit "Text of one input". A longer one was never recorded, and no number of it is read.
+const short = (input: Value[] | undefined) => (input && !isTooLarge(input) ? input : undefined);
+
+function recordedOf({ nonVacuity, replay }: TargetResult, index: number, bundle: Bundle): Recorded {
+  const witness = nonVacuity?.status === "witness_found" ? short(nonVacuity.witness) : undefined;
+  const replayWitness = short(replay?.witness);
+  return {
+    ...(witness && { witness }),
+    ...(replayWitness && { replayWitness }),
+    // An input from Silicon says that the program ran, so a bundle without it shows as a difference.
+    precondition: nonVacuity?.method === "silicon" || bundle.files.has(`targets/${index}/precondition.vpr`),
+  };
+}
+
+export async function reproduce(options: ReproduceOptions): Promise<Reproduced> {
+  let lock: LockFile;
+  try {
+    checkPlatform();
+    lock = loadLockFile(options.lockPath);
+  } catch (error) {
+    if (error instanceof ToolError) return failure(error.reasonCode);
+    throw error;
+  }
+  // Reading a bundle parses its JSON with the TypeScript package, which runs only once its hash is checked.
+  const installed = await installedToolchain(lock, options);
+  if (!installed) return only("toolchain");
+  let recorded: Bundle;
+  try {
+    recorded = await readBundle(options.bundle);
+  } catch (error) {
+    if (error instanceof BundleError) return only("bundle");
+    throw error;
+  }
+  const { receipt, files, links } = recorded;
+  const { projectPath, projectFile } = receipt.inputs;
+  const contracts = files.get("contracts.json");
+  // Without a proof, or without what one needs, there is nothing to repeat.
+  if (receipt.scope === "run" || !links || !contracts || projectPath === undefined || projectFile === undefined) return only("bundle");
+  const twice = (paths: string[]) => new Set(paths).size !== paths.length;
+  if (twice(links.links.map(({ path }) => path)) || twice([...links.unreadFiles, ...links.unreadFolders])) return only("bundle");
+  const { containerEngine: _, ...then } = receipt.toolchain;
+  if (!isDeepStrictEqual(then, installed)) return only("toolchain");
+
+  let work: string | undefined;
+  try {
+    // Without links, which verify refuses on the way to the contract file, and TMPDIR can lead through one.
+    work = await realpath(await mkdtemp(join(resolve(options.workDir), "reproduce-")));
+    const write = async (name: string, bytes: Buffer) => {
+      const path = join(work!, name);
+      await writeFile(path, bytes);
+      return path;
+    };
+    // The compiler answers from the bundle. Only the folder that it starts in exists.
+    const root = join(work, "source", projectPath);
+    try {
+      await mkdir(root, { recursive: true });
+    } catch (error) {
+      // The recorded projectPath is too long behind the temporary folder.
+      if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") return only("bundle");
+      throw error;
+    }
+    const witnesses = files.get("witnesses.json");
+    const missed: string[] = [];
+    const out = join(work, "run");
+    const { output } = await verify({
+      projectFile: join(root, projectFile),
+      contracts: await write("contracts.json", contracts),
+      ...(witnesses && { witnesses: await write("witnesses.json", witnesses) }),
+      out,
+      timeoutMs: options.timeoutMs ?? receipt.options.timeoutMs,
+      lockPath: options.lockPath,
+      host: options.host,
+      workDir: work,
+      ...(options.configPath !== undefined && { configPath: options.configPath }),
+      ...(options.compiler !== undefined && { compiler: options.compiler }),
+      ...(options.runner && { runner: options.runner }),
+      ...(options.replay && { replay: options.replay }),
+      skipProjectCompiler: true,
+      saved: {
+        projectPath,
+        files: [...recorded.source].map(([path, bytes]) => ({ path, bytes })),
+        links: links.links,
+        unreadFiles: links.unreadFiles,
+        unreadFolders: links.unreadFolders,
+        missed: (paths) => missed.push(...paths),
+      },
+      recorded: receipt.targets.map((target, index) => recordedOf(target, index, recorded)),
+    });
+    if (missed.length > 0) return only("bundle");
+    if (output.receipt === null) return failure(output.reasonCode!);
+    const repeated = await readBundle(out);
+    // A tool that failed now says nothing about the bundle.
+    const broke = repeated.receipt.targets.find(({ status }, index) =>
+      status === "TOOL_ERROR" && receipt.targets[index]?.status !== "TOOL_ERROR");
+    if (broke) return failure(broke.reasonCode!);
+    if (repeated.receipt.scope === "run" && repeated.receipt.status === "TOOL_ERROR") return failure(repeated.receipt.reasonCode!);
+    return ended(await differences(recorded, repeated));
+  } finally {
+    // On a signal, the caller removes the folder around it.
+    if (work !== undefined) removeFolderOrName(work);
+  }
+}

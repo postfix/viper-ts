@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "abs",
+      "requires": [
+        "x > 0n",
+        "x < 0n"
+      ],
+      "ensures": [
+        "result >= 0n",
+        "result === x || result === -x"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

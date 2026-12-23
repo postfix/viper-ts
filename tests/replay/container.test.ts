@@ -1,0 +1,548 @@
+import assert from "node:assert/strict";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+import { probeReplay, replayInContainer, type ReplayRequest, type Value } from "../../src/evidence/container.ts";
+import { loadSchema } from "../../src/json.ts";
+import type { HostEnvironment } from "../../src/process.ts";
+import { checkContainerEngine, type HostConfig } from "../../src/toolchain.ts";
+
+// Docker gets these as empty variables, so that it cannot fill them from its own configuration.
+const proxies = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"].flatMap((name) => [name, name.toLowerCase()]);
+
+// CI runs this file once with each engine.
+const engineName = (process.env.VIPER_TS_CONTAINER_ENGINE ?? "podman") as "podman" | "docker";
+const path = process.env.VIPER_TS_CONTAINER_PATH ?? `/usr/bin/${engineName}`;
+const lock = JSON.parse(readFileSync(new URL("../../toolchain.lock.json", import.meta.url), "utf8"));
+const image: string = lock.replayImage;
+const check = (containerEngine: "podman" | "docker", containerPath: string) =>
+  checkContainerEngine({ containerPath, containerEngine } as HostConfig, process.env as HostEnvironment);
+const found = await check(engineName, path);
+assert.ok("engine" in found, `no engine: ${JSON.stringify(found)}`);
+const { engine } = found;
+
+// Tests that are not about the time limit use one that no slow machine reaches.
+const LIMIT = 300_000;
+const slow = (name: string, fn: () => Promise<void>) => test(name, { timeout: 900_000 }, fn);
+const noImage = `docker.io/library/node@sha256:${"0".repeat(64)}`;
+
+const root = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-container-test-")));
+const folders: string[] = [];
+const newFolder = () => {
+  const folder = mkdtempSync(join(root, "work-"));
+  folders.push(folder);
+  return folder;
+};
+
+const command = async (...args: string[]) => (await promisify(execFile)(engine.path, args)).stdout.trim();
+
+// The containers of this run only: those that mount one of its folders.
+async function containersIn(folder: string, ...more: string[]): Promise<string[]> {
+  const names = (await command("ps", ...more, "--filter", "name=viper-ts-", "--format", "{{.Names}}")).split("\n");
+  const found = await Promise.all(
+    names.filter(Boolean).map(async (name) => {
+      try {
+        const source = await command("inspect", "--format", "{{range .Mounts}}{{.Source}}{{end}}", name);
+        return source === folder || source.startsWith(`${folder}/`) ? name : undefined;
+      } catch {
+        return undefined; // Another test removed it in the meantime.
+      }
+    }),
+  );
+  return found.filter((name) => name !== undefined);
+}
+const all = (folder: string) => containersIn(folder, "--all");
+
+async function until<T>(what: string, ms: number, probe: () => Promise<T | undefined>): Promise<T> {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) {
+    const value = await probe();
+    if (value !== undefined) return value;
+  }
+  assert.fail(`timed out: ${what}`);
+}
+
+after(async () => {
+  for (const folder of folders) {
+    for (const name of await all(folder)) await command("rm", "--force", name);
+  }
+  rmSync(root, { recursive: true, force: true });
+});
+
+const fixture = (name: string) => readFileSync(new URL(`fixtures/${name}.mjs`, import.meta.url));
+const int = (value: bigint | number): Value => ({ type: "bigint", value: String(value) });
+const bool = (value: boolean): Value => ({ type: "boolean", value });
+const returned = (value: bigint | number) => ({ returned: int(value) });
+
+async function replay(module: string, name: string, inputs: Value[][] = [[]], more: Partial<ReplayRequest> = {}, from = image) {
+  const folder = newFolder();
+  const request = { folder, module: fixture(module), export: name, inputs, timeoutMs: LIMIT, ...more };
+  const result = await replayInContainer(engine, from, request);
+  assert.deepEqual(await all(folder), [], "a container is left");
+  return { ...result, folder };
+}
+
+// What a probe found, from the message of the error that it threw.
+async function probe(name: string) {
+  const { outcomes, failure } = await replay("probe", name);
+  assert.equal(failure, null);
+  const outcome = outcomes[0]!;
+  assert.ok("threw" in outcome, JSON.stringify(outcome));
+  return JSON.parse(outcome.threw.message);
+}
+
+describe("replay container", { concurrency: 2 }, () => {
+  slow("each input gives the returned value or the error, in order", async () => {
+    const result = await replay("calls", "quotient", [[int(-7), int(2)], [int(1), int(0)], [int(2n ** 80n), int(-1)]]);
+    assert.deepEqual(result.outcomes, [
+      returned(-3),
+      { threw: { name: "RangeError", message: "Division by zero" } },
+      returned(-(2n ** 80n)),
+    ]);
+    assert.equal(result.failure, null);
+    assert.deepEqual(result.identity, {
+      image,
+      moduleSha256: createHash("sha256").update(fixture("calls")).digest("hex"),
+    });
+    assert.deepEqual(readdirSync(result.folder).sort(), ["harness.mjs", "module.mjs", "package.json"]);
+    assert.equal(statSync(result.folder).mode & 0o777, 0o755);
+    for (const name of readdirSync(result.folder)) assert.equal(statSync(join(result.folder, name)).mode & 0o777, 0o644);
+  });
+
+  slow("boolean values pass both ways", async () => {
+    const { outcomes } = await replay("calls", "not", [[bool(true)], [bool(false)]]);
+    assert.deepEqual(outcomes, [{ returned: bool(false) }, { returned: bool(true) }]);
+  });
+
+  slow("a module that exports then is not called while it loads", async () => {
+    const { outcomes, failure } = await replay("calls", "abs", [[int(-1)]]);
+    assert.deepEqual(outcomes, [returned(1)]);
+    assert.equal(failure, null);
+    assert.deepEqual((await replay("calls", "then", [[int(-2)]])).outcomes, [returned(2)]);
+  });
+
+  slow("another type or another error does not stop later inputs", async () => {
+    const { outcomes, failure } = await replay("calls", "mixed", [[int(7)], [int(8)], [int(1)]]);
+    assert.deepEqual(outcomes[0], { returned: { type: "other" } });
+    assert.ok("threw" in outcomes[1]! && outcomes[1].threw.name === "RangeError");
+    assert.notEqual((outcomes[1] as { threw: { message: string } }).threw.message, "Division by zero");
+    assert.deepEqual(outcomes[2], returned(1));
+    assert.equal(failure, null);
+  });
+
+  slow("the default time limit ends a module that never ends and removes its container", async () => {
+    const started = performance.now();
+    const inputs = [[int(1)], [int(9)], [int(2)]];
+    const { outcomes, failure } = await replay("calls", "mixed", inputs, { timeoutMs: undefined });
+    assert.equal(failure, "timeout");
+    // A slow machine may not even reach the first input within 30 seconds.
+    if (outcomes[0] !== null) assert.deepEqual(outcomes[0], returned(1));
+    assert.deepEqual(outcomes.slice(1), [null, null]);
+    assert.ok(performance.now() - started >= 30000);
+  });
+
+  slow("a longer time limit also lets the container run longer", async () => {
+    const { outcomes, failure } = await replay("calls", "mixed", [[int(6)]]);
+    assert.equal(failure, null);
+    assert.deepEqual(outcomes, [returned(6)]);
+  });
+
+  slow("at the output limit the complete lines count", async () => {
+    const inputs = Array.from({ length: 20 }, (_, n) => [int(n)]);
+    const { outcomes, failure } = await replay("calls", "long", inputs);
+    assert.equal(failure, "output_limit");
+    assert.ok("threw" in outcomes[0]! && outcomes[0].threw.message.startsWith("0 xxx"));
+    assert.ok(outcomes[14] !== null, "a complete line below the limit is missing");
+    assert.equal(outcomes[19], null);
+  });
+
+  slow("lines that a module prints are refused and the results still count", async () => {
+    const { outcomes, failure } = await replay("prints", "id", [[int(5)], [int(6)]]);
+    assert.deepEqual(outcomes, [returned(5), returned(6)]);
+    assert.equal(failure, "invalid_output");
+  });
+
+  slow("a module that cannot be loaded fails without a result", async () => {
+    const folder = newFolder();
+    const module = new TextEncoder().encode("export function (");
+    const result = await replayInContainer(engine, image, { folder, module, export: "f", inputs: [[]], timeoutMs: LIMIT });
+    assert.deepEqual(result.outcomes, [null]);
+    assert.equal(result.failure, "exit");
+  });
+
+  slow("there is no network", async () => {
+    const found = await probe("network");
+    assert.deepEqual(found.external, []);
+    assert.deepEqual(found.attempts, ["EAI_AGAIN", "ENETUNREACH"]);
+  });
+
+  slow("no file or folder can be written", async () => {
+    const found = await probe("writes");
+    assert.ok(found.tried > 1000, `${found.tried} attempts`);
+    // The one exception, with the arguments of the design: message queues of the
+    // container's own IPC namespace, which hold no file data and end with it.
+    assert.deepEqual(found.written.filter((path: string) => path !== "/dev/mqueue/viper-ts-probe"), []);
+  });
+
+  slow("host files cannot be read", async () => {
+    const secret = join(root, "secret");
+    writeFileSync(secret, "secret");
+    const folder = newFolder();
+    const paths = [secret, homedir(), join(folder, "..", "secret")];
+    const module = new TextEncoder().encode(
+      `import { existsSync } from "node:fs";
+       export function seen() { return ${JSON.stringify(paths)}.some((path) => existsSync(path)); }`,
+    );
+    const request = { folder, module, export: "seen", inputs: [[]], timeoutMs: LIMIT };
+    const { outcomes } = await replayInContainer(engine, image, request);
+    assert.deepEqual(outcomes, [{ returned: bool(false) }]);
+  });
+
+  slow("no host variable or credential is passed on", async () => {
+    process.env.VIPER_TS_SECRET = "viper-ts-secret-value";
+    process.env.HTTPS_PROXY = "http://user:viper-ts-secret-value@proxy.invalid";
+    const env = await probe("environment");
+    assert.doesNotMatch(JSON.stringify(env), /viper-ts-secret-value/);
+    const own = ["HOME", "HOSTNAME", "NODE_VERSION", "PATH", "YARN_VERSION", "container"];
+    if (engine.name === "docker") {
+      for (const name of proxies) assert.equal(env[name], "", name);
+      own.push(...proxies);
+    }
+    assert.deepEqual(Object.keys(env).filter((name) => !own.includes(name)), []);
+    assert.notEqual(env.HOME, homedir());
+  });
+
+  test("Docker passes on no proxy of ~/.docker/config.json", { timeout: 900_000 }, async (t) => {
+    if (engine.name !== "docker") {
+      return t.skip("needs real Docker: Podman does not read this file, also not under the name docker. CI runs it");
+    }
+    const home = mkdtempSync(join(root, "home-"));
+    const proxy = "http://user:viper-ts-dummy-password@proxy.invalid:3128";
+    const configured = { httpProxy: proxy, httpsProxy: proxy, ftpProxy: proxy, allProxy: proxy, noProxy: "viper-ts-dummy-password.invalid" };
+    mkdirSync(join(home, ".docker"));
+    writeFileSync(join(home, ".docker", "config.json"), JSON.stringify({ proxies: { default: configured } }));
+    const request = { folder: newFolder(), module: fixture("probe"), export: "environment", inputs: [[]], timeoutMs: LIMIT };
+    const { outcomes } = await replayInContainer({ ...engine, env: { ...engine.env, HOME: home } }, image, request);
+    const outcome = outcomes[0]!;
+    assert.ok("threw" in outcome, JSON.stringify(outcome));
+    assert.doesNotMatch(outcome.threw.message, /viper-ts-dummy-password/);
+  });
+
+  slow("the process is not root, has no privileges and has the limits", async () => {
+    assert.deepEqual(await probe("identity"), {
+      uid: 65534,
+      gid: 65534,
+      capabilities: Array(3).fill("0000000000000000"),
+      noNewPrivileges: "1",
+      memory: String(512 * 1024 * 1024),
+      swap: "0",
+      processes: "64",
+      node: `v${lock.tools.node.version}`,
+    });
+  });
+
+  slow("new processes are refused at the limit", async () => {
+    const { outcomes, failure } = await replay("probe", "processes");
+    assert.equal(failure, null);
+    const outcome = outcomes[0] as { returned: { value: string } };
+    const started = Number(outcome.returned.value);
+    assert.ok(started > 0 && started < 64, `${started} processes started`);
+  });
+
+  slow("the memory limit ends the process and earlier results count", async () => {
+    const { outcomes, failure } = await replay("probe", "memory", [[int(4)], [int(100)], [int(1)]]);
+    assert.deepEqual(outcomes, [returned(4), null, null]);
+    assert.equal(failure, "exit");
+  });
+
+  slow("the probe of an available engine finds nothing and leaves nothing", async () => {
+    const temporary = join(root, "probe-tmp");
+    mkdirSync(temporary);
+    const before = process.env.TMPDIR;
+    process.env.TMPDIR = temporary;
+    // The folder is made before the first wait, so the variable can be restored here.
+    const probed = probeReplay(engine, image, LIMIT);
+    if (before === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = before;
+    assert.equal(readdirSync(temporary).length, 1);
+    assert.equal(await probed, undefined);
+    assert.deepEqual(readdirSync(temporary), []);
+    assert.deepEqual(await all(temporary), []);
+  });
+
+  slow("a missing image and a failed test run are reported", async () => {
+    const started = performance.now();
+    const reason = await probeReplay(engine, noImage, LIMIT);
+    // The inspection always has 30 seconds. Past them it has given no answer.
+    const unanswered = reason === "test_run_failed" && performance.now() - started >= 30_000;
+    assert.ok(reason === "image_missing" || unanswered, `${reason}`);
+    // No container starts within a millisecond.
+    assert.equal(await probeReplay(engine, image, 1), "test_run_failed");
+  });
+
+  slow("a replay does not download a missing image", async () => {
+    const { outcomes, failure } = await replay("calls", "abs", [[int(1)]], {}, noImage);
+    assert.deepEqual(outcomes, [null]);
+    assert.equal(failure, "exit");
+  });
+
+  const client = (folder: string, timeoutMs: number, through = engine, call = ["calls", "mixed"]) =>
+    spawn(
+      process.execPath,
+      [new URL("fixtures/client.ts", import.meta.url).pathname, JSON.stringify([through, image, folder, timeoutMs, ...call])],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+  const running = (folder: string) => until("the container runs", LIMIT, async () => (await containersIn(folder))[0]);
+  const ended = (child: ReturnType<typeof client>) =>
+    new Promise<number | string | null>((resolve) => child.on("exit", (code, signal) => resolve(code ?? signal)));
+
+  slow("SIGTERM stops the client, removes the container by its name once and waits for that", async () => {
+    const state = mkdtempSync(join(root, "stand-in-"));
+    const path = new URL("fixtures/engine.sh", import.meta.url).pathname;
+    const log = () => (existsSync(join(state, "log")) ? readFileSync(join(state, "log"), "utf8") : "");
+    const child = client(newFolder(), LIMIT, { ...engine, name: "podman", path, env: { STATE: state } });
+    const exit = ended(child);
+    const name = await until("the client runs", LIMIT, async () => /^run (viper-ts-[0-9a-f-]+)\n/.exec(log())?.[1]);
+    child.kill("SIGTERM");
+    assert.equal(await exit, 143);
+    assert.equal(log(), `run ${name}\nrm --force --time=0 ${name} client=stopped\n`);
+  });
+
+  slow("after SIGTERM to Viper-TS no container is left", async () => {
+    const folder = newFolder();
+    const child = client(folder, LIMIT);
+    const exit = ended(child);
+    await running(folder);
+    const signalled = performance.now();
+    child.kill("SIGTERM");
+    assert.equal(await exit, 143);
+    // The exit waits for the removal, so this is about how long the removal took.
+    const took = Math.round(performance.now() - signalled);
+    assert.deepEqual(await all(folder), [], `a container is left; the exit came ${took} ms after SIGTERM, and a cleanup step may take 30000 ms`);
+  });
+
+  // Ends Viper-TS and then the engine client with SIGKILL, so that nothing is left to remove the container.
+  async function killed(child: ReturnType<typeof client>, folder: string, name: string): Promise<void> {
+    const exit = ended(child);
+    child.kill("SIGKILL");
+    await exit;
+    // Rootless Podman starts itself again, so more than one process can be the client.
+    const clients = readdirSync("/proc").filter((pid) => {
+      try {
+        return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").includes(`--name=${name}`);
+      } catch {
+        return false;
+      }
+    });
+    assert.ok(clients.length > 0, "no client process");
+    for (const pid of clients) process.kill(Number(pid), "SIGKILL");
+    assert.deepEqual(await containersIn(folder), [name], "nothing but the container itself may end it");
+    await until("the container is gone", LIMIT, async () => ((await all(folder)).length === 0 ? true : undefined));
+  }
+
+  test("a module that stops the limit inside does not outlive the limit outside", { timeout: 900_000 }, async (t) => {
+    if (engine.name !== "podman") return t.skip("Docker has no time limit from outside the container");
+    // With Yama, only 0 lets the module trace PID 1, which is not its child. Without the file there is no Yama.
+    const yama = "/proc/sys/kernel/yama/ptrace_scope";
+    const scope = existsSync(yama) ? readFileSync(yama, "utf8").trim() : "0";
+    if (scope !== "0") {
+      return t.skip(`ptrace is not allowed here: ${yama} is ${scope}. Ubuntu sets 1, so CI on Ubuntu skips this test`);
+    }
+    const folder = newFolder();
+    const child = client(folder, 120_000, engine, ["stop", "stop"]);
+    let printed = "";
+    child.stdout!.on("data", (data) => (printed += data));
+    let closed = false;
+    child.on("close", () => (closed = true));
+    const name = await running(folder);
+    await until("PID 1 is stopped", LIMIT, async () => {
+      // The module never returns once it has stopped PID 1.
+      if (closed) assert.fail(`the replay ended before PID 1 was stopped: ${printed}`);
+      try {
+        return /^State:\s+t/m.test(await command("exec", name, "cat", "/proc/1/status")) ? true : undefined;
+      } catch {
+        return undefined;
+      }
+    });
+    await killed(child, folder, name);
+  });
+
+  slow("after SIGKILL of Viper-TS and the engine client the container ends by itself", async () => {
+    const folder = newFolder();
+    // The limit inside is then 130 seconds.
+    const child = client(folder, 120_000);
+    const name = await running(folder);
+    assert.match(await command("inspect", "--format", "{{json .Config.Cmd}}", name), /"--signal=KILL","130",/);
+    await killed(child, folder, name);
+  });
+});
+
+const standInPath = new URL("fixtures/engine.sh", import.meta.url).pathname;
+function standIn(output?: string, name: "podman" | "docker" = "podman") {
+  const state = mkdtempSync(join(root, "stand-in-"));
+  if (output !== undefined) writeFileSync(join(state, "output"), output);
+  return { state, engine: { ...engine, name, path: standInPath, env: { STATE: state } } };
+}
+const line = (index: number, value: Value | { type: "other" } = int(index)) =>
+  `${JSON.stringify({ index, returned: value })}\n`;
+
+async function printed(output: string, inputs: number) {
+  const { engine } = standIn(output);
+  const request = { folder: newFolder(), module: fixture("calls"), export: "abs", inputs: Array(inputs).fill([int(0)]) };
+  return replayInContainer(engine, image, { ...request, timeoutMs: LIMIT });
+}
+
+// How many lines of the output were parsed, among those that `which` picks. Not
+// mock.method(), which keeps every call: a flood would fill the memory.
+async function parses(which: (text: string) => boolean, action: () => Promise<void>): Promise<number> {
+  const parse = JSON.parse;
+  let count = 0;
+  JSON.parse = (text, reviver) => {
+    if (which(text)) count++;
+    return parse(text, reviver);
+  };
+  try {
+    await action();
+    return count;
+  } finally {
+    JSON.parse = parse;
+  }
+}
+
+test("stand-in: reading stops after 100 refused lines", async () => {
+  const flood = line(0) + "\n".repeat(16 * 1024 * 1024 - 1000) + line(1);
+  const count = await parses((text) => text === "", async () => {
+    const { outcomes, failure } = await printed(flood, 2);
+    assert.deepEqual(outcomes, [returned(0), null]);
+    assert.equal(failure, "invalid_output");
+  });
+  assert.equal(count, 100);
+});
+
+test("stand-in: a line after 99 refused lines is read", async () => {
+  const { outcomes, failure } = await printed("junk\n".repeat(99) + line(0), 1);
+  assert.deepEqual(outcomes, [returned(0)]);
+  assert.equal(failure, "invalid_output");
+});
+
+test("stand-in: output without any line feed is not parsed", async () => {
+  const count = await parses((text) => text.length > 1_000_000, async () => {
+    const { outcomes, failure } = await printed("x".repeat(16 * 1024 * 1024), 1);
+    assert.deepEqual(outcomes, [null]);
+    assert.equal(failure, "invalid_output");
+  });
+  assert.equal(count, 0);
+});
+
+test("stand-in: a line cannot replace a result or come before an earlier one", async () => {
+  const { outcomes, failure } = await printed(line(1) + line(1, int(5)) + line(0), 2);
+  assert.deepEqual(outcomes, [null, returned(1)]);
+  assert.equal(failure, "invalid_output");
+});
+
+test("stand-in: a line for an input that does not exist is refused", async () => {
+  const { outcomes, failure } = await printed(line(2) + line(0), 2);
+  assert.deepEqual(outcomes, [returned(0), null]);
+  assert.equal(failure, "invalid_output");
+});
+
+test("stand-in: an unfinished last line does not count", async () => {
+  const { outcomes, failure } = await printed(line(0) + line(1).trimEnd(), 2);
+  assert.deepEqual(outcomes, [returned(0), null]);
+  assert.equal(failure, "invalid_output");
+});
+
+for (const name of ["podman", "docker"] as const) {
+  test(`stand-in: the arguments for ${name} are those of the design`, async () => {
+    const { engine, state } = standIn(line(0), name);
+    const folder = newFolder();
+    const request = { folder, module: fixture("calls"), export: "abs", inputs: [[int(0)]] };
+    await replayInContainer(engine, image, request);
+    const args = readFileSync(join(state, "arguments"), "utf8").trimEnd().split("\n");
+    assert.match(args[4]!, /^--name=viper-ts-[0-9a-f-]{36}$/);
+    const podman = (...only: string[]) => (name === "podman" ? only : []);
+    assert.deepEqual(args.toSpliced(4, 1), [
+      "run", "--rm", "--interactive", "--pull=never", "--network=none",
+      "--read-only", ...podman("--read-only-tmpfs=false"), "--cap-drop=ALL",
+      "--security-opt=no-new-privileges", "--ipc=none", "--user=65534:65534", "--memory=512m",
+      "--memory-swap=512m", "--pids-limit=64", "--log-driver=none",
+      ...podman("--timeout=40", "--no-hosts"),
+      ...(name === "docker" ? proxies.map((proxy) => `--env=${proxy}=`) : []),
+      `--mount=type=bind,src=${folder},dst=/work,readonly`, "--workdir=/work",
+      "--entrypoint=timeout", image, "--signal=KILL", "40", "node", "/work/harness.mjs",
+    ]);
+  });
+}
+
+test("stand-in: a comma in the folder path is refused before the engine starts", async () => {
+  const { engine, state } = standIn(line(0));
+  const folder = mkdtempSync(join(root, "a,readonly=false-"));
+  const request = { folder, module: fixture("calls"), export: "abs", inputs: [[int(0)]] };
+  await assert.rejects(replayInContainer(engine, image, request), /comma/);
+  assert.ok(!existsSync(join(state, "arguments")));
+});
+
+test("stand-in: the probe accepts exactly 7n", async () => {
+  const probed = (value: Value | { type: "other" }) => probeReplay(standIn(line(0, value)).engine, image);
+  assert.equal(await probed(int(7)), undefined);
+  for (const value of [int(8), bool(true), { type: "other" as const }]) {
+    assert.equal(await probed(value), "test_run_failed");
+  }
+});
+
+test("stand-in: an inspection that does not end by itself is not a missing image", async () => {
+  const { engine, state } = standIn(line(0, int(7)));
+  writeFileSync(join(state, "killed-inspect"), "");
+  assert.equal(await probeReplay(engine, image), "test_run_failed");
+});
+
+// The harness alone, without a container.
+test("a thrown value that cannot be described gets fixed texts and the next input runs", async () => {
+  const folder = newFolder();
+  writeFileSync(join(folder, "harness.mjs"), readFileSync(new URL("../../src/evidence/harness.mjs", import.meta.url)));
+  writeFileSync(
+    join(folder, "module.mjs"),
+    `export function f(x) {
+       if (x === 0n) throw { name: Object.create(null) };
+       if (x === 1n) throw { name: "RangeError", get message() { throw new RangeError("Division by zero"); } };
+       return x;
+     }`,
+  );
+  const inputs = [[int(0)], [int(1)], [int(2)]];
+  const output = execFileSync(process.execPath, [join(folder, "harness.mjs")], {
+    input: JSON.stringify({ schemaVersion: 1, export: "f", inputs }),
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  const fixed = { name: "Error", message: "The thrown value cannot be described" };
+  assert.deepEqual(output.trimEnd().split("\n").map((text) => JSON.parse(text)), [
+    { index: 0, threw: fixed },
+    { index: 1, threw: fixed },
+    { index: 2, returned: int(2) },
+  ]);
+});
+
+test("the replay schema accepts replay.json and refuses other fields", () => {
+  const validate = loadSchema("replay");
+  const record = {
+    schemaVersion: 1,
+    executionIdentity: { image, moduleSha256: "0".repeat(64) },
+    runs: [
+      { input: [int(0)], returned: int(0), violates: "ensures[0]" },
+      { input: [bool(true)], returned: { type: "other" }, violates: null },
+      { input: [], threw: { name: "RangeError", message: "Division by zero" }, violates: "division-by-zero" },
+      { input: [int(-1)], noResult: true, violates: null },
+    ],
+  };
+  assert.equal(validate(record), null);
+  const wrong = (run: object) => validate({ ...record, runs: [run] });
+  assert.notEqual(wrong({ input: [], violates: null }), null);
+  assert.notEqual(wrong({ input: [], noResult: true, returned: int(1), violates: null }), null);
+  assert.notEqual(wrong({ input: [{ type: "bigint", value: "-0" }], noResult: true, violates: null }), null);
+  assert.notEqual(wrong({ input: [], noResult: true, violates: null, extra: 1 }), null);
+  assert.notEqual(validate({ ...record, extra: 1 }), null);
+});

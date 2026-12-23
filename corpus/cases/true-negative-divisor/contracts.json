@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "negatedHalf",
+      "requires": [],
+      "ensures": [
+        "a < 0n || (result <= 0n && result * -2n <= a && a - result * -2n < 2n)",
+        "a > 0n || (result >= 0n && result * -2n >= a && result * -2n - a < 2n)"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}
