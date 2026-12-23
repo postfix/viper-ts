@@ -12,7 +12,7 @@
     "containerPath": { "$ref": "#/definitions/path" },
     "containerEngine": { "enum": ["podman", "docker"] }
   },
-  "dependencies": { "containerPath": ["containerEngine"] },
+  "dependencies": { "containerPath": ["containerEngine"], "containerEngine": ["containerPath"] },
   "definitions": {
     "path": { "type": "string", "pattern": "^/" }
   }

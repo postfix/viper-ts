@@ -86,7 +86,7 @@ function containerArguments(engine: ContainerEngine, image: string, folder: stri
 
 function writeWorkFolder(folder: string, module: Uint8Array): void {
   // --mount takes a comma-separated list.
-  if (folder.includes(",")) throw new Error(`The work folder has a comma in its path: ${folder}`);
+  if (folder.includes(",")) throw new Error("The work folder has a comma in its path: set TMPDIR to a folder without one");
   copyFileSync(new URL("harness.mjs", import.meta.url), join(folder, "harness.mjs"));
   writeFileSync(join(folder, "module.mjs"), module);
   writeFileSync(join(folder, "package.json"), '{"type":"module"}\n');

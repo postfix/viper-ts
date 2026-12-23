@@ -109,6 +109,7 @@ These decisions replace the following parts of the spec:
 | R-SRC-02 and §13: TypeScript 6 as a possible parser | No fallback. Status `UNSUPPORTED`, reason `UNSUPPORTED_COMPILER_VERSION`. The test case "TS7/parser disagreement" in the spec's list of rejections is removed, because there is no second parser. |
 | §3: JVM adapter only if the Silicon command line is not enough | The JVM runner is always used. |
 | R-HEAP-01: conditional permissions or separate proofs for each alias case; §12, M3: all alias cases enumerated | Conditional permissions only. One proof covers every alias case. |
+| R-SEC-03: end the process tree at the deadline | The process group is stopped. A program that leaves its group, for example by starting its own session, is not stopped. |
 | §1: the caller controls the sandbox | Viper-TS starts the container. The caller still controls scheduling and time limits. |
 | R-SEM-02: division rule based on operand signs | The Gobra-derived rule under "Values" below, if it passes the tests. |
 | R-SEM-04: lowering into typed temporaries | M1 keeps expressions nested, because they have no side effects. Temporaries come with the first feature that has them. |
@@ -193,7 +194,7 @@ Rules:
 5.  **Check that other fields did not change.** For each declared `read` location, prove that its final value equals its initial value unless it is also a declared write location. This check compares exact stored values, not JavaScript `===`, because `NaN === NaN` is false.
 6.  **Never assume that two parameters differ.** Only a user precondition or a proved fact can establish it. A user precondition appears in the receipt.
 7.  **Never weaken a check after a timeout.** The status is `INCONCLUSIVE`.
-8.  **Always use `--exhaleMode=1`.** The option is part of the pinned Silicon configuration and is recorded in every receipt. The tool never switches the encoding or the solver mode on its own. With Silicon's default mode, true contracts with three or more parameters that use the same property are rejected.
+8.  **Always use `--exhaleMode=1`.** The option is part of the pinned Silicon configuration and is recorded in the receipt of each target that has a main proof, in its `backend` part. The tool never switches the encoding or the solver mode on its own. With Silicon's default mode, true contracts with three or more parameters that use the same property are rejected.
 
 **Cost.** In a trial on 2026-12-22 with one small method, Silicon explored 4, 8, 16, 32 and 64 paths for three to seven parameters that use the same property, so the paths doubled with each parameter. The size of the generated conditions grows with the square of that number. These are observations, not limits. M3 measures the cost with the pinned Silicon version, using true and false contracts with two to seven parameters. The full corpus also runs in this mode. The benchmark also tries Silicon's experimental option `--conditionalizePermissions`, which is meant to reduce the number of paths. In a trial with five parameters it gave the right result for a true and a false contract. Case splitting is considered only if the benchmark shows conditional permissions are a significant bottleneck. It needs more proofs, but each one is smaller and they can run in parallel.
 
@@ -273,7 +274,7 @@ If the M0 test shows that the 7.1 API lacks needed information, work on the fron
 | Risk | Effect | Mitigation | What remains |
 |---|---|---|---|
 | A translation rule is wrong | False proof | List of allowed syntax, Node comparison tests, false contracts in the corpus, deliberately wrong rules before M1 ends | Tests cannot prove the translator. |
-| The TypeScript compiler, Silicon, Silver, Z3, the runner or Node has a bug | False proof or wrong replay | Exact versions and hashes; the full corpus runs again for each change | These tools are trusted. Every receipt lists them. |
+| The TypeScript compiler, Silicon, Silver, Z3, the runner or Node has a bug | False proof or wrong replay | Exact versions and hashes; the full corpus runs again for each change | These tools are trusted. Each receipt lists those that the run reached. |
 | The 7.1 API changes or lacks something | Frontend work stops | One pinned version; API test before other frontend work | A new compiler version needs new qualification work. |
 | The runner JAR does not match its source | False proof | CI builds the release JAR and publishes a signed record of the commit it used | Users trust GitHub's build service. |
 | Silicon has no releases | Hard to build or update | Source pinned as a submodule | Updates need the full corpus. |
@@ -608,7 +609,7 @@ The folder that holds the configuration file given with `--project`. The file ca
 
 #### Host configuration
 
-`$XDG_CONFIG_HOME/viper-ts/config.json`, or `~/.config/viper-ts/config.json` when that variable is not set. Fields: `javaPath`, `runnerJarPath`, `z3Path` and the optional `containerPath`, all absolute. With `containerPath`, `containerEngine` must be `podman` or `docker`. If the program's `--version` output does not name that engine, replay is `unavailable`. (Podman can be installed under the name `docker`.) A path inside the verified project is refused.
+`$XDG_CONFIG_HOME/viper-ts/config.json`, or `~/.config/viper-ts/config.json` when that variable is not set. Fields: `javaPath`, `runnerJarPath`, `z3Path` and the optional `containerPath`, all absolute. `containerPath` and `containerEngine` (`podman` or `docker`) are given together; one without the other is refused. If the program's `--version` output does not name that engine, replay is `unavailable`. (Podman can be installed under the name `docker`.) A path inside the verified project is refused.
 
 #### Temporary files
 
@@ -721,7 +722,7 @@ The precondition program is read differently. `assert.failed` or `application.pr
 One receipt per run, with these parts:
 
 *   `status`, `reasonCode`, `diagnostics` and `requestId` for the whole run, `scope` (`run` when the reason code has scope "run" in that run, otherwise `targets`), `inputs`, `toolchain` and `artifacts` as in §8, and `options` (`timeoutMs`; the project, contracts and witnesses are in the bundle itself).
-*   `targets`: one entry for each target in `contracts.json`, in the same order. Each has its own `target`, `status`, `reasonCode`, `diagnostics` (a list of `message` and `span`, a source position or `null`, in the same form as for the whole run; for a file outside the project root, `span` is `null` and `message` names the file; messages name every path relative to the project root, never by its absolute folder, and a file system error by its code, because a receipt is made to be passed on), `claim`, `obligations`, `backend` (as in §8, plus `options`), `nonVacuity` and `replay`.
+*   `targets`: one entry for each target in `contracts.json`, in the same order. Each has its own `target`, `status`, `reasonCode`, `diagnostics` (a list of `message` and `span`, a source position or `null`, in the same form as for the whole run; for a file outside the project root, `span` is `null` and `message` names the file; messages name every path relative to the project root, never by its absolute folder, and a file system error by its code, because a receipt is made to be passed on. The tools and the host configuration lie outside the project, so a message names the setting, such as `javaPath`, and the file as `viper-ts/config.json`. A text that another program wrote, or an unexpected error, ends before its first absolute folder. In `backend.options`, `--z3Exe` and `--tempDirectory` hold `<z3Path>` and `<temporary folder>`. As a last guard, a home folder that a message still names is written as `~`), `claim`, `obligations`, `backend` (as in §8, plus `options`), `nonVacuity` and `replay`.
 
 The §8 fields that need a definition in M1:
 
@@ -970,7 +971,7 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | `src/evidence/witness.ts` | Create (M1) | Finds an input that satisfies the preconditions, using `src/evaluate.ts` to check each candidate. Searches as described under "Witness search". |
 | `src/evidence/replay.ts` | Create (M1) | After a rejected obligation or when the main proof ran out of time or memory, runs these inputs in one container: Silicon's counterexamples from the main proof, the input that the witness search found, user witnesses, then the first 1,000 candidates in the order of `witness.ts`, also those after the point where the witness search stopped. An input that appears twice runs once. Only inputs that satisfy the preconditions are used. The host evaluates the contract on each result. Applies the rules under "Replay eligibility". |
 | `src/decision.ts` | Create (M1) | Applies the table under "How a status is chosen" to one target, then finds the status of the whole run. A pure function, so every row can be unit tested. |
-| `src/terminal.ts` | Create (M1) | Escapes control and direction characters in output, and removes a temporary folder. The text of a stack goes only to standard error. |
+| `src/terminal.ts` | Create (M1) | Escapes control and direction characters in output, removes a temporary folder, and cuts the absolute folders out of a text for the receipt. The text of a stack goes only to standard error. |
 | `src/analysis.ts` | Create (M1) | The part of `verify` after the tool check: input files, project and targets. It is a file of its own, loaded with `import()` after the check, because it imports the `typescript` package, and nothing of that package may run before its hash is checked. |
 | `src/verify.ts` | Create (M1) | Exports a function that runs the steps in order and always produces a receipt when the arguments are valid and the output directory can be written. The function also takes the paths of the lock file, the host configuration and the compiler program. `cli.ts` always passes the normal ones; only tests pass others, and no option or environment variable can change them. |
 | `src/reproduce.ts` | Create (M1) | Takes the same internal paths as `verify.ts`. Checks the hashes in a bundle, repeats the run from its saved source, and compares the results and the receipt as described under "`reproduce`". |

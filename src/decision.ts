@@ -4,6 +4,7 @@ import type { Outcome, RunnerError, RunnerRun } from "./backend/runner.ts";
 import { isDivisionByZero } from "./evaluate.ts";
 import { exitCode, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type Status } from "./evidence/receipt.ts";
 import { judgeProof, preconditionErrors } from "./silver/obligations.ts";
+import { withoutFolders } from "./terminal.ts";
 
 const STATUSES: Record<ReasonCode, Status> = {
   RUNTIME_ERROR: "VIOLATION", POSTCONDITION_VIOLATED: "VIOLATION",
@@ -50,7 +51,7 @@ const inconsistent = (message: string): ToolFailure => ({ reasonCode: "RESULT_IN
 function unusable({ run, members }: ProgramRun): ToolFailure | null {
   const { outcome, result, failure } = run;
   if (outcome === "internal_error") {
-    return { reasonCode: "RUNNER_FAILED", message: failure ?? result?.errors[0]?.message ?? "Silicon failed" };
+    return { reasonCode: "RUNNER_FAILED", message: withoutFolders(failure ?? result?.errors[0]?.message ?? "Silicon failed") };
   }
   if (outcome === "input_error") return inconsistent("Silicon refused the generated Viper program as malformed");
   if (result !== null && result.outcome !== outcome) return inconsistent("The result file has another outcome");

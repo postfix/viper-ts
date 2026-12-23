@@ -5,8 +5,9 @@ import { findPackageJSON } from "node:module";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { fileListDigest, sha256 } from "./hash.ts";
-import { loadSchema, parseJson } from "./json.ts";
+import { JsonInputError, loadSchema, parseJson } from "./json.ts";
 import { run, type HostEnvironment } from "./process.ts";
+import { portableMessage } from "./terminal.ts";
 
 export type ToolReasonCode =
   | "UNSUPPORTED_PLATFORM"
@@ -54,19 +55,23 @@ export interface HostConfig {
 
 const MAX_BYTES = 1 << 20;
 
-function load<T>(path: string, schema: string, reasonCode: ToolReasonCode): T {
+// The files and the tools lie outside the project, so a message names them by `name` or by their
+// setting, and never by their path: it goes into the receipt.
+function load<T>(path: string, schema: string, reasonCode: ToolReasonCode, name: string): T {
   try {
     // Checked before reading: a device or a pipe would never end.
     const found = statSync(path);
     if (!found.isFile() || found.size > MAX_BYTES) throw new Error("Not a file of at most 1 MiB");
     return parseJson<T>(readFileSync(path), { maxBytes: MAX_BYTES, validate: loadSchema(schema) });
   } catch (error) {
-    throw new ToolError(reasonCode, `${path}: ${(error as Error).message}`);
+    // The text of a syntax error quotes the file, which holds paths.
+    const syntax = error instanceof JsonInputError && error.kind === "syntax";
+    throw new ToolError(reasonCode, `${name} cannot be read: ${syntax ? "it is not valid JSON" : portableMessage(error)}`);
   }
 }
 
 export function loadLockFile(path: string): LockFile {
-  return load(path, "toolchain", "INVALID_LOCK_FILE");
+  return load(path, "toolchain", "INVALID_LOCK_FILE", "The lock file toolchain.lock.json of Viper-TS");
 }
 
 export function hostConfigPath(host: HostEnvironment): string {
@@ -79,9 +84,11 @@ export function hostConfigPath(host: HostEnvironment): string {
 // A byte order mark is part of a link target.
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
+const setting = (name: keyof HostConfig) => `${name} in the host configuration`;
+
 // Every location that opening the path looks up, in the way the system does it: one
 // part at a time, so that ".." after a link leaves the folder that the link names.
-function* lookups(path: string): Generator<string> {
+function* lookups(path: string, name: keyof HostConfig): Generator<string> {
   let current = "/";
   const parts = path.split("/");
   // 40 is the limit of Linux, after which the path cannot be opened at all.
@@ -101,7 +108,7 @@ function* lookups(path: string): Generator<string> {
       const { code } = error as NodeJS.ErrnoException;
       // Any other error means "not a link, or not there". These two can hide one.
       if (code === "ENAMETOOLONG" || code === "ERR_ENCODING_INVALID_ENCODED_DATA") {
-        throw new ToolError("INVALID_HOST_CONFIG", `${path}: ${next} cannot be checked`);
+        throw new ToolError("INVALID_HOST_CONFIG", `${setting(name)} cannot be checked: ${code}`);
       }
       current = next;
       continue;
@@ -113,14 +120,15 @@ function* lookups(path: string): Generator<string> {
 }
 
 export function loadHostConfig(path: string, projectRoot?: string): HostConfig {
-  const config = load<HostConfig>(path, "host-config", "INVALID_HOST_CONFIG");
+  const config = load<HostConfig>(path, "host-config", "INVALID_HOST_CONFIG", "The host configuration viper-ts/config.json");
   if (projectRoot === undefined) return config;
   const root = realpathSync.native(projectRoot);
-  for (const tool of [config.javaPath, config.runnerJarPath, config.z3Path, config.containerPath]) {
+  for (const name of ["javaPath", "runnerJarPath", "z3Path", "containerPath"] as const) {
+    const tool = config[name];
     if (tool === undefined) continue;
     // A path that only passes through the project is refused too: the project decides where it leads.
-    if ([...lookups(tool)].some((found) => found === root || found.startsWith(join(root, sep)))) {
-      throw new ToolError("INVALID_HOST_CONFIG", `${tool} is inside the project`);
+    if ([...lookups(tool, name)].some((found) => found === root || found.startsWith(join(root, sep)))) {
+      throw new ToolError("INVALID_HOST_CONFIG", `${setting(name)} is inside the project`);
     }
   }
   return config;
@@ -298,7 +306,7 @@ async function file(configured: string): Promise<Located> {
 async function java(javaPath: string): Promise<Located> {
   const real = await realpath(javaPath);
   if (basename(real) !== "java" || basename(dirname(real)) !== "bin") {
-    throw new ToolError("INVALID_HOST_CONFIG", `${javaPath} is not <folder>/bin/java`);
+    throw new ToolError("INVALID_HOST_CONFIG", `${setting("javaPath")} does not lead to <folder>/bin/java`);
   }
   const path = await regularFile(real);
   const folder = dirname(dirname(path));
