@@ -960,3 +960,35 @@ test("half a result of a precondition program that gave none is not a bundle dif
     assert.ok("differences" in output && output.differences.every(({ item }) => item !== "bundle"), JSON.stringify(output));
   }
 });
+
+// A run that can reach a limit or fail, also with a complete result file of its own.
+function ownResult(failing: (program: string) => boolean, outcome: Outcome): ReproduceOptions["runner"] & {} {
+  return async (input) => {
+    const run = await standIn()(input);
+    if (!failing(readFileSync(input.programPath, "utf8"))) return run;
+    const result = { ...run.result!, outcome, errors: [] };
+    return { ...run, outcome, result, resultBytes: Buffer.from(JSON.stringify(result)) };
+  };
+}
+
+test("a complete JSON value with a wrong form is a bundle difference also for a target without a proof", { timeout: 600_000 }, async () => {
+  const precondition = (program: string) => program.includes("assert false");
+  const main = (program: string) => !precondition(program);
+  const cases = [
+    ["precondition-result.json", standIn()],
+    ["precondition-result.json", ownResult(precondition, "timeout")],
+    ["runner-result.json", ownResult(main, "timeout")],
+    ["runner-result.json", ownResult(main, "internal_error")],
+  ] as const;
+  for (const [name, runner] of cases) {
+    const requires = name === "precondition-result.json" ? ["x > 5n && x < 3n"] : [];
+    const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [{ ...contract("abs", ["result === x"]), requires }]);
+    await verify({ ...options, runner });
+    const { lockPath, host, workDir, configPath, out } = options;
+    const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, runner };
+    assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+    const path = `targets/0/${name}`;
+    resave(out, path, wrongForms(readFileSync(join(out, path), "utf8"))[1]!);
+    assert.deepEqual((await reproduce(repeat)).output, BUNDLE, name);
+  }
+});
