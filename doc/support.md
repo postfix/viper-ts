@@ -209,7 +209,7 @@ No call of the function is checked, so a proof holds only for callers that keep 
 - **Resource limits are not modelled.** A real run can end because memory is full or a `bigint` is too large for Node.
 - **The tools are correct.** This includes the translation in Viper-TS, its rules, the conversion of number literals, the floating-point arithmetic of Z3 and Node, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and the container program.
 
-Only the replay container confines code. The TypeScript compiler runs unconfined, and the receipt makes no confinement report: its `absent` field says so, as it does for every other field that a receipt lacks.
+Only the replay container confines code. The TypeScript compiler runs unconfined, and the receipt makes no confinement report: its `absent` field says so. It also gives a reason for every other field that the receipt lacks. After a failure of the whole run, the reason for a field of a target only says that the run's result replaced the target's own.
 
 A proof is about the files and settings that were read in that run. It does not replace tests.
 
