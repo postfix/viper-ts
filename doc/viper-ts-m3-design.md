@@ -564,7 +564,7 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 | `src/toolchain.ts`, `schemas/command-output.schema.json` | Modify | 4 | Profile `m3`. |
 | `schemas/corpus.schema.json` | Modify | 5 | The category `heap`. |
 | `corpus/manifest.json`, `corpus/cases/<id>/`, `corpus/test262.json` | Modify, create | 5 | The cases below and the four folders of Test262. |
-| `tests/corpus/harness.ts`, `tests/corpus/corpus.test.ts` | Modify | 5 | At least 200 cases, at least 15 with `heap`, among them one of each group except `open`. `heap.` is a prefix of capabilities. `REPRODUCED` also has `true-heap-update` and `false-heap-update`. |
+| `tests/corpus/harness.ts`, `tests/corpus/corpus.test.ts` | Modify | 5, then 6 | Unit 6: the test that each copy in `tests/backend/fixtures/heap.ts` equals its corpus case. Unit 5: At least 200 cases, at least 15 with `heap`, among them one of each group except `open`. `heap.` is a prefix of capabilities. `REPRODUCED` also has `true-heap-update` and `false-heap-update`. |
 | `package.json`, `package-lock.json` | Modify | 6 | Version 0.3.0. |
 | `.github/workflows/ci.yml` | Modify, if needed | 6 | The time of the job `proof` stays 180 minutes. If its first run takes more than 120, it becomes 240. |
 | `doc/viper-ts-design.md`, `doc/viper-ts-m2-design.md`, `doc/viper-ts-m3-design.md`, `doc/support.md`, `README.md` | Modify | 6 | "Changes to other documents", and the measured benchmark in this one. |
