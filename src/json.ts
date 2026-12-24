@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { setImmediate as turn } from "node:timers/promises";
 import { Ajv } from "ajv";
 
 export class JsonInputError extends Error {
@@ -56,6 +57,7 @@ async function refuseDuplicateKeys(text: string): Promise<void> {
   const scanner = createScanner(true, undefined, text);
   const objects: Set<string>[] = [];
   let token = "";
+  let count = 0;
   // The text has already passed JSON.parse: a ":" always follows a key of the innermost object.
   for (let kind = scanner.scan(); kind !== SyntaxKind.EndOfFile; kind = scanner.scan()) {
     if (kind === SyntaxKind.OpenBraceToken) objects.push(new Set());
@@ -65,6 +67,8 @@ async function refuseDuplicateKeys(text: string): Promise<void> {
       const keys = objects.at(-1)!;
       if (keys.has(key)) throw new JsonInputError("duplicate_key", `Duplicate key ${token}`);
       keys.add(key);
+      // A signal is handled from the event loop, and a long text has millions of keys.
+      if (++count % 100_000 === 0) await turn();
     }
     token = scanner.getTokenText();
   }
@@ -73,6 +77,8 @@ async function refuseDuplicateKeys(text: string): Promise<void> {
 export async function parseProjectJson<T>(bytes: Uint8Array, options: ParseOptions): Promise<T> {
   const { text, value } = read(bytes, options.maxBytes);
   await refuseDuplicateKeys(text);
+  // Between the two parts that take long. JSON.parse and the check run without a turn.
+  await turn();
   return check(value, options.validate);
 }
 

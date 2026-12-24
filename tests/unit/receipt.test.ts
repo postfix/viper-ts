@@ -1241,6 +1241,21 @@ test("a separator inside a name does not join two fields to one", () => {
   refused(receipt([first, { ...second, mode: "write" }]), "a.b.c writable by the effect of the other", /assumptions/);
 });
 
+// A receipt has a reason for each field that it lacks, of which there are about 20. More are refused before
+// each one is looked at.
+test("the schema refuses an absent with more than 64 entries", () => {
+  const schema = loadSchema("receipt", "toolchain-used");
+  const problem = (n: number, at: (receipt: any) => any) => {
+    const receipt: any = ended(update());
+    at(receipt).absent = Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, "x"]));
+    return schema(receipt) ?? "";
+  };
+  for (const at of [(r: any) => r, (r: any) => r.targets[0], (r: any) => r.targets[0].obligations[0]]) {
+    assert.doesNotMatch(problem(64, at), /more than/);
+    assert.match(problem(65, at), /more than 64 items|more than 64 properties/);
+  }
+});
+
 // The second barrier: no list is longer than verify can write it (design "Sizes of a receipt").
 test("the schema refuses each list that is longer than verify can write", () => {
   const schema = loadSchema("receipt", "toolchain-used");

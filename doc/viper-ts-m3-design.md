@@ -471,7 +471,7 @@ Objects that the function creates are not in the input, so they are never noted.
 
 `checkTargets` in `bundle.ts` compares `claim.effects` with `contracts.json`, as it does for the clauses.
 
-**Sizes of a receipt.** A receipt can come from another person, be 64 MiB long, and is checked without a turn of the event loop, so Ctrl-C does not stop the check. Each check of `validateReceipt` therefore takes time about linear in the receipt: it makes a set or a map of one list before it walks another one, and `checkInput` refuses an object with fewer fields than its parameter declares before it walks them. A record of `inputDomain` also has each field name once, and `inputDomain` has at most 256 record parameters with at most 4,096 fields together. As a second barrier the schema limits these lists. No limit is below what `verify` can write:
+**Sizes of a receipt.** A receipt can come from another person, be 64 MiB long, and is checked without a turn of the event loop, so Ctrl-C does not stop the check. It works between the parts of reading a file, which are `JSON.parse`, the search for duplicate keys, which also gives a turn after each 100,000 keys, and the check. Reading a 40 MiB receipt with an `absent` of 3.5 million keys, which the schema refuses for their number, took about 6 seconds in one trial, 2.5 of them in `JSON.parse`. Each check of `validateReceipt` therefore takes time about linear in the receipt: it makes a set or a map of one list before it walks another one, and `checkInput` refuses an object with fewer fields than its parameter declares before it walks them. A record of `inputDomain` also has each field name once, and `inputDomain` has at most 256 record parameters with at most 4,096 fields together. As a second barrier the schema limits these lists. No limit is below what `verify` can write:
 
 | List | `maxItems` | Derived from |
 |---|---|---|
@@ -482,6 +482,7 @@ Objects that the function creates are not in the input, so they are never noted.
 | Witness: `objects`, and `heap` | 256 | One object at most for each record parameter |
 | Fields of one object (`maxProperties`) | 1,285 | 128 KiB, and each field counts at least 102 |
 | `accesses` | 2,570 | Each read and each write of each of at most 1,285 fields of the heap, once |
+| Entries of an `absent` (`maxProperties`) | 64 | The receipt has about 20 fields that can be absent at one place |
 
 `replay.json` has no such limits: it also holds what a run without a usable result printed.
 
