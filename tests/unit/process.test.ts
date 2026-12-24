@@ -1,11 +1,27 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, beforeEach, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { replayInContainer } from "../../src/evidence/container.ts";
 import { run } from "../../src/process.ts";
+import { checkContainerEngine, type HostConfig } from "../../src/toolchain.ts";
+
+// Whether a group can be made below the own cgroup, found without the code under test.
+const ownGroup = join("/sys/fs/cgroup", /^0::(.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1] ?? "none");
+const writable = (() => {
+  try {
+    const probe = join(ownGroup, `viper-ts-test-${process.pid}`);
+    mkdirSync(probe);
+    rmdirSync(probe);
+    return existsSync(join(ownGroup, "cgroup.kill"));
+  } catch {
+    return false;
+  }
+})();
 
 // No time limit and no drain time of run() passes unless a test says so with tick().
 // Nothing here then depends on how fast the machine is.
@@ -48,11 +64,20 @@ test("run returns the exit code, both outputs and the elapsed time", async () =>
 test("run passes on only the listed variables and those in env", async () => {
   process.env.VIPER_TS_SECRET = "x";
   const script = "process.stdout.write(JSON.stringify(process.env))";
-  const plain = JSON.parse((await node(script)).stdout.toString());
   const own = process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR };
-  assert.deepEqual(plain, { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", ...own });
-  const more = JSON.parse((await node(script, { env: { HOME: "/h", TMPDIR: "/own" } })).stdout.toString());
-  assert.deepEqual(more, { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TMPDIR: "/own", HOME: "/h" });
+  // One more variable marks the processes of the run, in both ways.
+  const seen = async (more: Partial<Parameters<typeof run>[0]> = {}) => {
+    const result = await node(script, more);
+    const { VIPER_TS_RUN: id, ...rest } = JSON.parse(result.stdout.toString());
+    assert.ok(id !== undefined);
+    assert.notEqual(id, "given");
+    return rest;
+  };
+  for (const contain of [undefined, "proc"] as const) {
+    assert.deepEqual(await seen({ contain }), { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", ...own });
+    const env = { HOME: "/h", TMPDIR: "/own", VIPER_TS_RUN: "given" };
+    assert.deepEqual(await seen({ contain, env }), { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TMPDIR: "/own", HOME: "/h" });
+  }
 });
 
 test("run does not use a shell", async () => {
@@ -105,10 +130,10 @@ async function until(condition: () => boolean, what: string): Promise<void> {
 
 let trees = 0;
 // Returns when the program and its child have started. `done` is run()'s result.
-async function tree(mode: string, more: Partial<Parameters<typeof run>[0]> = {}) {
+async function tree(mode: string, more: Partial<Parameters<typeof run>[0]> = {}, child = "same") {
   const pidFile = join(folder, `pids-${trees++}`);
   const done = run({
-    program: process.execPath, args: [fixture("tree.ts"), pidFile, mode],
+    program: process.execPath, args: [fixture("tree.ts"), pidFile, mode, child],
     cwd: folder, timeoutMs: 5000, maxOutputBytes: 1 << 20, ...more,
   });
   await until(() => existsSync(pidFile), "the tree has started");
@@ -193,7 +218,8 @@ test("run stops children that a finished program left behind", async () => {
 
 test("run returns although a child in another session holds the output open", async () => {
   const kill = mock.method(process, "kill");
-  const { done, pids } = await tree("escape");
+  // Only the process group is stopped here, so the child lives on and holds the output.
+  const { done, pids } = await tree("leave", { contain: "group" }, "session");
   try {
     await reaped(pids[0]!);
     mock.timers.tick(5000);
@@ -209,7 +235,8 @@ test("run returns although a child in another session holds the output open", as
 });
 
 test("run keeps output that arrives shortly after the program has ended", async () => {
-  const { done, pids, pidFile } = await tree("late");
+  // The child must live on to write.
+  const { done, pids, pidFile } = await tree("late", { contain: "group" });
   await reaped(pids[0]!);
   mock.timers.tick(999);
   await new Promise((resolve) => setImmediate(resolve));
@@ -225,9 +252,9 @@ test("run rejects, and the process lives, when no file descriptor is free", () =
   assert.equal(output, "EMFILE 0");
 });
 
-function parent(mode: string) {
+function parent(mode: string, way = "", kind = "same") {
   const own = mkdtempSync(join(folder, "parent-"));
-  const child = spawn(process.execPath, [fixture("parent.ts"), own, mode], { stdio: "inherit" });
+  const child = spawn(process.execPath, [fixture("parent.ts"), own, mode, way, kind], { stdio: "inherit" });
   const exit = new Promise<number | null>((resolve) => child.on("exit", resolve));
   // Not the timeout option of spawn(): its timer is the mocked one here.
   realSetTimeout(() => child.kill("SIGKILL"), guard.timeout).unref();
@@ -344,4 +371,441 @@ test("nothing in src ends the process with process.exit()", () => {
   const calls = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((name) =>
     name.endsWith(".ts") && readFileSync(join(src, name), "utf8").includes("process.exit("));
   assert.deepEqual(calls, []);
+});
+
+// Each end that run() itself brings about, both ways.
+const ENDS = [["hang", "timeout"], ["flood", "output_limit"], ["leave", "exit"]] as const;
+const WAYS = [["cgroup", undefined], ["proc", "proc"]] as const;
+const skip = (way: string) => (way === "cgroup" && !writable ? "no cgroup of its own can be made here" : false);
+
+// The groups that this process has made and not removed.
+const leftGroups = (pid = process.pid) =>
+  writable ? readdirSync(ownGroup).filter((name) => name.startsWith(`viper-ts-${pid}-`)) : [];
+
+// `survives` says that the child lives on: it can hold the output open, until the drain time.
+async function ended(
+  mode: string, ending: string, child: string, more: Partial<Parameters<typeof run>[0]> = {}, survives = false,
+) {
+  const { done, pids } = await tree(mode, { maxOutputBytes: 100000, ...more }, child);
+  if (ending === "timeout") mock.timers.tick(5000);
+  if (survives) {
+    await reaped(pids[0]!);
+    mock.timers.tick(1000);
+  }
+  const result = await done;
+  assert.equal(result.ended, ending);
+  return { result, pids };
+}
+
+for (const [way, contain] of WAYS) {
+  for (const [mode, ending] of ENDS) {
+    for (const child of ["session", "daemon"]) {
+      test(`${way}: a ${child} child is stopped when the program ends with ${ending}`, { skip: skip(way) }, async () => {
+        const { result, pids } = await ended(mode, ending, child, { contain });
+        assert.equal(result.containment, way);
+        await gone(pids);
+        assert.deepEqual(leftGroups(), []);
+      });
+    }
+  }
+
+  // With an empty environment a process carries no run ID. It is still found while its
+  // parent lives, or while it is in the program's session.
+  test(`${way}: a child with a cleared environment is stopped at the time limit`, { skip: skip(way) }, async () => {
+    const { pids } = await ended("hang", "timeout", "cleared", { contain });
+    await gone(pids);
+  });
+
+  // The limit of the "proc" way, and only of it: after its parent has ended, nothing shows
+  // which program such a process in a session of its own came from.
+  // The same for a program file that cannot be read: its environment is then refused, and a
+  // process that cannot be shown to be of the run is not taken to be.
+  for (const [child, mode, ending] of [
+    ["cleared", "leave", "exit"], ["lost", "hang", "timeout"], ["unreadable", "hang", "timeout"],
+  ] as const) {
+    const fate = way === "cgroup" ? "is stopped" : "is not found";
+    // Root can read the file, and so the environment of its process too.
+    const skipped = child === "unreadable" && process.getuid!() === 0 ? "root can read every file" : skip(way);
+    test(`${way}: a ${child} child without its parent ${fate}`, { skip: skipped }, async () => {
+      const { pids } = await ended(mode, ending, child, { contain }, way === "proc");
+      if (way === "cgroup") return gone(pids);
+      await gone([pids[0]!]);
+      assert.ok(running(pids[1]!));
+    });
+  }
+
+  test(`${way}: processes that run() did not start stay alive`, { skip: skip(way) }, async () => {
+    for (const child of ["session", "daemon"]) {
+      const { done, pids } = await tree("hang", { contain }, child);
+      // Started while the tree runs, in sessions of their own like the children that are
+      // stopped: one with another run's ID and one with none.
+      const foreign = [{ VIPER_TS_RUN: "00000000-0000-0000-0000-000000000000" }, {}].map((env) =>
+        spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", env }).pid!);
+      started.push(...foreign);
+      mock.timers.tick(5000);
+      await done;
+      await gone(pids);
+      assert.deepEqual(foreign.map(running), [true, true]);
+    }
+  });
+
+  test(`${way}: a program that cannot start leaves no group`, { skip: skip(way) }, async () => {
+    await assert.rejects(
+      run({ program: join(folder, "none"), args: [], cwd: folder, timeoutMs: 5000, maxOutputBytes: 100, contain }),
+      { code: "ENOENT" },
+    );
+    assert.deepEqual(leftGroups(), []);
+  });
+}
+
+test("run stops only the process group when asked to, and says so", async () => {
+  // As for a container engine, whose helpers must outlive the program.
+  const { result, pids } = await ended("hang", "timeout", "session", { contain: "group" }, true);
+  assert.equal(result.containment, "group");
+  await gone([pids[0]!]);
+  assert.ok(running(pids[1]!));
+  assert.deepEqual(leftGroups(), []);
+});
+
+// The same for the ends that come from outside: a signal to Viper-TS, and its own exit.
+for (const [way, contain] of WAYS) {
+  for (const child of ["session", "daemon"]) {
+    for (const [mode, code, ending] of [["wait", 143, "SIGTERM"], ["exit", 7, "an exit"]] as const) {
+      test(`${way}: ${ending} of the parent stops a ${child} child and leaves no group`, { skip: skip(way) }, async () => {
+        const { own, child: running, exit, pids } = parent(mode, contain ?? "", child);
+        try {
+          const all = await pids();
+          if (mode === "wait") {
+            writeFileSync(join(own, "go"), "");
+            running.kill("SIGTERM");
+          }
+          assert.equal(await exit, code);
+          await gone(all);
+          assert.deepEqual(leftGroups(running.pid), []);
+        } finally {
+          running.kill("SIGKILL");
+        }
+      });
+    }
+  }
+}
+
+// A scope of its own, in which the fixture is alone: only then can the memory controller
+// be turned on for the groups of its programs.
+const scope = ["--user", "--scope", "-q", "-p", "Delegate=yes", "-p", "MemoryMax=2G", "-p", "TasksMax=256", "--"];
+const delegated = spawnSync("systemd-run", [...scope, "true"]).status === 0;
+
+test("a memory limit stops the whole tree and says that it was reached", {
+  skip: !delegated && "systemd-run cannot make a cgroup of its own here",
+}, () => {
+  const output = execFileSync("systemd-run", [...scope, process.execPath, fixture("memory.ts")], { ...guard, timeout: 180000, encoding: "utf8" });
+  const common = { ended: "exit", containment: "cgroup" };
+  assert.deepEqual(JSON.parse(output), {
+    over: { ...common, memory: { enforced: true, reached: true }, signal: "SIGKILL", exitCode: null },
+    under: { ...common, memory: { enforced: true, reached: false }, signal: null, exitCode: 0 },
+    moved: false,
+    left: [],
+    controllers: "",
+  });
+});
+
+test("a kill for a limit around Viper-TS is not reported as the program's limit", {
+  skip: !delegated && "systemd-run cannot make a cgroup of its own here",
+}, () => {
+  // The last -p of a name holds. Without swap, and without systemd ending the whole scope.
+  const low = [...scope.slice(0, -1), "-p", "MemoryMax=384M", "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "--"];
+  const output = execFileSync(
+    "systemd-run", [...low, process.execPath, fixture("memory.ts"), "outer"], { ...guard, timeout: 180000, encoding: "utf8" });
+  assert.deepEqual(JSON.parse(output), { memory: { enforced: true, reached: false }, signal: "SIGKILL" });
+});
+
+test("run says that a memory limit was not enforced where it cannot be", async () => {
+  const limited = await node("", { contain: "proc", memoryLimitBytes: 1 << 30 });
+  assert.deepEqual(limited.memory, { enforced: false, reached: false });
+  assert.equal((await node("", { contain: "proc" })).memory, undefined);
+});
+
+test("what a container engine starts is left running, also the removal of the container", async () => {
+  // A stand-in that starts a helper in its own session at each call, as Podman does.
+  const engine = join(folder, "engine");
+  const helpers = join(folder, "helpers");
+  writeFileSync(engine, `#!/bin/sh
+# The helper writes its line once it is in its session, and only then does the call end.
+setsid --fork sh -c 'echo "$1 $$" >>"$2"; exec sleep 600' helper "$1" ${helpers} </dev/null >/dev/null 2>&1
+until grep -qs "^$1 " ${helpers}; do sleep 0.01; done
+echo "podman version 1.0"
+`, { mode: 0o755 });
+  const calls = () => readFileSync(helpers, "utf8").trim().split("\n").map((line) => line.split(" "));
+  try {
+    const found = await checkContainerEngine({ containerPath: engine, containerEngine: "podman" } as HostConfig, {});
+    assert.ok("engine" in found);
+    const work = mkdtempSync(join(folder, "work-"));
+    await replayInContainer(found.engine, "image", { folder: work, module: new Uint8Array(), export: "id", inputs: [] });
+    assert.deepEqual(calls().map(([command]) => command), ["--version", "run", "rm"]);
+    assert.deepEqual(calls().map(([, pid]) => running(Number(pid))), [true, true, true]);
+  } finally {
+    if (existsSync(helpers)) started.push(...calls().map(([, pid]) => Number(pid)));
+  }
+});
+
+// cgroup.kill and the group are gone then, and only the search in /proc is left.
+test("cgroup: a program that leaves and removes its group is stopped at the time limit", { skip: skip("cgroup") }, async () => {
+  const { pids } = await ended("removed", "timeout", "session");
+  await gone(pids);
+  assert.deepEqual(leftGroups(), []);
+});
+
+// cgroup.kill does not reach a process that has moved itself to another group of the same user.
+for (const [child, mode, ending] of [
+  ["moved", "hang", "timeout"], ["moved", "leave", "exit"],
+  ["moved-daemon", "hang", "timeout"], ["moved-daemon", "leave", "exit"],
+] as const) {
+  test(`cgroup: a ${child} child is stopped when the program ends with ${ending}`, { skip: skip("cgroup") }, async () => {
+    // With the drain time, so that a child that is left alive does not hang the test.
+    const { result, pids } = await ended(mode, ending, child, {}, true);
+    assert.equal(result.containment, "cgroup");
+    await gone(pids);
+    assert.deepEqual(leftGroups(), []);
+  });
+}
+
+// Counts the lists of /proc that are read. A search reads two.
+function lists(): { count: () => number; restore: () => void } {
+  const list = fs.readdirSync;
+  let count = 0;
+  const mocked = mock.method(fs, "readdirSync", ((path: string, options?: never) => {
+    if (path === "/proc") count++;
+    return list(path, options);
+  }) as typeof fs.readdirSync);
+  syncBuiltinESMExports();
+  return {
+    count: () => count,
+    restore() {
+      mocked.mock.restore();
+      syncBuiltinESMExports();
+    },
+  };
+}
+
+test("cgroup: a program that leaves nothing behind is searched for once", { skip: skip("cgroup") }, async () => {
+  const seen = lists();
+  try {
+    await run({ program: "/bin/true", args: [], cwd: folder, timeoutMs: 5000, maxOutputBytes: 100 });
+    assert.equal(seen.count(), 2);
+  } finally {
+    seen.restore();
+  }
+});
+
+// The group is stopped first. Then nothing shows any more where a process came from that has
+// left the group and the session and has no variables. It holds the output open, so the
+// search is made again when that is closed.
+test("cgroup: a moved-cleared child is not found, and is searched for again", { skip: skip("cgroup") }, async () => {
+  const seen = lists();
+  try {
+    const { pids } = await ended("leave", "exit", "moved-cleared", {}, true);
+    assert.ok(running(pids[1]!));
+    assert.equal(seen.count(), 4);
+    assert.deepEqual(leftGroups(), []);
+  } finally {
+    seen.restore();
+  }
+});
+
+test("cgroup: a moved-cleared child is not found at the time limit", { skip: skip("cgroup") }, async () => {
+  const { pids } = await ended("hang", "timeout", "moved-cleared", {}, true);
+  await gone([pids[0]!]);
+  assert.ok(running(pids[1]!));
+});
+
+for (const [way, contain] of WAYS) {
+  test(`${way}: at the program's end its group is signalled first, and once`, { skip: skip(way) }, async () => {
+    const events: (number | string)[] = [];
+    const list = fs.readdirSync;
+    const listed = mock.method(fs, "readdirSync", ((path: string, options?: never) => {
+      if (path === "/proc") events.push("search");
+      return list(path, options);
+    }) as typeof fs.readdirSync);
+    const kill = process.kill.bind(process);
+    const killed = mock.method(process, "kill", (pid: number, signal?: string | number) => {
+      events.push(pid);
+      return kill(pid, signal);
+    });
+    syncBuiltinESMExports();
+    try {
+      const { done, pids } = await tree("leave", { contain });
+      await done;
+      const group = -pids[0]!;
+      assert.equal(events.find((event) => event === "search" || event === group), group);
+      assert.equal(events.filter((event) => event === group).length, 1);
+    } finally {
+      listed.mock.restore();
+      killed.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+}
+
+test("run does not signal the group again when the output limit is reached after the end", async () => {
+  const kill = mock.method(process, "kill");
+  try {
+    // "started\n" fills the limit, and the child writes more once the program is gone.
+    const { done, pids, pidFile } = await tree("late", { contain: "group", maxOutputBytes: 8 });
+    await reaped(pids[0]!);
+    writeFileSync(`${pidFile}.go`, "");
+    assert.equal((await done).ended, "output_limit");
+    assert.equal(kill.mock.calls.filter((call) => call.arguments[0] === -pids[0]!).length, 1);
+  } finally {
+    kill.mock.restore();
+  }
+});
+
+// The processes that have `text` in their command line.
+const holding = (text: string) => readdirSync("/proc").filter((name) => {
+  try {
+    return /^\d+$/.test(name) && readFileSync(`/proc/${name}/cmdline`, "utf8").includes(text) && running(Number(name));
+  } catch {
+    return false;
+  }
+});
+
+// Each link of the chain lives for about a millisecond, so one look at /proc can miss it.
+for (const [way, contain] of WAYS) {
+  // No time limit: how long ten scans of /proc take depends on the machine.
+  test(`${way}: a chain of processes that fork and end is stopped`, { skip: skip(way), timeout: Infinity }, async () => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const stop = join(folder, `chain-${way}-${attempt}`);
+      const log = `${stop}.log`;
+      writeFileSync(stop, "");
+      try {
+        // The program ends once the chain runs.
+        await run({
+          program: "/bin/sh",
+          args: ["-c", 'setsid --fork sh "$0" "$1" "$2"; until [ -s "$2" ] || [ ! -e "$1" ]; do sleep 0.01; done',
+            fixture("chain.sh"), stop, log],
+          cwd: folder, timeoutMs: 5000, maxOutputBytes: 100, contain,
+        });
+        // Many looks, each of which can miss a link that there is.
+        for (let look = 0; look < 10; look++) assert.deepEqual(holding(stop), [], `attempt ${attempt}`);
+      } finally {
+        rmSync(stop); // Ends a chain that is left.
+      }
+    }
+  });
+}
+
+// A process ID namespace of its own, in which the next process ID can be chosen.
+const namespace = ["--user", "--map-root-user", "--pid", "--fork", "--mount-proc", "--kill-child"];
+const separate = spawnSync("unshare", [...namespace, "true"]).status === 0;
+
+// A session ID is a process ID, and is used again. The session is then not the program's.
+for (const [when, at] of [["drain", "after the search"], ["search", "during the search"]] as const) {
+  for (const mode of ["ended", "alive"]) {
+    test(`proc: a session that got the program's ID ${at} is left alone (its leader ${mode})`, {
+      skip: !separate && "unshare cannot make a process ID namespace here",
+    }, () => {
+      const own = mkdtempSync(join(folder, "reuse-"));
+      const output = execFileSync(
+        "unshare", [...namespace, process.execPath, fixture("reuse.ts"), own, mode, when],
+        { ...guard, encoding: "utf8" },
+      );
+      assert.deepEqual(JSON.parse(output), { taken: true, alive: true });
+    });
+  }
+}
+
+// The parent ID of a process can be a foreign process's by the time it is looked up.
+test("proc: a child of the process that got the ID of a member of the tree is left alone", {
+  skip: !separate && "unshare cannot make a process ID namespace here",
+}, () => {
+  const own = mkdtempSync(join(folder, "reuse-"));
+  const output = execFileSync(
+    "unshare", [...namespace, process.execPath, fixture("reuse.ts"), own, "alive", "parent"],
+    { ...guard, encoding: "utf8" },
+  );
+  assert.deepEqual(JSON.parse(output), { taken: true, alive: true });
+});
+
+// Two Viper-TS can run in one group.
+const neighbour = (moment: string) => JSON.parse(
+  execFileSync("systemd-run", [...scope, process.execPath, fixture("neighbour.ts"), moment], { ...guard, encoding: "utf8" }));
+const noScope = !delegated && "systemd-run cannot make a cgroup of its own here";
+
+test("a program is stopped when Viper-TS cannot leave its group again", { skip: noScope }, () => {
+  assert.deepEqual(neighbour("spawn"), { failed: "EBUSY", runs: false, next: ["proc", 0], alone: true, others: [] });
+});
+
+for (const moment of ["before", "during"]) {
+  test(`no memory limit where another process has a group there ${moment} it is turned on`, { skip: noScope }, () => {
+    assert.deepEqual(neighbour(moment), { memory: { enforced: false, reached: false }, controllers: "", moved: false });
+  });
+}
+
+test("proc: a process that got the ID of one found before is not signalled", async () => {
+  const { done, pids } = await tree("hang", { contain: "proc" });
+  const foreign = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", env: {} }).pid!;
+  started.push(foreign);
+  // The first read of its entry shows the process that had the ID before: one in the
+  // program's session that started a tick earlier.
+  const read = fs.readFileSync;
+  let reused = false;
+  const stat = mock.method(fs, "readFileSync", ((path: string, options: "utf8") => {
+    const text = read(path, options);
+    if (reused || path !== `/proc/${foreign}/stat`) return text;
+    reused = true;
+    const at = text.lastIndexOf(")") + 2;
+    const fields = text.slice(at).split(" ");
+    fields[3] = String(pids[0]);
+    fields[19] = String(Number(fields[19]) - 1);
+    return text.slice(0, at) + fields.join(" ");
+  }) as typeof fs.readFileSync);
+  syncBuiltinESMExports();
+  try {
+    mock.timers.tick(5000);
+    await done;
+  } finally {
+    stat.mock.restore();
+    syncBuiltinESMExports();
+  }
+  await gone(pids);
+  // Neither killed nor left stopped.
+  assert.ok(reused);
+  assert.match(readFileSync(`/proc/${foreign}/stat`, "utf8"), /\) [RSD] /);
+});
+
+test("proc: the program's ID is looked at again right before a member of its session is signalled", async () => {
+  const { done, pids } = await tree("hang", { contain: "proc" }, "session");
+  const foreign = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", env: {} }).pid!;
+  started.push(foreign);
+  // The foreign process is shown in the program's session. Once that has been read, the
+  // program's ID is shown to be another process's: it was taken after the list was read.
+  const read = fs.readFileSync;
+  let taken = false;
+  const stat = mock.method(fs, "readFileSync", ((path: string, options: "utf8") => {
+    const text = read(path, options);
+    const other = path === `/proc/${foreign}/stat`;
+    if (!other && (!taken || path !== `/proc/${pids[0]}/stat`)) return text;
+    const at = text.lastIndexOf(")") + 2;
+    const fields = text.slice(at).split(" ");
+    if (other) {
+      taken = true;
+      fields[3] = String(pids[0]);
+    } else {
+      fields[19] = String(Number(fields[19]) + 1);
+    }
+    return text.slice(0, at) + fields.join(" ");
+  }) as typeof fs.readFileSync);
+  syncBuiltinESMExports();
+  try {
+    mock.timers.tick(5000);
+    await done;
+  } finally {
+    stat.mock.restore();
+    syncBuiltinESMExports();
+  }
+  await gone(pids);
+  assert.ok(taken);
+  // Neither killed nor left stopped.
+  assert.ok(existsSync(`/proc/${foreign}`), "the foreign process was killed");
+  assert.match(readFileSync(`/proc/${foreign}/stat`, "utf8"), /\) [RSD] /);
 });

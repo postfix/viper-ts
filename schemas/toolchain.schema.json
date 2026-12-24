@@ -15,7 +15,7 @@
         "typescript": { "$ref": "#/definitions/installed" },
         "node": { "$ref": "#/definitions/installed" },
         "java": { "$ref": "#/definitions/installed" },
-        "runner": { "$ref": "#/definitions/downloaded" },
+        "runner": { "$ref": "#/definitions/built" },
         "z3": { "$ref": "#/definitions/downloaded" }
       }
     },
@@ -39,6 +39,16 @@
       "additionalProperties": false,
       "required": ["version", "sha256"],
       "properties": { "version": { "$ref": "#/definitions/version" }, "sha256": { "$ref": "#/definitions/sha256" } }
+    },
+    "built": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "sha256"],
+      "properties": {
+        "version": { "$ref": "#/definitions/version" },
+        "sha256": { "$ref": "#/definitions/sha256" },
+        "url": { "type": "string", "pattern": "^https://" }
+      }
     },
     "downloaded": {
       "type": "object",

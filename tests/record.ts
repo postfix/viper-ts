@@ -5,7 +5,6 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sha256 } from "../src/hash.ts";
 import { checkContainerEngine, checkTools, hostConfigPath, loadHostConfig, loadLockFile, requireTools, toolchainUsed } from "../src/toolchain.ts";
 import { testedHash } from "./unit/helpers/content.ts";
 import { inputs, linkedOf, passedLinks, REQUIRED_RUNS, writeQualification, type Reference, type Run } from "./unit/helpers/qualification.ts";
@@ -24,10 +23,8 @@ const before = inputs();
 const tested = testedHash(before.files, before.cases);
 
 const host = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR };
-// The runner is not published yet, so the lock file has no entry for it: record the configured one.
 const config = loadHostConfig(hostConfigPath(host));
 const lock = loadLockFile(join(root, "toolchain.lock.json"));
-lock.tools.runner ??= { version: "0.1.0", sha256: sha256(readFileSync(config.runnerJarPath)), url: "https://example.invalid/runner" };
 const tools = await checkTools(lock, config);
 requireTools(tools);
 const found = await checkContainerEngine(config, host);

@@ -116,10 +116,8 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 
 | Spec text | The code today |
 |---|---|
-| R-SEC-03: end the process tree at the deadline | Only the process group is stopped. A program that starts its own session keeps running. |
 | R-SEC-03: memory limits where enforceable | The TypeScript compiler has only a time limit. |
 | R-SEC-02: external roots with an explicit policy | External roots are always refused. |
-| §3: backend dependencies pinned by version and digest | The runner JAR has no entry in `toolchain.lock.json`. |
 | R-SEM-04: lowering into typed temporaries | Expressions stay nested. |
 | R-SEM-05, R-VIP-02: origin for every statement, obligations for contract checks and completeness | Only the obligations of the proof are mapped. |
 | §5: separate capability IDs for token, operand representation, typing and effect combinations | Each rule is one token with its operand types. The capabilities are the three of §2. |
@@ -458,7 +456,7 @@ Four rules go beyond the syntax list:
 | Node scripts | `build` checks the types of `src` and `tests` with `tsc -p tsconfig.test.json`, then runs `tsc -p tsconfig.json` and copies `harness.mjs` to `dist/evidence/`. Each `test:*` script runs `node --test` on the TypeScript files in its test directory. The code uses only syntax that Node 24 can run without compiling. |
 | JVM runner | Scala 2.13.18 (Silver's version), `spray-json` 1.3.6 (already used by Silicon) for JSON, sbt 1.13.2, `sbt-assembly` 2.5.0 and `sbt-buildinfo` 0.11.0 (needed by Silicon), on Eclipse Temurin JDK 21.0.13.1+2. Silicon is a git submodule at commit `0ca1f3f262b8501cd31179cf82f9a72108b75fc9`, with the Silver commit that it pins. |
 | Z3 | 4.13.3, the file `bin/z3` from the official release archive `z3-4.13.3-x64-glibc-2.35.zip`. All trials were repeated with it. All but the largest gave the same result at once. That one, with nested conditions for seven parameters, reached its 50-second limit while eight trials ran at the same time. Run alone with a longer limit, it was proved in 51 seconds, compared with 46 seconds with the Z3 used first. |
-| Silicon options | `--exhaleMode=1`, `--moreJoins=2`, `--numberOfParallelVerifiers=1`, `--numberOfErrorsToReport=0` (report all errors), `--counterexample=variables`, `--z3Exe=<path>`, `--timeout=<seconds>`, `--tempDirectory=<path>`, `--proverArgs=-memory:4096`, `--disableDefaultPlugins` and `--proverConfigArgs=smt.relevancy=0`, in this order. M1 needs no Silver plugin. One true and one false trial case gave the expected results without them. The last option came with `number`; see "Solver options" in the M2 design. The same options are used for every run. See "Branch joining". |
+| Silicon options | `--exhaleMode=1`, `--moreJoins=2`, `--numberOfParallelVerifiers=1`, `--numberOfErrorsToReport=0` (report all errors), `--counterexample=variables`, `--z3Exe=<path>`, `--timeout=<seconds>`, `--tempDirectory=<path>`, `--proverArgs=-memory:4096`, `--disableDefaultPlugins`, `--reportReasonUnknown` and `--proverConfigArgs=smt.relevancy=0`, in this order. M1 needs no Silver plugin. One true and one false trial case gave the expected results without them. The last option came with `number`; see "Solver options" in the M2 design. The same options are used for every run. See "Branch joining". |
 | Counterexamples | Silicon's `variables` format, which lists the value of each Viper variable. Negative `bigint` values appear as `(- 5)`. The forms of `number` are in the M2 design. Silicon calls it a legacy format. In the trial it returned usable `bigint` and `boolean` inputs. M3 must choose a format that covers records. |
 | Impossible preconditions | A separate Viper program assumes the preconditions and asserts `false`. If Silicon proves it, no input satisfies them. |
 | Replay image | The official `node:24.24.0-bookworm-slim` image, selected by content hash. The harness is mounted read-only, so no custom image is built. |
@@ -474,7 +472,7 @@ These are constants, not settings, except the proof time.
 |---|---|---|
 | Proof time, for each Silicon run | `--timeout-ms`, default 60,000, allowed 1,000 to 3,600,000. Rounded up to whole seconds for Silicon's `--timeout`. | `INCONCLUSIVE` / `TIMEOUT` |
 | TypeScript analysis, for the whole run | 10 minutes (reading the JavaScript of one replay may take as long as is left, and this is not deducted), then the client is closed, which ends the compiler process. In a test, a request stayed open forever after the compiler process had died, so Viper-TS also checks once a second that this process still exists, and stops waiting when it does not. | `TOOL_ERROR` / `COMPILER_FAILED` |
-| Runner process | Proof time plus 30 seconds, then the process group is stopped | `INCONCLUSIVE` / `TIMEOUT` |
+| Runner process | Proof time plus 30 seconds, then the runner and its processes are stopped, as "Stopping a program" describes | `INCONCLUSIVE` / `TIMEOUT` |
 | Memory for a proof | 4 GiB Java heap, and 4 GiB for each Z3 process with `-memory:4096`. Silicon starts two Z3 processes, so the most a proof can use is about 12 GiB. `doc/toolchain.md` states this. Java runs with `-XX:+ExitOnOutOfMemoryError`, which ends it with exit code 3. | `INCONCLUSIVE` / `OUT_OF_MEMORY` |
 | `contracts.json`, witness file | 1 MiB each | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
 | Host configuration, lock file | 1 MiB each | `TOOL_ERROR` / `INVALID_HOST_CONFIG` or `INVALID_LOCK_FILE` |
@@ -500,7 +498,7 @@ These are constants, not settings, except the proof time.
 | Length of a `bigint` value in the witness file | 10,000 characters, with its sign. In a test, one clause with 900 remainders took 0.1 seconds on numbers of this size and 16 seconds on numbers of 300,000 digits. | `INPUT_ERROR` / `INVALID_WITNESS_FILE` for the run |
 | Targets in one run | 100 | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
 | Output of a child process | 16 MiB; 1 MiB for the `--version` call of the container program | `TOOL_ERROR` / `RUNNER_FAILED`, or replay `failed`. For `--version`: replay `unavailable`, `wrong_engine` |
-| Output after a child process has ended | Read for 1 more second. Only a program that left the process group can hold the output open longer. | The output is cut, the run counts as a normal end and nothing marks the missing part |
+| Output after a child process has ended | Read for 1 more second. Only a process that was not stopped can hold the output open longer. | The output is cut, the run counts as a normal end and nothing marks the missing part |
 | Replay container | 30 seconds for the program, counted from the moment the container runs, 512 MiB memory, 64 processes | The container is removed by name. Replay `failed`; the status stays `NOT_PROVED` or `INCONCLUSIVE` |
 | Creating, starting and removing a replay container | 120 seconds for the `run` command in addition to the program's 30, so 150 in all; 120 seconds for `rm` | The client is stopped and the container is removed by name. Replay `failed`. One run of a container takes at most 270 seconds |
 | Other calls of the container program: `--version`, `image inspect`, and `inspect` of a container | 120 seconds each | For `--version`: replay `unavailable`, `wrong_engine`. For `image inspect`: `test_run_failed`. For a container: it is asked again |
@@ -521,14 +519,29 @@ For a false contract with 10 statements, the default reported the same error 1,0
 
 Targets run one after another. There is no limit for the whole run; a caller that needs one stops the process.
 
-**Interruption.** On SIGINT, SIGTERM or SIGHUP (the terminal was closed), every command stops its child processes, removes the running container by name, deletes its temporary and staging folders, prints no JSON, writes no bundle, and exits with 130, 143 or 129. It does not end with `process.exit()`: in Node 24.24.0 that waits for V8's background threads, and one of them can wait for a garbage collection by the main thread, so that neither goes on. In a trial, 3 of 128 interrupted commands hung this way after all cleanups were done. `process.execve()` replaces the process with `/bin/sh -c "exit <code>"` instead. The same holds for the end after an unexpected error. Node reports a signal only when its event loop turns, so directly before the bundle is moved into place and before the JSON is printed, the command lets the loop turn twice and asks whether a signal has arrived. A signal that arrives after that moment has no effect on what is saved. It can cut off printed JSON of more than 64 KiB when the reader is slow, so a caller uses the output only when the exit code is not 129, 130 or 143. After an unexpected error, with exit code 3, the output can be cut off too, and is then not valid JSON. A second signal in the last milliseconds can end the shell itself; the caller then sees the signal instead of the exit code, after all cleanups. Each cleanup step may take 30 seconds. After that the next one starts, so a step that hangs cannot keep the process alive. On a busy machine, removing a container took longer than 10 seconds. If it takes longer than 30, the time limit inside the container still ends it. This needs a main thread that is never blocked, so Viper-TS uses the asynchronous clients of TypeScript and Node. In a trial with TypeScript 7.1.2 and a large file, the synchronous client ignored SIGTERM until the analysis had finished. With the asynchronous client the handler ran at once, and no compiler process remained. Some steps on inputs at the size limits still run in one piece. On a very busy machine, reading the paths of the largest allowed bundle took up to 7.4 seconds, and one long clause on an input of 130,000 digits took 8.4. A signal waits that long; this is accepted.
+**Stopping a program.** Viper-TS stops a program and the processes that it started at the time limit, at the output limit, when the program ends, and on SIGINT, SIGTERM or SIGHUP (R-SEC-03). `src/cgroup.ts` does this in one of two ways, and the result of `run()` names the way:
+
+*   `cgroup`, where Viper-TS can make a cgroup v2 group below its own, with `cgroup.kill` (Linux 5.14 or later). The program starts in a group of its own. Viper-TS writes `cgroup.kill`, waits until the group is empty and searches `/proc` once for processes that have left the group. It searches again only when it found one, or when something still holds the output open after the program has ended.
+*   `proc`, everywhere else. Viper-TS searches `/proc` until several searches in a row find nothing.
+
+Each program gets a random value in the variable `VIPER_TS_RUN`. A search takes the processes that have this value in their environment, those in the program's session, and the descendants of both. A descendant is taken only while its parent's ID is still that parent's: both are read again before it is signalled, because an ID is used again. Never signalling a foreign process comes before finding every process of the program. So, once the program has ended, its process group is signalled once, before any search, and never again. By its session alone a process is taken only while no other process has the program's ID, and only if it started no later than the program ended.
+
+Neither way finds these:
+
+*   A process that has left the program's session, shows no `VIPER_TS_RUN` and has lost its parent before a search has taken it as a descendant, which includes a parent that ends while the search reads it. It shows none when its environment is empty, or when the environment cannot be read, as with a program file of mode 0111. In the `cgroup` way it must also have left the group, and a parent that was still in the group is gone by the time of the search. In the `proc` way a parent in the program's process group is gone too, when the program has ended.
+*   A process that forks and ends so often that no search reads it. In the `cgroup` way this is a very fast chain of forks that has left the group.
+*   A process that another service of the host starts at the program's request, such as `systemd-run`.
+
+For the container program only the process group is stopped, because it starts helpers that must outlive it; the container is removed by name. The TypeScript process is started by the TypeScript API client, and closing the client ends it.
+
+**Interruption.** On SIGINT, SIGTERM or SIGHUP (the terminal was closed), every command stops its child processes as described above, removes the running container by name, deletes its temporary and staging folders, prints no JSON, writes no bundle, and exits with 130, 143 or 129. It does not end with `process.exit()`: in Node 24.24.0 that waits for V8's background threads, and one of them can wait for a garbage collection by the main thread, so that neither goes on. In a trial, 3 of 128 interrupted commands hung this way after all cleanups were done. `process.execve()` replaces the process with `/bin/sh -c "exit <code>"` instead. The same holds for the end after an unexpected error. Node reports a signal only when its event loop turns, so directly before the bundle is moved into place and before the JSON is printed, the command lets the loop turn twice and asks whether a signal has arrived. A signal that arrives after that moment has no effect on what is saved. It can cut off printed JSON of more than 64 KiB when the reader is slow, so a caller uses the output only when the exit code is not 129, 130 or 143. After an unexpected error, with exit code 3, the output can be cut off too, and is then not valid JSON. A second signal in the last milliseconds can end the shell itself; the caller then sees the signal instead of the exit code, after all cleanups. Each cleanup step may take 30 seconds. After that the next one starts, so a step that hangs cannot keep the process alive. On a busy machine, removing a container took longer than 10 seconds. If it takes longer than 30, the time limit inside the container still ends it. This needs a main thread that is never blocked, so Viper-TS uses the asynchronous clients of TypeScript and Node. In a trial with TypeScript 7.1.2 and a large file, the synchronous client ignored SIGTERM until the analysis had finished. With the asynchronous client the handler ran at once, and no compiler process remained. Some steps on inputs at the size limits still run in one piece. On a very busy machine, reading the paths of the largest allowed bundle took up to 7.4 seconds, and one long clause on an input of 130,000 digits took 8.4. Stopping a program runs in one piece too: each of its waits ends after at most 10 seconds. A signal waits that long; this is accepted.
 
 After SIGKILL Viper-TS cannot clean up, so two other rules limit what remains:
 
 *   The runner exits when its standard input closes, which happens when Viper-TS ends. In a trial, Java and Z3 were both gone within 2.5 seconds after their parent was killed.
 *   The replay container runs Node under `timeout` with 40 seconds, 10 seconds longer than the program's limit in the table. Code in the container can stop that program; Podman then still ends the container with `--timeout`, 160 seconds after it created it. `container.ts` takes the program's limit and the one for the container program as optional parameters and calculates the other two from them, so that its tests do not depend on how fast the machine starts a container. The commands always use the limits in the table. In a trial with Podman and a shorter limit, the container ended and was removed after its client was killed.
 
-Only the temporary and staging folders can then remain.
+Only the temporary and staging folders, and the group of a program, can then remain.
 
 Silicon's own `--timeout` starts only after Java and Z3 have started. The process limit covers the whole runner.
 
@@ -688,7 +701,7 @@ For TypeScript, each path in the hash starts with the package name. For Java, pa
     "typescript": { "version": "7.1.2", "sha256": "..." },
     "node": { "version": "24.24.0", "sha256": "..." },
     "java": { "version": "21.0.13.1+2", "sha256": "..." },
-    "runner": { "version": "0.1.0", "sha256": "...", "url": "https://..." },
+    "runner": { "version": "0.1.0", "sha256": "..." },
     "z3": { "version": "4.13.3", "sha256": "...", "url": "https://..." } },
   "sources": { "silicon": "<commit>", "silver": "<commit>" },
   "replayImage": "docker.io/library/node@sha256:..." }
@@ -698,13 +711,15 @@ A hash mismatch gives `TOOL_HASH_MISMATCH`. `image inspect <image>` must return 
 
 #### Runner JAR
 
-A build from the same source can give different bytes, because Silicon stores build details in it. So users and CI download one published JAR. While none is published, CI tests the JAR that it builds (below). For each runner change:
+Two builds from the same source give the same bytes, from any folder and in any time zone. The build writes UTC times, and it stops with another Java version or when the Silicon submodule is changed or on a branch. `toolchain.lock.json` holds the version and SHA-256 of the JAR. No JAR is published, so the entry has no `url` and users build the JAR themselves.
+
+Each change to the JAR needs its new hash in the lock file, in the same pull request. CI builds the runner from source, stops when the hash differs from the one in the lock file, and runs `test:backend`, `test:corpus` and `test:replay` with that JAR, the last with Podman and with Docker.
+
+For a release, once the author decides on one:
 
 1.  The change is committed and tagged `runner-v<version>`.
 2.  A CI workflow builds the JAR from that tag, attaches it as `viper-ts-runner.jar` to a draft GitHub release and publishes a GitHub build attestation, a signed record of the commit that was built. The author approves the release by publishing the draft.
-3.  A second commit writes the JAR's hash and address to the lock file.
-
-CI also builds the runner from source on every change. While no JAR is published, the same job adds the hash of that JAR to the lock file of its own checkout and runs `test:backend`, `test:corpus` and `test:replay` with it, the last with Podman and with Docker. The job fails when the committed lock file already has a `runner` entry, so the step that adds the first published JAR also changes this job. The JAR is not uploaded anywhere.
+3.  A second commit adds the JAR's address to the lock file.
 
 #### Runner
 
@@ -715,7 +730,7 @@ Called as `java -Xss128m -Xmx4g -XX:+ExitOnOutOfMemoryError -XX:-UsePerfData -Dj
 | `outcome` | `success`, `verification_failure`, `input_error`, `timeout`, `out_of_memory` or `internal_error` |
 | `siliconVersion`, `options` | What was run, including `--exhaleMode=1` |
 | `checkedMembers` | Names of methods and functions that Silicon reported as checked, with or without errors |
-| `errors` | For each error: `kind` (Silver's error ID, such as `postcondition.violated`, or `runner.error` for a failure that Silver and Silicon do not describe), `reason` (the ID of Silver's reason, such as `assertion.false`, or `null`), `member`, `start` and `end` (line and column), `message`, and `counterexample` when Silicon gives one (variable names and values as text). `member`, `start` and `end` are `null` when Silver gives none, for example for a timeout. A verification error without a position matches no obligation. |
+| `errors` | For each error: `kind` (Silver's error ID, such as `postcondition.violated`, or `runner.error` for a failure that Silver and Silicon do not describe), `reason` (the ID of Silver's reason, such as `assertion.false`, or `null`), `member`, `start` and `end` (line and column), `message`, `counterexample` when Silicon gives one (variable names and values as text), and `reasonUnknown`, the reason that Z3 gave when it did not prove the check, as text. The runner gives it only for `assertion.false` and `division.by.zero`, because for other kinds Silicon can keep the reason of an earlier check. It does not say whether the claim is false: plainly false claims also get one. No status depends on it. `member`, `start` and `end` are `null` when Silver gives none, for example for a timeout. A verification error without a position matches no obligation. |
 | `elapsedMs` | Run time |
 
 A missing or invalid result file, or one whose `options` are not the ones that were sent (unless the outcome is `internal_error`), is a `TOOL_ERROR`, unless Viper-TS stopped the runner at its time limit, or Java ran out of memory (exit code 3 without a result file, a code that the runner never uses itself).
@@ -1013,7 +1028,8 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | `src/hash.ts` | Create (M0) | SHA-256 of bytes and of a list of files. |
 | `src/frontend/links.ts` | Create (M1) | Gives the real path of a path from the recorded links of a bundle. |
 | `src/json.ts` | Create (M0) | Reads untrusted JSON: size limit, strict UTF-8, strict `JSON.parse`, then a duplicate-key check with the TypeScript scanner, because `JSON.parse` silently keeps the last duplicate. Then applies the schema. |
-| `src/process.ts` | Create (M0) | Starts a program without a shell, with a clean environment, a time limit and an output limit. `cli.ts` first saves `HOME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR` and `DOCKER_HOST` for `toolchain.ts` and `container.ts`. Then it removes all variables from its own environment except the three below, so the TypeScript process, which the API client starts itself, has the same limits. Every program gets only `PATH=/usr/bin:/bin`, `LANG=C.UTF-8` and `TMPDIR`. Podman and Docker also get `HOME` and `XDG_RUNTIME_DIR`, and Docker also `DOCKER_HOST`, when the host has them. Never blocks the main thread. Stops the whole process group at the limit, and on SIGINT, SIGTERM or SIGHUP. |
+| `src/process.ts` | Create (M0) | Starts a program without a shell, with a clean environment, a time limit and an output limit. `cli.ts` first saves `HOME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR` and `DOCKER_HOST` for `toolchain.ts` and `container.ts`. Then it removes all variables from its own environment except the three below, so the TypeScript process, which the API client starts itself, has the same limits. Every program gets only `PATH=/usr/bin:/bin`, `LANG=C.UTF-8` and `TMPDIR`, and `VIPER_TS_RUN` unless only its process group is stopped. Podman and Docker also get `HOME` and `XDG_RUNTIME_DIR`, and Docker also `DOCKER_HOST`, when the host has them. Waits for a program without blocking the main thread; stopping it does block, as "Stopping a program" and "Interruption" say. Stops it at the time and output limits, at its end, and on SIGINT, SIGTERM or SIGHUP. Can ask for a memory limit for all processes of a program; no command does so yet. |
+| `src/cgroup.ts` | Create (M1) | Stops the processes of a program, as "Stopping a program" describes. Sets the memory limit of the program's group where the memory controller can be turned on, and says whether the limit was reached. |
 | `src/toolchain.ts` | Create (M0) | Loads the host configuration and lock file, checks paths, versions and hashes, and produces the `check-env` report. |
 | `src/backend/runner.ts` | Create (M0) | Writes the runner configuration, calls the JAR and validates the result. The only place that sets Silicon options. |
 | `src/evidence/receipt.ts` | Create (M0) | Receipt types and checks across fields. |
@@ -1045,7 +1061,7 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | File | Action | What and why |
 |---|---|---|
 | `tests/unit/json.test.ts` | Create (M0) | Duplicate keys, unknown fields, comments, oversized input, invalid UTF-8. |
-| `tests/unit/process.test.ts` | Create (M0) | Time limit, output limit, child processes stopped at the limit and after SIGINT and SIGTERM to the parent, which is a small script in the test, and a variable outside the list is not passed on. |
+| `tests/unit/process.test.ts` | Create (M0) | Time limit and output limit; the processes of a program stopped in both ways, also after SIGINT, SIGTERM or SIGHUP to the parent, which is a small script in the test; what each way does not find; no signal to a process that got an ID of the program; memory limit; a variable outside the list is not passed on. Tests that need a cgroup, `systemd-run` or `unshare` skip themselves where that is not possible. |
 | `tests/unit/toolchain.test.ts` | Create (M0) | Wrong hash, missing tool, tool path inside the project, and the output and exit code of `check-env`: ready, a missing proof tool, only the container missing, an invalid host configuration, an invalid lock file and another platform. |
 | `tests/unit/snapshot.test.ts` | Create (M0) | Exact bytes and hashes kept, positions in a file with a byte order mark and characters outside ASCII, invalid UTF-8 and UTF-16 files refused, a file changed during the run, a `package.json` in a parent folder, a linked package inside `node_modules`, links, imports and `extends` that lead outside the project, and a link and an `extends` that lead to `.env` inside it. |
 | `tests/unit/receipt.test.ts` | Create (M0) | `PROVED` is refused when any required part is missing, unknown or inconsistent. |

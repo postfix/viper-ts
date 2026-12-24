@@ -257,8 +257,8 @@ export async function runCase(
 }
 
 // The command under test: a copy of the program, with every gate open, because the cases are part of
-// what qualifies a rule. The runner is not published yet, so the project's lock file has no entry
-// for it: the copy then gets one for the runner of the host configuration.
+// what qualifies a rule. When the lock file has no entry for the runner, the copy also gets one for
+// the runner of the host configuration.
 export function viperTs({ root, dir }: Workspace, host: HostEnvironment): string[] {
   const lock = loadLockFile(join(root, "toolchain.lock.json"));
   const program = mkdtempSync(join(dir, "program-"));
