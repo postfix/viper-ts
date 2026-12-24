@@ -194,7 +194,7 @@ describe("harness", { concurrency: true }, () => {
   });
 
   test("counts every case by mark, actual status and origin", () => {
-    const cases = ["true-abs", "true-min", "false-abs-positive", "reject-loop", "open-number-commutative"].map(byId);
+    const cases = ["true-abs", "true-min", "false-abs-positive", "reject-loop", "open-number-commutative"].map((id): CorpusCase => ({ ...byId(id), review: undefined }));
     const actual = new Map([
       ["true-abs", "PROVED"],
       ["true-min", "NO_RESULT"],
@@ -296,7 +296,7 @@ describe("harness", { concurrency: true }, () => {
   // The gates ask for the records, see tests/unit/qualification.test.ts.
   test("counts a review record only for the content that it names", () => {
     const files = treeHashes();
-    const [first, second] = ["true-abs", "true-min"].map(byId);
+    const [first, second] = ["true-abs", "true-min"].map((id): CorpusCase => ({ ...byId(id), review: undefined }));
     const record = (c: CorpusCase) => ({ ...c, review: { role: "reviewer", claim: "true", witness: "none", sha256: reviewHash(c, files) } });
     assert.deepEqual(unreviewed([record(first), second]), ["true-min"]);
     assert.deepEqual(unreviewed([{ ...record(first), args: ["--timeout-ms", "1"] }, record(second)]), ["true-abs"]);
