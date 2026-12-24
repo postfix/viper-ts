@@ -189,8 +189,13 @@ const NO_INTERFERENCE: Assumption = {
   source: "viper-ts", origin: "verifier",
 };
 
+// One key for a list of names, which can hold any character.
+const key = (...names: string[]) => JSON.stringify(names);
+
+// A receipt can come from another person and be as long as a file of a bundle, and it is checked without a turn
+// of the event loop. So no check walks one of its lists once for each entry of another one.
 function parameterAssumptions(
-  file: string, parameter: Claim["inputDomain"][number], i: number, effects: Claim["effects"],
+  file: string, parameter: Claim["inputDomain"][number], i: number, written: ReadonlySet<string>,
 ): Assumption[] {
   const { name, type } = parameter;
   const annotated = (id: string, text: string): Assumption => ({ id, text, source: file, origin: "type-annotation" });
@@ -199,10 +204,9 @@ function parameterAssumptions(
     annotated(`domain[${i}]`, `${name} is an ordinary object: not null, an array, a function, a proxy or another exotic object. It may be the same object as another parameter`),
     ...parameter.fields.flatMap((field): Assumption[] => {
       const path = `${name}.${field.name}`;
-      const written = effects.some((effect) => effect.root === name && effect.field === field.name && effect.mode === "write");
       return [
         annotated(`domain[${i}].${field.name}`, `${path} is an own data property that holds a value of type ${field.type}, not a getter and not inherited`),
-        ...(written
+        ...(written.has(key(name, field.name))
           ? [{ id: `domain[${i}].${field.name}.writable`, text: `${path} is writable`, source: "contracts.json", origin: "contract" as const }]
           : []),
       ];
@@ -215,10 +219,11 @@ export function assumptionsOf(
   file: string, domain: Claim["inputDomain"], preconditions: Clause[], effects: Claim["effects"] = [],
 ): Assumption[] {
   const records = domain.some(({ type }) => type === "record");
+  const written = new Set(effects.flatMap(({ root, field, mode }) => (mode === "write" ? [key(root, field)] : [])));
   return [
     ...ASSUMPTIONS.map((assumption) =>
       (records && assumption.id === "typed-callers" ? { ...assumption, text: TYPED_RECORD_CALLERS } : assumption)),
-    ...domain.flatMap((parameter, i) => parameterAssumptions(file, parameter, i, effects)),
+    ...domain.flatMap((parameter, i) => parameterAssumptions(file, parameter, i, written)),
     ...preconditions.map(({ id, text }): Assumption =>
       ({ id, text: `every caller satisfies: ${text}`, source: "contracts.json", origin: "contract" })),
     ...(records ? [NO_INTERFERENCE] : []),
@@ -475,27 +480,41 @@ function checkParts({ target, status, reasonCode, claim, obligations, backend, n
 
 // null, or what is wrong with the effects of a claim: their numbers, their records and their fields.
 function effectsProblem({ effects, inputDomain }: Claim): string | null {
+  // The fields of each record parameter. The first parameter of a name is the one that an effect means.
+  const fields = new Map<string, ReadonlySet<string>>();
+  for (const parameter of inputDomain) {
+    if (!fields.has(parameter.name)) {
+      fields.set(parameter.name, new Set(parameter.type === "record" ? parameter.fields.map(({ name }) => name) : []));
+    }
+  }
   const seen = new Set<string>();
   for (const [i, { id, root, field }] of effects.entries()) {
     if (id !== `effects[${i}]`) return "the IDs of the effects are not in order";
-    const record = inputDomain.find((parameter) => parameter.name === root);
-    if (record?.type !== "record" || !record.fields.some(({ name }) => name === field)) {
+    if (!fields.get(root)?.has(field)) {
       return `${id} of the effects names no field of a record parameter`;
     }
-    const pair = JSON.stringify([root, field]);
+    const pair = key(root, field);
     if (seen.has(pair)) return `${id} of the effects repeats a root and field`;
     seen.add(pair);
   }
   return null;
 }
 
+// Design "Sizes of a receipt": as many as one target can have.
+const MAX_RECORD_PARAMETERS = 256;
+
 // Design "Inputs": the types and field names of the records, and the profile that has records.
 function domainProblem({ profile, inputDomain }: Claim): string | null {
   const types = new Map<string, ValueType>();
+  let records = 0;
   for (const parameter of inputDomain) {
     if (parameter.type !== "record") continue;
     if (profile !== "m3") return "a target with a record parameter has profile m3";
+    if (++records > MAX_RECORD_PARAMETERS) return `inputDomain has more than ${MAX_RECORD_PARAMETERS} record parameters`;
+    const names = new Set<string>();
     for (const { name, type } of parameter.fields) {
+      if (names.has(name)) return `a record of inputDomain has the field ${name} twice`;
+      names.add(name);
       if (name === "__proto__" || [...name].length > 1000) {
         return "a field name of inputDomain is __proto__ or longer than 1,000 characters";
       }
@@ -553,11 +572,16 @@ function accessProblem({ status, reasonCode, claim, replay }: TargetResult, scop
     return "replay.effect is not in the accesses of the run";
   }
   // By objects, so that a write through an alias of a writer is allowed. write includes read.
-  const allowed = (access: typeof effect) => claim!.effects.some(({ root, field, mode }) => {
-    const value = values[claim!.inputDomain.findIndex(({ name }) => name === root)];
-    return field === access.field && (mode === "write" || access.operation === "read") &&
-      value?.type === "record" && value.ref === access.object;
-  });
+  const places = new Map<string, number>();
+  for (const [i, { name }] of claim!.inputDomain.entries()) if (!places.has(name)) places.set(name, i);
+  const open = new Set<string>();
+  for (const { root, field, mode } of claim!.effects) {
+    const value = values[places.get(root) ?? -1];
+    if (value?.type !== "record") continue;
+    open.add(key("read", value.ref, field));
+    if (mode === "write") open.add(key("write", value.ref, field));
+  }
+  const allowed = ({ operation, object, field }: typeof effect) => open.has(key(operation, object, field));
   if (allowed(effect)) return "an effect of the claim allows replay.effect";
   return isDeepStrictEqual(replay!.concreteOutcome!.accesses!.find((access) => !allowed(access)), effect)
     ? null : "replay.effect is not the first access that no effect of the claim allows";

@@ -196,7 +196,7 @@
         }
       ]
     },
-    "witness": { "anyOf": [{ "type": "array", "items": { "$ref": "#/definitions/value" } }, { "$ref": "#/definitions/input" }] },
+    "witness": { "anyOf": [{ "type": "array", "maxItems": 1310, "items": { "$ref": "#/definitions/value" } }, { "$ref": "#/definitions/input" }] },
     "clause": {
       "type": "object",
       "additionalProperties": false,
@@ -217,13 +217,14 @@
         "features": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/text" } },
         "inputDomain": {
           "type": "array",
+          "maxItems": 65536,
           "items": { "anyOf": [{ "$ref": "#/definitions/field" }, { "$ref": "#/definitions/recordParameter" }] }
         },
         "assumptions": { "type": "array", "items": { "$ref": "#/definitions/assumption" } },
         "conditionalOn": { "const": "external-callers" },
         "preconditions": { "$ref": "#/definitions/clauses" },
         "postconditions": { "$ref": "#/definitions/clauses" },
-        "effects": { "type": "array", "items": { "$ref": "#/definitions/effect" } }
+        "effects": { "type": "array", "maxItems": 4096, "items": { "$ref": "#/definitions/effect" } }
       },
       "allOf": [
         {
@@ -248,7 +249,7 @@
       "properties": {
         "name": { "$ref": "#/definitions/text" },
         "type": { "const": "record" },
-        "fields": { "type": "array", "items": { "$ref": "#/definitions/field" } }
+        "fields": { "type": "array", "maxItems": 135168, "items": { "$ref": "#/definitions/field" } }
       }
     },
     "effect": {
@@ -286,6 +287,7 @@
         "id": { "type": "string", "pattern": "^o(0|[1-9][0-9]{0,3})$" },
         "fields": {
           "type": "object",
+          "maxProperties": 1285,
           "propertyNames": { "type": "string", "minLength": 1, "maxLength": 1000, "not": { "const": "__proto__" } },
           "additionalProperties": { "$ref": "#/definitions/value" }
         }
@@ -296,8 +298,8 @@
       "additionalProperties": false,
       "required": ["arguments", "objects"],
       "properties": {
-        "arguments": { "type": "array", "items": { "anyOf": [{ "$ref": "#/definitions/value" }, { "$ref": "#/definitions/reference" }] } },
-        "objects": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/object" } }
+        "arguments": { "type": "array", "maxItems": 1310, "items": { "anyOf": [{ "$ref": "#/definitions/value" }, { "$ref": "#/definitions/reference" }] } },
+        "objects": { "type": "array", "minItems": 1, "maxItems": 256, "items": { "$ref": "#/definitions/object" } }
       }
     },
     "obligation": {
@@ -377,8 +379,8 @@
               "required": ["returned"],
               "properties": {
                 "returned": { "$ref": "#/definitions/value" },
-                "heap": { "type": "array", "items": { "$ref": "#/definitions/object" } },
-                "accesses": { "type": "array", "items": { "$ref": "#/definitions/access" } }
+                "heap": { "type": "array", "maxItems": 256, "items": { "$ref": "#/definitions/object" } },
+                "accesses": { "type": "array", "maxItems": 2570, "items": { "$ref": "#/definitions/access" } }
               },
               "dependencies": { "heap": ["accesses"], "accesses": ["heap"] }
             },
@@ -393,8 +395,8 @@
                   "required": ["name", "message"],
                   "properties": { "name": { "const": "RangeError" }, "message": { "const": "Division by zero" } }
                 },
-                "heap": { "type": "array", "items": { "$ref": "#/definitions/object" } },
-                "accesses": { "type": "array", "items": { "$ref": "#/definitions/access" } }
+                "heap": { "type": "array", "maxItems": 256, "items": { "$ref": "#/definitions/object" } },
+                "accesses": { "type": "array", "maxItems": 2570, "items": { "$ref": "#/definitions/access" } }
               },
               "dependencies": { "heap": ["accesses"], "accesses": ["heap"] }
             }
