@@ -3,7 +3,10 @@ import type { ChildProcess } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { API, DiagnosticCategory, ModuleKind, ScriptTarget, type Checker, type CompilerOptions, type Project } from "typescript/async";
-import { SyntaxKind, type FunctionDeclaration, type Node } from "typescript/ast";
+import {
+  SyntaxKind, type ArrayLiteralExpression, type ExpressionStatement, type FunctionDeclaration, type Node,
+  type ObjectLiteralExpression, type PropertyAssignment, type StringLiteral,
+} from "typescript/ast";
 import type { Diagnostic, Receipt, SourcePosition } from "../evidence/receipt.ts";
 import type { SnapshotContents } from "../evidence/bundle.ts";
 import { fileListDigest, sha256 } from "../hash.ts";
@@ -111,14 +114,68 @@ const STRICT = [
 const NODE_MODULES: ModuleKind[] = [ModuleKind.Node16, ModuleKind.Node18, ModuleKind.Node20, ModuleKind.NodeNext];
 const MODULES = [ModuleKind.ES2020, ModuleKind.ES2022, ModuleKind.ESNext, ModuleKind.Preserve, ...NODE_MODULES];
 
-// An option that is not written has the compiler's default, which meets the rules.
-function optionProblem(options: CompilerOptions): string | undefined {
+// The option that is refused and why. One that is not written has the compiler's default, which meets the rules.
+function optionProblem(options: CompilerOptions): [option: string, why: string] | undefined {
   const off = STRICT.find((name) => options[name] === false);
-  if (off !== undefined) return `${off} must not be turned off`;
-  if (options.noCheck) return "noCheck is not allowed";
+  if (off !== undefined) return [off, `${off} must not be turned off`];
+  if (options.noCheck) return ["noCheck", "noCheck is not allowed"];
   const { target, module } = options;
-  if (target !== undefined && (target < ScriptTarget.ES2020 || target === ScriptTarget.JSON)) return "the compile target must be ES2020 or later";
-  if (module !== undefined && !MODULES.includes(module)) return "module must be es2020, es2022, esnext, preserve or a Node format";
+  if (target !== undefined && (target < ScriptTarget.ES2020 || target === ScriptTarget.JSON)) {
+    return ["target", "the compile target must be ES2020 or later"];
+  }
+  if (module !== undefined && !MODULES.includes(module)) return ["module", "module must be es2020, es2022, esnext, preserve or a Node format"];
+}
+
+// The value of a property of a JSON object in a configuration file, by its name in any case. The last one counts.
+function property(node: Node | undefined, name: string): PropertyAssignment | undefined {
+  if (node?.kind !== SyntaxKind.ObjectLiteralExpression) return undefined;
+  return (node as ObjectLiteralExpression).properties.filter((one): one is PropertyAssignment =>
+    one.kind === SyntaxKind.PropertyAssignment && (one.name as StringLiteral).text.toLowerCase() === name.toLowerCase()).at(-1);
+}
+
+// Where the option is set: in the configuration file or in one that it extends, where a later one overrides an
+// earlier one. A package is looked for as a path below node_modules; its "exports" are not read, and then
+// there is no span.
+async function optionSpan(api: API, snapshot: SourceSnapshot, config: string, option: string): Promise<SourcePosition | null> {
+  const files = snapshot.callbacks as unknown as Files;
+  const seen = new Set<string>();
+  const isFile = (path: string) => files.fileExists(path);
+  const extended = (from: string, name: string): string | undefined => {
+    const bases: string[] = [];
+    if (name.startsWith(".") || isAbsolute(name)) bases.push(resolve(dirname(from), name));
+    else for (let at = dirname(from); ; at = dirname(at)) {
+      bases.push(join(at, "node_modules", name));
+      if (at === dirname(at)) break;
+    }
+    // A question of our own: what is refused on the way up says nothing about the project.
+    return snapshot.own(() => bases.flatMap((base) => [base, `${base}.json`, join(base, "tsconfig.json")]).find(isFile));
+  };
+  const look = async (path: string): Promise<SourcePosition | null> => {
+    if (seen.has(path)) return null;
+    seen.add(path);
+    const text = files.readFile(path);
+    if (text === undefined) return null;
+    const lease = await api.createSourceFile(path, text);
+    let next: string[];
+    try {
+      const source = lease.sourceFile;
+      const root = (source.statements[0] as ExpressionStatement | undefined)?.expression;
+      const found = property(property(root, "compilerOptions")?.initializer, option);
+      if (found) return snapshot.position(path, found.getStart(source), found.end);
+      const value = property(root, "extends")?.initializer;
+      const listed = value?.kind === SyntaxKind.ArrayLiteralExpression ? (value as ArrayLiteralExpression).elements : value ? [value] : [];
+      next = [...listed].reverse().map((one) => (one as StringLiteral).text);
+    } finally {
+      await lease.dispose();
+    }
+    for (const name of next) {
+      const base = extended(path, name);
+      const span = base === undefined ? null : await look(base);
+      if (span) return span;
+    }
+    return null;
+  };
+  return look(config);
 }
 
 const DECLARATION = /\.d(\.[^./]+)?\.m?ts$/;
@@ -189,7 +246,7 @@ async function openAll(api: API, snapshot: SourceSnapshot, config: string, proje
 }
 
 // Design "Order of checks": the files' format, the option rules, the compiler's option errors, type errors.
-async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<void> {
+async function judge(api: API, snapshot: SourceSnapshot, projects: Project[]): Promise<void> {
   const refuse = async (calls: readonly (typeof OPTION_CALLS | typeof SOURCE_CALLS)[number][], reasonCode: ProjectReasonCode) => {
     // Only those that are listed are kept, the rest are counted.
     const found: Found[] = [];
@@ -212,7 +269,10 @@ async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<voi
   for (const project of projects) {
     const problem = optionProblem(project.program.getCompilerOptions());
     if (problem !== undefined) {
-      throw new ProjectError("UNSUPPORTED_COMPILER_OPTIONS", `${relative(snapshot.root, project.configFileName!)}: ${problem}`);
+      const [option, why] = problem;
+      const message = `${relative(snapshot.root, project.configFileName!)}: ${why}`;
+      const span = await optionSpan(api, snapshot, project.configFileName!, option);
+      throw new ProjectError("UNSUPPORTED_COMPILER_OPTIONS", message, { diagnostics: [{ message, span }] });
     }
   }
   // The compiler reports a content mapper only when it can read a file of it, which the
@@ -444,7 +504,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   try {
     await compiler.run(async () => {
       await openAll(api, snapshot, config, projects);
-      await judge(snapshot, projects);
+      await judge(api, snapshot, projects);
       // After the compiler's own errors, which keep their reason.
       snapshot.checkRefused();
     });

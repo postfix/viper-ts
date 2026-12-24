@@ -1626,3 +1626,48 @@ test("printsSeparatedLiterals follows the project that compiles the file", LIMIT
     assert.equal((await project.target("lib/l.ts", "l")).printsSeparatedLiterals, ofLib, `lib ${lib}`);
   }
 });
+
+// §8: UNSUPPORTED lists exact diagnostic spans. That of a refused option is where the file sets it, which can
+// be a file that the configuration extends.
+test("the diagnostic of a refused option spans the option in the file that sets it", LIMIT, async (t) => {
+  const off = '"strict": false';
+  const lib = (files: Record<string, string>) => ({ ...OK, ...files });
+  const cases: [string, Record<string, string>, string, string][] = [
+    ["its own", { "tsconfig.json": `// é\n{ "compilerOptions": { ${off}, }, }` }, "tsconfig.json", off],
+    ["the last of two", { "tsconfig.json": `{"compilerOptions":{"strict":true,${off}}}` }, "tsconfig.json", off],
+    ["a target", { "tsconfig.json": '{"compilerOptions":{"target":"es2019"}}' }, "tsconfig.json", '"target":"es2019"'],
+    ["extended, without .json", { "base.json": `{"compilerOptions":{${off}}}`, "tsconfig.json": '{"extends":"./base"}' }, "base.json", off],
+    ["the later of two extended", {
+      "a.json": '{"compilerOptions":{"strict":true}}', "b.json": `{"compilerOptions":{${off}}}`,
+      "tsconfig.json": '{"extends":["./a.json","./b.json"]}',
+    }, "b.json", off],
+    ["a package", { "node_modules/c/tsconfig.json": `{"compilerOptions":{${off}}}`, "tsconfig.json": '{"extends":"c/tsconfig.json"}' },
+      "node_modules/c/tsconfig.json", off],
+    ["a referenced project", {
+      "tsconfig.json": '{"files":["a.ts"],"references":[{"path":"./lib"}]}',
+      "lib/tsconfig.json": `{"compilerOptions":{"composite":true,${off}},"files":["l.ts"]}`, "lib/l.ts": "export {};\n",
+    }, "lib/tsconfig.json", off],
+  ];
+  for (const [name, files, file, text] of cases) {
+    const p = folder(t, lib(files));
+    await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+      assert.equal(error.reasonCode, "UNSUPPORTED_COMPILER_OPTIONS", name);
+      const { span } = error.diagnostics[0]!;
+      assert.equal(span?.file, file, name);
+      assert.equal(files[file]!.slice(span!.startUtf16, span!.endUtf16), text, name);
+      assert.equal(Buffer.from(files[file]!).subarray(span!.startByte, span!.endByte).toString(), text, name);
+      assert.equal(error.diagnostics.length, 1, name);
+      return true;
+    }, name);
+  }
+  // The "exports" of a package are not read, so no span is given, and looking adds no diagnostic.
+  const p = folder(t, {
+    ...OK, "tsconfig.json": '{"extends":"c/base"}', "node_modules/c/package.json": '{"name":"c","exports":{"./base":"./x.json"}}',
+    "node_modules/c/x.json": `{"compilerOptions":{${off}}}`,
+  });
+  await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+    assert.equal(error.reasonCode, "UNSUPPORTED_COMPILER_OPTIONS", error.message);
+    assert.deepEqual(error.diagnostics.map((d) => d.span), [null]);
+    return true;
+  });
+});
