@@ -75,8 +75,8 @@ test("loadLockFile refuses a missing, malformed, unknown-field or oversized file
 test("loadHostConfig accepts the three tools with and without a container", (t) => {
   const f = folder(t);
   const full = { ...hostConfig(), containerPath: "/usr/bin/podman", containerEngine: "podman" };
-  // R-SEC-02: the list of approved external roots has its place, and nothing can be approved yet.
-  for (const config of [hostConfig(), full, { ...hostConfig(), externalRoots: [] }]) {
+  // R-SEC-02: the host approves external roots.
+  for (const config of [hostConfig(), full, { ...hostConfig(), externalRoots: [] }, { ...hostConfig(), externalRoots: ["/srv/shared"] }]) {
     assert.deepEqual(loadHostConfig(f.write("config.json", JSON.stringify(config))), config);
   }
 });
@@ -89,7 +89,8 @@ test("loadHostConfig refuses a configuration that breaks its format", (t) => {
     { ...hostConfig(), schemaVersion: 2 },
     { ...hostConfig(), javaPath: "bin/java" },
     { ...hostConfig(), extra: true },
-    { ...hostConfig(), externalRoots: ["/srv/shared"] },
+    { ...hostConfig(), externalRoots: ["srv/shared"] },
+    { ...hostConfig(), externalRoots: ["/"] },
     { ...hostConfig(), containerPath: "/usr/bin/podman" },
     { ...hostConfig(), containerEngine: "podman" },
     { ...hostConfig(), containerPath: "/usr/bin/nerdctl", containerEngine: "nerdctl" },

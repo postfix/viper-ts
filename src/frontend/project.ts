@@ -1,4 +1,6 @@
 // Opens a project with the approved compiler and finds its targets (design "Scope" and "Compiler options and errors").
+import { once } from "node:events";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { ChildProcess } from "node:child_process";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { API, DiagnosticCategory, ModuleKind, ScriptTarget, type Checker, type CompilerOptions, type Project } from "typescript/async";
@@ -14,6 +16,7 @@ import { isInterrupted, onInterrupt } from "../process.ts";
 import { installedPrograms, type Pin } from "../toolchain.ts";
 import { checkProjectCompiler, CompilerError } from "./compiler.ts";
 import { crashesCompiler } from "./precheck.ts";
+import { createTree, type Tree } from "../cgroup.ts";
 import { kernelPath, shortPath, SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
 
 export type ProjectReasonCode =
@@ -95,13 +98,15 @@ export interface OpenOptions {
   // The approved TypeScript. "skip" is only for reproduce, whose saved source has no typescript
   // package. The command line of verify must never be able to reach it.
   projectCompiler: Pin | "skip";
-  // The roots outside the project that the host approved. None can be approved yet, so it is only recorded.
+  // The roots outside the project that the host approved (R-SEC-02), as real paths. With `source`, those that the
+  // bundle names count instead.
   externalRoots?: readonly string[];
   // Only reproduce passes this. The compiler then answers from it, and the project folder is not read.
   source?: Saved;
   // The compiler program and the analysis time limit. Only tests pass others.
   compiler?: string;
   analysisLimitMs?: number;
+  memoryLimitBytes?: number;
 }
 
 const STRICT = [
@@ -335,11 +340,14 @@ function clean(root: string, library: string, error: unknown): unknown {
 // Design limits: the analysis of a whole run, and how often the compiler's process is looked at.
 const ANALYSIS_LIMIT_MS = 10 * 60_000;
 const POLL_MS = 1000;
+// Design limit "Memory for the compiler" (R-SEC-03).
+const COMPILER_MEMORY_BYTES = 4 * 1024 * 1024 * 1024;
 
 // The API client does not show its process. The package is pinned by hash, so its fields are fixed.
 interface Client {
   process?: ChildProcess;
   connecting?: Promise<void>;
+  connect(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -351,20 +359,45 @@ const hasReason = (error: unknown) => error instanceof Error && "reasonCode" in 
 
 // A compiler that has died during a request never answers it, so each use of the compiler waits
 // for its process and for the time limit too. Only the time inside run() counts.
-function watch(api: API, limitMs: number, quoted = true) {
+function watch(api: API, limitMs: number, quoted = true, memoryLimitBytes = COMPILER_MEMORY_BYTES) {
   const client = (api as unknown as { client: Client }).client;
   let left = limitMs;
   let failure: ProjectError | undefined;
+  // The group that holds the compiler under its memory limit, where the computer allows one.
+  let tree: Tree | undefined;
+  let outOfMemory = false;
+  const release = () => {
+    outOfMemory ||= tree?.close().memoryLimitReached === true;
+    tree = undefined;
+  };
+  // The library starts the compiler, so it is taken into the group once it runs.
+  async function limit(): Promise<void> {
+    if (client.process !== undefined) return;
+    // Before the compiler starts: the memory controller can be turned on only while nothing else runs.
+    const made = createTree(undefined, memoryLimitBytes);
+    if (made.way === "cgroup") tree = made;
+    await client.connect();
+    const { pid } = client.process!;
+    if (tree === undefined || pid === undefined) return;
+    try {
+      made.adopt(pid);
+    } catch {
+      // Such as a compiler that has ended already, which the work then reports.
+    }
+  }
   const ended = () => client.process !== undefined && (client.process.exitCode !== null || client.process.signalCode !== null);
   // Kills first: a compiler that is stopped or stuck would not end by itself.
   const stop = async () => {
     // A client that is starting has no process yet.
     await client.connecting?.catch(() => {});
     client.process?.kill("SIGKILL");
+    release();
     await client.close().catch(() => {});
   };
   const fail = (why: string) => {
-    failure ??= new ProjectError("COMPILER_FAILED", `TypeScript failed: ${why}`);
+    if (ended()) release();
+    failure ??= new ProjectError("COMPILER_FAILED",
+      `TypeScript failed: ${outOfMemory ? "the compiler process reached its memory limit" : why}`);
     void stop();
     return failure;
   };
@@ -384,10 +417,13 @@ function watch(api: API, limitMs: number, quoted = true) {
       poll = setInterval(() => ended() && give("the compiler process ended"), POLL_MS);
     });
     try {
-      return await Promise.race([work(), stopped]);
+      return await Promise.race([limit().then(work), stopped]);
     } catch (error) {
       if (isInterrupted()) return never();
       if (error instanceof SnapshotError) throw new ProjectError(error.reasonCode, error.message);
+      // A request can fail before the end of its process is known.
+      const child = client.process;
+      if (tree && child && !ended()) await Promise.race([once(child, "exit"), sleep(1000, undefined, { ref: false })]);
       // A refusal by the work itself, or a fault of Viper-TS.
       if (error instanceof ProjectError || ((isFault(error) || hasReason(error)) && !ended())) throw error;
       throw fail(ended() ? "the compiler process ended" : quoted ? (error as Error).message : "a request failed");
@@ -419,9 +455,7 @@ export async function watched<T>(api: API, work: () => Promise<T>, limitMs = ANA
 }
 
 // Nothing when a bundle cannot hold one of the recorded paths: it then has no source.
-function record(
-  snapshot: SourceSnapshot, projectFile: string, externalRoots: readonly string[], options?: CompilerOptions,
-): ProjectRecord | undefined {
+function record(snapshot: SourceSnapshot, projectFile: string, options?: CompilerOptions): ProjectRecord | undefined {
   const source = snapshot.contents();
   const { projectPath, files } = source;
   if (unsaveablePath(source) !== undefined) return undefined;
@@ -443,7 +477,7 @@ function record(
         .sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path))),
       projectPath,
       projectFile,
-      externalRoots: [...externalRoots],
+      externalRoots: snapshot.externalRoots(),
     },
   };
 }
@@ -454,7 +488,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const asked = resolve(options.projectFile);
   let snapshot: SourceSnapshot;
   try {
-    snapshot = new SourceSnapshot(dirname(asked), library, options.source);
+    snapshot = new SourceSnapshot(dirname(asked), library, options.source, options.externalRoots);
   } catch (error) {
     throw new ProjectError("INVALID_PROJECT", `The project folder cannot be opened: ${(error as NodeJS.ErrnoException).code}`);
   }
@@ -477,7 +511,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     // The project must not start programs through its configuration.
     runExternalCode: false,
   });
-  const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS);
+  const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS, true, options.memoryLimitBytes);
   const close = async () => {
     await compiler.close();
     options.source?.missed(snapshot.missingReads());
@@ -485,7 +519,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const projects: Project[] = [];
   const refused = () => listed100(snapshot.refusedPaths(),
     (path) => ({ message: `Not read: ${shortPath(snapshot.written(relative(snapshot.root, path)))}`, span: null }), "paths were not read");
-  const read = () => record(snapshot, basename(config), options.externalRoots ?? [], projects[0]?.program.getCompilerOptions());
+  const read = () => record(snapshot, basename(config), projects[0]?.program.getCompilerOptions());
   try {
     await compiler.run(async () => {
       await openAll(api, snapshot, config, projects);

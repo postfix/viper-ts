@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -1670,4 +1670,17 @@ test("the diagnostic of a refused option spans the option in the file that sets 
     assert.deepEqual(error.diagnostics.map((d) => d.span), [null]);
     return true;
   });
+});
+
+// A scope of its own, in which the fixture is alone: only then can the memory controller be turned on.
+const SCOPE = ["--user", "--scope", "-q", "-p", "Delegate=yes", "-p", "MemoryMax=2G", "-p", "TasksMax=256", "--"];
+
+test("the compiler runs under a memory limit, and reaching it is named", {
+  timeout: 600_000, skip: spawnSync("systemd-run", [...SCOPE, "true"]).status !== 0 && "systemd-run cannot make a cgroup of its own here",
+}, () => {
+  const opened = (bytes: number) => JSON.parse(execFileSync("systemd-run",
+    [...SCOPE, process.execPath, fileURLToPath(new URL("fixtures/compiler-memory.ts", import.meta.url)), String(bytes)],
+    { encoding: "utf8", timeout: 500_000 }));
+  assert.deepEqual(opened(1 << 30), { opened: true });
+  assert.deepEqual(opened(1 << 22), { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process reached its memory limit" });
 });

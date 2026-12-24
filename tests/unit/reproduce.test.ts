@@ -1095,3 +1095,41 @@ test("a contract that names a link leading outside the project repeats", { timeo
   const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
   assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
 });
+
+test("a file of a root that the host approved is read, recorded and repeated", { timeout: 600_000 }, async () => {
+  const source = 'import type { N } from "../../deps/shared/types";\nexport function abs(x: N): N {\n  return x;\n}\n';
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": source }, [contract("abs", ["result === x"])]);
+  mkdirSync(at("deps/shared"), { recursive: true });
+  writeFileSync(at("deps/shared/types.ts"), "export type N = bigint;\n");
+  const config = JSON.parse(readFileSync(options.configPath!, "utf8"));
+  const approve = (externalRoots: string[]) => writeFileSync(options.configPath!, JSON.stringify({ ...config, externalRoots }));
+
+  // Without the approval the project cannot be read.
+  const refused = await verify(options);
+  assert.equal(refused.output.reasonCode, "TYPE_ERROR", JSON.stringify(refused.output));
+
+  approve([at("deps/shared")]);
+  const out = at("out/approved");
+  const { output } = await verify({ ...options, out });
+  assert.equal(output.status, "PROVED", JSON.stringify(output));
+  assert.deepEqual((await readBundle(out)).receipt.inputs.externalRoots, ["../deps/shared"]);
+  // The repeat takes the roots from the bundle and reads nothing of them from the disk.
+  approve([]);
+  rmSync(at("deps"), { recursive: true });
+  const { lockPath, host, workDir, configPath } = options;
+  const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+});
+
+test("an approved root that is missing, is not a folder or passes through the project is refused", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
+  mkdirSync(at("shared"));
+  writeFileSync(at("file"), "");
+  symlinkSync(at("shared"), at("app/link"));
+  const config = JSON.parse(readFileSync(options.configPath!, "utf8"));
+  for (const [i, root] of [at("none"), at("file"), at("app/link"), at("app/src"), "/"].entries()) {
+    writeFileSync(options.configPath!, JSON.stringify({ ...config, externalRoots: [root] }));
+    const { output } = await verify({ ...options, out: at(`out/${i}`) });
+    assert.equal(output.reasonCode, "INVALID_HOST_CONFIG", `${root} ${JSON.stringify(output)}`);
+  }
+});

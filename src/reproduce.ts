@@ -386,6 +386,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
         unreadFiles: links.unreadFiles,
         unreadFolders: links.unreadFolders,
         ...(links.outside && { outside: links.outside }),
+        ...(receipt.inputs.externalRoots && { externalRoots: receipt.inputs.externalRoots }),
         ...(absoluteBase !== undefined && { absoluteBase }),
         missed: (paths) => missed.push(...paths),
       },

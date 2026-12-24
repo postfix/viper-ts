@@ -122,6 +122,25 @@ function* lookups(path: string, name: keyof HostConfig): Generator<string> {
   }
 }
 
+// The real folder of an approved root. As for a tool, not one that the project decides where it leads.
+function externalRoot(path: string, projectRoot: string): string {
+  const name = "externalRoots";
+  if ([...lookups(path, name)].some((found) => found === projectRoot || found.startsWith(join(projectRoot, sep)))) {
+    throw new ToolError("INVALID_HOST_CONFIG", `${setting(name)} names a folder inside the project`);
+  }
+  let real;
+  try {
+    real = realpathSync.native(path);
+    if (!statSync(real).isDirectory()) real = undefined;
+  } catch {
+    real = undefined;
+  }
+  if (real === undefined || real === sep) {
+    throw new ToolError("INVALID_HOST_CONFIG", `${setting(name)} names something that is not a folder`);
+  }
+  return real;
+}
+
 export function loadHostConfig(path: string, projectRoot?: string): HostConfig {
   const config = load<HostConfig>(path, "host-config", "INVALID_HOST_CONFIG", "The host configuration viper-ts/config.json");
   if (projectRoot === undefined) return config;
@@ -134,7 +153,8 @@ export function loadHostConfig(path: string, projectRoot?: string): HostConfig {
       throw new ToolError("INVALID_HOST_CONFIG", `${setting(name)} is inside the project`);
     }
   }
-  return config;
+  if (config.externalRoots === undefined) return config;
+  return { ...config, externalRoots: config.externalRoots.map((path) => externalRoot(path, root)) };
 }
 
 export type ToolName = "typescript" | "node" | "java" | "runner" | "z3";

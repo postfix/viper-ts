@@ -64,6 +64,8 @@ export interface SavedSource {
   unreadFolders: string[];
   // Paths of the project that lead outside it, which are not read and so have no other trace.
   outside?: string[];
+  // The roots outside the project that the host had approved and that were asked about, relative to the project.
+  externalRoots?: string[];
   // The folder that source/ stands for, when a saved file names it or the project by an absolute path. The
   // repeat then answers as at that folder, where nothing has to exist.
   absoluteBase?: string;
@@ -147,12 +149,18 @@ export class SourceSnapshot {
   #refused = new Set<string>();
   #outside = new Set<string>();
   #own = false;
+  // The approved roots outside the project, and those that a question was about.
+  #external: string[] = [];
+  #used = new Set<string>();
   #failure: SnapshotError | undefined;
 
   // With saved, only the compiler's library is read from disk. projectRoot then is the folder
   // projectPath inside any base folder, which stands for source/ and need not exist.
-  constructor(projectRoot: string, compilerLibDir: string, saved?: SavedSource) {
+  constructor(projectRoot: string, compilerLibDir: string, saved?: SavedSource, externalRoots: readonly string[] = []) {
     this.root = saved ? resolve(projectRoot) : kernelPath(projectRoot);
+    const approved = saved ? (saved.externalRoots ?? []).map((path) => resolve(this.root, path)) : externalRoots;
+    // A root inside the project adds nothing.
+    this.#external = approved.filter((path) => !inside(path, this.root));
     if (saved) {
       const up = saved.projectPath.split('/').filter((part) => part !== '.').map(() => '..');
       const base = resolve(this.root, ...up);
@@ -188,6 +196,11 @@ export class SourceSnapshot {
     } finally {
       this.#own = false;
     }
+  }
+
+  // The approved roots that were asked about, as the receipt records them.
+  externalRoots(): string[] {
+    return [...this.#used].map((path) => relative(this.root, path)).sort();
   }
 
   // Whether a path of the project leads outside it. A saved source answers from what was recorded then.
@@ -349,14 +362,24 @@ export class SourceSnapshot {
     return this.#answer(this.#told, path, this.#lookup(path)?.directory) === directory;
   }
 
-  // A parent folder of the project. It exists for the compiler, but shows only what #allowed lets through.
+  // A parent folder of the project or of an approved root. It exists for the compiler, but shows only what
+  // #allowed lets through.
   #isParent(path: string): boolean {
-    return path !== this.root && inside(this.root, path);
+    return !inside(path, this.root) && [this.root, ...this.#external].some((base) => path !== base && inside(base, path));
   }
 
   #allowed(path: string): boolean {
     if (inside(path, this.root) || this.#inLibrary(path)) return true;
-    for (let folder = this.root; folder !== dirname(folder); ) {
+    if (this.#above(this.root, path)) return true;
+    // An approved root is read like the project folder, with the packages above it.
+    const root = this.#external.find((root) => inside(path, root) || this.#above(root, path));
+    if (root !== undefined) this.#used.add(root);
+    return root !== undefined;
+  }
+
+  // A node_modules folder or a package.json of a parent folder of the base.
+  #above(base: string, path: string): boolean {
+    for (let folder = base; folder !== dirname(folder); ) {
       folder = dirname(folder);
       if (inside(path, join(folder, 'node_modules')) || path === join(folder, 'package.json')) return true;
     }
