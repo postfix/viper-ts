@@ -9,7 +9,7 @@ import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/bac
 import { readBundle, type Bundle } from "../../src/evidence/bundle.ts";
 import type { TargetResult } from "../../src/evidence/receipt.ts";
 import { openProject } from "../../src/frontend/project.ts";
-import { witnessDigest } from "../../src/evidence/receipt.ts";
+import { explained, witnessDigest } from "../../src/evidence/receipt.ts";
 import { loadSchema } from "../../src/json.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 import { differences, reproduce, resultOf, type Difference, type ReproduceOptions } from "../../src/reproduce.ts";
@@ -200,6 +200,9 @@ test("each changed, added or missing file is a difference", async () => {
   for (const [change, expected] of cases) assert.deepEqual(await found(change), [expected], String(change));
 });
 
+const IDENTITY = { image: `docker.io/library/node@sha256:${"0".repeat(64)}`, moduleSha256: "0".repeat(64), harnessSha256: "0".repeat(64) };
+// What verify saves beside an execution identity.
+const recordOf = (executionIdentity: unknown) => ({ schemaVersion: 2 as const, executionIdentity, runs: [] });
 // The repeated run rejects the obligation, and replay ran in only one of the two runs.
 const rejected = (bundle: Bundle, replay: TargetResult["replay"]) => {
   const of = target(bundle);
@@ -209,10 +212,11 @@ const rejected = (bundle: Bundle, replay: TargetResult["replay"]) => {
   of.status = "NOT_PROVED";
   of.reasonCode = "OBLIGATION_REJECTED";
   of.replay = replay;
+  if (replay?.executionIdentity) bundle.files.set("targets/0/replay.json", json(recordOf(replay.executionIdentity)));
 };
 const violation: TargetResult["replay"] = {
   status: "violation_found", witness: [{ type: "bigint", value: "1" }], clauseId: "ensures[0]",
-  concreteOutcome: { returned: { type: "bigint", value: "1" } }, executionIdentity: { image: "i", moduleSha256: "0".repeat(64), harnessSha256: "0".repeat(64) },
+  concreteOutcome: { returned: { type: "bigint", value: "1" } }, executionIdentity: IDENTITY,
 };
 
 test("replay that ran in only one of the two runs is a replay difference", async () => {
@@ -224,7 +228,6 @@ test("replay that ran in only one of the two runs is a replay difference", async
     rejected(bundle, violation);
     target(bundle).status = "VIOLATION";
     target(bundle).reasonCode = "POSTCONDITION_VIOLATED";
-    bundle.files.set("targets/0/replay.json", json({}));
   };
   assert.deepEqual(await found(ran, lacking("unavailable")), [item(0, "replay")]);
   assert.deepEqual(await found(lacking("failed"), ran), [item(0, "replay")]);
@@ -300,14 +303,17 @@ test("an honest bundle whose proof ran out in both runs, in either way, has no f
   assert.deepEqual(await found(precondition("timeout"), precondition("out_of_memory")), []);
 });
 
-const IDENTITY = { image: `docker.io/library/node@sha256:${"0".repeat(64)}`, moduleSha256: "0".repeat(64), harnessSha256: "0".repeat(64) };
 const input = (value: string) => [{ type: "bigint", value }];
 const ran = (value: string) => ({ input: input(value), returned: { type: "bigint", value }, violates: null });
 const stopped = (value: string) => ({ input: input(value), noResult: true, violates: null });
 const replayFile = (runs: object[], executionIdentity = IDENTITY) => json({ schemaVersion: 2, executionIdentity, runs });
 const replayed = (replay: TargetResult["replay"], file?: Buffer) => (bundle: Bundle) => {
   rejected(bundle, replay);
-  if (file) bundle.files.set("targets/0/replay.json", file);
+  if (!file) return;
+  bundle.files.set("targets/0/replay.json", file);
+  // As verify writes them: the identity of the runs is in the receipt too.
+  const { executionIdentity } = JSON.parse(file.toString());
+  if (executionIdentity) target(bundle).replay = { ...replay!, executionIdentity };
 };
 const NONE: TargetResult["replay"] = { status: "no_violation_found" };
 
@@ -736,7 +742,8 @@ test("a bundle whose scope was edited is not a match", { timeout: 600_000 }, asy
   const { lockPath, host, workDir, configPath, out } = options;
   const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
   assert.equal(receipt.scope, "run");
-  writeFileSync(join(out, "receipt.json"), JSON.stringify({ ...receipt, scope: "targets" }));
+  // With the reasons under `absent` that follow from the edited scope, so that the receipt itself is in order.
+  writeFileSync(join(out, "receipt.json"), JSON.stringify(explained({ ...receipt, scope: "targets" })));
   const { output } = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() });
   assert.deepEqual(output, { result: "mismatch", differences: [{ target: null, item: "receipt" }] });
 });
@@ -825,6 +832,7 @@ test("the recorded replay witness is tried in the repeat", { timeout: 600_000 },
       status: "violation_found", witness: recorded ?? value(first), clauseId: "ensures[0]",
       concreteOutcome: { returned: { type: "bigint", value: "0" } }, executionIdentity: IDENTITY,
     },
+    record: recordOf(IDENTITY) as never,
   });
   const rejecting = standIn((program) => (/^method /m.test(program) && !program.includes("assert false") ? { outcome: "timeout" } : {}));
   const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result > x"])]);
@@ -1025,4 +1033,28 @@ test("a bundle of an older receipt version is answered by name, not as a false o
   // Any other version says nothing that could be named.
   rewrite(out, (receipt) => (receipt.schemaVersion = 3));
   assert.deepEqual((await reproduce(repeat)).output, BUNDLE);
+});
+
+// R-SEC-04: the recorded identity of the execution is that of replay.json and, when both runs have one, of
+// the repeated run. A failed replay is compared too.
+test("a forged or removed execution identity of a replay that did not finish is noticed", async () => {
+  const file = replayFile([stopped("1")]);
+  const honest = replayed({ status: "failed", executionIdentity: IDENTITY }, file);
+  const with_ = (executionIdentity: typeof IDENTITY | undefined) => (bundle: Bundle) => {
+    honest(bundle);
+    target(bundle).replay = { status: "failed", ...(executionIdentity && { executionIdentity }) };
+  };
+  const forged = { ...IDENTITY, harnessSha256: "f".repeat(64) };
+  assert.deepEqual(await found(honest, honest), []);
+  assert.deepEqual(await found(with_(forged), honest), [item(0, "bundle"), item(0, "receipt")]);
+  assert.deepEqual(await found(with_(undefined), honest), [item(0, "bundle")]);
+  // Beside a file that was forged with it, only the repeated run shows the difference.
+  const both = (bundle: Bundle) => replayed({ status: "failed", executionIdentity: forged }, replayFile([stopped("1")], forged))(bundle);
+  assert.deepEqual(await found(both, honest), [item(0, "receipt")]);
+  // An identity without the file that records the runs.
+  const fileless = (bundle: Bundle) => {
+    replayed({ status: "failed", executionIdentity: IDENTITY })(bundle);
+    bundle.files.delete("targets/0/replay.json");
+  };
+  assert.deepEqual(await found(fileless, honest), [item(0, "bundle")]);
 });

@@ -137,6 +137,12 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   // The same limit in both runs.
   const ranOut = !limit && limitOf(a) !== undefined;
 
+  // The recorded identity of the execution is that of replay.json (R-SEC-04). Also a replay that did not finish
+  // has one, and the comparison of replay below does not look at it then.
+  const identity = a.replay?.executionIdentity;
+  differ("bundle", !isDeepStrictEqual(identity, read<ReplayFile>(old("replay.json"), checkReplay)?.executionIdentity));
+  differ("receipt", identity !== undefined && b.replay?.executionIdentity !== undefined &&
+    !isDeepStrictEqual(identity, b.replay.executionIdentity));
   differ("replay", replay && !limit);
   differ("resource_limit", limit);
   differ("program", !same(old("program.vpr"), now("program.vpr")) || !same(old("precondition.vpr"), now("precondition.vpr")));
@@ -193,7 +199,7 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   return order(found);
 }
 
-const ORDER: Item[] = ["replay", "resource_limit", "program", "obligations", "status", "reasonCode", "receipt"];
+const ORDER: Item[] = ["bundle", "replay", "resource_limit", "program", "obligations", "status", "reasonCode", "receipt"];
 const order = (found: Set<Item>) => ORDER.filter((item) => found.has(item));
 
 // Every difference between the recorded bundle and that of the repeated run.
