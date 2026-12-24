@@ -140,7 +140,9 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   // The recorded identity of the execution is that of replay.json (R-SEC-04). Also a replay that did not finish
   // has one, and the comparison of replay below does not look at it then.
   const identity = a.replay?.executionIdentity;
-  differ("bundle", !isDeepStrictEqual(identity, read<ReplayFile>(old("replay.json"), checkReplay)?.executionIdentity));
+  const saved = read<ReplayFile>(old("replay.json"), checkReplay);
+  // A file without the schema's form is not the same as no file.
+  differ("bundle", (saved === undefined) !== (old("replay.json") === undefined) || !isDeepStrictEqual(identity, saved?.executionIdentity));
   differ("receipt", identity !== undefined && b.replay?.executionIdentity !== undefined &&
     !isDeepStrictEqual(identity, b.replay.executionIdentity));
   differ("replay", replay && !limit);

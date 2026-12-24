@@ -188,7 +188,6 @@ test("each changed, added or missing file is a difference", async () => {
     [set("targets/0/runner-result.json", JSON.stringify({ ...result, checkedMembers: [] })), item(0, "receipt")],
     [drop("targets/0/runner-result.json"), item(0, "receipt")],
     [drop("targets/0/log.txt"), item(0, "receipt")],
-    [set("targets/0/replay.json", "{}"), item(0, "receipt")],
     [set("targets/0/precondition-log.txt", "log"), item(0, "receipt")],
     [set("contracts.json", "{}"), item(null, "receipt")],
     [set("witnesses.json", "{}"), item(null, "receipt")],
@@ -198,6 +197,8 @@ test("each changed, added or missing file is a difference", async () => {
     [(b) => { b.links!.unreadFiles.push("app/x.js"); }, item(null, "receipt")],
   ];
   for (const [change, expected] of cases) assert.deepEqual(await found(change), [expected], String(change));
+  // This receipt has no execution identity, so the bundle contradicts itself too.
+  assert.deepEqual(await found(set("targets/0/replay.json", "{}")), [item(0, "bundle"), item(0, "receipt")]);
 });
 
 const IDENTITY = { image: `docker.io/library/node@sha256:${"0".repeat(64)}`, moduleSha256: "0".repeat(64), harnessSha256: "0".repeat(64) };
@@ -1057,4 +1058,16 @@ test("a forged or removed execution identity of a replay that did not finish is 
     bundle.files.delete("targets/0/replay.json");
   };
   assert.deepEqual(await found(fileless, honest), [item(0, "bundle")]);
+  // A file without the schema's form does not count as no file.
+  for (const status of ["failed", "unavailable"] as const) {
+    for (const text of [`{"note":"3 violations seen"}`, "{}", "not JSON", `{"schemaVersion":1,"runs":[]}`]) {
+      const stray = (bundle: Bundle) => {
+        replayed({ status })(bundle);
+        bundle.files.set("targets/0/replay.json", Buffer.from(text));
+      };
+      for (const repeat of ["failed", "unavailable"] as const) {
+        assert.deepEqual(await found(stray, replayed({ status: repeat })), [item(0, "bundle")], `${status} ${text}`);
+      }
+    }
+  }
 });
