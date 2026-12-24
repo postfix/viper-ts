@@ -353,6 +353,12 @@ Removing files from a bundle makes `reproduce` refuse it.
 - **Many large targets** do not fit one receipt: about 7 targets that each read a record of 4,096 fields do, and each further one ends with `UNSUPPORTED_SYNTAX` before its proof. Small targets are still proved, wherever they stand in the contract file. Use several contract files.
 - **A function with more than about 15,000 field reads, field writes and divisions** ends with `UNSUPPORTED_SYNTAX`, because it would have more than 16 MiB in the receipt.
 - **A source file of many megabytes** needs much memory and analysis time, because the compiler hands over the whole file. In trials with functions of 256 KiB each, a 5 MB file needed 3.2 GiB; a 10 MB file was stopped under a limit of 4 GiB and needed about 7 GiB without it, with no receipt under the limit; a 25 MB file needed 15 GiB and ended with `COMPILER_FAILED` for every target at the analysis time limit of 10 minutes. Split such a file.
+- **Some very large runs still end with no receipt** (`EVIDENCE_WRITE_FAILED` for every target), because two sizes have no limit of their own yet:
+    - The records of replay together. A target whose proof is rejected or runs out of time writes the inputs that were run, about 6 MiB for a record of 32 `bigint` fields. By that figure, about 80 such targets are more than the 512 MiB of a bundle.
+    - The messages of refused targets, when they repeat type names of many thousand characters.
+
+    Use several contract files.
+- **`reproduce` can answer `mismatch` for an honest bundle** when its targets together are close to the 48 MiB limit, and proofs end differently in the repeated run, for example by running out of time. A target is then refused in one of the two runs only.
 - **A very large project** can end with `EVIDENCE_WRITE_FAILED` and no receipt, when its list of source files or of links is longer than the limit of a file of a bundle allows.
 - **The runner JAR is not published.** You build it yourself, as [doc/toolchain.md](toolchain.md) describes. The build must give the SHA-256 in `toolchain.lock.json`. A mismatch is an error, not a reason to edit the lock file.
 - **Records that may be one object make proofs slow.** Up to 8 records of which one is written, 4 records that are all written, and 80 writes through one record worked in the default time.
