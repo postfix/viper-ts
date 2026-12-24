@@ -517,6 +517,24 @@ Ten such `if` statements took 2.0 s when `requires` said that the two records di
 
 **Not measured:** the limits above with the checks of reads, times over 60 s except where stated, 5 or more roots with every alias case shown possible one by one, and a complete run of `verify`.
 
+**The alias benchmark with the emitted programs** (`tests/backend/aliases.test.ts`, which prints these times), on 2026-12-24 at commit d2a850f, one run, on the same computer at a load average of 23 to 33. Times are wall times of single runs and include the start of Java:
+
+| Roots | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|
+| One writer, true contract | 5.3 s | 3.2 s | 4.6 s | 3.1 s | 2.5 s | 2.9 s |
+| One writer, false contract | 3.6 s | 3.2 s | 3.3 s | 3.5 s | 4.5 s | 6.7 s |
+| All write, true contract | 2.1 s | 2.3 s | 5.4 s | | | |
+| All write, false contract | 2.0 s | 2.2 s | 7.6 s | | | |
+
+The 22 alias cases of 2 to 4 roots, in one program, were each refuted by a counterexample of exactly this case; that run took 111 s, and the whole file 184 s.
+
+**Many `if` statements with two written records, emitted programs**, the same day at a load average of 14 to 29. Each `if` adds 1 to `value` of `a` or of `b`: with `else` each `if` writes `a` in one branch and `b` in the other (contract `result === 0n`), without `else` the `if`s write `a` and `b` in turn (contract `a.value >= old(a.value)`).
+
+| `if` statements | 6 | 8 | 10 | 10 with `a !== b` | 12 |
+|---|---|---|---|---|---|
+| With `else` | 3.7 s | 6.0 s | 14.7 s | 2.7 s | |
+| Without `else` | 3.0 s | 5.9 s | 20.0 s | 2.2 s | 105.8 s |
+
 ### Alternatives that were measured
 
 | Alternative | Result |

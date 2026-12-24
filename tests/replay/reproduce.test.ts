@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { readBundle } from "../../src/evidence/bundle.ts";
 import { assumptionsOf, explained, obligationsFile } from "../../src/evidence/receipt.ts";
 import type { HostEnvironment } from "../../src/process.ts";
@@ -120,6 +121,20 @@ function edit(folder: string, receipt: (value: any) => void = () => {}, files: R
   writeFileSync(path, JSON.stringify(explained(value)));
 }
 
+// Changes the witness of the recorded violation, in the receipt and in the run of it in replay.json: the two
+// have to agree for the bundle to be read, and then the new input is run.
+function rewitness(folder: string, change: (witness: any) => void, outcome: (ran: any) => void = () => {}) {
+  const { witness } = JSON.parse(readFileSync(join(folder, "receipt.json"), "utf8")).targets[0].replay;
+  const recorded = JSON.parse(readFileSync(join(folder, "targets/0/replay.json"), "utf8"));
+  const found = recorded.runs.find((run: { input: unknown }) => isDeepStrictEqual(run.input, witness));
+  change(found.input);
+  outcome(found);
+  edit(folder, (r) => {
+    change(r.targets[0].replay.witness);
+    outcome(r.targets[0].replay.concreteOutcome);
+  }, { "targets/0/replay.json": JSON.stringify(recorded) });
+}
+
 test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t) => {
   const s = setup(t, { targets: [contract("src/abs.ts", "abs", ["result >= 0n"], ["x >= 0n"])] });
   await roundTrip(s, "PROVED");
@@ -144,7 +159,8 @@ test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t)
       r.targets[0].claim.inputDomain[0].type = "boolean";
       r.targets[0].nonVacuity.witness = [{ type: "boolean", value: true }];
     }), mismatch("receipt", 0)],
-    ["a witness too long to read", (folder) => edit(folder, (r) => { r.targets[0].nonVacuity.witness[0].value = "1".repeat(400_000); }), mismatch("receipt", 0)],
+    // A recorded witness over 128 KiB is none that verify writes.
+    ["a witness too long to read", (folder) => edit(folder, (r) => { r.targets[0].nonVacuity.witness[0].value = "1".repeat(400_000); }), corrupt],
     ["a changed tool hash", (folder) => edit(folder, (r) => { r.toolchain.z3.sha256 = "0".repeat(64); }), undecided("toolchain")],
     ["another replay image", (folder) => edit(folder, (r) => { r.toolchain.replayImage = `docker.io/library/node@sha256:${"0".repeat(64)}`; }), undecided("toolchain")],
     ["a path that leaves the bundle", (folder) => edit(folder, (r) => { r.artifacts[0].relativePath = "../escape"; }), corrupt],
@@ -189,8 +205,8 @@ test("a false contract repeats with its replayed violation, and is undecided wit
   const s = setup(t, { targets: [contract("src/abs.ts", "abs", ["result > 0n"])] });
   await roundTrip(s, "VIOLATION");
   await repeats(s, undecided("replay", 0), { configPath: s.config("bare.json", false) });
-  // A witness that breaks nothing does not stand, and one that breaks the same clause is another run.
-  edit(s.at("out"), (r) => { r.targets[0].replay.witness[0].value = "5"; });
+  // A witness that breaks nothing does not stand.
+  rewitness(s.at("out"), (witness) => { witness[0].value = "5"; });
   await repeats(s, mismatch("receipt", 0));
 });
 
@@ -206,7 +222,7 @@ test("a proof on number repeats; an edited witness, a removed option and another
   const pristine = s.at("pristine");
   cpSync(s.at("out"), pristine, { recursive: true });
   const { receipt } = await readBundle(pristine);
-  assert.equal(receipt.targets[0]!.claim!.profile, "m2");
+  assert.equal(receipt.targets[0]!.claim!.profile, "m3");
   assert.equal(receipt.targets[0]!.backend!.options.at(-1), RELEVANCY);
   const cases: [string, (receipt: any) => void, object][] = [
     // -1 does not meet `requires`.
@@ -270,14 +286,33 @@ test("a false contract on records repeats; a reference changed from o0 to o1 is 
   await roundTrip(s, "VIOLATION");
   const { replay } = (await readBundle(s.at("out"))).receipt.targets[0]!;
   assert.deepEqual((replay!.witness as { arguments: object[] }).arguments, [{ type: "record", ref: "o0" }, { type: "record", ref: "o0" }]);
+  const second = (witness: any) => {
+    witness.arguments[1].ref = "o1";
+    witness.objects.push({ id: "o1", fields: witness.objects[0].fields });
+  };
+  const twoObjects = (ran: any) => {
+    // `a.value = a.value + 1n` changed the object of `a` alone.
+    const [{ fields }] = ran.heap;
+    ran.heap.push({ id: "o1", fields: { value: { type: "bigint", value: String(BigInt(fields.value.value) - 1n) } } });
+    ran.accesses = [["read", "o0"], ["write", "o0"], ["read", "o1"]].map(([operation, object]) => ({ operation, object, field: "value" }));
+  };
   await eachEdit(t, s, [
+    // Only the receipt: replay.json then has no run of the witness.
+    ["in the receipt alone", (folder) => edit(folder, (r) => second(r.targets[0].replay.witness)), corrupt],
     // With two objects of equal fields the contract holds, so this witness shows no violation.
-    ["a second object in the place of the shared one", (folder) => edit(folder, (r) => {
-      const { arguments: [, second], objects } = r.targets[0].replay.witness;
-      second.ref = "o1";
-      objects.push({ id: "o1", fields: objects[0].fields });
-    }), mismatch("receipt", 0)],
+    // The final heap and the accesses of the two objects are forged too, or the bundle would not be read.
+    // With two objects of equal fields the contract holds, so the run shows no violation.
+    ["in the receipt and in replay.json", (folder) => rewitness(folder, second, twoObjects), mismatch("receipt", 0)],
   ]);
+});
+
+test("a write that no effect allows repeats with its replayed access", LIMIT, async (t) => {
+  const source = "interface Cell { value: bigint }\nexport function f(a: Cell): bigint {\n  a.value = a.value;\n  return 0n;\n}\n";
+  const target = { ...contract("src/abs.ts", "f", ["result === 0n"]), effects: [{ root: "a", field: "value", mode: "read" }] };
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [target] });
+  await roundTrip(s, "VIOLATION");
+  const [found] = (await readBundle(s.at("out"))).receipt.targets;
+  assert.deepEqual([found!.reasonCode, found!.replay!.effect], ["EFFECT_VIOLATED", { operation: "write", object: "o0", field: "value" }]);
 });
 
 test("a NOT_PROVED bundle made without a container program repeats", LIMIT, async (t) => {
