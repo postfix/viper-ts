@@ -5,7 +5,7 @@ import { fileListDigest, sha256 } from "../hash.ts";
 import type { Parameter, ValueType } from "../frontend/subset.ts";
 import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
-import type { Value, ValueType } from "../values.ts";
+import type { Value } from "../values.ts";
 import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type InputObject } from "./input.ts";
 
 export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "UNSUPPORTED" | "INPUT_ERROR" | "TOOL_ERROR";
