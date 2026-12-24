@@ -1,0 +1,66 @@
+// The kinds of obligation and the one error that rejects each (M3 design "Obligations").
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { RunnerError } from '../../src/backend/runner.ts';
+import { judgeProof, listObligations, type Listed, type Site } from '../../src/silver/obligations.ts';
+
+const span = { file: 'a.ts', startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
+const site = (kind: Site['kind'], line: number): Site =>
+  ({ kind, sourceSpan: span, silverSpan: { startLine: line, startColumn: 3, endLine: line, endColumn: 9 } });
+
+const error = (kind: string, reason: string, line: number, column = 3): RunnerError =>
+  ({ kind, reason, member: null, message: kind, start: { line, column }, end: { line, column: 9 } });
+
+const EXPECTED: [Site['kind'], string, string][] = [
+  ['postcondition', 'postcondition.violated', 'assertion.false'],
+  ['frame', 'postcondition.violated', 'assertion.false'],
+  ['permission_return', 'postcondition.violated', 'insufficient.permission'],
+  ['read_effect', 'assert.failed', 'assertion.false'],
+  ['write_effect', 'assert.failed', 'assertion.false'],
+  ['source_division', 'application.precondition', 'assertion.false'],
+  ['contract_division', 'application.precondition', 'assertion.false'],
+];
+const KINDS = EXPECTED.map(([kind]) => kind);
+// Errors that only a fault of Viper-TS can cause.
+const NEVER = ['not.wellformed', 'assignment.failed', 'exhale.failed'];
+
+test('the kinds are listed in their order, and by position within one kind', () => {
+  const sites = [...KINDS].reverse().flatMap((kind, i) => [site(kind, 2 * i + 2), site(kind, 2 * i + 1)]);
+  const listed = listObligations(sites);
+  assert.deepEqual(listed.map((o) => o.id), KINDS.flatMap((kind) => [`${kind}:0`, `${kind}:1`]));
+  for (let i = 0; i < listed.length; i += 2) assert.ok(listed[i]!.silverSpan.startLine < listed[i + 1]!.silverSpan.startLine);
+});
+
+const judge = (obligations: Listed[], found: RunnerError) =>
+  judgeProof(obligations, { outcome: 'verification_failure', result: { errors: [found] } as never });
+
+test('each kind is rejected only by its own error and reason, at its position', () => {
+  for (const [kind, errorKind, reason] of EXPECTED) {
+    const obligations = listObligations([site(kind, 1)]);
+    const own = judge(obligations, error(errorKind, reason, 1));
+    assert.deepEqual([own.obligations[0]!.state, own.unmatched.length], ['REJECTED', 0], kind);
+    const others = [
+      error(errorKind, reason, 2),
+      error(errorKind, reason, 1, 4),
+      ...NEVER.map((other) => error(other, reason, 1)),
+      ...['postcondition.violated', 'assert.failed', 'application.precondition'].filter((other) => other !== errorKind)
+        .map((other) => error(other, reason, 1)),
+      // The two division kinds take any reason, as in M1.
+      ...(kind.endsWith('_division') ? [] : ['assertion.false', 'insufficient.permission', 'division.by.zero']
+        .filter((other) => other !== reason).map((other) => error(errorKind, other, 1))),
+    ];
+    for (const other of others) {
+      const found = judge(obligations, other);
+      assert.deepEqual([found.obligations[0]!.state, found.unmatched], ['UNKNOWN', [other]], `${kind}: ${other.kind} ${other.reason}`);
+    }
+  }
+});
+
+test('a frame and a returned permission at one position are told apart by the reason', () => {
+  const obligations = listObligations([site('frame', 1), site('permission_return', 1)]);
+  const states = (found: RunnerError) => judge(obligations, found).obligations.map((o) => `${o.kind} ${o.state}`);
+  assert.deepEqual(states(error('postcondition.violated', 'insufficient.permission', 1)),
+    ['frame UNKNOWN', 'permission_return REJECTED']);
+  assert.deepEqual(states(error('postcondition.violated', 'assertion.false', 1)),
+    ['frame REJECTED', 'permission_return UNKNOWN']);
+});

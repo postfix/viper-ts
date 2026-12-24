@@ -1,6 +1,7 @@
 // Every statement rule against Node (design "Verification Plan"): for each value of x, a contract
 // fixes the input and claims Node's result. Then the same with one fault in the program's text. The
-// number versions have their own values and exact claims.
+// number versions have their own values and exact claims. The statement rules on records use objects that
+// the function makes itself; heap-values.test.ts has records as parameters.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -29,6 +30,13 @@ const CASES: [string, string, (method: string) => string][] = [
   ['else_if', 'if (x > 1n) return 1n; else if (x < -1n) { x = -x; } else { let y = x * 3n; x = y; } return x;',
     replace(/c0_x := t\d+\n/, 'c0_x := c0_x\n')],
   ['dead_code', 'let y = x; { if (y >= 0n) { return y; y = 5n; } } y = -y; return y;', replace('(-v1_y)', 'v1_y')],
+  // The write left out.
+  ['write_field', 'const c = { u: 0n }; c.u = x; return c.u;', replace('  v1_c.f0_u := v0_x\n', '')],
+  // The values of the fields of a literal exchanged.
+  ['allocate_record', 'const c = { u: x, w: x + 1n }; return c.u - c.w;',
+    replace(/(\.f0_u := )(\w+)\n(.*\.f1_w := )(\w+)\n/, '$1$4\n$3$2\n')],
+  // One object for two literals.
+  ['allocate_record_shared', 'const c = { u: x }; const d = { u: x + 1n }; return c.u;', replace(/(v1_c := t0\n[^]*?t0 := )new\(f0_u\)/, '$1v1_c')],
 ];
 const VALUES = [-7n, -3n, -1n, 0n, 1n, 2n, 3n, 7n];
 
@@ -42,8 +50,14 @@ const NUMBER_CASES: typeof CASES = [
     .replace(`:= ${literal(2)}\n`, `:= ${literal(1)}\n`).replace(':= ONE\n', `:= ${literal(2)}\n`)],
   ['return', 'if (x > 0) { return 1; } return 2;', replace(/ *goto l_end\n/, '')],
   ['assigned_parameter', 'x = x + 1; return x;', replace('  c0_x := v0_x\n', '')],
+  ['write_field', 'const c = { n: 0 }; c.n = x; return c.n;', replace('  v1_c.f0_n := v0_x\n', '')],
+  ['allocate_record', 'const c = { n: x, o: 7 }; return c.o;',
+    replace(/(\.f0_n := )(\w+)\n(.*\.f1_o := )(.+)\n/, '$1$4\n$3$2\n')],
 ];
 const NUMBER_VALUES = [0.1, -0, NaN, Infinity, -5e-324];
+
+// A rule can have several cases: `allocate_record_shared` is one of allocate-record.
+const covers = (name: string, id: string) => name === id.replaceAll('-', '_') || name.startsWith(`${id.replaceAll('-', '_')}_`);
 
 const functions = CASES.flatMap(([rule, body]) => VALUES.map((x, i) => ({
   rule,
@@ -73,7 +87,7 @@ test('the cases cover every statement rule', () => {
   const { rules } = JSON.parse(readFileSync(new URL('../../semantics/rules.json', import.meta.url), 'utf8'));
   const statements = rules.filter((r: { signatures: unknown[] }) => r.signatures.length === 0).map((r: { id: string }) => r.id);
   for (const { type, cases } of TYPES) {
-    assert.deepEqual(statements.filter((id: string) => !cases.some(([rule]) => rule === id)), [], type);
+    assert.deepEqual(statements.filter((id: string) => !cases.some(([rule]) => covers(rule, id))), [], type);
   }
 });
 

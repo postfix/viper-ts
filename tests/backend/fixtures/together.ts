@@ -12,16 +12,28 @@ const semantics = readFileSync(new URL('../../../semantics/bigint.vpr', import.m
 const prelude = readFileSync(new URL('../../../semantics/number.vpr', import.meta.url), 'utf8');
 
 export interface Together {
-  /** The prelude when a method has a number, the division helpers, then every method. */
+  /** The prelude when a method has a number, the division helpers, the fields, then every method. */
   text: string;
   /** The obligations of all methods, at their positions in `text`, with the member and clause text. */
   obligations: (Listed & { member: string })[];
 }
 
-/** `edit` changes the text of each method, for a test with a fault. */
+// The field lines of a program, each as its name and its whole line.
+const fieldsOf = (text: string) => [...text.matchAll(/^field (\w+): \w+$/gm)].map((found) => [found[1]!, found[0]] as const);
+
+/**
+ * `edit` changes the text of each method, for a test with a fault. Programs that give one field name two
+ * types cannot be put together.
+ */
 export function together(programs: FunctionIr[], edit = (method: string, _fn: FunctionIr) => method): Together {
   const emitted = programs.map(emitProgram);
   let text = `${emitted.some((program) => program.text.startsWith(prelude)) ? `${prelude}\n` : ''}${semantics}\n`;
+  const fields = new Map<string, string>();
+  for (const [name, line] of emitted.flatMap((program) => fieldsOf(program.text))) {
+    if (fields.has(name) && fields.get(name) !== line) throw new Error(`two types for the field ${name}`);
+    fields.set(name, line);
+  }
+  text += [...fields.values()].map((line) => `${line}\n`).join('');
   const obligations: Together['obligations'] = [];
   for (const [i, fn] of programs.entries()) {
     const program = emitted[i]!;
@@ -36,6 +48,19 @@ export function together(programs: FunctionIr[], edit = (method: string, _fn: Fu
     text += edit(program.text.slice(from), fn);
   }
   return { text, obligations };
+}
+
+/** The programs in as few groups as their field types allow. */
+export function compatible(programs: FunctionIr[]): FunctionIr[][] {
+  const groups: { fields: Map<string, string>; programs: FunctionIr[] }[] = [];
+  for (const fn of programs) {
+    const fields = fieldsOf(emitProgram(fn).text);
+    let group = groups.find((one) => fields.every(([name, line]) => (one.fields.get(name) ?? line) === line));
+    if (!group) groups.push(group = { fields: new Map(), programs: [] });
+    for (const [name, line] of fields) group.fields.set(name, line);
+    group.programs.push(fn);
+  }
+  return groups.map((group) => group.programs);
 }
 
 export async function run(folder: string, name: string, text: string): Promise<RunnerRun> {
