@@ -44,13 +44,17 @@ const MOUNTS = new RegExp(`^(${[
   "/sys", "/sys/firmware", "/sys/dev(/block)?", "/sys/fs/selinux", "/sys/fs/cgroup(/[^/]+)?", "/sys/devices/virtual/powercap",
   "/sys/devices/system/cpu/cpu[0-9]+/thermal_throttle",
 ].join("|")})$`);
-// The listed folders that an engine hides: the mask lists of moby (oci/defaults.go) and of Podman
-// (containers/common, older releases of Podman itself). runc and crun lay an empty read-only folder over each,
-// after the volumes of the user. It is a tmpfs, and crun 1.24 and later can use a folder of its own state folder,
-// which may be on disk. So what counts is that the folder is empty.
+// The listed folders that an engine can hide: the mask lists of moby (oci/defaults.go) and of Podman
+// (containers/common, older releases of Podman itself). Not every engine hides every one: Podman 5.4 and Docker
+// leave /sys/dev/block as it is. So a mount on one of them may be a volume of the user. It counts as the engine's
+// only when it is empty, read-only and what the runtime mounts to hide a folder: the root of a tmpfs (runc and crun),
+// or a folder of crun's state folder with the name below (crun 1.24 and later).
 const MASKED_FOLDERS = /^\/(proc\/(acpi|asound|scsi)|sys\/(firmware|dev\/block|fs\/selinux|devices\/virtual\/powercap|devices\/system\/cpu\/cpu[0-9]+\/thermal_throttle))$/;
-// Podman shows this one read-only instead of hiding it.
-const SHOWN = { "/proc/asound": "proc" };
+const EMPTY_FOLDER = "/.empty-directory";
+// Those that Podman 4.9 and 5.4 and Docker 28 all hide: without a mount too, nothing may be seen in them.
+const ALWAYS_HIDDEN = ["/proc/acpi", "/proc/scsi", "/sys/firmware"];
+// Podman shows this one read-only instead of hiding it: the folder "asound" of a proc file system.
+const SHOWN = { "/proc/asound": "/asound" };
 // Every other listed point under these folders is the kernel's own. A folder of the host that was mounted over it
 // shows by the type of its file system. One of a type on this list does not.
 const KERNEL_POINTS = /^\/(proc|sys|dev)(\/|$)/;
@@ -76,8 +80,8 @@ const NOT_EXPECTED = "NotConfined";
 // because a flag that was passed shows nothing. It returns its input only when the process has the expected user,
 // no capability that it has or can get and no way to new privileges, and a system call filter, sees no network
 // and no file of the host, can write neither to the root nor to the work folder, and runs under the memory and
-// process limits. A variable or mount that is not expected, or a variable with another value than expected, it
-// names in an error, never with a value. `hostFile`
+// process limits. A variable or mount that is not expected, a variable with another value than expected and a
+// folder that should be hidden and is not it names in an error, never with a value. `hostFile`
 // is a file that the host made outside the work folder.
 const probeModule = (hostFile: string) => `import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
@@ -91,17 +95,21 @@ const readOnly = (path) => {
   }
 };
 const status = (name) => new RegExp("^" + name + ":\\\\s*(\\\\S+)$", "m").exec(readFileSync("/proc/self/status", "utf8"))?.[1];
-// The fifth field of a line is the mount point, and the first one after " - " the type of its file system.
-const mounts = () => readFileSync("/proc/self/mountinfo", "utf8").trim().split("\\n")
-  .map((line) => [line.split(" ")[4], line.split(" - ")[1].split(" ")[0]]);
+// A line has the ID, the parent's ID, the device, the root inside its file system, the mount point, the options
+// and, first after " - ", the type of the file system.
+const mounts = () => readFileSync("/proc/self/mountinfo", "utf8").trim().split("\\n").map((line) => {
+  const [before, after] = line.split(" - ");
+  const [id, parent, , root, point, options] = before.split(" ");
+  return { id, parent, root, point, readOnly: options.split(",").includes("ro"), type: after.split(" ")[0] };
+});
 // Shortened, so that the text stays short whatever the configuration holds.
 const named = (what, name) => what + " " + JSON.stringify(name.slice(0, 100));
 // A folder that cannot be listed is not known to be empty.
-const empty = (path) => {
+const empty = (path, whenAbsent = false) => {
   try {
     return readdirSync(path).length === 0;
-  } catch {
-    return false;
+  } catch (error) {
+    return whenAbsent && error.code === "ENOENT";
   }
 };
 const expected = () => ({
@@ -111,17 +119,26 @@ const expected = () => ({
 });
 const variableAllowed = (values, name, value) =>
   Object.hasOwn(values, name) ? values[name] === value : value === "" && ${JSON.stringify(PROXY_NAMES)}.includes(name);
-const mountAllowed = ([point, type]) => ${MOUNTS}.test(point) && (
-  ${MASKED_FOLDERS}.test(point) ? empty(point) || ${JSON.stringify(SHOWN)}[point] === type
-  : point === "${MESSAGE_QUEUES}" ? type === "mqueue"
-  : !${KERNEL_POINTS}.test(point) || ${JSON.stringify(KERNEL_TYPES)}.includes(type));
+const hides = ({ point, type, root, readOnly }) => readOnly && (
+  type === "proc" && ${JSON.stringify(SHOWN)}[point] === root ||
+  (type === "tmpfs" && root === "/" || root.endsWith("${EMPTY_FOLDER}")) && empty(point));
+const mountAllowed = (mount, all) => ${MOUNTS}.test(mount.point) && (
+  // Of several mounts on one point, only the one that no other covers is seen.
+  ${MASKED_FOLDERS}.test(mount.point) ? all.some((other) => other.point === mount.point && other.parent === mount.id) || hides(mount)
+  : mount.point === "${MESSAGE_QUEUES}" ? mount.type === "mqueue"
+  : !${KERNEL_POINTS}.test(mount.point) || ${JSON.stringify(KERNEL_TYPES)}.includes(mount.type));
 const unexpected = () => {
   const values = expected();
+  const all = mounts();
   return [...new Set([
     ...Object.entries(process.env)
       .filter(([name, value]) => !variableAllowed(values, name, value))
       .map(([name]) => named("environment variable", name)),
-    ...mounts().filter((mount) => !mountAllowed(mount)).map(([point]) => named("mount point", point)),
+    ...all.filter((mount) => !mountAllowed(mount, all)).map(({ point }) => named("mount point", point)),
+    // A folder with a mount is judged above.
+    ...${JSON.stringify(ALWAYS_HIDDEN)}
+      .filter((path) => !all.some(({ point }) => point === path) && !empty(path, true))
+      .map((path) => named("folder", path)),
   ])];
 };
 const confined = () =>
@@ -333,8 +350,8 @@ export async function replayInContainer(engine: ContainerEngine, image: string, 
 }
 
 // The image and harness checks, as checkEnv() in toolchain.ts calls them.
-// Returns undefined when replay can run. The limits are for the test run. `found` gets the names of the variables
-// and mount points that were not expected.
+// Returns undefined when replay can run. The limits are for the test run. `found` gets the names of the variables,
+// mount points and folders that were not expected.
 export async function probeReplay(
   engine: ContainerEngine,
   image: string,
