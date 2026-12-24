@@ -20,12 +20,14 @@ import { checkFunction } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
 import type { Expression, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
-import { emitPrecondition, emitProgram, modelParameters, type Program } from "./silver/emit.ts";
+import { emitPrecondition, emitProgram, modelParameters, ProgramLimitError, type Program } from "./silver/emit.ts";
 import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
 import { bareTarget, json, projectRootOf, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
 // The design limit for contracts.json and the witness file.
 const MAX_INPUT_BYTES = 1 << 20;
+// The programs of all targets are kept in memory until the bundle is written (M3 design "Limits of one target").
+const MAX_RUN_PROGRAM_BYTES = 256 * 1024 * 1024;
 
 // A reason that this file finds itself.
 class Refusal extends Error {
@@ -228,7 +230,18 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   if (problem !== null) return rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]);
   const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
   const ir = await project.analyze(() => lowerFunction(found, contract, signature, parsed));
-  const program = emitProgram(ir);
+  let program: ReturnType<typeof emitProgram>;
+  try {
+    program = emitProgram(ir);
+  } catch (error) {
+    if (!(error instanceof ProgramLimitError)) throw error;
+    return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: error.message, span: null }]);
+  }
+  const held = [...files].reduce((sum, [name, bytes]) => sum + (name.endsWith(".vpr") ? bytes.length : 0), 0);
+  const budget = options.maxRunProgramBytes ?? MAX_RUN_PROGRAM_BYTES;
+  if (held + program.text.length > budget) {
+    return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `the Viper programs of one run would be longer than ${budget} bytes together`, span: null }]);
+  }
   const method = program.members.at(-1)!;
   const obligations = program.obligations.map(({ state: _, ...obligation }) => (obligation.clauseId === undefined
     ? { ...obligation, origin: "source" as const, sourceSha256: found.sourceSha256 }

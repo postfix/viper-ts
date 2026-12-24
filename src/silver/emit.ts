@@ -4,6 +4,7 @@
 // without a body, or a call to the method that is checked: with any of these, Silicon can report success
 // for a false contract.
 import { readFileSync } from 'node:fs';
+import { MAX_FILE_BYTES } from '../evidence/bundle.ts';
 import type { ViperPosition } from '../evidence/receipt.ts';
 import type { ModelParameter } from '../evidence/model.ts';
 import type { Effect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
@@ -16,6 +17,18 @@ export interface Program {
   text: string;
   /** Every method and function in the program. */
   members: string[];
+}
+
+// The text of a program can be as large as a file of a bundle, which holds it. It is ASCII: one byte a unit.
+export const MAX_PROGRAM_LENGTH = MAX_FILE_BYTES;
+
+/** The program of a target would be too long (design "Limits of one target"). */
+export class ProgramLimitError extends Error {
+  override readonly name = 'ProgramLimitError';
+
+  constructor(limit: number) {
+    super(`the Viper program would be longer than ${limit} bytes`);
+  }
 }
 
 const semantics = readFileSync(new URL('../../semantics/bigint.vpr', import.meta.url), 'utf8');
@@ -35,13 +48,15 @@ export const entryName = (parameter: number, field: number) => `s${parameter}_${
 
 /** The names under which a counterexample has the arguments, and their entry values. */
 export function modelParameters(fn: FunctionIr): ModelParameter[] {
+  const { index, effects } = layout(fn);
+  const allowed = new Set(effects.map(({ parameter, field }) => `${parameter} ${field}`));
   return fn.parameters.map((parameter): ModelParameter => {
     const name = viperName(parameter);
     if (parameter.type !== 'record') return { name, type: parameter.type };
     const fields = (parameter.fields ?? []).map((field) => {
-      const n = fn.fields.findIndex((modeled) => modeled.name === field);
+      const n = index.get(field)!;
       // A field without an effect has no permission, so the program keeps no value of it.
-      const read = fn.effects.some((effect) => effect.parameter === parameter.index && effect.field === field);
+      const read = allowed.has(`${parameter.index} ${field}`);
       return { name: field, type: fn.fields[n]!.type, entry: read ? entryName(parameter.index, n) : null };
     });
     return { name, type: 'record', fields };
@@ -79,13 +94,34 @@ function operandsOf(e: Operation, field: string): (Expression | string)[] {
   }
 }
 
-const recordParameters = (fn: FunctionIr) => fn.parameters.filter((parameter) => parameter.type === 'record');
-const fieldIndex = (fn: FunctionIr, name: string) => fn.fields.findIndex((field) => field.name === name);
-const fieldName = (fn: FunctionIr, name: string) => `f${fieldIndex(fn, name)}_${plain(name)}`;
+// What is looked up for every access, found once for each function: fields, effects and accesses can each be
+// thousands.
+interface Layout {
+  records: Variable[];
+  /** The number of each field. */
+  index: Map<string, number>;
+  /** By field, and within one field in the order of the parameters. */
+  effects: Effect[];
+  byField: Map<string, Effect[]>;
+}
 
-// By field, and within one field in the order of the parameters.
-const inOrder = (fn: FunctionIr): Effect[] => [...fn.effects].sort((a, b) =>
-  fieldIndex(fn, a.field) - fieldIndex(fn, b.field) || a.parameter - b.parameter);
+const layouts = new WeakMap<FunctionIr, Layout>();
+
+function layout(fn: FunctionIr): Layout {
+  let found = layouts.get(fn);
+  if (!found) {
+    const index = new Map(fn.fields.map(({ name }, i) => [name, i]));
+    const effects = [...fn.effects].sort((a, b) => index.get(a.field)! - index.get(b.field)! || a.parameter - b.parameter);
+    const byField = new Map<string, Effect[]>(fn.fields.map(({ name }) => [name, []]));
+    for (const effect of effects) byField.get(effect.field)!.push(effect);
+    found = { records: fn.parameters.filter((parameter) => parameter.type === 'record'), index, effects, byField };
+    layouts.set(fn, found);
+  }
+  return found;
+}
+
+const fieldIndex = (fn: FunctionIr, name: string) => layout(fn).index.get(name)!;
+const fieldName = (fn: FunctionIr, name: string) => `f${fieldIndex(fn, name)}_${plain(name)}`;
 
 // The object of a parameter and one of its fields, as the program names them.
 const cell = (fn: FunctionIr, { parameter, field }: Effect) =>
@@ -99,13 +135,14 @@ function unlessSame(fn: FunctionIr, effect: Effect, others: Effect[]): string {
 }
 
 // The permission of each effect. Two parameters can be one object, so every root but the first has its
-// permission only when it is none of the earlier ones: one full permission for each real location.
-function permissions(fn: FunctionIr): { effect: Effect; text: string }[] {
-  const effects = inOrder(fn);
-  return effects.map((effect, i) => {
-    const earlier = effects.slice(0, i).filter(({ field }) => field === effect.field);
-    return { effect, text: `${unlessSame(fn, effect, earlier)}acc(${cell(fn, effect)})` };
-  });
+// permission only when it is none of the earlier ones: one full permission for each real location. One at a
+// time, so that the writer counts each before the next is built.
+function* permissions(fn: FunctionIr): Generator<{ effect: Effect; text: string }> {
+  for (const effects of layout(fn).byField.values()) {
+    for (const [i, effect] of effects.entries()) {
+      yield { effect, text: `${unlessSame(fn, effect, effects.slice(0, i))}acc(${cell(fn, effect)})` };
+    }
+  }
 }
 
 // The one place that makes a new object. Every other value of type Ref is a parameter or a copy of one:
@@ -128,12 +165,17 @@ class Writer {
   readonly fn: FunctionIr;
   private readonly fields: string;
 
-  constructor(fn: FunctionIr) {
+  private readonly limit: number;
+
+  constructor(fn: FunctionIr, limit: number) {
+    this.limit = limit;
     this.fn = fn;
     this.fields = fn.fields.map(({ name, type }) => `field ${fieldName(fn, name)}: ${this.type(type)}\n`).join('');
   }
 
   write(text: string): void {
+    // Counted before it is joined: accesses times roots can be far more than memory holds.
+    if (this.text.length + text.length > this.limit) throw new ProgramLimitError(this.limit);
     this.text += text;
   }
 
@@ -212,10 +254,10 @@ class Writer {
   // the access, or it is none of the record parameters, which means that this method made it.
   check(object: Variable, field: string, access: 'read' | 'write', sourceSpan: Site['sourceSpan'], indent: string): void {
     const name = viperName(object);
-    const roots = inOrder(this.fn)
-      .filter((effect) => effect.field === field && (access === 'read' || effect.mode === 'write'))
+    const roots = layout(this.fn).byField.get(field)!
+      .filter((effect) => access === 'read' || effect.mode === 'write')
       .map(({ parameter }) => `${name} == ${viperName(this.fn.parameters[parameter]!)}`);
-    const parameters = recordParameters(this.fn).map((parameter) => `${name} != ${viperName(parameter)}`);
+    const parameters = layout(this.fn).records.map((parameter) => `${name} != ${viperName(parameter)}`);
     const made = parameters.length === 0 ? 'true' : parameters.join(' && ');
     const condition = [...roots, parameters.length === 0 ? made : `(${made})`].join(' || ');
     this.write('assert (');
@@ -229,7 +271,8 @@ class Writer {
 
   allocate(target: Variable, { fields }: Extract<Expression, { kind: 'allocate' }>, indent: string): void {
     const name = viperName(target);
-    const modeled = this.fn.fields.filter((field) => fields.some((set) => set.name === field.name));
+    const set = new Set(fields.map((field) => field.name));
+    const modeled = this.fn.fields.filter((field) => set.has(field.name));
     this.write(`${name} := ${newRef(modeled.map((field) => fieldName(this.fn, field.name)))}`);
     // The writes that fill a new object have no check.
     for (const field of fields) {
@@ -287,7 +330,7 @@ class Writer {
 
   // The entry values, which exist only for a counterexample: Silicon lists no contents of fields.
   entryValues(indent: string): { declarations: string; assignments: string } {
-    const effects = inOrder(this.fn).map((effect) => {
+    const effects = layout(this.fn).effects.map((effect) => {
       const field = fieldIndex(this.fn, effect.field);
       return { name: entryName(effect.parameter, field), type: this.fn.fields[field]!.type, cell: cell(this.fn, effect) };
     });
@@ -302,6 +345,7 @@ class Writer {
     const used = [...HELPERS].filter(([name]) => this.helpers.has(name));
     const prefix = (this.usesNumber ? `${PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
     const members = [...used.map(([name]) => name), method];
+    if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
     // Domain functions are not members: Silicon does not report them as checked.
     return { text: prefix + this.text, members, offset: prefix.length };
   }
@@ -332,7 +376,7 @@ const header = (out: Writer) =>
 
 // What the method assumes: the records, one permission for each location, then the user's preconditions.
 function requires(out: Writer): void {
-  for (const parameter of recordParameters(out.fn)) out.write(`\n  requires ${viperName(parameter)} != null`);
+  for (const parameter of layout(out.fn).records) out.write(`\n  requires ${viperName(parameter)} != null`);
   for (const { text } of permissions(out.fn)) out.write(`\n  requires ${text}`);
   for (const clause of out.fn.requires) {
     out.write('\n  requires ');
@@ -352,8 +396,9 @@ function ensures(out: Writer, kind: 'frame' | 'permission_return', effect: Effec
 function returned(out: Writer): void {
   const { fn } = out;
   for (const { effect, text } of permissions(fn)) ensures(out, 'permission_return', effect, text);
-  for (const effect of inOrder(fn).filter(({ mode }) => mode === 'read')) {
-    const writers = inOrder(fn).filter(({ field, mode }) => field === effect.field && mode === 'write');
+  const { effects, byField } = layout(fn);
+  for (const effect of effects.filter(({ mode }) => mode === 'read')) {
+    const writers = byField.get(effect.field)!.filter(({ mode }) => mode === 'write');
     const unless = unlessSame(fn, effect, writers);
     // Viper's `==` also for numbers: JavaScript's would miss a change from 0 to -0 and refuse a kept NaN.
     const same = `(${cell(fn, effect)} == old(${cell(fn, effect)}))`;
@@ -361,8 +406,9 @@ function returned(out: Writer): void {
   }
 }
 
-export function emitProgram(fn: FunctionIr): Program & { obligations: Listed[] } {
-  const out = new Writer(fn);
+/** Throws ProgramLimitError when the text would be longer than `limit`. */
+export function emitProgram(fn: FunctionIr, limit = MAX_PROGRAM_LENGTH): Program & { obligations: Listed[] } {
+  const out = new Writer(fn, limit);
   out.write(`${header(out)} returns (r_result: ${out.type(fn.returnType)})`);
   requires(out);
   returned(out);
@@ -388,7 +434,7 @@ export function emitProgram(fn: FunctionIr): Program & { obligations: Listed[] }
 
 /** Silicon proves it exactly when no input satisfies the preconditions. */
 export function emitPrecondition(fn: FunctionIr): Program {
-  const out = new Writer(fn);
+  const out = new Writer(fn, MAX_PROGRAM_LENGTH);
   out.write(header(out));
   requires(out);
   const entry = out.entryValues('  ');

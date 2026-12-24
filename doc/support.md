@@ -301,7 +301,13 @@ Only the proof time is a setting.
 | `bigint` in the witness file | 10,000 characters | `INVALID_WITNESS_FILE` |
 | Text of one input, of a returned value, or of all fields after the call | 128 KiB | A generated input, or one from Silicon, is skipped. An input in the witness file ends its target with `INVALID_WITNESS_FILE`. A returned value is not judged |
 | Name of a used field | 1,000 UTF-16 units | `UNSUPPORTED_SYNTAX` |
-| Records that share a field | up to 8 with one written, up to 4 that are all written | `INCONCLUSIVE` / `TIMEOUT` |
+| Effects of one target | 4,096 | `UNSUPPORTED_SYNTAX` |
+| Record parameters of one function | 256 | `UNSUPPORTED_SYNTAX` |
+| Fields that one function reads, writes, creates or names | 4,096 | `UNSUPPORTED_SYNTAX` |
+| Fields of all record parameters of one function together | 4,096, with 262,144 UTF-16 units of parameter and field names | `UNSUPPORTED_SYNTAX` |
+| Viper program of one target | 64 MiB | `UNSUPPORTED_SYNTAX` |
+| Viper programs of one run | 256 MiB together | `UNSUPPORTED_SYNTAX` for each further target |
+| Records that share a field, proved in the default time | up to 8 with one written, up to 4 that are all written. Larger ones are still tried. | `INCONCLUSIVE` / `TIMEOUT` |
 | All replay inputs of one target | 8 MiB | The rest are not run |
 | Inputs that are generated | first 1,000 combinations | The search ends |
 | `bigint` value while a clause is evaluated on an input | 1,048,576 bits | The clause has no value for that input |

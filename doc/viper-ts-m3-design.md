@@ -85,7 +85,7 @@ Records as results, records in fields and arrays are left out because the spec d
 | D12 | An input is a list of arguments and a table of objects. Files keep the plain list for targets without a record parameter. | §4.3 and §8.1. Old witness files and receipts stay valid. |
 | D13 | Receipt version 2 and every other `schemaVersion` stay. The profile of new runs is `m3`; `m1` and `m2` can still be read. | No field changes its meaning, as in M2. Nothing has been released. |
 | D14 | `readonly` is not a promise that a field stays the same. | TypeScript lets a `readonly` view and a changeable view refer to one object. |
-| D15 | There is no fixed limit on roots, fields or writes. Slow proofs end as `INCONCLUSIVE`. | A limit in the code would refuse functions that are proved. `doc/support.md` names the sizes that worked. |
+| D15 | No limit is set by the time of a proof: everything within "Limits of one target" is tried, and a slow proof ends as `INCONCLUSIVE`. The limits there bound only memory, far above the sizes that are proved. | A limit at a proof's size would refuse functions that are proved; no limit let a small project end `verify` with no receipt for any target (R-SEC-01). `doc/support.md` names the sizes that worked. |
 | D16 | Interfaces with `extends`, and types with an index signature beside fields, are refused in M3. | The first needs the fields of every base type, the second allows dynamic names (§2.1). Both can be added later without changing a proof. |
 | D17 | A field name is one IR node and never a variable. | The M1 scan asks the compiler for the symbol of every identifier. For `{ value }` that symbol is the property, not the variable. See "Shorthand". |
 
@@ -544,6 +544,27 @@ The 22 alias cases of 2 to 4 roots, in one program, were each refuted by a count
 | A helper method for each write | Right in 14 of 14 programs, and 40 writes through three writers took 46 s. But five writers and eight branches ran out of time, and the program gets a call. |
 | `assert perm(x.f) == write` before each access | Works and gives a model. It needs a second check for writes through a reader. The chosen text does both. |
 | Entry values as extra parameters | Works. It adds clauses to the precondition. |
+
+## Limits of one target
+
+Parameters, fields, effects and accesses multiply each other in the checks, the program and the receipt. Without limits, a project of less than 1 MiB of source and contract made `verify` run out of memory: no target got a receipt and the temporary folder stayed. Each limit ends its target with `UNSUPPORTED` / `UNSUPPORTED_SYNTAX` and a message that names it; the other targets are judged as before. Everything within them is tried. The largest sizes that are proved are 8 records and 32 fields.
+
+| Limit | Value | Checked |
+|---|---|---|
+| Effects of a contract | 4,096 | Before anything of the function is read |
+| Record parameters | 256 | After the parameter types, before the body |
+| Modeled fields | 4,096 | Before the fields are collected |
+| Fields of all record parameters together, a shared type counted for each parameter | 4,096 | Before any list for each parameter |
+| Names of those fields: for each, the UTF-16 units of the parameter's name and the field's | 262,144 | With the row above |
+| Text of the Viper program of one target | 64 MiB, the limit of one file of a bundle, which holds it. The runner has no limit of its own. | Before each part is added to the text |
+| Text of the Viper programs of one run | 256 MiB, half of all files of a bundle. They stay in memory until the bundle is written. | Before a program is kept |
+
+The arithmetic:
+
+*   The receipt and the assumptions have one entry for each field of each record parameter, with both names. At most 4,096 entries and 262,144 units of names make a few MiB for one target, and at most a few hundred MiB for 100 targets. The bound on effects and modeled fields alone would allow 256 × 4,096 entries of up to 1,000 units each.
+*   One field list is kept for each record type and not one for each parameter, and each record type is looked at once. The work of the checks then grows with the declarations, not with their number times that of the fields.
+*   The check of an access names every record parameter and every root of its field, at most 256 of each. A function of 262,144 units can hold about 40,000 accesses, so the text can still reach gigabytes, which is why the program is counted while it is written.
+*   The permissions of one field are at most 256 lines of at most 256 comparisons.
 
 ## Known limits
 
