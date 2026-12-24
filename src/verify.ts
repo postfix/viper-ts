@@ -16,6 +16,8 @@ import type { replayTarget } from "./evidence/replay.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
 import type { parseClauses } from "./frontend/contracts.ts";
 import type { ProjectRecord, Saved } from "./frontend/project.ts";
+import { readChecked } from "./frontend/read.ts";
+import { loadSchema, parsePlainJson } from "./json.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
 import { portableMessage, printStack, removeFolderOrName } from "./terminal.ts";
 import {
@@ -124,6 +126,27 @@ export interface Gathered {
   refused: Diagnostic[];
 }
 
+// A target of the receipt before anything is known of it. conclude() gives it the status of the run.
+export const bareTarget = (relativePath: string, symbol: string): TargetResult =>
+  ({ target: { relativePath, symbol }, status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
+
+// §8 "All targets have a result": a run that ended before analyse() took the targets still names those that
+// contracts.json asks for. The file is read under the rules of analyse() and its design limits, and nothing
+// is taken from one that would be refused there for its path, its format or a target listed twice.
+function requestedTargets(contracts: string): TargetResult[] {
+  try {
+    const { targets } = parsePlainJson<{ targets: { file: string; symbol: string }[] }>(readChecked(resolve(contracts), 1 << 20), {
+      maxBytes: 1 << 20,
+      validate: loadSchema("contracts"),
+    });
+    const names = new Set(targets.map(({ file, symbol }) => JSON.stringify([file, symbol])));
+    if (targets.length > 100 || names.size !== targets.length) return [];
+    return targets.map(({ file, symbol }) => bareTarget(file, symbol));
+  } catch {
+    return [];
+  }
+}
+
 export async function verify(options: VerifyOptions): Promise<{ output: VerifyOutput; exitCode: 0 | 1 | 2 | 3 }> {
   if (exists(options.out)) {
     return without({ reasonCode: "OUTPUT_EXISTS", diagnostics: [{ message: `${options.out} exists`, span: null }] }, []);
@@ -145,6 +168,7 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
     failure = failureOf(error, homeOf(options));
     // A project that could not be opened brings what it had read.
     gathered.record ??= (error as { record?: ProjectRecord }).record;
+    if (gathered.targets.length === 0) gathered.targets = requestedTargets(options.contracts);
   } finally {
     await removeWork();
     forget();
@@ -262,8 +286,7 @@ async function conclude(options: VerifyOptions, gathered: Gathered, failure: Fai
       files: new Map(),
       record: undefined,
       contractDigest: undefined,
-      targets: gathered.targets.map(({ target: { relativePath, symbol } }) =>
-        ({ target: { relativePath, symbol }, status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] })),
+      targets: gathered.targets.map(({ target: { relativePath, symbol } }) => bareTarget(relativePath, symbol)),
     };
     const internal = failureOf(error, homeOf(options));
     try {

@@ -211,6 +211,9 @@ const TARGET_FIELDS: Record<string, TargetReason> = {
   backend: noProof,
   replay: noProof,
   "nonVacuity.witnessDigest": ({ nonVacuity }) => `no input is known: nonVacuity is ${nonVacuity!.status}`,
+  "nonVacuity.witness": ({ nonVacuity }) => `no input is known: nonVacuity is ${nonVacuity!.status}`,
+  "replay.witness": noViolation,
+  "replay.clauseId": noViolation,
   "replay.witnessDigest": noViolation,
   "replay.concreteOutcome": noViolation,
   "replay.executionIdentity": ({ replay }) => `no execution to identify: replay is ${replay!.status}`,
@@ -222,7 +225,7 @@ const notAccepted: Reason<Explained> = ({ reasonCode }) =>
   `not recorded: it is missing, does not match the lock file, or was not reached before the run ended with ${reasonCode}`;
 const RUN_FIELDS: Record<string, Reason<Explained>> = {
   confinement: () => "no confinement report is made yet, and no confinement is claimed",
-  ...Object.fromEntries(["snapshotDigest", "contractDigest", "effectiveConfigDigest", "dependencyDigests", "externalRoots"]
+  ...Object.fromEntries(["snapshotDigest", "contractDigest", "effectiveConfigDigest", "dependencyDigests", "projectPath", "projectFile", "externalRoots"]
     .map((name) => [`inputs.${name}`, notRecorded])),
   ...Object.fromEntries(["parser", "compiler", "node", "jvm", "runner", "z3", "silicon", "silver", "replayImage", "semanticsDigest"]
     .map((name) => [`toolchain.${name}`, notAccepted])),
@@ -268,7 +271,10 @@ function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["sc
 // other fields, so validateReceipt accepts no other ones.
 export function explained<R extends Explained>({ absent: _, ...given }: R): R {
   const receipt = { ...given, targets: given.targets.map((target) => explainTarget(target, given.scope)) };
-  return withAbsent(receipt, absentOf<Explained>(receipt, RUN_FIELDS)) as R;
+  const absent = absentOf<Explained>(receipt, RUN_FIELDS);
+  // With no entry there is no place for a reason of a target, claim, obligation or replay.
+  if (receipt.targets.length === 0) absent.targets = `contracts.json gave no list of targets before the run ended with ${receipt.reasonCode}`;
+  return withAbsent(receipt, absent) as R;
 }
 
 const schema = loadSchema("receipt", "toolchain-used");

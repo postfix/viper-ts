@@ -210,10 +210,10 @@ test("a wrong or missing tool ends the run before the contracts are read", LIMIT
 test("a broken lock file or host configuration still gives a receipt", LIMIT, async (t) => {
   const s = setup(t);
   writeFileSync(s.options.lockPath, "{}");
-  const lock = ended(await run(s.options), "TOOL_ERROR", "INVALID_LOCK_FILE", 0);
+  const lock = ended(await run(s.options), "TOOL_ERROR", "INVALID_LOCK_FILE", 1);
   assert.deepEqual(Object.keys(lock.toolchain).sort(), ["frontend", "semanticsDigest"]);
   const other = setup(t, { config: { extra: 1 } });
-  ended(await run(other.options), "TOOL_ERROR", "INVALID_HOST_CONFIG", 0);
+  ended(await run(other.options), "TOOL_ERROR", "INVALID_HOST_CONFIG", 1);
 });
 
 test("an existing --out directory gives OUTPUT_EXISTS and nothing is written", LIMIT, async (t) => {
@@ -907,4 +907,48 @@ test("when replay throws, the receipt does not deny the program and the proof th
   assert.ok(result.bundle!.files.has("targets/0/log.txt"));
   assert.equal(target!.absent!.claim, hidden("INTERNAL_ERROR"));
   assert.equal(target!.absent!.backend, hidden("INTERNAL_ERROR"));
+});
+
+// §8 "All targets have a result": also those of a run that ends before contracts.json is accepted.
+for (const [reasonCode, broken] of [
+  ["TOOL_HASH_MISMATCH", (s: ReturnType<typeof setup>) => writeFileSync(s.at("z3"), "other")],
+  ["TOOL_MISSING", (s: ReturnType<typeof setup>) => rmSync(s.at("z3"))],
+  ["INVALID_HOST_CONFIG", (s: ReturnType<typeof setup>) => writeFileSync(s.options.configPath!, "{}")],
+] as const) {
+  test(`${reasonCode}: every requested target has a result`, LIMIT, async (t) => {
+    const s = setup(t, { files: TWO, targets: two });
+    broken(s);
+    const receipt = ended(await run(s.options), "TOOL_ERROR", reasonCode, 2);
+    assert.deepEqual(receipt.targets.map((one) => one.target), [
+      { relativePath: "src/abs.ts", symbol: "abs" }, { relativePath: "src/abs.ts", symbol: "other" },
+    ]);
+    assert.equal(receipt.absent!.targets, undefined);
+  });
+}
+
+test("targets that cannot be read safely are not named, and the receipt says why it has none", LIMIT, async (t) => {
+  const s = setup(t);
+  writeFileSync(s.at("z3"), "other");
+  const good = readFileSync(s.options.contracts, "utf8");
+  s.write("elsewhere.json", good);
+  symlinkSync(s.at("elsewhere.json"), s.at("app/link.json"));
+  const cases = {
+    // The last of two equal keys would win.
+    "duplicate key": s.write("app/twice.json", good.replace('"symbol":"abs"', '"symbol":"x","symbol":"abs"')),
+    "a target twice": s.write("app/same.json", JSON.stringify({ schemaVersion: 1, targets: [contractOf({}), contractOf({})] })),
+    "not the format": s.write("app/other.json", "{}"),
+    "a link": s.at("app/link.json"),
+    "no file": s.at("app/none.json"),
+  };
+  for (const [why, contracts] of Object.entries(cases)) {
+    const receipt = ended(await run({ ...s.options, contracts, out: s.at(`out/${why}`) }), "TOOL_ERROR", "TOOL_HASH_MISMATCH", 0);
+    assert.equal(receipt.absent!.targets, "contracts.json gave no list of targets before the run ended with TOOL_HASH_MISMATCH", why);
+  }
+});
+
+test("an unaccepted contract file leaves a reason for the targets that the receipt lacks", LIMIT, async (t) => {
+  const s = setup(t);
+  writeFileSync(s.options.contracts, "{}");
+  const receipt = ended(await run(s.options), "INPUT_ERROR", "INVALID_CONTRACT", 0);
+  assert.equal(receipt.absent!.targets, "contracts.json gave no list of targets before the run ended with INVALID_CONTRACT");
 });

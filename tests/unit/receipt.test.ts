@@ -668,6 +668,8 @@ test("every field of the spec that a receipt lacks has its reason, and no other 
     "toolchain.containerEngine": "no container engine was recorded: none is configured, it did not answer, or the run ended first",
   });
   assert.deepEqual(proved().targets[0]!.absent, {
+    "replay.witness": "no violation to report: replay is not_needed",
+    "replay.clauseId": "no violation to report: replay is not_needed",
     "replay.witnessDigest": "no violation to report: replay is not_needed",
     "replay.concreteOutcome": "no violation to report: replay is not_needed",
     "replay.executionIdentity": "no execution to identify: replay is not_needed",
@@ -676,6 +678,17 @@ test("every field of the spec that a receipt lacks has its reason, and no other 
     diagnostic: "nothing to report: the obligation is PROVED",
     nodeId: "the Viper program carries no node IDs yet",
   });
+  assert.equal(ended(early("UNSUPPORTED", "UNSUPPORTED_SYNTAX")).absent!.targets, undefined);
+  const unreached = ended(targetRows.inhabitation!).targets[0]!;
+  assert.equal(unreached.absent!["nonVacuity.witness"], "no input is known: nonVacuity is unknown");
+  const none = seal({
+    ...unsealed(), status: "TOOL_ERROR", reasonCode: "TOOL_MISSING", scope: "run", inputs: {}, targets: [], artifacts: [],
+  } as Receipt);
+  accepted(none);
+  assert.equal(none.absent!.targets, "contracts.json gave no list of targets before the run ended with TOOL_MISSING");
+  for (const field of ["inputs.projectPath", "inputs.projectFile"]) {
+    assert.equal(none.absent![field], "not recorded: the run ended with TOOL_MISSING first", field);
+  }
   const unsealedChange = (edit: (r: any) => void) => {
     const receipt: any = proved();
     edit(receipt);

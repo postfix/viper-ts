@@ -19,7 +19,7 @@ import { sha256 } from "./hash.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
 import { emitPrecondition, emitProgram, viperName, type Program } from "./silver/emit.ts";
 import { installedPrograms, type LockFile } from "./toolchain.ts";
-import { json, projectRootOf, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
+import { bareTarget, json, projectRootOf, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
 // The design limit for contracts.json and the witness file.
 const MAX_INPUT_BYTES = 1 << 20;
@@ -63,8 +63,7 @@ export async function analyse(
   gathered.contractDigest = sha256(contractBytes);
   const contracts = await readContracts(contractBytes);
   for (const { file, symbol } of contracts) {
-    // conclude() replaces the status of a target that does not finish.
-    targets.push({ target: { relativePath: file, symbol }, status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
+    targets.push(bareTarget(file, symbol));
   }
 
   let witnesses: Value[][][] = contracts.map(() => []);
