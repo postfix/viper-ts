@@ -8,7 +8,7 @@ import {
   assumptionsOf, explainObligation, explainTarget, obligationsFile, searchNote,
   type Claim, type Diagnostic, type ReasonCode, type Replay, type SourcePosition, type TargetResult,
 } from "./evidence/receipt.ts";
-import { MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
+import { MAX_BUNDLE_MARKS, MAX_FILE_MARKS, MAX_RECEIPT_MARKS, MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
 import { replayTarget } from "./evidence/replay.ts";
 import type { Input } from "./evidence/input.ts";
@@ -20,6 +20,7 @@ import { readChecked } from "./frontend/snapshot.ts";
 import { checkEffects } from "./frontend/effects.ts";
 import { checkFunction } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
+import { structureOf } from "./json.ts";
 import type { Expression, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
 import { emitPrecondition, emitProgram, modelParameters, ProgramLimitError, type Program } from "./silver/emit.ts";
@@ -34,6 +35,11 @@ const MAX_RUN_PROGRAM_BYTES = 256 * 1024 * 1024;
 // writes and keeps" has the sum: receipt.json may have 160 MiB.
 const MAX_RUN_RECEIPT_BYTES = 80 * 1024 * 1024;
 const MAX_TARGET_RECEIPT_BYTES = 16 * 1024 * 1024;
+// The values that the targets have in receipt.json together. The rest of MAX_RECEIPT_MARKS is for what the run has
+// beside them.
+const MAX_RUN_RECEIPT_MARKS = 6_000_000;
+// More than what a result adds beside the shape of resultBytes: diagnostics, options, digests and absent fields.
+const OTHER_MARKS = 2000;
 // Kept for each target that is still to come, which can end with its diagnostics alone.
 const MAX_ENDED_BYTES = 64 * 1024;
 // Of what one run may hold, the last part is kept for small targets: large ones that stand before a small
@@ -49,7 +55,9 @@ const MAX_RUN_CLAUSES = 10_000;
 const recordBytes = (record: unknown) => Buffer.from(`${JSON.stringify(record)}\n`);
 
 // As many bytes as receipt.json has for this in its list of targets.
-const receiptBytes = (target: object) => Buffer.byteLength(JSON.stringify({ targets: [target] }, null, 2));
+const receiptText = (target: object) => JSON.stringify({ targets: [target] }, null, 2);
+const receiptBytes = (target: object) => Buffer.byteLength(receiptText(target));
+const receiptMarks = (target: object) => structureOf(Buffer.from(receiptText(target))).marks;
 
 // Design "Inputs": an input has at most 128 KiB of values, and so have a returned value and a final heap.
 const MAX_VALUE_TEXT = 128 * 1024;
@@ -61,7 +69,7 @@ const OTHER_BYTES = 64 * 1024;
 // An upper bound of what the proofs of a target can add to the receipt: the members that ran, two witnesses,
 // and the final heap, accesses and returned value of a replay. The claim gives the shape of all of them.
 // `long` is what bigint values can add: at most 512 KiB for a target.
-function resultBytes(domain: Claim["inputDomain"], returned: string, members: readonly string[]): { short: number; long: number } {
+function resultBytes(domain: Claim["inputDomain"], returned: string, members: readonly string[]): { short: number; long: number; marks: number } {
   let values = 0;
   let bigint = returned === "bigint";
   const value = (type: string) => {
@@ -75,14 +83,16 @@ function resultBytes(domain: Claim["inputDomain"], returned: string, members: re
   const accesses = objects.flatMap(({ id, fields }) => Object.keys(fields)
     .flatMap((field) => ["read", "write"].map((operation) => ({ operation, object: id, field }))));
   const witness = { arguments: given, objects };
-  const shape = receiptBytes({
+  const text = receiptText({
     backend: { selectedMembers: members, observedMembers: members },
     nonVacuity: { witness },
     replay: { witness, concreteOutcome: { heap: objects, accesses } },
   });
+  const shape = Buffer.byteLength(text);
   const long = bigint ? MAX_VALUE_TEXT : 0;
   // Two witnesses, a heap and a returned value.
-  return { short: shape + 3 * values * SHORT_VALUE + OTHER_BYTES, long: 3 * long + long };
+  const marks = structureOf(Buffer.from(text)).marks + OTHER_MARKS;
+  return { short: shape + 3 * values * SHORT_VALUE + OTHER_BYTES, long: 3 * long + long, marks };
 }
 
 // A reason that this file finds itself.
@@ -120,7 +130,7 @@ export async function analyse(
   const { files, targets } = gathered;
   // Of the targets that have finished, counted from the input alone: what a proof or replay gives decides about no
   // other target.
-  const held = { receipt: 0, programs: 0 };
+  const held = { receipt: 0, marks: 0, programs: 0 };
   const root = projectRootOf(options.projectFile);
   const contractBytes = readInput(options.contracts, root, "INVALID_CONTRACT");
   files.set("contracts.json", contractBytes);
@@ -159,9 +169,13 @@ export async function analyse(
       const result = await verifyTarget({ options, project, tools, work, files, index, contract, entry: targets[index]!, userInputs, container, parse, compiler, contractDigest: gathered.contractDigest, held, later: contracts.length - index - 1, unparsed: unparsed.get(index) });
       targets[index] = { ...result, diagnostics: receiptDiagnostics(result.diagnostics, homeOf(options)) };
       // A target with a claim was counted before its proof.
-      if (result.claim === undefined) held.receipt += receiptBytes(explainTarget(targets[index]!));
+      if (result.claim === undefined) {
+        const ended = explainTarget(targets[index]!);
+        held.receipt += receiptBytes(ended);
+        held.marks += receiptMarks(ended);
+      }
       // The files are kept until the bundle is written.
-      fitBundle(files, targets, options.maxBundleBytes ?? MAX_TOTAL_BYTES);
+      fitBundle(files, targets, { bytes: options.maxBundleBytes ?? MAX_TOTAL_BYTES, marks: MAX_BUNDLE_MARKS - MAX_RECEIPT_MARKS, fileMarks: MAX_FILE_MARKS });
     }
     // After the last target, so that a change during any of them is seen.
     project.snapshot.verifyUnchanged();
@@ -208,7 +222,7 @@ interface TargetRun {
   // Of contracts.json, where the clauses of the obligations are.
   contractDigest: string;
   // What the targets before this one have in receipt.json and in their programs. A target that is judged adds to it.
-  held: { receipt: number; programs: number };
+  held: { receipt: number; marks: number; programs: number };
   // The targets after this one.
   later: number;
   // Why the clauses of this target are not parsed, when they are over a limit.
@@ -356,13 +370,19 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const receiptLimit = options.maxRunReceiptBytes ?? MAX_RUN_RECEIPT_BYTES;
   const unjudged = obligations.map((obligation) => explainObligation({ ...obligation, state: "UNSUPPORTED", diagnostic: "x".repeat(256) }));
   const results = resultBytes(claim.inputDomain, check.returnType!, program.members);
-  const size = receiptBytes({ target, claim, obligations: unjudged }) + results.short;
+  const stated = receiptText({ target, claim, obligations: unjudged });
+  const size = Buffer.byteLength(stated) + results.short;
+  // A proved obligation has one absent field more than the unproved one of the estimate.
+  const marks = structureOf(Buffer.from(stated)).marks + 2 * obligations.length + results.marks;
+  const marksLimit = options.maxRunReceiptMarks ?? MAX_RUN_RECEIPT_MARKS;
   const reserved = later * Math.min(MAX_ENDED_BYTES, receiptLimit >>> 10);
   const over = size + results.long > receiptShare ? `the target would have more than ${receiptShare} bytes in the receipt`
     : !fits(held.receipt + reserved, size, receiptLimit) ? `the targets of one run would have more than ${receiptLimit} bytes in the receipt together, of which ${
-      KEPT_BYTES} are kept for targets of at most ${SMALL_BYTES}` : undefined;
+      KEPT_BYTES} are kept for targets of at most ${SMALL_BYTES}`
+    : held.marks + marks > marksLimit ? `the targets of one run would have more than ${marksLimit} values in the receipt together` : undefined;
   if (over !== undefined) return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: over, span: null }]);
   held.receipt += size;
+  held.marks += marks;
   held.programs += programs;
 
   const folder = join(work, String(index));

@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { runDecision, statusOf } from "./decision.ts";
-import { BundleError, MAX_TOTAL_BYTES, writeBundle } from "./evidence/bundle.ts";
+import { BundleError, MAX_BUNDLE_MARKS, MAX_FILE_MARKS, MAX_KEY_NAMES, MAX_RECEIPT_MARKS, MAX_TOTAL_BYTES, writeBundle } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import type { Input } from "./evidence/input.ts";
@@ -56,6 +56,8 @@ export interface VerifyOptions {
   maxRunReceiptBytes?: number;
   /** The bytes that one target may have in receipt.json. Only for tests. */
   maxTargetReceiptBytes?: number;
+  /** The values that the targets may have in receipt.json together. Only for tests. */
+  maxRunReceiptMarks?: number;
   /** The bytes that all files of the bundle may have together. Only for tests. */
   maxBundleBytes?: number;
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
@@ -90,6 +92,9 @@ const RUN_DIAGNOSTICS = [303, 1024 * 1024] as const;
 // Indentation in receipt.json, and the last entry.
 const AROUND = 300;
 
+// A line that counts what an earlier list left out, as the frontend and this file write it.
+const COUNT = /^(\d+) more (?:errors|paths were not read|rejections are not listed|diagnostics are not listed)$/;
+
 // The diagnostics as the receipt and the output have them: each message without the home folder and cut, and only
 // so many, with a last one that says how many are left out. To apply it again changes nothing.
 export function receiptDiagnostics(
@@ -109,7 +114,9 @@ export function receiptDiagnostics(
     bytes -= Buffer.byteLength(JSON.stringify(kept.at(-1), null, 2) ?? "") + 100;
     if (kept.pop() === undefined) break;
   }
-  return [...kept, { message: `${diagnostics.length - kept.length} more diagnostics are not listed`, span: null }];
+  // Some of those that are left out may stand for many, which were counted before.
+  const left = diagnostics.slice(kept.length).reduce((sum, { message }) => sum + Number(COUNT.exec(message)?.[1] ?? 1), 0);
+  return [...kept, { message: `${left} more diagnostics are not listed`, span: null }];
 }
 
 // The last guard for what goes into the receipt, which is made to be passed on. No message names a tool by
@@ -301,7 +308,14 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
     listed.reduce((sum, path) => sum + Buffer.byteLength(path) + 200, 0) +
     (source ? Buffer.byteLength(JSON.stringify({ ...source, files: undefined }, null, 2)) : 0) +
     (source?.files.reduce((sum, { bytes }) => sum + bytes.length, 0) ?? 0) + 16 * 1024;
-  fitBundle(files, targets, (options.maxBundleBytes ?? MAX_TOTAL_BYTES) - others);
+  // The values of receipt.json have their own limit, which analyse() keeps: here they count in the total.
+  fitBundle(files, targets, {
+    bytes: (options.maxBundleBytes ?? MAX_TOTAL_BYTES) - others,
+    marks: MAX_BUNDLE_MARKS - MAX_RECEIPT_MARKS,
+    fileMarks: MAX_FILE_MARKS,
+    // Of which receipt.json, whose names are fewer than this, has its own.
+    keys: MAX_KEY_NAMES - 1_000_000,
+  });
   const run = reason ?? runDecision(targets);
   const receipt = explained<Omit<Receipt, "artifacts">>({
     schemaVersion: RECEIPT_VERSION,

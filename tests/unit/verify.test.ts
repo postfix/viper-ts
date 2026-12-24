@@ -13,6 +13,8 @@ import { parseClauses } from "../../src/frontend/contracts.ts";
 import { SourceSnapshot } from "../../src/frontend/snapshot.ts";
 import { loadSchema } from "../../src/json.ts";
 import { installedPrograms } from "../../src/toolchain.ts";
+import { fitBundle } from "../../src/evidence/fit.ts";
+import { structureOf } from "../../src/json.ts";
 import { receiptDiagnostics, verify, withoutHome, type VerifyOptions } from "../../src/verify.ts";
 import { ALL_CAPABILITIES, WITHOUT_RECORDS } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
@@ -1373,6 +1375,7 @@ for (const violation of [false, true]) {
     assert.equal(after.replay!.status, violation ? "violation_found" : "failed");
     assert.match(after.diagnostics.map((one) => one.message).join(), /replay\.json were left out/);
     assert.equal(JSON.parse(replayFile(small.bundle!)).runs.length, violation ? 1 : 0);
+    assert.equal(JSON.parse(replayFile(small.bundle!)).cut, true);
   });
 }
 
@@ -1420,4 +1423,77 @@ test("the returned value of a target without a bigint parameter counts in its sh
   const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ symbol: "big", ensures: ["result === 1n"] }] });
   const { receipt } = await run({ ...s.options, maxTargetReceiptBytes: 300_000 });
   assert.equal(receipt!.targets[0]!.reasonCode, "UNSUPPORTED_SYNTAX");
+});
+
+// The receipt has a limit on its values too, and a target is admitted by an estimate that is never below.
+test("a target whose values do not fit the receipt of one run ends before its proof", LIMIT, async (t) => {
+  const source = "interface C { value: bigint }\nexport function f(a: C, b: C, n: bigint): bigint { a.value = n; return b.value; }\n";
+  const targets = [{ symbol: "f", ensures: ["result === n"], effects: ["a", "b"].map((root) => ({ root, field: "value", mode: "write" })) }];
+  const s = setup(t, { files: { "src/abs.ts": source }, targets });
+  const full = await run(s.options);
+  const { marks } = structureOf(Buffer.from(JSON.stringify(full.receipt!.targets)));
+  const small = await run({ ...s.options, out: s.at("out/small"), maxRunReceiptMarks: marks });
+  assert.equal(small.receipt!.targets[0]!.reasonCode, "UNSUPPORTED_SYNTAX");
+  assert.match(small.receipt!.targets[0]!.diagnostics[0]!.message, /values in the receipt/);
+});
+
+test("a count of what was not listed before is not lost when the list is cut again", () => {
+  const many = Array.from({ length: 100 }, (_, i) => ({ message: `${i} ${"x".repeat(600)}`, span: null }));
+  const kept = receiptDiagnostics([...many, { message: "2900 more rejections are not listed", span: null }], "/home/nobody");
+  assert.ok(kept.length < 101);
+  assert.equal(kept.at(-1)!.message, `${3000 - (kept.length - 1)} more diagnostics are not listed`);
+  // The count of rejected parameters has the range of its function, and a run can have the counts of two lists.
+  const span = { file: "src/a.ts", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
+  const two = receiptDiagnostics(
+    [...many, { message: "50 more errors", span: null }, { message: "2900 more rejections are not listed", span }], "/home/nobody");
+  assert.equal(two.at(-1)!.message, `${3050 - (two.length - 1)} more diagnostics are not listed`);
+});
+
+const fitted = (name: string, bytes: Buffer, limit = 1000) => {
+  const files = new Map([[`targets/0/${name}`, bytes]]);
+  const targets = [{ diagnostics: [] as { message: string }[] }] as never[];
+  fitBundle(files, targets, { bytes: limit, marks: 80_000_000 });
+  return { bytes: files.get(`targets/0/${name}`)!, said: (targets[0] as { diagnostics: { message: string }[] }).diagnostics.map((d) => d.message).join() };
+};
+
+test("a result file that is not whole JSON is cut like a log, and stays unreadable", () => {
+  const { bytes, said } = fitted("runner-result.json", Buffer.from(`{"errors":["${"x".repeat(3_000_000)}`));
+  assert.ok(bytes.length < 70_000, String(bytes.length));
+  assert.throws(() => JSON.parse(bytes.toString()));
+  assert.match(said, /the middle of runner-result\.json was left out/);
+});
+
+test("a cut result says what was left out, also in the file", () => {
+  const error = { kind: "k", reason: null, member: null, start: null, end: null, message: "m", counterexample: { a: "x".repeat(100_000) } };
+  const result = { schemaVersion: 1, outcome: "verification_failure", siliconVersion: "1", options: [], checkedMembers: [], errors: [error], elapsedMs: 1 };
+  const one = fitted("runner-result.json", Buffer.from(JSON.stringify(result)));
+  assert.equal(JSON.parse(one.bytes.toString()).cut, true);
+  assert.match(one.said, /the counterexample/);
+  assert.doesNotMatch(one.said, /all but the first/);
+  const two = fitted("runner-result.json", Buffer.from(JSON.stringify({ ...result, errors: [error, error] })));
+  assert.match(two.said, /all but the first error/);
+});
+
+test("counterexamples with too many different names are cut from the results", () => {
+  const error = (from: number) => ({
+    kind: "k", reason: null, member: null, start: null, end: null, message: "",
+    counterexample: Object.fromEntries(Array.from({ length: 600_000 }, (_, i) => [(from + i).toString(36), ""])),
+  });
+  const result = (from: number) => Buffer.from(JSON.stringify(
+    { schemaVersion: 1, outcome: "verification_failure", siliconVersion: "1", options: [], checkedMembers: [], errors: [error(from)], elapsedMs: 1 }));
+  const files = new Map([0, 1].map((i) => [`targets/${i}/runner-result.json`, result(i * 600_000)]));
+  const targets = [{ diagnostics: [] }, { diagnostics: [] }] as never[];
+  fitBundle(files, targets, { bytes: 512 * 1024 * 1024, marks: 80_000_000, keys: 1_000_000 });
+  const cut = [...files.values()].filter((bytes) => (JSON.parse(bytes.toString()) as { cut?: boolean }).cut);
+  assert.equal(cut.length, 1);
+});
+
+test("a file with more values than one file may have is made smaller, though the bundle has room", () => {
+  const error = { kind: "k", reason: null, member: null, start: null, end: null, message: "",
+    counterexample: Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [`k${i}`, ""])) };
+  const bytes = Buffer.from(JSON.stringify(
+    { schemaVersion: 1, outcome: "verification_failure", siliconVersion: "1", options: [], checkedMembers: [], errors: [error], elapsedMs: 1 }));
+  const files = new Map([["targets/0/runner-result.json", bytes]]);
+  fitBundle(files, [{ diagnostics: [] }] as never[], { bytes: 512 * 1024 * 1024, marks: 80_000_000, fileMarks: 1000 });
+  assert.equal((JSON.parse(files.get("targets/0/runner-result.json")!.toString()) as { cut?: boolean }).cut, true);
 });

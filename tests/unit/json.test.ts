@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { JsonInputError, loadSchema, parseJson, parseProjectJson, stableStringify } from "../../src/json.ts";
+import { JsonInputError, loadSchema, parseJson, parseProjectJson, stableStringify, structureOf } from "../../src/json.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const anything = { maxBytes: 100, validate: () => null };
@@ -86,14 +86,17 @@ test("only parseProjectJson loads the TypeScript package", () => {
       return next(specifier, context);
     } });
     const { parseJson, parseProjectJson } = await import(${JSON.stringify(new URL("../../src/json.ts", import.meta.url).href)});
-    const options = { maxBytes: 9, validate: () => null };
+    const options = { maxBytes: 13, validate: () => null };
     const bytes = new TextEncoder().encode("{}");
     parseJson(bytes, options);
     process.stdout.write("parsed;");
-    await parseProjectJson(bytes, options).catch((error) => process.stdout.write(error.message));
+    // The package names the key that is written twice, and is loaded only for that.
+    await parseProjectJson(bytes, options);
+    process.stdout.write("parsed;");
+    await parseProjectJson(new TextEncoder().encode('{"a":1,"a":2}'), options).catch((error) => process.stdout.write(error.message));
   `;
   const output = execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
-  assert.equal(output, "parsed;typescript was loaded");
+  assert.equal(output, "parsed;parsed;typescript was loaded");
 });
 
 test("loadSchema refuses unknown fields and names them", () => {
@@ -146,4 +149,10 @@ test("parseProjectJson lets the event loop turn while it looks for duplicate key
   await parseProjectJson(bytes, { maxBytes: bytes.length, validate: () => { before = turns; return null; } });
   clearImmediate(next);
   assert.ok(before >= 3, `${before} turns`);
+});
+
+test("the values of a text are counted outside its strings only", () => {
+  const text = '{"a,[{":"\\\\","b":["\\"{,:",{},[]],"c":-1.5e3}';
+  assert.deepEqual(structureOf(Buffer.from(text)), { marks: 11, keys: 3 });
+  assert.equal(JSON.parse(text).b[0], '"{,:');
 });

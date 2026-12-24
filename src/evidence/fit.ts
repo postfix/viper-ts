@@ -1,6 +1,7 @@
 // Design "What a run writes and keeps": what is left out of the saved files when all files of the bundle together
-// would be over the limit. Without this, such a run would have no bundle at all.
+// would be over a limit: of their bytes, or of the values of the JSON files. Without this, such a run would have no bundle at all.
 import { sha256 } from "../hash.ts";
+import { structureOf } from "../json.ts";
 import { shortened } from "../terminal.ts";
 import { leftOutNote, type TargetResult } from "./receipt.ts";
 
@@ -10,7 +11,7 @@ const KEPT = 64 * 1024;
 interface Saved {
   runs?: { violates: unknown }[];
   outcome?: unknown;
-  errors?: { counterexample?: unknown; message?: string }[];
+  errors?: { counterexample?: unknown; message?: string; reasonUnknown?: string }[];
 }
 
 const bytesOf = (value: unknown) => Buffer.from(`${JSON.stringify(value)}\n`);
@@ -49,7 +50,7 @@ const smallerRecord: Smaller = (bytes, target) => {
     ...target, replay: { status: "failed" as const, ...(replay.executionIdentity && { executionIdentity: replay.executionIdentity }) },
   };
   return {
-    bytes: bytesOf({ ...record, runs }),
+    bytes: bytesOf({ ...record, runs, cut: true }),
     target: noted(changed, `the ${violation ? "other " : ""}runs of replay.json were left out`),
   };
 };
@@ -64,13 +65,25 @@ const smallerLog = (name: string): Smaller => (bytes, target) => {
   return { bytes: cut, target: noted(changed, `the middle of ${name} was left out`) };
 };
 
-// The errors of a proof that failed, with their counterexamples. reproduce compares the outcome and the members.
+// The errors of a proof that failed: reproduce compares the outcome and the members. A file that a stopped runner
+// left without its end is not JSON. It is cut like a log and stays unreadable.
 const smallerResult = (name: string): Smaller => (bytes, target) => {
-  const result = bytes.length <= KEPT ? undefined : parsed(bytes);
-  if (result?.outcome === "success" || !result?.errors?.length) return undefined;
-  const { counterexample: _, ...first } = result.errors[0]!;
-  const errors = [{ ...first, ...(first.message !== undefined && { message: shortened(first.message) }) }];
-  return { bytes: bytesOf({ ...result, errors }), target: noted(target, `all but the first error of ${name} were left out`) };
+  if (bytes.length <= KEPT) return undefined;
+  const result = parsed(bytes);
+  if (result === undefined) return smallerLog(name)(bytes, target);
+  if (result.outcome === "success" || !result.errors?.length) return undefined;
+  const { counterexample, message, reasonUnknown, ...first } = result.errors[0]!;
+  const texts = { ...(message !== undefined && { message: shortened(message) }), ...(reasonUnknown !== undefined && { reasonUnknown: shortened(reasonUnknown) }) };
+  const left = [
+    result.errors.length > 1 && "all but the first error",
+    counterexample !== undefined && "the counterexample",
+    (texts.message !== message || texts.reasonUnknown !== reasonUnknown) && "the middle of a long text",
+  ].filter(Boolean);
+  if (left.length === 0) return undefined;
+  return {
+    bytes: bytesOf({ ...result, errors: [{ ...first, ...texts }], cut: true }),
+    target: noted(target, `${left.join(" and ")} of ${name} ${left.length > 1 || result.errors.length > 1 ? "were" : "was"} left out`),
+  };
 };
 
 // In the order in which they are given up.
@@ -80,23 +93,84 @@ const STEPS: [string, Smaller][][] = [
   ["runner-result.json", "precondition-result.json"].map((name) => [name, smallerResult(name)]),
 ];
 
-// Makes files smaller until all of them have at most `limit` bytes, the largest first, and changes the targets to
-// match. What cannot be made smaller stays: writeBundle then refuses the bundle.
-export function fitBundle(files: Map<string, Uint8Array>, targets: TargetResult[], limit: number): void {
-  let total = 0;
-  for (const bytes of files.values()) total += bytes.length;
+// The values of each file, counted once: verify looks after every target.
+const counted = new WeakMap<Uint8Array, number>();
+function marksOf(path: string, bytes: Uint8Array): number {
+  if (!path.endsWith(".json")) return 0;
+  let marks = counted.get(bytes);
+  if (marks === undefined) counted.set(bytes, (marks = structureOf(bytes).marks));
+  return marks;
+}
+
+const RESULT = /^targets\/(\d+)\/((?:precondition|runner)-result\.json)$/;
+
+function namesOf(bytes: Uint8Array): number {
+  const names = new Set<string>();
+  structureOf(bytes, names);
+  return names.size;
+}
+
+// The names in the counterexamples differ from proof to proof. The results are counted last, the smallest first,
+// and one that brings the key names over `most` is made smaller.
+function fitNames(files: Map<string, Uint8Array>, targets: TargetResult[], most: number): void {
+  let named = 0;
+  const results: { index: number; name: string; path: string; bytes: Uint8Array }[] = [];
+  for (const [path, bytes] of files) {
+    const found = RESULT.exec(path);
+    if (found) results.push({ index: Number(found[1]), name: found[2]!, path, bytes });
+    else if (path.endsWith(".json")) named += namesOf(bytes);
+  }
+  for (const { index, name, path, bytes } of results.sort((a, b) => a.bytes.length - b.bytes.length)) {
+    const own = namesOf(bytes);
+    const next = named + own > most ? smallerResult(name)(bytes, targets[index]!) : undefined;
+    named += next ? namesOf(next.bytes) : own;
+    if (!next) continue;
+    files.set(path, next.bytes);
+    targets[index] = next.target;
+  }
+}
+
+// Makes files smaller until all of them have at most `limit` bytes and values, the largest first, and changes the
+// targets to match. When `fileMarks` is given, one with more values is made smaller first. When `keys` is given, the
+// different key names of each JSON file also add up to at most so many. What cannot be
+// made smaller stays: writeBundle then refuses the bundle.
+export function fitBundle(
+  files: Map<string, Uint8Array>, targets: TargetResult[], limit: { bytes: number; marks: number; fileMarks?: number; keys?: number },
+): void {
+  const fileMarks = limit.fileMarks ?? Infinity;
   for (const step of STEPS) {
-    if (total <= limit) return;
+    for (let index = 0; index < targets.length; index++) {
+      for (const [name, smaller] of step) {
+        const path = `targets/${index}/${name}`;
+        const bytes = files.get(path);
+        const next = bytes && marksOf(path, bytes) > fileMarks ? smaller(bytes, targets[index]!) : undefined;
+        if (!next) continue;
+        files.set(path, next.bytes);
+        targets[index] = next.target;
+      }
+    }
+  }
+  if (limit.keys !== undefined) fitNames(files, targets, limit.keys);
+  const total = { bytes: 0, marks: 0 };
+  for (const [path, bytes] of files) {
+    total.bytes += bytes.length;
+    total.marks += marksOf(path, bytes);
+  }
+  const fits = () => total.bytes <= limit.bytes && total.marks <= limit.marks;
+  for (const step of STEPS) {
+    if (fits()) return;
     const found = targets.flatMap((_, index) => step.flatMap(([name, smaller]) => {
       const path = `targets/${index}/${name}`;
       const bytes = files.get(path);
-      return bytes ? [{ index, path, bytes, smaller }] : [];
+      // A log has no values, so a smaller one helps only the bytes.
+      return bytes && (total.bytes > limit.bytes || name.endsWith(".json")) ? [{ index, path, bytes, smaller }] : [];
     })).sort((a, b) => b.bytes.length - a.bytes.length);
     for (const { index, path, bytes, smaller } of found) {
-      if (total <= limit) return;
+      if (fits()) return;
       const next = smaller(bytes, targets[index]!);
       if (!next) continue;
-      total += next.bytes.length - bytes.length;
+      total.bytes += next.bytes.length - bytes.length;
+      total.marks += marksOf(path, next.bytes) - marksOf(path, bytes);
       files.set(path, next.bytes);
       targets[index] = next.target;
     }

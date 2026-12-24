@@ -6,6 +6,7 @@
   "required": ["schemaVersion", "executionIdentity", "runs"],
   "properties": {
     "schemaVersion": { "const": 2 },
+    "cut": { "const": true },
     "executionIdentity": {
       "type": "object",
       "additionalProperties": false,
