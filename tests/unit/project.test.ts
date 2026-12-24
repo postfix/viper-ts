@@ -1692,6 +1692,8 @@ test("a refused option has no span where the place is not certain", LIMIT, async
     // The compiler crashes when it is asked to parse such a number near the start of a file.
     ["a number", { "tsconfig.json": '{"a":1e20,"compilerOptions":{"strict":false}}' }],
     ["a number in a base", { "tsconfig.json": '{"extends":"./b.json"}', "b.json": '{"a":1e20,"compilerOptions":{"strict":false}}' }],
+    // The compiler reads a backslash as a slash. A file can have the name with the backslash.
+    ["a backslash", { "tsconfig.json": '{"extends":"./x\\\\b.json"}', "x/b.json": off, "x\\b.json": off }],
   ];
   for (const [name, files] of cases) {
     const p = folder(t, { ...OK, ...files });

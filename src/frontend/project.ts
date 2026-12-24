@@ -142,8 +142,8 @@ function writes(node: Node, options: CompilerOptions, option: keyof CompilerOpti
 }
 
 // Where the refused value of the option is set: in the configuration file or in one that it extends, where a
-// later one overrides an earlier one. Only a certain place counts, so a base that is named by a package is
-// not looked for: the compiler's rules for that are not repeated here.
+// later one overrides an earlier one. Only a certain place counts, so a base that is named by a package or
+// with a backslash is not looked for: the compiler's rules for those are not repeated here.
 async function optionSpan(
   api: API, snapshot: SourceSnapshot, config: string, options: CompilerOptions, option: keyof CompilerOptions,
 ): Promise<SourcePosition | null> {
@@ -174,7 +174,7 @@ async function optionSpan(
       await lease.dispose();
     }
     for (const name of bases.reverse()) {
-      if (name === undefined || !(isAbsolute(name) || /^\.\.?\//.test(name))) return null;
+      if (name === undefined || name.includes("\\") || !(isAbsolute(name) || /^\.\.?\//.test(name))) return null;
       const base = resolve(dirname(path), name);
       // A question of our own: what is refused on the way says nothing about the project.
       const file = snapshot.own(() => [base, `${base}.json`].find((one) => files.fileExists(one)));

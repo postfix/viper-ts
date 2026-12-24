@@ -1058,6 +1058,16 @@ test("a forged or removed execution identity of a replay that did not finish is 
     bundle.files.delete("targets/0/replay.json");
   };
   assert.deepEqual(await found(fileless, honest), [item(0, "bundle")]);
+  // What JSON.parse accepts without a word: a key written twice, of which it drops the first, and bytes that
+  // are not UTF-8.
+  const twice = file.toString().replace('"runs":', '"runs":[{"note":"3 violations"}],"runs":');
+  for (const bytes of [Buffer.from(twice), Buffer.from(file.toString().replace('"1"', '"\xff"'), "latin1")]) {
+    assert.deepEqual(await found(replayed({ status: "failed", executionIdentity: IDENTITY }, bytes), fileless), [item(0, "bundle")]);
+  }
+  // A long text with many escapes is what verify can save, and stays readable.
+  const thrown = { input: input("1"), threw: { name: "Error", message: "\n".repeat(8_000_000) }, violates: null };
+  const long = replayed({ status: "failed", executionIdentity: IDENTITY }, replayFile([thrown]));
+  assert.deepEqual(await found(long, long), []);
   // A file without the schema's form does not count as no file.
   for (const status of ["failed", "unavailable"] as const) {
     for (const text of [`{"note":"3 violations seen"}`, "{}", "not JSON", `{"schemaVersion":1,"runs":[]}`]) {
