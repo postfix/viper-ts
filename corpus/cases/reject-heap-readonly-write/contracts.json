@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "result === 0n"
+      ],
+      "effects": [
+        { "root": "a", "field": "value", "mode": "write" }
+      ],
+      "invariants": []
+    }
+  ]
+}
