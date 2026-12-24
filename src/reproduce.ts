@@ -6,11 +6,12 @@ import { setImmediate as turn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
-import { BundleError, readBundle, type Bundle } from "./evidence/bundle.ts";
+import { BundleError, MAX_FILE_BYTES, readBundle, type Bundle } from "./evidence/bundle.ts";
 import { isTooLarge } from "./evidence/witness.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import type { Backend, Diagnostic, ReasonCode, TargetResult, Toolchain, Value } from "./evidence/receipt.ts";
-import { loadSchema } from "./json.ts";
+import { statusOf } from "./decision.ts";
+import { loadSchema, parseProjectJson } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
 import { removeFolderOrName } from "./terminal.ts";
 import {
@@ -105,10 +106,20 @@ const sameResult = (a: Buffer, b: Buffer) => {
 
 interface ReplayFile { executionIdentity: unknown; runs: { input: unknown; noResult?: true }[] }
 
+// Read as strictly as the receipt: a key written twice would hide text that nobody checks.
+const readReplay = async (bytes: Buffer | undefined): Promise<ReplayFile | undefined> => {
+  if (bytes === undefined) return undefined;
+  try {
+    return await parseProjectJson<ReplayFile>(bytes, { maxBytes: MAX_FILE_BYTES, validate: checkReplay });
+  } catch {
+    return undefined;
+  }
+};
+
 // The inputs can differ by Silicon's suggestions. An input that both runs have did the same in both, unless one
 // run stopped before its result.
-function sameRuns(a: Buffer, b: Buffer): boolean {
-  const [first, second] = [read<ReplayFile>(a, checkReplay), read<ReplayFile>(b, checkReplay)];
+async function sameRuns(a: Buffer, b: Buffer): Promise<boolean> {
+  const [first, second] = [await readReplay(a), await readReplay(b)];
   if (!first || !second || !isDeepStrictEqual(first.executionIdentity, second.executionIdentity)) return false;
   const runs = new Map(second.runs.map((run) => [JSON.stringify(run.input), run]));
   return first.runs.every((run) => {
@@ -118,7 +129,7 @@ function sameRuns(a: Buffer, b: Buffer): boolean {
 }
 
 // The files of one target, against each other and against the repeated run's receipt.
-function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[] {
+async function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Promise<Item[]> {
   const a = recorded.receipt.targets[index]!;
   const b = repeated.receipt.targets[index]!;
   const found = new Set<Item>();
@@ -136,6 +147,14 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   // The same limit in both runs.
   const ranOut = !limit && limitOf(a) !== undefined;
 
+  // The recorded identity of the execution is that of replay.json (R-SEC-04). Also a replay that did not finish
+  // has one, and the comparison of replay below does not look at it then.
+  const identity = a.replay?.executionIdentity;
+  const saved = await readReplay(old("replay.json"));
+  // A file without the schema's form is not the same as no file.
+  differ("bundle", (saved === undefined) !== (old("replay.json") === undefined) || !isDeepStrictEqual(identity, saved?.executionIdentity));
+  differ("receipt", identity !== undefined && b.replay?.executionIdentity !== undefined &&
+    !isDeepStrictEqual(identity, b.replay.executionIdentity));
   differ("replay", replay && !limit);
   differ("resource_limit", limit);
   differ("program", !same(old("program.vpr"), now("program.vpr")) || !same(old("precondition.vpr"), now("precondition.vpr")));
@@ -172,7 +191,7 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
     const [first, second] = [old("replay.json"), now("replay.json")];
     // A replay that did not finish can have stopped before it saved anything.
     const unfinished = lacking(a.replay?.status) && lacking(b.replay?.status);
-    differ("receipt", (!unfinished && !bothHave("replay.json")) || (first !== undefined && second !== undefined && !sameRuns(first, second)));
+    differ("receipt", (!unfinished && !bothHave("replay.json")) || (first !== undefined && second !== undefined && !(await sameRuns(first, second))));
   }
 
   differ("receipt", !bothHave("log.txt") || (!ranOut && !bothHave("runner-result.json")));
@@ -192,7 +211,7 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   return order(found);
 }
 
-const ORDER: Item[] = ["replay", "resource_limit", "program", "obligations", "status", "reasonCode", "receipt"];
+const ORDER: Item[] = ["bundle", "replay", "resource_limit", "program", "obligations", "status", "reasonCode", "receipt"];
 const order = (found: Set<Item>) => ORDER.filter((item) => found.has(item));
 
 // Every difference between the recorded bundle and that of the repeated run.
@@ -202,12 +221,12 @@ export async function differences(recorded: Bundle, repeated: Bundle): Promise<D
   const [a, b] = [recorded.receipt, repeated.receipt];
 
   // toolchain.json is the receipt's toolchain once more.
-  if (!isDeepStrictEqual(read(recorded.files.get("toolchain.json")), { schemaVersion: 1, ...a.toolchain })) run.add("bundle");
+  if (!isDeepStrictEqual(read(recorded.files.get("toolchain.json")), { schemaVersion: 2, ...a.toolchain })) run.add("bundle");
 
   const sources = recorded.source.size === repeated.source.size &&
     [...recorded.source].every(([path, bytes]) => repeated.source.get(path)?.equals(bytes));
   if (
-    a.scope !== b.scope || !sources || !isDeepStrictEqual(recorded.links, repeated.links) || !isDeepStrictEqual(a.inputs, b.inputs) ||
+    a.scope !== b.scope || !isDeepStrictEqual(a.confinement, b.confinement) || !sources || !isDeepStrictEqual(recorded.links, repeated.links) || !isDeepStrictEqual(a.inputs, b.inputs) ||
     !isDeepStrictEqual(spans(a.diagnostics), spans(b.diagnostics)) || a.targets.length !== b.targets.length ||
     ["contracts.json", "witnesses.json"].some((path) => !same(recorded.files.get(path), repeated.files.get(path)))
   ) {
@@ -218,7 +237,7 @@ export async function differences(recorded: Bundle, repeated: Bundle): Promise<D
   for (let index = 0; index < Math.min(a.targets.length, b.targets.length); index++) {
     // A signal is handled from the event loop, so each target waits for one turn of it.
     await turn();
-    for (const item of compareTarget(index, recorded, repeated)) found.push({ target: index, item });
+    for (const item of await compareTarget(index, recorded, repeated)) found.push({ target: index, item });
   }
   return found;
 }
@@ -241,7 +260,10 @@ export interface ReproduceOptions {
 
 export type ReproduceOutput =
   | { result: "match" | "mismatch" | "undecided"; differences: Difference[] }
-  | { status: "TOOL_ERROR"; reasonCode: ReasonCode };
+  // It was not repeated: a tool failed, or this computer or the bundle cannot be handled.
+  | { status: "TOOL_ERROR" | "UNSUPPORTED"; reasonCode: ReasonCode }
+  // Only reproduce has this reason: no receipt is made for it.
+  | { status: "UNSUPPORTED"; reasonCode: "UNSUPPORTED_RECEIPT_VERSION"; message: string };
 
 interface Reproduced { output: ReproduceOutput; exitCode: 0 | 1 | 2 | 3 }
 
@@ -250,7 +272,9 @@ function ended(found: Difference[]): Reproduced {
   return { output: { result, differences: found }, exitCode };
 }
 const only = (item: Item) => ended([{ target: null, item }]);
-const failure = (reasonCode: ReasonCode): Reproduced => ({ output: { status: "TOOL_ERROR", reasonCode }, exitCode: 3 });
+const failure = (reasonCode: ReasonCode): Reproduced => statusOf(reasonCode) === "UNSUPPORTED"
+  ? { output: { status: "UNSUPPORTED", reasonCode }, exitCode: 2 }
+  : { output: { status: "TOOL_ERROR", reasonCode }, exitCode: 3 };
 
 // What this computer would record, or nothing when a tool is not the one of the lock file. The container
 // program does not affect a proof.
@@ -297,6 +321,10 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   try {
     recorded = await readBundle(options.bundle);
   } catch (error) {
+    if (error instanceof BundleError && error.reasonCode === "version") {
+      const output = { status: "UNSUPPORTED", reasonCode: "UNSUPPORTED_RECEIPT_VERSION", message: error.message } as const;
+      return { output, exitCode: 2 };
+    }
     if (error instanceof BundleError) return only("bundle");
     throw error;
   }

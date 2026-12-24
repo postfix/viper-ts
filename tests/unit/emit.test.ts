@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { RunnerError } from '../../src/backend/runner.ts';
-import type { Obligation, ViperPosition } from '../../src/evidence/receipt.ts';
+import type { Listed } from '../../src/silver/obligations.ts';
+import type { ViperPosition } from '../../src/evidence/receipt.ts';
 import { emitPrecondition, emitProgram, numberLiteral } from '../../src/silver/emit.ts';
 import { judgeProof, preconditionErrors } from '../../src/silver/obligations.ts';
 import { EXAMPLES, SOURCE } from './fixtures/examples.ts';
@@ -160,7 +161,7 @@ test('no program has a construct with which Silicon could report a false success
 test('one obligation for each ensures clause and for each division or remainder', LIMIT, async () => {
   const listed = async (name: string) => {
     const { text, obligations } = emitProgram(await example(name));
-    return obligations.map((o) => `${o.id} ${o.clauseId ?? '-'} ${o.state} ${at(text, o.viperSpan)}`);
+    return obligations.map((o) => `${o.id} ${o.clauseId ?? '-'} ${o.state} ${at(text, o.silverSpan)}`);
   };
   assert.deepEqual(await listed('abs'), [
     'postcondition:0 ensures[0] NOT_RUN r_result >= 0',
@@ -195,7 +196,7 @@ test('obligation source positions: the clause string, or the division in the sou
 test('a clause that is one name or one literal has its whole text as position', LIMIT, async () => {
   const [fn] = await lower('function f(p: boolean): boolean { return p; }', [{ symbol: 'f', ensures: ['p', 'true', 'result'] }]);
   const { text, obligations } = emitProgram(fn!);
-  assert.deepEqual(obligations.map((o) => at(text, o.viperSpan)), ['v0_p', 'true', 'r_result']);
+  assert.deepEqual(obligations.map((o) => at(text, o.silverSpan)), ['v0_p', 'true', 'r_result']);
 });
 
 // An error of the runner at the position of an obligation, or elsewhere.
@@ -205,13 +206,13 @@ function error(kind: string, position: ViperPosition | null): RunnerError {
     end: position && { line: position.endLine, column: position.endColumn } };
 }
 
-const states = (obligations: Obligation[]) => obligations.map((o) => o.state);
+const states = (obligations: Listed[]) => obligations.map((o) => o.state);
 
 test('an error matches the obligation at its position, when the kinds fit', LIMIT, async () => {
   const { obligations } = emitProgram(await example('guarded'));
   const judge = (outcome: Parameters<typeof judgeProof>[1]['outcome'], errors: RunnerError[]) =>
     judgeProof(obligations, { outcome, result: { errors } as never });
-  const [clause, , division] = obligations.map((o) => o.viperSpan);
+  const [clause, , division] = obligations.map((o) => o.silverSpan);
   assert.deepEqual(states(judge('success', []).obligations), Array(5).fill('PROVED'));
   const failed = judge('verification_failure', [error('postcondition.violated', clause!),
     error('application.precondition', division!), error('application.precondition', division!)]);
@@ -257,8 +258,8 @@ test('200 nested levels', LIMIT, async () => {
   assert.equal(emitProgram(f!).obligations.length, 1);
   const { text, obligations } = emitProgram(g!);
   assert.equal(obligations.length, 200);
-  assert.equal(at(text, obligations[199]!.viperSpan), 'js_bigint_div(v0_x, 2)');
-  assert.ok(at(text, obligations[0]!.viperSpan).length > 3000);
+  assert.equal(at(text, obligations[199]!.silverSpan), 'js_bigint_div(v0_x, 2)');
+  assert.ok(at(text, obligations[0]!.silverSpan).length > 3000);
 });
 
 // Measured with Silicon (tests/backend/proof.test.ts checks every form inside every other): a clause,
@@ -295,8 +296,8 @@ test('the position of a clause is the one that Silicon gives, without the bracke
   const [fn] = await lower(source, [{ symbol: 'f', ensures: MEASURED.map(([clause]) => clause) }]);
   const { text, obligations } = emitProgram(fn!);
   const found = obligations.filter((o) => o.kind === 'postcondition')
-    .sort((a, b) => a.viperSpan.startLine - b.viperSpan.startLine);
-  assert.deepEqual(found.map((o) => at(text, o.viperSpan)), MEASURED.map(([, position]) => position));
+    .sort((a, b) => a.silverSpan.startLine - b.silverSpan.startLine);
+  assert.deepEqual(found.map((o) => at(text, o.silverSpan)), MEASURED.map(([, position]) => position));
 });
 
 test('the number program of the design, with the prelude in front of it', LIMIT, async () => {
@@ -416,8 +417,8 @@ test('the position of a number clause', LIMIT, async () => {
   const source = 'function f(x: number, y: number, z: number, a: number, b: number, p: boolean): number { return x; }';
   const [fn] = await lower(source, [{ symbol: 'f', ensures: NUMBER_MEASURED.map(([clause]) => clause) }]);
   const { text, obligations } = emitProgram(fn!);
-  const found = [...obligations].sort((a, b) => a.viperSpan.startLine - b.viperSpan.startLine);
-  assert.deepEqual(found.map((o) => at(text, o.viperSpan)), NUMBER_MEASURED.map(([, position]) => position));
+  const found = [...obligations].sort((a, b) => a.silverSpan.startLine - b.silverSpan.startLine);
+  assert.deepEqual(found.map((o) => at(text, o.silverSpan)), NUMBER_MEASURED.map(([, position]) => position));
 });
 
 test('the argument of js_bits64 is 64 bits', () => {

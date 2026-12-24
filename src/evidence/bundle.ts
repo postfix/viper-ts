@@ -3,11 +3,12 @@ import { lstatSync, renameSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, opendir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { setImmediate as turn } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { linked } from "../frontend/links.ts";
 import { sha256 } from "../hash.ts";
 import { loadSchema, parseProjectJson } from "../json.ts";
 import { interrupted, isInterrupted, onInterrupt } from "../process.ts";
-import { validateReceipt, type Artifact, type Receipt } from "./receipt.ts";
+import { RECEIPT_VERSION, validateReceipt, type Artifact, type Receipt } from "./receipt.ts";
 
 export interface Links {
   schemaVersion: 1;
@@ -38,7 +39,8 @@ export interface Bundle {
 }
 
 export class BundleError extends Error {
-  readonly reasonCode: "OUTPUT_EXISTS" | "EVIDENCE_WRITE_FAILED" | "bundle";
+  // "version": a bundle of receipt schema version 1, which this version cannot check.
+  readonly reasonCode: "OUTPUT_EXISTS" | "EVIDENCE_WRITE_FAILED" | "bundle" | "version";
   constructor(reasonCode: BundleError["reasonCode"], message: string) {
     super(message);
     this.reasonCode = reasonCode;
@@ -47,7 +49,7 @@ export class BundleError extends Error {
 
 // Design limits "JSON files read from a bundle", which no other file of a run exceeds either,
 // and "All files of a bundle together".
-const MAX_FILE_BYTES = 64 * 1024 * 1024;
+export const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 const SUFFIX = ".saved";
 // Design limits "Paths in a bundle", because each parent folder of each path is kept in memory.
@@ -254,6 +256,43 @@ async function checkRealPaths(links: Links["links"], files: Map<string, Buffer>)
   }
 }
 
+const checkResult = loadSchema("runner-result");
+
+interface Asked { file?: unknown; symbol?: unknown; requires?: unknown; ensures?: unknown }
+
+// What the receipt says of a target must not contradict the other files. A receipt that judges targets judges
+// each one that contracts.json asks for, so that no obligation of a request is left out with its target. A
+// claim has the clauses of the request, and PROVED the success that the runner reported.
+async function checkTargets({ scope, targets }: Receipt, files: Map<string, Buffer>): Promise<void> {
+  const parse = <T>(bytes: Buffer, validate: (value: unknown) => string | null) =>
+    parseProjectJson<T>(bytes, { maxBytes: MAX_FILE_BYTES, validate });
+  // A run that ended early can have saved a file that is not JSON. Nothing is compared with it then.
+  if (scope !== "targets" && targets.every(({ claim }) => claim === undefined)) return;
+  const contracts = files.get("contracts.json");
+  const listed = contracts && (await parse<{ targets?: Asked[] } | null>(contracts, () => null))?.targets;
+  const asked: Asked[] = Array.isArray(listed) ? listed : [];
+  const names = ({ target }: Receipt["targets"][number], i: number) =>
+    asked[i]?.file === target.relativePath && asked[i]?.symbol === target.symbol;
+  if (scope === "targets" && !(asked.length === targets.length && targets.every(names))) {
+    throw new BundleError("bundle", "the targets are not those of contracts.json");
+  }
+  for (const [i, result] of targets.entries()) {
+    const { status, claim, backend } = result;
+    if (claim === undefined) continue;
+    const texts = (clauses: { text: string }[]) => clauses.map(({ text }) => text);
+    if (!names(result, i) || !isDeepStrictEqual(asked[i]!.requires, texts(claim.preconditions)) ||
+      !isDeepStrictEqual(asked[i]!.ensures, texts(claim.postconditions))) {
+      throw new BundleError("bundle", `the clauses of targets/${i} are not those of contracts.json`);
+    }
+    if (status !== "PROVED") continue;
+    // The receipt check has shown that a PROVED target has this file.
+    const ran = await parse<{ outcome: string; checkedMembers: string[] }>(files.get(`targets/${i}/runner-result.json`)!, checkResult);
+    if (ran.outcome !== "success" || !isDeepStrictEqual(ran.checkedMembers, backend!.observedMembers)) {
+      throw new BundleError("bundle", `the runner-result.json of targets/${i} does not show the success that PROVED claims`);
+    }
+  }
+}
+
 // The bundle can come from another person: nothing in it is used before every path and hash is checked.
 export async function readBundle(folder: string): Promise<Bundle> {
   try {
@@ -261,9 +300,17 @@ export async function readBundle(folder: string): Promise<Bundle> {
     // Before any file is read. Each file's own limit is checked when it is read.
     checkSizes([...found.values()].map((size) => Math.min(size, MAX_FILE_BYTES)), "bundle");
     if (!found.delete("receipt.json")) throw new BundleError("bundle", "no receipt.json");
+    let older = false;
     const receipt = await parseProjectJson<Receipt>(await readSmall(join(folder, "receipt.json")), {
       maxBytes: MAX_FILE_BYTES,
-      validate: validateReceipt,
+      validate: (value) => {
+        older = (value as { schemaVersion?: unknown } | null)?.schemaVersion === 1;
+        return validateReceipt(value);
+      },
+    }).catch((error: unknown) => {
+      if (!older) throw error;
+      throw new BundleError("version", `the bundle has receipt schema version 1 and this version of Viper-TS reads version ${
+        RECEIPT_VERSION}: repeat it with the version that made it`);
     });
     const bundle: Bundle = { receipt, files: new Map(), source: new Map() };
     for (const { relativePath, sha256: hash, sizeBytes } of receipt.artifacts) {
@@ -285,6 +332,7 @@ export async function readBundle(folder: string): Promise<Bundle> {
       bundle.links ?? { schemaVersion: 1, links: [], unreadFiles: [], unreadFolders: [] });
     if (over !== undefined) throw new BundleError("bundle", over);
     if (bundle.links) await checkRealPaths(bundle.links.links, bundle.source);
+    await checkTargets(receipt, bundle.files);
     return bundle;
   } catch (error) {
     if (error instanceof BundleError) throw error;

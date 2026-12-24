@@ -74,7 +74,8 @@ test("loadLockFile refuses a missing, malformed, unknown-field or oversized file
 test("loadHostConfig accepts the three tools with and without a container", (t) => {
   const f = folder(t);
   const full = { ...hostConfig(), containerPath: "/usr/bin/podman", containerEngine: "podman" };
-  for (const config of [hostConfig(), full]) {
+  // R-SEC-02: the list of approved external roots has its place, and nothing can be approved yet.
+  for (const config of [hostConfig(), full, { ...hostConfig(), externalRoots: [] }]) {
     assert.deepEqual(loadHostConfig(f.write("config.json", JSON.stringify(config))), config);
   }
 });
@@ -87,6 +88,7 @@ test("loadHostConfig refuses a configuration that breaks its format", (t) => {
     { ...hostConfig(), schemaVersion: 2 },
     { ...hostConfig(), javaPath: "bin/java" },
     { ...hostConfig(), extra: true },
+    { ...hostConfig(), externalRoots: ["/srv/shared"] },
     { ...hostConfig(), containerPath: "/usr/bin/podman" },
     { ...hostConfig(), containerEngine: "podman" },
     { ...hostConfig(), containerPath: "/usr/bin/nerdctl", containerEngine: "nerdctl" },
@@ -385,9 +387,12 @@ test("checkEnv refuses a program that is not the configured engine, without prob
 
 test("checkEnv gives only the reason code when it cannot check the tools", async (t) => {
   const s = environment(t);
+  // §8 of the spec: an unsupported environment is UNSUPPORTED, which is exit code 2 and not a tool failure.
+  for (const platform of ["linux-arm64", "darwin-x64"]) {
+    const report = { ready: false, reasonCode: "UNSUPPORTED_PLATFORM" };
+    assert.deepEqual(await checkEnv(s.options({ platform })), { exitCode: 2, report }, platform);
+  }
   const cases: [Partial<CheckEnvOptions>, string][] = [
-    [{ platform: "linux-arm64" }, "UNSUPPORTED_PLATFORM"],
-    [{ platform: "darwin-x64" }, "UNSUPPORTED_PLATFORM"],
     [{ lockPath: s.write("bad-lock.json", "{}") }, "INVALID_LOCK_FILE"],
     [{ configPath: s.write("bad.json", "{}") }, "INVALID_HOST_CONFIG"],
     [{ host: {} }, "INVALID_HOST_CONFIG"],
@@ -403,7 +408,7 @@ test("toolchainUsed records the tools that were reached, in the form of its sche
   const s = installation(t);
   const validate = loadSchema("toolchain-used");
   const version = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
-  assert.deepEqual(toolchainUsed({}), { schemaVersion: 1, viperTs: version });
+  assert.deepEqual(toolchainUsed({}), { schemaVersion: 2, frontend: version });
 
   s.write("z3", "other");
   const full = toolchainUsed({
@@ -414,11 +419,12 @@ test("toolchainUsed records the tools that were reached, in the form of its sche
   });
   const { url: _, ...runner } = s.lock.tools.runner!;
   assert.deepEqual(full, {
-    schemaVersion: 1,
-    viperTs: version,
-    typescript: s.lock.tools.typescript,
+    schemaVersion: 2,
+    frontend: version,
+    parser: s.lock.tools.typescript,
+    compiler: s.lock.tools.typescript,
     node: s.lock.tools.node,
-    java: s.lock.tools.java,
+    jvm: s.lock.tools.java,
     runner,
     silicon: s.lock.sources.silicon,
     silver: s.lock.sources.silver,
@@ -428,7 +434,7 @@ test("toolchainUsed records the tools that were reached, in the form of its sche
   });
   assert.equal(validate(full), null);
   assert.equal(validate(toolchainUsed({})), null);
-  for (const bad of [{ ...full, extra: 1 }, { ...full, z3: { version: "1" } }, { ...full, schemaVersion: 2 }]) {
+  for (const bad of [{ ...full, extra: 1 }, { ...full, z3: { version: "1" } }, { ...full, schemaVersion: 1 }]) {
     assert.notEqual(validate(bad), null);
   }
 });

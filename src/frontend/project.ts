@@ -3,7 +3,10 @@ import type { ChildProcess } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { API, DiagnosticCategory, ModuleKind, ScriptTarget, type Checker, type CompilerOptions, type Project } from "typescript/async";
-import { SyntaxKind, type FunctionDeclaration, type Node } from "typescript/ast";
+import {
+  SyntaxKind, type ArrayLiteralExpression, type ExpressionStatement, type FunctionDeclaration, type Node,
+  type ObjectLiteralExpression, type PropertyAssignment, type StringLiteral,
+} from "typescript/ast";
 import type { Diagnostic, Receipt, SourcePosition } from "../evidence/receipt.ts";
 import type { SnapshotContents } from "../evidence/bundle.ts";
 import { fileListDigest, sha256 } from "../hash.ts";
@@ -21,7 +24,7 @@ export type ProjectReasonCode =
 
 // The part of a receipt and of a bundle that comes from the files read.
 export interface ProjectRecord {
-  inputs: Required<Pick<Receipt["inputs"], "snapshotDigest" | "dependencyDigests" | "projectPath" | "projectFile">>
+  inputs: Required<Pick<Receipt["inputs"], "snapshotDigest" | "dependencyDigests" | "projectPath" | "projectFile" | "externalRoots">>
     & Pick<Receipt["inputs"], "effectiveConfigDigest">;
   source: SnapshotContents;
 }
@@ -93,6 +96,8 @@ export interface OpenOptions {
   // The approved TypeScript. "skip" is only for reproduce, whose saved source has no typescript
   // package. The command line of verify must never be able to reach it.
   projectCompiler: Pin | "skip";
+  // The roots outside the project that the host approved. None can be approved yet, so it is only recorded.
+  externalRoots?: readonly string[];
   // Only reproduce passes this. The compiler then answers from it, and the project folder is not read.
   source?: Saved;
   // The compiler program and the analysis time limit. Only tests pass others.
@@ -109,14 +114,77 @@ const STRICT = [
 const NODE_MODULES: ModuleKind[] = [ModuleKind.Node16, ModuleKind.Node18, ModuleKind.Node20, ModuleKind.NodeNext];
 const MODULES = [ModuleKind.ES2020, ModuleKind.ES2022, ModuleKind.ESNext, ModuleKind.Preserve, ...NODE_MODULES];
 
-// An option that is not written has the compiler's default, which meets the rules.
-function optionProblem(options: CompilerOptions): string | undefined {
+// The option that is refused and why. One that is not written has the compiler's default, which meets the rules.
+function optionProblem(options: CompilerOptions): [option: keyof CompilerOptions, why: string] | undefined {
   const off = STRICT.find((name) => options[name] === false);
-  if (off !== undefined) return `${off} must not be turned off`;
-  if (options.noCheck) return "noCheck is not allowed";
+  if (off !== undefined) return [off, `${off} must not be turned off`];
+  if (options.noCheck) return ["noCheck", "noCheck is not allowed"];
   const { target, module } = options;
-  if (target !== undefined && (target < ScriptTarget.ES2020 || target === ScriptTarget.JSON)) return "the compile target must be ES2020 or later";
-  if (module !== undefined && !MODULES.includes(module)) return "module must be es2020, es2022, esnext, preserve or a Node format";
+  if (target !== undefined && (target < ScriptTarget.ES2020 || target === ScriptTarget.JSON)) {
+    return ["target", "the compile target must be ES2020 or later"];
+  }
+  if (module !== undefined && !MODULES.includes(module)) return ["module", "module must be es2020, es2022, esnext, preserve or a Node format"];
+}
+
+// The value of a property of a JSON object in a configuration file. The last one counts.
+function property(node: Node | undefined, name: string): PropertyAssignment | undefined {
+  if (node?.kind !== SyntaxKind.ObjectLiteralExpression) return undefined;
+  return (node as ObjectLiteralExpression).properties.filter((one): one is PropertyAssignment =>
+    one.kind === SyntaxKind.PropertyAssignment && (one.name as StringLiteral).text === name).at(-1);
+}
+
+// Whether a configuration file writes the value that the compiler reports for the option.
+function writes(node: Node, options: CompilerOptions, option: keyof CompilerOptions): boolean {
+  const value = options[option] as boolean | number;
+  if (typeof value === "boolean") return node.kind === (value ? SyntaxKind.TrueKeyword : SyntaxKind.FalseKeyword);
+  const name = (option === "target" ? ScriptTarget : ModuleKind)[value]!.toLowerCase();
+  return node.kind === SyntaxKind.StringLiteral && (node as StringLiteral).text.toLowerCase().replace(/^es6$/, "es2015") === name;
+}
+
+// Where the refused value of the option is set: in the configuration file or in one that it extends, where a
+// later one overrides an earlier one. Only a certain place counts, so a base that is named by a package or
+// with a backslash is not looked for: the compiler's rules for those are not repeated here.
+async function optionSpan(
+  api: API, snapshot: SourceSnapshot, config: string, options: CompilerOptions, option: keyof CompilerOptions,
+): Promise<SourcePosition | null> {
+  const files = snapshot.callbacks as unknown as Files;
+  const seen = new Set<string>();
+  // undefined: neither the file nor a base of it sets the option. null: the place is not certain.
+  const look = async (path: string): Promise<SourcePosition | null | undefined> => {
+    if (seen.has(path)) return undefined;
+    seen.add(path);
+    const lease = await api.createSourceFile(path, files.readFile(path)!);
+    let bases: (string | undefined)[];
+    try {
+      const source = lease.sourceFile;
+      const root = (source.statements[0] as ExpressionStatement | undefined)?.expression;
+      // The compiler joins the options of an object that is written twice.
+      const keys = root?.kind === SyntaxKind.ObjectLiteralExpression
+        ? (root as ObjectLiteralExpression).properties.map((one) => ((one as PropertyAssignment).name as StringLiteral).text)
+        : [];
+      if (["compilerOptions", "extends"].some((key) => keys.indexOf(key) !== keys.lastIndexOf(key))) return null;
+      const found = property(property(root, "compilerOptions")?.initializer, option);
+      if (found) {
+        return writes(found.initializer, options, option) ? snapshot.position(path, found.getStart(source), found.end) : null;
+      }
+      const value = property(root, "extends")?.initializer;
+      const listed = value?.kind === SyntaxKind.ArrayLiteralExpression ? (value as ArrayLiteralExpression).elements : value ? [value] : [];
+      bases = listed.map((one) => (one.kind === SyntaxKind.StringLiteral ? (one as StringLiteral).text : undefined));
+    } finally {
+      await lease.dispose();
+    }
+    for (const name of bases.reverse()) {
+      if (name === undefined || name.includes("\\") || !(isAbsolute(name) || /^\.\.?\//.test(name))) return null;
+      const base = resolve(dirname(path), name);
+      // A question of our own: what is refused on the way says nothing about the project.
+      const file = snapshot.own(() => [base, `${base}.json`].find((one) => files.fileExists(one)));
+      if (file === undefined) return null;
+      const span = await look(file);
+      if (span !== undefined) return span;
+    }
+    return undefined;
+  };
+  return (await look(config)) ?? null;
 }
 
 const DECLARATION = /\.d(\.[^./]+)?\.m?ts$/;
@@ -186,8 +254,16 @@ async function openAll(api: API, snapshot: SourceSnapshot, config: string, proje
   }
 }
 
+interface RefusedOption {
+  message: string;
+  config: string;
+  options: CompilerOptions;
+  option: keyof CompilerOptions;
+}
+
 // Design "Order of checks": the files' format, the option rules, the compiler's option errors, type errors.
-async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<void> {
+// A refused option is returned, so that the search for its span runs apart from the reason.
+async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<RefusedOption | undefined> {
   const refuse = async (calls: readonly (typeof OPTION_CALLS | typeof SOURCE_CALLS)[number][], reasonCode: ProjectReasonCode) => {
     // Only those that are listed are kept, the rest are counted.
     const found: Found[] = [];
@@ -208,9 +284,12 @@ async function judge(snapshot: SourceSnapshot, projects: Project[]): Promise<voi
   };
   await refuse(["getConfigFileParsingDiagnostics"], "INVALID_PROJECT");
   for (const project of projects) {
-    const problem = optionProblem(project.program.getCompilerOptions());
+    const options = project.program.getCompilerOptions();
+    const problem = optionProblem(options);
     if (problem !== undefined) {
-      throw new ProjectError("UNSUPPORTED_COMPILER_OPTIONS", `${relative(snapshot.root, project.configFileName!)}: ${problem}`);
+      const [option, why] = problem;
+      const config = project.configFileName!;
+      return { message: `${relative(snapshot.root, config)}: ${why}`, config, options, option };
     }
   }
   // The compiler reports a content mapper only when it can read a file of it, which the
@@ -372,7 +451,9 @@ export async function watched<T>(api: API, work: () => Promise<T>, limitMs = ANA
 }
 
 // Nothing when a bundle cannot hold one of the recorded paths: it then has no source.
-function record(snapshot: SourceSnapshot, projectFile: string, options?: CompilerOptions): ProjectRecord | undefined {
+function record(
+  snapshot: SourceSnapshot, projectFile: string, externalRoots: readonly string[], options?: CompilerOptions,
+): ProjectRecord | undefined {
   const source = snapshot.contents();
   const { projectPath, files } = source;
   if (unsaveablePath(source) !== undefined) return undefined;
@@ -394,6 +475,7 @@ function record(snapshot: SourceSnapshot, projectFile: string, options?: Compile
         .sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path))),
       projectPath,
       projectFile,
+      externalRoots: [...externalRoots],
     },
   };
 }
@@ -435,14 +517,21 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const projects: Project[] = [];
   const refused = () => listed100(snapshot.refusedPaths(),
     (path) => ({ message: `Not read: ${shortPath(snapshot.written(relative(snapshot.root, path)))}`, span: null }), "paths were not read");
-  const read = () => record(snapshot, basename(config), projects[0]?.program.getCompilerOptions());
+  const read = () => record(snapshot, basename(config), options.externalRoots ?? [], projects[0]?.program.getCompilerOptions());
   try {
-    await compiler.run(async () => {
+    const refusal = await compiler.run(async () => {
       await openAll(api, snapshot, config, projects);
-      await judge(snapshot, projects);
+      const refusal = await judge(snapshot, projects);
       // After the compiler's own errors, which keep their reason.
-      snapshot.checkRefused();
+      if (!refusal) snapshot.checkRefused();
+      return refusal;
     });
+    if (refusal) {
+      const { message, config, options, option } = refusal;
+      // The span is only extra information: no failure of the search, not even of the compiler, replaces the reason.
+      const span = await compiler.run(() => optionSpan(api, snapshot, config, options, option)).catch(() => null);
+      throw new ProjectError("UNSUPPORTED_COMPILER_OPTIONS", message, { diagnostics: [{ message, span }] });
+    }
   } catch (error) {
     await close();
     if (!(error instanceof ProjectError)) throw error;

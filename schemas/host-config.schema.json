@@ -10,7 +10,13 @@
     "runnerJarPath": { "$ref": "#/definitions/path" },
     "z3Path": { "$ref": "#/definitions/path" },
     "containerPath": { "$ref": "#/definitions/path" },
-    "containerEngine": { "enum": ["podman", "docker"] }
+    "containerEngine": { "enum": ["podman", "docker"] },
+    "externalRoots": {
+      "description": "Approved roots outside the project. None can be approved yet, so the list must be empty.",
+      "type": "array",
+      "maxItems": 0,
+      "items": { "$ref": "#/definitions/path" }
+    }
   },
   "dependencies": { "containerPath": ["containerEngine"], "containerEngine": ["containerPath"] },
   "definitions": {

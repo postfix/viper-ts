@@ -4,10 +4,13 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
 import { runRunner } from "./backend/runner.ts";
 import { decide, readMainProof, statusOf, type Decision, type ProgramRun } from "./decision.ts";
-import type { Claim, Diagnostic, ReasonCode, Replay, SourcePosition, TargetResult, Value } from "./evidence/receipt.ts";
+import {
+  assumptionsOf, obligationsFile,
+  type Claim, type Diagnostic, type ReasonCode, type Replay, type SourcePosition, type TargetResult, type Value,
+} from "./evidence/receipt.ts";
 import { replayTarget } from "./evidence/replay.ts";
 import { checkWitnesses, findInput, readWitnesses } from "./evidence/witness.ts";
-import { capabilitiesOf, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
+import { capabilitiesOf, capabilityOf, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
 import { checkClauses, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
@@ -16,9 +19,7 @@ import { sha256 } from "./hash.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
 import { emitPrecondition, emitProgram, viperName, type Program } from "./silver/emit.ts";
 import { installedPrograms, type LockFile } from "./toolchain.ts";
-import { json, projectRootOf, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
-
-const ASSUMPTIONS: Claim["assumptions"] = ["typed-callers", "termination-not-proved", "resource-limits-not-modeled", "trusted-tools"];
+import { bareTarget, json, projectRootOf, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
 // The design limit for contracts.json and the witness file.
 const MAX_INPUT_BYTES = 1 << 20;
@@ -53,7 +54,7 @@ function readInput(path: string, root: string | undefined, reasonCode: ReasonCod
 // The steps after the tool check, in the design's order.
 export async function analyse(
   options: VerifyOptions, work: string, gathered: Gathered,
-  { lock, tools, container }: { lock: LockFile; tools: Tools; container: Container },
+  { lock, tools, container, externalRoots }: { lock: LockFile; tools: Tools; container: Container; externalRoots: readonly string[] },
 ): Promise<void> {
   const { files, targets } = gathered;
   const root = projectRootOf(options.projectFile);
@@ -62,8 +63,7 @@ export async function analyse(
   gathered.contractDigest = sha256(contractBytes);
   const contracts = await readContracts(contractBytes);
   for (const { file, symbol } of contracts) {
-    // conclude() replaces the status of a target that does not finish.
-    targets.push({ target: { relativePath: file, symbol }, status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
+    targets.push(bareTarget(file, symbol));
   }
 
   let witnesses: Value[][][] = contracts.map(() => []);
@@ -78,6 +78,7 @@ export async function analyse(
     projectCompiler: options.skipProjectCompiler ? "skip" : lock.tools.typescript,
     compiler: options.compiler,
     source: options.saved,
+    externalRoots,
   });
   try {
     const compiler = options.compiler ?? join(installedPrograms().typescriptPlatform, "lib", "tsc");
@@ -90,7 +91,7 @@ export async function analyse(
     };
     for (const [index, contract] of contracts.entries()) {
       const userInputs = witnesses[index]!;
-      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, entry: targets[index]!, userInputs, container, parse, compiler });
+      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, entry: targets[index]!, userInputs, container, parse, compiler, contractDigest: gathered.contractDigest });
     }
     // After the last target, so that a change during any of them is seen.
     project.snapshot.verifyUnchanged();
@@ -120,6 +121,8 @@ interface TargetRun {
   parse: () => Promise<Map<Clause, ParsedClause>>;
   // The program that reads the clauses. The replay parses with the same one.
   compiler: string;
+  // Of contracts.json, where the clauses of the obligations are.
+  contractDigest: string;
 }
 
 // The reasons of openProject().target() that end only their target.
@@ -139,7 +142,7 @@ const spanned = (relativePath: string, symbol: string, sourceSha256: string, spa
   byteSpan: { start: span.startByte, end: span.endByte },
 });
 
-async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler }: TargetRun): Promise<TargetResult> {
+async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler, contractDigest }: TargetRun): Promise<TargetResult> {
   const { file, symbol } = contract;
   let found: ProjectTarget;
   try {
@@ -170,8 +173,17 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const closed = needs.capabilities.filter((id) => !open.has(id));
   if (closed.length > 0) {
     const reason = closed.some((id) => needs.byType.has(id)) ? "UNSUPPORTED_TYPE" : "UNSUPPORTED_SYNTAX";
+    // §8 asks for the span: the first type, statement or expression of the function that needs the capability,
+    // or else the clause that does.
+    const path = resolve(project.snapshot.root, file);
+    const spanOf = (id: CapabilityId) => {
+      const own = [...check.places].find(([of]) => capabilityOf(of) === id)?.[1];
+      return own
+        ? project.snapshot.position(path, own.start, own.end)
+        : [...clauseCheck.places].find(([rule]) => capabilityOf(rule) === id)![1];
+    };
     return rejected(target, reason, closed.map((id) =>
-      ({ message: `the capability ${id} is closed: its rules are not qualified, see semantics/qualification.json`, span: null })));
+      ({ message: `the capability ${id} is closed: its rules are not qualified, see semantics/qualification.json`, span: spanOf(id) })));
   }
   const problem = checkWitnesses(userInputs, check.parameters);
   if (problem !== null) return rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]);
@@ -179,7 +191,9 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const ir = await project.analyze(() => lowerFunction(found, contract, signature, parsed));
   const program = emitProgram(ir);
   const method = program.members.at(-1)!;
-  const obligations = program.obligations.map(({ state: _, ...obligation }) => obligation);
+  const obligations = program.obligations.map(({ state: _, ...obligation }) => (obligation.clauseId === undefined
+    ? { ...obligation, origin: "source" as const, sourceSha256: found.sourceSha256 }
+    : { ...obligation, origin: "contract" as const, sourceSha256: contractDigest }));
   const texts = (clauses: Clause[]) => clauses.map(({ id, text }) => ({ id, text }));
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
@@ -187,7 +201,8 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     // The rules and their capabilities.
     features: [...used, ...needs.capabilities].sort(),
     inputDomain: check.parameters,
-    assumptions: ASSUMPTIONS,
+    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires)),
+    conditionalOn: "external-callers",
     preconditions: texts(contract.requires),
     postconditions: texts(contract.ensures),
     effects: [],
@@ -231,7 +246,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   };
   save("program.vpr", Buffer.from(program.text));
   const ended = (decision: Decision): TargetResult => {
-    save("obligations.json", json({ schemaVersion: 1, obligations: decision.obligations }));
+    save("obligations.json", obligationsFile(decision.obligations));
     const { status, reasonCode, diagnostics } = decision;
     return { target, status, reasonCode, diagnostics, claim, obligations: decision.obligations, nonVacuity: search.nonVacuity };
   };

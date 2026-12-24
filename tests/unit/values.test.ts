@@ -63,10 +63,10 @@ test('the neighbors at the zeros, the greatest finite number, the infinities and
 
 // The same value object in each of the three files, as its schema has it.
 test('the schemas accept every finite value, both infinities and one NaN as a number', () => {
-  const identity = { image: 'i', moduleSha256: 'a'.repeat(64) };
+  const identity = { image: 'i', moduleSha256: 'a'.repeat(64), harnessSha256: 'a'.repeat(64) };
   const validators = [
     (value: unknown) => loadSchema('witnesses')({ schemaVersion: 1, targets: [{ file: 'a.ts', symbol: 'f', inputs: [[value]] }] }),
-    (value: unknown) => loadSchema('replay')({ schemaVersion: 1, executionIdentity: identity, runs: [{ input: [value], returned: value, violates: null }] }),
+    (value: unknown) => loadSchema('replay')({ schemaVersion: 2, executionIdentity: identity, runs: [{ input: [value], returned: value, violates: null }] }),
   ];
   const accepted = TEXTS.map(([, text]) => text);
   const refused = ['7ff8000000000001', '7ff0000000000001', 'fff8000000000000', 'fff0000000000001', '7fffffffffffffff',

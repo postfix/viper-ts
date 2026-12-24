@@ -76,6 +76,27 @@ export async function parseProjectJson<T>(bytes: Uint8Array, options: ParseOptio
   return check(value, options.validate);
 }
 
+// The check of parseProjectJson without the package, for a run whose tools did not pass their check. It keeps
+// no position and only has to be right about a small file that JSON.parse accepts.
+export function parsePlainJson<T>(bytes: Uint8Array, options: ParseOptions): T {
+  const { text, value } = read(bytes, options.maxBytes);
+  const objects: Set<string>[] = [];
+  let token = "";
+  // Unrolled, so that a long string needs no backtracking.
+  for (const [found] of text.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[{}:]/g)) {
+    if (found === "{") objects.push(new Set());
+    else if (found === "}") objects.pop();
+    else if (found === ":") {
+      const key: string = JSON.parse(token);
+      const keys = objects.at(-1)!;
+      if (keys.has(key)) throw new JsonInputError("duplicate_key", `Duplicate key ${token}`);
+      keys.add(key);
+    }
+    token = found;
+  }
+  return check(value, options.validate);
+}
+
 // "referenced" names the schemas whose definitions the named one refers to.
 export function loadSchema(name: string, ...referenced: string[]): (value: unknown) => string | null {
   // src/ and dist/ are both one level below the folder that holds schemas/.

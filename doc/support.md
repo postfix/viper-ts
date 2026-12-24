@@ -62,6 +62,8 @@ Put `verify` or `reproduce` before its options. Give each option once. Write a v
 
 Only the account that ran `verify` can read the bundle: its folders have mode 0700 and its files 0600. To let another account check it, give that account a copy that it can read. A bundle that cannot be read gives `mismatch` with a `bundle` difference, as a false one does.
 
+A bundle made before receipt schema version 2 cannot be checked by this version: `reproduce` answers `UNSUPPORTED` / `UNSUPPORTED_RECEIPT_VERSION` with exit code 2. Repeat it with the version that made it.
+
 `reproduce` proves the source that is inside the bundle, not yours. To know that the result is about your file, compare `sourceSha256` in the receipt (under the target) with the output of `sha256sum` for your file.
 
 `match` does not confirm message texts, logs, the solver's counterexamples, or inputs in `replay.json` that only one of the two runs has. It holds for the saved files only. It does not show that the sender's project, or yours, has no other file that the compiler would take first, or that a path which the bundle shows as an ordinary file or folder is not a link there.
@@ -177,7 +179,7 @@ Each target gets its own status and reason code.
 | `VIOLATION` | The function was run with an input that meets `requires`, and it broke a clause or divided a `bigint` by zero. | Not that this is the only such input. |
 | `NOT_PROVED` | The proof failed, and no run showed a failing input. `CONTRACT_NOT_WELL_DEFINED`: a clause has no value for some input. | Not that the function is wrong. The solver can fail to prove a true contract. |
 | `INCONCLUSIVE` | Time or memory ran out, or no input that meets `requires` is known. | Nothing about the function. |
-| `UNSUPPORTED` | The code, types, options or compiler version are outside what Viper-TS handles. | Not that the code is wrong. |
+| `UNSUPPORTED` | The code, types, options, compiler version or computer (not Linux x64) are outside what Viper-TS handles. | Not that the code is wrong. |
 | `INPUT_ERROR` | Something that you gave is wrong: project, contract, witness file, a type error. `VACUOUS_CONTRACT`: no input can meet `requires`. | |
 | `TOOL_ERROR` | A tool is missing, has another hash, or failed. | Nothing about the function. |
 
@@ -200,12 +202,14 @@ Otherwise a false contract gives `NOT_PROVED` without an example. This also hold
 
 ## What is assumed and not checked
 
-The receipt lists these for each proof:
+No call of the function is checked, so a proof holds only for callers that keep the assumptions. The receipt says so (`conditionalOn: "external-callers"`). It lists each assumption with its text, the file that states it and where it comes from: each parameter type, each `requires` clause, and these:
 
 - **Callers respect the types.** JavaScript code that passes a string or `undefined` is not covered.
 - **Termination is not proved.**
 - **Resource limits are not modelled.** A real run can end because memory is full or a `bigint` is too large for Node.
 - **The tools are correct.** This includes the translation in Viper-TS, its rules, the conversion of number literals, the floating-point arithmetic of Z3 and Node, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and the container program.
+
+Only the replay container confines code. The TypeScript compiler runs unconfined, and the receipt makes no confinement report: its `absent` field says so. It also gives a reason for every other field that the receipt lacks. After a failure of the whole run, the reason for a field of a target only says that the run's result replaced the target's own.
 
 A proof is about the files and settings that were read in that run. It does not replace tests.
 

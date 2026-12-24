@@ -1,19 +1,11 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { sha256 } from '../hash.ts';
 import { linked } from './links.ts';
+import { readChecked, SnapshotError } from './read.ts';
 
-export type SnapshotReasonCode = 'INVALID_PROJECT' | 'INPUT_TOO_LARGE' | 'SOURCE_CHANGED';
-
-export class SnapshotError extends Error {
-  readonly reasonCode: SnapshotReasonCode;
-
-  constructor(reasonCode: SnapshotReasonCode, message: string) {
-    super(message);
-    this.reasonCode = reasonCode;
-  }
-}
+export * from './read.ts';
 
 // mark is the length of the byte order mark. at is the last position that was converted.
 interface Entry { bytes: Buffer; sha256: string; text: string; mark: number; at: { utf16: number; byte: number } }
@@ -48,35 +40,6 @@ const utf8 = new TextDecoder('utf-8', { fatal: true });
 // The real path as the kernel goes: through a link before a ".." that follows it, which
 // realpathSync reads as text. Throws also for a path whose real path is not valid UTF-8.
 export const kernelPath = (path: string) => utf8.decode(realpathSync.native(path, { encoding: 'buffer' }));
-
-// The bytes of a file that was checked under this real path. Whatever has taken its place since
-// is not read: it is not followed as a link, not waited for as a pipe, and not accepted elsewhere.
-export function readChecked(real: string, limit = Infinity): Buffer {
-  const exchanged = () => new SnapshotError('SOURCE_CHANGED', `changed during the run: ${real}`);
-  let fd;
-  try {
-    fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    // A link, nothing, or a socket where the file was.
-    if (['ELOOP', 'ENOENT', 'ENOTDIR', 'ENXIO'].includes((error as NodeJS.ErrnoException).code!)) throw exchanged();
-    throw error;
-  }
-  try {
-    const stats = fstatSync(fd);
-    // The descriptor's own path shows a link that replaced a folder above the file.
-    if (!stats.isFile() || readlinkSync(`/proc/self/fd/${fd}`) !== real) throw exchanged();
-    if (stats.size > limit) throw new SnapshotError('INPUT_TOO_LARGE', `${real} is larger than ${limit} bytes`);
-    // Not readFileSync, which asks for the size again and follows a file that grew to any length.
-    // One byte more shows that it did.
-    const bytes = Buffer.alloc(stats.size + 1);
-    let length = 0;
-    for (let read; (read = readSync(fd, bytes, length, bytes.length - length, null)) > 0; ) length += read;
-    if (length !== stats.size) throw exchanged();
-    return bytes.subarray(0, length);
-  } finally {
-    closeSync(fd);
-  }
-}
 
 // What a bundle saved: source/, links.json and inputs.projectPath. SnapshotContents fits.
 export interface SavedSource {

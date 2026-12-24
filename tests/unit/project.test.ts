@@ -722,6 +722,7 @@ test("record: the files read, their digests, and the options with paths relative
   const name = (path: string) => join(projectPath, path);
   assert.equal(inputs.projectPath, projectPath);
   assert.equal(inputs.projectFile, "tsconfig.build.json");
+  assert.deepEqual(inputs.externalRoots, []);
   // Written out by hand: sorted keys, no spaces, no absolute path.
   const effective = `{"configFilePath":"${name("tsconfig.build.json")}","outDir":"${name("out")}",`
     + `"paths":{"@m/*":["./lib/*"]},"pathsBasePath":"${projectPath}"}`;
@@ -1623,5 +1624,83 @@ test("printsSeparatedLiterals follows the project that compiles the file", LIMIT
     const project = await open(t, p.at("tsconfig.json"));
     assert.equal((await project.target("main.ts", "m")).printsSeparatedLiterals, ofMain, `main ${main}`);
     assert.equal((await project.target("lib/l.ts", "l")).printsSeparatedLiterals, ofLib, `lib ${lib}`);
+  }
+});
+
+// §8: UNSUPPORTED lists exact diagnostic spans. That of a refused option is where the file sets it, which can
+// be a file that the configuration extends.
+test("the diagnostic of a refused option spans the option in the file that sets it", LIMIT, async (t) => {
+  const off = '"strict": false';
+  const lib = (files: Record<string, string>) => ({ ...OK, ...files });
+  const cases: [string, Record<string, string>, string, string][] = [
+    ["its own", { "tsconfig.json": `// é\n{ "compilerOptions": { ${off}, }, }` }, "tsconfig.json", off],
+    ["the last of two", { "tsconfig.json": `{"compilerOptions":{"strict":true,${off}}}` }, "tsconfig.json", off],
+    // The compiler takes "compilerOptions" and "extends" in this case only.
+    ["beside keys in another case", {
+      "tsconfig.json": `{"extends":"./base.json","CompilerOptions":{${off}},"Extends":"./no.json"}`,
+      "base.json": `{"compilerOptions":{${off}}}`,
+    }, "base.json", off],
+    ["a target", { "tsconfig.json": '{"compilerOptions":{"target":"es2019"}}' }, "tsconfig.json", '"target":"es2019"'],
+    ["another name of a target", { "tsconfig.json": '{"compilerOptions":{"target":"ES6"}}' }, "tsconfig.json", '"target":"ES6"'],
+    ["extended, without .json", { "base.json": `{"compilerOptions":{${off}}}`, "tsconfig.json": '{"extends":"./base"}' }, "base.json", off],
+    ["the later of two extended", {
+      "a.json": '{"compilerOptions":{"strict":true}}', "b.json": `{"compilerOptions":{${off}}}`,
+      "tsconfig.json": '{"extends":["./a.json","./b.json"]}',
+    }, "b.json", off],
+    ["a referenced project", {
+      "tsconfig.json": '{"files":["a.ts"],"references":[{"path":"./lib"}]}',
+      "lib/tsconfig.json": `{"compilerOptions":{"composite":true,${off}},"files":["l.ts"]}`, "lib/l.ts": "export {};\n",
+    }, "lib/tsconfig.json", off],
+  ];
+  for (const [name, files, file, text] of cases) {
+    const p = folder(t, lib(files));
+    await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+      assert.equal(error.reasonCode, "UNSUPPORTED_COMPILER_OPTIONS", name);
+      const { span } = error.diagnostics[0]!;
+      assert.equal(span?.file, file, name);
+      assert.equal(files[file]!.slice(span!.startUtf16, span!.endUtf16), text, name);
+      assert.equal(Buffer.from(files[file]!).subarray(span!.startByte, span!.endByte).toString(), text, name);
+      assert.equal(error.diagnostics.length, 1, name);
+      return true;
+    }, name);
+  }
+});
+
+// The search for the span is only extra information: where the place is not certain there is none, and
+// no failure of the search replaces the reason.
+test("a refused option has no span where the place is not certain", LIMIT, async (t) => {
+  const off = '{"compilerOptions":{"strict":false}}';
+  const on = '{"compilerOptions":{"strict":true}}';
+  const exports = { "node_modules/c/package.json": '{"name":"c","exports":{"./base":"./x.json"}}' };
+  const cases: [string, Record<string, string>][] = [
+    ["a package", { "tsconfig.json": '{"extends":"c/tsconfig.json"}', "node_modules/c/tsconfig.json": off }],
+    ["a package after a base by path", {
+      ...exports, "tsconfig.json": '{"extends":["./b.json","c/base"]}', "b.json": on, "node_modules/c/x.json": off,
+    }],
+    ["the tsconfig field of a package", {
+      "tsconfig.json": '{"extends":"c"}', "node_modules/c/package.json": '{"name":"c","tsconfig":"./real.json"}',
+      "node_modules/c/real.json": off, "node_modules/c/tsconfig.json": on,
+    }],
+    ["a file beside the exports", {
+      ...exports, "tsconfig.json": '{"extends":"c/base"}', "node_modules/c/x.json": off, "node_modules/c/base.json": off,
+    }],
+    // The compiler takes the options of both objects.
+    ["compilerOptions written twice", {
+      "tsconfig.json": '{"extends":"./b.json","compilerOptions":{"strict":false},"compilerOptions":{}}', "b.json": off,
+    }],
+    ["a null in extends", { "tsconfig.json": '{"extends":["./b.json",null]}', "b.json": off }],
+    // The compiler crashes when it is asked to parse such a number near the start of a file.
+    ["a number", { "tsconfig.json": '{"a":1e20,"compilerOptions":{"strict":false}}' }],
+    ["a number in a base", { "tsconfig.json": '{"extends":"./b.json"}', "b.json": '{"a":1e20,"compilerOptions":{"strict":false}}' }],
+    // The compiler reads a backslash as a slash. A file can have the name with the backslash.
+    ["a backslash", { "tsconfig.json": '{"extends":"./x\\\\b.json"}', "x/b.json": off, "x\\b.json": off }],
+  ];
+  for (const [name, files] of cases) {
+    const p = folder(t, { ...OK, ...files });
+    await assert.rejects(open(t, p.at("tsconfig.json")), (error: ProjectError) => {
+      assert.equal(error.reasonCode, "UNSUPPORTED_COMPILER_OPTIONS", `${name}: ${error.message}`);
+      assert.deepEqual(error.diagnostics.map((d) => d.span), [null], name);
+      return true;
+    }, name);
   }
 });

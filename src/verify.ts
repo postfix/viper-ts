@@ -11,11 +11,13 @@ import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { runDecision, statusOf } from "./decision.ts";
 import { BundleError, writeBundle } from "./evidence/bundle.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
-import { exitCode, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult, type Value } from "./evidence/receipt.ts";
+import { explained, exitCode, RECEIPT_VERSION, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult, type Value } from "./evidence/receipt.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
 import type { parseClauses } from "./frontend/contracts.ts";
 import type { ProjectRecord, Saved } from "./frontend/project.ts";
+import { readChecked } from "./frontend/read.ts";
+import { loadSchema, parsePlainJson } from "./json.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
 import { portableMessage, printStack, removeFolderOrName } from "./terminal.ts";
 import {
@@ -124,6 +126,27 @@ export interface Gathered {
   refused: Diagnostic[];
 }
 
+// A target of the receipt before anything is known of it. conclude() gives it the status of the run.
+export const bareTarget = (relativePath: string, symbol: string): TargetResult =>
+  ({ target: { relativePath, symbol }, status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
+
+// §8 "All targets have a result": a run that ended before analyse() took the targets still names those that
+// contracts.json asks for. The file is read under the rules of analyse() and its design limits, and nothing
+// is taken from one that would be refused there for its path, its format or a target listed twice.
+function requestedTargets(contracts: string): TargetResult[] {
+  try {
+    const { targets } = parsePlainJson<{ targets: { file: string; symbol: string }[] }>(readChecked(resolve(contracts), 1 << 20), {
+      maxBytes: 1 << 20,
+      validate: loadSchema("contracts"),
+    });
+    const names = new Set(targets.map(({ file, symbol }) => JSON.stringify([file, symbol])));
+    if (targets.length > 100 || names.size !== targets.length) return [];
+    return targets.map(({ file, symbol }) => bareTarget(file, symbol));
+  } catch {
+    return [];
+  }
+}
+
 export async function verify(options: VerifyOptions): Promise<{ output: VerifyOutput; exitCode: 0 | 1 | 2 | 3 }> {
   if (exists(options.out)) {
     return without({ reasonCode: "OUTPUT_EXISTS", diagnostics: [{ message: `${options.out} exists`, span: null }] }, []);
@@ -145,6 +168,7 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
     failure = failureOf(error, homeOf(options));
     // A project that could not be opened brings what it had read.
     gathered.record ??= (error as { record?: ProjectRecord }).record;
+    if (gathered.targets.length === 0) gathered.targets = requestedTargets(options.contracts);
   } finally {
     await removeWork();
     forget();
@@ -182,7 +206,7 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
   if ("engine" in answer) gathered.toolchain = toolchainUsed({ lock, tools: found, engine: answer.engine, semanticsDigest });
   const path = (name: string) => found.find((tool) => tool.name === name)!.path!;
   const tools: Tools = { javaPath: path("java"), runnerJarPath: path("runner"), z3Path: path("z3") };
-  return { lock, tools, container: containerFor(answer, lock.replayImage) };
+  return { lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [] };
 }
 
 export type Container = () => Promise<{ run: (request: ReplayRequest) => Promise<ReplayResult> } | { reason: ReplayReason }>;
@@ -222,8 +246,8 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
   const shortened = (diagnostics: Diagnostic[]) => diagnostics.map((one) => ({ ...one, message: withoutHome(one.message, home) }));
   const targets = gathered.targets.map((target) => ({ ...target, ...reason, diagnostics: shortened(target.diagnostics) }));
   const run = reason ?? runDecision(targets);
-  const receipt: Omit<Receipt, "artifacts"> = {
-    schemaVersion: 1,
+  const receipt = explained<Omit<Receipt, "artifacts">>({
+    schemaVersion: RECEIPT_VERSION,
     requestId: randomUUID(),
     ...run,
     // A project that could not be opened has its refused paths in the failure already.
@@ -233,7 +257,7 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
     options: { timeoutMs: options.timeoutMs },
     toolchain: used,
     targets,
-  };
+  });
   files.set("toolchain.json", json(gathered.toolchain));
   await writeBundle(options.out, {
     receipt,
@@ -262,8 +286,7 @@ async function conclude(options: VerifyOptions, gathered: Gathered, failure: Fai
       files: new Map(),
       record: undefined,
       contractDigest: undefined,
-      targets: gathered.targets.map(({ target: { relativePath, symbol } }) =>
-        ({ target: { relativePath, symbol }, status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] })),
+      targets: gathered.targets.map(({ target: { relativePath, symbol } }) => bareTarget(relativePath, symbol)),
     };
     const internal = failureOf(error, homeOf(options));
     try {
