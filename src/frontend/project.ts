@@ -396,7 +396,7 @@ function watch(api: API, limitMs: number, quoted = true, memoryLimitBytes = COMP
     if (client.process !== undefined) return;
     // Before the compiler starts: the memory controller can be turned on only while nothing else runs.
     const made = createTree(undefined, memoryLimitBytes);
-    if (made.way === "cgroup") tree = made;
+    if (made.way !== "proc") tree = made;
     await client.connect();
     const { pid } = client.process!;
     if (tree === undefined || pid === undefined) return;

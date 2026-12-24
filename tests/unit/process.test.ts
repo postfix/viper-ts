@@ -1005,6 +1005,127 @@ test("proc: a thread is not taken for a process", async () => {
   assert.deepEqual(signals.filter(({ pid }) => threads.includes(pid)), []);
 });
 
+// With the /proc of another PID namespace, an ID that is read there names another process for
+// process.kill(). Then nothing is searched: with a cgroup the program runs, without one it does not.
+const refused = /proc file system does not show the PID namespace of Viper-TS/;
+for (const [way, proc] of [["proc", "another"], ["default", "another"], ["proc", "its own"]] as const) {
+  test(`${way}: with the /proc of ${proc} namespace`, {
+    skip: !separate && "unshare cannot make a process ID namespace here",
+  }, () => {
+    const own = mkdtempSync(join(folder, "outside-"));
+    const flags = proc === "another" ? namespace.filter((flag) => flag !== "--mount-proc") : namespace;
+    const output = JSON.parse(execFileSync(
+      "unshare", [...flags, process.execPath, fixture("outside.ts"), own, way], { ...guard, encoding: "utf8" }));
+    if (proc === "its own") {
+      assert.equal(output.outcome, "proc");
+      assert.ok(output.started);
+    } else if (way === "default" && writable) {
+      assert.deepEqual(output, { outcome: "cgroup-only", started: true, others: [] });
+    } else {
+      assert.match(output.outcome, refused);
+      assert.deepEqual({ started: output.started, others: output.others }, { started: false, others: [] });
+    }
+  });
+}
+
+// Calls `during` with /proc/self/status read as `status`. undefined: it cannot be read.
+async function withStatus(status: string | undefined, during: () => Promise<void>): Promise<void> {
+  const read = fs.readFileSync;
+  const mocked = mock.method(fs, "readFileSync", ((path: string, options: "utf8") => {
+    if (path !== "/proc/self/status") return read(path, options);
+    if (status === undefined) throw new Error("EACCES");
+    return status;
+  }) as typeof fs.readFileSync);
+  syncBuiltinESMExports();
+  try {
+    await during();
+  } finally {
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+  }
+}
+
+for (const [name, status] of [
+  ["cannot be read", undefined], ["has no NSpid", "Name:\tnode\n"],
+  ["shows another ID", `NSpid:\t${process.pid + 1}\n`], ["shows two IDs", `NSpid:\t${process.pid}\t${process.pid}\n`],
+] as const) {
+  test(`proc: nothing is started where /proc/self/status ${name}`, async () => {
+    const file = join(folder, `status-${trees++}`);
+    await withStatus(status, async () => {
+      await assert.rejects(
+        run({ program: "/bin/touch", args: [file], cwd: folder, timeoutMs: 5000, maxOutputBytes: 100, contain: "proc" }),
+        refused,
+      );
+    });
+    assert.ok(!existsSync(file));
+  });
+}
+
+test("cgroup: a program runs where /proc is not searched, and the result says so", { skip: skip("cgroup") }, async () => {
+  const seen = lists();
+  try {
+    await withStatus("Name:\tnode\n", async () => {
+      // What has left the group is not looked for, and lives on.
+      const { done, pids } = await tree("leave", {}, "moved-daemon");
+      assert.equal((await done).containment, "cgroup-only");
+      assert.ok(running(pids[1]!));
+    });
+    assert.equal(seen.count(), 0);
+    assert.deepEqual(leftGroups(), []);
+  } finally {
+    seen.restore();
+  }
+});
+
+// Calls `during` with the first read of a process's entry failing with `code`: that of the program.
+async function unread(code: string, during: () => Promise<void>): Promise<void> {
+  const read = fs.readFileSync;
+  let failed = false;
+  const mocked = mock.method(fs, "readFileSync", ((path: string, options: "utf8") => {
+    if (failed || !/^\/proc\/\d+\/stat$/.test(path)) return read(path, options);
+    failed = true;
+    throw Object.assign(new Error(code), { code });
+  }) as typeof fs.readFileSync);
+  syncBuiltinESMExports();
+  try {
+    await during();
+  } finally {
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.ok(failed);
+}
+
+test("proc: a program whose entry cannot be read is killed, and run() fails", async () => {
+  const marker = join(folder, "unread");
+  await unread("EMFILE", async () => {
+    await assert.rejects(
+      run({
+        program: process.execPath, args: ["-e", "setInterval(() => {}, 1000)", marker], cwd: folder,
+        timeoutMs: 5000, maxOutputBytes: 100, contain: "proc",
+      }),
+      /entry of the program in proc cannot be read \(EMFILE\)/,
+    );
+  });
+  await until(() => holding(marker).length === 0, "the program was left");
+});
+
+test("cgroup: a program whose entry cannot be read runs, and the result says what is not searched for", { skip: skip("cgroup") }, async () => {
+  await unread("EMFILE", async () => {
+    const result = await node("");
+    assert.equal(result.containment, "cgroup-only");
+    assert.equal(result.exitCode, 0);
+  });
+});
+
+test("proc: a program that ended before its entry was read is a normal result, and its daemon is stopped", async () => {
+  await unread("ENOENT", async () => {
+    const { done, pids } = await tree("leave", { contain: "proc" }, "daemon");
+    assert.equal((await done).containment, "proc");
+    await gone(pids);
+  });
+});
+
 // Two Viper-TS can run in one group.
 const neighbour = (moment: string) => JSON.parse(
   execFileSync("systemd-run", [...scope, process.execPath, fixture("neighbour.ts"), moment], { ...guard, encoding: "utf8" }));
