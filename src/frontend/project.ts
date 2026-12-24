@@ -67,6 +67,8 @@ export interface ProjectTarget {
   javascript?: string;
   // Node runs the compiled file as a script, not as a module: see replaced.ts.
   runsAsScript: boolean;
+  // Whether Node takes a file of the program, or what a type file stands for, as CommonJS. Inside analyze().
+  runsAsCommonJs(source: SourceFile): Promise<boolean>;
   // False for a file of the program that would crash the compiler if it were asked for. Call inside analyze().
   readable(path: string): boolean;
   // The compile target is missing or below ES2021: see numberLiteralProblem.
@@ -645,6 +647,17 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     return { javascript, runsAsScript };
   }
 
+  // A type file has no JavaScript of its own, so its name and its package say what stands behind it.
+  async function runsAsCommonJs(program: Project["program"], source: SourceFile): Promise<boolean> {
+    const name = source.fileName;
+    if (/\.c[jt]s$/.test(name)) return true;
+    if (/\.(m[jt]s|json)$/.test(name)) return false;
+    if (!source.isDeclarationFile) return (await emitted(program, name, source)).runsAsScript;
+    const commonJs = packageType(name) !== "module";
+    snapshot.check();
+    return commonJs;
+  }
+
   // A file that cannot be read is left to the compiler, which then does not have it either.
   function readable(path: string): boolean {
     const text = files.readFile(path);
@@ -751,6 +764,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     return {
       symbol, relativePath: file, node, checker: own.checker, sourceSha256, span, position, readable, printsSeparatedLiterals,
       runsAsScript,
+      runsAsCommonJs: (used) => runsAsCommonJs(own.program, used),
       ...(javascript === undefined ? {} : { javascript }),
     };
   }

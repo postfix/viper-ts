@@ -520,7 +520,7 @@ function returns(statements: Iterable<Statement>, depth = 0): boolean {
 export async function checkFunction(
   file: SourceFile, fn: FunctionDeclaration, checker: Checker,
   contract: { effects: readonly { root: string; field: string }[]; invariants: unknown[] },
-  target: Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals' | 'runsAsScript'>,
+  target: Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals' | 'runsAsScript' | 'runsAsCommonJs'>,
 ): Promise<FunctionCheck> {
   const { readable, printsSeparatedLiterals } = target;
   // `check` is the position in the design's order of checks: the first that fails gives the reason.

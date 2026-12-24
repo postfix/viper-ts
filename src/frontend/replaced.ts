@@ -6,9 +6,9 @@ import {
   NodeFlags, SyntaxKind, type ArrayLiteralExpression, type AsExpression, type BinaryExpression, type BindingElement,
   type BindingPattern, type Block, type CallExpression, type CaseBlock, type CatchClause, type ExportDeclaration,
   type ExportSpecifier, type ForInStatement, type ForOfStatement, type FunctionDeclaration, type Identifier,
-  type NamedExports, type NamespaceExport, type Node, type ObjectLiteralExpression, type PostfixUnaryExpression,
+  type ModuleDeclaration, type NamedExports, type NamespaceExport, type Node, type ObjectLiteralExpression, type PostfixUnaryExpression,
   type PrefixUnaryExpression, type PropertyAssignment, type ShorthandPropertyAssignment, type SourceFile,
-  type SpreadElement, type VariableDeclarationList, type VariableStatement,
+  type SpreadElement, type StringLiteral, type VariableDeclarationList, type VariableStatement,
 } from 'typescript/ast';
 import type { ProjectTarget } from './project.ts';
 
@@ -28,6 +28,8 @@ interface FileFacts {
   exported: Map<string, Node>;
   /** The first `export * from`. */
   star: Node | undefined;
+  /** Each `export * from` that the JavaScript has. */
+  stars: ExportDeclaration[];
 }
 
 // What is around an expression and leaves the value, or the variable that is written, as it is: all that the
@@ -201,7 +203,7 @@ const read = new WeakMap<SourceFile, FileFacts>();
 function factsOf(file: SourceFile): FileFacts {
   let facts = read.get(file);
   if (facts) return facts;
-  const found: FileFacts = { writes: new Map(), directEval: undefined, exported: new Map(), star: undefined };
+  const found: FileFacts = { writes: new Map(), directEval: undefined, exported: new Map(), star: undefined, stars: [] };
   const first = (before: Node | undefined, node: Node) => (before && before.pos <= node.pos ? before : node);
   const add = (name: Identifier) => {
     const list = found.writes.get(name.text);
@@ -242,9 +244,11 @@ function factsOf(file: SourceFile): FileFacts {
   }
   for (const statement of file.statements) {
     if (statement.kind === SyntaxKind.ExportDeclaration) {
-      const { exportClause } = statement as ExportDeclaration;
-      if (!exportClause) found.star = first(found.star, statement);
-      else if (exportClause.kind === SyntaxKind.NamespaceExport) {
+      const { exportClause, isTypeOnly } = statement as ExportDeclaration;
+      if (!exportClause) {
+        found.star = first(found.star, statement);
+        if (!isTypeOnly) found.stars.push(statement as ExportDeclaration);
+      } else if (exportClause.kind === SyntaxKind.NamespaceExport) {
         found.exported.set((exportClause as NamespaceExport).name.text, exportClause);
       } else {
         for (const specifier of (exportClause as NamedExports).elements) found.exported.set(specifier.name.text, specifier);
@@ -276,6 +280,52 @@ function exportsOf(file: SourceFile, checker: Checker): Promise<Map<string, Symb
   return exports;
 }
 
+type Loader = Pick<ProjectTarget, 'readable' | 'runsAsCommonJs'>;
+
+const DECLARATION = /\.d(\.[^./\\]+)?\.[cm]?ts$/;
+const INSTALLED = /[\\/]node_modules[\\/]/;
+
+// Why an `export *` can pass on a name that the compiler does not list, or undefined. When it can, `export *`
+// gives a caller what the compiler does not know of. A package's type files are trusted to say what the package
+// exports. `seen` ends the circles.
+async function unseen(
+  star: ExportDeclaration, checker: Checker, target: Loader, seen: Set<SourceFile>,
+): Promise<string | undefined> {
+  const from = star.getSourceFile();
+  const specifier = (star.moduleSpecifier as StringLiteral).text;
+  const where = `export * from "${specifier}"`;
+  const ofPackage = !/^[./#]/.test(specifier);
+  const module = await checker.getSymbolAtLocation(star.moduleSpecifier!);
+  const files: SourceFile[] = [];
+  let described = false;
+  for (const handle of module?.declarations ?? []) {
+    // The declaration's file is asked for, and a long number at its start would crash the compiler.
+    if (!target.readable(handle.path)) return `${where}, whose module is in a file that the compiler cannot read`;
+    const declaration = await handle.resolve();
+    if (declaration?.kind === SyntaxKind.SourceFile) files.push(declaration as Node as SourceFile);
+    else if (declaration?.kind === SyntaxKind.ModuleDeclaration && (declaration as ModuleDeclaration).body) {
+      // `declare module "name"`. For a path it is never the file that Node loads.
+      if (ofPackage && INSTALLED.test(declaration.getSourceFile().fileName)) described = true;
+      else return `${where}, whose module is only declared in the project`;
+    }
+  }
+  if (!files.length) return described ? undefined : `${where}, for which the compiler has no module`;
+  for (const file of files) {
+    // A type file that the project wrote itself, beside the JavaScript that Node loads.
+    if (!ofPackage && DECLARATION.test(file.fileName) && !DECLARATION.test(from.fileName) && !INSTALLED.test(file.fileName)) {
+      return `${where}, which reads a declaration file of the project`;
+    }
+    if (seen.has(file)) continue;
+    seen.add(file);
+    // Node also passes on "module.exports" from CommonJS, and the names that it finds there are its own.
+    if (await target.runsAsCommonJs(file)) return `${where}, which reads a CommonJS module`;
+    for (const next of factsOf(file).stars) {
+      const found = await unseen(next, checker, target, seen);
+      if (found) return found;
+    }
+  }
+}
+
 function at(file: SourceFile, node: Node): { where: string; range: Replacement['range'] } {
   const start = node.getStart(file);
   const lines = file.text.slice(0, start).split(/\r\n|[\n\r\u2028\u2029]/);
@@ -289,7 +339,7 @@ function at(file: SourceFile, node: Node): { where: string; range: Replacement['
  * Call inside OpenProject.analyze().
  */
 export async function replacements(
-  fn: FunctionDeclaration, checker: Checker, { runsAsScript }: Pick<ProjectTarget, 'runsAsScript'>,
+  fn: FunctionDeclaration, checker: Checker, target: Loader & Pick<ProjectTarget, 'runsAsScript'>,
 ): Promise<Replacement[]> {
   const file = fn.getSourceFile();
   const name = fn.name!.text;
@@ -301,7 +351,7 @@ export async function replacements(
 
   // As CommonJS a script gives its callers what it wants through `module.exports`, `this` or `require`, and as a
   // classic script it shares its functions with every other script.
-  if (runsAsScript) {
+  if (target.runsAsScript) {
     refuse(fn.name!, () =>
       `the compiled file has no import and no export, so it runs as a script, where ${name} can be replaced; export the function`);
     return found;
@@ -332,6 +382,15 @@ export async function replacements(
     refuse(node, (where) => exported === name
       ? `the file exports something else as ${name}, at ${where}, so a caller can get another function`
       : `the file exports ${exported === 'then' ? exported : `"${exported}"`}, at ${where}, through which a caller can get another function`);
+  }
+  // One reason is enough, and the walk asks the compiler about each file on the way.
+  const seen = new Set([file]);
+  for (const star of found.length ? [] : facts.stars) {
+    const reason = await unseen(star, checker, target, seen);
+    if (!reason) continue;
+    refuse(star, (where) =>
+      `the file exports all of "${(star.moduleSpecifier as StringLiteral).text}", at ${where}, which reaches ${reason}, so a caller can get another function`);
+    break;
   }
   return found;
 }

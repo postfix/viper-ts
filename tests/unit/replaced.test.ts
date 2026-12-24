@@ -436,3 +436,102 @@ test("a .mts file is a module also without an import or an export", LIMIT, async
   assert.doesNotMatch(found.javascript!, /export|import/);
   assert.equal((await project.target("src/b.ts", "g")).runsAsScript, true);
 });
+
+// An `export *` passes on every name of the other module, also the names that the compiler does not see.
+// Under Node each of these gives a caller 99n, through `await import()` or by a static import of `g`.
+const HIDDEN = "export function then(r) { r({ g: () => 99n }); }\nexport function g() { return 99n; }\n";
+// A package in node_modules that has JavaScript and no types.
+const untyped = (name: string) => ({
+  [`node_modules/${name}/package.json`]: JSON.stringify({ name, type: "module", main: "i.js" }),
+  [`node_modules/${name}/i.js`]: HIDDEN,
+});
+const INNER = `${PRIVATE}export const inner = (n: bigint): bigint => g(n);\n`;
+const unseen = /^the file exports all of "[^"]*", at line \d+, column \d+, which reaches .*the compiler has no module/;
+
+// With a `then` of its own reach and with a private `g`.
+async function bothRefused(
+  t: TestContext, star: string, message: RegExp, options: Parameters<typeof projectOf>[2], extra: Record<string, string> = {},
+) {
+  const project = await projectOf(t, { then: `${G}${star}`, hidden: `${INNER}${star}`, ...extra }, options);
+  for (const name of ["then", "hidden"]) {
+    const { reasonCode, rejections } = await check(project, name);
+    assert.equal(reasonCode, "UNSUPPORTED_SYNTAX", name);
+    assert.equal(rejections.length, 1, `${name}: ${JSON.stringify(rejections)}`);
+    assert.match(rejections[0]!.message, message, name);
+  }
+}
+
+test("export * from a module that the project declares without a body", LIMIT, async (t) => {
+  await bothRefused(t, 'export * from "pkg";\n', unseen, {
+    files: { ...untyped("pkg"), "src/declared.d.ts": 'declare module "pkg";\n' },
+  });
+});
+
+test("export * from a package without types in a JavaScript file on the way", LIMIT, async (t) => {
+  await bothRefused(t, 'export * from "./b.js";\n', unseen, {
+    compiler: { allowJs: true, rootDir: "src", outDir: "out" }, files: { ...untyped("pkg"), "src/b.js": 'export * from "pkg";\n' },
+  });
+});
+
+for (const comment of ["@ts-nocheck", "@ts-ignore"]) {
+  test(`export * that ${comment} hides in a file on the way`, LIMIT, async (t) => {
+    await bothRefused(t, 'export * from "./b.js";\n', unseen, { files: { "src/x.js": HIDDEN } },
+      { b: `// ${comment}\nexport * from "./x.js";\n` });
+  });
+}
+
+test("export * from types that the project writes by hand", LIMIT, async (t) => {
+  const declared = /which reaches .*only declared in the project/;
+  await bothRefused(t, 'export * from "pkg";\n', declared, {
+    files: { ...untyped("pkg"), "src/declared.d.ts": 'declare module "pkg" { export const x: 1; }\n' },
+  });
+  await bothRefused(t, 'export * from "./data.x";\n', declared, {
+    files: { "src/data.x": HIDDEN, "src/declared.d.ts": 'declare module "*.x" { export const x: 1; }\n' },
+  });
+  await bothRefused(t, 'export * from "./x.js";\n', /which reaches .*a declaration file of the project/, {
+    files: { "src/x.js": HIDDEN, "src/x.d.ts": "export declare const x: 1;\n" },
+  });
+});
+
+// The compiler does not see which names Node takes from CommonJS, and `export *` also passes on
+// "module.exports", which `require` gives in place of the file.
+test("export * from a CommonJS module", LIMIT, async (t) => {
+  const commonjs = /which reaches .*a CommonJS module/;
+  await bothRefused(t, 'export * from "./c.cjs";\n', commonjs, {
+    compiler: { allowJs: true, rootDir: "src", outDir: "out" }, files: { "src/c.cjs": "exports.x = 1;\n" },
+  });
+  await bothRefused(t, 'export * from "./b.js";\n', commonjs, {
+    files: {
+      "node_modules/old/package.json": '{"name":"old","main":"i.js","types":"i.d.ts"}',
+      "node_modules/old/i.js": "exports.x = 1;\n",
+      "node_modules/old/i.d.ts": "export declare const x: 1;\n",
+    },
+  }, { b: 'export * from "old";\n' });
+});
+
+test("export * through files and packages that the compiler sees", LIMIT, async (t) => {
+  const star = (path: string) => `${G}export * from "${path}";\n`;
+  const files = {
+    "src/b.ts": 'export * from "./c.js";\n',
+    "src/c.ts": 'export * from "./b.js";\nexport const c = 1;\n',
+    "src/loop.ts": 'export * from "./chain.js";\n',
+    // A namespace under a name of its own passes on none of the names.
+    "src/space.ts": '// @ts-ignore\nexport * as space from "./x.js";\n',
+    "src/x.js": HIDDEN,
+    "src/types.ts": 'export type * from "./other.js";\n',
+    "node_modules/typed/package.json": '{"name":"typed","type":"module","main":"i.js"}',
+    "node_modules/typed/i.js": 'export * from "./j.js";\n',
+    "node_modules/typed/j.js": "export const x = 1;\n",
+    "node_modules/typed/i.d.ts": 'export * from "./j.js";\n',
+    "node_modules/typed/j.d.ts": "export declare const x: 1;\n",
+    "node_modules/@types/amb/index.d.ts": 'declare module "amb" { export const y: 1; }\n',
+  };
+  await accepted(t, {
+    chain: star("./b.js"),
+    cycle: star("./loop.js"),
+    namespace: star("./space.js"),
+    typeStar: star("./types.js"),
+    package: star("typed"),
+    ambient: star("amb"),
+  }, { files, compiler: { types: ["amb"] } });
+});
