@@ -262,7 +262,7 @@ A target without a record keeps the program and the obligations that it has at t
 
 All need the same position, and all except `permission_return` the reason `assertion.false`. The two division kinds stay as they are. The order of kinds is `postcondition`, `frame`, `permission_return`, `read_effect`, `write_effect`, `source_division`, `contract_division`. IDs and order within a kind stay as in M1.
 
-**Returned permissions.** `emit.ts` records a `permission_return` obligation while it writes the `ensures` line of step 4 for that effect. Silicon alone cannot show that such a line is missing: in a trial, a program without both lines was proved. So `validateReceipt` asks for exactly one obligation for each effect, `emit.test.ts` compares the text at each `silverSpan`, and `heap-faults.test.ts` calls the method and then writes the fields. A rejected `permission_return` can only come from a fault of Viper-TS, because no statement of M3 gives a permission away. `readMainProof` therefore reports it as `RESULT_INCONSISTENT`, and there is no replay.
+**Returned permissions.** `emit.ts` records a `permission_return` obligation while it writes the `ensures` line of step 4 for that effect. Silicon alone cannot show that such a line is missing: in a trial, a program without both lines was proved. So `validateReceipt` asks for exactly one obligation for each effect, `emit.test.ts` compares the text at each `silverSpan`, and `heap-faults.test.ts` calls the method and then writes the fields. A rejected `permission_return` is treated like a rejected `frame`: replay is due, and without a violation the result is `NOT_PROVED` / `OBLIGATION_REJECTED`, as §8 of the spec says for permissions. No statement of M3 gives a permission away, so only a fault of Viper-TS or a condition that Z3 cannot decide is expected to cause it.
 
 **Positions.** `silverSpan` of a check is the asserted text without all of its outer brackets, for example `v1_b == v0_a || (v1_b != v0_a && v1_b != v1_b)`, and `v0_a != v0_a` for a check with one comparison. The span of a frame is the text after `ensures `, without outer brackets when it has no condition. The span of a returned permission is the whole text after `ensures `, `acc(v0_a.f0_value)` or `(v1_b != v0_a) ==> acc(v1_b.f0_value)`; a trial gave both. When two of them are missing, Silicon reports the first. A clause that is only a field read is the whole read, `v0_a.f0_open` or `old(v0_a.f0_open)`. A left operand that is a field read starts at `v0_a` or at `old(`. A trial with 14 clause forms, two frames and the checks above gave exactly these positions, and `+` and `<` on `bigint` fields kept the M1 rule for left operands. `proof.test.ts` must confirm them for the emitted text.
 
@@ -426,7 +426,7 @@ Because each access is listed once, the list is never longer than twice the numb
 
 Objects that the function creates are not in the input, so they are never noted.
 
-**Statuses.** The table "How a status is chosen" stays. Row 3 also covers an undeclared access. The new reason code is `EFFECT_VIOLATED`, with status `VIOLATION` and scope target. Rejected `frame`, `read_effect` and `write_effect` obligations without a violation give `NOT_PROVED` / `OBLIGATION_REJECTED`.
+**Statuses.** The table "How a status is chosen" stays. Row 3 also covers an undeclared access. The new reason code is `EFFECT_VIOLATED`, with status `VIOLATION` and scope target. Rejected `frame`, `permission_return`, `read_effect` and `write_effect` obligations without a violation give `NOT_PROVED` / `OBLIGATION_REJECTED`.
 
 | Situation | Result |
 |---|---|
@@ -489,7 +489,7 @@ All programs were written by hand after the rules above and run through the pinn
 
 Each false contract gave a usable model in which the first and the last root were one object. The 40 programs of the true and false corpus cases have the same form; see "What was tried" under "Corpus".
 
-**Returned permissions**, on the same day at a load average of about 37: 9 programs after `update`, with the clause `result === 0n`, 2.0 to 2.9 s. Without both `ensures acc(...)` lines the method alone was proved. A second method that calls it and then writes both fields was proved with both lines, and rejected when either or both were missing. A permission that the body gave away was rejected at its `ensures` line.
+**Returned permissions**, on the same day at a load average of about 37: 9 programs after `a.value = 1n; return 0n;` with the effects of `update` and the clause `result === 0n`, 2.0 to 2.9 s. Without both `ensures acc(...)` lines the method alone was proved. A second method that calls it and then writes both fields was proved with both lines, and rejected when either or both were missing. A permission that the body gave away was rejected at its `ensures` line.
 
 **Limits**, from 85 other programs with the same permissions, frame and check of writes, without checks of reads and entry values, with 60 s. The load average was above 100 for some and 5 to 34 for others:
 
@@ -558,7 +558,7 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 | `src/evidence/container.ts` | Modify | 1, then 3 | Unit 1: "Signatures". Unit 3: the input form and the new line. |
 | `src/evidence/replay.ts` | Modify | 1, then 3 | Unit 1: "Signatures". Unit 3: the key of an input, judging with the final heap and the accesses. |
 | `src/analysis.ts` | Modify | 1, then 4 | Unit 1: "Signatures". Unit 4: passes effects, fields and names on. Profile, `effects`, `inputDomain`. |
-| `src/decision.ts` | Modify | 4 | `EFFECT_VIOLATED`. A rejected `permission_return` is `RESULT_INCONSISTENT`. |
+| `src/decision.ts` | Modify | 4 | `EFFECT_VIOLATED`. A rejected `permission_return` makes replay due, like a rejected `frame`. |
 | `src/reproduce.ts` | Modify | 1 | "Signatures". |
 | `src/evidence/bundle.ts`, `src/reproduce.ts` | Modify | 4 | The comparison of effects, and of an undeclared access. |
 | `src/toolchain.ts`, `schemas/command-output.schema.json` | Modify | 4 | Profile `m3`. |
@@ -594,7 +594,7 @@ The runner in Scala, `toolchain.lock.json`, `semantics/bigint.vpr`, `semantics/n
 | `tests/unit/witness.test.ts` | Modify | 3 | The exact first inputs for one, two and three records, the order of alias cases, no repeats, 1,000 inputs, and the unchanged order without records. |
 | `tests/unit/model.test.ts` | Modify | 3 | Shared and separate objects, `$Ref.null`, a missing entry value, two values for one location, a field without an effect. |
 | `tests/unit/replay.test.ts` | Modify | 3 | Each cause of "no usable result", with a final heap of exactly 128 KiB and one byte more. The three violations and their order. A write through an alias of a writer is allowed. A write of the same value through a reader is a violation. A file with a class, a call at the top level or an import stays refused. |
-| `tests/unit/decision.test.ts`, `tests/unit/receipt.test.ts`, `tests/unit/bundle.test.ts`, `tests/unit/reproduce.test.ts`, `tests/unit/toolchain.test.ts`, `tests/unit/cli.test.ts`, `tests/unit/verify.test.ts` | Modify | 4 | Each new check with one receipt that breaks it. The assumptions of a proof and of a violation are the same. A changed effect and a removed assumption are found. A missing and a second `permission_return` are refused, and a rejected one gives `RESULT_INCONSISTENT`. |
+| `tests/unit/decision.test.ts`, `tests/unit/receipt.test.ts`, `tests/unit/bundle.test.ts`, `tests/unit/reproduce.test.ts`, `tests/unit/toolchain.test.ts`, `tests/unit/cli.test.ts`, `tests/unit/verify.test.ts` | Modify | 4 | Each new check with one receipt that breaks it. The assumptions of a proof and of a violation are the same. A changed effect and a removed assumption are found. A missing and a second `permission_return` are refused. A rejected one gives `NOT_PROVED` without a violation, and `VIOLATION` when replay finds one for a clause that was rejected in the same run. |
 | `tests/unit/fixtures/m2-bundles/` | Create | 4 | Two whole bundles that `verify` wrote at the start commit, one `PROVED` and one `VIOLATION`, without a change by hand. |
 | `tests/unit/receipt.test.ts`, `tests/unit/reproduce.test.ts` | Modify | 4 | `validateReceipt` accepts the receipts of both stored bundles. `reproduce` on each gives the `toolchain` difference and exit code 2. No assumption excludes the witness: the `VIOLATION` of `false-heap-tagged-types` with one shared object is accepted with the text of `typed-callers` for records and refused with the other text. |
 | `tests/unit/value-types.test.ts` | Modify | 6 | `record` has an emitter name, slots, a counterexample text and a way through the harness. |
@@ -602,7 +602,7 @@ The runner in Scala, `toolchain.lock.json`, `semantics/bigint.vpr`, `semantics/n
 
 ### Backend tests
 
-All belong to unit 2, except `runner.test.ts` (unit 1). Unit 5 creates the corpus folders at the same time, so these tests do not read them: `tests/backend/fixtures/heap.ts` (create) holds the TypeScript, effects and contract of each corpus case that is named here, copied from the tables under "Corpus".
+All belong to unit 2, except `runner.test.ts` (unit 1). Unit 5 creates the corpus folders at the same time, so these tests do not read them: `tests/backend/fixtures/heap.ts` (create) holds the TypeScript, effects and contract of every case under "True contracts" that has a record parameter, and of each false case that is named here, copied from the tables under "Corpus". Unit 6 adds a test to `tests/corpus/corpus.test.ts` that each copy has the source, effects and clauses of its corpus case.
 
 *   **`tests/backend/runner.test.ts`**: the text of references, see "Counterexamples".
 *   **`tests/backend/heap-values.test.ts`** (create) takes TypeScript to Silicon and compares with Node. For the true functions of `fixtures/heap.ts` with one to three record parameters, and for every alias case with two sets of values, Node gives the result and the final fields. One method fixes the input in `requires` and claims exactly these values, numbers as in the M2 design. It must be proved. The same with one wrong value must be rejected.
@@ -619,7 +619,7 @@ All belong to unit 2, except `runner.test.ts` (unit 1). Unit 5 creates the corpu
     | No check of a write and no frame | `false-heap-write-reader`, with `a.value = 1n` as the body |
     | `js_num_eq` in the frame | A number field with `requires b.value === 0`, read effect, no check of the write, and `b.value = 0` |
     | The parameter `v0_a` in place of `new(...)` | `false-heap-allocate-same` |
-    | The first `ensures acc(...)` left out, then the second | `update` with the clause `result === 0n`, behind a second method that has the same `requires`, calls the first one and then writes `0` to `a.value` and `b.value` |
+    | The first `ensures acc(...)` left out, then the second | `(a: Cell, b: Cell)` `a.value = 1n; return 0n;` with `w a.value`, `r b.value` and `result === 0n`, behind a second method that has the same `requires`, calls the first one and then writes `0` to `a.value` and `b.value`. The correct program is proved. The changed one is rejected in the second method, with `assignment.failed` and `insufficient.permission`. |
 
     The second method exists only in this test. A program of `emit.ts` never contains a call.
 
