@@ -5,7 +5,7 @@ import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { openGatesOfCopy } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -769,4 +769,30 @@ test("verify leaves every file of the project as it was, runs none of it, and ta
   assert.ok(!existsSync(s.at("ran")), "the imported package ran");
   const [{ nonVacuity }] = JSON.parse(readFileSync(s.at("out/receipt.json"), "utf8")).targets;
   assert.deepEqual([nonVacuity.method, nonVacuity.witness], ["user", inputs[0]]);
+});
+
+// R-SEC-01 of the spec: no module that the project selects is loaded into Viper-TS, its TypeScript included.
+test("verify loads no module of the project, also not the project's own copy of TypeScript", LIMIT, async (t) => {
+  const s = setup(t, {}, JAVA);
+  const root = program(s, {}, JAVA);
+  project(s);
+  // Real folders in the project: through a link, a loaded file would seem to be one of Viper-TS.
+  for (const name of ["typescript", "@typescript"]) {
+    cpSync(join(REPOSITORY, "node_modules", name), s.at(`app/node_modules/${name}`), { recursive: true, dereference: true });
+  }
+  const log = s.at("loaded");
+  const watch = s.write("watch.mjs", [
+    'import { appendFileSync } from "node:fs";',
+    'import { registerHooks } from "node:module";',
+    "registerHooks({ resolve(specifier, context, next) {",
+    "  const found = next(specifier, context);",
+    `  appendFileSync(${JSON.stringify(log)}, \`\${found.url}\\n\`);`,
+    "  return found;",
+    "} });",
+  ].join("\n"));
+  const run = await start(VERIFY, s.env, root, s.dir, ["--import", watch]).ended;
+  assert.equal(run.exitCode, 0, run.stdout + run.stderr);
+  const loaded = readFileSync(log, "utf8").split("\n");
+  assert.ok(loaded.some((url) => url.includes("/node_modules/typescript/")), "the hook saw no module of TypeScript");
+  assert.deepEqual(loaded.filter((url) => url.startsWith(`${pathToFileURL(s.at("app")).href}/`)), []);
 });

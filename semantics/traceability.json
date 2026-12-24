@@ -43,20 +43,24 @@
           "test": "finds a file that changed, disappeared or was linked elsewhere during the run"
         },
         {
-          "file": "tests/backend/typescript-api.test.ts",
-          "test": "symbols tell two variables with the same name apart"
-        },
-        {
-          "file": "tests/backend/typescript-api.test.ts",
-          "test": "imports and path mappings resolve"
-        },
-        {
           "file": "tests/unit/verify.test.ts",
           "test": "a source file that changes after the first target gives SOURCE_CHANGED"
         },
         {
           "file": "tests/unit/cli.test.ts",
           "test": "verify leaves every file of the project as it was, runs none of it, and takes the inputs of --witnesses"
+        },
+        {
+          "file": "tests/unit/lower.test.ts",
+          "test": "variables are numbered in source order, and shadowed names stay separate"
+        },
+        {
+          "file": "tests/unit/lower.test.ts",
+          "test": "{ value } means the variable of its block, also when a field has the same name"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a monorepo verified from its root may use a sibling through a link"
         }
       ]
     },
@@ -386,6 +390,10 @@
         {
           "file": "tests/replay/reproduce.test.ts",
           "test": "a match needs the saved witness file, or a witness that Silicon found"
+        },
+        {
+          "file": "tests/unit/input.test.ts",
+          "test": "each fault of an input is named"
         }
       ]
     },
@@ -839,7 +847,8 @@
           "file": "tests/unit/receipt.test.ts",
           "test": "the assumptions about records, and those about a target without one as they were"
         }
-      ]
+      ],
+      "open": "Not built: a record of the chosen permission policy, conditional full permissions for one proof of every alias case. The receipt lists the effects and no policy; only the design states it."
     },
     {
       "id": "R-HEAP-02",
@@ -978,6 +987,22 @@
         {
           "file": "tests/unit/decision.test.ts",
           "test": "a result for another program or one that cannot be assigned is inconsistent"
+        },
+        {
+          "file": "tests/unit/decision.test.ts",
+          "test": "row 8: anything else"
+        },
+        {
+          "file": "tests/unit/decision.test.ts",
+          "test": "PROVED needs one source_division or contract_division for each division and remainder"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a source_division missing from the emitted obligations ends as TOOL_ERROR"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a contract_division missing from the emitted obligations ends as TOOL_ERROR"
         }
       ],
       "open": "Not built: node IDs; obligations for contract checks and for completeness of the closure. Not built (M4): obligations for loop invariants and call checks."
@@ -1105,9 +1130,12 @@
         {
           "file": "tests/unit/number-prelude.test.ts",
           "test": "two domains and twelve functions, each with an interpretation, and no other line"
+        },
+        {
+          "file": "tests/unit/record.test.ts",
+          "test": "tests/record.ts starts no run when the runner is not the pinned one"
         }
-      ],
-      "open": "No test shows that a trial with a stub backend cannot count as a proof gate: that the recorded gate runs use the pinned backend is checked by no test."
+      ]
     },
     {
       "id": "R-EVD-01",
@@ -1140,10 +1168,14 @@
         },
         {
           "file": "tests/unit/host-code.test.ts",
-          "test": "no file of src evaluates text as code, loads a module by require, or can download"
+          "test": "no file of src evaluates text as code, loads a module by a computed name, or starts a program by itself"
+        },
+        {
+          "file": "tests/unit/host-code.test.ts",
+          "test": "each way to run a text as code, to load another module or to start a program is found"
         }
       ],
-      "open": "Not built: the resolved contract and the invocation manifest in the bundle."
+      "open": "Not built: the resolved contract and the invocation manifest in the bundle. Not built: a redacted report. Viper-TS makes none, so nothing labels one as not independently reproducible."
     },
     {
       "id": "R-EVD-02",
@@ -1288,8 +1320,20 @@
           "test": "reproduce loads nothing of an altered TypeScript package"
         },
         {
+          "file": "tests/unit/snapshot.test.ts",
+          "test": "allows 64 MiB of saved files in total, counting every path and no library file"
+        },
+        {
           "file": "tests/unit/host-code.test.ts",
-          "test": "no file of src evaluates text as code, loads a module by require, or can download"
+          "test": "no file of src evaluates text as code, loads a module by a computed name, or starts a program by itself"
+        },
+        {
+          "file": "tests/unit/host-code.test.ts",
+          "test": "each way to run a text as code, to load another module or to start a program is found"
+        },
+        {
+          "file": "tests/unit/cli.test.ts",
+          "test": "verify loads no module of the project, also not the project's own copy of TypeScript"
         }
       ]
     },

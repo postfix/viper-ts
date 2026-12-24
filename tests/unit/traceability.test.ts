@@ -75,4 +75,7 @@ test("a link of a requirement counts only when its test ran and passed", () => {
   ];
   assert.deepEqual(unpassed(links, passed, []), [links[0], links[3]]);
   assert.deepEqual(unpassed(links, passed, ["replay container there is no network"]), [links[0], links[1], links[3]]);
+  // Two tests of a file can have one name, as in two groups.
+  const failed = [{ file: "tests/a.test.ts", test: "other group proves" }];
+  assert.deepEqual(unpassed(links, passed, [], failed), [links[0], links[2], links[3]]);
 });

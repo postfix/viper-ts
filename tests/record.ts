@@ -37,6 +37,7 @@ const { schemaVersion: _, frontend: __, ...toolchain } = toolchainUsed({ lock, t
 const totals = join(logs, "corpus-totals.json");
 const runs: Run[] = [];
 const passed: Reference[] = [];
+const failed: Reference[] = [];
 for (const command of REQUIRED_RUNS) {
   const name = command.split(" ").at(-1)!.replace(":", "-");
   const report = join(logs, `${name}.json`);
@@ -58,20 +59,21 @@ for (const command of REQUIRED_RUNS) {
     runs.push({ command, tests: 0, passed: 0, failed: 0, skipped: 0, skippedTests: [] });
     continue;
   }
-  const { passedTests, ...counts } = JSON.parse(readFileSync(report, "utf8"));
+  const { passedTests, failedTests, ...counts } = JSON.parse(readFileSync(report, "utf8"));
   if (run.status !== 0 && counts.failed === 0) throw new Error(`${command} ended with ${run.status ?? run.signal} and no failed test, see ${logs}`);
   runs.push({ command, ...counts });
   passed.push(...passedTests);
+  failed.push(...failedTests);
   console.log(`${counts.tests} tests, ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped`);
 }
 
 const after = inputs();
 if (testedHash(after.files, after.cases) !== tested) throw new Error("the content changed during the runs");
 const skippedTests = runs.flatMap((run) => run.skippedTests);
-const missing = unpassed(traced, passed, skippedTests);
+const missing = unpassed(traced, passed, skippedTests, failed);
 if (missing.length > 0) {
   const names = missing.map(({ file, test }) => `${file}: ${test}`).join("\n");
-  throw new Error(`these tests of semantics/traceability.json did not pass or were skipped:\n${names}`);
+  throw new Error(`these tests of semantics/traceability.json did not pass, failed or were skipped:\n${names}`);
 }
 const { cases, byMark, byStatus, byOrigin, allowed } = JSON.parse(readFileSync(totals, "utf8"));
 after.qualification.evidence = {

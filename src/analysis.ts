@@ -3,7 +3,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
 import { runRunner } from "./backend/runner.ts";
-import { decide, readMainProof, statusOf, type BodyAccess, type Decision, type ProgramRun } from "./decision.ts";
+import { decide, readMainProof, statusOf, type BodyAccess, type Division, type Decision, type ProgramRun } from "./decision.ts";
 import {
   assumptionsOf, explainObligation, explainTarget, obligationsFile, searchNote,
   type Claim, type Diagnostic, type ReasonCode, type Replay, type SourcePosition, type TargetResult,
@@ -21,7 +21,7 @@ import { checkEffects } from "./frontend/effects.ts";
 import { checkFunction } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
 import { structureOf } from "./json.ts";
-import type { Expression, Statement } from "./lower/ir.ts";
+import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
 import { emitPrecondition, emitProgram, modelParameters, ProgramLimitError, type Program } from "./silver/emit.ts";
 import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
@@ -278,6 +278,39 @@ export function accessesOf(body: readonly Statement[]): BodyAccess[] {
   return body.flatMap(accessesOfStatement);
 }
 
+// The bigint divisions and remainders, which throw on a zero divisor; dividing numbers never does. Not by the
+// emitter's own test, so that a fault there does not hide a missing obligation.
+function dividing(e: Expression, clauseId?: string): Division[] {
+  const all = (...operands: Expression[]) => operands.flatMap((operand) => dividing(operand, clauseId));
+  switch (e.kind) {
+    case "literal":
+    case "variable":
+    case "field": return [];
+    case "unary": return all(e.operand);
+    case "binary": {
+      const inside = all(e.left, e.right);
+      if (e.type !== "bigint" || (e.operator !== "/" && e.operator !== "%")) return inside;
+      const found = clauseId === undefined ? { kind: "source_division" as const } : { kind: "contract_division" as const, clauseId };
+      return [...inside, { ...found, sourceSpan: e.span }];
+    }
+    case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
+    case "allocate": return all(...e.fields.map(({ value }) => value));
+  }
+}
+
+function divisionsOfStatement(s: Statement): Division[] {
+  switch (s.kind) {
+    case "assign":
+    case "return":
+    case "write": return dividing(s.value);
+    case "if": return [...dividing(s.condition), ...[...s.thenBody, ...s.elseBody].flatMap(divisionsOfStatement)];
+  }
+}
+
+export function divisionsOf({ requires, ensures, body }: Pick<FunctionIr, "requires" | "ensures" | "body">): Division[] {
+  return [...[...requires, ...ensures].flatMap(({ id, expression }) => dividing(expression, id)), ...body.flatMap(divisionsOfStatement)];
+}
+
 async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler, contractDigest, held, later, unparsed }: TargetRun): Promise<TargetResult> {
   const { file, symbol } = contract;
   let found: ProjectTarget;
@@ -416,6 +449,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     obligations,
     // From the lowered body itself, before the temporaries and the program that makes the obligations.
     accesses: accessesOf(ir.body),
+    divisions: divisionsOf(ir),
     postconditions: contract.ensures.map(({ id }) => id),
     effects: claimEffects,
     rules: used,

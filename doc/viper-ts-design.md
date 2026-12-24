@@ -119,7 +119,10 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 | R-SEC-03: confinement of the compiler, harness and emitted code, with a report of it | Only the replay container confines code, and `check-env` reports what it observed there. The receipt has the field `confinement`, which no run fills; `absent` says so. |
 | R-SEM-05, R-VIP-02: origin for every statement, obligations for contract checks and completeness | Only the obligations of the proof are mapped, each with its origin and source hash. The program has no node IDs, so `nodeId` is absent. |
 | §5: separate capability IDs for token, operand representation, typing and effect combinations | Each rule is one token with its operand types. The capabilities are the four of §2: `scalar.bool`, `scalar.bigint`, `scalar.number` and `heap.record`. |
-| R-EVD-01: resolved contract and invocation manifest in the bundle | The bundle has the original contracts and the options. The assumptions are in the receipt. |
+| R-EVD-01: resolved contract and invocation manifest in the bundle; a redacted report is labelled as not independently reproducible | The bundle has the original contracts and the options. The assumptions are in the receipt. Viper-TS makes no redacted report. |
+| R-HEAP-01: the chosen permission policy is recorded | The receipt lists the effects of a target. It has no line for the policy, which only this document states. |
+| R-SRC-04, R-CON-01, R-CON-03, R-SEM-06, R-SEM-07: calls, loops and invariants (M4) | They are refused. So no call closure is verified, no call-site admission is proven, no invariant has proof obligations and no loop is proved. |
+| R-SEM-03: `===` on strings and tagged values | Both types are refused. |
 | §8: `UNSUPPORTED` lists exact diagnostic spans | A refused option and a closed capability have one. A refused option has it only when the search finds the place for certain: in the configuration file, or in a base that `extends` reaches by relative or absolute paths. `span` is `null` when `invariants` are not empty, when a referenced project, the kind of the target's file or a `package.json` refuses a target, and for the compiler's version and the platform. It is also `null` for a refused option when the search reaches an `extends` entry that is a package name, has a backslash or is not a string, when a file that it reads is not one JSON object (such as an array at its root, or JSON text with a `.ts` name, which the search parses as TypeScript) or writes `compilerOptions` or `extends` twice, when the value at the place is not the refused one, and when the search fails, such as on a number on which the compiler crashes. The message states the cause. |
 | §8: `INCONCLUSIVE` when the solver answers "unknown" | `NOT_PROVED`. Silicon's result does not separate this case from a false assertion. |
 | §11: at least 5 independently sourced real-world functions in the pilot corpus | None. |
@@ -242,7 +245,7 @@ Each target gets its own status. Checks that fail before a proof starts give `UN
 | 4 | An obligation was rejected | `NOT_PROVED` |
 | 5 | The main proof ran out of time or memory | `INCONCLUSIVE` |
 | 6 | No input that satisfies the preconditions is known | `INCONCLUSIVE` |
-| 7 | Every obligation belongs to a checked method, the runner reported success, and every rule used is in `semantics/rules.json` | `PROVED` |
+| 7 | Every obligation belongs to a checked method; there is one for each `ensures` clause, for each effect, for each field read and write and for each `bigint` division and remainder of the body and the clauses; the runner reported success, and every rule used is in `semantics/rules.json` | `PROVED` |
 | 8 | Anything else | `TOOL_ERROR` |
 
 *   Success is read from the runner's JSON result. An exit code or log text is not enough.
