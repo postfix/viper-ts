@@ -171,7 +171,7 @@ test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t)
       edit(folder, (r) => {
         r.inputs.contractDigest = sha(contracts);
         r.targets[0].obligations = obligations;
-      }, { "contracts.json": contracts, "targets/0/obligations.json": obligationsFile(obligations) });
+      }, { "contracts.json": contracts, "targets/0/obligations.json": obligationsFile(obligations).toString() });
     }, { result: "match", differences: [] }],
   ];
   for (const [name, change, expected] of cases) {
