@@ -1,10 +1,18 @@
 // Opens a project with the compiler under the memory limit of the argument, in bytes, and prints how it ended.
-// Alone in its cgroup, where the memory controller can be turned on.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+// Alone in its cgroup, where the memory controller can be turned on. With "cgroup-only" as second argument,
+// /proc reads as that of another PID namespace.
+import fs, { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openProject } from "../../../src/frontend/project.ts";
 
+if (process.argv[3] === "cgroup-only") {
+  const read = fs.readFileSync;
+  fs.readFileSync = ((path: string, encoding: "utf8") =>
+    path === "/proc/self/status" ? "" : read(path, encoding)) as typeof fs.readFileSync;
+  syncBuiltinESMExports();
+}
 const folder = mkdtempSync(join(tmpdir(), "viper-ts-memory-"));
 writeFileSync(join(folder, "tsconfig.json"), "{}");
 writeFileSync(join(folder, "abs.ts"), "export const one = 1n;\n");

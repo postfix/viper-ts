@@ -45,6 +45,9 @@ function start(): number {
 }
 
 const pid = start();
+// Without the ID of a child, such as when the process between ends early, there is no tree. A test that
+// signals what it reads must not read 0.
+if (!(Number.isInteger(pid) && pid > 1)) throw new Error(`no child: ${pid}`);
 // Any process may move processes of its user between the groups that the user owns.
 const group = () => join("/sys/fs/cgroup", /^0::(.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))![1]!);
 const above = (own: string, id: number) => writeFileSync(join(dirname(own), "cgroup.procs"), String(id));

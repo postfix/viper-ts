@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { fileListDigest, sha256 } from "./hash.ts";
 import { JsonInputError, loadSchema, parseJson } from "./json.ts";
+import { canStopPrograms } from "./cgroup.ts";
 import { run, type HostEnvironment } from "./process.ts";
 import { portableMessage } from "./terminal.ts";
 
@@ -453,7 +454,7 @@ export type CheckEnvReport =
       replayDetail?: string;
       tools: Omit<ToolState, "path">[];
     }
-  | { ready: false; reasonCode: ToolReasonCode | "INTERNAL_ERROR" };
+  | { ready: false; reasonCode: ToolReasonCode | "PROC_NOT_OWN_PID_NAMESPACE" | "INTERNAL_ERROR" };
 
 export function checkPlatform(platform = `${process.platform}-${process.arch}`): void {
   if (platform !== "linux-x64") throw new ToolError("UNSUPPORTED_PLATFORM", `${platform} is not linux-x64`);
@@ -484,6 +485,8 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
     checkPlatform(options.platform);
     const lock = loadLockFile(options.lockPath);
     const config = loadHostConfig(options.configPath ?? hostConfigPath(options.host));
+    // Where no program could be stopped, verify starts none, so nothing is probed. Exit code 3.
+    if (!canStopPrograms()) return { exitCode: 3, report: { ready: false, reasonCode: "PROC_NOT_OWN_PID_NAMESPACE" } };
     const tools = await checkTools(lock, config, options.installed);
     const { engine, reason, detail } = await checkReplay(config, lock.replayImage, options);
     const ready = tools.every((tool) => tool.state === "ok");

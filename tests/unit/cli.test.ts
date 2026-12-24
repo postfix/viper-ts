@@ -68,6 +68,12 @@ function program(f: ReturnType<typeof folder>, files: Record<string, string> = {
   return f.at("program");
 }
 
+// Never 0, which an empty file gives: it names the group of this process.
+function killOne(text: string): void {
+  const pid = Number(text);
+  if (Number.isInteger(pid) && pid > 1) process.kill(pid, "SIGKILL");
+}
+
 function start(args: string[], env: Record<string, string>, root = REPOSITORY, cwd?: string, nodeArgs: string[] = []) {
   const child = spawn(process.execPath, [...nodeArgs, join(root, "src/cli.ts"), ...args], {
     cwd,
@@ -211,7 +217,7 @@ test("SIGTERM during a check gives exit code 143, no output, and leaves nothing"
   let seen = "";
   t.after(() => {
     try {
-      process.kill(Number(readFileSync(seen, "utf8").split("\n")[0]), "SIGKILL");
+      killOne(readFileSync(seen, "utf8").split("\n")[0]!);
     } catch {
       // It was stopped, as the test expects.
     }
@@ -271,7 +277,7 @@ test("SIGTERM during the test run removes the container and every folder", LIMIT
   let started = "";
   t.after(() => {
     try {
-      process.kill(Number(readFileSync(started, "utf8")), "SIGKILL");
+      killOne(readFileSync(started, "utf8"));
     } catch {
       // It was stopped, as the test expects.
     }
