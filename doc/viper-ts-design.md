@@ -426,7 +426,7 @@ Alternatives A to H were rejected by the author during drafting on 2026-12-22. T
 
 ### Scope
 
-This plan covers M0 (tools and evidence) and M1 (`boolean` and `bigint` functions from source to receipt). The design of M2 is `doc/viper-ts-m2-design.md`; it changes some rules below. M3 to M6 each need their own design (author decision, 2026-12-22).
+This plan covers M0 (tools and evidence) and M1 (`boolean` and `bigint` functions from source to receipt). The design of M2 is `doc/viper-ts-m2-design.md`; it changes some rules below. The design of M3 is `doc/viper-ts-m3-design.md`. M4 to M6 each need their own design (author decision, 2026-12-22).
 
 **M1 accepts** function declarations, with or without `export`, with `boolean` and `bigint` parameters and results; `const` and `let` with an initial value for each variable, also several in one statement; assignment as a statement; blocks; `if`/`else`; `return` with a value, including early return; expressions in parentheses; the conditional operator; `!`, `&&`, `||`; unary `-`; `+`, `-`, `*`, `/`, `%`; `<`, `<=`, `>`, `>=`, `===`, `!==`; and `bigint` and `boolean` literals.
 
