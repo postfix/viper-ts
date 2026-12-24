@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 2,
+  "frontend": "0.2.0",
+  "parser": {
+    "version": "7.1.2",
+    "sha256": "4a0494bd947d6e2c87d564f6f05697009e61a824eaef29b5150665264139a854"
+  },
+  "compiler": {
+    "version": "7.1.2",
+    "sha256": "4a0494bd947d6e2c87d564f6f05697009e61a824eaef29b5150665264139a854"
+  },
+  "node": {
+    "version": "24.24.0",
+    "sha256": "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f"
+  },
+  "jvm": {
+    "version": "21.0.13.1+2",
+    "sha256": "63ef2b703cf0773f72621921ca3c6a1f3d8744a1d072558235adcfaa66f61fa8"
+  },
+  "runner": {
+    "version": "0.1.0",
+    "sha256": "523573dd6df06f59a590700213f39e2db82324b733651c10ad9ed86551378081"
+  },
+  "z3": {
+    "version": "4.13.3",
+    "sha256": "4c13bd5b2526453ba7f88ffd852bbaec80a8132638cbe60ed3463dbc98952711"
+  },
+  "silicon": "0ca1f3f262b8501cd31179cf82f9a72108b75fc9",
+  "silver": "85bd3157864706c98dea91cb28e2d7aa566df47b",
+  "replayImage": "docker.io/library/node@sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0",
+  "containerEngine": {
+    "name": "podman",
+    "version": "5.4.2"
+  },
+  "semanticsDigest": "888e337b2ec9944b32004bf18ac9588c2caac084b33ee24cf6171f53f0928e47"
+}

@@ -1,0 +1,291 @@
+{
+  "schemaVersion": 2,
+  "requestId": "eeaf4289-e5a4-445b-9c0a-05f1787a71fd",
+  "status": "VIOLATION",
+  "reasonCode": "POSTCONDITION_VIOLATED",
+  "diagnostics": [],
+  "scope": "targets",
+  "inputs": {
+    "snapshotDigest": "88c8f14cbd01191420ab288b09ef51acf71018f8610a0cf200ea29f55b49ce5f",
+    "effectiveConfigDigest": "30ecc8faa1705632623c7d99d34f27019f2185fd1eb3c6c1311edbd741d02938",
+    "dependencyDigests": [],
+    "projectPath": ".",
+    "projectFile": "tsconfig.json",
+    "externalRoots": [],
+    "contractDigest": "7400e04d74a14e7426d254e78a0a66f2931105e8a3caffd4c6182d14890d3661"
+  },
+  "options": {
+    "timeoutMs": 600000
+  },
+  "toolchain": {
+    "frontend": "0.2.0",
+    "parser": {
+      "version": "7.1.2",
+      "sha256": "4a0494bd947d6e2c87d564f6f05697009e61a824eaef29b5150665264139a854"
+    },
+    "compiler": {
+      "version": "7.1.2",
+      "sha256": "4a0494bd947d6e2c87d564f6f05697009e61a824eaef29b5150665264139a854"
+    },
+    "node": {
+      "version": "24.24.0",
+      "sha256": "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f"
+    },
+    "jvm": {
+      "version": "21.0.13.1+2",
+      "sha256": "63ef2b703cf0773f72621921ca3c6a1f3d8744a1d072558235adcfaa66f61fa8"
+    },
+    "runner": {
+      "version": "0.1.0",
+      "sha256": "523573dd6df06f59a590700213f39e2db82324b733651c10ad9ed86551378081"
+    },
+    "z3": {
+      "version": "4.13.3",
+      "sha256": "4c13bd5b2526453ba7f88ffd852bbaec80a8132638cbe60ed3463dbc98952711"
+    },
+    "silicon": "0ca1f3f262b8501cd31179cf82f9a72108b75fc9",
+    "silver": "85bd3157864706c98dea91cb28e2d7aa566df47b",
+    "replayImage": "docker.io/library/node@sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0",
+    "containerEngine": {
+      "name": "podman",
+      "version": "5.4.2"
+    },
+    "semanticsDigest": "888e337b2ec9944b32004bf18ac9588c2caac084b33ee24cf6171f53f0928e47"
+  },
+  "targets": [
+    {
+      "target": {
+        "relativePath": "src.ts",
+        "symbol": "abs",
+        "sourceSha256": "3ffe942b51958aa55b796fb8a4c95bdee49f73d990400ead4b84c8861e449458",
+        "utf16Span": {
+          "start": 0,
+          "end": 68
+        },
+        "byteSpan": {
+          "start": 0,
+          "end": 68
+        }
+      },
+      "status": "VIOLATION",
+      "reasonCode": "POSTCONDITION_VIOLATED",
+      "diagnostics": [],
+      "claim": {
+        "kind": "functional",
+        "profile": "m2",
+        "features": [
+          "conditional",
+          "greater",
+          "less",
+          "literal-bigint",
+          "negate",
+          "return",
+          "scalar.bigint",
+          "scalar.bool"
+        ],
+        "inputDomain": [
+          {
+            "name": "x",
+            "type": "bigint"
+          }
+        ],
+        "assumptions": [
+          {
+            "id": "typed-callers",
+            "text": "every caller passes values of the declared parameter types",
+            "source": "viper-ts",
+            "origin": "verifier"
+          },
+          {
+            "id": "termination-not-proved",
+            "text": "the function is not proved to end",
+            "source": "viper-ts",
+            "origin": "verifier"
+          },
+          {
+            "id": "resource-limits-not-modeled",
+            "text": "running out of memory and the size limit of bigint in Node are not modeled",
+            "source": "viper-ts",
+            "origin": "verifier"
+          },
+          {
+            "id": "trusted-tools",
+            "text": "the Viper-TS translator and rules, with the conversion of number literals and the meaning of semantics/number.vpr, Z3's floating-point theory, Node's number arithmetic, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and, for replay, the container program are correct",
+            "source": "viper-ts",
+            "origin": "verifier"
+          },
+          {
+            "id": "domain[0]",
+            "text": "x is a value of type bigint",
+            "source": "src.ts",
+            "origin": "type-annotation"
+          }
+        ],
+        "conditionalOn": "external-callers",
+        "preconditions": [],
+        "postconditions": [
+          {
+            "id": "ensures[0]",
+            "text": "result > 0n"
+          }
+        ],
+        "effects": []
+      },
+      "obligations": [
+        {
+          "id": "postcondition:0",
+          "kind": "postcondition",
+          "clauseId": "ensures[0]",
+          "sourceSpan": {
+            "file": "contracts.json",
+            "startUtf16": 141,
+            "startByte": 141,
+            "endUtf16": 154,
+            "endByte": 154
+          },
+          "silverSpan": {
+            "startLine": 2,
+            "startColumn": 12,
+            "endLine": 2,
+            "endColumn": 24
+          },
+          "origin": "contract",
+          "sourceSha256": "7400e04d74a14e7426d254e78a0a66f2931105e8a3caffd4c6182d14890d3661",
+          "state": "REJECTED",
+          "diagnostic": "Silicon: postcondition.violated (assertion.false)",
+          "absent": {
+            "nodeId": "the Viper program carries no node IDs yet"
+          }
+        }
+      ],
+      "nonVacuity": {
+        "method": "candidate",
+        "status": "witness_found",
+        "witness": [
+          {
+            "type": "bigint",
+            "value": "0"
+          }
+        ],
+        "limitReached": false,
+        "witnessDigest": "4d673878d02fd1674ce6c94c11a1ca0658216d5c7cc713ef5ab641b8aa8bbc8a"
+      },
+      "backend": {
+        "selectedMembers": [
+          "m_abs"
+        ],
+        "observedMembers": [
+          "m_abs"
+        ],
+        "decision": "verification_failure",
+        "exitCode": 0,
+        "elapsedMs": 1595,
+        "budget": 600,
+        "logDigests": [
+          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        ],
+        "options": [
+          "--exhaleMode=1",
+          "--moreJoins=2",
+          "--numberOfParallelVerifiers=1",
+          "--numberOfErrorsToReport=0",
+          "--counterexample=variables",
+          "--z3Exe=<z3Path>",
+          "--timeout=600",
+          "--tempDirectory=<temporary folder>",
+          "--proverArgs=-memory:4096",
+          "--disableDefaultPlugins",
+          "--reportReasonUnknown",
+          "--proverConfigArgs=smt.relevancy=0"
+        ]
+      },
+      "replay": {
+        "status": "violation_found",
+        "witness": [
+          {
+            "type": "bigint",
+            "value": "0"
+          }
+        ],
+        "concreteOutcome": {
+          "returned": {
+            "type": "bigint",
+            "value": "0"
+          }
+        },
+        "clauseId": "ensures[0]",
+        "executionIdentity": {
+          "image": "docker.io/library/node@sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0",
+          "moduleSha256": "bd2ae633cbcdb3e5b9bc6bef98059db16ee09834488061220f7e48a42241ec32",
+          "harnessSha256": "d313f7ab966ea9fca194d36d5682d7638cafb753d153a36a022453bca06a9cdf"
+        },
+        "witnessDigest": "4d673878d02fd1674ce6c94c11a1ca0658216d5c7cc713ef5ab641b8aa8bbc8a"
+      }
+    }
+  ],
+  "absent": {
+    "confinement": "no confinement report is made yet, and no confinement is claimed"
+  },
+  "artifacts": [
+    {
+      "relativePath": "contracts.json",
+      "sha256": "7400e04d74a14e7426d254e78a0a66f2931105e8a3caffd4c6182d14890d3661",
+      "sizeBytes": 220,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "links.json",
+      "sha256": "c2c25833e6a35f943d9542b606d3d7bdd9be7e0053030f26c5ba456188106a51",
+      "sizeBytes": 141,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "source/src.ts.saved",
+      "sha256": "3ffe942b51958aa55b796fb8a4c95bdee49f73d990400ead4b84c8861e449458",
+      "sizeBytes": 69,
+      "mediaType": "text/plain"
+    },
+    {
+      "relativePath": "source/tsconfig.json.saved",
+      "sha256": "d26cd5fffd31c568a75cf7f07ba8a9fd412ef703576dfe76cc49deffbec6050e",
+      "sizeBytes": 129,
+      "mediaType": "text/plain"
+    },
+    {
+      "relativePath": "targets/0/log.txt",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sizeBytes": 0,
+      "mediaType": "text/plain"
+    },
+    {
+      "relativePath": "targets/0/obligations.json",
+      "sha256": "0acf58738f179b39b16654ffa1084f4bbde679ea2620553123110eb180f11943",
+      "sizeBytes": 755,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "targets/0/program.vpr",
+      "sha256": "4384a30278de70bf61ebb3c48a6463a8067ff8650bac2ad253b65e71673d6df1",
+      "sizeBytes": 224,
+      "mediaType": "text/plain"
+    },
+    {
+      "relativePath": "targets/0/replay.json",
+      "sha256": "f7c8bdd8562ba2c889f927a42261664b8c9cd3f93ff378df95a3e9e57209758f",
+      "sizeBytes": 2842,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "targets/0/runner-result.json",
+      "sha256": "480a74552d0f6a1f8da7803e4a1dab9dba8da0bdc5c5308fd26b0aa48a24d082",
+      "sizeBytes": 927,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "toolchain.json",
+      "sha256": "15314836fa230ce216e702022f59547868aea58654396db4fc2150ce1fc1ebf5",
+      "sizeBytes": 1184,
+      "mediaType": "application/json"
+    }
+  ]
+}
