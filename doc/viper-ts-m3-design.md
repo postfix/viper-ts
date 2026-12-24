@@ -572,10 +572,13 @@ Parameters, fields, effects and accesses multiply each other in the checks, the 
 | Names of those fields: for each, the UTF-16 units of the parameter's name and the field's | 262,144 | With the row above |
 | Text of the Viper program of one target | 64 MiB, the limit of one file of a bundle, which holds it. The runner has no limit of its own. | Before each part is added to the text |
 | Text of the Viper programs of one run | 256 MiB, half of all files of a bundle. They stay in memory until the bundle is written. | Before a program is kept |
+| Bytes of the targets in `receipt.json` | 48 MiB together; the file may have 64 MiB | Before the first proof of a target |
 
 The arithmetic:
 
-*   The receipt and the assumptions have one entry for each field of each record parameter, with both names. At most 4,096 entries and 262,144 units of names make a few MiB for one target, and at most a few hundred MiB for 100 targets. The bound on effects and modeled fields alone would allow 256 × 4,096 entries of up to 1,000 units each.
+*   The receipt and the assumptions have one entry for each field of each record parameter, with both names. At most 4,096 entries and 262,144 units of names make several MiB for one target: one that reads a record of 4,096 fields has 4.9 MiB. The bound on effects and modeled fields alone would allow 256 × 4,096 entries of up to 1,000 units each.
+*   100 such targets would not fit `receipt.json`, and a run without a receipt loses every result. So before the first proof of a target, `verify` adds up the bytes that the finished targets have in the receipt, those that the claim and the obligations of this one will have, and an upper bound of the rest: the members that ran, two witnesses, and the heap, accesses and returned value of a replay, all of the shape that `inputDomain` gives. Over 48 MiB, the target ends and the next one is judged in the same way. The other 16 MiB are for what the run has beside its targets; a project with a very long list of source files can still exceed them.
+*   `replay.json` is written without spaces when it would be longer than 64 MiB with them, so that what a container prints for one target does not end the run. `contracts.json` and `witnesses.json` have 1 MiB at most, and `links.json` depends on the project only.
 *   One field list is kept for each record type and not one for each parameter, and each record type is looked at once. The work of the checks then grows with the declarations, not with their number times that of the fields.
 *   The check of an access names every record parameter and every root of its field, at most 256 of each. A function of 262,144 units can hold about 40,000 accesses, so the text can still reach gigabytes, which is why the program is counted while it is written.
 *   The permissions of one field are at most 256 lines of at most 256 comparisons.

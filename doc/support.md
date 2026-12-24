@@ -310,6 +310,7 @@ Only the proof time is a setting.
 | Fields of all record parameters of one function together | 4,096, with 262,144 UTF-16 units of parameter and field names | `UNSUPPORTED_SYNTAX` |
 | Viper program of one target | 64 MiB | `UNSUPPORTED_SYNTAX` |
 | Viper programs of one run | 256 MiB together | `UNSUPPORTED_SYNTAX` for each further target |
+| Targets in `receipt.json` | 48 MiB together, judged before the proof of each target with an upper estimate of what it adds | `UNSUPPORTED_SYNTAX` for each further target that does not fit |
 | Records that share a field, proved in the default time | up to 8 with one written, up to 4 that are all written. Larger ones are still tried. | `INCONCLUSIVE` / `TIMEOUT` |
 | All replay inputs of one target | 8 MiB | The rest are not run |
 | Inputs that are generated | first 1,000 combinations | The search ends |
@@ -342,7 +343,8 @@ Removing files from a bundle makes `reproduce` refuse it.
 - **A long chain of `&&`, `||` or `?:` with a `bigint` division on a side that may not be read** can run out of time, because each is an `if` in the proof. In a trial with the precondition `x >= 0n`, statements `r = r && (x + 1n) / (x + 1n) === 1n;`, `r = r && (x + 2n) / (x + 2n) === 1n;` and so on, each with the next number, stood in a row: 400 of them were proved in the default time and 900 were not. A longer `--timeout-ms` proved the 900, in 104 seconds in one run on a shared computer.
 - **Multiplication or division of two `bigint` variables** can run out of time even for a true contract. One contract with `x / result` did.
 - **Monorepo packages** that link to a sibling package cannot be checked from their own folder: the run ends with `TYPE_ERROR` or `INVALID_PROJECT`. Give `--project` a `tsconfig.json` in the root folder of the monorepo, whose own `include` contains the target, for example `"include": ["packages/*/src"]`; the paths in the contract file are then relative to the root. A root file with `"files": []` and only `references` does not work: the result is `TARGET_NOT_FOUND`.
-- **A very large contract file with extreme targets** can end with `EVIDENCE_WRITE_FAILED` and no receipt. Use smaller contract files.
+- **Many targets near the limits of one target** do not fit one receipt: about 9 targets that each read a record of 4,096 fields do, and each further one ends with `UNSUPPORTED_SYNTAX` before its proof. Use several contract files.
+- **A very large project** can end with `EVIDENCE_WRITE_FAILED` and no receipt, when its list of source files or of links is longer than the limit of a file of a bundle allows.
 - **The runner JAR is not published.** You build it yourself, as [doc/toolchain.md](toolchain.md) describes. The build must give the SHA-256 in `toolchain.lock.json`. A mismatch is an error, not a reason to edit the lock file.
 - **Records that may be one object make proofs slow.** Up to 8 records of which one is written, 4 records that are all written, and 80 writes through one record worked in the default time.
 - **Expect timeouts** from 5 records that all write the same field, about 10 writes in turn through three records, and 32 fields with 4 records.

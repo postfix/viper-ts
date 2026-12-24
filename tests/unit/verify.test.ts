@@ -1185,3 +1185,54 @@ test("the programs of one run are kept in memory up to a limit, and the targets 
     [["PROVED", null], ["UNSUPPORTED", "UNSUPPORTED_SYNTAX"]]);
   assert.match(receipt!.targets[1]!.diagnostics[0]!.message, /programs of one run/);
 });
+
+// M3 design "Limits of one target": receipt.json is a file of at most 64 MiB, and no target loses its result
+// because of the size of the others.
+test("targets that together would give too long a receipt end one by one, and the others keep their results", LIMIT, async (t) => {
+  const fields = Array.from({ length: 4096 }, (_, i) => `f${i}`);
+  const names = Array.from({ length: 14 }, (_, i) => `f${i}`);
+  const source = `interface C { ${fields.map((f) => `${f}: bigint`).join("; ")} }\n` + names.map((name) =>
+    `export function ${name}(a: C): bigint { let n = 0n; ${fields.map((f) => `n = a.${f};`).join("")} return n; }\n`).join("");
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: names.map((symbol) => ({ symbol, ensures: [] })) });
+  const { receipt } = await run(s.options);
+  assert.ok(receipt, "no receipt");
+  const reasons = receipt.targets.map((one) => one.reasonCode);
+  const kept = reasons.indexOf("UNSUPPORTED_SYNTAX");
+  assert.ok(kept >= 8, `${kept} targets kept`);
+  assert.deepEqual(reasons, names.map((_, i) => (i < kept ? reasons[0] : "UNSUPPORTED_SYNTAX")));
+  assert.match(receipt.targets[kept]!.diagnostics[0]!.message, /receipt of one run would be longer than 50331648 bytes/);
+});
+
+// The estimate before the proof is never below what the target then has in the receipt.
+for (const [what, errors] of [["proved", false], ["rejected", true]] as const) {
+  test(`a target whose ${what} result does not fit the receipt of one run ends before its proof`, LIMIT, async (t) => {
+    const source = "interface C { value: bigint }\nexport function f(a: C, b: C, n: bigint): bigint { a.value = n; return b.value / a.value; }\n";
+    const targets = [{ symbol: "f", ensures: ["result === 1n"], effects: ["a", "b"].map((root) => ({ root, field: "value", mode: "write" })) }];
+    const s = setup(t, { files: { "src/abs.ts": source }, targets });
+    let proofs = 0;
+    const runner = standIn((program) => {
+      proofs++;
+      return errors && !program.includes("assert false") ? { outcome: "timeout" } : {};
+    });
+    const { receipt } = await run({ ...s.options, runner });
+    const length = Buffer.byteLength(JSON.stringify({ targets: receipt!.targets }, null, 2));
+    proofs = 0;
+    const small = await run({ ...s.options, runner, out: s.at("out/small"), maxRunReceiptBytes: length });
+    assert.deepEqual([small.receipt!.targets[0]!.reasonCode, proofs], ["UNSUPPORTED_SYNTAX", 0]);
+  });
+}
+
+// replay.json is a file of a bundle too. A container can print enough to make its indented text too long, and
+// that would end the whole run without a receipt.
+test("a replay record whose indented text is over the file limit is written without spaces", LIMIT, async (t) => {
+  const s = setup(t);
+  const runner = standIn((program) => (program.includes("assert false") ? {} : { outcome: "timeout" }));
+  const replay = async () => ({
+    replay: { status: "unavailable" as const },
+    record: { runs: Array<number>(10_000_000).fill(1) } as never,
+  });
+  const { receipt, bundle } = await run({ ...s.options, runner, replay });
+  assert.ok(receipt, "no receipt");
+  assert.equal(receipt.targets[0]!.reasonCode, "TIMEOUT");
+  assert.equal(bundle!.files.get("targets/0/replay.json")!.length, 20_000_011);
+});

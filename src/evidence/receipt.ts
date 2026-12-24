@@ -305,7 +305,7 @@ function digested<T extends NonVacuity | Replay>({ witnessDigest: _, ...part }: 
   return (part.witness ? { ...part, witnessDigest: witnessDigest(part.witness) } : part) as T;
 }
 
-function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"]): TargetResult {
+export function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"] = "targets"): TargetResult {
   const target: TargetResult = {
     ...given,
     ...(given.obligations && { obligations: given.obligations.map(explainObligation) }),

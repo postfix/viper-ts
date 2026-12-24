@@ -51,6 +51,8 @@ export interface VerifyOptions {
   openCapabilities?: ReadonlySet<CapabilityId>;
   /** The bytes of the Viper programs that one run may keep. Only for tests. */
   maxRunProgramBytes?: number;
+  /** The bytes that the targets may have in receipt.json together. Only for tests. */
+  maxRunReceiptBytes?: number;
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
   replay?: typeof replayTarget;
   parse?: typeof parseClauses;

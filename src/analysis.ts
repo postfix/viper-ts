@@ -5,9 +5,10 @@ import { basename, join, relative, resolve } from "node:path";
 import { runRunner } from "./backend/runner.ts";
 import { decide, readMainProof, statusOf, type BodyAccess, type Decision, type ProgramRun } from "./decision.ts";
 import {
-  assumptionsOf, obligationsFile,
+  assumptionsOf, explainObligation, explainTarget, obligationsFile,
   type Claim, type Diagnostic, type ReasonCode, type Replay, type SourcePosition, type TargetResult,
 } from "./evidence/receipt.ts";
+import { MAX_FILE_BYTES } from "./evidence/bundle.ts";
 import { replayTarget } from "./evidence/replay.ts";
 import type { Input } from "./evidence/input.ts";
 import { checkWitnesses, findInput, readWitnesses } from "./evidence/witness.ts";
@@ -28,6 +29,52 @@ import { bareTarget, json, projectRootOf, type Container, type Gathered, type To
 const MAX_INPUT_BYTES = 1 << 20;
 // The programs of all targets are kept in memory until the bundle is written (M3 design "Limits of one target").
 const MAX_RUN_PROGRAM_BYTES = 256 * 1024 * 1024;
+// What the targets have in receipt.json together. It is a file of a bundle, at most 64 MiB, and the other 16 MiB
+// are for what the run has beside its targets, such as the list of the source files.
+const MAX_RUN_RECEIPT_BYTES = 48 * 1024 * 1024;
+
+// A replay record is indented as the other files are, unless the file of the bundle would then be too long: what
+// a container prints can grow by a factor of three with the spaces.
+function recordBytes(record: unknown): Buffer {
+  const indented = json(record);
+  return indented.length <= MAX_FILE_BYTES ? indented : Buffer.from(`${JSON.stringify(record)}\n`);
+}
+
+// As many bytes as receipt.json has for this in its list of targets.
+const receiptBytes = (target: object) => Buffer.byteLength(JSON.stringify({ targets: [target] }, null, 2));
+
+// Design "Inputs": an input has at most 128 KiB of values, and so have a returned value and a final heap.
+const MAX_VALUE_TEXT = 128 * 1024;
+// More than any number or boolean, and than a bigint of an input that is not counted apart.
+const SHORT_VALUE = 32;
+// The status, the reason, the diagnostics, the digests and the options of the runner.
+const OTHER_BYTES = 64 * 1024;
+
+// An upper bound of what the proofs of a target can add to the receipt: the members that ran, two witnesses,
+// and the final heap, accesses and returned value of a replay. The claim gives the shape of all of them.
+function resultBytes(domain: Claim["inputDomain"], members: readonly string[]): number {
+  let values = 0;
+  let bigint = false;
+  const value = (type: string) => {
+    values++;
+    bigint ||= type === "bigint";
+    return { type, value: "" };
+  };
+  const given = domain.map((parameter, i) => (parameter.type === "record" ? { type: "record", ref: `o${i}` } : value(parameter.type)));
+  const objects = domain.flatMap((parameter, i) => (parameter.type === "record"
+    ? [{ id: `o${i}`, fields: Object.fromEntries(parameter.fields.map(({ name, type }) => [name, value(type)])) }] : []));
+  const accesses = objects.flatMap(({ id, fields }) => Object.keys(fields)
+    .flatMap((field) => ["read", "write"].map((operation) => ({ operation, object: id, field }))));
+  const witness = { arguments: given, objects };
+  const shape = receiptBytes({
+    backend: { selectedMembers: members, observedMembers: members },
+    nonVacuity: { witness },
+    replay: { witness, concreteOutcome: { heap: objects, accesses } },
+  });
+  const long = bigint ? MAX_VALUE_TEXT : 0;
+  // Two witnesses, a heap and a returned value.
+  return shape + 3 * (values * SHORT_VALUE + long) + long + OTHER_BYTES;
+}
 
 // A reason that this file finds itself.
 class Refusal extends Error {
@@ -62,6 +109,8 @@ export async function analyse(
   { lock, tools, container, externalRoots }: { lock: LockFile; tools: Tools; container: Container; externalRoots: readonly string[] },
 ): Promise<void> {
   const { files, targets } = gathered;
+  // Of the targets that have finished.
+  let held = 0;
   const root = projectRootOf(options.projectFile);
   const contractBytes = readInput(options.contracts, root, "INVALID_CONTRACT");
   files.set("contracts.json", contractBytes);
@@ -96,7 +145,8 @@ export async function analyse(
     };
     for (const [index, contract] of contracts.entries()) {
       const userInputs = witnesses[index]!;
-      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, entry: targets[index]!, userInputs, container, parse, compiler, contractDigest: gathered.contractDigest });
+      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, entry: targets[index]!, userInputs, container, parse, compiler, contractDigest: gathered.contractDigest, held });
+      held += receiptBytes(explainTarget(targets[index]!));
     }
     // After the last target, so that a change during any of them is seen.
     project.snapshot.verifyUnchanged();
@@ -128,6 +178,8 @@ interface TargetRun {
   compiler: string;
   // Of contracts.json, where the clauses of the obligations are.
   contractDigest: string;
+  // The bytes that the targets before this one have in receipt.json.
+  held: number;
 }
 
 // The reasons of openProject().target() that end only their target.
@@ -179,7 +231,7 @@ export function accessesOf(body: readonly Statement[]): BodyAccess[] {
   return body.flatMap(accessesOfStatement);
 }
 
-async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler, contractDigest }: TargetRun): Promise<TargetResult> {
+async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler, contractDigest, held }: TargetRun): Promise<TargetResult> {
   const { file, symbol } = contract;
   let found: ProjectTarget;
   try {
@@ -237,9 +289,9 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     if (!(error instanceof ProgramLimitError)) throw error;
     return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: error.message, span: null }]);
   }
-  const held = [...files].reduce((sum, [name, bytes]) => sum + (name.endsWith(".vpr") ? bytes.length : 0), 0);
+  const programs = [...files].reduce((sum, [name, bytes]) => sum + (name.endsWith(".vpr") ? bytes.length : 0), 0);
   const budget = options.maxRunProgramBytes ?? MAX_RUN_PROGRAM_BYTES;
-  if (held + program.text.length > budget) {
+  if (programs + program.text.length > budget) {
     return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `the Viper programs of one run would be longer than ${budget} bytes together`, span: null }]);
   }
   const method = program.members.at(-1)!;
@@ -261,6 +313,14 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     postconditions: texts(contract.ensures),
     effects: claimEffects,
   };
+
+  // What the receipt will hold of the target, with each obligation at its longest. Before the first proof, so
+  // that a target that does not fit costs none and the targets before it keep their results.
+  const receiptLimit = options.maxRunReceiptBytes ?? MAX_RUN_RECEIPT_BYTES;
+  const unjudged = obligations.map((obligation) => explainObligation({ ...obligation, state: "UNSUPPORTED", diagnostic: "x".repeat(256) }));
+  if (held + receiptBytes({ target, claim, obligations: unjudged }) + resultBytes(claim.inputDomain, program.members) > receiptLimit) {
+    return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `the receipt of one run would be longer than ${receiptLimit} bytes`, span: null }]);
+  }
 
   const folder = join(work, String(index));
   await mkdir(folder);
@@ -332,7 +392,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
       ...("run" in available ? { run: available.run } : BROKEN.has(available.reason) && { broken: true }),
     });
     replay = report.replay;
-    if (report.record) save("replay.json", json(report.record));
+    if (report.record) save("replay.json", recordBytes(report.record));
     if (report.problem !== undefined) {
       const why = "reason" in available ? ` (${[available.reason, available.detail].filter(Boolean).join(": ")})` : "";
       // A failed container program is the reason of the target, so its text is that of the decision.
