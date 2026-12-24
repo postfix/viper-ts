@@ -166,7 +166,7 @@ export const ASSUMPTIONS: readonly Assumption[] = [
   ["typed-callers", "every caller passes values of the declared parameter types"],
   ["termination-not-proved", "the function is not proved to end"],
   ["resource-limits-not-modeled", "running out of memory and the size limit of bigint in Node are not modeled"],
-  ["trusted-tools", "the Viper-TS translator and rules, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and, for replay, the container program are correct"],
+  ["trusted-tools", "the Viper-TS translator and rules, with the conversion of number literals and the meaning of semantics/number.vpr, Z3's floating-point theory, Node's number arithmetic, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and, for replay, the container program are correct"],
 ].map(([id, text]) => ({ id: id!, text: text!, source: "viper-ts", origin: "verifier" }));
 
 // Everything that the claim of a target takes for granted.
@@ -190,12 +190,19 @@ const OBLIGATION_FIELDS: Record<string, Reason<Obligation>> = {
   nodeId: () => "the Viper program carries no node IDs yet",
 };
 
-const notLocated: Reason<TargetResult> = ({ reasonCode }) => `the function was not located: ${reasonCode}`;
-const noProgram: Reason<TargetResult> = ({ reasonCode }) => `no Viper program was written: the target ended with ${reasonCode} before one`;
-const noProof: Reason<TargetResult> = ({ reasonCode }) => `no main proof ran: the target ended with ${reasonCode} before it`;
+// With scope run, the status and reason of each target are those of the run. Its own are gone, so nothing is
+// said about how it ended: a program can have been written and a proof can have run.
+const hidden = (reasonCode: ReasonCode | null) =>
+  `not recorded: the run ended with ${reasonCode}, which replaces the target's own result`;
+type TargetReason = (target: TargetResult, scope: Receipt["scope"]) => string;
+const ownReason = (text: (reasonCode: ReasonCode | null) => string): TargetReason =>
+  ({ reasonCode }, scope) => (scope === "run" ? hidden(reasonCode) : text(reasonCode));
+const notLocated = ownReason((code) => `the function was not located: ${code}`);
+const noProgram = ownReason((code) => `no Viper program was written: the target ended with ${code} before one`);
+const noProof = ownReason((code) => `no main proof ran: the target ended with ${code} before it`);
 const noViolation: Reason<TargetResult> = ({ replay }) => `no violation to report: replay is ${replay!.status}`;
 
-const TARGET_FIELDS: Record<string, Reason<TargetResult>> = {
+const TARGET_FIELDS: Record<string, TargetReason> = {
   "target.sourceSha256": notLocated,
   "target.utf16Span": notLocated,
   "target.byteSpan": notLocated,
@@ -210,24 +217,26 @@ const TARGET_FIELDS: Record<string, Reason<TargetResult>> = {
 };
 
 const notRecorded: Reason<Explained> = ({ reasonCode }) => `not recorded: the run ended with ${reasonCode} first`;
+// A tool that was reached and is wrong is left out too.
+const notAccepted: Reason<Explained> = ({ reasonCode }) =>
+  `not recorded: it is missing, does not match the lock file, or was not reached before the run ended with ${reasonCode}`;
 const RUN_FIELDS: Record<string, Reason<Explained>> = {
   confinement: () => "no confinement report is made yet, and no confinement is claimed",
-  ...Object.fromEntries([
-    ...["snapshotDigest", "contractDigest", "effectiveConfigDigest", "dependencyDigests", "externalRoots"].map((name) => `inputs.${name}`),
-    ...["parser", "compiler", "node", "jvm", "runner", "z3", "silicon", "silver", "replayImage", "semanticsDigest"]
-      .map((name) => `toolchain.${name}`),
-  ].map((path) => [path, notRecorded])),
+  ...Object.fromEntries(["snapshotDigest", "contractDigest", "effectiveConfigDigest", "dependencyDigests", "externalRoots"]
+    .map((name) => [`inputs.${name}`, notRecorded])),
+  ...Object.fromEntries(["parser", "compiler", "node", "jvm", "runner", "z3", "silicon", "silver", "replayImage", "semanticsDigest"]
+    .map((name) => [`toolchain.${name}`, notAccepted])),
   "toolchain.containerEngine": () => "no container engine was recorded: none is configured, it did not answer, or the run ended first",
 };
 
 // The reasons for the fields that the value lacks. A field of an absent part needs none of its own.
-function absentOf<T>(value: T, fields: Record<string, Reason<T>>): Absent {
+function absentOf<T>(value: T, fields: Record<string, (value: T, scope: Receipt["scope"]) => string>, scope: Receipt["scope"] = "targets"): Absent {
   const found: Absent = {};
   for (const [path, reason] of Object.entries(fields)) {
     const keys = path.split(".");
     const last = keys.pop()!;
     const parent = keys.reduce<any>((part, key) => part?.[key], value);
-    if (parent !== undefined && parent[last] === undefined) found[path] = reason(value);
+    if (parent !== undefined && parent[last] === undefined) found[path] = reason(value, scope);
   }
   return found;
 }
@@ -242,23 +251,23 @@ function digested<T extends NonVacuity | Replay>({ witnessDigest: _, ...part }: 
   return (part.witness ? { ...part, witnessDigest: witnessDigest(part.witness) } : part) as T;
 }
 
-function explainTarget({ absent: _, ...given }: TargetResult): TargetResult {
+function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"]): TargetResult {
   const target: TargetResult = {
     ...given,
     ...(given.obligations && { obligations: given.obligations.map(explainObligation) }),
     ...(given.nonVacuity && { nonVacuity: digested(given.nonVacuity) }),
     ...(given.replay && { replay: digested(given.replay) }),
   };
-  const absent = absentOf(target, TARGET_FIELDS);
+  const absent = absentOf(target, TARGET_FIELDS, scope);
   // An empty list is a result only when there is a Viper program.
-  if (target.claim === undefined) absent.obligations = noProgram(target);
+  if (target.claim === undefined) absent.obligations = noProgram(target, scope);
   return withAbsent(target, absent);
 }
 
 // The receipt with its witness digests and with a reason for every field that it lacks. Both follow from the
 // other fields, so validateReceipt accepts no other ones.
 export function explained<R extends Explained>({ absent: _, ...given }: R): R {
-  const receipt = { ...given, targets: given.targets.map(explainTarget) };
+  const receipt = { ...given, targets: given.targets.map((target) => explainTarget(target, given.scope)) };
   return withAbsent(receipt, absentOf<Explained>(receipt, RUN_FIELDS)) as R;
 }
 

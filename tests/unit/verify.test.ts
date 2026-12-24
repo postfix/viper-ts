@@ -201,6 +201,9 @@ test("a wrong or missing tool ends the run before the contracts are read", LIMIT
   const receipt = ended(result, "TOOL_ERROR", "TOOL_HASH_MISMATCH", 0);
   assert.equal(receipt.toolchain.z3, undefined);
   assert.ok(receipt.toolchain.jvm);
+  // z3 was reached and hashed, and is left out because its hash is wrong.
+  assert.equal(receipt.absent!["toolchain.z3"],
+    "not recorded: it is missing, does not match the lock file, or was not reached before the run ended with TOOL_HASH_MISMATCH");
   assert.deepEqual([...result.bundle!.files.keys()], ["toolchain.json"]);
 });
 
@@ -345,7 +348,7 @@ test("an unexpected exception gives INTERNAL_ERROR and keeps the targets that ha
   assert.ok(first!.backend);
   // An unfinished target keeps only its `target`, and that with what was found: its position and hash.
   const { target, absent, ...rest } = second!;
-  assert.equal(absent!.claim, "no Viper program was written: the target ended with INTERNAL_ERROR before one");
+  assert.equal(absent!.claim, "not recorded: the run ended with INTERNAL_ERROR, which replaces the target's own result");
   assert.deepEqual(rest, { status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
   const text = TWO["src/abs.ts"];
   const span = { start: text.indexOf("export function other"), end: text.length - 1 };
@@ -867,4 +870,41 @@ test("a bundle whose receipt lacks a requested target is refused", LIMIT, async 
   writeFileSync(join(s.options.out, "receipt.json"), JSON.stringify(kept));
   rmSync(join(s.options.out, "targets/1"), { recursive: true });
   await assert.rejects(readBundle(s.options.out), /the targets are not those of contracts\.json/);
+});
+
+// A run failure replaces each target's reason, so no reason under `absent` may be built from it as the target's own.
+const hidden = (reasonCode: string) => `not recorded: the run ended with ${reasonCode}, which replaces the target's own result`;
+
+test("after a run failure, the reasons of a refused and a vacuous target claim nothing about how they ended", LIMIT, async (t) => {
+  const source = `${TWO["src/abs.ts"]}export function loop(x: bigint): bigint { while (x > 0n) { x = x - 1n; } return x; }\n`;
+  const s = setup(t, {
+    files: { "src/abs.ts": source },
+    targets: [{ symbol: "loop" }, { requires: ["x > 0n", "x < 0n"] }, { symbol: "other" }],
+  });
+  // Nothing fails in the precondition program of abs, so its preconditions are impossible.
+  const runner = standIn((program) => (program.includes("m_abs") && program.includes("assert false") ? { errors: [] } : {}));
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      if (readFileSync(input.programPath, "utf8").includes("m_other")) writeFileSync(s.at("app/src/abs.ts"), ABS);
+      return runner(input);
+    },
+  });
+  const [refused, vacuous] = ended(result, "INPUT_ERROR", "SOURCE_CHANGED", 3).targets;
+  for (const field of ["claim", "obligations", "nonVacuity", "backend", "replay"]) {
+    assert.equal(refused!.absent![field], hidden("SOURCE_CHANGED"), field);
+  }
+  assert.ok(vacuous!.claim);
+  assert.equal(vacuous!.absent!.backend, hidden("SOURCE_CHANGED"));
+});
+
+test("when replay throws, the receipt does not deny the program and the proof that the bundle holds", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ ensures: ["result > 0n"] }] });
+  t.mock.method(process.stderr, "write", () => true);
+  const result = await run({ ...s.options, runner: refusing, replay: () => Promise.reject(new Error("broken")) });
+  const [target] = ended(result, "TOOL_ERROR", "INTERNAL_ERROR").targets;
+  assert.ok(result.bundle!.files.has("targets/0/program.vpr"));
+  assert.ok(result.bundle!.files.has("targets/0/log.txt"));
+  assert.equal(target!.absent!.claim, hidden("INTERNAL_ERROR"));
+  assert.equal(target!.absent!.backend, hidden("INTERNAL_ERROR"));
 });

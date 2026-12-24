@@ -21,7 +21,7 @@ const ASSUMPTIONS = [
   fixed("typed-callers", "every caller passes values of the declared parameter types"),
   fixed("termination-not-proved", "the function is not proved to end"),
   fixed("resource-limits-not-modeled", "running out of memory and the size limit of bigint in Node are not modeled"),
-  fixed("trusted-tools", "the Viper-TS translator and rules, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and, for replay, the container program are correct"),
+  fixed("trusted-tools", "the Viper-TS translator and rules, with the conversion of number literals and the meaning of semantics/number.vpr, Z3's floating-point theory, Node's number arithmetic, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and, for replay, the container program are correct"),
   { id: "domain[0]", text: "x is a value of type bigint", source: "src/abs.ts", origin: "type-annotation" as const },
 ];
 
