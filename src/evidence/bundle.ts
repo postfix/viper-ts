@@ -15,6 +15,8 @@ export interface Links {
   links: { path: string; target: string }[];
   unreadFiles: string[];
   unreadFolders: string[];
+  outside?: string[];
+  absoluteBase?: string;
 }
 
 // What the source snapshot returns. All paths are relative to the folder that source/ stands for.
@@ -87,7 +89,7 @@ export function pathsProblem(projectPath: string | undefined, files: string[], l
   if (files.length > MAX_FILES) return "the saved files are over the limit";
   const sides = links.links.flatMap(({ path, target }) => [path, target]);
   let parts = 0;
-  for (const paths of [files, sides, links.unreadFiles, links.unreadFolders]) {
+  for (const paths of [files, sides, links.unreadFiles, links.unreadFolders, links.outside ?? []]) {
     for (const path of paths) {
       if (Buffer.byteLength(path) > MAX_PATH_BYTES) return "a path is over the length limit";
       parts += path.split("/").length;
@@ -112,7 +114,11 @@ function layOut({ receipt, files, source }: BundleContents): { receipt: Receipt;
     return { path, bytes };
   });
   if (source !== undefined) {
-    const links: Links = { schemaVersion: 1, links: source.links, unreadFiles: source.unreadFiles, unreadFolders: source.unreadFolders };
+    const { outside, absoluteBase } = source;
+    const links: Links = {
+      schemaVersion: 1, links: source.links, unreadFiles: source.unreadFiles, unreadFolders: source.unreadFolders,
+      ...(outside && { outside }), ...(absoluteBase !== undefined && { absoluteBase }),
+    };
     const problem = checkLinks(links);
     if (problem !== null) throw new Error(problem);
     entries.push({ path: "links.json", bytes: Buffer.from(`${JSON.stringify(links, null, 2)}\n`) });

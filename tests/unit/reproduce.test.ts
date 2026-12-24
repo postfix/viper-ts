@@ -1070,3 +1070,28 @@ test("a forged or removed execution identity of a replay that did not finish is 
   };
   assert.deepEqual(await found(fileless, honest), [item(0, "bundle")]);
 });
+
+test("a project that names its own folders by absolute paths repeats, also once it is gone", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
+  writeFileSync(at("app/tsconfig.json"), JSON.stringify({
+    compilerOptions: { rootDir: at("app/src"), outDir: at("app/out") }, include: [at("app/src")],
+  }));
+  const { output } = await verify(options);
+  assert.equal(output.status, "PROVED", JSON.stringify(output));
+  rmSync(at("app"), { recursive: true });
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+});
+
+test("a contract that names a link leading outside the project repeats", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": '{"files":["src/abs.ts"]}', "src/abs.ts": FOUND },
+    [{ ...contract("abs", ["result === x"]), file: "src/linked.ts" }]);
+  writeFileSync(at("outside.ts"), FOUND);
+  symlinkSync(at("outside.ts"), at("app/src/linked.ts"));
+  const { output } = await verify(options);
+  assert.equal(output.reasonCode, "PATH_NOT_ALLOWED", JSON.stringify(output));
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+});

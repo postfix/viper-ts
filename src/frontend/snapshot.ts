@@ -26,6 +26,20 @@ interface Found { real: string; directory: boolean; size: number }
 
 const inside = (path: string, folder: string) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
 
+// True when the path exists and is not known to lead to a place inside the folder.
+function leads(path: string, folder: string): boolean {
+  try {
+    statSync(path);
+  } catch {
+    return false;
+  }
+  try {
+    return !inside(kernelPath(path), folder);
+  } catch {
+    return true;
+  }
+}
+
 // Errors of a lookup or a listing that the user's own build would get too. Any other one could make
 // a passing fault of the disk look like a missing file.
 const ABSENT = ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ENAMETOOLONG'];
@@ -48,6 +62,11 @@ export interface SavedSource {
   links: { path: string; target: string }[];
   unreadFiles: string[];
   unreadFolders: string[];
+  // Paths of the project that lead outside it, which are not read and so have no other trace.
+  outside?: string[];
+  // The folder that source/ stands for, when a saved file names it or the project by an absolute path. The
+  // repeat then answers as at that folder, where nothing has to exist.
+  absoluteBase?: string;
 }
 
 // Where the answers come from. Each may throw for a path that is not there.
@@ -126,6 +145,7 @@ export class SourceSnapshot {
   // What each listed folder showed, as JSON.
   #listings = new Map<string, string>();
   #refused = new Set<string>();
+  #outside = new Set<string>();
   #own = false;
   #failure: SnapshotError | undefined;
 
@@ -135,7 +155,9 @@ export class SourceSnapshot {
     this.root = saved ? resolve(projectRoot) : kernelPath(projectRoot);
     if (saved) {
       const up = saved.projectPath.split('/').filter((part) => part !== '.').map(() => '..');
-      this.#saved = savedSource(resolve(this.root, ...up), saved);
+      const base = resolve(this.root, ...up);
+      this.#saved = savedSource(base, saved);
+      for (const path of saved.outside ?? []) this.#outside.add(resolve(base, path));
     }
     this.#libs = [resolve(compilerLibDir), kernelPath(compilerLibDir)];
   }
@@ -166,6 +188,14 @@ export class SourceSnapshot {
     } finally {
       this.#own = false;
     }
+  }
+
+  // Whether a path of the project leads outside it. A saved source answers from what was recorded then.
+  leadsOutside(path: string): boolean {
+    if (this.#saved) return this.#outside.has(path);
+    const out = leads(path, this.root);
+    if (out) this.#outside.add(path);
+    return out;
   }
 
   check(): void {
@@ -255,6 +285,8 @@ export class SourceSnapshot {
     const unread = [...this.#told].filter(([path, directory]) =>
       own(path) && (directory ? !shown.has(path) && !inside(this.root, path) : !this.#files.has(path)));
     let base = this.root;
+    // Only paths below the project folder: one that is written outside it is refused by its text alone.
+    const out = [...this.#outside].filter((path) => inside(path, this.root));
     for (const path of [...files.map(([path]) => path), ...links.flat(), ...unread.map(([path]) => path)]) {
       while (!inside(path, base)) base = dirname(base);
     }
@@ -268,6 +300,10 @@ export class SourceSnapshot {
       links: links.map(([path, target]) => ({ path: name(path), target: name(target) })).sort(byPath),
       unreadFiles: names(false),
       unreadFolders: names(true),
+      ...(out.length > 0 && { outside: out.map(name).sort() }),
+      // "/" alone is in every file.
+      ...(files.some(([, { bytes }]) => bytes.includes(this.root) || (base !== sep && bytes.includes(base + sep))) &&
+        { absoluteBase: base }),
     };
   }
 

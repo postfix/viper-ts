@@ -335,6 +335,9 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   const twice = (paths: string[]) => new Set(paths).size !== paths.length;
   if (twice(links.links.map(({ path }) => path)) || twice([...links.unreadFiles, ...links.unreadFolders])) return only("bundle");
   if (malformed(recorded)) return only("bundle");
+  // Only in the form that verify writes, so that source/ stands for one folder.
+  const { absoluteBase } = links;
+  if (absoluteBase !== undefined && resolve(absoluteBase) !== absoluteBase) return only("bundle");
   const { containerEngine: _, ...then } = receipt.toolchain;
   if (!isDeepStrictEqual(then, installed)) return only("toolchain");
 
@@ -347,10 +350,11 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       await writeFile(path, bytes);
       return path;
     };
-    // The compiler answers from the bundle. Only the folder that it starts in exists.
-    const root = join(work, "source", projectPath);
+    // The compiler answers from the bundle. Only the folder that it starts in exists, and not even that one
+    // when the project names its own folders by absolute paths: the answers are then given as at those folders.
+    const root = resolve(absoluteBase ?? join(work, "source"), projectPath);
     try {
-      await mkdir(root, { recursive: true });
+      if (absoluteBase === undefined) await mkdir(root, { recursive: true });
     } catch (error) {
       // The recorded projectPath is too long behind the temporary folder.
       // Behind a long temporary folder, so it says nothing sure about the bundle.
@@ -381,6 +385,8 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
         links: links.links,
         unreadFiles: links.unreadFiles,
         unreadFolders: links.unreadFolders,
+        ...(links.outside && { outside: links.outside }),
+        ...(absoluteBase !== undefined && { absoluteBase }),
         missed: (paths) => missed.push(...paths),
       },
       recorded: receipt.targets.map((target, index) => recordedOf(target, index, recorded)),

@@ -1,6 +1,5 @@
 // Opens a project with the approved compiler and finds its targets (design "Scope" and "Compiler options and errors").
 import type { ChildProcess } from "node:child_process";
-import { statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { API, DiagnosticCategory, ModuleKind, ScriptTarget, type Checker, type CompilerOptions, type Project } from "typescript/async";
 import {
@@ -333,20 +332,6 @@ function clean(root: string, library: string, error: unknown): unknown {
   });
 }
 
-// True when the path exists and is not known to lead to a place inside the folder.
-function leads(path: string, folder: string): boolean {
-  try {
-    statSync(path);
-  } catch {
-    return false;
-  }
-  try {
-    return outside(folder, kernelPath(path));
-  } catch {
-    return true;
-  }
-}
-
 // Design limits: the analysis of a whole run, and how often the compiler's process is looked at.
 const ANALYSIS_LIMIT_MS = 10 * 60_000;
 const POLL_MS = 1000;
@@ -474,7 +459,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     throw new ProjectError("INVALID_PROJECT", `The project folder cannot be opened: ${(error as NodeJS.ErrnoException).code}`);
   }
   const config = join(snapshot.root, basename(asked));
-  if (leads(config, snapshot.root)) throw new ProjectError("PATH_NOT_ALLOWED", "The configuration file leads outside its folder");
+  if (snapshot.leadsOutside(config)) throw new ProjectError("PATH_NOT_ALLOWED", "The configuration file leads outside its folder");
   if (options.projectCompiler !== "skip") {
     try {
       await checkProjectCompiler(snapshot.root, options.projectCompiler);
@@ -565,7 +550,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
 
   async function find(file: string, symbol: string): Promise<ProjectTarget> {
     const path = resolve(snapshot.root, file);
-    if (outside(snapshot.root, path) || leads(path, snapshot.root)) {
+    if (outside(snapshot.root, path) || snapshot.leadsOutside(path)) {
       throw new ProjectError("PATH_NOT_ALLOWED", `${file} leads outside the project`);
     }
     const missing = (why: string) => new ProjectError("TARGET_NOT_FOUND", `${file}: ${why}`);
