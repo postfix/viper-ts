@@ -711,7 +711,7 @@ In `false-heap-three`, the effect on `c` is `r c.value`: the claim is false beca
 | `reject-heap-getter` | `const c = { get value() { return 1n; } }; return c.value;`, `result === 1n` | `UNSUPPORTED_SYNTAX` |
 | `reject-heap-proto` | `const c = { __proto__: a, value: 1n }; return c.value;`, `result === 1n` | `UNSUPPORTED_SYNTAX` |
 | `reject-heap-readonly-write` | `{ readonly value: bigint }`, `a.value = 1n; return 0n;`, `w a.value`, `result === 0n` | `TYPE_ERROR` |
-| `reject-heap-effect-root` | The effect `r c.value` instead | `INVALID_CONTRACT` |
+| `reject-heap-effect-root` | The effects `r a.value` and `r c.value` | `INVALID_CONTRACT` |
 | `reject-heap-effect-twice` | `r a.value` and `w a.value` | `INVALID_CONTRACT` |
 | `reject-heap-effect-missing` | No effects | `INVALID_CONTRACT` |
 | `reject-heap-vacuous` | `(a: Cell, b: Cell)`, `r a.value`, `r b.value`; requires `a === b` and `a.value > b.value` | `VACUOUS_CONTRACT` |
