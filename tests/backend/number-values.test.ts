@@ -16,7 +16,9 @@ import { hostTools, script, temporaryFolder } from './helpers/tools.ts';
 
 interface Rule { id: string; syntax: string | null; signatures: { operands: string[]; result: string }[] }
 const { rules } = JSON.parse(readFileSync(new URL('../../semantics/rules.json', import.meta.url), 'utf8')) as { rules: Rule[] };
-const NUMBER = rules.filter((rule) => rule.signatures.some((s) => [...s.operands, s.result].includes('number')));
+// read-field has a number signature too, but its operand is a record: it has its own test below.
+const NUMBER = rules.filter((rule) => rule.signatures.some((s) =>
+  !s.operands.includes('record') && [...s.operands, s.result].includes('number')));
 
 const folder = temporaryFolder();
 const LIMIT = { timeout: 900_000 };
@@ -178,6 +180,22 @@ test('each form of literal has Node\'s value in the program', LIMIT, async () =>
     assert.ok(emitProgram(fn).text.includes(`r_result := js_num(js_bits64(${numberBits(value)}))`), LITERALS[i]);
   }
   assert.deepEqual((await rejected('literals', programs)).members, []);
+});
+
+// read-field on a number field, against the value itself: each value in a field x, and another one in y. The
+// wrong rule reads the other field.
+test('read-field has the value of its number field, and not that of another', LIMIT, async () => {
+  const R = '{ x: number; y: number }';
+  const examples = (['right', 'wrong'] as const).flatMap((kind) => VALUES.map((value, i): Example => ({
+    symbol: `${kind}_${i}`,
+    effects: ['r a.x', 'r a.y'],
+    requires: [exact('a.x', value), exact('a.y', other(value) as number)],
+    ensures: [exact(kind === 'right' ? 'a.x' : 'a.y', value)],
+  })));
+  const programs = await lower(examples.map((e) => `export function ${e.symbol}(a: ${R}): boolean { return true; }`)
+    .join('\n'), examples);
+  const { members } = await rejected('read_field_number', programs);
+  assert.deepEqual(members.sort(), VALUES.map((_, i) => `m_wrong_${i} ensures[0]`).sort());
 });
 
 const MINUSES = `export function minuses(x: number): number { return ${'- '.repeat(200)}x; }`;

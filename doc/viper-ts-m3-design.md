@@ -619,7 +619,7 @@ All belong to unit 2, except `runner.test.ts` (unit 1). Unit 5 creates the corpu
     | No check of a write and no frame | `false-heap-write-reader`, with `a.value = 1n` as the body |
     | `js_num_eq` in the frame | A number field with `requires b.value === 0`, read effect, no check of the write, and `b.value = 0` |
     | The parameter `v0_a` in place of `new(...)` | `false-heap-allocate-same` |
-    | The first `ensures acc(...)` left out, then the second | `(a: Cell, b: Cell)` `a.value = 1n; return 0n;` with `w a.value`, `r b.value` and `result === 0n`, behind a second method that has the same `requires`, calls the first one and then writes `0` to `a.value` and `b.value`. The correct program is proved. The changed one is rejected in the second method, with `assignment.failed` and `insufficient.permission`. |
+    | The first `ensures acc(...)` left out, then the second | `(a: Cell, b: Cell)` `a.value = 1n; return 0n;` with `w a.value`, `w b.value` and `result === 0n`, behind a second method that has the same `requires`, calls the first one and then writes `0` to `a.value` and `b.value`. The correct program is proved. The changed one is rejected in the second method only, with `assignment.failed` and `insufficient.permission`. Both roots write: a frame of `b.value` would read the field whose permission is gone, and Silicon would already find the first method ill-formed (`not.wellformed`, then `call.failed` in the second). |
 
     The second method exists only in this test. A program of `emit.ts` never contains a call.
 
