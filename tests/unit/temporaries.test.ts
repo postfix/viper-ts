@@ -122,6 +122,8 @@ const RECORD_BODIES = [
   'const c = { w: b.w, v: a.v + b.v }; c.v = c.v + a.w; return c.v * 100n + c.w;',
   'let c = a; c = { v: c.v + 1n, w: p ? c.w : b.w }; c.w = c.w + c.v; return c.w;',
   'const x = a.v; const c = { v: x, w: x }; const d = { v: x, w: x }; c.v = c.v + 1n; return c === d ? 0n : d.v - c.v;',
+  // Two choices in one statement: each needs a temporary of its own.
+  'return (p ? a : b) === (p ? b : a) ? 1n : 0n;',
 ];
 const PAIRS = [[1n, 2n], [-3n, 5n], [0n, -1n]] as const;
 

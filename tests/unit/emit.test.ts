@@ -754,3 +754,19 @@ test('a returned permission is a whole ensures line, with and without a conditio
   }
   assert.deepEqual([...lines].sort(), ['conditional', 'plain']);
 });
+
+test('the check of an access names the roots of its own field only, and for a write its writers', LIMIT, async () => {
+  const [fn] = await lower(
+    'export function f(a: { v: bigint; w: bigint }, b: { v: bigint; w: bigint }): bigint { a.w = a.v; a.v = b.w; return 0n; }',
+    [{ symbol: 'f', effects: ['r a.v', 'w a.w', 'w b.v'] }]);
+  assert.deepEqual(emitProgram(fn!).text.split('\n').filter((line) => line.startsWith('  assert ')), [
+    // Read of a.v, which a reads and b writes.
+    '  assert (v0_a == v0_a || v0_a == v1_b || (v0_a != v0_a && v0_a != v1_b))',
+    // Write of a.w, which only a names.
+    '  assert (v0_a == v0_a || (v0_a != v0_a && v0_a != v1_b))',
+    // Read of b.w, which only a names.
+    '  assert (v1_b == v0_a || (v1_b != v0_a && v1_b != v1_b))',
+    // Write of a.v: a only reads it, so only b counts.
+    '  assert (v0_a == v1_b || (v0_a != v0_a && v0_a != v1_b))',
+  ]);
+});
