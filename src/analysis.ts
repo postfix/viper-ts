@@ -5,7 +5,7 @@ import { basename, join, relative, resolve } from "node:path";
 import { runRunner } from "./backend/runner.ts";
 import { decide, readMainProof, statusOf, type BodyAccess, type Decision, type ProgramRun } from "./decision.ts";
 import {
-  assumptionsOf, explainObligation, explainTarget, obligationsFile,
+  assumptionsOf, explainObligation, explainTarget, obligationsFile, searchNote,
   type Claim, type Diagnostic, type ReasonCode, type Replay, type SourcePosition, type TargetResult,
 } from "./evidence/receipt.ts";
 import { MAX_FILE_BYTES } from "./evidence/bundle.ts";
@@ -399,7 +399,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     return { target, status, reasonCode, diagnostics, claim, obligations: decision.obligations, nonVacuity: search.nonVacuity };
   };
   // What the search left untried is said, also when no main proof runs.
-  const problems: Diagnostic[] = search.problem ? [{ message: search.problem, span: null }] : [];
+  const problems: Diagnostic[] = search.problem ? [searchNote(search.problem)] : [];
   if (!search.proveMain) {
     const rejected = decide(facts);
     return { ...ended(rejected), diagnostics: [...rejected.diagnostics, ...problems] };

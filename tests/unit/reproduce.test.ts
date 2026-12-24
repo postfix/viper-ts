@@ -1403,3 +1403,19 @@ test("no run of the recorded replay.json breaks anything that the receipt does n
     assert.deepEqual(await same([broke("2", violates), own]), [item(0, "bundle")], violates);
   }
 });
+
+// reproduce tries the recorded witness before the witness file, so it does not come to the input that verify
+// left untried.
+test("a bundle whose verify left an input of the witness file untried is a match", { timeout: 600_000 }, async () => {
+  const costly = Array<string>(400).fill(`${Array<string>(30).fill("x").join(" * ")} > 0n`);
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [{ ...contract("abs", ["result === x"]), requires: costly }]);
+  const inputs = ["9".repeat(9999), "1"].map((value) => [{ type: "bigint", value }]);
+  writeFileSync(at("app/witnesses.json"), JSON.stringify({ schemaVersion: 1, targets: [{ file: "src/abs.ts", symbol: "abs", inputs }] }));
+  const { output } = await verify({ ...options, witnesses: at("app/witnesses.json") });
+  assert.equal(output.status, "PROVED", JSON.stringify(output));
+  const receipt = JSON.parse(readFileSync(join(options.out, "receipt.json"), "utf8"));
+  assert.match(receipt.targets[0].diagnostics[0].message, /inputs\[0\] needs more evaluation work/);
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+});

@@ -189,6 +189,12 @@ const NO_INTERFERENCE: Assumption = {
   source: "viper-ts", origin: "verifier",
 };
 
+// The diagnostic of what the search for an input left untried. Its form is written here only: reproduce does not
+// compare it when it finds the recorded witness again, because it tries that one first.
+const SEARCH_NOTE = "The search for an input: ";
+export const searchNote = (problem: string): Diagnostic => ({ message: `${SEARCH_NOTE}${problem}`, span: null });
+export const isSearchNote = ({ message, span }: Diagnostic) => span === null && message.startsWith(SEARCH_NOTE);
+
 // One key for a list of names, which can hold any character.
 const key = (...names: string[]) => JSON.stringify(names);
 

@@ -9,7 +9,7 @@ import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { BundleError, MAX_FILE_BYTES, readBundle, type Bundle } from "./evidence/bundle.ts";
 import { checkInput, fromFile, type FileInput } from "./evidence/input.ts";
 import type { replayTarget } from "./evidence/replay.ts";
-import type { Backend, Diagnostic, ReasonCode, TargetResult, Toolchain } from "./evidence/receipt.ts";
+import { isSearchNote, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
 import { statusOf } from "./decision.ts";
 import { loadSchema, parseProjectJson, stableStringify, type ParseOptions } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
@@ -207,7 +207,8 @@ async function compareTarget(index: number, recorded: Bundle, repeated: Bundle):
   differ("obligations", !isDeepStrictEqual(a.obligations, b.obligations) || !same(old("obligations.json"), now("obligations.json")));
 
   // The text of a replay problem is a diagnostic without a position.
-  const messages = ({ diagnostics }: TargetResult) => spans(diagnostics).filter((span) => !replay || span !== null);
+  const messages = ({ diagnostics }: TargetResult) =>
+    spans(diagnostics.filter((one) => !(known && isSearchNote(one)))).filter((span) => !replay || span !== null);
   differ("receipt", !isDeepStrictEqual(messages(a), messages(b)) || !isDeepStrictEqual(backendOf(a.backend, ranOut), backendOf(b.backend, ranOut)));
 
   differ("receipt", !known && !isDeepStrictEqual(a.nonVacuity, b.nonVacuity));
