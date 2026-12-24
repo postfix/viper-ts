@@ -15,9 +15,11 @@ export type BinaryOperator = '+' | '-' | '*' | '/' | '%' | '<' | '<=' | '>' | '>
  * - `copy`: the variable that the body uses for a parameter that it assigns; `index` is the parameter's.
  *   The body starts by assigning it from the parameter, so clauses see the entry value.
  * - `result`: the returned value, only in `ensures`; `index` is -1.
+ * - `temporary`: holds the value of one operation of the body (temporaries.ts); `index` counts from 0 and
+ *   `name` is empty.
  */
 export interface Variable {
-  kind: 'parameter' | 'local' | 'copy' | 'result';
+  kind: 'parameter' | 'local' | 'copy' | 'result' | 'temporary';
   index: number;
   name: string;
   type: ValueType;

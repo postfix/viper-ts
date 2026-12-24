@@ -1,5 +1,6 @@
-// The programs and obligation lists of M1 functions must not change (M2 design "Unit tests"). The hashes in
-// fixtures/m1-programs.json were made from the M1 code. This test only reads that file: entries are added by
+// The programs and obligation lists of M1 functions must not change unnoticed (M2 design "Unit tests"). The
+// precondition hashes in fixtures/m1-programs.json were made from the M1 code. The program and obligation hashes
+// were renewed for the typed temporaries of R-SEM-04. This test only reads that file: entries are added by
 // hand, and an example, case or target without an entry is not looked at.
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -33,7 +34,7 @@ function hashes(fn: FunctionIr): Hashes {
   };
 }
 
-test('the examples give the programs and obligations of M1', LIMIT, async () => {
+test('the examples give the recorded programs and obligations', LIMIT, async () => {
   const symbols = Object.keys(recorded.examples);
   const examples = symbols.map((symbol) => {
     const found = EXAMPLES.find((example) => example.symbol === symbol);
@@ -76,7 +77,7 @@ async function targetsOf(id: string, symbols: string[]): Promise<Record<string, 
   }
 }
 
-test('the corpus targets of M1 give the same programs and obligations', LIMIT, async () => {
+test('the corpus targets of M1 give the recorded programs and obligations', LIMIT, async () => {
   const found: Record<string, Record<string, Hashes>> = {};
   for (const [id, targets] of Object.entries(recorded.corpus)) found[id] = await targetsOf(id, Object.keys(targets));
   assert.deepEqual(found, recorded.corpus);

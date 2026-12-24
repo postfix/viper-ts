@@ -38,9 +38,11 @@ test('shadowed names, locals, else if, early return and an assigned parameter', 
 {
   var v1_r: Int
   var v2_r: Int
+  var t0: Int
   v1_r := v0_x
   v2_r := 5
-  v2_r := (v2_r + 1)
+  t0 := (v2_r + 1)
+  v2_r := t0
   r_result := v1_r
   goto l_end
   label l_end
@@ -51,14 +53,20 @@ test('shadowed names, locals, else if, early return and an assigned parameter', 
   ensures (r_result == (v0_x + 1))
 {
   var c0_x: Int
+  var t0: Int
+  var t1: Bool
   c0_x := v0_x
-  c0_x := (c0_x + 1)
-  if ((!v1_p)) {
+  t0 := (c0_x + 1)
+  c0_x := t0
+  t1 := (!v1_p)
+  if (t1) {
     r_result := c0_x
     goto l_end
   } else {
-    if ((c0_x <= 0)) {
-      c0_x := (-c0_x)
+    t1 := (c0_x <= 0)
+    if (t1) {
+      t0 := (-c0_x)
+      c0_x := t0
     }
   }
   r_result := c0_x
@@ -74,18 +82,26 @@ test('a then-branch with no statement gets one that changes nothing', LIMIT, asy
   assert.match(emitProgram(fn!).text, /\{\n {4}r_result := r_result\n {2}\}/);
 });
 
-test('every expression in its own parentheses', LIMIT, async () => {
+test('every operation in its own parentheses', LIMIT, async () => {
   const source = `function f(a: boolean, b: boolean, c: boolean): boolean {
     const x = !(a && b), y = (a || b) && c, z = (a === b) === c, w = a || b && c;
     return x;
   }`;
   const [fn] = await lower(source, [{ symbol: 'f' }]);
   const lines = emitProgram(fn!).text.split('\n').filter((line) => line.includes(':='));
-  assert.deepEqual(lines.slice(0, 4), [
-    '  v3_x := (!(v0_a && v1_b))',
-    '  v4_y := ((v0_a || v1_b) && v2_c)',
-    '  v5_z := ((v0_a == v1_b) == v2_c)',
-    '  v6_w := (v0_a || (v1_b && v2_c))',
+  assert.deepEqual(lines.slice(0, -1), [
+    '  t0 := (v0_a && v1_b)',
+    '  t1 := (!t0)',
+    '  v3_x := t1',
+    '  t0 := (v0_a || v1_b)',
+    '  t1 := (t0 && v2_c)',
+    '  v4_y := t1',
+    '  t0 := (v0_a == v1_b)',
+    '  t1 := (t0 == v2_c)',
+    '  v5_z := t1',
+    '  t0 := (v1_b && v2_c)',
+    '  t1 := (v0_a || t0)',
+    '  v6_w := t1',
   ]);
 });
 
@@ -97,7 +113,7 @@ test('reserved words, and names with other characters', LIMIT, async () => {
   const [fn] = await lower(source, [{ symbol: '$é_1', ensures: ['result === ñ + $ + 𝑥'] }]);
   const { text, members } = emitProgram(fn!);
   assert.match(text, /^method m____1\(v0__: Int, v1__: Int, v2__: Int\)/);
-  assert.match(text, /r_result := \(\(v0__ \+ v1__\) \+ v2__\)/);
+  assert.match(text, /t0 := \(v0__ \+ v1__\)\n {2}t1 := \(t0 \+ v2__\)\n {2}r_result := t1\n/);
   assert.deepEqual(members, ['m____1']);
 });
 
@@ -174,11 +190,11 @@ test('one obligation for each ensures clause and for each division or remainder'
     'contract_division:0 requires[0] NOT_RUN js_bigint_div(v0_a, 1)',
     'contract_division:1 ensures[0] NOT_RUN js_bigint_div(v0_a, v1_b)',
   ]);
-  // The outer expression first when two start near each other: `a / b % b`.
+  // `a / b % b`: two assignments in the body, so the inner division comes first.
   assert.deepEqual(await listed('remainders'), [
     'postcondition:0 ensures[0] NOT_RUN js_bigint_mod(v0_a, v1_b) < v1_b',
-    'source_division:0 - NOT_RUN js_bigint_mod(js_bigint_div(v0_a, v1_b), v1_b)',
-    'source_division:1 - NOT_RUN js_bigint_div(v0_a, v1_b)',
+    'source_division:0 - NOT_RUN js_bigint_div(v0_a, v1_b)',
+    'source_division:1 - NOT_RUN js_bigint_mod(t2, v1_b)',
     'source_division:2 - NOT_RUN js_bigint_mod(v0_a, v1_b)',
     'contract_division:0 ensures[0] NOT_RUN js_bigint_mod(v0_a, v1_b)',
   ]);
@@ -258,8 +274,16 @@ test('200 nested levels', LIMIT, async () => {
   assert.equal(emitProgram(f!).obligations.length, 1);
   const { text, obligations } = emitProgram(g!);
   assert.equal(obligations.length, 200);
-  assert.equal(at(text, obligations[199]!.silverSpan), 'js_bigint_div(v0_x, 2)');
-  assert.ok(at(text, obligations[0]!.silverSpan).length > 3000);
+  // Each division is an assignment of its own, the innermost first.
+  assert.equal(at(text, obligations[0]!.silverSpan), 'js_bigint_div(v0_x, 2)');
+  assert.equal(at(text, obligations[199]!.silverSpan), 'js_bigint_div(t198, 2)');
+  // In a clause one division holds all the others: the outer expression comes first.
+  const [h] = await lower('function h(x: bigint): bigint { return x; }',
+    [{ symbol: 'h', ensures: [`result === x${' / 2n'.repeat(199)}`] }]);
+  const clause = emitProgram(h!);
+  const divisions = clause.obligations.filter((o) => o.kind === 'contract_division');
+  assert.equal(at(clause.text, divisions[198]!.silverSpan), 'js_bigint_div(v0_x, 2)');
+  assert.ok(at(clause.text, divisions[0]!.silverSpan).length > 3000);
 });
 
 // Measured with Silicon (tests/backend/proof.test.ts checks every form inside every other): a clause,
@@ -308,7 +332,13 @@ test('the number program of the design, with the prelude in front of it', LIMIT,
 method m_abs(v0_x: JSNumber) returns (r_result: JSNumber)
   ensures ((!js_num_eq(v0_x, v0_x)) || js_num_geq(r_result, js_num(js_bits64(0))))
 {
-  r_result := (js_num_lt(v0_x, js_num(js_bits64(0))) ? js_num_neg(v0_x) : v0_x)
+  var t0: Bool
+  var t1: JSNumber
+  var t2: JSNumber
+  t0 := js_num_lt(v0_x, js_num(js_bits64(0)))
+  t1 := js_num_neg(v0_x)
+  t2 := (t0 ? t1 : v0_x)
+  r_result := t2
   goto l_end
   label l_end
 }
@@ -347,22 +377,40 @@ test('the statements of a number function', LIMIT, async () => {
   var c0_a: JSNumber
   var v3_r: JSNumber
   var v4_r: JSNumber
+  var t0: JSNumber
+  var t1: Bool
+  var t2: Bool
+  var t3: Bool
+  var t4: JSNumber
   c0_a := v0_a
-  v3_r := js_num_add(c0_a, v1_b)
-  v4_r := js_num_sub(c0_a, v1_b)
-  v4_r := js_num_mul(v4_r, js_num(js_bits64(4611686018427387904)))
-  v3_r := js_num_div(v3_r, c0_a)
-  if (js_num_leq(c0_a, v1_b)) {
+  t0 := js_num_add(c0_a, v1_b)
+  v3_r := t0
+  t0 := js_num_sub(c0_a, v1_b)
+  v4_r := t0
+  t0 := js_num_mul(v4_r, js_num(js_bits64(4611686018427387904)))
+  v4_r := t0
+  t0 := js_num_div(v3_r, c0_a)
+  v3_r := t0
+  t1 := js_num_leq(c0_a, v1_b)
+  if (t1) {
     r_result := v3_r
     goto l_end
   } else {
-    if ((js_num_gt(c0_a, v1_b) && js_num_geq(c0_a, js_num(js_bits64(4607182418800017408))))) {
+    t1 := js_num_gt(c0_a, v1_b)
+    t2 := js_num_geq(c0_a, js_num(js_bits64(4607182418800017408)))
+    t3 := (t1 && t2)
+    if (t3) {
       r_result := js_num(js_bits64(4602678819172646912))
       goto l_end
     }
   }
-  if ((js_num_eq(c0_a, v1_b) || (!js_num_eq(c0_a, v1_b)))) {
-    c0_a := (v2_p ? js_num_neg(c0_a) : v1_b)
+  t1 := js_num_eq(c0_a, v1_b)
+  t2 := (!js_num_eq(c0_a, v1_b))
+  t3 := (t1 || t2)
+  if (t3) {
+    t0 := js_num_neg(c0_a)
+    t4 := (v2_p ? t0 : v1_b)
+    c0_a := t4
   }
   r_result := c0_a
   goto l_end
@@ -426,4 +474,102 @@ test('the argument of js_bits64 is 64 bits', () => {
   assert.equal(numberLiteral(2n ** 64n - 1n), '18446744073709551615');
   assert.throws(() => numberLiteral(-1n), TypeError);
   assert.throws(() => numberLiteral(2n ** 64n), TypeError);
+});
+
+// R-SEM-04: each operation of the body is one assignment to a temporary, operands left to right.
+const body = async (source: string, ensures: string[] = []) => {
+  const [fn] = await lower(source, [{ symbol: 'f', ensures }]);
+  const { text } = emitProgram(fn!);
+  return text.slice(text.indexOf('\n{\n') + 3);
+};
+
+test('each operation of the body is assigned to a typed temporary, left operand first', LIMIT, async () => {
+  assert.equal(await body('function f(a: bigint, b: bigint): boolean { const x = -a + b * 2n; return x < a; }'), `  var v2_x: Int
+  var t0: Int
+  var t1: Int
+  var t2: Int
+  var t3: Bool
+  t0 := (-v0_a)
+  t1 := (v1_b * 2)
+  t2 := (t0 + t1)
+  v2_x := t2
+  t3 := (v2_x < v0_a)
+  r_result := t3
+  goto l_end
+  label l_end
+}
+`);
+});
+
+test('a condition is a temporary, and clauses stay expressions', LIMIT, async () => {
+  const source = 'function f(a: bigint): bigint { if (a + 1n > 0n) { return a; } return -a; }';
+  const [fn] = await lower(source, [{ symbol: 'f', ensures: ['result >= a + 0n'] }]);
+  const { text } = emitProgram(fn!);
+  assert.match(text, /ensures \(r_result >= \(v0_a \+ 0\)\)\n/);
+  assert.match(text, /\n {2}t0 := \(v0_a \+ 1\)\n {2}t1 := \(t0 > 0\)\n {2}if \(t1\) \{\n/);
+});
+
+test('?:, && and || become if statements where an operand that may not be read has a check', LIMIT, async () => {
+  const source = `function f(a: bigint, b: bigint, p: boolean): bigint {
+    const x = p ? a / b : 0n;
+    const y = p && a / b > 0n;
+    const z = p || a % b > 0n;
+    return x;
+  }`;
+  const text = await body(source);
+  assert.ok(text.includes(`  if (v2_p) {
+    t1 := js_bigint_div(v0_a, v1_b)
+    t0 := t1
+  } else {
+    t0 := 0
+  }
+  v3_x := t0
+  if (v2_p) {
+    t0 := js_bigint_div(v0_a, v1_b)
+    t3 := (t0 > 0)
+    t2 := t3
+  } else {
+    t2 := false
+  }
+  v4_y := t2
+  if (v2_p) {
+    t2 := true
+  } else {
+    t0 := js_bigint_mod(v0_a, v1_b)
+    t3 := (t0 > 0)
+    t2 := t3
+  }
+  v5_z := t2
+`), text);
+});
+
+test('without a check there, ?:, && and || stay one operation', LIMIT, async () => {
+  const text = await body(`function f(a: bigint, b: bigint, p: boolean): bigint {
+    const x = a / b > 0n && p;
+    return x || p ? a + 1n : b;
+  }`);
+  assert.doesNotMatch(text, /if \(/);
+  assert.match(text, /t0 := js_bigint_div\(v0_a, v1_b\)\n {2}t1 := \(t0 > 0\)\n {2}t2 := \(t1 && v2_p\)\n/);
+  assert.match(text, /t1 := \(v3_x \|\| v2_p\)\n {2}t0 := \(v0_a \+ 1\)\n {2}t3 := \(t1 \? t0 : v1_b\)\n {2}r_result := t3\n/);
+});
+
+// With a new variable for every operation, the proof of 1,024 `if` statements took about twice as long.
+test('a statement takes the temporaries of the statements before it again, by type', LIMIT, async () => {
+  assert.equal(await body('function f(a: bigint): bigint { if (a + 1n > 0n) { return a + 2n + 3n; } return a + 4n; }'), `  var t0: Int
+  var t1: Bool
+  var t2: Int
+  t0 := (v0_a + 1)
+  t1 := (t0 > 0)
+  if (t1) {
+    t0 := (v0_a + 2)
+    t2 := (t0 + 3)
+    r_result := t2
+    goto l_end
+  }
+  t0 := (v0_a + 4)
+  r_result := t0
+  goto l_end
+  label l_end
+}
+`);
 });

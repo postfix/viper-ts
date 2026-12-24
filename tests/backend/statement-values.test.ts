@@ -27,8 +27,8 @@ const CASES: [string, string, (method: string) => string][] = [
   // More paths through the same rules: a parameter that the body changes, and code that no path reaches.
   ['assigned_parameter', 'x = x + 1n; return x;', replace('  c0_x := v0_x\n', '')],
   ['else_if', 'if (x > 1n) return 1n; else if (x < -1n) { x = -x; } else { let y = x * 3n; x = y; } return x;',
-    replace('c0_x := (-c0_x)', 'c0_x := c0_x')],
-  ['dead_code', 'let y = x; { if (y >= 0n) { return y; y = 5n; } } y = -y; return y;', replace('v1_y := (-v1_y)', 'v1_y := v1_y')],
+    replace(/c0_x := t\d+\n/, 'c0_x := c0_x\n')],
+  ['dead_code', 'let y = x; { if (y >= 0n) { return y; y = 5n; } } y = -y; return y;', replace('(-v1_y)', 'v1_y')],
 ];
 const VALUES = [-7n, -3n, -1n, 0n, 1n, 2n, 3n, 7n];
 

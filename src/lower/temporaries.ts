@@ -1,0 +1,102 @@
+// Turns each operation of a function body into one assignment to a typed temporary, in the order in which
+// JavaScript evaluates them: operands first, the left one before the right one (spec R-SEM-04). Variables
+// and literals stay where they stand. Contract clauses stay expressions.
+import type { Expression, Statement, ValueType, Variable } from './ir.ts';
+
+/** Whether JavaScript can throw on this operation itself. Dividing numbers never does. */
+export const throws = (e: Expression) =>
+  e.kind === 'binary' && (e.operator === '/' || e.operator === '%') && e.type === 'bigint';
+
+// Whether something in `e` can throw. The recursion is as deep as the nesting, at most 200 levels.
+function canThrow(e: Expression): boolean {
+  switch (e.kind) {
+    case 'literal':
+    case 'variable': return false;
+    case 'unary': return canThrow(e.operand);
+    case 'binary': return throws(e) || canThrow(e.left) || canThrow(e.right);
+    case 'conditional': return canThrow(e.condition) || canThrow(e.whenTrue) || canThrow(e.whenFalse);
+  }
+}
+
+export function inTemporaries(body: Statement[]): { body: Statement[]; temporaries: Variable[] } {
+  const temporaries: Variable[] = [];
+  // The temporaries of each type, and how many of them the present statement of the source holds. No value in
+  // a temporary is read after its statement, so the next one takes the same variables again. With a new
+  // variable for every operation, the proof of 1,024 `if` statements took about twice as long.
+  const ofType: Record<ValueType, Variable[]> = { boolean: [], bigint: [], number: [] };
+  const taken: Record<ValueType, number> = { boolean: 0, bigint: 0, number: 0 };
+
+  const temporary = ({ type, span }: Expression) => {
+    let variable = ofType[type][taken[type]];
+    if (!variable) {
+      variable = { kind: 'temporary', index: temporaries.length, name: '', type };
+      temporaries.push(variable);
+      ofType[type].push(variable);
+    }
+    taken[type]++;
+    return { variable, read: { kind: 'variable' as const, variable, type, span } };
+  };
+  const assign = (variable: Variable, value: Expression): Statement => ({ kind: 'assign', variable, value, span: value.span });
+
+  // Appends to `out` what computes `e`, and returns the variable or literal that then holds its value.
+  function value(e: Expression, out: Statement[]): Expression {
+    let operation: Expression;
+    switch (e.kind) {
+      case 'literal':
+      case 'variable': return e;
+      case 'unary':
+        operation = { ...e, operand: value(e.operand, out) };
+        break;
+      case 'binary': {
+        const left = value(e.left, out);
+        // JavaScript may leave the right side of `&&` and `||` unread. Where something there can throw, it
+        // is computed only in the branch that reads it: `a && b` is `a ? b : false`, `a || b` is `a ? true : b`.
+        if ((e.operator === '&&' || e.operator === '||') && canThrow(e.right)) {
+          const decided: Expression = { kind: 'literal', type: 'boolean', value: e.operator === '||', span: e.span };
+          return e.operator === '&&' ? branches(e, left, e.right, decided, out) : branches(e, left, decided, e.right, out);
+        }
+        operation = { ...e, left, right: value(e.right, out) };
+        break;
+      }
+      case 'conditional': {
+        const condition = value(e.condition, out);
+        if (canThrow(e.whenTrue) || canThrow(e.whenFalse)) return branches(e, condition, e.whenTrue, e.whenFalse, out);
+        // Nothing in either side can be observed, so both are computed and one is chosen.
+        operation = { ...e, condition, whenTrue: value(e.whenTrue, out), whenFalse: value(e.whenFalse, out) };
+      }
+    }
+    const { variable, read } = temporary(operation);
+    out.push(assign(variable, operation));
+    return read;
+  }
+
+  // An `if` whose branches compute one side each into the same temporary.
+  function branches(e: Expression, condition: Expression, whenTrue: Expression, whenFalse: Expression, out: Statement[]): Expression {
+    const { variable, read } = temporary(e);
+    const [thenBody, elseBody] = [whenTrue, whenFalse].map((side) => {
+      const list: Statement[] = [];
+      list.push(assign(variable, value(side, list)));
+      return list;
+    }) as [Statement[], Statement[]];
+    out.push({ kind: 'if', condition, thenBody, elseBody, span: e.span });
+    return read;
+  }
+
+  function list(statements: Statement[]): Statement[] {
+    const out: Statement[] = [];
+    for (const s of statements) {
+      // The condition of an `if` is read before the statements of its branches, which may take it again.
+      taken.boolean = taken.bigint = taken.number = 0;
+      if (s.kind === 'if') {
+        const condition = value(s.condition, out);
+        out.push({ ...s, condition, thenBody: list(s.thenBody), elseBody: list(s.elseBody) });
+      } else {
+        const computed = value(s.value, out);
+        out.push({ ...s, value: computed });
+      }
+    }
+    return out;
+  }
+
+  return { body: list(body), temporaries };
+}
