@@ -17,10 +17,12 @@
 // gone there when it was in the group, which is stopped first. In the "proc" way a parent
 // in the program's process group is gone too, because that group is killed as soon as the
 // program ends.
-// A search can also miss a process that forks and ends so often that it is never read: in
-// the "cgroup" way a very fast chain of forks that has left the group, which is searched
-// for only once. Neither way stops a program that asks another service of the host to start
-// a process.
+// A process that starts a program file shows an empty environment for a moment. A search
+// waits EXEC_MS for it, once for each process. A longer start can hide the variable.
+// A search reads the newest processes first. It can still miss a chain of forks whose
+// newest link has always moved on between its look-up and its read: in the "cgroup" way a
+// very fast chain that has left the group, which is searched for only once. Neither way
+// stops a program that asks another service of the host to start a process.
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -55,6 +57,10 @@ const STOP_ROUNDS = 10;
 // for these.
 const QUIET_SCANS = 3;
 const EMPTY_SCANS = 5;
+// At most this many of the newest process IDs that the list of /proc lacks are looked up.
+const NEW_IDS = 256;
+// How long a search waits for a process that shows an empty environment.
+const EXEC_MS = 2;
 
 const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const read = (path: string) => readFileSync(path, "utf8");
@@ -290,6 +296,40 @@ function entry(pid: number): Entry | undefined {
   }
 }
 
+// The process ID that was given out last, in the PID namespace of Viper-TS, or 0 when unknown.
+const newestId = () => {
+  try {
+    return Number(read("/proc/loadavg").trim().split(" ").at(-1)) || 0;
+  } catch {
+    return 0;
+  }
+};
+
+// The process that a thread belongs to.
+const threadGroup = (pid: number) => {
+  try {
+    return Number(/^Tgid:\s*(\d+)$/m.exec(read(`/proc/${pid}/status`))?.[1]);
+  } catch {
+    return undefined;
+  }
+};
+
+// The processes in /proc, the newest first. The kernel gives out IDs upwards and begins again at
+// the end, so an ID above the last one given out is older than all IDs up to it. Listing takes
+// longer than a link of a fast chain of forks lives, and the list lacks a process that started
+// after the list had passed its ID: the last IDs given out are looked up, too.
+function newestFirst(): number[] {
+  const listed = readdirSync("/proc").map(Number).filter(Number.isInteger).sort((a, b) => b - a);
+  const newest = newestId();
+  const recent = listed.filter((pid) => pid <= newest);
+  const pids: number[] = [];
+  for (let pid = newest; pid > Math.max(recent[0] ?? 0, newest - NEW_IDS); pid--) {
+    // The ID of a thread can be looked up too, and is not a process.
+    if (ownUser(pid) && threadGroup(pid) === pid) pids.push(pid);
+  }
+  return [...pids, ...recent, ...listed.filter((pid) => pid > newest)];
+}
+
 // undefined when there is no such process any more.
 const owner = (pid: number) => statSync(`/proc/${pid}`, { throwIfNoEntry: false })?.uid;
 const ownUser = (pid: number) => owner(pid) === process.getuid!();
@@ -297,13 +337,30 @@ const ownUser = (pid: number) => owner(pid) === process.getuid!();
 function procSearch() {
   const id = randomUUID();
   const mark = `\0${RUN_VARIABLE}=${id}\0`;
-  const marked = (pid: number) => {
+  // undefined when there is no such process any more, or its environment is refused.
+  const environment = (pid: number) => {
     try {
-      return `\0${read(`/proc/${pid}/environ`)}`.includes(mark);
+      return read(`/proc/${pid}/environ`);
     } catch {
-      return false;
+      return undefined;
     }
   };
+  const holdsMark = (text: string | undefined) => text !== undefined && `\0${text}`.includes(mark);
+  const marked = (pid: number) => holdsMark(environment(pid));
+  // The processes that have been waited for, by ID and start time.
+  const waited = new Set<string>();
+  // marked(), after a wait while the environment is empty: the kernel shows it so while a process
+  // starts a program file. A kernel thread and a zombie always show it so, and some processes keep
+  // it. Each process is waited for once. No process of the tree has session 0, as kernel threads do.
+  function markedAfterStart(one: Entry): boolean {
+    let text = environment(one.pid);
+    const key = `${one.pid} ${one.start}`;
+    if (text === "" && !one.ended && one.session !== 0 && !waited.has(key)) {
+      waited.add(key);
+      for (const limit = performance.now() + EXEC_MS; text === "" && performance.now() <= limit; ) text = environment(one.pid);
+    }
+    return holdsMark(text);
+  }
   let leader: { pid: number; start: number } | undefined;
   // The program's ID, which names its session, for as long as it is certain to be the
   // program's: the kernel uses it again only once the session has no process left.
@@ -339,11 +396,11 @@ function procSearch() {
     // Listed a second time for what began while the first ones were read.
     for (const again of [false, true]) {
       // The newest first, so that a chain of forks is caught at its newest link.
-      const listed = readdirSync("/proc").map(Number).filter((pid) => Number.isInteger(pid) && !seen.has(pid));
+      const listed = newestFirst().filter((pid) => !seen.has(pid));
       if (again && listed.length > 0) complete = false;
       // Looked at after the list: the program's ID can have been taken by then.
       ownSession();
-      for (const pid of listed.sort((a, b) => b - a)) {
+      for (const pid of listed) {
         seen.add(pid);
         if (pid === process.pid) continue;
         const user = owner(pid);
@@ -361,6 +418,7 @@ function procSearch() {
         if (known.get(one.pid) === one.start) add(one);
         else if (marked(one.pid)) add({ ...one, byIdOnly: true });
         else if (one.session === session && (end === undefined || one.start <= end)) add({ ...one, bySession: true });
+        else if (markedAfterStart(one)) add({ ...one, byIdOnly: true });
         else others.push(one);
       }
     }

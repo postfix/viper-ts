@@ -726,6 +726,114 @@ test("proc: a child of the process that got the ID of a member of the tree is le
   assert.deepEqual(JSON.parse(output), { taken: true, alive: true });
 });
 
+// The kernel gives out process IDs upwards and begins again at the end, so after that the newest
+// process has a lower ID than older ones. The chain has moved on when these are looked at first.
+for (const order of ["high", "low"]) {
+  test(`proc: a chain of processes is stopped when its IDs are ${order === "high" ? "above" : "below"} those of older ones`, {
+    skip: !separate && "unshare cannot make a process ID namespace here",
+  }, () => {
+    const own = mkdtempSync(join(folder, "wrap-"));
+    // Below a shell, which collects the links as the first process of the namespace.
+    const output = execFileSync(
+      "unshare", [...namespace, "sh", "-c", '"$@"; exit $?', "sh", process.execPath, fixture("wrap.ts"), own, order],
+      { ...guard, encoding: "utf8" },
+    );
+    assert.deepEqual(JSON.parse(output), { alive: false, marked: false, below: order === "low" });
+  });
+}
+
+// While a process starts a program file, the kernel shows its environment as empty for a moment.
+test("proc: a process whose environment is empty while it starts a program is stopped", async () => {
+  const { done, pids } = await tree("hang", { contain: "proc" }, "daemon");
+  // Empty for more reads than a search makes scans. No time passes for the search from the first of
+  // these reads to the last, so how long it waits does not depend on how fast the machine is.
+  const read = fs.readFileSync;
+  let empty = 20;
+  const environ = mock.method(fs, "readFileSync", ((path: string, options: "utf8") =>
+    path === `/proc/${pids[1]}/environ` && empty > 0 && empty-- > 0 ? "" : read(path, options)) as typeof fs.readFileSync);
+  const clock = performance.now.bind(performance);
+  const frozen = clock();
+  const now = mock.method(performance, "now", () => (empty > 0 && empty < 20 ? frozen : clock()));
+  syncBuiltinESMExports();
+  try {
+    mock.timers.tick(5000);
+    await done;
+  } finally {
+    environ.mock.restore();
+    now.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.ok(!running(pids[1]!), "the child was left");
+});
+
+// The file that names the newest ID can be missing, or empty where it is masked, or count the IDs of
+// another PID namespace. Only the order of a search depends on it.
+for (const [name, loadavg] of [
+  ["cannot be read", undefined], ["is empty", ""],
+  ["names an ID below all others", "0.00 0.00 0.00 1/1 1\n"], ["names an ID above all others", "0.00 0.00 0.00 1/1 8000000\n"],
+] as const) {
+  test(`proc: the tree is stopped where /proc/loadavg ${name}`, async () => {
+    const { done, pids } = await tree("hang", { contain: "proc" }, "daemon");
+    const read = fs.readFileSync;
+    const file = mock.method(fs, "readFileSync", ((path: string, options: "utf8") => {
+      if (path !== "/proc/loadavg") return read(path, options);
+      if (loadavg === undefined) throw new Error("ENOENT");
+      return loadavg;
+    }) as typeof fs.readFileSync);
+    syncBuiltinESMExports();
+    try {
+      mock.timers.tick(5000);
+      await done;
+    } finally {
+      file.mock.restore();
+      syncBuiltinESMExports();
+    }
+    await gone(pids);
+  });
+}
+
+// A process can keep an empty environment. No search waits for it a second time, and a process of
+// session 0, such as a thread of the kernel, is never waited for.
+for (const [name, session] of [
+  ["a process that keeps an empty environment is waited for once", undefined],
+  ["a process of session 0 is not waited for", "0"],
+] as const) {
+  test(`proc: ${name}`, async () => {
+    const { done } = await tree("hang", { contain: "proc" });
+    const foreign = spawn("/bin/sleep", ["600"], { detached: true, stdio: "ignore", env: {} }).pid!;
+    started.push(foreign);
+    const read = fs.readFileSync;
+    let reads = 0;
+    const files = mock.method(fs, "readFileSync", ((path: string, options: "utf8") => {
+      if (path === `/proc/${foreign}/environ`) reads++;
+      const text = read(path, options);
+      if (session === undefined || path !== `/proc/${foreign}/stat`) return text;
+      const at = text.lastIndexOf(")") + 2;
+      const fields = text.slice(at).split(" ");
+      fields[3] = session;
+      return text.slice(0, at) + fields.join(" ");
+    }) as typeof fs.readFileSync);
+    // The search's clock passes a millisecond each time it is read, so a wait is as many reads on any machine.
+    let time = performance.now();
+    const now = mock.method(performance, "now", () => ++time);
+    const seen = lists();
+    try {
+      mock.timers.tick(5000);
+      await done;
+    } finally {
+      seen.restore();
+      files.mock.restore();
+      now.mock.restore();
+      syncBuiltinESMExports();
+    }
+    // Each scan lists /proc twice and reads the environment twice. A wait reads it more often.
+    const scans = seen.count() / 2;
+    assert.ok(scans >= 3, `scans: ${scans}`);
+    assert.ok(session === undefined ? reads > 2 * scans && reads < 3 * scans : reads === 2 * scans, `${reads} reads in ${scans} scans`);
+    assert.match(readFileSync(`/proc/${foreign}/stat`, "utf8"), /\) [RSD] /);
+  });
+}
+
 // Two Viper-TS can run in one group.
 const neighbour = (moment: string) => JSON.parse(
   execFileSync("systemd-run", [...scope, process.execPath, fixture("neighbour.ts"), moment], { ...guard, encoding: "utf8" }));
