@@ -29,6 +29,66 @@ const LOW = -BOUND;
 
 const bounded = (value: bigint) => (value < BOUND && value > LOW ? value : undefined);
 
+// The limit of evaluation work for one source of inputs of one target (design "Work of evaluation"). Work is a
+// count and no time, so an input is within the limit on every computer or on none. Each argument and field of
+// an input costs 1, each clause CLAUSE_WORK, each evaluated node 1, and an operation on long bigints more.
+export const WORK_BUDGET = 50_000_000;
+// What the turn of the event loop before a clause takes.
+export const CLAUSE_WORK = 50;
+
+export class OutOfWork extends Error {
+  constructor() {
+    super("the limit of evaluation work is used up");
+  }
+}
+
+export class Work {
+  used = 0;
+  readonly limit: number;
+
+  constructor(limit = WORK_BUDGET) {
+    this.limit = limit;
+  }
+
+  // Called before the work is done. After the limit, every further call throws too.
+  charge(units: number): void {
+    this.used += units;
+    if (this.used > this.limit) throw new OutOfWork();
+  }
+}
+
+const unlimited = () => new Work(Infinity);
+
+// 2 to the power of 64, 128, and so on to MAX_BITS, each with its negative, made once.
+const ENDS = Array.from({ length: 15 }, (_, k) => {
+  const end = 1n << BigInt(64 << k);
+  return [end, -end] as const;
+});
+
+// The length of a bigint in words of 64 bits, up to the next power of two. Comparisons alone find it: they do
+// not look at the digits of a number whose length differs.
+function words(value: bigint): number {
+  let k = 0;
+  while (k < ENDS.length - 1 && (value >= ENDS[k]![0] || value <= ENDS[k]![1])) k++;
+  return 1 << k;
+}
+
+// Whether a product of numbers of these lengths in words can be longer than MAX_BITS.
+const nearLimit = (a: number, b: number) => (a + b) * 64 > MAX_BITS;
+
+// The cost of an operation on two bigints beyond the 1 of its node, after what V8 needs for each: linear for a
+// sum and a comparison, and with the root of the shorter length more for a product and a division.
+function operationWork(operator: string, x: bigint, y: bigint): number {
+  const [a, b] = [words(x), words(y)];
+  const root = Math.floor(Math.sqrt(Math.min(a, b)));
+  switch (operator) {
+    case "*": return Math.floor((Math.max(a, b) * root) / 8) + (nearLimit(a, b) ? a + b : 0);
+    case "/":
+    case "%": return Math.floor((a * root) / 4);
+    default: return Math.floor(Math.max(a, b) / 8);
+  }
+}
+
 function bits(value: bigint): number {
   const hex = (value < 0n ? -value : value).toString(16);
   return (hex.length - 1) * 4 + 32 - Math.clz32(parseInt(hex[0]!, 16));
@@ -44,7 +104,8 @@ function binary(operator: Exclude<BinaryOperator, "&&" | "||">, a: Operand, b: O
     case "+": return bounded(x + y);
     case "-": return bounded(x - y);
     // A product has at least bits(x) + bits(y) - 1 bits, so one that is surely too long is never computed.
-    case "*": return bits(x) + bits(y) - 1 > MAX_BITS ? undefined : bounded(x * y);
+    // The exact lengths are asked only near the limit, because they take as long as the numbers are.
+    case "*": return nearLimit(words(x), words(y)) && bits(x) + bits(y) - 1 > MAX_BITS ? undefined : bounded(x * y);
     case "/": return y === 0n ? undefined : x / y;
     case "%": return y === 0n ? undefined : x % y;
     case "<": return x < y;
@@ -71,8 +132,11 @@ function numberBinary(operator: string, x: number, y: number): number | boolean 
 
 // `inputs` are the arguments in parameter order, `result` the returned value for an ensures clause.
 // The recursion is as deep as the nesting, which the syntax check limits to 200 levels.
-export function evaluate(expression: Expression, inputs: readonly Operand[], result?: Concrete): Operand | undefined {
-  const value = (part: Expression) => evaluate(part, inputs, result);
+export function evaluate(
+  expression: Expression, inputs: readonly Operand[], result?: Concrete, work: Work = unlimited(),
+): Operand | undefined {
+  const value = (part: Expression) => evaluate(part, inputs, result, work);
+  work.charge(1);
   switch (expression.kind) {
     case "literal":
       return typeof expression.value === "bigint" ? bounded(expression.value) : expression.value;
@@ -81,6 +145,7 @@ export function evaluate(expression: Expression, inputs: readonly Operand[], res
     case "unary": {
       const operand = value(expression.operand);
       if (operand === undefined) return undefined;
+      if (typeof operand === "bigint") work.charge(Math.floor(words(operand) / 8));
       // The minus of a bigint and of a number; TypeScript has no type for "either of the two".
       return expression.operator === "!" ? !operand : -(operand as number);
     }
@@ -96,7 +161,9 @@ export function evaluate(expression: Expression, inputs: readonly Operand[], res
       if (operator === "&&") return left ? value(expression.right) : false;
       if (operator === "||") return left ? true : value(expression.right);
       const right = value(expression.right);
-      return right === undefined ? undefined : binary(operator, left, right);
+      if (right === undefined) return undefined;
+      if (typeof left === "bigint") work.charge(operationWork(operator, left, right as bigint));
+      return binary(operator, left, right);
     }
     case "field": {
       const object = lookup(expression.object, inputs, result) as RecordObject;
@@ -149,8 +216,10 @@ const concreteFields = (fields: InputObject["fields"]) =>
 
 // The arguments as JavaScript values, with one object for each object of the input. `heap` is the final heap;
 // without one, "current" means the state at entry. An object that the heap lacks has no current fields, so that
-// reading one throws and never gives its value at entry.
-function argumentsOf({ arguments: values, objects }: Input, heap?: readonly InputObject[]): Operand[] {
+// reading one throws and never gives its value at entry. Each argument and field costs 1.
+export function argumentsOf({ arguments: values, objects }: Input, heap?: readonly InputObject[], work: Work = unlimited()): Operand[] {
+  const fields = (list: readonly InputObject[]) => list.reduce((sum, object) => sum + Object.keys(object.fields).length, 0);
+  work.charge(values.length + fields(objects) + fields(heap ?? []));
   const final = new Map(heap?.map(({ id, fields }) => [id, concreteFields(fields)]));
   const records = new Map<string, RecordObject>(objects.map(({ id, fields }) => {
     const entry = concreteFields(fields);
@@ -159,18 +228,27 @@ function argumentsOf({ arguments: values, objects }: Input, heap?: readonly Inpu
   return values.map((value) => (value.type === "record" ? records.get(value.ref)! : concrete(value)));
 }
 
+// The value of one clause on the values of argumentsOf().
+export function clauseValue({ expression }: Clause, values: readonly Operand[], work: Work, result?: Concrete): Operand | undefined {
+  work.charge(CLAUSE_WORK);
+  return evaluate(expression, values, result, work);
+}
+
 // Whether the input satisfies every requires clause. A clause without a value does not hold.
-export function satisfies(requires: readonly Clause[], input: Input): boolean {
-  const values = argumentsOf(input);
-  return requires.every(({ expression }) => evaluate(expression, values) === true);
+export function satisfies(requires: readonly Clause[], input: Input, work: Work = unlimited()): boolean {
+  const values = argumentsOf(input, undefined, work);
+  return requires.every((clause) => clauseValue(clause, values, work) === true);
 }
 
 // The ID of the first ensures clause that is false. A clause without a value is a fault of the contract, not a violation.
 // `heap` has the objects of the input after the call, and is empty for a target without records.
 export function brokenClause(
-  ensures: readonly Clause[], input: Input, returned: Value, heap: readonly InputObject[],
+  ensures: readonly Clause[], input: Input, returned: Value, heap: readonly InputObject[], work: Work = unlimited(),
 ): string | null {
-  const values = argumentsOf(input, heap);
+  const values = argumentsOf(input, heap, work);
   const result = concrete(returned);
-  return ensures.find(({ expression }) => evaluate(expression, values, result) === false)?.id ?? null;
+  return ensures.find((clause) => clauseValue(clause, values, work, result) === false)?.id ?? null;
 }
+
+// A returned value, as a clause reads it.
+export const resultOf: (value: Value) => Concrete = concrete;

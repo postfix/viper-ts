@@ -488,6 +488,7 @@ These are constants, not settings, except the proof time.
 | Each file of a bundle, and the runner's result | 64 MiB. Checked also before a bundle is written. | `verify`: `EVIDENCE_WRITE_FAILED`. `reproduce`: a `bundle` difference. Runner result: `TOOL_ERROR` / `RUNNER_FAILED` |
 | All files of a bundle together | 512 MiB. Checked before a bundle is written, and before its files are read, so `verify` never writes a bundle that `reproduce` refuses for its size. | `TOOL_ERROR` / `EVIDENCE_WRITE_FAILED`; `bundle` difference |
 | Candidate inputs, for the witness search and for replay | The first 1,000 combinations in the defined order; the rest are never generated | The search or replay ends |
+| Evaluation work, for each source of inputs of one target | 50,000,000 units, see "Work of evaluation" | That source ends; results that are not judged give no violation |
 | Text of one input, counted as in the row for all replay inputs | 128 KiB. An input that was found is written into the receipt, once from the search and once from replay, for up to 100 targets. | A generated input, or one from Silicon, is skipped, and in replay a diagnostic says so. An input in the witness file ends its target with `INPUT_ERROR` / `INVALID_WITNESS_FILE` |
 | Paths in a bundle (`source/` and `links.json`) | 100,000 files; each path at most 4,096 bytes; `inputs.projectPath` at most 100 parts; all paths together at most 500,000 parts. They are counted before anything is built from them, because each parent folder of each path is kept in memory. | `verify`: `EVIDENCE_WRITE_FAILED`. `reproduce`: a `bundle` difference |
 | Length of the target's file, for replay | 1,048,576 UTF-16 units. The checks before replay walk the whole file on the main thread without a pause, and at this length they take seconds. | Replay is `unavailable`; the proof is not affected |
@@ -686,6 +687,24 @@ In a trial, TypeScript 7.1.2 built a normal expression covering the whole text f
 
 The witness search looks for an input that satisfies the preconditions. It tries user witnesses first, then both booleans and `0`, `±1`, `±2`, `±(2^31)`, `±(2^53)`, `±(2^64)`, and each contract or source literal with its two neighbors, up to 1,000 combinations. User witnesses do not count toward the 1,000.
 
+**Work of evaluation.** The number of inputs does not bound the time, because the clauses can be long, many and on long bigints. So the evaluation of clauses in the host is also bounded by a count of work. It is a count and no time: the same input is within it on every computer, so `reproduce` searches and judges as `verify` did.
+
+| What is evaluated | Units |
+| --- | --- |
+| Each argument of an input, and each field of its objects | 1 |
+| Each clause | 50, for the turn of the event loop before it |
+| Each evaluated node of a clause | 1 |
+| `+`, `-`, unary `-` and comparisons on bigints | and the length of the longer operand in words of 64 bits, divided by 8 |
+| `*` | and `m × √n / 8`, where `n` is the length of the shorter and `m` of the longer operand in words; near the 1,048,576-bit limit also `m + n` |
+| `/`, `%` | and `a × √n / 4`, where `a` is the length of the dividend |
+
+A length in words is rounded up to the next power of two, and every quotient and root down. The units are charged before the operation. The witness file, the candidates, Silicon's inputs and, in replay, the witness that the search found, the recorded witness and the judging of the results each have 50,000,000 units of their own, so that what one of them uses up, such as Silicon's inputs, which can differ between runs, does not move the end of another. An input that two sources give is evaluated once and counted in both.
+
+*   The witness search: a source that uses up its units ends, as one without more inputs. When no other source finds an input, the result is `PRECONDITION_INHABITATION_UNKNOWN`, and `limitReached` is `true` for the candidates. A diagnostic says that the search stopped at the limit, or names the input of the witness file that was too much work.
+*   Replay: an input whose preconditions are past the limit does not run. A result whose postconditions are past it counts as one that cannot be judged; an access that the effects do not allow is still a violation. Without a violation, replay is then `failed`, never `no_violation_found`.
+
+The largest amount that a case of the corpus uses is 66,360 units. Inputs made to use up the limit end after 1 to 3 seconds for each source on the development computer.
+
 The order for `number` is in the M2 design, and the order for records in the M3 design. For each `bigint` parameter the order is literals from `requires`, literals from `ensures`, literals from the function body, then the fixed values as listed, without repeats. Within each group, clauses go by index and text from left to right. A literal `n` gives `n`, `n - 1`, `n + 1`. A unary minus whose operand is a literal belongs to that literal; the minus in `x - 1n` does not. `±n` means `n`, then `-n`. For `boolean` the order is `true`, `false`. Combinations are tried by the sum of their positions, lowest first; equal sums are ordered by the first parameter's position, then the second's, and so on. If none fits, it runs the precondition program. Proved means `VACUOUS_CONTRACT`. Otherwise it checks Silicon's counterexample as one more candidate, and if that also fails, the reason is `PRECONDITION_INHABITATION_UNKNOWN`. The receipt records which source gave the witness and whether the limit was reached.
 
 #### Replay eligibility
@@ -788,7 +807,7 @@ The work folder holds only the harness, the compiled module and a `package.json`
 
 #### Witness file
 
-`targets`, each with `file`, `symbol` and `inputs` (a list of argument lists). An entry for a target that is not in `contracts.json`, or a second entry for the same target, is a format error. An argument list with the wrong length, or a value that does not have the parameter's type, ends that target with `INVALID_WITNESS_FILE`. A valid input that does not satisfy the preconditions is skipped.
+`targets`, each with `file`, `symbol` and `inputs` (a list of argument lists). An entry for a target that is not in `contracts.json`, or a second entry for the same target, is a format error. An argument list with the wrong length, or a value that does not have the parameter's type, ends that target with `INVALID_WITNESS_FILE`. A valid input that does not satisfy the preconditions is skipped. When the preconditions need more than the work of this source, that input and those after it are not used, and a diagnostic names it.
 
 #### Obligations
 
@@ -843,7 +862,7 @@ The §8 fields that need a definition in M1:
 | `claim.preconditions`, `claim.postconditions`, `claim.effects` | Lists of `id` and `text`, with the clause as written. `effects` has `id`, `root`, `field` and `mode`. |
 | `obligations[]` | See "Obligations" |
 | `backend` | `selectedMembers` (every method and function in the program, including the division helpers), `observedMembers` (the runner's `checkedMembers`), `decision` (the runner's `outcome`), `exitCode`, `elapsedMs` (always measured by Viper-TS, so it includes the start of Java), `budget` (seconds), `logDigests` and `options`. When the runner was stopped or wrote no valid result, `observedMembers` is empty, `decision` is `timeout`, `out_of_memory` or `internal_error`, and `exitCode` is `null` if a signal ended the process. |
-| `nonVacuity` | `method`: `user`, `candidate`, `silicon` or `none`. `status`: `witness_found`, `impossible` or `unknown`. `witness`: the input, with `witnessDigest`. `limitReached`: whether 1,000 candidates were tried. |
+| `nonVacuity` | `method`: `user`, `candidate`, `silicon` or `none`. `status`: `witness_found`, `impossible` or `unknown`. `witness`: the input, with `witnessDigest`. `limitReached`: whether the candidate search stopped at a limit: 1,000 candidates were tried, or its work was used up. |
 | `replay` | `status`: `not_needed`, `violation_found`, `no_violation_found`, `unavailable` or `failed`. `unavailable` is checked first. If no input satisfies the preconditions, no container is started, there is no `replay.json`, and the status is `no_violation_found`. When a violation is found: `witness` with `witnessDigest`, `concreteOutcome` (`returned` or `threw`, as in the harness output) and `clauseId` (`null` for a division by zero). `executionIdentity` (`image`, `moduleSha256` and `harnessSha256`) is there when the container is known to have started: a line of the harness came, the engine said that the container runs, its program ran out of time, or the run ended well. Otherwise, as when the engine exits with code 125 before it creates a container, the status is `failed` without `executionIdentity` and without `replay.json`, and `absent` says that no container is confirmed. |
 
 For `abs`, the target entry looks like this. Positions and hashes are shortened:

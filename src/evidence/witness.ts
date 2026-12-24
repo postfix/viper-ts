@@ -1,7 +1,7 @@
 // Finds an input that satisfies the preconditions (design "Witness search" and "Witness file").
 import { setImmediate } from "node:timers/promises";
 import { readPrecondition, type ProgramRun } from "../decision.ts";
-import { satisfies } from "../evaluate.ts";
+import { argumentsOf, clauseValue, OutOfWork, Work, WORK_BUDGET } from "../evaluate.ts";
 import { JsonInputError, loadSchema, parseProjectJson } from "../json.ts";
 import type { Parameter } from "../frontend/subset.ts";
 import type { Clause, Expression, FunctionIr, Statement, Type } from "../lower/ir.ts";
@@ -250,13 +250,14 @@ export function* candidates(fn: FunctionIr): Generator<Input> {
 }
 
 // satisfies() with a turn of the event loop before each clause, and at least one for each input: a signal is
-// handled from the event loop. A turn costs microseconds; one clause on very long numbers still blocks for
-// as long as it takes. replay.ts uses it too.
-export async function satisfiesInTurns(requires: readonly Clause[], input: Input): Promise<boolean> {
+// handled from the event loop. One clause blocks for as long as it takes, which the limit of work bounds. It
+// throws OutOfWork when `work` is used up. replay.ts uses it too.
+export async function satisfiesInTurns(requires: readonly Clause[], input: Input, work: Work = new Work()): Promise<boolean> {
   await setImmediate();
+  const values = argumentsOf(input, undefined, work);
   for (const [i, clause] of requires.entries()) {
     if (i > 0) await setImmediate();
-    if (!satisfies([clause], input)) return false;
+    if (clauseValue(clause, values, work) !== true) return false;
   }
   return true;
 }
@@ -269,45 +270,78 @@ export interface InputSearch {
   precondition?: ProgramRun;
   // false when the target ends here: no input exists, or the precondition program failed.
   proveMain: boolean;
+  // What the user should know about inputs that the limit of work left untried.
+  problem?: string;
 }
 
 // `userInputs` have passed checkWitnesses. `model` has the parameters' names in the precondition program. `runPrecondition` runs that program, and only when no input was found.
+// `limit` is the work that each of the three sources of inputs has: the witness file, the candidates and Silicon.
+// Only tests pass another one. A source that uses it up ends there, as one that has no more inputs.
 export async function findInput(
   fn: FunctionIr,
   userInputs: readonly Input[],
   model: readonly ModelParameter[],
   runPrecondition: () => Promise<ProgramRun>,
+  limit = WORK_BUDGET,
 ): Promise<InputSearch> {
   let tried = 0;
+  let candidatesCut = false;
+  const problems: string[] = [];
+  const told = () => (problems.length > 0 ? { problem: problems.join(". ") } : {});
   const found = (method: "user" | "candidate" | "silicon", input: Input): InputSearch => ({
     input,
-    nonVacuity: { method, status: "witness_found", witness: toFile(input), limitReached: tried === MAX_CANDIDATES },
+    nonVacuity: { method, status: "witness_found", witness: toFile(input), limitReached: candidatesCut || tried === MAX_CANDIDATES },
     proveMain: true,
+    ...told(),
   });
-  const fits = async (input: Input) => !isTooLarge(input) && satisfiesInTurns(fn.requires, input);
+  // The first of the inputs that satisfies the preconditions. `over` is told the place of the input that the
+  // work of this source did not last for.
+  const first = async (inputs: Iterable<Input>, over: (i: number) => void): Promise<Input | undefined> => {
+    const work = new Work(limit);
+    let i = 0;
+    try {
+      for (const input of inputs) {
+        if (!isTooLarge(input) && (await satisfiesInTurns(fn.requires, input, work))) return input;
+        i++;
+      }
+    } catch (error) {
+      if (!(error instanceof OutOfWork)) throw error;
+      over(i);
+    }
+    return undefined;
+  };
 
-  for (const input of userInputs) if (await fits(input)) return found("user", input);
-  for (const input of candidates(fn)) {
-    tried += 1;
-    if (await fits(input)) return found("candidate", input);
-  }
+  const user = await first(userInputs, (i) => problems.push(
+    `witness file: inputs[${i}] needs more evaluation work than the limit of one target, so it and the inputs after it were not used`));
+  if (user) return found("user", user);
+  const counted = function* () {
+    for (const input of candidates(fn)) {
+      tried += 1;
+      yield input;
+    }
+  };
+  const candidate = await first(counted(), () => { candidatesCut = true; });
+  if (candidate) return found("candidate", candidate);
 
   const precondition = await runPrecondition();
   const read = readPrecondition(precondition);
   if (read.kind === "not_shown") {
-    for (const counterexample of read.counterexamples) {
-      const input = readCounterexample(counterexample, model);
-      if (input && (await fits(input))) return { ...found("silicon", input), precondition };
-    }
+    const suggested = read.counterexamples.flatMap((counterexample) => readCounterexample(counterexample, model) ?? []);
+    const input = await first(suggested, () => problems.push("Silicon's input needs more evaluation work than the limit of one target"));
+    if (input) return { ...found("silicon", input), precondition };
   }
   const impossible = read.kind === "impossible";
+  if (candidatesCut && !impossible) {
+    problems.push("The witness search stopped at its limit of evaluation work, so not all candidate inputs were tried");
+  }
   return {
     nonVacuity: {
       method: impossible ? "silicon" : "none",
       status: impossible ? "impossible" : "unknown",
-      limitReached: tried === MAX_CANDIDATES,
+      limitReached: candidatesCut || tried === MAX_CANDIDATES,
     },
     precondition,
     proveMain: !impossible && read.kind !== "tool_error",
+    ...told(),
   };
 }

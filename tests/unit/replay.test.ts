@@ -608,12 +608,12 @@ type Records = Extract<ReplayRequest["inputs"][number], { objects: unknown }>;
 const idle = ({ objects }: Records): Outcome => ({ returned: big(0n), heap: objects, accesses: [], agree: true });
 
 // Replays `first` before every generated input, which does nothing.
-async function replayRecords(first: Records, outcome: Outcome, fn: FunctionIr = records) {
+async function replayRecords(first: Records, outcome: Outcome, fn: FunctionIr = records, workBudget?: number) {
   const run = (request: ReplayRequest): Promise<ReplayResult> => Promise.resolve({
     identity, started: true, failure: null,
     outcomes: (request.inputs as Records[]).map((one, i) => (i === 0 ? outcome : idle(one))),
   });
-  const got = await replayTarget({ fn, target: (await TARGET).found[0]!, counterexamples: [], model: [], folder: "/work", userInputs: [first], run });
+  const got = await replayTarget({ fn, target: (await TARGET).found[0]!, counterexamples: [], model: [], folder: "/work", userInputs: [first], run, workBudget });
   assert.equal(valid(got.record), null);
   assert.deepEqual(got.record!.runs[0]!.input, first);
   return got;
@@ -765,3 +765,67 @@ test("records through the harness: one shared object breaks a false clause, and 
   assert.deepEqual([write.status, write.clauseId, write.effect], ["violation_found", null, access("write", "o1")]);
 });
 const shared0 = { arguments: [reference("o0"), reference("o0")], objects: [object("o0", 0n)] };
+
+// The limit of evaluation work (design "Work of evaluation"). A clause of many nodes that is true.
+const costlyTrue = (count: number): Expression => {
+  let clause = bin("===", X, X);
+  for (let i = 0; i < count; i++) clause = bin("&&", clause, bin("===", X, X));
+  return clause;
+};
+const UNCHECKED = /preconditions .* limit of evaluation work/;
+const UNJUDGED = /postconditions .* limit of evaluation work/;
+
+test("inputs whose preconditions are past the limit of work are not run, and replay is not without a violation", LIMIT, async () => {
+  // Every input would break the clause.
+  const stand = container(() => returned(500n));
+  const slow: FunctionIr = { ...fn, requires: [{ id: "requires[0]", expression: costlyTrue(100), span }] };
+  const none = await replay({ run: stand.run, fn: slow, workBudget: 100 });
+  assert.deepEqual(none.replay, { status: "failed" });
+  assert.match(none.problem!, UNCHECKED);
+  assert.equal(stand.calls.length, 0);
+  // With work for two of them, those two run, and with no violation replay has not finished.
+  const two = container((value) => returned(value));
+  const got = await replay({ run: two.run, fn: { ...slow, ensures: [] }, workBudget: 1000 });
+  assert.equal(two.calls[0]!.inputs.length, 2);
+  assert.deepEqual(got.replay, { status: "failed", executionIdentity: identity });
+  assert.match(got.problem!, UNCHECKED);
+  assert.match(got.problem!, /Replay did not finish: inputs that were not checked/);
+  assert.doesNotMatch(got.problem!, /without a usable result/);
+  // A violation among them counts.
+  assert.equal((await replay({ run: stand.run, fn: slow, workBudget: 1000 })).replay.status, "violation_found");
+});
+
+test("each source of inputs has work of its own", LIMIT, async () => {
+  const stand = container();
+  const slow: FunctionIr = {
+    ...fn, ensures: [],
+    requires: [{ id: "requires[0]", expression: bin("||", bin("===", X, lit(-7n)), costlyTrue(100)), span }],
+  };
+  await replay({ run: stand.run, fn: slow, counterexamples: [{ v0_x: "5" }], userInputs: [[big(-7n)]], workBudget: 100 });
+  // Silicon's input is past the limit. The witness file's and the first candidate, -7 both, run once.
+  assert.deepEqual(stand.calls[0]!.inputs, [[big(-7n)]]);
+});
+
+test("results whose postconditions are past the limit of work are not judged, never as a violation", LIMIT, async () => {
+  const slow: FunctionIr = { ...fn, requires: [], ensures: [{ id: "ensures[0]", expression: costlyTrue(100), span }, { ...fn.ensures[0]!, id: "ensures[1]" }] };
+  const stand = container(() => returned(500n));
+  const none = await replay({ run: stand.run, fn: slow, workBudget: 100 });
+  assert.deepEqual(none.replay, { status: "failed", executionIdentity: identity });
+  assert.match(none.problem!, UNJUDGED);
+  assert.ok(none.record!.runs.every((run) => run.violates === null));
+  // The first result is judged and breaks a clause, although the work ends at the second.
+  const one = await replay({ run: stand.run, fn: slow, workBudget: 600 });
+  assert.equal(one.replay.status, "violation_found");
+  assert.deepEqual(one.record!.runs.slice(0, 2).map((run) => run.violates), ["ensures[1]", null]);
+});
+
+test("an access that the effects do not allow is a violation also when the postconditions are past the limit", LIMIT, async () => {
+  const reads = bin("===", fieldOf(0, "current"), fieldOf(0, "current"));
+  let many = reads;
+  for (let i = 0; i < 100; i++) many = bin("&&", many, reads);
+  const slow: FunctionIr = { ...records, ensures: [{ id: "ensures[0]", expression: many, span }] };
+  // b is only read, so this write breaks the contract.
+  const got = await replayRecords(apart, changed(3n, access("write", "o1")), slow, 100);
+  assert.equal(got.replay.status, "violation_found");
+  assert.equal(got.record!.runs[0]!.violates, "undeclared-access");
+});
