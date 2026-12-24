@@ -458,13 +458,13 @@ Objects that the function creates are not in the input, so they are never noted.
 *   There is one `frame` obligation for each effect with mode `read`, and no other.
 *   There is exactly one `permission_return` obligation for each effect. The `clauseId` of these two kinds is the ID of an effect, and that of every other kind is the ID of a clause.
 *   `read_effect` and `write_effect` have no `clauseId`.
-*   The reason `EFFECT_VIOLATED` and the field `replay.effect` are there together or not at all. The object is in the witness, the access is in `accesses`, and no effect of the claim allows it.
+*   The reason `EFFECT_VIOLATED` and the field `replay.effect` are there together or not at all. Two receipts keep `replay.effect` without the reason: scope `run`, where the reason of the run replaces the target's own, and a `TOOL_ERROR` for a replayed violation that contradicts the proof. The object is in the witness, the access is in `accesses`, and no effect of the claim allows it.
 
 `checkTargets` in `bundle.ts` compares `claim.effects` with `contracts.json`, as it does for the clauses.
 
 ### `reproduce`
 
-Nothing changes in the way it works. A replay witness must cause the same violation: for an undeclared access, the same operation, object and field. The object form is compared like every other witness. A bundle of receipt version 2 with profile `m1` or `m2` gives a `toolchain` difference, `undecided` and exit code 2, as the M2 design says for `m1`.
+Nothing changes in the way it works. A replay witness must cause the same violation: for an undeclared access, the same operation, object and field. The object form is compared like every other witness. A bundle of receipt version 2 with profile `m1` or `m2` gives a `toolchain` difference and `undecided`, with exit code 3 as for every result of `reproduce` but `match` (§9 of the spec).
 
 For this, `validateReceipt` must accept an old receipt byte for byte; otherwise `reproduce` answers `bundle`, `mismatch` and exit code 1 before it compares the tools. Two changes would break that, and M3 avoids both: a new text of an assumption, and a new reason in `absent`, for a target without a record parameter. In a trial on 60 stored version 2 receipts, all valid today, the first made 52 invalid and the second 50.
 
@@ -596,7 +596,7 @@ The runner in Scala, `toolchain.lock.json`, `semantics/bigint.vpr`, `semantics/n
 | `tests/unit/replay.test.ts` | Modify | 3 | Each cause of "no usable result", with a final heap of exactly 128 KiB and one byte more. The three violations and their order. A write through an alias of a writer is allowed. A write of the same value through a reader is a violation. A file with a class, a call at the top level or an import stays refused. |
 | `tests/unit/decision.test.ts`, `tests/unit/receipt.test.ts`, `tests/unit/bundle.test.ts`, `tests/unit/reproduce.test.ts`, `tests/unit/toolchain.test.ts`, `tests/unit/cli.test.ts`, `tests/unit/verify.test.ts` | Modify | 4 | Each new check with one receipt that breaks it. The assumptions of a proof and of a violation are the same. A changed effect and a removed assumption are found. A missing and a second `permission_return` are refused. A rejected one gives `NOT_PROVED` without a violation, and `VIOLATION` when replay finds one for a clause that was rejected in the same run. |
 | `tests/unit/fixtures/m2-bundles/` | Create | 4 | Two whole bundles that `verify` wrote at the start commit, one `PROVED` and one `VIOLATION`, without a change by hand. |
-| `tests/unit/receipt.test.ts`, `tests/unit/reproduce.test.ts` | Modify | 4 | `validateReceipt` accepts the receipts of both stored bundles. `reproduce` on each gives the `toolchain` difference and exit code 2. No assumption excludes the witness: the `VIOLATION` of `false-heap-tagged-types` with one shared object is accepted with the text of `typed-callers` for records and refused with the other text. |
+| `tests/unit/receipt.test.ts`, `tests/unit/reproduce.test.ts` | Modify | 4 | `validateReceipt` accepts the receipts of both stored bundles. `reproduce` on each gives the `toolchain` difference and exit code 3. No assumption excludes the witness: the `VIOLATION` of `false-heap-tagged-types` with one shared object is accepted with the text of `typed-callers` for records and refused with the other text. |
 | `tests/unit/value-types.test.ts` | Modify | 6 | `record` has an emitter name, slots, a counterexample text and a way through the harness. |
 | `tests/unit/qualification.test.ts`, `tests/unit/helpers/qualification.ts`, `tests/unit/helpers/gates.ts` | Modify | 1, then 6 | The capability and the folders. Unit 6: the tests that qualify the rules. |
 
