@@ -13,6 +13,9 @@ import { openProject } from "../../src/frontend/project.ts";
 import { explained, witnessDigest } from "../../src/evidence/receipt.ts";
 import { loadSchema } from "../../src/json.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
+import type { ReplayRequest, ReplayResult } from "../../src/evidence/container.ts";
+import { replayTarget } from "../../src/evidence/replay.ts";
+import type { Value } from "../../src/values.ts";
 import { differences, reproduce, resultOf, type Difference, type ReproduceOptions } from "../../src/reproduce.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
 
@@ -1418,4 +1421,42 @@ test("a bundle whose verify left an input of the witness file untried is a match
   const { lockPath, host, workDir, configPath, out } = options;
   const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
   assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+});
+
+// Each result judged by itself: what verify says about one, reproduce says too, although it judges the recorded
+// witness first. The clauses here are past the limit of work for one result.
+test("a bundle whose results are past the limit of work is matched by the repeated run", { timeout: 600_000 }, async () => {
+  // A clause has at most 10,000 units, so a product of two is written without its brackets.
+  const tree = (count: number): string => {
+    const product = count === 1 ? "x" : `${tree(count >> 1)}*${tree(count - (count >> 1))}`;
+    return count > 2 ? `(${product})` : product;
+  };
+  const sum = (count: number): string => (count === 1 ? tree(30) : `(${sum(count >> 1)}+${sum(count - (count >> 1))})`);
+  const heavy = [`${sum(60)} !== 5n`];
+  const source = "export function f(a: { v: bigint }, x: bigint, p: boolean): bigint {\n  if (p) {\n    a.v = 5n;\n    return 7n;\n  }\n  return x;\n}\n";
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": source }, [{
+    file: "src/abs.ts", symbol: "f", requires: [], ensures: [...heavy, "result !== 7n"],
+    effects: [{ root: "a", field: "v", mode: "read" }], invariants: [],
+  }]);
+  const objects = [{ id: "o0", fields: { v: { type: "bigint" as const, value: "1" } } }];
+  const inputs = [false, true].map((p) => ({
+    arguments: [{ type: "record", ref: "o0" }, { type: "bigint", value: "9".repeat(9900) }, { type: "boolean", value: p }], objects,
+  }));
+  writeFileSync(at("app/witnesses.json"), JSON.stringify({ schemaVersion: 1, targets: [{ file: "src/abs.ts", symbol: "f", inputs }] }));
+  // Stands for the container: what the function above does.
+  const run = async ({ inputs }: ReplayRequest): Promise<ReplayResult> => ({
+    identity: IDENTITY, started: true, failure: null,
+    outcomes: (inputs as { arguments: Value[]; objects: typeof objects }[]).map(({ arguments: [, x, p], objects }): ReplayResult["outcomes"][number] =>
+      (p!.value
+        ? { returned: { type: "bigint", value: "7" }, heap: [{ id: "o0", fields: { v: { type: "bigint" as const, value: "5" } } }], accesses: [{ operation: "write", object: "o0", field: "v" }], agree: true }
+        : { returned: x as Value, heap: objects, accesses: [], agree: true })),
+  });
+  const replay: VerifyOptions["replay"] = ({ broken: _, ...wanted }) => replayTarget({ ...wanted, run });
+  const timeout = standIn((program) => (program.includes("assert false") ? {} : { outcome: "timeout" }));
+  await verify({ ...options, witnesses: at("app/witnesses.json"), runner: timeout, replay });
+  const [target] = (await readBundle(options.out)).receipt.targets;
+  assert.deepEqual([target!.replay?.status, target!.reasonCode], ["violation_found", "EFFECT_VIOLATED"]);
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeated = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: timeout, replay });
+  assert.deepEqual(repeated.output, { result: "match", differences: [] });
 });

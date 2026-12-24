@@ -149,8 +149,9 @@ export interface ReplayOptions extends CheckOptions {
   run?: (request: ReplayRequest) => Promise<ReplayResult>;
   // There is a container program, and it cannot start a container or cannot confine one.
   broken?: boolean;
-  // The work that each source of inputs and the judging have. Only tests pass it.
+  // The work that each source of inputs has, and that the judging of each result has. Only tests pass them.
   workBudget?: number;
+  resultBudget?: number;
 }
 
 export interface ReplayRun extends Effects {
@@ -159,6 +160,8 @@ export interface ReplayRun extends Effects {
   threw?: { name: string; message: string };
   noResult?: true;
   violates: string | null;
+  // The postconditions were past the limit of work, so `violates` does not say what they are on this result.
+  pastLimit?: true;
 }
 
 export interface ReplayReport {
@@ -269,8 +272,13 @@ function undeclared(fn: FunctionIr, input: Input, accesses: NonNullable<Effects[
     (operation === "read" || effect.mode === "write")));
 }
 
-// `violates` is null when the input broke nothing. `effect` is the access that no effect allows.
-interface Judged { violates: string | null; effect?: Access }
+// The work for the judging of one result. Each result has its own, so that what is said of it does not depend
+// on the other results or their order, which differ between verify and reproduce.
+const RESULT_BUDGET = 500_000;
+
+// `violates` is null when nothing was found broken, which `pastLimit` limits. `effect` is the access that no
+// effect allows.
+interface Judged { violates: string | null; effect?: Access; pastLimit?: true }
 
 // What one input did, or undefined when it cannot be judged.
 async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work): Promise<Judged | undefined> {
@@ -284,7 +292,7 @@ async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work)
   if (returned.type !== fn.returnType || String((returned as Value).value).length > MAX_RETURNED_TEXT) return undefined;
   // Clause by clause, each after a turn of the event loop, as in the search. Past the limit of work the clauses
   // say nothing, but an access that the effects do not allow is still one.
-  let over: OutOfWork | undefined;
+  let pastLimit: true | undefined;
   if (fn.ensures.length > 0) {
     try {
       const values = argumentsOf(input, outcome.heap ?? [], work);
@@ -295,13 +303,12 @@ async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work)
       }
     } catch (error) {
       if (!(error instanceof OutOfWork)) throw error;
-      over = error;
+      pastLimit = true;
     }
   }
   const effect = undeclared(fn, input, outcome.accesses ?? []);
-  if (effect) return { violates: "undeclared-access", effect };
-  if (over) throw over;
-  return { violates: null };
+  const limited = pastLimit && { pastLimit };
+  return effect ? { violates: "undeclared-access", effect, ...limited } : { violates: null, ...limited };
 }
 
 export async function replayTarget(options: ReplayOptions): Promise<ReplayReport> {
@@ -341,20 +348,16 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   let unjudged = 0;
   const runs: ReplayRun[] = [];
   let first: { run: ReplayRun; effect?: Access } | undefined;
-  // For all results together.
-  const work = new Work(options.workBudget);
   for (const [i, input] of inputs.entries()) {
     await setImmediate();
     const outcome = ran.outcomes[i];
-    let judged: Judged | undefined;
-    try {
-      judged = outcome ? await judge(fn, input, outcome, work) : undefined;
-    } catch (error) {
-      if (!(error instanceof OutOfWork)) throw error;
-      if (!notes.includes(UNJUDGED)) notes.push(UNJUDGED);
-    }
-    if (judged === undefined) unjudged += 1;
-    const one: ReplayRun = { input: toFile(input), ...(outcome ?? { noResult: true }), violates: judged?.violates ?? null };
+    const judged = outcome ? await judge(fn, input, outcome, new Work(options.resultBudget ?? RESULT_BUDGET)) : undefined;
+    if (judged?.pastLimit && !notes.includes(UNJUDGED)) notes.push(UNJUDGED);
+    if (judged === undefined || (judged.pastLimit && judged.violates === null)) unjudged += 1;
+    const one: ReplayRun = {
+      input: toFile(input), ...(outcome ?? { noResult: true }), violates: judged?.violates ?? null,
+      ...(judged?.pastLimit && { pastLimit: true }),
+    };
     runs.push(one);
     if (one.violates !== null) first ??= { run: one, effect: judged!.effect };
   }

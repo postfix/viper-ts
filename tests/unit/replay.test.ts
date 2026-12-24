@@ -608,12 +608,12 @@ type Records = Extract<ReplayRequest["inputs"][number], { objects: unknown }>;
 const idle = ({ objects }: Records): Outcome => ({ returned: big(0n), heap: objects, accesses: [], agree: true });
 
 // Replays `first` before every generated input, which does nothing.
-async function replayRecords(first: Records, outcome: Outcome, fn: FunctionIr = records, workBudget?: number) {
+async function replayRecords(first: Records, outcome: Outcome, fn: FunctionIr = records, resultBudget?: number) {
   const run = (request: ReplayRequest): Promise<ReplayResult> => Promise.resolve({
     identity, started: true, failure: null,
     outcomes: (request.inputs as Records[]).map((one, i) => (i === 0 ? outcome : idle(one))),
   });
-  const got = await replayTarget({ fn, target: (await TARGET).found[0]!, counterexamples: [], model: [], folder: "/work", userInputs: [first], run, workBudget });
+  const got = await replayTarget({ fn, target: (await TARGET).found[0]!, counterexamples: [], model: [], folder: "/work", userInputs: [first], run, resultBudget });
   assert.equal(valid(got.record), null);
   assert.deepEqual(got.record!.runs[0]!.input, first);
   return got;
@@ -806,17 +806,37 @@ test("each source of inputs has work of its own", LIMIT, async () => {
   assert.deepEqual(stand.calls[0]!.inputs, [[big(-7n)]]);
 });
 
-test("results whose postconditions are past the limit of work are not judged, never as a violation", LIMIT, async () => {
-  const slow: FunctionIr = { ...fn, requires: [], ensures: [{ id: "ensures[0]", expression: costlyTrue(100), span }, { ...fn.ensures[0]!, id: "ensures[1]" }] };
+// The value of x decides how much of the clause is read: for 500n it is past a limit that 5n stays within.
+const costlyAbove: Expression = bin("||", bin("<", X, lit(100n)), costlyTrue(100));
+const judged: FunctionIr = {
+  ...fn, requires: [], ensures: [{ id: "ensures[0]", expression: costlyAbove, span }, { ...fn.ensures[0]!, id: "ensures[1]" }],
+};
+const verdicts = (got: Awaited<ReturnType<typeof replay>>) =>
+  got.record!.runs.map(({ input, violates, pastLimit }) => [(input as Value[])[0]!.value, violates, pastLimit ?? false]);
+
+test("a result whose postconditions are past the limit of work is marked, never as nothing broken", LIMIT, async () => {
   const stand = container(() => returned(500n));
-  const none = await replay({ run: stand.run, fn: slow, workBudget: 100 });
+  const none = await replay({ run: stand.run, fn: judged, resultBudget: 100 });
   assert.deepEqual(none.replay, { status: "failed", executionIdentity: identity });
   assert.match(none.problem!, UNJUDGED);
-  assert.ok(none.record!.runs.every((run) => run.violates === null));
-  // The first result is judged and breaks a clause, although the work ends at the second.
-  const one = await replay({ run: stand.run, fn: slow, workBudget: 600 });
-  assert.equal(one.replay.status, "violation_found");
-  assert.deepEqual(one.record!.runs.slice(0, 2).map((run) => run.violates), ["ensures[1]", null]);
+  assert.ok(none.record!.runs.every((run) => run.violates === null && run.pastLimit === true));
+  assert.equal(valid(none.record), null);
+  for (const forged of [{ pastLimit: false }, { violates: "ensures[0]" }]) {
+    assert.notEqual(valid({ ...none.record!, runs: [{ ...none.record!.runs[0]!, ...forged }] }), null);
+  }
+});
+
+test("the judgment of a result depends on that result only, not on the others or their order", LIMIT, async () => {
+  const stand = container(() => returned(500n));
+  const run = (witness?: Value[]) =>
+    replay({ run: stand.run, fn: judged, userInputs: [[big(500n)], [big(5n)]], witness, resultBudget: 200 });
+  const without = verdicts(await run());
+  assert.deepEqual(without.slice(0, 2), [["500", null, true], ["5", "ensures[1]", false]]);
+  // With one more input in front, or with another first, each input gets the same answer.
+  const expected = new Map(without.map(([value, ...verdict]) => [value, verdict]));
+  for (const [value, ...verdict] of [...verdicts(await run([big(501n)])), ...verdicts(await run([big(5n)]))]) {
+    if (expected.has(value)) assert.deepEqual(verdict, expected.get(value), String(value));
+  }
 });
 
 test("an access that the effects do not allow is a violation also when the postconditions are past the limit", LIMIT, async () => {
@@ -827,5 +847,5 @@ test("an access that the effects do not allow is a violation also when the postc
   // b is only read, so this write breaks the contract.
   const got = await replayRecords(apart, changed(3n, access("write", "o1")), slow, 100);
   assert.equal(got.replay.status, "violation_found");
-  assert.equal(got.record!.runs[0]!.violates, "undeclared-access");
+  assert.deepEqual([got.record!.runs[0]!.violates, got.record!.runs[0]!.pastLimit], ["undeclared-access", true]);
 });
