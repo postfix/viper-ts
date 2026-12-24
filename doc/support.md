@@ -54,13 +54,13 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 |---|---|
 | `check-env` | Says whether the tools are installed and match the pinned versions. |
 | `verify --project <tsconfig.json> --contracts <file> --out <folder>` | Checks the targets. Optional: `--witnesses <file>`, `--timeout-ms <n>`. `--out` must not exist yet. |
-| `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), `mismatch` (1) or `undecided` (2: neither confirmed nor refuted). When a tool fails, it prints `status` and `reasonCode` without `result` and exits with 3. |
+| `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), or `mismatch` or `undecided` (neither confirmed nor refuted) with exit code 3. When the bundle cannot be read or its own files contradict each other, it also prints `status` `TOOL_ERROR` with `reasonCode` `CORRUPT_EVIDENCE`. When a tool fails, it prints `status` and `reasonCode` without `result` and exits with 3. An unsupported platform or an old receipt version gives `UNSUPPORTED` and exit code 2. |
 
-Put `verify` or `reproduce` before its options. Give each option once. Write a value that starts with `-` as `--option=value`. Only `check-env` accepts `--json`. A wrong command line gives `INVALID_ARGUMENTS` and exit code 2, the same code as `undecided`.
+Put `verify` or `reproduce` before its options. Give each option once. Write a value that starts with `-` as `--option=value`. Only `check-env` accepts `--json`. A wrong command line gives `INVALID_ARGUMENTS` and exit code 2.
 
 ### Checking someone else's result
 
-Only the account that ran `verify` can read the bundle: its folders have mode 0700 and its files 0600. To let another account check it, give that account a copy that it can read. A bundle that cannot be read gives `mismatch` with a `bundle` difference, as a false one does.
+Only the account that ran `verify` can read the bundle: its folders have mode 0700 and its files 0600. To let another account check it, give that account a copy that it can read. A bundle that cannot be read gives `CORRUPT_EVIDENCE`, as a damaged one does.
 
 A bundle made before receipt schema version 2 cannot be checked by this version: `reproduce` answers `UNSUPPORTED` / `UNSUPPORTED_RECEIPT_VERSION` with exit code 2. Repeat it with the version that made it.
 

@@ -122,7 +122,10 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["result", "differences"],
+      "dependencies": { "status": ["reasonCode"], "reasonCode": ["status"] },
       "properties": {
+        "status": { "const": "TOOL_ERROR" },
+        "reasonCode": { "const": "CORRUPT_EVIDENCE" },
         "result": { "enum": ["match", "mismatch", "undecided"] },
         "differences": {
           "type": "array",

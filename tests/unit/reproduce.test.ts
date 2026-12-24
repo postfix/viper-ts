@@ -494,9 +494,9 @@ test("a recorded proof that succeeded, or no possible input, and a new violation
 test("the result: a difference of this computer alone is undecided", () => {
   const of = (...items: Difference["item"][]) => resultOf(items.map((name) => item(0, name)));
   assert.deepEqual(of(), { result: "match", exitCode: 0 });
-  for (const name of ["toolchain", "replay", "resource_limit"] as const) assert.deepEqual(of(name), { result: "undecided", exitCode: 2 });
+  for (const name of ["toolchain", "replay", "resource_limit"] as const) assert.deepEqual(of(name), { result: "undecided", exitCode: 3 });
   for (const name of ["bundle", "program", "obligations", "status", "reasonCode", "receipt"] as const) {
-    assert.deepEqual(of("replay", name), { result: "mismatch", exitCode: 1 });
+    assert.deepEqual(of("replay", name), { result: "mismatch", exitCode: 3 });
   }
 });
 
@@ -617,7 +617,8 @@ test("a links.json that names a path twice is refused", { timeout: 600_000 }, as
     Object.assign(receipt.artifacts.find((entry: { relativePath: string }) => entry.relativePath === "links.json"),
       { sha256: h(text), sizeBytes: Buffer.byteLength(text) });
     writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
-    assert.deepEqual((await reproduce(repeat)).output, { result: "mismatch", differences: [{ target: null, item: "bundle" }] }, text);
+    const output = { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }] };
+    assert.deepEqual(await reproduce(repeat), { output, exitCode: 3 }, text);
   }
 });
 
@@ -732,7 +733,7 @@ test("a linked folder repeats, and without the pair of a file inside it there is
     links.unreadFolders = [kept[0].target.replace(/\/y$/, "")];
   });
   rmSync(join(out, "source", JSON.parse(readFileSync(join(out, "receipt.json"), "utf8")).inputs.projectPath, "x"), { recursive: true });
-  assert.equal((await reproduce(repeat)).exitCode, 1);
+  assert.equal((await reproduce(repeat)).exitCode, 3);
 });
 
 test("a bundle whose scope was edited is not a match", { timeout: 600_000 }, async () => {
@@ -756,7 +757,18 @@ async function proved(project: Record<string, string> = {}, runner = standIn()) 
   const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
   return { ...made, out, repeat };
 }
-const BUNDLE = { result: "mismatch", differences: [{ target: null, item: "bundle" }] };
+const BUNDLE = {
+  status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }],
+};
+
+test("a bundle whose file was changed is a tool error for corrupt evidence, with exit code 3", { timeout: 600_000 }, async () => {
+  const { out, repeat } = await proved();
+  writeFileSync(join(out, "contracts.json"), "{}");
+  const { output, exitCode } = await reproduce(repeat);
+  assert.deepEqual(output, BUNDLE);
+  assert.equal(exitCode, 3);
+  assert.equal(loadSchema("command-output")(output), null);
+});
 
 test("a file that the compiler reads and the bundle only names gives a bundle difference", { timeout: 600_000 }, async () => {
   const { out, repeat } = await proved({ "src/abs.ts": `import "./dep.ts";\n${FOUND}`, "src/dep.ts": "export {};\n" });

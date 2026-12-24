@@ -614,7 +614,10 @@ test("reproduce repeats the bundle of verify and prints a match, or the differen
   assert.deepEqual(await output(["reproduce", "--bundle", "out"], s.env, root, s.dir),
     { exitCode: 0, value: { result: "match", differences: [] } });
   assert.deepEqual(await output(["reproduce", "--bundle", "app", "--timeout-ms", "1000"], s.env, root, s.dir),
-    { exitCode: 1, value: { result: "mismatch", differences: [{ target: null, item: "bundle" }] } });
+    {
+      exitCode: 3,
+      value: { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }] },
+    });
   assert.deepEqual(readdirSync(s.at("tmp")), []);
 });
 
@@ -696,7 +699,7 @@ test("reproduce loads nothing of an altered TypeScript package", { timeout: 600_
   const { exitCode, stdout, stderr } = await start(["reproduce", "--bundle", "out"], s.env, root, s.dir, ["--import", hook]).ended;
   assert.doesNotMatch(stderr, /LOADED/);
   assert.deepEqual([exitCode, JSON.parse(stdout)],
-    [2, { result: "undecided", differences: [{ target: null, item: "toolchain" }] }], stderr);
+    [3, { result: "undecided", differences: [{ target: null, item: "toolchain" }] }], stderr);
 });
 
 test("reproduce keeps its result when a temporary folder cannot be removed", { timeout: 600_000 }, async (t) => {

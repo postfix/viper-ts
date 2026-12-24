@@ -32,9 +32,11 @@ type Item = Difference["item"];
 // Differences that come from this computer alone.
 const LOCAL: Item[] = ["toolchain", "replay", "resource_limit"];
 
-export function resultOf(found: Difference[]): { result: "match" | "mismatch" | "undecided"; exitCode: 0 | 1 | 2 } {
-  if (found.some(({ item }) => !LOCAL.includes(item))) return { result: "mismatch", exitCode: 1 };
-  return found.length > 0 ? { result: "undecided", exitCode: 2 } : { result: "match", exitCode: 0 };
+// Only a match confirms the evidence, so every other result has the exit code of an evidence error (§9 of the
+// spec).
+export function resultOf(found: Difference[]): { result: "match" | "mismatch" | "undecided"; exitCode: 0 | 3 } {
+  if (found.some(({ item }) => !LOCAL.includes(item))) return { result: "mismatch", exitCode: 3 };
+  return found.length > 0 ? { result: "undecided", exitCode: 3 } : { result: "match", exitCode: 0 };
 }
 
 const checkReplay = loadSchema("replay");
@@ -248,15 +250,21 @@ export interface ReproduceOptions {
 
 export type ReproduceOutput =
   | { result: "match" | "mismatch" | "undecided"; differences: Difference[] }
+  // The bundle cannot be read, or its own files contradict each other (§8 of the spec: corrupt evidence). Only
+  // reproduce has this reason: no receipt is made for it.
+  | { status: "TOOL_ERROR"; reasonCode: "CORRUPT_EVIDENCE"; result: "mismatch"; differences: Difference[] }
   // It was not repeated: a tool failed, or this computer or the bundle cannot be handled.
   | { status: "TOOL_ERROR" | "UNSUPPORTED"; reasonCode: ReasonCode }
   // Only reproduce has this reason: no receipt is made for it.
   | { status: "UNSUPPORTED"; reasonCode: "UNSUPPORTED_RECEIPT_VERSION"; message: string };
 
-interface Reproduced { output: ReproduceOutput; exitCode: 0 | 1 | 2 | 3 }
+interface Reproduced { output: ReproduceOutput; exitCode: 0 | 2 | 3 }
 
 function ended(found: Difference[]): Reproduced {
   const { result, exitCode } = resultOf(found);
+  if (found.some(({ item }) => item === "bundle")) {
+    return { output: { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: found }, exitCode: 3 };
+  }
   return { output: { result, differences: found }, exitCode };
 }
 const only = (item: Item) => ended([{ target: null, item }]);
@@ -320,7 +328,10 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   const { projectPath, projectFile } = receipt.inputs;
   const contracts = files.get("contracts.json");
   // Without a proof, or without what one needs, there is nothing to repeat.
-  if (receipt.scope === "run" || !links || !contracts || projectPath === undefined || projectFile === undefined) return only("bundle");
+  // A run that ended before any proof left sound evidence with nothing to repeat.
+  const nothing: Reproduced = { output: { result: "mismatch", differences: [{ target: null, item: "bundle" }] }, exitCode: 3 };
+  if (receipt.scope === "run") return nothing;
+  if (!links || !contracts || projectPath === undefined || projectFile === undefined) return only("bundle");
   const twice = (paths: string[]) => new Set(paths).size !== paths.length;
   if (twice(links.links.map(({ path }) => path)) || twice([...links.unreadFiles, ...links.unreadFolders])) return only("bundle");
   if (malformed(recorded)) return only("bundle");
@@ -342,7 +353,8 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       await mkdir(root, { recursive: true });
     } catch (error) {
       // The recorded projectPath is too long behind the temporary folder.
-      if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") return only("bundle");
+      // Behind a long temporary folder, so it says nothing sure about the bundle.
+      if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") return nothing;
       throw error;
     }
     const witnesses = files.get("witnesses.json");
