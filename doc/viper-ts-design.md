@@ -119,7 +119,6 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 | R-SEC-03: memory limits where enforceable | The TypeScript compiler has only a time limit. |
 | R-SEC-02: external roots with an explicit policy | External roots are always refused. `externalRoots` in the host configuration and `inputs.externalRoots` in the receipt hold the place of the policy, and both lists must be empty. |
 | R-SEC-03: confinement of the compiler, harness and emitted code, with a report of it | Only the replay container confines code. The receipt has the field `confinement`, which no run fills; `absent` says so. |
-| R-SEM-04: lowering into typed temporaries | Expressions stay nested. |
 | R-SEM-05, R-VIP-02: origin for every statement, obligations for contract checks and completeness | Only the obligations of the proof are mapped, each with its origin and source hash. The program has no node IDs, so `nodeId` is absent. |
 | §5: separate capability IDs for token, operand representation, typing and effect combinations | Each rule is one token with its operand types. The capabilities are the three of §2. |
 | R-EVD-01: resolved contract and invocation manifest in the bundle | The bundle has the original contracts and the options. The assumptions are in the receipt. |
@@ -159,7 +158,7 @@ Everything except step 7 runs on the host with approved tools. The project's cod
 
 1.  **Snapshot and compiler check.** Reads each file once, when the compiler first asks for it, and records its SHA-256 hash. Every later read gets the same saved bytes. It finds the compiler that the project resolves to and compares its version and content hash with the qualified release. Only an exact match continues. Viper-TS then runs its own approved copy, which has the same bytes, so it never executes a compiler from the project directory.
 2.  **Frontend.** Loads the snapshot through the 7.1 API's filesystem support and gets syntax trees, symbols and types. It finds each target function and every function that it calls, reads the contract expressions, and rejects any construct without an enabled rule. Contract text is parsed as a restricted TypeScript expression and is never executed.
-3.  **Lowering.** Turns the function into a small typed form. In M1, expressions stay nested, because they have no side effects. Each part keeps its source location. Names that Viper reserves, such as `result`, are renamed.
+3.  **Lowering.** Turns the function into a small typed form, and each operation of the body into one assignment to a typed temporary (see "Lowering and Viper output"). Contract clauses stay expressions. Each part keeps its source location. Names that Viper reserves, such as `result`, are renamed.
 4.  **Viper program and obligation map.** Writes a readable `.vpr` file for each target and a list of everything that must be proved. Each list entry links a place in the `.vpr` file to a source location or contract clause. Rules come only from a versioned rule library. Contracts cannot add raw Viper code or assumptions.
 5.  **Valid input, then main proof.** Looks for an input that satisfies the preconditions, so that a contract nobody can use is not reported as proved. If no candidate fits, Silicon checks whether the preconditions are impossible. Then the JVM runner reads the `.vpr` file, calls Silicon and writes a JSON result.
 6.  **Decision.** Combines the known input, the runner result, the obligation list and the replay result into one status.
@@ -562,11 +561,11 @@ The small typed form has these nodes. Every node has a source location, and ever
 | Parameter that the function assigns | An extra local variable `c<n>_x`, with the parameter's number, set from the parameter first. The body uses the copy. Contracts still use the parameter. |
 | `bigint` literal | Its value in decimal digits, without separators or `n`. Hexadecimal, octal and binary forms are converted. |
 | `true`, `false` | `true`, `false` |
-| `const`, `let`, assignment | `v<n>_x := value`, one line for each variable from left to right |
+| `const`, `let`, assignment | `v<n>_x := value`, one line for each variable from left to right. In the body, `value` is a variable, a literal or a temporary `t<n>`. |
 | `return e` | `r_result := e`, then `goto l_end` |
 | `if`/`else` | `if`/`else` |
-| `c ? a : b` | `(c ? a : b)` |
-| `!`, `&&`, `\|\|` | The same operators. Viper checks a division on the right side only when the left side requires it. |
+| `c ? a : b` | `(c ? a : b)`. In the body it is an `if` where `a` or `b` has a division, see "Temporaries". |
+| `!`, `&&`, `\|\|` | The same operators. In a clause, Viper checks a division on the right side only when the left side requires it. In the body, `&&` and `\|\|` are an `if` where the right side has a division, see "Temporaries". |
 | `===`, `!==` | `==`, `!=` |
 | `<`, `<=`, `>`, `>=`, `+`, binary `-`, `*`, unary `-` | The same operators |
 | `a / b`, `a % b` | `js_bigint_div(a, b)`, `js_bigint_mod(a, b)`. Both require that `b` is not zero. |
@@ -574,6 +573,10 @@ The small typed form has these nodes. Every node has a source location, and ever
 | `old(e)` in a contract | `e`. M1 has no memory, and contracts already use the entry values of parameters. |
 
 **Parentheses.** Every unary, binary and conditional expression is written in its own parentheses, including at the top level. Without them, `!(a && b)` would become `!a && b`, which has another meaning.
+
+**Temporaries** (spec R-SEM-04). `temporaries.ts` turns each operation of the body, that is each unary, binary and conditional expression, into one assignment to a typed variable `t<n>`. No value in one of them is read after its statement, so each statement takes the variables of the statements before it again, the first of each type first; a new one, numbered on from 0, is declared only when all of its type are taken. With a new variable for every operation, the proof of 1,024 `if` statements in a row took about twice as long. The operands come first, the left one before the right one, as JavaScript evaluates them. Variables and literals are not operations and stay where they stand. The condition of an `if` and a returned value are computed before the `if` or the assignment to `r_result`. Contract clauses stay expressions.
+
+JavaScript reads one of the two sides of `c ? a : b`, and the right side of `&&` and `||` only when the left side requires it. Where such a side has a `/` or `%` on `bigint`, the only operations that can throw, the expression is an `if` whose branches compute one side each into the same temporary: `a && b` as `a ? b : false`, `a || b` as `a ? true : b`. Elsewhere computing a side that JavaScript does not read cannot be observed, so it stays one operation, and the number of paths does not grow. An `if` for every `?:`, `&&` and `||` would add paths, see "Branch joining".
 
 `emit.ts` reads the forms of expressions from `semantics/rules.json` and has no copy of them. Three entries, as examples:
 
@@ -608,7 +611,13 @@ method m_abs(v0_x: Int) returns (r_result: Int)
   ensures (r_result >= 0)
   ensures ((r_result == v0_x) || (r_result == (-v0_x)))
 {
-  r_result := ((v0_x < 0) ? (-v0_x) : v0_x)
+  var t0: Bool
+  var t1: Int
+  var t2: Int
+  t0 := (v0_x < 0)
+  t1 := (-v0_x)
+  t2 := (t0 ? t1 : v0_x)
+  r_result := t2
   goto l_end
   label l_end
 }
@@ -1064,6 +1073,7 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | `src/frontend/capabilities.ts` | Create (M2) | Reads the gates and says which capabilities a target needs. |
 | `src/lower/ir.ts` | Create (M1) | Types for the nodes under "Lowering and Viper output". |
 | `src/lower/lower.ts` | Create (M1) | Turns a checked function and its contract into that form. Variables are identified by symbol, so shadowed names stay separate. Assigned parameters get a copy, so contracts still see the original value. |
+| `src/lower/temporaries.ts` | Create (M1) | Turns each operation of the body into one assignment to a typed temporary. `emit.ts` calls it for the main proof, see "Temporaries". |
 | `src/silver/emit.ts` | Create (M1) | Writes one Viper program per target, and the separate precondition program when it is needed, using the table under "Lowering and Viper output". The name prefixes cannot match a Viper reserved word. Except for the unchanged text of `semantics/number.vpr`, the program never contains a domain. It never contains `assume`, `inhale`, a method or function without a body, or a call to the method being checked: with any of these, Silicon can report success for a false contract, and the result does not show it. The same input always gives the same bytes. |
 | `src/silver/obligations.ts` | Create (M1) | Links positions in the `.vpr` file to source locations and clause IDs, and matches runner errors to obligations. Lists one obligation per `ensures` clause and per division or remainder, in the source or in a clause. |
 | `src/evaluate.ts` | Create (M1) | Evaluates contract clauses on concrete values without `eval`. Division by zero makes the clause undefined for that input: an undefined `requires` rejects the input, and an undefined `ensures` is skipped. The same applies when a value goes over the size under "Limits", so evaluation cannot run without limit or fail with Node's size error. Used for precondition witnesses and replay. |
@@ -1110,6 +1120,7 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | `tests/unit/evaluate.test.ts` | Create (M1) | Compares the evaluator with Node for each operator and sign combination. Includes a clause that goes over the size limit. |
 | `tests/unit/model.test.ts` | Create (M1) | Negative and very large values, missing or extra variables, and text that is not a value. |
 | `tests/unit/lower.test.ts` | Create (M1) | One case for each row of the lowering table, and `abs` compared with the program shown there. |
+| `tests/unit/temporaries.test.ts` | Create (M1) | The body in temporaries gives, for a grid of inputs, what Node gives for the source, and throws where Node throws. |
 | `tests/backend/proof.test.ts` | Create (M1) | Silicon accepts the generated `abs` program and a guarded division with early return, and rejects a false version of each. Each error matches the expected obligation, for a clause in parentheses, a division in the body and a division in a clause. |
 | `tests/backend/rule-values.test.ts` | Create (M1) | Compares every expression rule in `rules.json` without `number` with Node. The others are in `number-values.test.ts`. See "Verification Plan". |
 | `tests/backend/statement-values.test.ts` | Create (M1) | Compares every statement rule with Node. See "Verification Plan". |
