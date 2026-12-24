@@ -4,7 +4,7 @@ import { GCProfiler } from "node:v8";
 import type { Value } from "../../src/values.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "../../src/lower/ir.ts";
 import {
-  brokenClause as brokenOfInput, evaluate, isDivisionByZero, satisfies as satisfiesInput, type Concrete,
+  brokenClause as brokenOfInput, CLAUSE_WORK, evaluate, isDivisionByZero, OutOfWork, satisfies as satisfiesInput, Work, type Concrete,
 } from "../../src/evaluate.ts";
 import { numberText } from "../../src/values.ts";
 
@@ -323,4 +323,65 @@ test("a field that the object or the final heap does not have is a defect, never
 test("a bigint in a field has the size limit of a bigint parameter", () => {
   const long = { arguments: [reference("o0")], objects: [object("o0", { type: "bigint", value: "1".repeat(400_000) })] };
   assert.equal(satisfiesInput(clauses(bin("===", field(0, "value", "current"), field(0, "value", "current"))), long), false);
+});
+
+// The limit of evaluation work (design "Work of evaluation"): a count, the same on every computer.
+const workOf = (expression: Expression, values: Value[] = []) => {
+  const work = new Work();
+  satisfiesInput(clauses(expression), input(values), work);
+  return work.used;
+};
+// A bigint of this many times 64 bits.
+const limbs = (count: number): Value => ({ type: "bigint", value: String((1n << BigInt(64 * count)) - 1n) });
+const x = read(variable("parameter", 0));
+
+test("each argument, each clause and each evaluated node costs 1, or a fixed number", () => {
+  const one = bin("===", x, lit(1n));
+  // One argument, one clause, and the nodes: ===, x and 1n.
+  assert.equal(workOf(one, [big(1n)]), 1 + CLAUSE_WORK + 3);
+  // What JavaScript does not read costs nothing.
+  assert.equal(workOf(bin("||", one, bin("===", x, lit(2n))), [big(1n)]), 1 + CLAUSE_WORK + 4);
+  assert.equal(workOf(bin("&&", one, one), [big(2n)]), 1 + CLAUSE_WORK + 4);
+  const record = new Work();
+  satisfiesInput([], shared, record);
+  // Two arguments and one field.
+  assert.equal(record.used, 3);
+});
+
+test("an operation on long bigints costs by the lengths of its operands", () => {
+  const nodes = (operator: BinaryOperator, count: number) => workOf(bin(operator, x, x), [limbs(count)]) - 1 - CLAUSE_WORK - 3;
+  // Lengths are counted in words of 64 bits, up to the next power of two.
+  for (const operator of ["+", "-", "<", "===", "!=="] as const) assert.equal(nodes(operator, 1024), 128, operator);
+  assert.equal(nodes("*", 1024), 1024 * 32 / 8);
+  assert.equal(nodes("/", 1024), 1024 * 32 / 4);
+  assert.equal(nodes("%", 1024), 1024 * 32 / 4);
+  assert.equal(nodes("*", 513), 1024 * 32 / 8);
+  assert.equal(workOf(minus(x), [limbs(1024)]) - 1 - CLAUSE_WORK - 2, 128);
+  // Short numbers cost their nodes only.
+  for (const operator of ["+", "*", "/"] as const) assert.equal(nodes(operator, 2), 0, operator);
+});
+
+test("work past the limit stops the evaluation before the operation that passes it", () => {
+  const square = bin("===", bin("*", x, x), lit(0n));
+  const full = workOf(square, [limbs(1024)]);
+  assert.equal(satisfiesInput(clauses(square), input([limbs(1024)]), new Work(full)), false);
+  assert.throws(() => satisfiesInput(clauses(square), input([limbs(1024)]), new Work(full - 1)), OutOfWork);
+  const work = new Work(200);
+  assert.throws(() => satisfiesInput(clauses(square), input([limbs(1024)]), work), OutOfWork);
+  // Once it is over, all that follows is refused.
+  assert.throws(() => satisfiesInput(clauses(lit(true)), input([]), work), OutOfWork);
+});
+
+test("a product or sum over the size limit still has no value", () => {
+  const half = limbs(8192);
+  const square = bin("*", x, x);
+  assert.equal(workOf(square, [half]) > 0, true);
+  assert.equal(satisfiesInput(clauses(bin("===", bin("*", square, x), lit(0n))), input([half])), false);
+});
+
+test("a product near the size limit costs also the reading of its exact lengths", () => {
+  const work = new Work();
+  satisfiesInput(clauses(bin("===", bin("*", x, lit(3n)), lit(0n))), input([limbs(16384 - 1)]), work);
+  // The product: 16384 / 8 for the operation and 16384 + 1 for the lengths. Its comparison: 16384 / 8.
+  assert.equal(work.used, 1 + CLAUSE_WORK + 5 + 16384 / 8 + 16385 + 16384 / 8);
 });

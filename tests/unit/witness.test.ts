@@ -10,6 +10,8 @@ import {
   candidates as inputsOf, checkWitnesses as checkInputs, findInput as search, readWitnesses as readInputs, WitnessError,
 } from "../../src/evidence/witness.ts";
 import { loadSchema } from "../../src/json.ts";
+import { CLAUSE_WORK } from "../../src/evaluate.ts";
+import type { ProgramRun } from "../../src/decision.ts";
 import type { Parameter } from "../../src/frontend/subset.ts";
 
 // The targets here have no records, so an input is its list of values.
@@ -564,4 +566,55 @@ test("the first input that fits the preconditions on fields and identity is foun
   const found = await search(records([CELL, CELL], [], requires), [], [], () => assert.fail("no program is needed"));
   assert.deepEqual(short(found.input!), [["o0", "o0"], [[1n]]]);
   assert.deepEqual(found.nonVacuity.witness, found.input);
+});
+
+// The limit of evaluation work for one target (design "Work of evaluation").
+// A clause of `count` nodes and more that is never true, with a parameter in it.
+const costly = (count: number): Expression => {
+  let clause = bin("===", X, X);
+  for (let i = 0; i < count; i++) clause = bin("&&", clause, bin("===", X, X));
+  return bin("&&", clause, lit(false));
+};
+const noProgram = () => assert.fail("no program is needed");
+const notShown = (value?: string) => runner("verification_failure", [error("assert.failed", value)]);
+const searched = (fn: FunctionIr, users: Value[][], run: () => Promise<ProgramRun>, limit: number) =>
+  search(fn, users.map(input), [{ name: "v0_x", type: "bigint" }], run, limit);
+
+test("the candidate search stops at the limit of work, as after 1,000 candidates", async () => {
+  const stand = notShown();
+  const got = await searched(func(["bigint"], { requires: [costly(100)] }), [], stand.run, 1000);
+  assert.equal(stand.calls.count, 1);
+  assert.deepEqual(got.nonVacuity, { method: "none", status: "unknown", limitReached: true });
+  assert.equal(got.proveMain, true);
+  assert.match(got.problem!, /witness search stopped at its limit of evaluation work/);
+});
+
+test("the work of all candidates counts together, the same at each run", async () => {
+  // Each candidate costs 1 for its argument, the clause, and the nodes ===, +, x, 10n and 12n.
+  const cost = 1 + CLAUSE_WORK + 5;
+  // The candidates are 10, 9, 11, 12, 13, then the fixed 0, 1, -1 and 2: the ninth is 2.
+  const fn = func(["bigint"], { requires: [bin("===", bin("+", X, lit(10n)), lit(12n))] });
+  assert.equal((await searched(fn, [], notShown().run, 9 * cost - 1)).nonVacuity.status, "unknown");
+  const got = await searched(fn, [], noProgram, 9 * cost);
+  assert.deepEqual([got.nonVacuity.status, got.nonVacuity.limitReached, got.problem], ["witness_found", false, undefined]);
+});
+
+test("Silicon's input is checked with work of its own", async () => {
+  // Every candidate is costly, and 123456 is none and is cheap.
+  const only = func(["bigint"], {
+    requires: [bin("||", bin("===", bin("+", X, X), bin("+", bin("+", lit(61_728n), lit(61_728n)), bin("+", lit(61_728n), lit(61_728n)))), costly(100))],
+  });
+  const stand = notShown("123456");
+  const got = await searched(only, [], stand.run, 100);
+  assert.deepEqual([stand.calls.count, got.nonVacuity.method, got.nonVacuity.limitReached], [1, "silicon", true]);
+  assert.equal(got.problem, undefined);
+});
+
+test("a witness of the file that needs more than the limit is named, and the candidates are still tried", async () => {
+  const fn = func(["bigint"], { requires: [bin("||", bin("===", X, lit(0n)), costly(100))] });
+  const got = await searched(fn, [[big(7n)], [big(0n)]], noProgram, 100);
+  assert.equal(got.nonVacuity.method, "candidate");
+  assert.match(got.problem!, /witness file: inputs\[0\] needs more evaluation work than the limit/);
+  // Within the limit nothing is said.
+  assert.equal((await searched(fn, [[big(0n)]], noProgram, 100)).problem, undefined);
 });
