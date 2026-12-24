@@ -562,6 +562,11 @@ function checkTarget(result: TargetResult, { scope, options, inputs }: Receipt):
     }
   }
   if (!effectObligationsFit(obligations, claim.effects)) return "not one frame or permission_return obligation for each effect that needs one";
+  // The body is not here. The features say whether it writes a field, and whether it or a clause reads one.
+  const has = (kind: ObligationKind) => obligations.some((o) => o.kind === kind);
+  if (has("write_effect") !== claim.features.includes("write-field")) return "write_effect obligations and the feature write-field come together";
+  if (has("read_effect") && !claim.features.includes("read-field")) return "a read_effect obligation without the feature read-field";
+  if (sharedPosition(obligations)) return "two obligations of one kind are at one place in the Viper program";
 
   const fits = (witness: FileInput) => checkInput(fromFile(witness), claim.inputDomain) === null;
   if (nonVacuity?.witness && !fits(nonVacuity.witness)) return "the nonVacuity witness does not fit the parameters";

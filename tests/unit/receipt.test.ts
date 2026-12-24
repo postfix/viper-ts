@@ -804,8 +804,9 @@ const twice = {
   arguments: [{ type: "record" as const, ref: "o0" }, { type: "record" as const, ref: "o0" }],
   objects: [{ id: "o0", fields: { value: zeroValue } }],
 };
+// Each at its own line of the program: two of one kind never share a place.
 const obligation = (kind: ObligationKind, n: number, clauseId?: string): Obligation => ({
-  id: `${kind}:${n}`, kind, silverSpan, state: "PROVED", sourceSha256: hash,
+  id: `${kind}:${n}`, kind, silverSpan: { ...silverSpan, startLine: 3 + n, endLine: 3 + n }, state: "PROVED", sourceSha256: hash,
   ...(clauseId === undefined ? { sourceSpan, origin: "source" } : { clauseId, sourceSpan: span, origin: "contract" }),
 });
 
@@ -858,6 +859,38 @@ test("PROVED is refused without one permission_return for each effect and one fr
   refused(updated((t) => (t.obligations[0].clauseId = "effects[0]")), "a clause obligation of an effect", /clause/);
   for (const at of [4, 5]) {
     refused(updated((t) => Object.assign(t.obligations[at], { clauseId: "effects[0]", origin: "contract", sourceSpan: span })), "an access with a clauseId");
+  }
+});
+
+test("a receipt has a write_effect exactly with the feature write-field, and a read_effect only with read-field", () => {
+  const without = (kind: ObligationKind) => (t: any) => (t.obligations = t.obligations.filter((o: Obligation) => o.kind !== kind));
+  const features = (...list: string[]) => (t: any) => (t.claim.features = list);
+  refused(updated(without("write_effect")), "a write without its obligation", /write-field/);
+  refused(updated(features("heap.record", "read-field")), "a write_effect without a write", /write-field/);
+  refused(updated(features("heap.record", "write-field")), "a read_effect without a read", /read-field/);
+  // Clauses read fields too, without an obligation.
+  accepted(updated(without("read_effect")));
+  accepted(updated((t) => { without("write_effect")(t); without("read_effect")(t); features("heap.record", "read-field")(t); }));
+});
+
+test("a receipt with two obligations of one kind at one place in the Viper program is refused", () => {
+  const at = (from: number, to: number) => (t: any) => (t.obligations[to].silverSpan = { ...t.obligations[from].silverSpan });
+  refused(updated(at(2, 3)), "both permission_return at one place", /one place/);
+  refused(updated((t) => {
+    t.obligations.splice(5, 0, { ...structuredClone(t.obligations[4]), id: "read_effect:1" });
+  }), "two read_effect at one place", /one place/);
+  // Two kinds can share one.
+  accepted(updated(at(4, 5)));
+});
+
+test("an effect violation has no clauseId, an access obligation has none, and m1 and m2 have no effects", () => {
+  refused(endedAfter(undeclared(), (t) => (t.replay.clauseId = "ensures[0]")), "an effect violation with a clauseId");
+  for (const at of [4, 5]) {
+    // A clause that the claim has, so that only the rule about the kind can refuse.
+    refused(updated((t) => Object.assign(t.obligations[at], { clauseId: "ensures[0]", origin: "contract", sourceSpan: span })), "an access obligation with a clauseId");
+  }
+  for (const profile of ["m1", "m2"]) {
+    refused(updated((t) => (t.claim.profile = profile)), `${profile} with effects`);
   }
 });
 
