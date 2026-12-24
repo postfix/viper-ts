@@ -714,7 +714,7 @@ A hash mismatch gives `TOOL_HASH_MISMATCH`. `image inspect <image>` must return 
 
 Two builds from the same source give the same bytes, from any folder and in any time zone. The build writes UTC times, and it stops with another Java version or when the Silicon submodule is changed or on a branch. `toolchain.lock.json` holds the version and SHA-256 of the JAR. No JAR is published, so the entry has no `url` and users build the JAR themselves.
 
-Each change to the JAR needs its new hash in the lock file, in the same pull request. CI builds the runner from source, stops when the hash differs from the one in the lock file, and runs `test:backend`, `test:corpus` and `test:replay` with that JAR, the last with Podman and with Docker.
+Each change to the JAR needs its new hash in the lock file, in the same pull request. `tests/unit/runner-jar.test.ts` records the hashes of the files from which the pinned JAR was built (`NOTICE`, `LICENSE`, the license texts, the runner's sources and build files), outside the JAR, and fails when one of them has other content. CI builds the runner from source, stops when the hash differs from the one in the lock file, and runs `test:backend`, `test:corpus` and `test:replay` with that JAR, the last with Podman and with Docker.
 
 For a release, once the author decides on one:
 
