@@ -243,7 +243,9 @@ export interface ReproduceOptions {
 export type ReproduceOutput =
   | { result: "match" | "mismatch" | "undecided"; differences: Difference[] }
   // It was not repeated: a tool failed, or this computer or the bundle cannot be handled.
-  | { status: "TOOL_ERROR" | "UNSUPPORTED"; reasonCode: ReasonCode };
+  | { status: "TOOL_ERROR" | "UNSUPPORTED"; reasonCode: ReasonCode }
+  // Only reproduce has this reason: no receipt is made for it.
+  | { status: "UNSUPPORTED"; reasonCode: "UNSUPPORTED_RECEIPT_VERSION"; message: string };
 
 interface Reproduced { output: ReproduceOutput; exitCode: 0 | 1 | 2 | 3 }
 
@@ -301,6 +303,10 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   try {
     recorded = await readBundle(options.bundle);
   } catch (error) {
+    if (error instanceof BundleError && error.reasonCode === "version") {
+      const output = { status: "UNSUPPORTED", reasonCode: "UNSUPPORTED_RECEIPT_VERSION", message: error.message } as const;
+      return { output, exitCode: 2 };
+    }
     if (error instanceof BundleError) return only("bundle");
     throw error;
   }

@@ -7,7 +7,7 @@ import { linked } from "../frontend/links.ts";
 import { sha256 } from "../hash.ts";
 import { loadSchema, parseProjectJson } from "../json.ts";
 import { interrupted, isInterrupted, onInterrupt } from "../process.ts";
-import { validateReceipt, type Artifact, type Receipt } from "./receipt.ts";
+import { RECEIPT_VERSION, validateReceipt, type Artifact, type Receipt } from "./receipt.ts";
 
 export interface Links {
   schemaVersion: 1;
@@ -38,7 +38,8 @@ export interface Bundle {
 }
 
 export class BundleError extends Error {
-  readonly reasonCode: "OUTPUT_EXISTS" | "EVIDENCE_WRITE_FAILED" | "bundle";
+  // "version": a bundle of receipt schema version 1, which this version cannot check.
+  readonly reasonCode: "OUTPUT_EXISTS" | "EVIDENCE_WRITE_FAILED" | "bundle" | "version";
   constructor(reasonCode: BundleError["reasonCode"], message: string) {
     super(message);
     this.reasonCode = reasonCode;
@@ -261,9 +262,17 @@ export async function readBundle(folder: string): Promise<Bundle> {
     // Before any file is read. Each file's own limit is checked when it is read.
     checkSizes([...found.values()].map((size) => Math.min(size, MAX_FILE_BYTES)), "bundle");
     if (!found.delete("receipt.json")) throw new BundleError("bundle", "no receipt.json");
+    let older = false;
     const receipt = await parseProjectJson<Receipt>(await readSmall(join(folder, "receipt.json")), {
       maxBytes: MAX_FILE_BYTES,
-      validate: validateReceipt,
+      validate: (value) => {
+        older = (value as { schemaVersion?: unknown } | null)?.schemaVersion === 1;
+        return validateReceipt(value);
+      },
+    }).catch((error: unknown) => {
+      if (!older) throw error;
+      throw new BundleError("version", `the bundle has receipt schema version 1 and this version of Viper-TS reads version ${
+        RECEIPT_VERSION}: repeat it with the version that made it`);
     });
     const bundle: Bundle = { receipt, files: new Map(), source: new Map() };
     for (const { relativePath, sha256: hash, sizeBytes } of receipt.artifacts) {

@@ -1014,3 +1014,15 @@ test("an unsupported platform is UNSUPPORTED with exit code 2, and nothing is co
     Object.defineProperty(process, "arch", real);
   }
 });
+
+test("a bundle of an older receipt version is answered by name, not as a false one", { timeout: 600_000 }, async () => {
+  const { out, repeat } = await proved();
+  rewrite(out, (receipt) => (receipt.schemaVersion = 1));
+  const message = "the bundle has receipt schema version 1 and this version of Viper-TS reads version 2: repeat it with the version that made it";
+  const output = { status: "UNSUPPORTED", reasonCode: "UNSUPPORTED_RECEIPT_VERSION", message };
+  assert.deepEqual(await reproduce(repeat), { output, exitCode: 2 });
+  assert.equal(loadSchema("command-output")(output), null);
+  // Any other version says nothing that could be named.
+  rewrite(out, (receipt) => (receipt.schemaVersion = 3));
+  assert.deepEqual((await reproduce(repeat)).output, BUNDLE);
+});

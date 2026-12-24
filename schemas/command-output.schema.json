@@ -146,7 +146,8 @@
       "required": ["status", "reasonCode"],
       "properties": {
         "status": { "enum": ["TOOL_ERROR", "UNSUPPORTED"] },
-        "reasonCode": { "type": "string", "minLength": 1 }
+        "reasonCode": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 }
       }
     },
     "status": { "enum": ["PROVED", "VIOLATION", "NOT_PROVED", "INCONCLUSIVE", "UNSUPPORTED", "INPUT_ERROR", "TOOL_ERROR"] }
