@@ -174,7 +174,7 @@ function container(outcome: (value: bigint, index: number) => Outcome | null = r
   const run = (request: ReplayRequest): Promise<ReplayResult> => {
     calls.push(request);
     const outcomes = request.inputs.map((input, i) => outcome(BigInt(input[0]!.value as string), i));
-    return Promise.resolve({ identity, outcomes, failure });
+    return Promise.resolve({ identity, started: true, outcomes, failure });
   };
   return { calls, run };
 }
@@ -333,7 +333,7 @@ test("the event loop gets a turn between inputs and between results", LIMIT, asy
   await replay({
     userInputs, fn: { ...fn, ensures: [] },
     run: (request) => Promise.resolve({
-      identity, failure: null,
+      identity, started: true, failure: null,
       outcomes: request.inputs.map((_, i) =>
         i === 0 ? outcome(() => { if (judged++ === 0) first(); }) : i === 1 ? outcome(() => { if (seen.length === 1) seen.push(handled); }) : returned(1n)),
     }),

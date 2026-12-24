@@ -216,7 +216,8 @@ const TARGET_FIELDS: Record<string, TargetReason> = {
   "replay.clauseId": noViolation,
   "replay.witnessDigest": noViolation,
   "replay.concreteOutcome": noViolation,
-  "replay.executionIdentity": ({ replay }) => `no execution to identify: replay is ${replay!.status}`,
+  "replay.executionIdentity": ({ replay }) => `no execution to identify: replay is ${replay!.status}${
+    replay!.status === "failed" ? ", and it is not confirmed that a container started" : ""}`,
 };
 
 const notRecorded: Reason<Explained> = ({ reasonCode }) => `not recorded: the run ended with ${reasonCode} first`;

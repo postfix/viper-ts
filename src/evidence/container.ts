@@ -48,6 +48,9 @@ export interface ReplayRequest {
 
 export interface ReplayResult {
   identity: { image: string; moduleSha256: string; harnessSha256: string };
+  // The container is known to have run: a line of its harness came, the engine said that it runs, its program
+  // ran out of time, or the run ended well. The engine can also fail before it creates a container.
+  started: boolean;
   // One entry for each input, null where no valid line arrived.
   outcomes: (Outcome | null)[];
   // Not null when the run did not go as it should. The outcomes still count.
@@ -81,9 +84,11 @@ async function remove(engine: ContainerEngine, folder: string, name: string, sta
 
 // Removes the container when its program has had its time. The time starts when the
 // engine says that the container runs, so nothing inside can delay or move it. The
-// returned function ends this. If the program ran out of time, it returns the removal.
+// returned function ends this. It says whether the container was seen running and, if the program ran out of
+// time, gives the removal.
 function limitProgram(engine: ContainerEngine, folder: string, name: string, timeoutMs: number) {
   let done = false;
+  let seen = false;
   let removal: Promise<void> | undefined;
   let timer: NodeJS.Timeout;
   const look = async () => {
@@ -94,6 +99,7 @@ function limitProgram(engine: ContainerEngine, folder: string, name: string, tim
     } catch {
       // Asked again. The limit of the client still holds.
     }
+    seen ||= running;
     if (done) return;
     timer = running
       ? setTimeout(() => (removal = remove(engine, folder, name, run)), timeoutMs)
@@ -103,7 +109,7 @@ function limitProgram(engine: ContainerEngine, folder: string, name: string, tim
   return () => {
     done = true;
     clearTimeout(timer);
-    return removal;
+    return { seen, removal };
   };
 }
 
@@ -171,6 +177,7 @@ export async function replayInContainer(engine: ContainerEngine, image: string, 
   const forget = onInterrupt((start) => remove(engine, folder, name, start));
   let result: RunResult;
   let removal: Promise<void> | undefined;
+  let seen = false;
   try {
     const outside = Math.ceil(clientTimeoutMs / 1000) + EXTRA_SECONDS;
     const args = containerArguments(engine, image, folder, name, seconds, outside);
@@ -179,7 +186,7 @@ export async function replayInContainer(engine: ContainerEngine, image: string, 
     try {
       result = await client;
     } finally {
-      removal = endLimit();
+      ({ seen, removal } = endLimit());
     }
   } finally {
     // Both at once, so that a removal that hangs is not waited for twice.
@@ -195,7 +202,8 @@ export async function replayInContainer(engine: ContainerEngine, image: string, 
     : !valid ? "invalid_output"
     : outcomes.includes(null) ? "incomplete"
     : null;
-  return { identity: { image, moduleSha256: sha256(module), harnessSha256 }, outcomes, failure };
+  const started = seen || overran || (result.ended === "exit" && result.exitCode === 0) || outcomes.some((outcome) => outcome !== null);
+  return { identity: { image, moduleSha256: sha256(module), harnessSha256 }, started, outcomes, failure };
 }
 
 // The image and harness checks, as checkEnv() in toolchain.ts calls them.

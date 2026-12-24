@@ -247,6 +247,11 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
     return noted(failed(`Replay could not run: ${what}${portableMessage(error)}`));
   }
 
+  // Nothing is known to have run, so there is no execution to identify and nothing to record.
+  if (!ran.started) {
+    return noted(failed(`Replay did not finish: ${ran.failure}, and it is not confirmed that the container started`));
+  }
+
   let unjudged = 0;
   const runs: ReplayRun[] = [];
   for (const [i, input] of inputs.entries()) {

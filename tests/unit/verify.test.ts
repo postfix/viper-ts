@@ -952,3 +952,24 @@ test("an unaccepted contract file leaves a reason for the targets that the recei
   const receipt = ended(await run(s.options), "INPUT_ERROR", "INVALID_CONTRACT", 0);
   assert.equal(receipt.absent!.targets, "contracts.json gave no list of targets before the run ended with INVALID_CONTRACT");
 });
+
+// Passes the test run of replay, whose module is `id`, and answers the run of the target as an engine that
+// could not create the container.
+const FULL_DISK = ENGINE.replace("  import(folder", `  if (request.export !== "id") {
+    console.error("Error: no space left on device");
+    process.exit(125);
+  }
+  import(folder`);
+
+test("a replay whose container was never created names no execution", LIMIT, async (t) => {
+  const s = withEngine(t);
+  writeFileSync(s.at("engine"), FULL_DISK);
+  const { receipt, bundle } = await run({ ...s.options, runner: refusing });
+  const [target] = receipt!.targets;
+  assert.equal(target!.replay!.status, "failed");
+  assert.equal(target!.replay!.executionIdentity, undefined);
+  assert.equal(target!.absent!["replay.executionIdentity"],
+    "no execution to identify: replay is failed, and it is not confirmed that a container started");
+  assert.ok(!bundle!.files.has("targets/0/replay.json"));
+  assert.match(target!.diagnostics.at(-1)!.message, /it is not confirmed that the container started/);
+});
