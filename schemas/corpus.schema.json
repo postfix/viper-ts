@@ -39,7 +39,7 @@
               "role": { "type": "string", "minLength": 1 },
               "claim": { "type": "string", "minLength": 1 },
               "witness": { "type": "string", "minLength": 1 },
-              "sha256": { "description": "Of what was reviewed: the case folder and what the manifest expects of the case", "type": "string", "pattern": "^[0-9a-f]{64}$" }
+              "sha256": { "description": "Of what was reviewed: the case folder, the origin, and what the manifest expects of the case", "type": "string", "pattern": "^[0-9a-f]{64}$" }
             }
           },
           "group": { "enum": ["true", "false", "rejected", "open"] },

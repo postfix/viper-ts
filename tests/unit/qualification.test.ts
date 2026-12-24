@@ -1,9 +1,13 @@
 // The gates of semantics/qualification.json: one can be open only when all its rules are qualified for
 // their present definition, and every piece of evidence names a test or a case that exists.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { loadSchema } from "../../src/json.ts";
-import { reviewHash, testedHash } from "./helpers/content.ts";
+import { reviewHash, testedHash, treeHashes } from "./helpers/content.ts";
 import { entryOf, expectedCorpus, inputs, linkedOf, read, REQUIRED_RUNS, ruleDigest, type Inputs } from "./helpers/qualification.ts";
 
 const CAPABILITIES = ["scalar.bool", "scalar.bigint", "scalar.number"];
@@ -159,6 +163,8 @@ test("a review of another content is no review", () => {
       one.expected = { ...one.expected, status: "NOT_PROVED" };
     }],
     ["the allowed statuses", (copy) => (copy.cases.find((c) => c.id === "true-abs")!.allowed = ["PROVED", "INCONCLUSIVE"])],
+    // A claim can be about the source that the case comes from.
+    ["the origin", (copy) => (copy.cases.find((c) => c.id === "true-abs")!.origin = "another source")],
   ];
   for (const [name, change] of changes) {
     assert.match(spoiled(change), /scalar\.bool is open.*no independent review of 1 of the/, name);
@@ -167,4 +173,26 @@ test("a review of another content is no review", () => {
 
 test("an open gate asks for a review record on every case, also on one that uses no rule", () => {
   assert.match(spoiled((copy) => delete copy.cases.find((c) => c.rules.length === 0)!.review), /a gate is open, and these cases have no independent review: reject-/);
+});
+
+test("the hashes are those of the files that git does not ignore, committed or not", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "viper-ts-content-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const write = (path: string) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), path);
+  };
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root });
+  const named = ["package.json", "package-lock.json", "toolchain.lock.json", "tsconfig.json", "tsconfig.test.json"];
+  const folders = [".github", "corpus", "runner", "schemas", "semantics", "src", "tests"];
+  const committed = [...named, ...folders.map((folder) => `${folder}/committed`)];
+  git("init", "--quiet");
+  writeFileSync(join(root, ".gitignore"), "*.log\n.bsp/\n");
+  for (const path of committed) write(path);
+  git("add", ".");
+  for (const path of ["src/new.ts", "runner/hs_err_pid1.log", "runner/.bsp/sbt.json"]) write(path);
+  write("src/deleted.ts");
+  git("add", "src/deleted.ts");
+  rmSync(join(root, "src/deleted.ts"));
+  assert.deepEqual(Object.keys(treeHashes(root)).sort(), [...committed, "src/new.ts"].sort());
 });
