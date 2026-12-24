@@ -829,10 +829,181 @@ for (const [name, session] of [
     // Each scan lists /proc twice and reads the environment twice. A wait reads it more often.
     const scans = seen.count() / 2;
     assert.ok(scans >= 3, `scans: ${scans}`);
-    assert.ok(session === undefined ? reads > 2 * scans && reads < 3 * scans : reads === 2 * scans, `${reads} reads in ${scans} scans`);
+    assert.ok(session === undefined ? reads > 2 * scans && reads <= 2 * scans + 3 : reads === 2 * scans, `${reads} reads in ${scans} scans`);
     assert.match(readFileSync(`/proc/${foreign}/stat`, "utf8"), /\) [RSD] /);
   });
 }
+
+// Calls `during` with mocks of readFileSync, performance.now and process.kill, and records the signals. The
+// search's clock is `clock.now`, which only the mocked reads and the calls of performance.now move.
+async function searching(
+  done: Promise<unknown>,
+  file: (path: string, text: () => string, clock: { now: number }) => string,
+) {
+  const read = fs.readFileSync;
+  const clock = { now: performance.now() };
+  const files = mock.method(fs, "readFileSync", ((path: string, options: "utf8") =>
+    file(path, () => read(path, options), clock)) as typeof fs.readFileSync);
+  const now = mock.method(performance, "now", () => ++clock.now);
+  const seen = lists();
+  const signals: { pid: number; signal: unknown; scan: number }[] = [];
+  const kill = process.kill.bind(process);
+  const killed = mock.method(process, "kill", (pid: number, signal?: string | number) => {
+    // A scan lists /proc twice.
+    signals.push({ pid, signal, scan: Math.ceil(seen.count() / 2) });
+    return kill(pid, signal);
+  });
+  try {
+    mock.timers.tick(5000);
+    await done;
+  } finally {
+    seen.restore();
+    files.mock.restore();
+    now.mock.restore();
+    killed.mock.restore();
+    syncBuiltinESMExports();
+  }
+  return signals;
+}
+
+// Processes that run() did not start, with an environment that is empty or has no run ID.
+function foreigner(env: Record<string, string> = {}): number {
+  const pid = spawn("/bin/sleep", ["600"], { detached: true, stdio: "ignore", env }).pid!;
+  started.push(pid);
+  return pid;
+}
+
+// The time limit of a search can pass during one scan, after processes have been stopped.
+test("proc: what a search has stopped is killed also when its time is up", async () => {
+  // The child does not hold the output open: run() ends also when the child is left.
+  const { done, pids } = await tree("hang", { contain: "proc" }, "daemon");
+  const foreign = foreigner();
+  const signals = await searching(done, (path, text, clock) => {
+    if (path === `/proc/${foreign}/environ`) clock.now += 20_000;
+    return text();
+  });
+  assert.ok(signals.some(({ pid, signal }) => pid === pids[1] && signal === "SIGSTOP"), "the child was not stopped");
+  assert.ok(signals.some(({ pid, signal }) => pid === pids[1] && signal === "SIGKILL"), "the child was left stopped");
+  await gone(pids);
+});
+
+test("proc: the waits of one search share one limit", async () => {
+  const { done } = await tree("hang", { contain: "proc" });
+  const foreign = [foreigner(), foreigner(), foreigner()];
+  const reads = new Map<number, number>(foreign.map((pid) => [pid, 0]));
+  let lists = 0;
+  const list = fs.readdirSync;
+  const listed = mock.method(fs, "readdirSync", ((path: string, options?: never) => {
+    if (path === "/proc") lists++;
+    return list(path, options);
+  }) as typeof fs.readdirSync);
+  try {
+    await searching(done, (path, text, clock) => {
+      const pid = Number(/^\/proc\/(\d+)\/environ$/.exec(path)?.[1]);
+      // The first scan.
+      if (reads.has(pid) && lists <= 2) {
+        reads.set(pid, reads.get(pid)! + 1);
+        clock.now += 60;
+      }
+      return text();
+    });
+  } finally {
+    listed.mock.restore();
+    syncBuiltinESMExports();
+  }
+  // Without a wait a process is read twice. Only one wait has time.
+  assert.deepEqual([...reads.values()].filter((count) => count > 2).length, 1, `${[...reads.values()]}`);
+});
+
+// The clock can pass the limit of a wait while the environment is read, when the search has to wait
+// for a processor there.
+test("proc: a wait ends only after a read that began past its limit", async () => {
+  const { done, pids } = await tree("hang", { contain: "proc" }, "daemon");
+  // Empty for the look that finds no run ID, for the first read of the wait, and for one read during which
+  // the time passes.
+  let empty = 3;
+  const signals = await searching(done, (path, text, clock) => {
+    if (path !== `/proc/${pids[1]}/environ` || empty === 0) return text();
+    if (--empty === 0) clock.now += 1000;
+    return "";
+  });
+  assert.equal(signals.find(({ pid }) => pid === pids[1])?.scan, 1);
+});
+
+// The newest process is the one with the last ID given out, not the one with the highest.
+test("proc: the processes are read by their age, not by their IDs", async () => {
+  const { done } = await tree("hang", { contain: "proc" });
+  const foreign = [foreigner({ A: "1" }), foreigner({ A: "1" })].sort((a, b) => a - b);
+  const order: number[] = [];
+  await searching(done, (path, text) => {
+    if (path === "/proc/loadavg") return `0.00 0.00 0.00 1/1 ${foreign[0]}\n`;
+    for (const pid of foreign) if (path === `/proc/${pid}/environ`) order.push(pid);
+    return text();
+  });
+  assert.equal(order[0], foreign[0]);
+});
+
+test("proc: a process that loses the run ID between a wait and the signal is not signalled", async () => {
+  const { done, pids } = await tree("hang", { contain: "proc" }, "daemon");
+  let reads = 0;
+  // Empty, empty, the run ID once, and another program's environment from then on.
+  const signals = await searching(done, (path, text) => {
+    if (path !== `/proc/${pids[1]}/environ`) return text();
+    reads++;
+    return reads <= 2 ? "" : reads === 3 ? text() : "A=1\0";
+  });
+  assert.ok(reads > 3, `${reads} reads`);
+  assert.deepEqual(signals.filter(({ pid }) => pid === pids[1]), []);
+  assert.ok(running(pids[1]!));
+});
+
+test("proc: a process of another user is not looked up", async () => {
+  const { done } = await tree("hang", { contain: "proc" });
+  const foreign = foreigner({ A: "1" });
+  // It is not in the list of /proc, and has the last ID given out: it is looked up, and is another user's.
+  const list = fs.readdirSync;
+  const listed = mock.method(fs, "readdirSync", ((path: string, options?: never) => {
+    const names = list(path, options) as string[];
+    return path === "/proc" ? names.filter((name) => name !== String(foreign)) : names;
+  }) as typeof fs.readdirSync);
+  const stat = fs.statSync;
+  let asked = 0;
+  const owners = mock.method(fs, "statSync", ((path: string, options?: never) => {
+    const found = stat(path, options);
+    if (path !== `/proc/${foreign}`) return found;
+    asked++;
+    return { uid: process.getuid!() + 1 };
+  }) as typeof fs.statSync);
+  const opened: string[] = [];
+  try {
+    await searching(done, (path, text) => {
+      opened.push(path);
+      return path === "/proc/loadavg" ? `0.00 0.00 0.00 1/1 ${foreign}\n` : text();
+    });
+  } finally {
+    listed.mock.restore();
+    owners.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.ok(asked > 0);
+  assert.deepEqual(opened.filter((path) => path.startsWith(`/proc/${foreign}/`)), []);
+});
+
+test("proc: a thread is not taken for a process", async () => {
+  const { done, pids } = await tree("hang", { contain: "proc" }, "daemon");
+  const tasks = () => readdirSync(`/proc/${pids[1]}/task`).map(Number).filter((id) => id !== pids[1]);
+  await until(() => tasks().length > 0, "the child has threads");
+  const threads = tasks();
+  const last = Math.max(...threads);
+  const opened: string[] = [];
+  const signals = await searching(done, (path, text) => {
+    opened.push(path);
+    return path === "/proc/loadavg" ? `0.00 0.00 0.00 1/1 ${last}\n` : text();
+  });
+  assert.ok(opened.includes(`/proc/${last}/status`), "the thread was not looked up");
+  assert.deepEqual(opened.filter((path) => threads.some((id) => path === `/proc/${id}/environ`)), []);
+  assert.deepEqual(signals.filter(({ pid }) => threads.includes(pid)), []);
+});
 
 // Two Viper-TS can run in one group.
 const neighbour = (moment: string) => JSON.parse(

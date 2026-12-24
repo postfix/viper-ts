@@ -18,7 +18,8 @@
 // in the program's process group is gone too, because that group is killed as soon as the
 // program ends.
 // A process that starts a program file shows an empty environment for a moment. A search
-// waits EXEC_MS for it, once for each process. A longer start can hide the variable.
+// waits EXEC_MS for it, once for each process, and WAIT_MS for all together. A longer start,
+// or many processes with an empty environment, can hide the variable.
 // A search reads the newest processes first. It can still miss a chain of forks whose
 // newest link has always moved on between its look-up and its read: in the "cgroup" way a
 // very fast chain that has left the group, which is searched for only once. Neither way
@@ -59,8 +60,10 @@ const QUIET_SCANS = 3;
 const EMPTY_SCANS = 5;
 // At most this many of the newest process IDs that the list of /proc lacks are looked up.
 const NEW_IDS = 256;
-// How long a search waits for a process that shows an empty environment.
+// How long a search waits for a process that shows an empty environment, and how long one search
+// waits for all of them together: many such processes must not use up the time of STOP_MS.
 const EXEC_MS = 2;
+const WAIT_MS = 100;
 
 const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const read = (path: string) => readFileSync(path, "utf8");
@@ -347,17 +350,25 @@ function procSearch() {
   };
   const holdsMark = (text: string | undefined) => text !== undefined && `\0${text}`.includes(mark);
   const marked = (pid: number) => holdsMark(environment(pid));
-  // The processes that have been waited for, by ID and start time.
+  // The processes that have been waited for, by ID and start time, and how long the search that
+  // runs has waited.
   const waited = new Set<string>();
+  let spent = 0;
   // marked(), after a wait while the environment is empty: the kernel shows it so while a process
   // starts a program file. A kernel thread and a zombie always show it so, and some processes keep
   // it. Each process is waited for once. No process of the tree has session 0, as kernel threads do.
   function markedAfterStart(one: Entry): boolean {
     let text = environment(one.pid);
     const key = `${one.pid} ${one.start}`;
-    if (text === "" && !one.ended && one.session !== 0 && !waited.has(key)) {
+    if (text === "" && !one.ended && one.session !== 0 && !waited.has(key) && spent < WAIT_MS) {
       waited.add(key);
-      for (const limit = performance.now() + EXEC_MS; text === "" && performance.now() <= limit; ) text = environment(one.pid);
+      const from = performance.now();
+      // Until a read that began after the limit: during a read the search may wait for a processor.
+      for (let began = from; text === "" && began <= from + EXEC_MS; ) {
+        began = performance.now();
+        text = environment(one.pid);
+      }
+      spent += performance.now() - from;
     }
     return holdsMark(text);
   }
@@ -441,7 +452,7 @@ function procSearch() {
 
   // User, start time, run ID and the program's ID are looked at again right before the
   // signal: a process ID can have gone to another process. False when nothing was signalled.
-  function signal(one: Entry, name: "SIGSTOP" | "SIGKILL"): boolean {
+  function signal(one: Pick<Entry, "pid" | "start" | "byIdOnly" | "bySession">, name: "SIGSTOP" | "SIGKILL"): boolean {
     if (!ownUser(one.pid) || entry(one.pid)?.start !== one.start || (one.byIdOnly && !marked(one.pid))) return false;
     if (one.bySession && ownSession() === undefined) return false;
     try {
@@ -459,16 +470,23 @@ function procSearch() {
     const deadline = performance.now() + STOP_MS;
     let empty = 0;
     let quiet = 0;
-    for (let round = 0; leader !== undefined && performance.now() < deadline; round++) {
-      // First all are stopped, so that none starts another one or loses its parent
-      // while the search goes on. Then all are killed.
-      const { left, found, complete } = scan(stopped);
-      if (found > 0 && round < STOP_ROUNDS) continue;
-      for (const one of left) signal(one, "SIGKILL");
-      empty = left.length === 0 ? empty + 1 : 0;
-      quiet = left.length === 0 && complete ? quiet + 1 : 0;
-      if ((once && empty === 1) || quiet === QUIET_SCANS || empty === EMPTY_SCANS) break;
-      pause(1);
+    spent = 0;
+    try {
+      for (let round = 0; leader !== undefined && performance.now() < deadline; round++) {
+        // First all are stopped, so that none starts another one or loses its parent
+        // while the search goes on. Then all are killed.
+        const { left, found, complete } = scan(stopped);
+        if (found > 0 && round < STOP_ROUNDS) continue;
+        for (const one of left) signal(one, "SIGKILL");
+        empty = left.length === 0 ? empty + 1 : 0;
+        quiet = left.length === 0 && complete ? quiet + 1 : 0;
+        if ((once && empty === 1) || quiet === QUIET_SCANS || empty === EMPTY_SCANS) break;
+        pause(1);
+      }
+    } finally {
+      // None stays stopped, however the search ends: its time can be up after a scan that stopped
+      // processes, and a scan can fail.
+      for (const [pid, start] of stopped) signal({ pid, start }, "SIGKILL");
     }
     // The same after the whole search, which killed what was in the session.
     if (leader !== undefined && entry(leader.pid) === undefined) session = undefined;
