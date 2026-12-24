@@ -123,10 +123,8 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 | R-SEM-05, R-VIP-02: origin for every statement, obligations for contract checks and completeness | Only the obligations of the proof are mapped, each with its origin and source hash. The program has no node IDs, so `nodeId` is absent. |
 | §5: separate capability IDs for token, operand representation, typing and effect combinations | Each rule is one token with its operand types. The capabilities are the three of §2. |
 | R-EVD-01: resolved contract and invocation manifest in the bundle | The bundle has the original contracts and the options. The assumptions are in the receipt. |
-| §8: `TOOL_ERROR` for a confinement failure | Replay is `unavailable` or `failed`. |
 | §8: `UNSUPPORTED` lists exact diagnostic spans | A refused option and a closed capability have one. `span` is `null` when `effects` or `invariants` are not empty, when a referenced project, the kind of the target's file or a `package.json` refuses a target, for the compiler's version and the platform, and for an option that comes from a file that only the `exports` of a package name. The message states the cause. |
 | §8: `INCONCLUSIVE` when the solver answers "unknown" | `NOT_PROVED`. Silicon's result does not separate this case from a false assertion. |
-| §9: `check-env` reports the confinement mode | Only whether replay can run. |
 | §11: at least 5 independently sourced real-world functions in the pilot corpus | None. |
 | §12: machine-readable traceability | Only rules are linked, to their cases, tests and Test262 files, in `semantics/qualification.json`. Requirements are not. |
 
@@ -243,6 +241,7 @@ Each target gets its own status. Checks that fail before a proof starts give `UN
 |---|---|---|
 | 1 | A tool crashed, gave no valid result, rejected the generated Viper program as malformed, reported success without checking every expected method, or returned an error that Viper-TS cannot assign. Running out of time or memory is not such a failure. | `TOOL_ERROR` |
 | 2 | Silicon proved that no input satisfies the preconditions | `INPUT_ERROR` |
+| 2a | A replay was due, and the configured container program could not run it confined (see "Replay container") | `TOOL_ERROR` |
 | 3 | Replay found an input that satisfies the preconditions and breaks the contract or divides by zero | `VIOLATION` |
 | 4 | An obligation was rejected | `NOT_PROVED` |
 | 5 | The main proof ran out of time or memory | `INCONCLUSIVE` |
@@ -252,7 +251,7 @@ Each target gets its own status. Checks that fail before a proof starts give `UN
 
 *   Success is read from the runner's JSON result. An exit code or log text is not enough.
 *   Silicon gives the same message when an assertion is false and when Z3 gives up on it. In a trial, Silicon's `--reportReasonUnknown` option printed a reason for plainly false assertions too, so it does not separate the cases. Both give `NOT_PROVED`.
-*   If replay is unavailable or fails, row 4 or 5 still applies, and the receipt records the replay problem.
+*   If replay is unavailable, or fails in a working container, row 4 or 5 still applies, and the receipt records the replay problem.
 *   A clause that divides by zero for some input is a fault in the contract, not in the function. It never gives `VIOLATION`.
 *   When one obligation is rejected, the others are recorded as `UNKNOWN` unless Silicon rejected them too. In a trial, Silicon did not report every false clause.
 
@@ -266,7 +265,11 @@ Each container has no network, a read-only root filesystem, no added privileges,
 
 The test harness and the project's code share one Node process, so hostile code could fake a result. Replay is therefore allowed only when the target, the functions it calls and all code that runs when its modules load are in the supported subset.
 
-If no container runtime or image is available, proofs can still finish. Replay is marked unavailable, `VIOLATION` cannot be reported, and `check-env` shows the missing part.
+If no container program or image is available, proofs can still finish. Replay is marked unavailable, `VIOLATION` cannot be reported, and `check-env` shows the missing part.
+
+A container program that is configured and there, and cannot start a container or cannot confine one, ends each target that needs a replay with `TOOL_ERROR` / `CONFINEMENT_FAILED`. That is: its `--version` output does not name the engine, it can neither inspect the image nor list its containers, the test run fails or sees from inside that it is not confined, the program cannot be started for the replay, or the engine ends or stops answering before a container is known to have run (exit code 125, 126 or 127, or no exit code). Project code that runs out of time or gives no usable result in a working container leaves replay `failed`.
+
+**Observed confinement.** A flag that was passed shows nothing, so the test run observes it from inside: the process has user and group 65534, sees only internal network addresses and no route, cannot write to `/tmp` or `/work` because the file system is read-only, does not see a file that the host made beside the work folder, and runs under the memory limit of 536,870,912 bytes and the limit of 64 processes that its cgroup states. Otherwise `check-env` reports `not_confined`.
 
 ### Capability gates and qualification
 
@@ -678,7 +681,7 @@ The folder that holds the configuration file given with `--project`. The file ca
 
 #### Temporary files
 
-Each run creates one private folder with `mkdtemp` in the system's temporary folder (`os.tmpdir()`, read before the environment is cleaned). Its subfolders are used for `TMPDIR`, Java's `java.io.tmpdir`, Silicon's `--tempDirectory` and the replay work folder. Java ignores `TMPDIR`, and without `-XX:-UsePerfData` it always writes a file to `/tmp`. It is deleted when the run ends, also after an error. A folder that cannot be removed stays; the command names it on standard error and keeps its result and exit code. It can hold generated programs and other data of the run. A temporary folder with a comma in its path cannot be mounted into the container, so replay cannot run: `check-env` reports `test_run_failed` and `verify` never reports `VIOLATION`. No output names the comma.
+Each run creates one private folder with `mkdtemp` in the system's temporary folder (`os.tmpdir()`, read before the environment is cleaned). Its subfolders are used for `TMPDIR`, Java's `java.io.tmpdir`, Silicon's `--tempDirectory` and the replay work folder. Java ignores `TMPDIR`, and without `-XX:-UsePerfData` it always writes a file to `/tmp`. It is deleted when the run ends, also after an error. A folder that cannot be removed stays; the command names it on standard error and keeps its result and exit code. It can hold generated programs and other data of the run. A temporary folder with a comma in its path cannot be mounted into the container, so replay cannot run: `check-env` reports `test_run_failed`, and `verify` reports `TOOL_ERROR` / `CONFINEMENT_FAILED` for a target that needs a replay. No output names the comma.
 
 #### Tool checks
 
@@ -706,7 +709,7 @@ For TypeScript, each path in the hash starts with the package name. For Java, pa
   "replayImage": "docker.io/library/node@sha256:..." }
 ```
 
-A hash mismatch gives `TOOL_HASH_MISMATCH`. `image inspect <image>` must return exit code 0; otherwise the image is missing and replay is `unavailable`. When the command does not end by itself within 120 seconds, the reason is `test_run_failed`. `check-env` also runs the harness once on the module `export function id(x) { return x; }`, a constant in `container.ts`, with the input `7n`. The run must return `7n`. If that fails, for example because SELinux blocks the work folder, replay is `unavailable` too. At startup, the lock file and host configuration are read with strict `JSON.parse` and their schemas only. The duplicate-key check uses the TypeScript package, so it starts after that package has been checked, and applies to project input.
+A hash mismatch gives `TOOL_HASH_MISMATCH`. `image inspect <image>` must return exit code 0; otherwise the image is missing and replay is `unavailable`. When the command does not end by itself within 120 seconds, the reason is `test_run_failed`. `check-env` also runs the harness once on the module `export function id(x) { return x; }`, a constant in `container.ts`, with the input `7n`. The run must return `7n`. The module of this test run also observes its confinement (see "Replay container"). If the run fails, for example because SELinux blocks the work folder, replay cannot be used: `check-env` reports it as `unavailable`, and `verify` as under "Replay container". At startup, the lock file and host configuration are read with strict `JSON.parse` and their schemas only. The duplicate-key check uses the TypeScript package, so it starts after that package has been checked, and applies to project input.
 
 #### Runner JAR
 
@@ -911,6 +914,7 @@ Targets are independent: each has its own Viper program and Silicon run, and a r
 | | `COMPILER_FAILED` | Run | The TypeScript process crashed, closed its connection, returned an API error or reached its time limit |
 | | `INTERNAL_ERROR` | Run | Viper-TS itself failed with an unexpected exception. The receipt holds the error's message; the stack, which names folders of this computer, goes only to standard error |
 | | `RUNNER_FAILED` | Target | Row 1: no valid result file, or outcome `internal_error` |
+| | `CONFINEMENT_FAILED` | Target | Row 2a |
 | | `RESULT_INCONSISTENT` | Target | Row 1: outcome `input_error`, a missing method, an error in the main proof that matches no obligation, or an unexpected error in the precondition program; and row 8 |
 | | `EVIDENCE_WRITE_FAILED` | Run | The bundle cannot be written, or passes a size limit. A contract file with very many targets that each have thousands of divisions or huge replay values can cause this, and then no target has a receipt |
 
@@ -941,7 +945,7 @@ Recorded paths have one of three base folders:
 
 #### Commands
 
-*   `check-env` always prints JSON; `--json` is accepted and changes nothing. It returns 0 when proofs can run and 3 when a proof tool is missing or has the wrong hash. A missing container program or image does not change the exit code. Output: `{"ready": true, "profile": "m2", "replay": "available", "tools": [{"name": "z3", "state": "ok", "version": "4.13.3", "sha256": "..."}]}`. `replay` is `available` or `unavailable`. When it is `unavailable`, `replayReason` is `not_configured`, `program_missing`, `wrong_engine`, `engine_not_supported`, `image_missing` or `test_run_failed`. `tools` always lists `typescript`, `node`, `java`, `runner` and `z3`, with `version` from the lock file. `state` is `ok`, `missing` or `mismatch`. `sha256` is the hash that was found, and is left out for `missing`. A host configuration or lock file over the size limit counts as invalid. `UNSUPPORTED_PLATFORM`, `INVALID_LOCK_FILE`, `INVALID_HOST_CONFIG` and `INTERNAL_ERROR` give, for example, `{"ready": false, "reasonCode": "INVALID_HOST_CONFIG"}` and exit code 3, but `UNSUPPORTED_PLATFORM` exit code 2. The runner has no `version` while the lock file has no entry for it. `sha256` is also left out for a `mismatch` when no hash could be computed, for example because a file cannot be read.
+*   `check-env` always prints JSON; `--json` is accepted and changes nothing. It returns 0 when proofs can run and 3 when a proof tool is missing or has the wrong hash. A missing container program or image does not change the exit code. Output: `{"ready": true, "profile": "m2", "confinement": {"mode": "confined", "compiler": "unconfined", "engine": "podman", "version": "5.4.2", "imageDigest": "sha256:..."}, "toolTrust": "pinned_hash", "capabilities": ["scalar.bigint", "scalar.bool", "scalar.number"], "replay": "available", "tools": [{"name": "z3", "state": "ok", "version": "4.13.3", "sha256": "..."}]}`. `confinement.mode` is `confined` when the test run observed the confinement, otherwise `unavailable`; `engine` and `version` are there when the program named itself. `toolTrust` says that each tool is accepted only with the pinned hash. `capabilities` lists those whose gates are open. `replay` is `available` or `unavailable`. When it is `unavailable`, `replayReason` is `not_configured`, `program_missing`, `wrong_engine`, `engine_not_supported`, `image_missing`, `test_run_failed` or `not_confined`. `tools` always lists `typescript`, `node`, `java`, `runner` and `z3`, with `version` from the lock file. `state` is `ok`, `missing` or `mismatch`. `sha256` is the hash that was found, and is left out for `missing`. A host configuration or lock file over the size limit counts as invalid. `UNSUPPORTED_PLATFORM`, `INVALID_LOCK_FILE`, `INVALID_HOST_CONFIG` and `INTERNAL_ERROR` give, for example, `{"ready": false, "reasonCode": "INVALID_HOST_CONFIG"}` and exit code 3, but `UNSUPPORTED_PLATFORM` exit code 2. The runner has no `version` while the lock file has no entry for it. `sha256` is also left out for a `mismatch` when no hash could be computed, for example because a file cannot be read.
 *   `verify` requires `--project <tsconfig.json>`, `--contracts <file>` and `--out <folder>`. Optional are `--witnesses <file>` and `--timeout-ms <n>`. All commands write the characters U+007F to U+009F and the characters that change the direction of text (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) as `\uXXXX`, because project text in a message could otherwise control the terminal. One exception: the TypeScript client gives the compiler process the same standard error, so what the compiler writes there when it crashes is not escaped. In a trial this was only the compiler's own stack trace, without project text. It prints one JSON object: `{"status": "PROVED", "reasonCode": null, "diagnostics": [], "receipt": "<path>", "targets": [{"file": "src/abs.ts", "symbol": "abs", "status": "PROVED", "reasonCode": null}]}`. When no receipt can be written, for example with `OUTPUT_EXISTS`, `receipt` is `null` and this object is the only result. `INVALID_ARGUMENTS` is the exception: it gives the short object below and no bundle.
 *   `reproduce` requires `--bundle <folder>`; `--timeout-ms <n>` is optional. It repeats a run, as described under "`reproduce`".
 *   Invalid arguments, or a missing or unknown command, give `{"status": "INPUT_ERROR", "reasonCode": "INVALID_ARGUMENTS", "message": "..."}` and exit code 2, for every command.

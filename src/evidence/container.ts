@@ -26,8 +26,43 @@ const MAX_REFUSED_LINES = 100;
 // address there can hold a password. A value that is given wins.
 const PROXY_VARIABLES = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"];
 const EMPTY_PROXIES = PROXY_VARIABLES.flatMap((name) => [`--env=${name}=`, `--env=${name.toLowerCase()}=`]);
-// The constant module of the test run that shows that replay works.
-const ID_MODULE = "export function id(x) { return x; }\n";
+// The memory and process limits of a replay container. The engine gets the memory limit as "512m".
+const MEMORY_BYTES = 512 * 1024 * 1024;
+const MAX_PROCESSES = 64;
+// The user "nobody".
+const USER = 65534;
+
+// The module of the test run, which shows that replay works and observes its confinement from inside (R-SEC-03),
+// because a flag that was passed shows nothing. It returns its input only when the process has the expected user,
+// sees no network and no file of the host, can write neither to the root nor to the work folder, and runs under
+// the memory and process limits. `hostFile` is a file that the host made outside the work folder.
+const probeModule = (hostFile: string) => `import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { networkInterfaces } from "node:os";
+const read = (...paths) => readFileSync(paths.find((path) => existsSync(path)), "utf8").trim();
+const readOnly = (path) => {
+  try {
+    writeFileSync(path, "");
+    return false;
+  } catch (error) {
+    return error.code === "EROFS";
+  }
+};
+const confined = () =>
+  process.getuid() === ${USER} && process.getgid() === ${USER} &&
+  Object.values(networkInterfaces()).flat().every((one) => one.internal) &&
+  read("/proc/net/route").split("\\n").length === 1 &&
+  readOnly("/tmp/probe") && readOnly("/work/probe") &&
+  !existsSync(${JSON.stringify(hostFile)}) &&
+  read("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes") === "${MEMORY_BYTES}" &&
+  read("/sys/fs/cgroup/pids.max", "/sys/fs/cgroup/pids/pids.max") === "${MAX_PROCESSES}";
+export function id(x) {
+  try {
+    return confined() ? x : -1n;
+  } catch {
+    return -1n;
+  }
+}
+`;
 
 export type { Value };
 
@@ -51,6 +86,8 @@ export interface ReplayResult {
   // The container is known to have run: a line of its harness came, the engine said that it runs, its program
   // ran out of time, or the run ended well. The engine can also fail before it creates a container.
   started: boolean;
+  // The engine itself failed, so no container ran: it did not answer, or ended with one of its own exit codes.
+  engineFailed?: boolean;
   // One entry for each input, null where no valid line arrived.
   outcomes: (Outcome | null)[];
   // Not null when the run did not go as it should. The outcomes still count.
@@ -121,8 +158,8 @@ function containerArguments(engine: ContainerEngine, image: string, folder: stri
   return [
     "run", "--rm", "--interactive", "--pull=never", `--name=${name}`, "--network=none",
     "--read-only", ...(engine.name === "podman" ? ["--read-only-tmpfs=false"] : []), "--cap-drop=ALL",
-    "--security-opt=no-new-privileges", "--ipc=none", "--user=65534:65534", "--memory=512m",
-    "--memory-swap=512m", "--pids-limit=64", "--log-driver=none", ...own,
+    "--security-opt=no-new-privileges", "--ipc=none", `--user=${USER}:${USER}`, "--memory=512m",
+    "--memory-swap=512m", `--pids-limit=${MAX_PROCESSES}`, "--log-driver=none", ...own,
     `--mount=type=bind,src=${folder},dst=/work,readonly`, "--workdir=/work",
     "--entrypoint=timeout", image, "--signal=KILL", String(inside), "node", "/work/harness.mjs",
   ];
@@ -203,7 +240,11 @@ export async function replayInContainer(engine: ContainerEngine, image: string, 
     : outcomes.includes(null) ? "incomplete"
     : null;
   const started = seen || overran || (result.ended === "exit" && result.exitCode === 0) || outcomes.some((outcome) => outcome !== null);
-  return { identity: { image, moduleSha256: sha256(module), harnessSha256 }, started, outcomes, failure };
+  // 125 to 127: the engine failed, or could not start the program of the image. Another exit code can come from
+  // a program that ran and ended before it was seen to run.
+  const engineFailed = !started && result.ended !== "output_limit" &&
+    (result.exitCode === null || (result.exitCode >= 125 && result.exitCode <= 127));
+  return { identity: { image, moduleSha256: sha256(module), harnessSha256 }, started, engineFailed, outcomes, failure };
 }
 
 // The image and harness checks, as checkEnv() in toolchain.ts calls them.
@@ -215,20 +256,31 @@ export async function probeReplay(
   engineTimeoutMs?: number,
 ): Promise<ReplayReason | undefined> {
   const folder = mkdtempSync(join(tmpdir(), "viper-ts-probe-"));
-  const deleteFolder = () => rmSync(folder, { recursive: true, force: true });
+  const deleteFolder = () => {
+    rmSync(folder, { recursive: true, force: true });
+    rmSync(`${folder}.host`, { force: true });
+  };
   // Registered before the container, so that it runs after its removal.
   const forget = onInterrupt(async () => deleteFolder());
   try {
     const inspected = await run(command(engine, folder, ["image", "inspect", image]));
     // No exit code: it was stopped at a limit, so it gave no answer about the image.
     if (inspected.exitCode === null) return "test_run_failed";
-    if (inspected.exitCode !== 0) return "image_missing";
+    // An engine that cannot even list its containers is broken, not without the image.
+    if (inspected.exitCode !== 0) {
+      return (await run(command(engine, folder, ["ps", "--quiet"]))).exitCode === 0 ? "image_missing" : "test_run_failed";
+    }
     const seven: Value = { type: "bigint", value: "7" };
-    const module = Buffer.from(ID_MODULE);
+    // Beside the work folder, which alone the container gets.
+    const hostFile = `${folder}.host`;
+    writeFileSync(hostFile, "");
+    const module = Buffer.from(probeModule(hostFile));
     const request = { folder, module, export: "id", inputs: [[seven]], timeoutMs, engineTimeoutMs };
     const { outcomes, failure } = await replayInContainer(engine, image, request);
     const [outcome] = outcomes;
     const same = outcome !== null && "returned" in outcome && JSON.stringify(outcome.returned) === JSON.stringify(seven);
+    const open = outcome !== null && "returned" in outcome && JSON.stringify(outcome.returned) === JSON.stringify({ type: "bigint", value: "-1" });
+    if (failure === null && open) return "not_confined";
     return failure === null && same ? undefined : "test_run_failed";
   } finally {
     deleteFolder();

@@ -1,3 +1,4 @@
+import { openCapabilities } from "../../src/frontend/capabilities.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -344,6 +345,9 @@ test("checkEnv reports ready with exit code 0 and probes replay with the engine 
     report: {
       ready: true,
       profile: "m2",
+      confinement: { mode: "confined", compiler: "unconfined", engine: "podman", version: "5.4.2", imageDigest: s.lock.replayImage.split("@")[1] },
+      toolTrust: "pinned_hash",
+      capabilities: [...openCapabilities()].sort(),
       replay: "available",
       tools: (["typescript", "node", "java", "runner", "z3"] as const).map((name) => entry(s, name)),
     },
@@ -373,6 +377,8 @@ test("checkEnv stays ready when only the container is missing or fails", async (
     assert.deepEqual([exitCode, report.ready], [0, true], replayReason);
     assert.ok("replay" in report);
     assert.deepEqual([report.replay, report.replayReason], ["unavailable", replayReason]);
+    // No confinement is claimed when the test run did not observe it.
+    assert.equal(report.confinement.mode, "unavailable", replayReason);
   }
 });
 

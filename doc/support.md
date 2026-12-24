@@ -192,13 +192,13 @@ Exit codes: 0 all proved; 1 a `VIOLATION` or `NOT_PROVED`; 2 an `UNSUPPORTED`, `
 To report `VIOLATION`, Viper-TS compiles the function and runs it in a container (Podman or Docker). This is called replay. It runs only if:
 
 - a container program and the pinned image are set up;
-- the path of the temporary folder (`TMPDIR`) has no comma; with one, `check-env` reports `test_run_failed`, and no output names the comma;
+- the path of the temporary folder (`TMPDIR`) has no comma; with one, `check-env` reports `test_run_failed`;
 - the target is exported;
 - its file holds only functions, type declarations, `import type` and `export { ... }` without `from`, and no `import(...)` or `import.meta`;
 - the compiled file has no import;
 - the file is at most 1,048,576 UTF-16 units long.
 
-Otherwise a false contract gives `NOT_PROVED` without an example. This also holds for a file that only an import reaches, for example in a linked package.
+Without a container program or image, or for a file that does not fit this list, a false contract gives `NOT_PROVED` without an example. A container program that is set up and cannot start or confine a container gives `TOOL_ERROR` / `CONFINEMENT_FAILED` (exit 3) for each target that needs a replay. `check-env` reports what confinement it observed. This also holds for a file that only an import reaches, for example in a linked package.
 
 ## What is assumed and not checked
 

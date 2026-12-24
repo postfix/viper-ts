@@ -18,7 +18,7 @@ import { checkFunction } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
 import { emitPrecondition, emitProgram, viperName, type Program } from "./silver/emit.ts";
-import { installedPrograms, type LockFile } from "./toolchain.ts";
+import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
 import { bareTarget, json, projectRootOf, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
 // The design limit for contracts.json and the witness file.
@@ -142,6 +142,10 @@ const spanned = (relativePath: string, symbol: string, sourceSha256: string, spa
   byteSpan: { start: span.startByte, end: span.endByte },
 });
 
+// The container program is configured and there, and cannot start a container or cannot confine one. The
+// other reasons say that there is no program or no image, which leaves replay unavailable.
+const BROKEN: ReadonlySet<ReplayReason> = new Set(["wrong_engine", "engine_not_supported", "test_run_failed", "not_confined"]);
+
 async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler, contractDigest }: TargetRun): Promise<TargetResult> {
   const { file, symbol } = contract;
   let found: ProjectTarget;
@@ -256,6 +260,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const proof = readMainProof(main, obligations);
   let replay: Replay = { status: "not_needed" };
   const problems: Diagnostic[] = [];
+  let confinementFailure: string | undefined;
   if (proof.replayDue) {
     const available = await container();
     const replayFolder = join(folder, "replay");
@@ -271,16 +276,18 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
       folder: replayFolder,
       analysisLimitMs: project.analysisLeftMs(),
       compiler,
-      ...("run" in available && { run: available.run }),
+      ...("run" in available ? { run: available.run } : BROKEN.has(available.reason) && { broken: true }),
     });
     replay = report.replay;
     if (report.record) save("replay.json", json(report.record));
     if (report.problem !== undefined) {
       const why = "reason" in available ? ` (${available.reason})` : "";
-      problems.push({ message: report.problem + why, span: null });
+      // A failed container program is the reason of the target, so its text is that of the decision.
+      if (report.confinementFailure !== undefined) confinementFailure = report.problem + why;
+      else problems.push({ message: report.problem + why, span: null });
     }
   }
-  const decision = decide({ ...facts, main, replay });
+  const decision = decide({ ...facts, main, replay, ...(confinementFailure !== undefined && { confinementFailure }) });
   const { run } = main;
   return {
     ...ended(decision),

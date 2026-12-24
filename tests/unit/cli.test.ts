@@ -389,7 +389,8 @@ test("an unexpected exception gives INTERNAL_ERROR and exit code 3", LIMIT, asyn
 test("the output schema refuses what check-env never prints", () => {
   const names = ["typescript", "node", "java", "runner", "z3"];
   const tools = names.map((name) => ({ name, state: "ok", version: "1", sha256: "0".repeat(64) }));
-  const report = { ready: true, profile: "m2", replay: "available", tools };
+  const confinement = { mode: "confined", compiler: "unconfined", engine: "podman", version: "1", imageDigest: `sha256:${"0".repeat(64)}` };
+  const report = { ready: true, profile: "m2", confinement, toolTrust: "pinned_hash", capabilities: [], replay: "available", tools };
   const but = (index: number, tool: object) => tools.map((original, i) => (i === index ? tool : original));
   const unpinned = { name: "runner", state: "missing" };
   assert.equal(validate(report), null);

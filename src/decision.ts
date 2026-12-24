@@ -20,6 +20,7 @@ const STATUSES: Record<ReasonCode, Status> = {
   INVALID_HOST_CONFIG: "TOOL_ERROR", INVALID_LOCK_FILE: "TOOL_ERROR",
   TOOL_MISSING: "TOOL_ERROR", TOOL_HASH_MISMATCH: "TOOL_ERROR", COMPILER_FAILED: "TOOL_ERROR", INTERNAL_ERROR: "TOOL_ERROR",
   RUNNER_FAILED: "TOOL_ERROR", RESULT_INCONSISTENT: "TOOL_ERROR", EVIDENCE_WRITE_FAILED: "TOOL_ERROR",
+  CONFINEMENT_FAILED: "TOOL_ERROR",
 };
 
 export interface Outcomes { status: Status; reasonCode: ReasonCode | null }
@@ -44,7 +45,7 @@ export function runDecision(targets: readonly Outcomes[]): Outcomes {
 // One run of a Viper program, with every method and function that the program has.
 export interface ProgramRun { run: RunnerRun; members: string[] }
 
-export interface ToolFailure { reasonCode: "RUNNER_FAILED" | "RESULT_INCONSISTENT"; message: string }
+export interface ToolFailure { reasonCode: "RUNNER_FAILED" | "RESULT_INCONSISTENT" | "CONFINEMENT_FAILED"; message: string }
 
 const inconsistent = (message: string): ToolFailure => ({ reasonCode: "RESULT_INCONSISTENT", message });
 
@@ -134,6 +135,8 @@ export interface Facts {
   precondition?: ProgramRun;
   main?: ProgramRun;
   replay?: Replay;
+  // Why the configured container program could not run a replay that was due, confined (R-SEC-03).
+  confinementFailure?: string;
 }
 
 export interface Decision extends Outcomes {
@@ -163,6 +166,9 @@ export function decide(facts: Facts): Decision {
     return agreed && !main && !replay ? end("VACUOUS_CONTRACT") : disagree("The parts disagree about the preconditions");
   }
   if (!main) return disagree("There is no main proof");
+  if (facts.confinementFailure !== undefined) {
+    return broken({ reasonCode: "CONFINEMENT_FAILED", message: facts.confinementFailure });
+  }
   // Silicon's input needs a precondition run that ended without a proof of impossibility. The other
   // inputs are found before that program, so then it never ran. Without an input it ran and proved nothing.
   const { method, status, witness } = nonVacuity;
