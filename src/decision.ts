@@ -5,11 +5,12 @@ import type { Outcome, RunnerError, RunnerRun } from "./backend/runner.ts";
 import { isDivisionByZero } from "./evaluate.ts";
 import type { FileInput } from "./evidence/input.ts";
 import {
-  effectObligationsFit, exitCode, explainObligation,
+  effectObligationsFit, exitCode, explainObligation, sharedPosition,
   type Claim, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type Status,
 } from "./evidence/receipt.ts";
 import { judgeProof, preconditionErrors } from "./silver/obligations.ts";
 import { withoutFolders } from "./terminal.ts";
+import { stableStringify } from "./json.ts";
 import { VALUE_TYPES, type Value, type ValueType } from "./values.ts";
 
 const STATUSES: Record<ReasonCode, Status> = {
@@ -134,14 +135,21 @@ export function readMainProof(program: ProgramRun, obligations: readonly Unjudge
   };
 }
 
+// A field read or write of the body. It has one obligation of this kind, at this place in the source.
+export type BodyAccess = Pick<Obligation, "kind" | "sourceSpan">;
+const sorted = (accesses: readonly BodyAccess[]) =>
+  accesses.map(({ kind, sourceSpan }) => stableStringify([kind, sourceSpan])).sort();
+
 export interface Facts {
   // The Viper method of the target.
   method: string;
   obligations: UnjudgedObligation[];
   // The IDs of the ensures clauses.
   postconditions: string[];
-  // Of the contract. Left out when it has none.
-  effects?: Claim["effects"];
+  // Of the contract.
+  effects: Claim["effects"];
+  // Of the body, found apart from the program that makes the obligations.
+  accesses: readonly BodyAccess[];
   // The rules that the function and its clauses use, and the rules in semantics/rules.json.
   rules: string[];
   enabledRules: ReadonlySet<string>;
@@ -224,7 +232,12 @@ export function decide(facts: Facts): Decision {
   if (JSON.stringify(postconditions.sort()) !== JSON.stringify([...facts.postconditions].sort())) {
     return disagree("The obligations are not one for each ensures clause");
   }
-  if (!effectObligationsFit(obligations, facts.effects ?? [])) return disagree("The obligations are not those of the effects");
+  if (!effectObligationsFit(obligations, facts.effects)) return disagree("The obligations are not those of the effects");
+  const found = obligations.filter(({ kind }) => kind === "read_effect" || kind === "write_effect");
+  if (!isDeepStrictEqual(sorted(found), sorted(facts.accesses))) {
+    return disagree("The obligations are not one for each field read and field write of the body");
+  }
+  if (sharedPosition(obligations)) return disagree("Two obligations of one kind are at one place in the Viper program");
   // Every function has at least a `return`, so an empty list is a missing one.
   if (facts.rules.length === 0 || !facts.rules.every((rule) => facts.enabledRules.has(rule))) {
     return disagree("The program uses no rule, or one that is not enabled");

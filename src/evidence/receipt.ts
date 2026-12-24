@@ -444,6 +444,14 @@ export function effectObligationsFit(
   return fits("frame", effects.filter(({ mode }) => mode === "read")) && fits("permission_return", effects);
 }
 
+// Whether two obligations of one kind are at one place in the Viper program. One error, and one line, would
+// then stand for both, and nothing would show that the other one is checked.
+export function sharedPosition(obligations: readonly Pick<Obligation, "kind" | "silverSpan">[]): boolean {
+  const places = obligations.map(({ kind, silverSpan: { startLine, startColumn, endLine, endColumn } }) =>
+    `${kind} ${startLine}:${startColumn}-${endLine}:${endColumn}`);
+  return new Set(places).size !== places.length;
+}
+
 // The rules for how a target ended that are shorter here than in the schema.
 function checkParts({ target, status, reasonCode, claim, obligations, backend, nonVacuity, replay }: TargetResult, scope: Receipt["scope"]): string | null {
   if (claim !== undefined && target.sourceSha256 === undefined) return "a Viper program without the function's position";
