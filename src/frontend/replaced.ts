@@ -280,10 +280,17 @@ function exportsOf(file: SourceFile, checker: Checker): Promise<Map<string, Symb
   return exports;
 }
 
-type Loader = Pick<ProjectTarget, 'readable' | 'runsAsCommonJs'>;
+type Loader = Pick<ProjectTarget, 'packageOf' | 'readable' | 'runsAsCommonJs'>;
 
 const DECLARATION = /\.d(\.[^./\\]+)?\.[cm]?ts$/;
 const INSTALLED = /[\\/]node_modules[\\/]/;
+
+// Whether `to` is in the package that the path names, and `from` is not.
+function ofOtherPackage(target: Loader, specifier: string, from: string, to: string): boolean {
+  const owner = target.packageOf(to);
+  return owner !== undefined && owner.name === /^(@[^/]+\/)?[^/]+/.exec(specifier)?.[0] &&
+    owner.manifest !== target.packageOf(from)?.manifest;
+}
 
 // Why an `export *` can pass on a name that the compiler does not list, or undefined. When it can, `export *`
 // gives a caller what the compiler does not know of. A package's type files are trusted to say what the package
@@ -298,6 +305,7 @@ async function unseen(
   const module = await checker.getSymbolAtLocation(star.moduleSpecifier!);
   const files: SourceFile[] = [];
   let described = false;
+  let onlyDeclared = false;
   for (const handle of module?.declarations ?? []) {
     // The declaration's file is asked for, and a long number at its start would crash the compiler.
     if (!target.readable(handle.path)) return `${where}, whose module is in a file that the compiler cannot read`;
@@ -306,13 +314,19 @@ async function unseen(
     else if (declaration?.kind === SyntaxKind.ModuleDeclaration && (declaration as ModuleDeclaration).body) {
       // `declare module "name"`. For a path it is never the file that Node loads.
       if (ofPackage && INSTALLED.test(declaration.getSourceFile().fileName)) described = true;
-      else return `${where}, whose module is only declared in the project`;
+      else onlyDeclared = true;
     }
   }
-  if (!files.length) return described ? undefined : `${where}, for which the compiler has no module`;
+  // Beside a file, a `declare module` only adds to what the file has.
+  if (!files.length) {
+    if (onlyDeclared) return `${where}, whose module is only declared in the project`;
+    return described ? undefined : `${where}, for which the compiler has no module`;
+  }
   for (const file of files) {
-    // A type file that the project wrote itself, beside the JavaScript that Node loads.
-    if (!ofPackage && DECLARATION.test(file.fileName) && !DECLARATION.test(from.fileName) && !INSTALLED.test(file.fileName)) {
+    // A type file that the project wrote itself, beside the JavaScript that Node loads. `paths`, and a package
+    // that names itself, can lead a package path to one: only another package's own type files are trusted.
+    if (DECLARATION.test(file.fileName) && !DECLARATION.test(from.fileName) && !INSTALLED.test(file.fileName) &&
+      !(ofPackage && ofOtherPackage(target, specifier, from.fileName, file.fileName))) {
       return `${where}, which reads a declaration file of the project`;
     }
     if (seen.has(file)) continue;

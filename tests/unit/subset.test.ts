@@ -120,7 +120,7 @@ async function check(
       },
     });
     const readable = (path: string) => !crashesCompiler(readFileSync(path, 'utf8'));
-    const found = await checkFunction(file, wrap(fn), spy, contract, { readable, printsSeparatedLiterals, runsAsScript: false, runsAsCommonJs: async () => false });
+    const found = await checkFunction(file, wrap(fn), spy, contract, { readable, printsSeparatedLiterals, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined });
     assert.deepEqual(asked.filter((name) => !SYMBOL_QUESTIONS.includes(name)), [], source.slice(0, 200));
     return found;
   } finally {

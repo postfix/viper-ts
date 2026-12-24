@@ -39,7 +39,10 @@ async function projectOf(
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), text);
   }
-  for (const [path, to] of Object.entries(links)) symlinkSync(to, join(dir, path));
+  for (const [path, to] of Object.entries(links)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    symlinkSync(to, join(dir, path));
+  }
   const project = await openProject({ projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip" });
   t.after(() => project.close());
   return project;
@@ -534,4 +537,50 @@ test("export * through files and packages that the compiler sees", LIMIT, async 
     package: star("typed"),
     ambient: star("amb"),
   }, { files, compiler: { types: ["amb"] } });
+});
+
+// A package path does not say that a package's own type files are read: `paths` or a package that names itself
+// can lead it to types that the project wrote, beside JavaScript with more in it.
+test("export * of a package path that leads to types of the project", LIMIT, async (t) => {
+  const declared = /which reaches .*a declaration file of the project/;
+  const handWritten = { ...untyped("pkg"), "types/pkg/index.d.ts": "export declare const x: 1;\n" };
+  await bothRefused(t, 'export * from "pkg";\n', declared, {
+    module: "esnext", compiler: { moduleResolution: "bundler", paths: { "*": ["./types/*"] } }, files: handWritten,
+  });
+});
+
+test("export * of a package's own name that leads to types of the project", LIMIT, async (t) => {
+  const declared = /which reaches .*a declaration file of the project/;
+  await bothRefused(t, 'export * from "me/e";\n', declared, {
+    manifest: { name: "me", type: "module", exports: { "./e": { types: "./src/e.d.ts", default: "./out/e.js" } } },
+    files: { "src/e.d.ts": "export declare const x: 1;\n", "out/e.js": HIDDEN },
+  });
+});
+
+test("export * of a linked package that is built", LIMIT, async (t) => {
+  const lib = (name: string, more: Record<string, string> = {}) => ({
+    [`packages/${name}/package.json`]: JSON.stringify({ name: `@o/${name}`, type: "module", main: "dist/i.js", types: "dist/i.d.ts" }),
+    [`packages/${name}/dist/i.js`]: "export const z = 1;\n",
+    [`packages/${name}/dist/i.d.ts`]: "export declare const z = 1;\n",
+    ...more,
+  });
+  await accepted(t, {
+    built: `${G}export * from "@o/lib";\n`,
+    // A package.json without a name, which only says the format, is not the package.
+    marked: `${G}export * from "@o/marked";\n`,
+  }, {
+    files: { ...lib("lib"), ...lib("marked", { "packages/marked/dist/package.json": '{ "type": "module" }' }) },
+    links: { "node_modules/@o/lib": "../../packages/lib", "node_modules/@o/marked": "../../packages/marked" },
+  });
+});
+
+test("a declare module that adds to a package which has a file", LIMIT, async (t) => {
+  await accepted(t, { a: `${G}export * from "typed";\n` }, {
+    files: {
+      "node_modules/typed/package.json": '{"name":"typed","type":"module","main":"i.js"}',
+      "node_modules/typed/i.js": "export const x = 1;\n",
+      "node_modules/typed/i.d.ts": "export declare const x: 1;\n",
+      "src/adds.ts": 'export {};\ndeclare module "typed" { interface Added { y: 1 } }\n',
+    },
+  });
 });
