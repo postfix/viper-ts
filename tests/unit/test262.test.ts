@@ -2,8 +2,12 @@
 // pinned Node. A true case holds for every candidate input that its preconditions admit, and some
 // candidate input breaks a false one. No prover takes part.
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { entryOf, inputs } from './helpers/qualification.ts';
 
 const root = new URL('../../corpus/cases/', import.meta.url);
@@ -14,14 +18,30 @@ const CANDIDATES: Record<string, unknown[]> = {
   bigint: [0n, 1n, -1n, 10n, 1000000000000000000n],
 };
 
-test('every Test262 case says in Node what its contract claims', async () => {
+// The cases as the pinned compiler emits them: Node's own type stripping refuses a name with an escape.
+function emitted(t: TestContext, ids: string[]): string {
+  const out = mkdtempSync(join(tmpdir(), 'viper-ts-test262-'));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const cases = fileURLToPath(root);
+  writeFileSync(join(out, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: { strict: true, target: 'es2022', module: 'esnext', types: [], rootDir: cases, outDir: 'js' },
+    files: ids.map((id) => join(cases, id, 'src.ts')),
+  }));
+  const compiler = fileURLToPath(new URL('../../node_modules/typescript/bin/tsc', import.meta.url));
+  execFileSync(process.execPath, [compiler, '-p', out]);
+  writeFileSync(join(out, 'js/package.json'), '{"type":"module"}');
+  return join(out, 'js');
+}
+
+test('every Test262 case says in Node what its contract claims', async (t) => {
   const ids = readdirSync(root).filter((id) => id.startsWith('t262-'));
   assert.ok(ids.length > 0);
   const { cases } = JSON.parse(readFileSync(new URL('../manifest.json', root), 'utf8'));
   const expected = new Map<string, string>(cases.map((c: { id: string; expected: { reasonCode: string } }) => [c.id, c.expected.reasonCode]));
+  const compiled = emitted(t, ids);
   for (const id of ids) {
     const at = (file: string) => new URL(`${id}/${file}`, root);
-    const module = await import(at('src.ts').href);
+    const module = await import(pathToFileURL(join(compiled, id, 'src.js')).href);
     const source = readFileSync(at('src.ts'), 'utf8');
     for (const { symbol, requires, ensures } of JSON.parse(readFileSync(at('contracts.json'), 'utf8')).targets) {
       const signature = new RegExp(`function ${symbol}\\(([^)]*)\\)`).exec(source)![1]!;
