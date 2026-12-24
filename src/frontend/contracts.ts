@@ -1,15 +1,18 @@
 // Reads contracts.json and checks its clauses. A clause is only parsed, never run.
 import { API } from 'typescript/async';
 import {
-  SyntaxKind, type CallExpression, type Expression, type ExpressionStatement, type Identifier, type SourceFile,
+  SyntaxKind, type CallExpression, type Expression, type ExpressionStatement, type Identifier,
+  type PropertyAccessExpression, type SourceFile,
 } from 'typescript/ast';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { JsonInputError, loadSchema, parseProjectJson } from '../json.ts';
 import type { ValueType } from '../values.ts';
+import { covers } from './effects.ts';
 import { PADDING } from './precheck.ts';
 import { watched } from './project.ts';
 import type { SourcePosition } from './snapshot.ts';
-import { checkExpression, listed, only, type ExpressionContext, type Parameter } from './subset.ts';
+import type { RecordType } from './records.ts';
+import { checkExpression, listed, objectName, only, type ExpressionContext, type ExpressionType, type Parameter } from './subset.ts';
 
 export type ContractReasonCode = 'INVALID_CONTRACT' | 'INPUT_TOO_LARGE';
 
@@ -30,6 +33,8 @@ export interface TargetContract {
   requires: Clause[];
   ensures: Clause[];
   effects: { root: string; field: string; mode: 'read' | 'write' }[];
+  /** Where the two strings of each effect stand in contracts.json. readContracts always sets it. */
+  effectSpans?: { root: SourcePosition; field: SourcePosition }[];
   invariants: { loop: { startByte: number; endByte: number }; clauses: string[] }[];
 }
 
@@ -56,7 +61,9 @@ export async function readContracts(bytes: Uint8Array): Promise<TargetContract[]
     seen.add(key);
     const clauses = (list: 'requires' | 'ensures'): Clause[] =>
       target[list].map((text, n) => ({ id: `${list}[${n}]`, text, span: spans.get(`targets.${i}.${list}.${n}`)! }));
-    return { ...target, requires: clauses('requires'), ensures: clauses('ensures') };
+    const effectSpans = target.effects.map((_, n) =>
+      ({ root: spans.get(`targets.${i}.effects.${n}.root`)!, field: spans.get(`targets.${i}.effects.${n}.field`)! }));
+    return { ...target, requires: clauses('requires'), ensures: clauses('ensures'), effectSpans };
   });
 }
 
@@ -161,7 +168,12 @@ export async function parseClauses(clauses: Clause[], compiler?: string, limitMs
 /** `clause` is null when the cause is a parameter's name, and in the entry that counts the rejections not listed. */
 export interface ClauseRejection { clause: Clause | null; message: string }
 
-/** The content rules. Every rejection is INVALID_CONTRACT for the target. */
+const recordOf = (fields: readonly { name: string; type: ValueType }[]): RecordType => ({
+  declaration: undefined,
+  members: new Map(fields.map(({ name, type }) => [name, { kind: 'value', type, readonly: false }])),
+});
+
+/** The content rules. Every rejection is INVALID_CONTRACT for the target. checkEffects comes first. */
 export function checkClauses(
   contract: TargetContract,
   { parameters, returnType }: { parameters: Parameter[]; returnType: ValueType },
@@ -171,7 +183,9 @@ export function checkClauses(
   const used = new Set<string>();
   // The first clause that uses each rule.
   const places = new Map<string, SourcePosition>();
-  const types = new Map(parameters.map(({ name, type }) => [name, type]));
+  // A record has the fields that its parameter lists; clauses compare records of any two types.
+  const types = new Map(parameters.map((parameter): [string, ExpressionType] => [parameter.name,
+    parameter.type !== 'record' ? parameter.type : recordOf(parameter.fields)]));
   // With such a parameter the two words are ambiguous, so no clause is read.
   const reserved = ['result', 'old'].find((name) => types.has(name));
   if (reserved) return { rejections: [{ clause: null, message: `a parameter cannot be named ${reserved}` }], rules: [], places };
@@ -192,6 +206,7 @@ export function checkClauses(
       used,
       // A clause is not compiled, so no name of the compiler's can change it.
       printsSeparatedLiterals: false,
+      sameRecords: false,
       reject: (_, message) => reject(message),
       rejectType: (_, message) => reject(message),
       identifier(node: Identifier) {
@@ -200,6 +215,28 @@ export function checkClauses(
         const type = types.get(text);
         if (!type) reject(`${text} is not allowed here`);
         return type;
+      },
+      property(node: PropertyAccessExpression) {
+        const { text: root } = objectName(node);
+        const { text: field } = node.name as Identifier;
+        const record = this.identifier(objectName(node));
+        if (!record) return undefined;
+        if (typeof record === 'string') {
+          reject(`${root} is not a record`);
+          return undefined;
+        }
+        if (!covers(contract.effects, root, field)) {
+          reject(`${root}.${field} needs { "root": "${root}", "field": "${field}", "mode": "read" } in effects`);
+          return undefined;
+        }
+        // checkEffects has refused an effect on a field that the type does not have as a value.
+        const member = record.members.get(field);
+        if (member?.kind !== 'value') {
+          reject(`${root} has no field ${field}`);
+          return undefined;
+        }
+        used.add('read-field');
+        return member.type;
       },
       call(node: CallExpression, depth: number) {
         const { expression: callee, arguments: args } = node;

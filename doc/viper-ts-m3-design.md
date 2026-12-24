@@ -725,7 +725,7 @@ In `false-heap-three`, the effect on `c` is `r c.value`: the claim is false beca
 | `t262-true-heap-inequality` | `expressions/strict-does-not-equals/S11.9.5_A7.js` (the same parts) |
 | `t262-true-heap-read` | `expressions/property-accessors/S8.12.3_A3.js` (#1) |
 | `t262-true-heap-write` | `expressions/assignment/S8.12.5_A2.js` (#4), `types/reference/8.7.2-6-s.js` (with a declared field) |
-| `t262-true-heap-literal` | `expressions/object/S11.1.5_A1.4.js` (#5), `S11.1.5_A2.js` (primitive values), `11.1.5_5-4-1.js` (the value) |
+| `t262-true-heap-literal` | `expressions/object/S11.1.5_A1.4.js` (#5), `S11.1.5_A2.js` (primitive values), `11.1.5_5-4-1.js` (the value). Objects whose values have different types give their fields different names, because D4 refuses one name with two types |
 | `t262-true-heap-shorthand` | `expressions/object/prop-def-id-valid.js` |
 | `t262-true-heap-reserved-names` | `expressions/object/ident-name-prop-name-literal-default.js`, `ident-name-prop-name-literal-if-escaped.js` and `expressions/assignment/member-expr-ident-name-case-escaped.js` (reserved words as field names, also with an escape) |
 

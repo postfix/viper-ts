@@ -18,11 +18,14 @@ function expression(e: Expression): string {
     case 'binary': return `(${e.operator} ${expression(e.left)} ${expression(e.right)}):${e.type}`;
     case 'conditional':
       return `(? ${expression(e.condition)} ${expression(e.whenTrue)} ${expression(e.whenFalse)}):${e.type}`;
+    case 'field': return `${e.object.name}.${e.field}:${e.state}:${e.type}`;
+    case 'allocate': return `{${e.fields.map(({ name, value }) => `${name}: ${expression(value)}`).join(', ')}}`;
   }
 }
 const statements = (list: Statement[]): unknown[] => list.map((s) =>
   s.kind === 'assign' ? `${expression({ kind: 'variable', variable: s.variable, type: s.variable.type, span: s.span })} = ${expression(s.value)}`
     : s.kind === 'return' ? `return ${expression(s.value)}`
+    : s.kind === 'write' ? `${s.object.name}.${s.field} = ${expression(s.value)}`
       : { if: expression(s.condition), then: statements(s.thenBody), else: statements(s.elseBody) });
 const summary = (fn: FunctionIr) => ({
   parameters: fn.parameters.map(name),

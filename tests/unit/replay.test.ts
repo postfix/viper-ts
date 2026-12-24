@@ -10,7 +10,8 @@ import { probeReplay, replayInContainer, type Outcome, type ReplayRequest, type 
 import { eligibility, replayTarget, type ReplayOptions } from "../../src/evidence/replay.ts";
 import { openProject, type ProjectTarget } from "../../src/frontend/project.ts";
 import { loadSchema } from "../../src/json.ts";
-import type { BinaryOperator, Expression, FunctionIr, Variable } from "../../src/lower/ir.ts";
+import type { BinaryOperator, Expression, FunctionIr, ValueType, Variable } from "../../src/lower/ir.ts";
+import type { Value } from "../../src/values.ts";
 
 // Each test starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: 600_000 };
@@ -155,7 +156,7 @@ const bin = (operator: BinaryOperator, left: Expression, right: Expression): Exp
   kind: "binary", operator, left, right, type: "boolean", span,
 });
 const fn: FunctionIr = {
-  name: "f", span, parameters: [x], locals: [], returnType: "bigint", body: [],
+  name: "f", span, parameters: [x], locals: [], returnType: "bigint", body: [], fields: [], effects: [],
   requires: [{ id: "requires[0]", expression: bin(">", X, lit(0n)), span }],
   ensures: [
     { id: "ensures[0]", expression: bin("<", R, lit(100n)), span },
@@ -168,12 +169,16 @@ const identity = { image: `docker.io/library/node@sha256:${"a".repeat(64)}`, mod
 const returned = (value: bigint): Outcome => ({ returned: big(value) });
 const threw = (name: string, message: string): Outcome => ({ threw: { name, message } });
 
+// The targets here have no records, so each input of a request is a list of values.
+const scalars = (request: ReplayRequest) => request.inputs as Value[][];
+const input = (values: Value[]) => ({ arguments: values, objects: [] });
+
 // The stand-in container: each input returns itself unless `outcome` says otherwise.
 function container(outcome: (value: bigint, index: number) => Outcome | null = returned, failure: ReplayResult["failure"] = null) {
   const calls: ReplayRequest[] = [];
   const run = (request: ReplayRequest): Promise<ReplayResult> => {
     calls.push(request);
-    const outcomes = request.inputs.map((input, i) => outcome(BigInt(input[0]!.value as string), i));
+    const outcomes = scalars(request).map((input, i) => outcome(BigInt(input[0]!.value as string), i));
     return Promise.resolve({ identity, started: true, outcomes, failure });
   };
   return { calls, run };
@@ -182,13 +187,19 @@ function container(outcome: (value: bigint, index: number) => Outcome | null = r
 const TARGET = targets([EXPORTED]);
 test.after(async () => (await TARGET).close());
 
-async function replay(extra: Partial<ReplayOptions> = {}) {
+type Extra = Partial<Omit<ReplayOptions, "model" | "witness" | "recorded" | "userInputs">> &
+  { viperNames?: string[]; witness?: Value[]; recorded?: Value[]; userInputs?: Value[][] };
+
+async function replay({ viperNames = ["v0_x"], witness, recorded, userInputs = [], ...extra }: Extra = {}) {
+  const { parameters } = extra.fn ?? fn;
   return replayTarget({
-    fn, target: (await TARGET).found[0]!, counterexamples: [], viperNames: ["v0_x"], userInputs: [], folder: "/work", ...extra,
+    fn, target: (await TARGET).found[0]!, counterexamples: [], folder: "/work",
+    model: viperNames.map((name, i) => ({ name, type: parameters[i]!.type as ValueType })),
+    witness: witness && input(witness), recorded: recorded && input(recorded), userInputs: userInputs.map(input), ...extra,
   });
 }
 const valid = loadSchema("replay");
-const values = (request: ReplayRequest) => request.inputs.map((input) => BigInt(input[0]!.value as string));
+const values = (request: ReplayRequest) => scalars(request).map((input) => BigInt(input[0]!.value as string));
 
 test("the inputs run in order, once each, and only those that satisfy the preconditions", LIMIT, async () => {
   const stand = container();
@@ -393,7 +404,7 @@ test("the event loop gets a turn between the clauses of one input and of one res
 // Design "Limits": 8 MiB for all inputs of a target together, each value counting its text and 100 bytes.
 const TEXT_LIMIT = 8 * 1024 * 1024;
 const textOf = (inputs: ReplayRequest["inputs"]) =>
-  inputs.reduce((sum, input) => sum + input.reduce((of, { value }) => of + String(value).length + 100, 0), 0);
+  (inputs as Value[][]).reduce((sum, input) => sum + input.reduce((of, { value }) => of + String(value).length + 100, 0), 0);
 const many = (count: number, literal: bigint): FunctionIr => ({
   ...fn, requires: [], ensures: [],
   parameters: Array.from({ length: count }, (_, index) => ({ kind: "parameter", index, name: `p${index}`, type: "bigint" })),

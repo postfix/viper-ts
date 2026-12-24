@@ -1,6 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readCounterexample, type ModelParameter } from "../../src/evidence/model.ts";
+import { readCounterexample as readInput, type ModelParameter } from "../../src/evidence/model.ts";
+
+// The parameters here are scalars, so the input is its list of arguments.
+function readCounterexample(model: Record<string, string> | undefined, parameters: ModelParameter[]) {
+  const input = readInput(model, parameters);
+  if (input === null) return null;
+  assert.deepEqual(input.objects, []);
+  return input.arguments;
+}
 
 const x: ModelParameter = { name: "v0_x", type: "bigint" };
 const flag: ModelParameter = { name: "v1_flag", type: "boolean" };

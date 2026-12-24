@@ -65,6 +65,8 @@ const FOLDERS: Record<string, string[]> = {
   equal: ["expressions/strict-equals"], "not-equal": ["expressions/strict-does-not-equals"],
   declare: ["statements/const", "statements/let"], assign: ["expressions/assignment"],
   block: ["statements/block", "block-scope"], if: ["statements/if"], return: ["statements/return", "block-scope/return-from"],
+  "read-field": ["expressions/property-accessors", "types/reference"], "write-field": ["expressions/assignment"],
+  "allocate-record": ["expressions/object", "types/object"],
 };
 
 export function references(rule: Rule) {
@@ -153,7 +155,7 @@ function evidenceGaps({ cases, files, qualification: { evidence } }: Inputs): st
 /** The entry of one rule, as the rules, the corpus and the recorded runs have it now. */
 export function entryOf(rule: Rule, found: Inputs): Entry {
   const { cases, test262, files: tree, qualification } = found;
-  const folders = (FOLDERS[rule.id] ?? FOLDERS[rule.id.replace(/-number$/, "")]!).map((folder) => `test/language/${folder}`);
+  const folders = (FOLDERS[rule.id] ?? FOLDERS[rule.id.replace(/-(number|record)$/, "")]!).map((folder) => `test/language/${folder}`);
   const uses = cases.filter((one) => one.rules.includes(rule.id));
   const used = new Set(uses.map((one) => one.id));
   const files = test262.files.filter(({ file, cases }) =>

@@ -10,7 +10,7 @@ import { loadSchema } from "../../src/json.ts";
 import { reviewHash, testedHash, treeHashes } from "./helpers/content.ts";
 import { entryOf, expectedCorpus, inputs, linkedOf, read, REQUIRED_RUNS, ruleDigest, type Inputs } from "./helpers/qualification.ts";
 
-const CAPABILITIES = ["scalar.bool", "scalar.bigint", "scalar.number"];
+const CAPABILITIES = ["scalar.bool", "scalar.bigint", "scalar.number", "heap.record"];
 const committed = inputs();
 const lock = JSON.parse(read("toolchain.lock.json").toString());
 
@@ -20,7 +20,7 @@ function problems(input: Inputs): string[] {
   const invalid = loadSchema("qualification")(qualification);
   if (invalid !== null) return [invalid];
   const ids = (list: { id: string }[]) => list.map(({ id }) => id).join();
-  if (ids(qualification.capabilities) !== CAPABILITIES.join()) found.push("the capabilities are not the three of the spec");
+  if (ids(qualification.capabilities) !== CAPABILITIES.join()) found.push("the capabilities are not those of the spec");
   if (ids(qualification.rules) !== ids(rules)) found.push("the entries are not one for each rule, in order");
   for (const rule of rules) {
     if (rule.digest !== ruleDigest(rule)) found.push(`${rule.id}: rules.json has the digest ${rule.digest}, the definition gives ${ruleDigest(rule)}`);

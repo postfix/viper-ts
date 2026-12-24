@@ -1,7 +1,7 @@
 // Turns each operation of a function body into one assignment to a typed temporary, in the order in which
 // JavaScript evaluates them: operands first, the left one before the right one (spec R-SEM-04). Variables
 // and literals stay where they stand. Contract clauses stay expressions.
-import type { Expression, Statement, ValueType, Variable } from './ir.ts';
+import type { Expression, Statement, Type, Variable } from './ir.ts';
 
 /** Whether JavaScript can throw on this operation itself. Dividing numbers never does. */
 export const throws = (e: Expression) =>
@@ -15,6 +15,8 @@ function canThrow(e: Expression): boolean {
     case 'unary': return canThrow(e.operand);
     case 'binary': return throws(e) || canThrow(e.left) || canThrow(e.right);
     case 'conditional': return canThrow(e.condition) || canThrow(e.whenTrue) || canThrow(e.whenFalse);
+    case 'field':
+    case 'allocate': throw new TypeError('records are not built yet');
   }
 }
 
@@ -23,8 +25,8 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
   // The temporaries of each type, and how many of them the present statement of the source holds. No value in
   // a temporary is read after its statement, so the next one takes the same variables again. With a new
   // variable for every operation, the proof of 1,024 `if` statements took about twice as long.
-  const ofType: Record<ValueType, Variable[]> = { boolean: [], bigint: [], number: [] };
-  const taken: Record<ValueType, number> = { boolean: 0, bigint: 0, number: 0 };
+  const ofType: Record<Type, Variable[]> = { boolean: [], bigint: [], number: [], record: [] };
+  const taken: Record<Type, number> = { boolean: 0, bigint: 0, number: 0, record: 0 };
 
   const temporary = ({ type, span }: Expression) => {
     let variable = ofType[type][taken[type]];
@@ -63,7 +65,10 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
         if (canThrow(e.whenTrue) || canThrow(e.whenFalse)) return branches(e, condition, e.whenTrue, e.whenFalse, out);
         // Nothing in either side can be observed, so both are computed and one is chosen.
         operation = { ...e, condition, whenTrue: value(e.whenTrue, out), whenFalse: value(e.whenFalse, out) };
+        break;
       }
+      case 'field':
+      case 'allocate': throw new TypeError('records are not built yet');
     }
     const { variable, read } = temporary(operation);
     out.push(assign(variable, operation));
@@ -86,11 +91,12 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
     const out: Statement[] = [];
     for (const s of statements) {
       // The condition of an `if` is read before the statements of its branches, which may take it again.
-      taken.boolean = taken.bigint = taken.number = 0;
+      taken.boolean = taken.bigint = taken.number = taken.record = 0;
       if (s.kind === 'if') {
         const condition = value(s.condition, out);
         out.push({ ...s, condition, thenBody: list(s.thenBody), elseBody: list(s.elseBody) });
-      } else {
+      } else if (s.kind === 'write') throw new TypeError('records are not built yet');
+      else {
         const computed = value(s.value, out);
         out.push({ ...s, value: computed });
       }

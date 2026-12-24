@@ -5,7 +5,28 @@ import { satisfies } from "../../src/evaluate.ts";
 import type { Outcome, RunnerError, RunnerRun } from "../../src/backend/runner.ts";
 import { numberText, type Value } from "../../src/values.ts";
 import type { BinaryOperator, Expression, FunctionIr, Statement, ValueType, Variable } from "../../src/lower/ir.ts";
-import { candidates, checkWitnesses, findInput, inputText, isTooLarge, readWitnesses, WitnessError } from "../../src/evidence/witness.ts";
+import { inputText as textOfInput, isTooLarge as tooLarge, toFile, type Input } from "../../src/evidence/input.ts";
+import {
+  candidates as inputsOf, checkWitnesses as checkInputs, findInput as search, readWitnesses as readInputs, WitnessError,
+} from "../../src/evidence/witness.ts";
+import type { Parameter } from "../../src/frontend/subset.ts";
+
+// The targets here have no records, so an input is its list of values.
+const input = (values: readonly Value[]): Input => ({ arguments: [...values], objects: [] });
+const inputText = (values: Value[]) => textOfInput(input(values));
+const isTooLarge = (values: Value[]) => tooLarge(input(values));
+const candidates = (fn: FunctionIr) => [...inputsOf(fn)].map((found) => toFile(found) as Value[]);
+const checkWitnesses = (inputs: Value[][], types: { name: string; type: ValueType | "record" }[]) =>
+  checkInputs(inputs.map(input), types as Parameter[]);
+const readWitnesses = async (...args: Parameters<typeof readInputs>) =>
+  (await readInputs(...args)).map((inputs) => inputs.map(toFile));
+async function findInput(fn: FunctionIr, users: Value[][], names: string[], run: Parameters<typeof search>[3]) {
+  const model = fn.parameters.map(({ type }, i) => ({ name: names[i]!, type: type as ValueType }));
+  const { input: found, ...rest } = await search(fn, users.map(input), model, run);
+  // The receipt has the file form of the input that was found.
+  assert.deepEqual(rest.nonVacuity.witness, found && toFile(found));
+  return rest;
+}
 
 const span = { file: "src/f.ts", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
 const lit = (value: bigint | boolean | number): Expression => ({ kind: "literal", value, type: typeof value as ValueType, span });
@@ -22,7 +43,7 @@ function func(types: ValueType[], extra: { requires?: Expression[]; ensures?: Ex
     expressions.map((expression, i) => ({ id: `${list}[${i}]`, expression, span }));
   return {
     name: "f", span, parameters: types.map((type, i) => parameter(i, type)), locals: [], returnType: "bigint",
-    requires: clauses("requires", extra.requires), ensures: clauses("ensures", extra.ensures), body: extra.body ?? [],
+    requires: clauses("requires", extra.requires), ensures: clauses("ensures", extra.ensures), body: extra.body ?? [], fields: [], effects: [],
   };
 }
 
@@ -228,7 +249,7 @@ test("the search gives control back to the event loop", async () => {
 test("each value is converted from its text once", () => {
   let reads = 0;
   const value: Value = { type: "bigint", get value() { reads += 1; return "5"; } };
-  for (let i = 0; i < 3; i++) assert.equal(satisfies(above(1n).requires, [value]), true);
+  for (let i = 0; i < 3; i++) assert.equal(satisfies(above(1n).requires, input([value])), true);
   assert.equal(reads, 1);
 });
 

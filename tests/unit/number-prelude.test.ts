@@ -31,7 +31,7 @@ test('the 13 number rules follow the M1 rules, as the table of the design has th
   const at = rules.findIndex((rule) => rule.id === 'return');
   // The cases adapted from Test262 are linked too; corpus/test262.json and the corpus harness check those.
   const designed = (cases: string[]) => cases.filter((id) => !id.startsWith('t262-'));
-  const found = rules.slice(at + 1).map((r) => [r.id, r.syntax, r.signatures, r.viper, r.helper, r.ecmascript,
+  const found = rules.slice(at + 1, at + 14).map((r) => [r.id, r.syntax, r.signatures, r.viper, r.helper, r.ecmascript,
     designed(r.cases.true), designed(r.cases.false)]);
   const of = (operands: string[], result: string) => [{ operands, result }];
   const two = (result: string) => of(['number', 'number'], result);

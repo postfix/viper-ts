@@ -5,7 +5,8 @@
 // for a false contract.
 import { readFileSync } from 'node:fs';
 import type { ViperPosition } from '../evidence/receipt.ts';
-import type { Expression, FunctionIr, Statement, ValueType, Variable } from '../lower/ir.ts';
+import type { ModelParameter } from '../evidence/model.ts';
+import type { Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
 import { numberBits } from '../values.ts';
@@ -27,7 +28,25 @@ const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
 /** The name in the program, under which Silicon also lists the value in a counterexample. */
 export const viperName = ({ kind, index, name }: Variable) =>
   kind === 'result' ? 'r_result' : kind === 'temporary' ? `t${index}` : `${kind === 'copy' ? 'c' : 'v'}${index}_${plain(name)}`;
-const TYPE_NAMES: Record<ValueType, string> = { bigint: 'Int', boolean: 'Bool', number: 'JSNumber' };
+const TYPE_NAMES: Record<Type, string> = { bigint: 'Int', boolean: 'Bool', number: 'JSNumber', record: 'Ref' };
+
+/** The name of the value at entry of a modeled field of a parameter, both by their numbers. */
+export const entryName = (parameter: number, field: number) => `s${parameter}_${field}`;
+
+/** The names under which a counterexample has the arguments, and their entry values. */
+export function modelParameters(fn: FunctionIr): ModelParameter[] {
+  return fn.parameters.map((parameter): ModelParameter => {
+    const name = viperName(parameter);
+    if (parameter.type !== 'record') return { name, type: parameter.type };
+    const fields = (parameter.fields ?? []).map((field) => {
+      const n = fn.fields.findIndex((modeled) => modeled.name === field);
+      // A field without an effect has no permission, so the program keeps no value of it.
+      const read = fn.effects.some((effect) => effect.parameter === parameter.index && effect.field === field);
+      return { name: field, type: fn.fields[n]!.type, entry: read ? entryName(parameter.index, n) : null };
+    });
+    return { name, type: 'record', fields };
+  });
+}
 
 /** The argument of js_bits64. `int2bv` would silently drop the higher bits of a greater integer. */
 export function numberLiteral(bits: bigint): string {
@@ -36,6 +55,7 @@ export function numberLiteral(bits: bigint): string {
 }
 
 function ruleOf(e: Exclude<Expression, { kind: 'variable' }>): Rule {
+  if (e.kind === 'field' || e.kind === 'allocate') throw new TypeError('records are not built yet');
   const syntax = e.kind === 'literal' || e.kind === 'conditional' ? null : e.operator;
   const types = (operandsOf(e).filter((operand) => typeof operand !== 'string') as Expression[]).map(({ type }) => type);
   const found = ruleFor(syntax, types, e.kind === 'literal' ? e.type : undefined);
@@ -50,6 +70,8 @@ function operandsOf(e: Expression): (Expression | string)[] {
     case 'unary': return [e.operand];
     case 'binary': return [e.left, e.right];
     case 'conditional': return [e.condition, e.whenTrue, e.whenFalse];
+    case 'field':
+    case 'allocate': throw new TypeError('records are not built yet');
   }
 }
 
@@ -71,7 +93,7 @@ class Writer {
     this.text += text;
   }
 
-  type(type: ValueType): string {
+  type(type: Type): string {
     this.usesNumber ||= type === 'number';
     return TYPE_NAMES[type];
   }
@@ -130,6 +152,7 @@ class Writer {
   statements(list: Statement[], indent: string): void {
     for (const s of list) {
       this.write(indent);
+      if (s.kind === 'write') throw new TypeError('records are not built yet');
       if (s.kind === 'assign') {
         this.write(`${viperName(s.variable)} := `);
         this.expression(s.value);
