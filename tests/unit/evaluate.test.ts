@@ -262,3 +262,65 @@ test("a number has no size limit, and a value of another type is a defect", () =
   assert.throws(() => evaluate(X, [1]), /No bigint value/);
   assert.throws(() => evaluate(read(variable("parameter", 0, "boolean")), [1]), /No boolean value/);
 });
+
+// Records (M3 design "Evaluation").
+const record = (index: number): Variable => variable("parameter", index, "record");
+const [A, B] = [read(record(0)), read(record(1))];
+const field = (index: number, name: string, state: "entry" | "current", type: "bigint" | "number" = "bigint"): Expression =>
+  ({ kind: "field", object: record(index), field: name, state, type, span });
+const reference = (ref: string) => ({ type: "record" as const, ref });
+const num = (value: number): Value => ({ type: "number", value: numberText(value) });
+const object = (id: string, value: Value) => ({ id, fields: { value } });
+const shared = { arguments: [reference("o0"), reference("o0")], objects: [object("o0", big(1n))] };
+const apart = { arguments: [reference("o0"), reference("o1")], objects: [object("o0", big(1n)), object("o1", big(1n))] };
+const clauses = (...expressions: Expression[]): Clause[] => expressions.map((expression, i) => ({ id: `ensures[${i}]`, expression, span }));
+const zero = read(variable("result", -1));
+
+test("in ensures a field is read from the final heap, and old from the heap at entry", () => {
+  const ensures = clauses(
+    bin("===", field(0, "value", "current"), bin("+", field(0, "value", "entry"), lit(1n))),
+    bin("===", field(0, "value", "current"), field(0, "value", "entry")),
+  );
+  assert.equal(brokenOfInput(ensures, apart, big(0n), [object("o0", big(2n)), object("o1", big(1n))]), "ensures[1]");
+});
+
+test("in requires a field is the value at entry", () => {
+  assert.equal(satisfiesInput(clauses(bin("===", field(0, "value", "current"), lit(1n))), shared), true);
+  assert.equal(satisfiesInput(clauses(bin("===", field(1, "value", "current"), lit(2n))), apart), false);
+});
+
+test("equal references are one object, and two objects with equal fields are not", () => {
+  const same = clauses(bin("===", A, B));
+  assert.equal(satisfiesInput(same, shared), true);
+  assert.equal(satisfiesInput(same, apart), false);
+  assert.equal(satisfiesInput(clauses(bin("!==", A, B)), apart), true);
+  // p ? a : b is one of the two objects.
+  assert.equal(satisfiesInput(clauses(bin("===", choose(lit(false), A, B), B)), apart), true);
+});
+
+test("a shared object has one final value under both names", () => {
+  const ensures = clauses(bin("===", field(1, "value", "current"), field(1, "value", "entry")));
+  assert.equal(brokenOfInput(ensures, shared, big(0n), [object("o0", big(2n))]), "ensures[0]");
+  assert.equal(brokenOfInput(ensures, apart, big(0n), [object("o0", big(2n)), object("o1", big(1n))]), null);
+});
+
+test("-0 and NaN in fields keep their meaning", () => {
+  const one = (value: number) => ({ arguments: [reference("o0")], objects: [object("o0", num(value))] });
+  const value = field(0, "value", "current", "number");
+  const reciprocal = bin("===", bin("/", lit(1), value), lit(-Infinity));
+  assert.equal(satisfiesInput(clauses(reciprocal), one(-0)), true);
+  assert.equal(satisfiesInput(clauses(reciprocal), one(0)), false);
+  assert.equal(satisfiesInput(clauses(bin("!==", value, value)), one(NaN)), true);
+});
+
+test("a field that the object or the final heap does not have is a defect, never a value", () => {
+  assert.throws(() => satisfiesInput(clauses(bin("===", field(0, "other", "current"), lit(1n))), shared));
+  assert.throws(() => brokenOfInput(clauses(bin("===", field(0, "value", "current"), lit(1n))), shared, big(0n), []));
+  assert.throws(() => satisfiesInput(clauses(bin("===", field(0, "value", "current", "number"), lit(1))), shared));
+  assert.equal(brokenOfInput(clauses(bin("===", zero, lit(0n))), shared, big(0n), []), null);
+});
+
+test("a bigint in a field has the size limit of a bigint parameter", () => {
+  const long = { arguments: [reference("o0")], objects: [object("o0", { type: "bigint", value: "1".repeat(400_000) })] };
+  assert.equal(satisfiesInput(clauses(bin("===", field(0, "value", "current"), field(0, "value", "current"))), long), false);
+});

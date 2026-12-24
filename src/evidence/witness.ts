@@ -61,7 +61,9 @@ function literals(expression: Expression, found: (bigint | number)[]): void {
     case "literal":
       if (typeof expression.value !== "boolean") found.push(expression.value);
       return;
+    // A field that is read has no literal.
     case "variable":
+    case "field":
       return;
     case "unary":
       if (expression.operator === "-" && expression.operand.kind === "literal") {
@@ -76,9 +78,9 @@ function literals(expression: Expression, found: (bigint | number)[]): void {
     case "conditional":
       for (const part of [expression.condition, expression.whenTrue, expression.whenFalse]) literals(part, found);
       return;
-    case "field":
     case "allocate":
-      throw new TypeError("records are not built yet");
+      for (const { value } of expression.fields) literals(value, found);
+      return;
   }
 }
 
@@ -126,25 +128,22 @@ function valueLists({ requires, ensures, body }: FunctionIr): Record<Type, Value
   return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found), record: [] };
 }
 
-// The first 1,000 inputs in the design's order: by the sum of the positions in the parameters' value
-// lists, then by the first parameter's position, then the second's. The witness search and replay share it.
-export function* candidates(fn: FunctionIr): Generator<Input> {
-  if (fn.parameters.some(({ type }) => type === "record")) throw new TypeError("records are not built yet");
-  const values = valueLists(fn);
-  const lists = fn.parameters.map(({ type }) => values[type]);
-  const at = lists.map(() => 0);
-  // Puts `sum` as far to the right as it fits, from parameter `from` on: the smallest such positions.
+// Every choice of one position in each list, by the sum of the positions, then by the first list's position,
+// then the second's. It gives the same array each time.
+function* choices(lengths: readonly number[]): Generator<readonly number[]> {
+  const at = lengths.map(() => 0);
+  // Puts `sum` as far to the right as it fits, from list `from` on: the smallest such positions.
   const place = (from: number, sum: number) => {
-    for (let i = lists.length - 1; i >= from; i--) {
-      at[i] = Math.min(sum, lists[i]!.length - 1);
+    for (let i = lengths.length - 1; i >= from; i--) {
+      at[i] = Math.min(sum, lengths[i]! - 1);
       sum -= at[i]!;
     }
   };
-  // The next positions with the same sum: the rightmost parameter that can take one from those after it.
+  // The next positions with the same sum: the rightmost list that can take one from those after it.
   const step = () => {
     let after = 0;
-    for (let i = lists.length - 1; i >= 0; i--) {
-      if (after > 0 && at[i]! < lists[i]!.length - 1) {
+    for (let i = lengths.length - 1; i >= 0; i--) {
+      if (after > 0 && at[i]! < lengths[i]! - 1) {
         at[i]! += 1;
         place(i + 1, after - 1);
         return true;
@@ -153,14 +152,100 @@ export function* candidates(fn: FunctionIr): Generator<Input> {
     }
     return false;
   };
-  const largest = lists.reduce((sum, list) => sum + list.length - 1, 0);
-  let count = 0;
+  const largest = lengths.reduce((sum, length) => sum + length - 1, 0);
   for (let sum = 0; sum <= largest; sum++) {
     place(0, sum);
-    do {
-      yield { arguments: lists.map((list, i) => list[at[i]!]!), objects: [] };
-      if (++count === MAX_CANDIDATES) return;
-    } while (step());
+    do yield at;
+    while (step());
+  }
+}
+
+// Every way in which `count` record parameters can be the same object: the first gets 0, and each next one a
+// number from 0 to one more than the greatest before it. The greatest list comes first. It gives the same array
+// each time, and it does not recurse, because a function can have thousands of parameters.
+function* aliasCases(count: number): Generator<readonly number[]> {
+  const objects = Array.from({ length: count }, (_, i) => i);
+  for (;;) {
+    yield objects;
+    let at = count - 1;
+    while (at > 0 && objects[at] === 0) at--;
+    if (at <= 0) return;
+    objects[at]! -= 1;
+    let greatest = 0;
+    for (let i = 0; i <= at; i++) greatest = Math.max(greatest, objects[i]!);
+    for (let i = at + 1; i < count; i++) objects[i] = ++greatest;
+  }
+}
+
+// The inputs of a target with record parameters. A slot is a scalar parameter or one modeled field of a record
+// parameter. An input that was already given is left out.
+function* recordCandidates(fn: FunctionIr): Generator<Input> {
+  const values = valueLists(fn);
+  const types = new Map(fn.fields.map(({ name, type }) => [name, type]));
+  const lists = fn.parameters.flatMap(({ type, fields }) =>
+    (type === "record" ? fields!.map((name) => values[types.get(name)!]) : [values[type]]));
+  const count = fn.parameters.filter(({ type }) => type === "record").length;
+  const given = new Set<string>();
+
+  // The input of one choice of values and one alias case, or nothing when it was given before.
+  function* input(at: readonly number[], cases: readonly number[]): Generator<Input> {
+    const objects: Map<string, Value>[] = [];
+    // The positions that count: a shared object takes a field from the first parameter that declares it.
+    const used: number[] = [];
+    let slot = 0;
+    let record = 0;
+    const take = () => {
+      used.push(at[slot]!);
+      return lists[slot]![at[slot]!]!;
+    };
+    const args = fn.parameters.map(({ type, fields }): Input["arguments"][number] => {
+      if (type !== "record") {
+        const value = take();
+        slot++;
+        return value;
+      }
+      const number = cases[record++]!;
+      const object = (objects[number] ??= new Map());
+      for (const name of fields!) {
+        if (!object.has(name)) object.set(name, take());
+        slot++;
+      }
+      return { type: "record", ref: `o${number}` };
+    });
+    const key = `${cases.join()};${used.join()}`;
+    if (given.has(key)) return;
+    given.add(key);
+    yield { arguments: args, objects: objects.map((fields, n) => ({ id: `o${n}`, fields: Object.fromEntries(fields) })) };
+  }
+
+  // First different values: each slot takes the value that counts the earlier slots of its type.
+  const seen = new Map<Value[], number>();
+  const different = lists.map((list) => {
+    const earlier = seen.get(list) ?? 0;
+    seen.set(list, earlier + 1);
+    return earlier % list.length;
+  });
+  for (const cases of aliasCases(count)) yield* input(different, cases);
+  for (const at of choices(lists.map((list) => list.length))) {
+    for (const cases of aliasCases(count)) yield* input(at, cases);
+  }
+}
+
+function* scalarCandidates(fn: FunctionIr): Generator<Input> {
+  const values = valueLists(fn);
+  const lists = fn.parameters.map(({ type }) => values[type]);
+  for (const at of choices(lists.map((list) => list.length))) {
+    yield { arguments: lists.map((list, i) => list[at[i]!]!), objects: [] };
+  }
+}
+
+// The first 1,000 inputs in the design's order. The witness search and replay share it.
+export function* candidates(fn: FunctionIr): Generator<Input> {
+  const all = fn.parameters.some(({ type }) => type === "record") ? recordCandidates(fn) : scalarCandidates(fn);
+  let count = 0;
+  for (const input of all) {
+    yield input;
+    if (++count === MAX_CANDIDATES) return;
   }
 }
 

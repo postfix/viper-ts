@@ -128,6 +128,17 @@ describe("replay container", { concurrency: 2 }, () => {
     for (const name of readdirSync(result.folder)) assert.equal(statSync(join(result.folder, name)).mode & 0o777, 0o644);
   });
 
+  slow("objects, shared and separate, pass into the container and their fields and accesses come back", async () => {
+    const module = new TextEncoder().encode(RECORD_MODULE);
+    for (const name of ["update", "swap", "named"]) {
+      const cases = RECORD_CASES.filter((one) => one.name === name);
+      const request = { folder: newFolder(), module, export: name, inputs: cases.map(({ input }) => input), timeoutMs: LIMIT };
+      const { outcomes, failure } = await replayInContainer(engine, image, request);
+      assert.equal(failure, null);
+      assert.deepEqual(outcomes, cases.map(({ line: expected }) => ({ ...expected, agree: true })));
+    }
+  });
+
   slow("boolean values pass both ways", async () => {
     const { outcomes } = await replay("calls", "not", [[bool(true)], [bool(false)]]);
     assert.deepEqual(outcomes, [{ returned: bool(false) }, { returned: bool(true) }]);
@@ -729,7 +740,7 @@ test("a thrown value that cannot be described gets fixed texts and the next inpu
 });
 
 // Runs the harness without a container on a module of its own.
-function harness(module: string, name: string, inputs: unknown[][]) {
+function harness(module: string, name: string, inputs: unknown[]) {
   const folder = newFolder();
   writeFileSync(join(folder, "harness.mjs"), readFileSync(new URL("../../src/evidence/harness.mjs", import.meta.url)));
   writeFileSync(join(folder, "module.mjs"), module);
@@ -750,6 +761,114 @@ test("the harness decodes a number to the value of its digits and encodes it bac
   const messages = harness(thrown, "f", inputs).map(({ threw }) => threw.message);
   assert.deepEqual(messages, ["NaN", "-0", "Infinity", "-Infinity", "5e-324", "0.1"].map((text) => `number ${text}`));
   assert.deepEqual(harness(NUMBER_MODULE, "otherNaN", [[]]), [{ index: 0, returned: double("7ff8000000000000") }]);
+});
+
+// Records (M3 design "Replay"): an input with objects, and what the harness prints for it.
+const reference = (ref: string) => ({ type: "record" as const, ref });
+const object = (id: string, fields: Record<string, Value>) => ({ id, fields });
+const records = (refs: string[], ...objects: ReturnType<typeof object>[]) => ({ arguments: refs.map(reference), objects });
+const access = (operation: "read" | "write" | "other", id: string, field: string) => ({ operation, object: id, field });
+const [MINUS_ZERO, NOT_A_NUMBER] = [double("8000000000000000"), double("7ff8000000000000")];
+const RECORD_MODULE = `
+  export function update(a, b) { a.value = a.value + 1n; return b.value; }
+  export function swap(a, b) { const t = a.value; a.value = b.value; b.value = t; return a.value; }
+  export function named(a, b) {
+    a.then = a.then + 1n;
+    a.toJSON = !a.toJSON;
+    a.constructor = b.constructor + a.then;
+    return a.constructor;
+  }
+`;
+// A shared object, two objects, -0 and NaN, and fields named like what JavaScript looks for itself.
+const RECORD_CASES = [
+  {
+    name: "update",
+    input: records(["o0", "o0"], object("o0", { value: int(1) })),
+    line: { returned: int(2), heap: [object("o0", { value: int(2) })], accesses: [access("read", "o0", "value"), access("write", "o0", "value")] },
+  },
+  {
+    name: "update",
+    input: records(["o0", "o1"], object("o0", { value: int(1) }), object("o1", { value: int(5) })),
+    line: {
+      returned: int(5), heap: [object("o0", { value: int(2) }), object("o1", { value: int(5) })],
+      accesses: [access("read", "o0", "value"), access("write", "o0", "value"), access("read", "o1", "value")],
+    },
+  },
+  {
+    name: "swap",
+    input: records(["o0", "o1"], object("o0", { value: MINUS_ZERO }), object("o1", { value: NOT_A_NUMBER })),
+    line: {
+      returned: NOT_A_NUMBER, heap: [object("o0", { value: NOT_A_NUMBER }), object("o1", { value: MINUS_ZERO })],
+      accesses: [access("read", "o0", "value"), access("read", "o1", "value"), access("write", "o0", "value"), access("write", "o1", "value")],
+    },
+  },
+  {
+    name: "named",
+    input: records(["o0", "o0"], object("o0", { constructor: int(10), then: int(1), toJSON: bool(false) })),
+    line: {
+      returned: int(12), heap: [object("o0", { constructor: int(12), then: int(2), toJSON: bool(true) })],
+      accesses: [
+        access("read", "o0", "then"), access("write", "o0", "then"), access("read", "o0", "toJSON"), access("write", "o0", "toJSON"),
+        access("read", "o0", "constructor"), access("write", "o0", "constructor"),
+      ],
+    },
+  },
+];
+
+test("the harness gives each input with objects its result, final heap and accesses", () => {
+  for (const { name, input, line: expected } of RECORD_CASES) {
+    assert.deepEqual(harness(RECORD_MODULE, name, [input]), [{ index: 0, ...expected, agree: true }], name);
+  }
+});
+
+// Runs one function on one object with the field value: 3n.
+const onOne = (body: string, more = "") => harness(
+  `${more}\nexport function f(a) { ${body} }`, "f", [records(["o0"], object("o0", { value: int(3) }))],
+)[0];
+test("the harness prints the heap and the accesses also when the function throws", () => {
+  assert.deepEqual(onOne("a.value = 1n; return a.value / 0n;"), {
+    index: 0, threw: { name: "RangeError", message: "Division by zero" }, heap: [object("o0", { value: int(1) })],
+    accesses: [access("write", "o0", "value"), access("read", "o0", "value")], agree: true,
+  });
+});
+
+test("the harness makes ordinary objects with own writable data fields", () => {
+  const body = `const d = Object.getOwnPropertyDescriptor(a, "value");
+    return d.writable && d.enumerable && d.configurable && Object.getPrototypeOf(a) === Object.prototype;`;
+  assert.deepEqual(onOne(body).returned, bool(true));
+});
+
+test("the harness notes every operation that is neither a read nor a write", () => {
+  for (const body of [
+    `"value" in a;`, `Object.keys(a);`, `delete a.other;`, `Object.getPrototypeOf(a);`, `Object.setPrototypeOf(a, Object.prototype);`,
+    `Object.isExtensible(a);`, `Object.defineProperty(a, "value", { value: 3n });`, `Object.getOwnPropertyDescriptor(a, "value");`,
+    `a[Symbol.iterator];`, `Object.preventExtensions(a);`,
+  ]) {
+    const { accesses } = onOne(`${body} return 0n;`);
+    assert.ok(accesses.length > 0 && accesses.every((one: { operation: string }) => one.operation === "other"), body);
+  }
+  assert.deepEqual(onOne("return a.missing;").accesses, [access("read", "o0", "missing")]);
+});
+
+test("the harness says when its two runs differ, and shows a field that was added or removed", () => {
+  assert.equal(onOne("a.value = count++; return 0n;", "let count = 0n;").agree, false);
+  assert.equal(onOne("return count++;", "let count = 0n;").agree, false);
+  assert.deepEqual(onOne("a.other = 1n; return 0n;").heap, [object("o0", { value: int(3), other: int(1) })]);
+  assert.deepEqual(onOne("delete a.value; return 0n;").heap, [object("o0", {})]);
+});
+
+test("the harness takes the built-ins it needs before it calls the function", () => {
+  const body = `Reflect.get = () => 0n; Reflect.set = () => true; Reflect.ownKeys = () => [];
+    Reflect.getOwnPropertyDescriptor = () => undefined; Object.defineProperty = () => {}; globalThis.Proxy = function (t) { return t; };
+    a.value = a.value + 1n; return a.value;`;
+  assert.deepEqual(onOne(body), {
+    index: 0, returned: int(4), heap: [object("o0", { value: int(4) })],
+    accesses: [access("read", "o0", "value"), access("write", "o0", "value")], agree: true,
+  });
+});
+
+test("an input without objects gets the line of a scalar target", () => {
+  assert.deepEqual(harness("export function f(x) { return x; }", "f", [[int(1)]]), [{ index: 0, returned: int(1) }]);
 });
 
 test("the harness throws on an input of an unknown type", () => {

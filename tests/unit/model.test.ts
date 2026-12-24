@@ -114,3 +114,56 @@ test("an entry value is named by the parameter and the modeled field, and only f
     fields: [{ name: "y", type: "boolean", entry: null }, { name: "z", type: "number", entry: "s1_2" }],
   });
 });
+
+// Records (M3 design "Counterexamples").
+const cell = (name: string, ...fields: [string, "bigint" | "boolean" | "number", string | null][]): ModelParameter =>
+  ({ name, type: "record", fields: fields.map(([field, type, entry]) => ({ name: field, type, entry })) });
+const a = cell("v0_a", ["value", "bigint", "s0_0"]);
+const b = cell("v1_b", ["value", "bigint", "s1_0"]);
+const ref = (id: string) => ({ type: "record", ref: id });
+const int = (value: string) => ({ type: "bigint", value });
+const object = (id: string, value: string) => ({ id, fields: { value: int(value) } });
+
+test("equal references are one object, and others are separate, numbered in argument order", () => {
+  assert.deepEqual(readInput({ v0_a: "$Ref!val!7", v1_b: "$Ref!val!7", s0_0: "(- 5)", s1_0: "-5" }, [a, b]),
+    { arguments: [ref("o0"), ref("o0")], objects: [object("o0", "-5")] });
+  assert.deepEqual(readInput({ v0_a: "$Ref!val!7", v1_b: "$Ref!val!0", s0_0: "1", s1_0: "2", v2_n: "3" },
+    [a, b, { name: "v2_n", type: "bigint" }]),
+  { arguments: [ref("o0"), ref("o1"), int("3")], objects: [object("o0", "1"), object("o1", "2")] });
+});
+
+test("a reference of another form discards the counterexample", () => {
+  for (const text of ["$Ref.null", "null", "$Ref!val!", "$Ref!val!01", "$Ref!val!-1", "$Ref!val!1 ", "x$Ref!val!1", "1"]) {
+    assert.equal(readInput({ v0_a: text, s0_0: "1" }, [a]), null, text);
+  }
+  assert.equal(readInput({ s0_0: "1" }, [a]), null);
+});
+
+test("a missing or unreadable entry value discards the counterexample", () => {
+  assert.equal(readInput({ v0_a: "$Ref!val!0" }, [a]), null);
+  assert.equal(readInput({ v0_a: "$Ref!val!0", s0_0: "true" }, [a]), null);
+});
+
+test("one location with two different values discards the counterexample", () => {
+  assert.equal(readInput({ v0_a: "$Ref!val!0", v1_b: "$Ref!val!0", s0_0: "1", s1_0: "2" }, [a, b]), null);
+});
+
+test("a field without an effect gets the first fixed value of its type, unless a name of the object has one", () => {
+  const free = cell("v0_a", ["value", "bigint", null], ["flag", "boolean", null], ["size", "number", null]);
+  assert.deepEqual(readInput({ v0_a: "$Ref!val!0" }, [free])!.objects, [{
+    id: "o0",
+    fields: { value: int("0"), flag: { type: "boolean", value: true }, size: { type: "number", value: "0000000000000000" } },
+  }]);
+  // The effect of b gives the shared location its value, whichever of the two comes first.
+  const unread = cell("v0_a", ["value", "bigint", null]);
+  for (const parameters of [[unread, b], [b, unread]]) {
+    assert.deepEqual(readInput({ v0_a: "$Ref!val!0", v1_b: "$Ref!val!0", s1_0: "4" }, parameters)!.objects, [object("o0", "4")]);
+  }
+});
+
+test("parameters of different types share one object with the fields of both, also named like built-ins", () => {
+  const left = cell("v0_a", ["constructor", "bigint", "s0_0"], ["value", "bigint", "s0_1"]);
+  const right = cell("v1_b", ["toString", "bigint", "s1_0"], ["value", "bigint", "s1_1"]);
+  assert.deepEqual(readInput({ v0_a: "$Ref!val!0", v1_b: "$Ref!val!0", s0_0: "1", s0_1: "2", s1_0: "3", s1_1: "2" }, [left, right]),
+    { arguments: [ref("o0"), ref("o0")], objects: [{ id: "o0", fields: { constructor: int("1"), value: int("2"), toString: int("3") } }] });
+});

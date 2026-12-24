@@ -5,7 +5,7 @@ import { satisfies } from "../../src/evaluate.ts";
 import type { Outcome, RunnerError, RunnerRun } from "../../src/backend/runner.ts";
 import { numberText, type Value } from "../../src/values.ts";
 import type { BinaryOperator, Expression, FunctionIr, Statement, ValueType, Variable } from "../../src/lower/ir.ts";
-import { inputText as textOfInput, isTooLarge as tooLarge, toFile, type Input } from "../../src/evidence/input.ts";
+import { canonicalInput, checkInput, inputText as textOfInput, isTooLarge as tooLarge, toFile, type Input } from "../../src/evidence/input.ts";
 import {
   candidates as inputsOf, checkWitnesses as checkInputs, findInput as search, readWitnesses as readInputs, WitnessError,
 } from "../../src/evidence/witness.ts";
@@ -442,4 +442,114 @@ test("a bigint parameter takes only bigint literals, and a number parameter only
   assert.deepEqual(column(0), bigints);
   assert.deepEqual(column(1), numbers);
   assert.deepEqual(inputs.slice(0, 3), [[7n, numbers[0]], [7n, numbers[1]], [6n, numbers[0]]]);
+});
+
+// Records (M3 design "Witness search"). `shape` has for each parameter a scalar type, or the fields of its record.
+type Shape = ValueType | Record<string, ValueType>;
+function records(shape: Shape[], body: Statement[] = [], requires: Expression[] = []): FunctionIr {
+  const parameters = shape.map((type, index): Variable => (typeof type === "string" ? parameter(index, type)
+    : { kind: "parameter", index, name: `p${index}`, type: "record", fields: Object.keys(type).sort() }));
+  const fields = new Map(shape.flatMap((type) => (typeof type === "string" ? [] : Object.entries(type))));
+  return { ...func([], { body, requires }), parameters, fields: [...fields].sort().map(([name, type]) => ({ name, type })) };
+}
+const CELL: Shape = { value: "bigint" };
+// An input as its references and scalars, and the values of each object's fields in the order of their names.
+const short = ({ arguments: values, objects }: Input) => [
+  values.map((v) => (v.type === "record" ? v.ref : plain([v])[0])),
+  objects.map(({ fields }) => plain(Object.keys(fields).sort().map((name) => fields[name]!))),
+];
+const first = (fn: FunctionIr, count: number) => {
+  const found: Input[] = [];
+  for (const one of inputsOf(fn)) if (found.push(one) === count) break;
+  return found.map(short);
+};
+
+test("one record: one object with each value of its field", () => {
+  assert.deepEqual(first(records([CELL]), 4), [[["o0"], [[0n]]], [["o0"], [[1n]]], [["o0"], [[-1n]]], [["o0"], [[2n]]]]);
+  assert.equal([...inputsOf(records([CELL]))].length, FIXED.length);
+});
+
+test("two records: different values first, apart then shared, then all values, each input once", () => {
+  assert.deepEqual(first(records([CELL, CELL]), 10), [
+    [["o0", "o1"], [[0n], [1n]]],
+    // A shared object has the value of the first parameter.
+    [["o0", "o0"], [[0n]]],
+    [["o0", "o1"], [[0n], [0n]]],
+    [["o0", "o1"], [[1n], [0n]]],
+    [["o0", "o0"], [[1n]]],
+    [["o0", "o1"], [[0n], [-1n]]],
+    [["o0", "o1"], [[1n], [1n]]],
+    [["o0", "o1"], [[-1n], [0n]]],
+    [["o0", "o0"], [[-1n]]],
+    [["o0", "o1"], [[0n], [2n]]],
+  ]);
+});
+
+test("three records: the alias cases from all different to one object", () => {
+  assert.deepEqual(first(records([CELL, CELL, CELL]), 5), [
+    [["o0", "o1", "o2"], [[0n], [1n], [-1n]]],
+    [["o0", "o1", "o1"], [[0n], [1n]]],
+    [["o0", "o1", "o0"], [[0n], [1n]]],
+    [["o0", "o0", "o1"], [[0n], [-1n]]],
+    [["o0", "o0", "o0"], [[0n]]],
+  ]);
+});
+
+test("each slot takes the value that counts the earlier slots of its type, from the start again", () => {
+  const shape: Shape[] = [CELL, "bigint", { open: "boolean", value: "bigint" }, "boolean", "boolean"];
+  assert.deepEqual(first(records(shape), 2), [
+    [["o0", 1n, "o1", false, true], [[0n], [true, -1n]]],
+    [["o0", 1n, "o0", false, true], [[true, 0n]]],
+  ]);
+});
+
+test("objects of parameters of different types have the fields of both, and a record may have none", () => {
+  assert.deepEqual(first(records([{ a: "bigint" }, { constructor: "boolean" } as Record<string, ValueType>]), 2), [
+    [["o0", "o1"], [[0n], [true]]],
+    [["o0", "o0"], [[0n, true]]],
+  ]);
+  assert.deepEqual([...inputsOf(records([{}, {}]))].map(short), [[["o0", "o1"], [[], []]], [["o0", "o0"], [[]]]]);
+});
+
+test("every candidate is a right input, none repeats, and there are at most 1,000", () => {
+  // Two records have 11 * 11 inputs with two objects and 11 with one.
+  for (const [count, inputs] of [[2, 132], [3, 1000], [7, 1000]] as const) {
+    const fn = records(Array<Shape>(count).fill(CELL));
+    const found = [...inputsOf(fn)];
+    assert.equal(found.length, inputs);
+    assert.equal(new Set(found.map(canonicalInput)).size, inputs);
+    const types = fn.parameters.map(({ name }) => ({ name, type: "record" as const, fields: fn.fields }));
+    assert.deepEqual(found.map((one) => checkInput(one, types)), found.map(() => null));
+  }
+  // 877 alias cases of seven records, each with the first choice of values.
+  const cases = [...inputsOf(records(Array<Shape>(7).fill(CELL)))].slice(0, 877);
+  assert.equal(new Set(cases.map((one) => JSON.stringify(one.arguments))).size, 877);
+});
+
+test("thousands of record parameters do not overflow the stack", () => {
+  const found = first(records(Array<Shape>(5000).fill({ on: "boolean" })), 1000);
+  assert.equal(found.length, 1000);
+});
+
+test("literals of a field write and of an object literal come into the value lists", () => {
+  const object = records([CELL]).parameters[0]!;
+  const body: Statement[] = [
+    { kind: "write", object, field: "value", value: lit(40n), span, targetSpan: span },
+    {
+      kind: "assign", variable: { kind: "local", index: 1, name: "c", type: "record" }, span,
+      value: { kind: "allocate", type: "record", span, fields: [{ name: "value", value: bin("+", { kind: "field", object, field: "value", type: "bigint", state: "current", span }, lit(50n)) }] },
+    },
+  ];
+  assert.deepEqual(first(records([CELL], body), 3).map(([, objects]) => objects), [[[40n]], [[39n]], [[41n]]]);
+  assert.deepEqual(first(records([CELL], body), 6)[3]![1], [[50n]]);
+});
+
+test("the first input that fits the preconditions on fields and identity is found", async () => {
+  const fn = records([CELL, CELL]);
+  const [a, b] = fn.parameters as [Variable, Variable];
+  const value = (object: Variable): Expression => ({ kind: "field", object, field: "value", type: "bigint", state: "current", span });
+  const requires = [bin("===", read(a), read(b)), bin(">", value(b), lit(0n))];
+  const found = await search(records([CELL, CELL], [], requires), [], [], () => assert.fail("no program is needed"));
+  assert.deepEqual(short(found.input!), [["o0", "o0"], [[1n]]]);
+  assert.deepEqual(found.nonVacuity.witness, found.input);
 });

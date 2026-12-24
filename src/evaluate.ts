@@ -1,11 +1,20 @@
 // Evaluates a contract clause on concrete values, as Node would (design "Contract clauses").
 // undefined means that the clause has no value: it divides a bigint by zero, or a bigint passes the size limit.
 // An expression over numbers always has a value.
-import type { Input, InputObject, Reference } from "./evidence/input.ts";
+import type { Input, InputObject } from "./evidence/input.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "./lower/ir.ts";
 import { numberOf, type Value } from "./values.ts";
 
+// An object of an input: its fields at entry, and those that "current" means, which are the same in requires
+// and the final ones in ensures. Two references to one object of an input are one RecordObject, so === on them
+// is JavaScript's.
+export interface RecordObject {
+  entry: ReadonlyMap<string, Concrete>;
+  current: ReadonlyMap<string, Concrete>;
+}
+// A scalar, and what a variable or an expression can be.
 export type Concrete = bigint | boolean | number;
+export type Operand = Concrete | RecordObject;
 
 // Of the errors that a replayed function can throw, only this one is a violation (design "Replay"):
 // others, such as Node's limit on the size of a bigint, are not modeled by the proof.
@@ -25,7 +34,7 @@ function bits(value: bigint): number {
   return (hex.length - 1) * 4 + 32 - Math.clz32(parseInt(hex[0]!, 16));
 }
 
-function binary(operator: Exclude<BinaryOperator, "&&" | "||">, a: Concrete, b: Concrete): Concrete | undefined {
+function binary(operator: Exclude<BinaryOperator, "&&" | "||">, a: Operand, b: Operand): Concrete | undefined {
   if (operator === "===") return a === b;
   if (operator === "!==") return a !== b;
   if (typeof a === "number") return numberBinary(operator, a, b as number);
@@ -62,7 +71,7 @@ function numberBinary(operator: string, x: number, y: number): number | boolean 
 
 // `inputs` are the arguments in parameter order, `result` the returned value for an ensures clause.
 // The recursion is as deep as the nesting, which the syntax check limits to 200 levels.
-export function evaluate(expression: Expression, inputs: readonly Concrete[], result?: Concrete): Concrete | undefined {
+export function evaluate(expression: Expression, inputs: readonly Operand[], result?: Concrete): Operand | undefined {
   const value = (part: Expression) => evaluate(part, inputs, result);
   switch (expression.kind) {
     case "literal":
@@ -89,17 +98,25 @@ export function evaluate(expression: Expression, inputs: readonly Concrete[], re
       const right = value(expression.right);
       return right === undefined ? undefined : binary(operator, left, right);
     }
-    case "field":
+    case "field": {
+      const object = lookup(expression.object, inputs, result) as RecordObject;
+      const read = object[expression.state].get(expression.field);
+      // A clause may read only fields that the contract's effects name (D7), and every input and final heap has
+      // those, so another one is a defect.
+      if (typeof read !== expression.type) throw new Error(`No ${expression.type} field ${expression.field} in a clause`);
+      return typeof read === "bigint" ? bounded(read) : read;
+    }
+    // A clause cannot create an object.
     case "allocate":
-      throw new TypeError("records are not built yet");
+      throw new TypeError("A clause creates an object");
   }
 }
 
 // A clause reads only parameters and the result. Anything else is a defect in Viper-TS, so it throws.
-function lookup({ kind, index, type }: Variable, inputs: readonly Concrete[], result: Concrete | undefined): Concrete | undefined {
+function lookup({ kind, index, type }: Variable, inputs: readonly Operand[], result: Concrete | undefined): Operand | undefined {
   const value = kind === "parameter" ? inputs[index] : kind === "result" ? result : undefined;
   // The names of the value types are those that typeof gives.
-  if (typeof value !== type) throw new Error(`No ${type} value for a ${kind} in a clause`);
+  if ((typeof value === "object" ? "record" : typeof value) !== type) throw new Error(`No ${type} value for a ${kind} in a clause`);
   return typeof value === "bigint" ? bounded(value) : value;
 }
 
@@ -110,9 +127,8 @@ const bigints = new WeakMap<Value, bigint>();
 // The largest value has this many decimal digits, so a longer text is over the limit without being read.
 const MAX_DIGITS = Math.ceil(MAX_BITS * Math.log10(2));
 
-function concrete(value: Value | Reference): Concrete {
+function concrete(value: Value): Concrete {
   switch (value.type) {
-    case "record": throw new TypeError("records are not built yet");
     case "boolean": return value.value;
     case "number": return numberOf(value.value);
     case "bigint": {
@@ -128,9 +144,24 @@ function concrete(value: Value | Reference): Concrete {
   }
 }
 
+const concreteFields = (fields: InputObject["fields"]) =>
+  new Map(Object.entries(fields).map(([name, value]) => [name, concrete(value)]));
+
+// The arguments as JavaScript values, with one object for each object of the input. `heap` is the final heap;
+// without one, "current" means the state at entry. An object that the heap lacks has no current fields, so that
+// reading one throws and never gives its value at entry.
+function argumentsOf({ arguments: values, objects }: Input, heap?: readonly InputObject[]): Operand[] {
+  const final = new Map(heap?.map(({ id, fields }) => [id, concreteFields(fields)]));
+  const records = new Map<string, RecordObject>(objects.map(({ id, fields }) => {
+    const entry = concreteFields(fields);
+    return [id, { entry, current: heap ? final.get(id) ?? new Map() : entry }];
+  }));
+  return values.map((value) => (value.type === "record" ? records.get(value.ref)! : concrete(value)));
+}
+
 // Whether the input satisfies every requires clause. A clause without a value does not hold.
 export function satisfies(requires: readonly Clause[], input: Input): boolean {
-  const values = input.arguments.map(concrete);
+  const values = argumentsOf(input);
   return requires.every(({ expression }) => evaluate(expression, values) === true);
 }
 
@@ -139,8 +170,7 @@ export function satisfies(requires: readonly Clause[], input: Input): boolean {
 export function brokenClause(
   ensures: readonly Clause[], input: Input, returned: Value, heap: readonly InputObject[],
 ): string | null {
-  if (heap.length > 0) throw new TypeError("records are not built yet");
-  const values = input.arguments.map(concrete);
+  const values = argumentsOf(input, heap);
   const result = concrete(returned);
   return ensures.find(({ expression }) => evaluate(expression, values, result) === false)?.id ?? null;
 }
