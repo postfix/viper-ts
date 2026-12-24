@@ -927,10 +927,13 @@ function resave(out: string, path: string, text: string): void {
   writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
 }
 
-// Not JSON, and the two fields that are compared without the others that the schema requires.
+// A key written twice: a reader sees the first value, and JSON.parse takes the last.
+const twice = (saved: string, first: string) => saved.replace("{", `{${first},`);
+
+// Not JSON, the two fields that are compared without the others that the schema requires, and a second `outcome`.
 const wrongForms = (saved: string) => {
   const { outcome, checkedMembers } = JSON.parse(saved);
-  return ["{", JSON.stringify({ outcome, checkedMembers })];
+  return ["{", JSON.stringify({ outcome, checkedMembers }), twice(saved, '"outcome":"verification_failure"')];
 };
 
 test("a saved runner result with a wrong form is a bundle difference", { timeout: 600_000 }, async () => {
@@ -941,6 +944,13 @@ test("a saved runner result with a wrong form is a bundle difference", { timeout
     resave(out, path, text);
     assert.deepEqual((await reproduce(repeat)).output, BUNDLE, text);
   }
+});
+
+test("a toolchain.json that writes a key twice is a bundle difference", { timeout: 600_000 }, async () => {
+  const { out, repeat } = await proved();
+  const saved = readFileSync(join(out, "toolchain.json"), "utf8");
+  resave(out, "toolchain.json", twice(saved, '"schemaVersion":"certified by X"'));
+  assert.deepEqual((await reproduce(repeat)).output, BUNDLE);
 });
 
 test("a saved precondition result with a wrong form is a bundle difference", { timeout: 600_000 }, async () => {
@@ -1018,8 +1028,12 @@ test("a complete JSON value with a wrong form is a bundle difference also for a 
     const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner };
     assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
     const path = `targets/0/${name}`;
-    resave(out, path, wrongForms(readFileSync(join(out, path), "utf8"))[1]!);
-    assert.deepEqual((await reproduce(repeat)).output, BUNDLE, name);
+    // The complete JSON values, each in place of what verify saved.
+    const saved = readFileSync(join(out, path), "utf8");
+    for (const text of wrongForms(saved).slice(1)) {
+      resave(out, path, text);
+      assert.deepEqual((await reproduce(repeat)).output, BUNDLE, `${name} ${text}`);
+    }
   }
 });
 
