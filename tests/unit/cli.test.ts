@@ -259,6 +259,14 @@ test("check-env reports what the image and harness checks of the engine give", L
   }
 });
 
+test("check-env prints what the test run of replay did not expect", LIMIT, async (t) => {
+  const f = folder(t);
+  const threw = { index: 0, threw: { name: "NotConfined", message: 'mount point "/host"' } };
+  const s = setup(t, replayEngine(f, { run: `printf '%s\\n' '${JSON.stringify(threw)}'` }));
+  const { value } = await output(["check-env"], s.env, program(s));
+  assert.deepEqual([value.replayReason, value.replayDetail], ["not_confined", 'mount point "/host"']);
+});
+
 test("SIGTERM during the test run removes the container and every folder", LIMIT, async (t) => {
   let started = "";
   t.after(() => {
