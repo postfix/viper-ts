@@ -7,16 +7,19 @@ import type { Expression, Statement, Type, Variable } from './ir.ts';
 export const throws = (e: Expression) =>
   e.kind === 'binary' && (e.operator === '/' || e.operator === '%') && e.type === 'bigint';
 
-// Whether something in `e` can throw. The recursion is as deep as the nesting, at most 200 levels.
-function canThrow(e: Expression): boolean {
+// Whether something in `e` must not be computed where JavaScript leaves it unread: an operation that can
+// throw, or a field read, which has a check that could ask for an effect that the code does not use. The
+// recursion is as deep as the nesting, at most 200 levels.
+function mustBeSkipped(e: Expression): boolean {
   switch (e.kind) {
     case 'literal':
     case 'variable': return false;
-    case 'unary': return canThrow(e.operand);
-    case 'binary': return throws(e) || canThrow(e.left) || canThrow(e.right);
-    case 'conditional': return canThrow(e.condition) || canThrow(e.whenTrue) || canThrow(e.whenFalse);
-    case 'field':
-    case 'allocate': throw new TypeError('records are not built yet');
+    case 'unary': return mustBeSkipped(e.operand);
+    case 'binary': return throws(e) || mustBeSkipped(e.left) || mustBeSkipped(e.right);
+    case 'conditional': return mustBeSkipped(e.condition) || mustBeSkipped(e.whenTrue) || mustBeSkipped(e.whenFalse);
+    case 'field': return true;
+    // A literal is only the whole value of a variable, never an operand.
+    case 'allocate': throw new TypeError('an object literal inside an expression');
   }
 }
 
@@ -51,9 +54,9 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
         break;
       case 'binary': {
         const left = value(e.left, out);
-        // JavaScript may leave the right side of `&&` and `||` unread. Where something there can throw, it
+        // JavaScript may leave the right side of `&&` and `||` unread. Where something there must be skipped, it
         // is computed only in the branch that reads it: `a && b` is `a ? b : false`, `a || b` is `a ? true : b`.
-        if ((e.operator === '&&' || e.operator === '||') && canThrow(e.right)) {
+        if ((e.operator === '&&' || e.operator === '||') && mustBeSkipped(e.right)) {
           const decided: Expression = { kind: 'literal', type: 'boolean', value: e.operator === '||', span: e.span };
           return e.operator === '&&' ? branches(e, left, e.right, decided, out) : branches(e, left, decided, e.right, out);
         }
@@ -62,13 +65,19 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
       }
       case 'conditional': {
         const condition = value(e.condition, out);
-        if (canThrow(e.whenTrue) || canThrow(e.whenFalse)) return branches(e, condition, e.whenTrue, e.whenFalse, out);
+        if (mustBeSkipped(e.whenTrue) || mustBeSkipped(e.whenFalse)) return branches(e, condition, e.whenTrue, e.whenFalse, out);
         // Nothing in either side can be observed, so both are computed and one is chosen.
         operation = { ...e, condition, whenTrue: value(e.whenTrue, out), whenFalse: value(e.whenFalse, out) };
         break;
       }
+      // Read once, at its place: a later write must not change what was read.
       case 'field':
-      case 'allocate': throw new TypeError('records are not built yet');
+        operation = e;
+        break;
+      // The values in source order, then the object. emit.ts sets the fields in that order.
+      case 'allocate':
+        operation = { ...e, fields: e.fields.map((field) => ({ name: field.name, value: value(field.value, out) })) };
+        break;
     }
     const { variable, read } = temporary(operation);
     out.push(assign(variable, operation));
@@ -95,8 +104,9 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
       if (s.kind === 'if') {
         const condition = value(s.condition, out);
         out.push({ ...s, condition, thenBody: list(s.thenBody), elseBody: list(s.elseBody) });
-      } else if (s.kind === 'write') throw new TypeError('records are not built yet');
-      else {
+      } else {
+        // Also of a write, whose object is a variable: no expression assigns one, so it is the same
+        // object before and after the value.
         const computed = value(s.value, out);
         out.push({ ...s, value: computed });
       }

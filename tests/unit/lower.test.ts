@@ -18,14 +18,15 @@ function expression(e: Expression): string {
     case 'binary': return `(${e.operator} ${expression(e.left)} ${expression(e.right)}):${e.type}`;
     case 'conditional':
       return `(? ${expression(e.condition)} ${expression(e.whenTrue)} ${expression(e.whenFalse)}):${e.type}`;
-    case 'field': return `${e.object.name}.${e.field}:${e.state}:${e.type}`;
+    case 'field': return `${object(e.object)}.${e.field}:${e.state}:${e.type}`;
     case 'allocate': return `{${e.fields.map(({ name, value }) => `${name}: ${expression(value)}`).join(', ')}}`;
   }
 }
+const object = (v: Variable) => `${v.kind[0]}${v.index}_${v.name}`;
 const statements = (list: Statement[]): unknown[] => list.map((s) =>
   s.kind === 'assign' ? `${expression({ kind: 'variable', variable: s.variable, type: s.variable.type, span: s.span })} = ${expression(s.value)}`
     : s.kind === 'return' ? `return ${expression(s.value)}`
-    : s.kind === 'write' ? `${s.object.name}.${s.field} = ${expression(s.value)}`
+    : s.kind === 'write' ? `${object(s.object)}.${s.field} = ${expression(s.value)}`
       : { if: expression(s.condition), then: statements(s.thenBody), else: statements(s.elseBody) });
 const summary = (fn: FunctionIr) => ({
   parameters: fn.parameters.map(name),
@@ -274,4 +275,95 @@ test('a number literal that the compiler reads as another value throws a TypeErr
   const lowering = (text: string) => lowerUnchecked('function f(): number { return 1; }', [{ symbol: 'f' }], readAs(text));
   assert.deepEqual(await lowering('1'), ['lowered']);
   assert.deepEqual(await lowering('2'), ['TypeError']);
+});
+
+const CELL = 'interface Cell { value: bigint }\n';
+
+test('fields, writes and effects of a record function', LIMIT, async () => {
+  const [fn] = await lower(`${CELL}export function f(a: Cell, b: Cell): bigint { (a).value = a.value + 1n; return b.value; }`,
+    [{ symbol: 'f', effects: ['w a.value', 'r b.value'], requires: ['b.value > 0n'],
+      ensures: ['a === b ? result === old(b.value) + 1n : result === old(b.value)', 'a.value === old(a.value) + 1n'] }]);
+  assert.deepEqual(summary(fn!), {
+    parameters: ['parameter:0:a:record', 'parameter:1:b:record'],
+    locals: [],
+    body: ['p0_a.value = (+ p0_a.value:current:bigint 1:bigint):bigint', 'return p1_b.value:current:bigint'],
+    requires: ['requires[0] (> p1_b.value:current:bigint 0:bigint):boolean'],
+    ensures: [
+      'ensures[0] (? (=== p0_a p1_b):boolean (=== r-1_result (+ p1_b.value:entry:bigint 1:bigint):bigint):boolean '
+        + '(=== r-1_result p1_b.value:entry:bigint):boolean):boolean',
+      'ensures[1] (=== p0_a.value:current:bigint (+ p0_a.value:entry:bigint 1:bigint):bigint):boolean',
+    ],
+  });
+  assert.deepEqual(fn!.fields, [{ name: 'value', type: 'bigint' }]);
+  assert.deepEqual(fn!.parameters.map((p) => p.fields), [['value'], ['value']]);
+  assert.deepEqual(fn!.effects, [
+    { id: 'effects[0]', parameter: 0, field: 'value', mode: 'write', span: clauseSpan('f', 'effects[0].field') },
+    { id: 'effects[1]', parameter: 1, field: 'value', mode: 'read', span: clauseSpan('f', 'effects[1].field') },
+  ]);
+  // The write points at `a.f`, the left side; the statement at the whole statement.
+  const [write] = fn!.body;
+  assert.equal(write!.kind, 'write');
+  if (write!.kind !== 'write') return;
+  assert.equal(write.targetSpan.startUtf16, write.span.startUtf16);
+  assert.equal(write.targetSpan.endUtf16 - write.targetSpan.startUtf16, '(a).value'.length);
+});
+
+test('old reads every field in it at entry, also below operators, and old(a) is a', LIMIT, async () => {
+  const [fn] = await lower(
+    'export function f(a: { v: bigint; o: boolean }, b: { v: bigint; o: boolean }): boolean { return a.o; }',
+    [{ symbol: 'f', effects: ['r a.v', 'r a.o', 'r b.v', 'r b.o'], ensures: [
+      'old(!a.o && (a.v + -b.v > 0n ? a === b : b.o))',
+      'old(a) === a',
+      'old((a.o ? a : b) === b) === a.o',
+    ] }]);
+  assert.deepEqual(summary(fn!).ensures, [
+    'ensures[0] (&& (! p0_a.o:entry:boolean):boolean (? (> (+ p0_a.v:entry:bigint (- p1_b.v:entry:bigint):bigint):bigint 0:bigint)'
+      + ':boolean (=== p0_a p1_b):boolean p1_b.o:entry:boolean):boolean):boolean',
+    'ensures[1] (=== p0_a p0_a):boolean',
+    'ensures[2] (=== (=== (? p0_a.o:entry:boolean p0_a p1_b):record p1_b):boolean p0_a.o:current:boolean):boolean',
+  ]);
+});
+
+test('an assigned record parameter gets a copy, and clauses use the parameter', LIMIT, async () => {
+  const [fn] = await lower(`${CELL}export function f(a: Cell, b: Cell): bigint { a = b; a.value = 7n; return a.value; }`,
+    [{ symbol: 'f', effects: ['r a.value', 'w b.value'], ensures: ['a.value === old(a.value)'] }]);
+  assert.deepEqual(summary(fn!), {
+    parameters: ['parameter:0:a:record', 'parameter:1:b:record'],
+    locals: ['copy:0:a:record'],
+    body: ['c0_a = p0_a', 'c0_a = p1_b', 'c0_a.value = 7:bigint', 'return c0_a.value:current:bigint'],
+    requires: [],
+    ensures: ['ensures[0] (=== p0_a.value:current:bigint p0_a.value:entry:bigint):boolean'],
+  });
+});
+
+test('literals, second names, comparisons and choices of records', LIMIT, async () => {
+  const [fn] = await lower(
+    'export function f(a: { value: bigint; open: boolean }, p: boolean): boolean {\n'
+      + '  const c = a; let d = { open: p, value: c.value + 1n }; const e = p ? c : d; d = ({ value: 2n, open: !p });\n'
+      + '  return e !== d && e === a;\n}',
+    [{ symbol: 'f', effects: ['r a.value'] }]);
+  assert.deepEqual(summary(fn!).locals,
+    ['local:2:c:record', 'local:3:d:record', 'local:4:e:record']);
+  assert.deepEqual(summary(fn!).body, [
+    'l2_c = p0_a',
+    'l3_d = {open: p1_p, value: (+ l2_c.value:current:bigint 1:bigint):bigint}',
+    'l4_e = (? p1_p l2_c l3_d):record',
+    'l3_d = {value: 2:bigint, open: (! p1_p):boolean}',
+    'return (&& (!== l4_e l3_d):boolean (=== l4_e p0_a):boolean):boolean',
+  ]);
+  assert.deepEqual(fn!.fields, [{ name: 'open', type: 'boolean' }, { name: 'value', type: 'bigint' }]);
+});
+
+test('{ value } means the variable of its block, also when a field has the same name', LIMIT, async () => {
+  const [fn] = await lower(
+    `${CELL}export function f(n: bigint, p: boolean): bigint { const value = n; let c: Cell = { value }; `
+      + 'if (p) { const value = n + 1n; c = { value }; } const d = { value }; return c.value + d.value; }',
+    [{ symbol: 'f' }]);
+  assert.deepEqual(summary(fn!).body, [
+    'l2_value = p0_n',
+    'l3_c = {value: l2_value}',
+    { if: 'p1_p', then: ['l4_value = (+ p0_n 1:bigint):bigint', 'l3_c = {value: l4_value}'], else: [] },
+    'l5_d = {value: l2_value}',
+    'return (+ l3_c.value:current:bigint l5_d.value:current:bigint):bigint',
+  ]);
 });

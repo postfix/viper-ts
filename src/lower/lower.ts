@@ -6,7 +6,8 @@ import { readFileSync } from 'node:fs';
 import {
   NodeFlags, SyntaxKind, tokenToString, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
   type ConditionalExpression, type ExpressionStatement, type Identifier, type IfStatement, type Node, type NumericLiteral,
-  type ParenthesizedExpression, type PrefixUnaryExpression, type ReturnStatement, type Statement as SyntaxStatement,
+  type ObjectLiteralExpression, type ParenthesizedExpression, type PrefixUnaryExpression, type PropertyAccessExpression,
+  type PropertyAssignment, type ReturnStatement, type ShorthandPropertyAssignment, type Statement as SyntaxStatement,
   type VariableStatement,
 } from 'typescript/ast';
 import type { SourcePosition } from '../evidence/receipt.ts';
@@ -17,7 +18,7 @@ import type { ProjectTarget } from '../frontend/project.ts';
 import type { Field, Parameter } from '../frontend/subset.ts';
 import { loadSchema, parseJson } from '../json.ts';
 import { numberBits } from '../values.ts';
-import type { Clause, Expression, FunctionIr, Statement, Type, ValueType, Variable } from './ir.ts';
+import type { Clause, Effect, Expression, FunctionIr, State, Statement, Type, ValueType, Variable } from './ir.ts';
 
 export interface Signature { operands: Type[]; result: Type }
 
@@ -68,6 +69,10 @@ function typeOfRule(syntax: string | null, operands: Expression[]): Type {
 interface Names {
   variable(node: Identifier): Variable;
   span(node: Node): SourcePosition;
+  /** The state in which a field is read. */
+  state: State;
+  /** The modeled fields. */
+  fields: readonly Field[];
   /** Only in a clause: the names inside `old`. */
   old?: Names;
 }
@@ -78,9 +83,24 @@ function identifier(node: Node): Identifier {
   return node as Identifier;
 }
 
-function expression(node: Node, names: Names): Expression {
-  // A loop, not recursion: the source can have any number of parentheses.
+// A loop, not recursion: the source can have any number of parentheses.
+function unwrapped(node: Node): Node {
   while (node.kind === SyntaxKind.ParenthesizedExpression) node = (node as ParenthesizedExpression).expression;
+  return node;
+}
+
+// The record and the field of `a.f`.
+function access(node: PropertyAccessExpression, names: Names): { object: Variable; field: Field } {
+  if (node.questionDotToken) throw new TypeError('cannot lower ?.');
+  const object = names.variable(identifier(unwrapped(node.expression)));
+  const { text } = identifier(node.name);
+  const field = names.fields.find(({ name }) => name === text);
+  if (object.type !== 'record' || !field) throw new TypeError(`cannot lower the field ${text} of ${object.name}`);
+  return { object, field };
+}
+
+function expression(node: Node, names: Names): Expression {
+  node = unwrapped(node);
   const span = names.span(node);
   const operand = (child: Node) => expression(child, names);
   switch (node.kind) {
@@ -103,6 +123,10 @@ function expression(node: Node, names: Names): Expression {
     case SyntaxKind.Identifier: {
       const variable = names.variable(node as Identifier);
       return { kind: 'variable', type: variable.type, variable, span };
+    }
+    case SyntaxKind.PropertyAccessExpression: {
+      const { object, field } = access(node as PropertyAccessExpression, names);
+      return { kind: 'field', object, field: field.name, type: field.type, state: names.state, span };
     }
     case SyntaxKind.PrefixUnaryExpression: {
       const prefix = node as PrefixUnaryExpression;
@@ -129,26 +153,28 @@ function expression(node: Node, names: Names): Expression {
     case SyntaxKind.CallExpression: {
       const { expression: callee, questionDotToken, arguments: args } = node as CallExpression;
       if (!names.old || questionDotToken || identifier(callee).text !== 'old' || args.length !== 1) break;
-      // M1 has no memory, and a clause already means the entry values of the parameters.
+      // Every field in it is read at entry. A variable means the same in both states.
       return expression(args[0]!, names.old);
     }
   }
   throw new TypeError(`cannot lower ${SyntaxKind[node.kind]}`);
 }
 
-// Every identifier and every assigned identifier of the body. Without recursion, as parentheses nest freely.
-function scan(body: Node): { identifiers: Identifier[]; assigned: Identifier[] } {
+// Every identifier, assigned identifier and `{ value }` of the body. Without recursion, as parentheses nest freely.
+function scan(body: Node): { identifiers: Identifier[]; assigned: Identifier[]; shorthands: ShorthandPropertyAssignment[] } {
   const identifiers: Identifier[] = [];
   const assigned: Identifier[] = [];
+  const shorthands: ShorthandPropertyAssignment[] = [];
   const todo: Node[] = [body];
   for (let node = todo.pop(); node; node = todo.pop()) {
     if (node.kind === SyntaxKind.Identifier) identifiers.push(node as Identifier);
     const binary = node as BinaryExpression;
     if (node.kind === SyntaxKind.BinaryExpression && binary.operatorToken.kind === SyntaxKind.EqualsToken &&
       binary.left.kind === SyntaxKind.Identifier) assigned.push(binary.left as Identifier);
+    if (node.kind === SyntaxKind.ShorthandPropertyAssignment) shorthands.push(node as ShorthandPropertyAssignment);
     node.forEachChild((child) => { todo.push(child); });
   }
-  return { identifiers, assigned };
+  return { identifiers, assigned, shorthands };
 }
 
 /**
@@ -162,11 +188,19 @@ export async function lowerFunction(
   parsed: Map<ContractClause, ParsedClause>,
 ): Promise<FunctionIr> {
   const { node: fn, checker, position } = target;
-  // Every use of a record brings a record parameter or a modeled field.
-  if (signature.fields?.length || signature.parameters.some(({ type }) => type === 'record')) {
-    throw new TypeError('records are not built yet');
-  }
-  const parameters: Variable[] = signature.parameters.map(({ name, type }, index) => ({ kind: 'parameter', index, name, type }));
+  const fields = signature.fields ?? [];
+  const parameters: Variable[] = signature.parameters.map((parameter, index) => ({
+    kind: 'parameter', index, name: parameter.name, type: parameter.type,
+    ...(parameter.type === 'record' && { fields: parameter.fields.map(({ name }) => name) }),
+  }));
+  const effects = (contract.effects ?? []).map(({ root, field, mode }, n): Effect => {
+    const parameter = parameters.findIndex(({ name }) => name === root);
+    const span = contract.effectSpans?.[n]?.field;
+    if (!parameters[parameter]?.fields?.includes(field) || !span) {
+      throw new TypeError(`cannot lower effects[${n}] on ${root}.${field}`);
+    }
+    return { id: `effects[${n}]`, parameter, field, mode, span };
+  });
 
   if (fn.asteriskToken || fn.modifiers?.some((modifier) => modifier.kind !== SyntaxKind.ExportKeyword)) {
     throw new TypeError('cannot lower a function that is more than an exported one');
@@ -177,7 +211,7 @@ export async function lowerFunction(
 
   // Names are told apart by their symbols, which are asked for in one request.
   const declared = fn.parameters.map((parameter) => identifier(parameter.name));
-  const { identifiers, assigned } = scan(fn.body!);
+  const { identifiers, assigned, shorthands } = scan(fn.body!);
   const names = [...declared, ...identifiers];
   const symbols = await checker.getSymbolAtLocation(names);
   const symbolAt = new Map(names.map((name, i) => [name.pos, symbols[i]?.id]));
@@ -186,6 +220,11 @@ export async function lowerFunction(
     if (id === undefined) throw new TypeError(`no symbol for ${name.text}`);
     return id;
   };
+
+  // The symbol of `value` in `{ value }` is the property. The variable behind it is asked for by itself, and is
+  // never looked up by its text.
+  const behind = new Map<number, number | undefined>();
+  for (const node of shorthands) behind.set(node.pos, (await checker.getShorthandAssignmentValueSymbol(node))?.id);
 
   // The variable that each symbol means in the body.
   const variables = new Map(parameters.map((variable, i) => [symbolOf(declared[i]!), variable]));
@@ -202,14 +241,47 @@ export async function lowerFunction(
     body.push({ kind: 'assign', variable: copy, value: { kind: 'variable', type: copy.type, variable: parameter, span }, span });
   }
 
+  const meant = (symbol: ReturnType<typeof symbolOf>, name: string) => {
+    const variable = variables.get(symbol);
+    if (!variable) throw new TypeError(`${name} is not a variable of the function`);
+    return variable;
+  };
   const inBody: Names = {
     span: position,
-    variable(name) {
-      const variable = variables.get(symbolOf(name));
-      if (!variable) throw new TypeError(`${name.text} is not a variable of the function`);
-      return variable;
-    },
+    state: 'current',
+    fields,
+    variable: (name) => meant(symbolOf(name), name.text),
   };
+
+  // The whole value of a variable: only here an object literal stands for a new object.
+  function assignedValue(node: Node): Expression {
+    const inner = unwrapped(node);
+    if (inner.kind !== SyntaxKind.ObjectLiteralExpression) return expression(node, inBody);
+    const names = new Set<string>();
+    const values = [...(inner as ObjectLiteralExpression).properties].map((member) => {
+      let name: string;
+      let value: Expression;
+      if (member.kind === SyntaxKind.PropertyAssignment) {
+        const { name: key, initializer, modifiers, postfixToken } = member as PropertyAssignment;
+        if (modifiers || postfixToken) throw new TypeError('cannot lower a field that is more than a name and a value');
+        name = identifier(key).text;
+        value = expression(initializer, inBody);
+      } else if (member.kind === SyntaxKind.ShorthandPropertyAssignment) {
+        const { name: key, modifiers, postfixToken, objectAssignmentInitializer } = member as ShorthandPropertyAssignment;
+        if (modifiers || postfixToken || objectAssignmentInitializer) throw new TypeError('cannot lower this shorthand field');
+        name = identifier(key).text;
+        const symbol = behind.get(member.pos);
+        if (symbol === undefined) throw new TypeError(`no symbol for the value of ${name}`);
+        const variable = meant(symbol, name);
+        value = { kind: 'variable', type: variable.type, variable, span: position(key) };
+      } else throw new TypeError(`cannot lower ${SyntaxKind[member.kind]} in a literal`);
+      const type = fields.find((field) => field.name === name)?.type;
+      if (name === '__proto__' || names.has(name) || type !== value.type) throw new TypeError(`cannot lower the field ${name}`);
+      names.add(name);
+      return { name, value };
+    });
+    return { kind: 'allocate', type: 'record', fields: values, span: position(inner) };
+  }
   let next = parameters.length;
 
   function list(statements: Iterable<SyntaxStatement>, out: Statement[]): Statement[] {
@@ -229,7 +301,7 @@ export async function lowerFunction(
         if (modifiers || (kind !== NodeFlags.Let && kind !== NodeFlags.Const)) break;
         for (const declaration of declarationList.declarations) {
           const name = identifier(declaration.name);
-          const value = expression(declaration.initializer!, inBody);
+          const value = assignedValue(declaration.initializer!);
           const variable: Variable = { kind: 'local', index: next++, name: name.text, type: value.type };
           variables.set(symbolOf(name), variable);
           locals.push(variable);
@@ -252,8 +324,15 @@ export async function lowerFunction(
       case SyntaxKind.ExpressionStatement: {
         const assignment = (node as ExpressionStatement).expression as BinaryExpression;
         if (assignment.kind !== SyntaxKind.BinaryExpression || assignment.operatorToken.kind !== SyntaxKind.EqualsToken) break;
+        if (assignment.left.kind === SyntaxKind.PropertyAccessExpression) {
+          const { object, field } = access(assignment.left as PropertyAccessExpression, inBody);
+          const value = expression(assignment.right, inBody);
+          if (value.type !== field.type) throw new TypeError(`cannot lower a ${value.type} in the field ${field.name}`);
+          out.push({ kind: 'write', object, field: field.name, value, span: span(), targetSpan: position(assignment.left) });
+          return;
+        }
         const variable = inBody.variable(identifier(assignment.left));
-        out.push({ kind: 'assign', variable, value: expression(assignment.right, inBody), span: span() });
+        out.push({ kind: 'assign', variable, value: assignedValue(assignment.right), span: span() });
         return;
       }
     }
@@ -268,13 +347,15 @@ export async function lowerFunction(
     if (!found || 'problem' in found) throw new TypeError(`${clause.id} was not parsed`);
     const inClause = (allowResult: boolean): Names => ({
       span: () => clause.span,
+      state: 'current',
+      fields,
       variable({ text }) {
         const variable = text === 'result' && allowResult ? result : parameters.find((p) => p.name === text);
         if (!variable) throw new TypeError(`${text} is not allowed in ${clause.id}`);
         return variable;
       },
     });
-    const names: Names = { ...inClause(ensures), old: ensures ? inClause(false) : undefined };
+    const names: Names = { ...inClause(ensures), old: ensures ? { ...inClause(false), state: 'entry' } : undefined };
     const lowered = expression(found.expression, names);
     if (lowered.type !== 'boolean') throw new TypeError(`${clause.id} is not a boolean`);
     return { id: clause.id, expression: lowered, span: clause.span };
@@ -288,8 +369,8 @@ export async function lowerFunction(
     returnType: signature.returnType,
     requires: clauses(contract.requires, false),
     ensures: clauses(contract.ensures, true),
-    fields: [],
-    effects: [],
+    fields: fields.map(({ name, type }) => ({ name, type })),
+    effects,
     body,
   };
 }
