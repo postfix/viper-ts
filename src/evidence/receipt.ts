@@ -2,11 +2,11 @@
 // fields that link to each other; this file adds the rules that compare one list with another.
 import { isDeepStrictEqual } from "node:util";
 import { fileListDigest, sha256 } from "../hash.ts";
-import type { Parameter } from "../frontend/subset.ts";
+import type { Parameter, ValueType } from "../frontend/subset.ts";
 import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
 import type { Value } from "../values.ts";
-import { checkInput, fromFile, type FileInput, type InputObject } from "./input.ts";
+import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type InputObject } from "./input.ts";
 
 export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "UNSUPPORTED" | "INPUT_ERROR" | "TOOL_ERROR";
 
@@ -489,7 +489,55 @@ function effectsProblem({ effects, inputDomain }: Claim): string | null {
   return null;
 }
 
-// The reason EFFECT_VIOLATED and replay.effect come together, and the access is one that replay saw and that
+// Design "Inputs": the types and field names of the records, and the profile that has records.
+function domainProblem({ profile, inputDomain }: Claim): string | null {
+  const types = new Map<string, ValueType>();
+  for (const parameter of inputDomain) {
+    if (parameter.type !== "record") continue;
+    if (profile !== "m3") return "a target with a record parameter has profile m3";
+    for (const { name, type } of parameter.fields) {
+      if (name === "__proto__" || [...name].length > 1000) {
+        return "a field name of inputDomain is __proto__ or longer than 1,000 characters";
+      }
+      if ((types.get(name) ?? type) !== type) return `the field ${name} has two types in inputDomain`;
+      types.set(name, type);
+    }
+  }
+  return null;
+}
+
+// A replayed violation of a target with records shows, beside a returned value, the final heap and the
+// accesses. They are of the objects of the witness, and each change has its write. A thrown error has neither.
+function heapProblem({ claim, replay }: TargetResult): string | null {
+  if (replay?.status !== "violation_found") return null;
+  const { heap, accesses } = replay.concreteOutcome!;
+  const wanted = "returned" in replay.concreteOutcome! && claim!.inputDomain.some(({ type }) => type === "record");
+  if ((heap !== undefined) !== wanted || (accesses !== undefined) !== wanted) {
+    return "replay shows the heap and accesses exactly for a returned value of a target with a record parameter";
+  }
+  if (heap === undefined || accesses === undefined) return null;
+  const { objects } = fromFile(replay.witness!);
+  const sameShape = ({ id, fields }: InputObject, n: number) => {
+    const after = heap[n]!;
+    const names = Object.keys(fields);
+    return after.id === id && Object.keys(after.fields).length === names.length &&
+      names.every((name) => Object.hasOwn(after.fields, name) && after.fields[name]!.type === fields[name]!.type);
+  };
+  if (heap.length !== objects.length || !objects.every(sameShape)) return "replay's final heap does not fit the objects of the witness";
+  if (heapText(heap) > 128 * 1024) return "replay's final heap is longer than 128 KiB";
+  const entry = new Map(objects.map(({ id, fields }) => [id, fields]));
+  const written = new Set<string>();
+  for (const { operation, object, field } of accesses) {
+    const fields = entry.get(object);
+    if (!fields || !Object.hasOwn(fields, field)) return "an access of replay names no field of an object of the witness";
+    if (operation === "write") written.add(JSON.stringify([object, field]));
+  }
+  const unseen = objects.some(({ id, fields }, n) => Object.entries(fields).some(([name, { value }]) =>
+    heap[n]!.fields[name]!.value !== value && !written.has(JSON.stringify([id, name]))));
+  return unseen ? "a field of replay's final heap changed without a write in the accesses" : null;
+}
+
+// The reason EFFECT_VIOLATED and replay.effect come together, and the access is the first one of replay that
 // no effect of the claim allows.
 function accessProblem({ status, reasonCode, claim, replay }: TargetResult, scope: Receipt["scope"]): string | null {
   const effect = replay?.effect;
@@ -505,12 +553,14 @@ function accessProblem({ status, reasonCode, claim, replay }: TargetResult, scop
     return "replay.effect is not in the accesses of the run";
   }
   // By objects, so that a write through an alias of a writer is allowed. write includes read.
-  const allowed = claim!.effects.some(({ root, field, mode }) => {
+  const allowed = (access: typeof effect) => claim!.effects.some(({ root, field, mode }) => {
     const value = values[claim!.inputDomain.findIndex(({ name }) => name === root)];
-    return field === effect.field && (mode === "write" || effect.operation === "read") &&
-      value?.type === "record" && value.ref === effect.object;
+    return field === access.field && (mode === "write" || access.operation === "read") &&
+      value?.type === "record" && value.ref === access.object;
   });
-  return allowed ? "an effect of the claim allows replay.effect" : null;
+  if (allowed(effect)) return "an effect of the claim allows replay.effect";
+  return isDeepStrictEqual(replay!.concreteOutcome!.accesses!.find((access) => !allowed(access)), effect)
+    ? null : "replay.effect is not the first access that no effect of the claim allows";
 }
 
 function checkTarget(result: TargetResult, { scope, options, inputs }: Receipt): string | null {
@@ -528,6 +578,8 @@ function checkTarget(result: TargetResult, { scope, options, inputs }: Receipt):
     return "the assumptions are not those of the claim";
   }
   if (claim.features.some((feature, i) => i > 0 && feature <= claim.features[i - 1]!)) return "features are not sorted, or one is listed twice";
+  const wrongDomain = domainProblem(claim);
+  if (wrongDomain !== null) return wrongDomain;
   const wrongEffects = effectsProblem(claim);
   if (wrongEffects !== null) return wrongEffects;
 
@@ -571,8 +623,10 @@ function checkTarget(result: TargetResult, { scope, options, inputs }: Receipt):
   const fits = (witness: FileInput) => checkInput(fromFile(witness), claim.inputDomain) === null;
   if (nonVacuity?.witness && !fits(nonVacuity.witness)) return "the nonVacuity witness does not fit the parameters";
   if (replay?.witness && !fits(replay.witness)) return "the replay witness does not fit the parameters";
+  const witnesses = [nonVacuity?.witness, replay?.witness];
+  if (witnesses.some((witness) => witness && isTooLarge(fromFile(witness)))) return "a witness is longer than 128 KiB";
   if (typeof replay?.clauseId === "string" && !ensures.includes(replay.clauseId)) return "replay names an unknown clause";
-  const access = accessProblem(result, scope);
+  const access = accessProblem(result, scope) ?? heapProblem(result);
   if (access !== null) return access;
 
   if (backend !== undefined && backend.budget !== Math.ceil(options.timeoutMs / 1000)) return "budget is not the proof time";

@@ -962,6 +962,99 @@ test("a run that failed later, and a contradictory violation, keep replay.effect
   accepted(ended(broken));
 });
 
+test("a violation that returned shows the heap and the accesses exactly for a record target", () => {
+  const scalar = (edit: (t: any) => void) => endedAfter(violation(), edit);
+  refused(scalar((t) => Object.assign(t.replay.concreteOutcome, { heap: [], accesses: [] })), "a scalar target with them", /heap and accesses/);
+  const record = (why: string, edit: (outcome: any) => void, message: RegExp) =>
+    refused(endedAfter(undeclared(), (t) => edit(t.replay.concreteOutcome)), why, message);
+  refused(endedAfter(undeclared(), (t) => {
+    Object.assign(t, { reasonCode: "POSTCONDITION_VIOLATED" });
+    Object.assign(t.replay, { clauseId: "ensures[0]", concreteOutcome: { returned: zeroValue } });
+    delete t.replay.effect;
+  }), "neither", /heap and accesses/);
+  record("an empty heap", (o) => (o.heap = []), /heap does not fit/);
+  record("an object left out", (o) => o.heap.pop(), /heap does not fit/);
+  record("a foreign object", (o) => o.heap.push({ id: "o2", fields: { value: zeroValue } }), /heap does not fit/);
+  record("another ID", (o) => (o.heap[0].id = "o2"), /heap does not fit/);
+  record("a field left out", (o) => (o.heap[0].fields = {}), /heap does not fit/);
+  record("another field", (o) => (o.heap[0].fields = { open: zeroValue }), /heap does not fit/);
+  record("a field too many", (o) => (o.heap[0].fields.open = zeroValue), /heap does not fit/);
+  record("another type", (o) => (o.heap[0].fields.value = { type: "boolean", value: true }), /heap does not fit/);
+  record("an access to an unknown object", (o) => o.accesses.push({ ...zeroRead, object: "o2" }), /names no field of an object/);
+  record("an access to an unknown field", (o) => o.accesses.push({ ...zeroRead, field: "open" }), /names no field of an object/);
+  const one = { type: "bigint", value: "1" };
+  record("a changed field without a write", (o) => (o.heap[0].fields.value = one), /changed without a write/);
+  accepted(endedAfter(undeclared(), (t) => (t.replay.concreteOutcome.heap[1].fields.value = one)));
+  // The harness writes a thrown error of replay without them.
+  const threw = (outcome: object) => updated((t) => {
+    rejectedAt(t, "source_division");
+    t.obligations.push({ ...obligation("source_division", 0), state: "REJECTED", diagnostic: "d" });
+    Object.assign(t, {
+      status: "VIOLATION", reasonCode: "RUNTIME_ERROR",
+      replay: { status: "violation_found", witness: structuredClone(twice), clauseId: null, executionIdentity: identity, concreteOutcome: outcome },
+    });
+  });
+  const error = { name: "RangeError", message: "Division by zero" };
+  accepted(threw({ threw: error }));
+  refused(threw({ threw: error, heap: structuredClone(twice.objects), accesses: [] }), "a thrown error with them", /heap and accesses/);
+});
+
+test("replay.effect is the first access that no effect of the claim allows", () => {
+  // Only the read effect of b, so that a write to either object is undeclared.
+  const only = (effect: object) => endedAfter(undeclared(), (t) => {
+    const effects = [{ ...EFFECTS[1]!, id: "effects[0]" }];
+    Object.assign(t.claim, { effects, assumptions: assumptionsOf("src/abs.ts", t.claim.inputDomain, [], effects) });
+    t.obligations = t.obligations.filter((o: Obligation) => o.id !== "permission_return:1");
+    for (const o of t.obligations) if (o.clauseId?.startsWith("effects")) o.clauseId = "effects[0]";
+    t.replay.concreteOutcome.accesses = [{ ...zeroRead, object: "o1" }, zeroWrite, { ...zeroWrite, object: "o1" }];
+    t.replay.effect = effect;
+  });
+  accepted(only({ ...zeroWrite }));
+  refused(only({ ...zeroWrite, object: "o1" }), "a later one", /first/);
+});
+
+test("one field name has one type in all records of a target", () => {
+  refused(updated((t) => {
+    const value = { type: "boolean", value: true };
+    t.claim.inputDomain[1].fields[0].type = "boolean";
+    t.claim.assumptions = assumptionsOf("src/abs.ts", t.claim.inputDomain, [], EFFECTS);
+    Object.assign(t.nonVacuity.witness, { arguments: apart.arguments, objects: [apart.objects[0], { id: "o1", fields: { value } }] });
+  }), "two types", /two types/);
+});
+
+test("a field name is not __proto__ and has at most 1,000 characters, with and without a witness", () => {
+  // Without a witness, only this rule looks at the names.
+  const named = (name: string) => ended(as("INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN", update, (t) => {
+    t.nonVacuity = unknownWitness;
+    t.claim.inputDomain[0].fields.push({ name, type: "bigint" });
+    t.claim.assumptions = assumptionsOf("src/abs.ts", t.claim.inputDomain, [], EFFECTS);
+  }));
+  accepted(named("x".repeat(1000)));
+  for (const name of ["__proto__", "x".repeat(1001)]) refused(named(name), name.slice(0, 20), /field name/);
+});
+
+test("a witness and a final heap have at most 128 KiB", () => {
+  const long = { type: "bigint", value: `1${"0".repeat(1 << 20)}` };
+  refused(endedAfter(abs(), (t) => (t.nonVacuity.witness = [long])), "a scalar witness", /128 KiB/);
+  refused(endedAfter(violation(), (t) => (t.replay.witness = [long])), "a replay witness", /128 KiB/);
+  refused(updated((t) => (t.nonVacuity.witness.objects[0].fields.value = long)), "a field of a witness", /128 KiB/);
+  // 100 for each of two objects, and for each field its name of 5, its value and 100.
+  const heap = (digits: number) => endedAfter(undeclared(), (t) =>
+    (t.replay.concreteOutcome.heap[1].fields.value = { type: "bigint", value: "1".repeat(digits) }));
+  const most = 128 * 1024 - 2 * 100 - 2 * 105 - 1;
+  accepted(heap(most));
+  refused(heap(most + 1), "a heap", /128 KiB/);
+});
+
+test("a target with a record parameter has profile m3", () => {
+  for (const profile of ["m1", "m2"]) {
+    refused(updated((t) => {
+      Object.assign(t.claim, { profile, effects: [], assumptions: assumptionsOf("src/abs.ts", t.claim.inputDomain, [], []) });
+      t.obligations = t.obligations.filter((o: Obligation) => o.kind !== "frame" && o.kind !== "permission_return");
+    }), `${profile} with records`, /profile/);
+  }
+});
+
 test("replay.effect that a record target lacks has a reason, and a target without a record gets none", () => {
   const absentOfReplay = (receipt: Receipt) => receipt.targets[0]!.absent?.["replay.effect"];
   assert.equal(absentOfReplay(ended(update())), "no violation to report: replay is not_needed");
