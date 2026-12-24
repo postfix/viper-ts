@@ -1672,6 +1672,21 @@ test("the diagnostic of a refused option spans the option in the file that sets 
   });
 });
 
+// The compiler lives on after such a refusal, so nothing waits for it to end. A wait would leave its
+// listeners on the compiler's process, and Node warns about the eleventh.
+test("many refused targets leave no listeners on the compiler's process", LIMIT, async (t) => {
+  const warnings: string[] = [];
+  const note = (warning: Error) => void warnings.push(warning.name);
+  process.on("warning", note);
+  t.after(() => process.off("warning", note));
+  const p = folder(t, { "tsconfig.json": "{}", ...OK });
+  const project = await open(t, p.at("tsconfig.json"));
+  for (let i = 0; i < 15; i++) await assert.rejects(project.target("a.ts", `missing${i}`), rejected("TARGET_NOT_FOUND"));
+  // A warning is emitted in the next turn.
+  await sleep(0);
+  assert.deepEqual(warnings.filter((name) => name === "MaxListenersExceededWarning"), []);
+});
+
 // A scope of its own, in which the fixture is alone: only then can the memory controller be turned on.
 const SCOPE = ["--user", "--scope", "-q", "-p", "Delegate=yes", "-p", "MemoryMax=2G", "-p", "TasksMax=256", "--"];
 

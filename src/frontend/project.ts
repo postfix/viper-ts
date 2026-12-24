@@ -421,11 +421,22 @@ function watch(api: API, limitMs: number, quoted = true, memoryLimitBytes = COMP
     } catch (error) {
       if (isInterrupted()) return never();
       if (error instanceof SnapshotError) throw new ProjectError(error.reasonCode, error.message);
+      // A refusal by the work itself. The compiler lives on after it, so nothing waits for its end.
+      if (error instanceof ProjectError || (hasReason(error) && !ended())) throw error;
       // A request can fail before the end of its process is known.
       const child = client.process;
-      if (tree && child && !ended()) await Promise.race([once(child, "exit"), sleep(1000, undefined, { ref: false })]);
-      // A refusal by the work itself, or a fault of Viper-TS.
-      if (error instanceof ProjectError || ((isFault(error) || hasReason(error)) && !ended())) throw error;
+      if (tree && child && !ended()) {
+        const waited = new AbortController();
+        const { signal } = waited;
+        try {
+          await Promise.race([once(child, "exit", { signal }), sleep(1000, undefined, { ref: false, signal })]);
+        } finally {
+          // Removes the listeners and the timer of the one that lost.
+          waited.abort();
+        }
+      }
+      // A fault of Viper-TS.
+      if (isFault(error) && !ended()) throw error;
       throw fail(ended() ? "the compiler process ended" : quoted ? (error as Error).message : "a request failed");
     } finally {
       clearTimeout(timer);
