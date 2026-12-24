@@ -406,9 +406,14 @@ function returned(out: Writer): void {
   }
 }
 
-/** Throws ProgramLimitError when the text would be longer than `limit`. */
-export function emitProgram(fn: FunctionIr, limit = MAX_PROGRAM_LENGTH): Program & { obligations: Listed[] } {
-  const out = new Writer(fn, limit);
+/**
+ * Throws ProgramLimitError when the text would be longer than `maxBytes`. The limit stands in an object, so that
+ * `functions.map(emitProgram)` cannot hand an index to it.
+ */
+export function emitProgram(
+  fn: FunctionIr, { maxBytes = MAX_PROGRAM_LENGTH }: { maxBytes?: number } = {},
+): Program & { obligations: Listed[] } {
+  const out = new Writer(fn, maxBytes);
   out.write(`${header(out)} returns (r_result: ${out.type(fn.returnType)})`);
   requires(out);
   returned(out);

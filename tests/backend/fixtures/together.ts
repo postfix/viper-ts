@@ -26,7 +26,7 @@ const fieldsOf = (text: string) => [...text.matchAll(/^field (\w+): \w+$/gm)].ma
  * types cannot be put together.
  */
 export function together(programs: FunctionIr[], edit = (method: string, _fn: FunctionIr) => method): Together {
-  const emitted = programs.map(emitProgram);
+  const emitted = programs.map((fn) => emitProgram(fn));
   let text = `${emitted.some((program) => program.text.startsWith(prelude)) ? `${prelude}\n` : ''}${semantics}\n`;
   const fields = new Map<string, string>();
   for (const [name, line] of emitted.flatMap((program) => fieldsOf(program.text))) {

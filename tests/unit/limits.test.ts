@@ -68,8 +68,8 @@ test('the text of a program is counted while it is written', LIMIT, async () => 
   const [fn] = await lower('export function f(a: { v: bigint }, b: { v: bigint }): bigint { a.v = b.v; return 0n; }',
     [{ symbol: 'f', effects: ['w a.v', 'r b.v'] }]);
   const { length } = emitProgram(fn!).text;
-  assert.equal(emitProgram(fn!, length).text.length, length);
-  assert.throws(() => emitProgram(fn!, length - 1), ProgramLimitError);
-  assert.throws(() => emitProgram(fn!, length - 1), /Viper program would be longer than/);
-  assert.throws(() => emitProgram(fn!, 10), ProgramLimitError);
+  assert.equal(emitProgram(fn!, { maxBytes: length }).text.length, length);
+  assert.throws(() => emitProgram(fn!, { maxBytes: length - 1 }), ProgramLimitError);
+  assert.throws(() => emitProgram(fn!, { maxBytes: length - 1 }), /Viper program would be longer than/);
+  assert.throws(() => emitProgram(fn!, { maxBytes: 10 }), ProgramLimitError);
 });

@@ -9,13 +9,12 @@ import { fileURLToPath } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { readBundle } from "../../src/evidence/bundle.ts";
 import { assumptionsOf, explained, obligationsFile, validateReceipt, type Diagnostic } from "../../src/evidence/receipt.ts";
-import { openCapabilities } from "../../src/frontend/capabilities.ts";
 import { parseClauses } from "../../src/frontend/contracts.ts";
 import { SourceSnapshot } from "../../src/frontend/snapshot.ts";
 import { loadSchema } from "../../src/json.ts";
 import { installedPrograms } from "../../src/toolchain.ts";
 import { verify, withoutHome, type VerifyOptions } from "../../src/verify.ts";
-import { ALL_CAPABILITIES } from "./helpers/gates.ts";
+import { ALL_CAPABILITIES, WITHOUT_RECORDS } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
 
 // Each run starts a compiler, which on a busy machine takes long.
@@ -1071,8 +1070,8 @@ export function effect(a: Cell): bigint { return a.value; }
     { symbol: "effect", ensures: ["true"], effects: [{ ...read, field: "more" }] },
   ];
   const s = setup(t, { files: { "src/abs.ts": source }, targets });
-  // The gates of semantics/qualification.json, where heap.record is closed, and not every gate as in the other tests.
-  const { receipt } = await run({ ...s.options, openCapabilities: openCapabilities() });
+  // Only heap.record is closed, and not the gates of semantics/qualification.json, which a campaign closes all.
+  const { receipt } = await run({ ...s.options, openCapabilities: WITHOUT_RECORDS });
   assert.deepEqual(receipt!.targets.map((one) => [one.status, one.reasonCode]),
     [["UNSUPPORTED", "UNSUPPORTED_TYPE"], ["UNSUPPORTED", "UNSUPPORTED_SYNTAX"], ["INPUT_ERROR", "INVALID_CONTRACT"]]);
   const [parameter, literal, effect] = receipt!.targets.map((one) => one.diagnostics[0]!);
