@@ -104,7 +104,7 @@ const corrupt = { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", ...misma
 
 // Changes the bundle as someone would who also corrects the hashes that the receipt lists, and what
 // follows from other fields of it: the assumptions, the witness digests and the reasons under `absent`.
-function edit(folder: string, receipt: (value: any) => void = () => {}, files: Record<string, string> = {}) {
+function edit(folder: string, receipt: (value: any) => void = () => {}, files: Record<string, string> = {}, assumptions = true) {
   const path = join(folder, "receipt.json");
   const value = JSON.parse(readFileSync(path, "utf8"));
   for (const [name, text] of Object.entries(files)) {
@@ -115,7 +115,7 @@ function edit(folder: string, receipt: (value: any) => void = () => {}, files: R
   }
   receipt(value);
   for (const { target, claim } of value.targets) {
-    if (claim) claim.assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions);
+    if (claim && assumptions) claim.assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects);
   }
   writeFileSync(path, JSON.stringify(explained(value)));
 }
@@ -233,6 +233,51 @@ test("a false contract on number repeats with its replayed violation", LIMIT, as
   const s = setup(t, { files: { "src/abs.ts": NUMBER_ABS }, targets: [contract("src/abs.ts", "abs", ["result >= 0"])] });
   await roundTrip(s, "VIOLATION");
   assert.deepEqual((await readBundle(s.at("out"))).receipt.targets[0]!.replay!.witness, [{ type: "number", value: "7ff8000000000000" }]);
+});
+
+const UPDATE = "interface Cell { value: bigint }\nexport function f(a: Cell, b: Cell): bigint {\n  a.value = a.value + 1n;\n  return b.value;\n}\n";
+const update = (ensures: string): Setup => ({
+  files: { "src/abs.ts": UPDATE },
+  targets: [{
+    ...contract("src/abs.ts", "f", [ensures]),
+    effects: [{ root: "a", field: "value", mode: "write" }, { root: "b", field: "value", mode: "read" }],
+  }],
+});
+
+// Changes a copy of the bundle at `s.at("out")`, one change at a time.
+async function eachEdit(t: TestContext, s: ReturnType<typeof setup>, cases: [string, (folder: string) => void, object][]) {
+  const pristine = s.at("pristine");
+  cpSync(s.at("out"), pristine, { recursive: true });
+  for (const [name, change, expected] of cases) {
+    rmSync(s.at("out"), { recursive: true });
+    cpSync(pristine, s.at("out"), { recursive: true });
+    change(s.at("out"));
+    await t.test(name, () => repeats(s, expected));
+  }
+}
+
+test("a proof on records repeats; a changed effect and a removed assumption are found", LIMIT, async (t) => {
+  const s = setup(t, update("a === b ? result === old(b.value) + 1n : result === old(b.value)"));
+  await roundTrip(s, "PROVED");
+  await eachEdit(t, s, [
+    ["a changed effect", (folder) => edit(folder, (r) => { r.targets[0].claim.effects[1].mode = "write"; }), corrupt],
+    ["a removed assumption", (folder) => edit(folder, (r) => { r.targets[0].claim.assumptions.pop(); }, {}, false), corrupt],
+  ]);
+});
+
+test("a false contract on records repeats; a reference changed from o0 to o1 is found", LIMIT, async (t) => {
+  const s = setup(t, update("result === old(b.value)"));
+  await roundTrip(s, "VIOLATION");
+  const { replay } = (await readBundle(s.at("out"))).receipt.targets[0]!;
+  assert.deepEqual((replay!.witness as { arguments: object[] }).arguments, [{ type: "record", ref: "o0" }, { type: "record", ref: "o0" }]);
+  await eachEdit(t, s, [
+    // With two objects of equal fields the contract holds, so this witness shows no violation.
+    ["a second object in the place of the shared one", (folder) => edit(folder, (r) => {
+      const { arguments: [, second], objects } = r.targets[0].replay.witness;
+      second.ref = "o1";
+      objects.push({ id: "o1", fields: objects[0].fields });
+    }), mismatch("receipt", 0)],
+  ]);
 });
 
 test("a NOT_PROVED bundle made without a container program repeats", LIMIT, async (t) => {
