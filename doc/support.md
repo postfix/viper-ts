@@ -314,6 +314,7 @@ Only the proof time is a setting.
 | All replay inputs of one target | 8 MiB | The rest are not run |
 | Inputs that are generated | first 1,000 combinations | The search ends |
 | Work of evaluating clauses on inputs, for each source of inputs of one target | 50,000,000 units: about one for each operation of a clause, more for long `bigint` values | The source ends, see below |
+| Work of evaluating the postconditions on one result of replay | 500,000 units | The result is marked in `replay.json`, see below |
 | `bigint` value while a clause is evaluated on an input | 1,048,576 bits | The clause has no value for that input |
 | Replay container | 30 seconds, 512 MiB, 64 processes | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
 | Replay container, with its creation, start and removal | The 30 seconds above count only the function. The rest has 120 seconds, and a removal 120; at most 270 seconds for one run | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
@@ -321,7 +322,7 @@ Only the proof time is a setting.
 | All files of a bundle | 512 MiB. Reading such a bundle can need more than 512 MiB of memory. | `EVIDENCE_WRITE_FAILED` |
 | Paths in a bundle | 100,000 files; 4,096 bytes for a path | `EVIDENCE_WRITE_FAILED` |
 
-The limit of work counts operations, not seconds, so it ends at the same place on every computer. Only very large contracts, or clauses that compute with numbers of many thousand digits, reach it. When the search for an input stops there, the target is `INCONCLUSIVE` / `PRECONDITION_INHABITATION_UNKNOWN`; make the preconditions smaller, or give an input in the witness file. A witness that needs more work than the limit is not used, and a message names it. A replay that cannot check all its inputs or results, and finds no violation, is `failed`.
+The limit of work counts operations, not seconds, so it ends at the same place on every computer. Only very large contracts, or clauses that compute with numbers of many thousand digits, reach it. When the search for an input stops there, the target is `INCONCLUSIVE` / `PRECONDITION_INHABITATION_UNKNOWN`; make the preconditions smaller, or give an input in the witness file. A witness that needs more work than the limit is not used, and a message names it. A replay that cannot check all its inputs or results, and finds no violation, is `failed`. A result that is too much work for its postconditions is no violation of them; an access that the effects do not allow still is one. A bundle made before these limits existed can give `mismatch` in `reproduce` when its witness needs more work.
 
 ## Before you share a bundle
 

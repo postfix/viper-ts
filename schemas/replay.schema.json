@@ -30,10 +30,14 @@
           "heap": { "$ref": "#/definitions/heap" },
           "accesses": { "$ref": "#/definitions/accesses" },
           "agree": { "type": "boolean" },
-          "violates": { "type": ["string", "null"], "pattern": "^((requires|ensures)\\[(0|[1-9][0-9]*)\\]|division-by-zero|undeclared-access)$" }
+          "violates": { "type": ["string", "null"], "pattern": "^((requires|ensures)\\[(0|[1-9][0-9]*)\\]|division-by-zero|undeclared-access)$" },
+          "pastLimit": { "const": true }
         },
         "oneOf": [{ "required": ["returned"] }, { "required": ["threw"] }, { "required": ["noResult"] }],
-        "dependencies": { "noResult": { "properties": { "violates": { "type": "null" } } } }
+        "dependencies": {
+          "noResult": { "properties": { "violates": { "type": "null" } } },
+          "pastLimit": { "properties": { "violates": { "enum": [null, "undeclared-access"] } } }
+        }
       }
     }
   },
