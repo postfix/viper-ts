@@ -164,7 +164,7 @@ const fn: FunctionIr = {
 };
 
 const big = (value: bigint) => ({ type: "bigint" as const, value: String(value) });
-const identity = { image: `docker.io/library/node@sha256:${"a".repeat(64)}`, moduleSha256: "b".repeat(64) };
+const identity = { image: `docker.io/library/node@sha256:${"a".repeat(64)}`, moduleSha256: "b".repeat(64), harnessSha256: "c".repeat(64) };
 const returned = (value: bigint): Outcome => ({ returned: big(value) });
 const threw = (name: string, message: string): Outcome => ({ threw: { name, message } });
 
@@ -231,7 +231,7 @@ test("no violation: every input returned what the contract allows", LIMIT, async
   const stand = container(() => returned(1n));
   const only: FunctionIr = { ...fn, ensures: [fn.ensures[0]!] };
   const got = await replay({ run: stand.run, fn: only });
-  assert.deepEqual(got.replay, { status: "no_violation_found" });
+  assert.deepEqual(got.replay, { status: "no_violation_found", executionIdentity: identity });
   assert.equal(got.problem, undefined);
   assert.equal(valid(got.record), null);
   assert.equal(got.record!.runs.length, stand.calls[0]!.inputs.length);
@@ -266,7 +266,7 @@ test("an input without a usable result counts as failed, never as a violation", 
   ];
   for (const outcome of bad) {
     const got = await replay({ run: container((value, i) => (i === 0 ? outcome : returned(value))).run, fn: { ...fn, ensures: [] } });
-    assert.deepEqual(got.replay, { status: "failed" }, JSON.stringify(outcome));
+    assert.deepEqual(got.replay, { status: "failed", executionIdentity: identity }, JSON.stringify(outcome));
     assert.match(got.problem!, /\S/);
     assert.equal(valid(got.record), null);
   }
@@ -277,7 +277,7 @@ test("a violation wins over a failure, and a failure over no violation", LIMIT, 
   assert.equal((await replay({ run: late.run })).replay.status, "violation_found");
   for (const failure of ["timeout", "output_limit", "exit", "invalid_output", "incomplete"] as const) {
     const got = await replay({ run: container(returned, failure).run, fn: { ...fn, ensures: [] } });
-    assert.deepEqual(got.replay, { status: "failed" });
+    assert.deepEqual(got.replay, { status: "failed", executionIdentity: identity });
     assert.match(got.problem!, new RegExp(failure));
   }
   const broken = await replay({ run: () => Promise.reject(new Error("no such program")) });
@@ -288,14 +288,14 @@ test("a violation wins over a failure, and a failure over no violation", LIMIT, 
 
 test("decide() accepts the violation", LIMIT, async () => {
   const got = await replay({ run: container(() => returned(500n)).run });
-  const viperSpan = { startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 };
+  const silverSpan = { startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 };
   const run = {
     outcome: "timeout" as const, result: null, resultBytes: null, failure: "stopped", exitCode: null, elapsedMs: 1, budget: 1,
     options: [], log: Buffer.alloc(0),
   };
   const decision = decide({
     method: "m_f", postconditions: ["ensures[0]", "ensures[1]"], rules: [], enabledRules: new Set(),
-    obligations: fn.ensures.map((clause, i) => ({ id: `postcondition:${i}`, kind: "postcondition", clauseId: clause.id, sourceSpan: span, viperSpan })),
+    obligations: fn.ensures.map((clause, i) => ({ id: `postcondition:${i}`, kind: "postcondition", clauseId: clause.id, sourceSpan: span, silverSpan, origin: "contract", sourceSha256: "a".repeat(64) })),
     nonVacuity: { method: "candidate", status: "witness_found", witness: [big(1n)], limitReached: false }, main: { run, members: ["m_f"] }, replay: got.replay,
   });
   assert.equal(decision.status, "VIOLATION");
@@ -403,7 +403,7 @@ test("950 parameters with small values give a record that can be saved", LIMIT, 
   assert.ok(textOf(stand.calls[0]!.inputs) <= TEXT_LIMIT);
   assert.ok(stand.calls[0]!.inputs.length > 50);
   assert.ok(Buffer.byteLength(JSON.stringify(got.record)) < 64 * 1024 * 1024);
-  assert.deepEqual(got.replay, { status: "no_violation_found" });
+  assert.deepEqual(got.replay, { status: "no_violation_found", executionIdentity: identity });
   assert.match(got.problem!, LEFT_OUT);
 });
 

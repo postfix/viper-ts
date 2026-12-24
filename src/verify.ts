@@ -11,7 +11,7 @@ import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { runDecision, statusOf } from "./decision.ts";
 import { BundleError, writeBundle } from "./evidence/bundle.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
-import { exitCode, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult, type Value } from "./evidence/receipt.ts";
+import { explained, exitCode, RECEIPT_VERSION, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult, type Value } from "./evidence/receipt.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
 import type { parseClauses } from "./frontend/contracts.ts";
@@ -182,7 +182,7 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
   if ("engine" in answer) gathered.toolchain = toolchainUsed({ lock, tools: found, engine: answer.engine, semanticsDigest });
   const path = (name: string) => found.find((tool) => tool.name === name)!.path!;
   const tools: Tools = { javaPath: path("java"), runnerJarPath: path("runner"), z3Path: path("z3") };
-  return { lock, tools, container: containerFor(answer, lock.replayImage) };
+  return { lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [] };
 }
 
 export type Container = () => Promise<{ run: (request: ReplayRequest) => Promise<ReplayResult> } | { reason: ReplayReason }>;
@@ -222,8 +222,8 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
   const shortened = (diagnostics: Diagnostic[]) => diagnostics.map((one) => ({ ...one, message: withoutHome(one.message, home) }));
   const targets = gathered.targets.map((target) => ({ ...target, ...reason, diagnostics: shortened(target.diagnostics) }));
   const run = reason ?? runDecision(targets);
-  const receipt: Omit<Receipt, "artifacts"> = {
-    schemaVersion: 1,
+  const receipt = explained<Omit<Receipt, "artifacts">>({
+    schemaVersion: RECEIPT_VERSION,
     requestId: randomUUID(),
     ...run,
     // A project that could not be opened has its refused paths in the failure already.
@@ -233,7 +233,7 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
     options: { timeoutMs: options.timeoutMs },
     toolchain: used,
     targets,
-  };
+  });
   files.set("toolchain.json", json(gathered.toolchain));
   await writeBundle(options.out, {
     receipt,

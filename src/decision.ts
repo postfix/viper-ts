@@ -2,7 +2,7 @@
 // PROVED needs every part to be there and to agree with the others; anything else is a tool failure.
 import type { Outcome, RunnerError, RunnerRun } from "./backend/runner.ts";
 import { isDivisionByZero } from "./evaluate.ts";
-import { exitCode, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type Status } from "./evidence/receipt.ts";
+import { exitCode, explainObligation, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type Status } from "./evidence/receipt.ts";
 import { judgeProof, preconditionErrors } from "./silver/obligations.ts";
 import { withoutFolders } from "./terminal.ts";
 import { VALUE_TYPES } from "./values.ts";
@@ -92,7 +92,7 @@ export function readPrecondition(program: ProgramRun): Precondition {
   return { kind: "not_shown", counterexamples: counterexamplesOf(errors) };
 }
 
-export type UnjudgedObligation = Omit<Obligation, "state">;
+export type UnjudgedObligation = Omit<Obligation, "state" | "diagnostic" | "absent">;
 
 export interface MainProof {
   obligations: Obligation[];
@@ -108,7 +108,7 @@ export function readMainProof(program: ProgramRun, obligations: readonly Unjudge
   const errors = outcome === "verification_failure" ? (result?.errors ?? []) : [];
   // obligations.ts matches by position. An error of a member that the program does not have matches nothing.
   const own = ({ member }: RunnerError) => member === null || program.members.includes(member);
-  const judged = judgeProof(obligations.map((obligation) => ({ ...obligation, state: "NOT_RUN" })),
+  const judged = judgeProof(obligations.map((obligation): Obligation => ({ ...obligation, state: "NOT_RUN" })),
     { outcome, result: result && { ...result, errors: errors.filter(own) } });
   const stray = errors.find((error) => !own(error) || judged.unmatched.includes(error));
   const failure = unfit ?? (stray ? inconsistent(`The error ${stray.kind} belongs to no obligation`) : null);
@@ -145,7 +145,8 @@ export function decide(facts: Facts): Decision {
   const { nonVacuity, replay } = facts;
   const precondition = facts.precondition && readPrecondition(facts.precondition);
   const main = facts.main && readMainProof(facts.main, facts.obligations);
-  const obligations = main?.obligations ?? facts.obligations.map((obligation) => ({ ...obligation, state: "NOT_RUN" as const }));
+  const obligations = (main?.obligations ?? facts.obligations.map((obligation): Obligation => ({ ...obligation, state: "NOT_RUN" })))
+    .map(explainObligation);
   const end = (reasonCode: ReasonCode | null): Decision => ({ ...because(reasonCode), obligations, diagnostics: [] });
   // The message says that the tool failed, so that it does not read as a statement about the code.
   const broken = ({ reasonCode, message }: ToolFailure): Decision => ({

@@ -1,7 +1,8 @@
 // The receipt (design "Receipt"). schemas/receipt.schema.json holds the rules for each part and the
 // fields that link to each other; this file adds the rules that compare one list with another.
-import { fileListDigest } from "../hash.ts";
-import { loadSchema } from "../json.ts";
+import { isDeepStrictEqual } from "node:util";
+import { fileListDigest, sha256 } from "../hash.ts";
+import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
 import type { Value, ValueType } from "../values.ts";
 
@@ -19,17 +20,27 @@ export type ReasonCode =
 
 export type { Value };
 
+export const RECEIPT_VERSION = 2;
+
 export interface SourcePosition { file: string; startByte: number; endByte: number; startUtf16: number; endUtf16: number }
 export interface ViperPosition { startLine: number; startColumn: number; endLine: number; endColumn: number }
 export interface Diagnostic { message: string; span: SourcePosition | null }
 export interface Clause { id: string; text: string }
+
+// Why a field is absent, by its path (§8: "may be absent with a reason, never fake values").
+export type Absent = Record<string, string>;
+
+// R-CON-03: each assumption names where it is stated and who introduced it.
+export interface Assumption { id: string; text: string; source: string; origin: "verifier" | "type-annotation" | "contract" }
 
 export interface Claim {
   kind: "functional" | "safety-only";
   profile: "m1" | "m2";
   features: string[];
   inputDomain: { name: string; type: ValueType }[];
-  assumptions: ["typed-callers", "termination-not-proved", "resource-limits-not-modeled", "trusted-tools"];
+  assumptions: Assumption[];
+  // R-CON-01: no call site is proved, so the claim holds only if callers outside keep the assumptions.
+  conditionalOn: "external-callers";
   preconditions: Clause[];
   postconditions: Clause[];
   effects: [];
@@ -40,8 +51,17 @@ export interface Obligation {
   kind: "postcondition" | "source_division" | "contract_division";
   clauseId?: string;
   sourceSpan: SourcePosition;
-  viperSpan: ViperPosition;
-  state: "PROVED" | "REJECTED" | "UNKNOWN" | "NOT_RUN";
+  silverSpan: ViperPosition;
+  state: "PROVED" | "REJECTED" | "UNKNOWN" | "NOT_RUN" | "UNSUPPORTED";
+  // Why it is not proved. Left out for PROVED and NOT_RUN.
+  diagnostic?: string;
+  // Whether the source or a contract clause asks for it.
+  origin: "source" | "contract";
+  // Of the file that sourceSpan is in.
+  sourceSha256: string;
+  // For a later Viper program that names its nodes.
+  nodeId?: string;
+  absent?: Absent;
 }
 
 export interface Backend {
@@ -59,15 +79,18 @@ export interface NonVacuity {
   method: "user" | "candidate" | "silicon" | "none";
   status: "witness_found" | "impossible" | "unknown";
   witness?: Value[];
+  // witnessDigest() of `witness`.
+  witnessDigest?: string;
   limitReached: boolean;
 }
 
 export interface Replay {
   status: "not_needed" | "violation_found" | "no_violation_found" | "unavailable" | "failed";
   witness?: Value[];
+  witnessDigest?: string;
   concreteOutcome?: { returned: Value } | { threw: { name: string; message: string } };
   clauseId?: string | null;
-  executionIdentity?: { image: string; moduleSha256: string };
+  executionIdentity?: { image: string; moduleSha256: string; harnessSha256: string };
 }
 
 export interface TargetResult {
@@ -86,6 +109,7 @@ export interface TargetResult {
   backend?: Backend;
   nonVacuity?: NonVacuity;
   replay?: Replay;
+  absent?: Absent;
 }
 
 export interface Artifact {
@@ -98,7 +122,7 @@ export interface Artifact {
 export type Toolchain = Omit<ToolchainUsed, "schemaVersion">;
 
 export interface Receipt {
-  schemaVersion: 1;
+  schemaVersion: typeof RECEIPT_VERSION;
   requestId: string;
   status: Status;
   reasonCode: ReasonCode | null;
@@ -111,7 +135,12 @@ export interface Receipt {
     dependencyDigests?: { path: string; sha256: string }[];
     projectPath?: string;
     projectFile?: string;
+    // R-SEC-02: the roots outside the project that the host approved. None can be approved yet.
+    externalRoots?: string[];
   };
+  // R-SEC-03. No run makes this report yet.
+  confinement?: { mode: "confined" | "unconfined"; mechanism: string };
+  absent?: Absent;
   options: { timeoutMs: number };
   toolchain: Toolchain;
   artifacts: Artifact[];
@@ -126,6 +155,113 @@ export function exitCode(status: Status): 0 | 1 | 2 | 3 {
   return EXIT_CODES[status];
 }
 
+// The canonical form of a witness: its JSON with sorted keys and no spaces, in UTF-8.
+export const witnessDigest = (witness: Value[]) => sha256(Buffer.from(stableStringify(witness)));
+
+// The content of targets/<n>/obligations.json.
+export const obligationsFile = (obligations: Obligation[]) =>
+  Buffer.from(`${JSON.stringify({ schemaVersion: RECEIPT_VERSION, obligations }, null, 2)}\n`);
+
+export const ASSUMPTIONS: readonly Assumption[] = [
+  ["typed-callers", "every caller passes values of the declared parameter types"],
+  ["termination-not-proved", "the function is not proved to end"],
+  ["resource-limits-not-modeled", "running out of memory and the size limit of bigint in Node are not modeled"],
+  ["trusted-tools", "the Viper-TS translator and rules, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and, for replay, the container program are correct"],
+].map(([id, text]) => ({ id: id!, text: text!, source: "viper-ts", origin: "verifier" }));
+
+// Everything that the claim of a target takes for granted.
+export function assumptionsOf(file: string, domain: Claim["inputDomain"], preconditions: Clause[]): Assumption[] {
+  return [
+    ...ASSUMPTIONS,
+    ...domain.map(({ name, type }, i): Assumption =>
+      ({ id: `domain[${i}]`, text: `${name} is a value of type ${type}`, source: file, origin: "type-annotation" })),
+    ...preconditions.map(({ id, text }): Assumption =>
+      ({ id, text: `every caller satisfies: ${text}`, source: "contracts.json", origin: "contract" })),
+  ];
+}
+
+type Reason<T> = (value: T) => string;
+type Explained = Omit<Receipt, "artifacts">;
+
+// For each field that can be absent, why it is. These are the fields of §8 and those that a later part fills.
+const OBLIGATION_FIELDS: Record<string, Reason<Obligation>> = {
+  clauseId: () => "not from a contract clause",
+  diagnostic: ({ state }) => `nothing to report: the obligation is ${state}`,
+  nodeId: () => "the Viper program carries no node IDs yet",
+};
+
+const notLocated: Reason<TargetResult> = ({ reasonCode }) => `the function was not located: ${reasonCode}`;
+const noProgram: Reason<TargetResult> = ({ reasonCode }) => `no Viper program was written: the target ended with ${reasonCode} before one`;
+const noProof: Reason<TargetResult> = ({ reasonCode }) => `no main proof ran: the target ended with ${reasonCode} before it`;
+const noViolation: Reason<TargetResult> = ({ replay }) => `no violation to report: replay is ${replay!.status}`;
+
+const TARGET_FIELDS: Record<string, Reason<TargetResult>> = {
+  "target.sourceSha256": notLocated,
+  "target.utf16Span": notLocated,
+  "target.byteSpan": notLocated,
+  claim: noProgram,
+  nonVacuity: noProgram,
+  backend: noProof,
+  replay: noProof,
+  "nonVacuity.witnessDigest": ({ nonVacuity }) => `no input is known: nonVacuity is ${nonVacuity!.status}`,
+  "replay.witnessDigest": noViolation,
+  "replay.concreteOutcome": noViolation,
+  "replay.executionIdentity": ({ replay }) => `no execution to identify: replay is ${replay!.status}`,
+};
+
+const notRecorded: Reason<Explained> = ({ reasonCode }) => `not recorded: the run ended with ${reasonCode} first`;
+const RUN_FIELDS: Record<string, Reason<Explained>> = {
+  confinement: () => "no confinement report is made yet, and no confinement is claimed",
+  ...Object.fromEntries([
+    ...["snapshotDigest", "contractDigest", "effectiveConfigDigest", "dependencyDigests", "externalRoots"].map((name) => `inputs.${name}`),
+    ...["parser", "compiler", "node", "jvm", "runner", "z3", "silicon", "silver", "replayImage", "semanticsDigest"]
+      .map((name) => `toolchain.${name}`),
+  ].map((path) => [path, notRecorded])),
+  "toolchain.containerEngine": () => "no container engine was recorded: none is configured, it did not answer, or the run ended first",
+};
+
+// The reasons for the fields that the value lacks. A field of an absent part needs none of its own.
+function absentOf<T>(value: T, fields: Record<string, Reason<T>>): Absent {
+  const found: Absent = {};
+  for (const [path, reason] of Object.entries(fields)) {
+    const keys = path.split(".");
+    const last = keys.pop()!;
+    const parent = keys.reduce<any>((part, key) => part?.[key], value);
+    if (parent !== undefined && parent[last] === undefined) found[path] = reason(value);
+  }
+  return found;
+}
+
+const withAbsent = <T extends object>(value: T, absent: Absent) => (Object.keys(absent).length > 0 ? { ...value, absent } : value);
+
+export function explainObligation({ absent: _, ...obligation }: Obligation): Obligation {
+  return withAbsent(obligation, absentOf<Obligation>(obligation, OBLIGATION_FIELDS));
+}
+
+function digested<T extends NonVacuity | Replay>({ witnessDigest: _, ...part }: T) {
+  return (part.witness ? { ...part, witnessDigest: witnessDigest(part.witness) } : part) as T;
+}
+
+function explainTarget({ absent: _, ...given }: TargetResult): TargetResult {
+  const target: TargetResult = {
+    ...given,
+    ...(given.obligations && { obligations: given.obligations.map(explainObligation) }),
+    ...(given.nonVacuity && { nonVacuity: digested(given.nonVacuity) }),
+    ...(given.replay && { replay: digested(given.replay) }),
+  };
+  const absent = absentOf(target, TARGET_FIELDS);
+  // An empty list is a result only when there is a Viper program.
+  if (target.claim === undefined) absent.obligations = noProgram(target);
+  return withAbsent(target, absent);
+}
+
+// The receipt with its witness digests and with a reason for every field that it lacks. Both follow from the
+// other fields, so validateReceipt accepts no other ones.
+export function explained<R extends Explained>({ absent: _, ...given }: R): R {
+  const receipt = { ...given, targets: given.targets.map(explainTarget) };
+  return withAbsent(receipt, absentOf<Explained>(receipt, RUN_FIELDS)) as R;
+}
+
 const schema = loadSchema("receipt", "toolchain-used");
 
 // null when the receipt may be written or believed, otherwise the first problem.
@@ -138,7 +274,7 @@ export function validateReceipt(value: unknown): string | null {
   return checkRun(receipt) ?? checkSpans(receipt.diagnostics) ?? checkArtifacts(receipt, hashes) ?? first(receipt.targets, (target, i) => {
     const found = checkTarget(target, receipt) ?? checkEvidence(target, i, receipt, hashes);
     return found === null ? null : `targets/${i}: ${found}`;
-  });
+  }) ?? (isDeepStrictEqual(explained(receipt), receipt) ? null : "absent or a witnessDigest does not fit the fields that are there");
 }
 
 function first<T>(items: T[], check: (item: T, index: number) => string | null): string | null {
@@ -197,7 +333,7 @@ function checkArtifacts(receipt: Receipt, hashes: Map<string, string>): string |
 
 // What a target says about files must match the files, and a PROVED target needs all that show it (R-EVD-01).
 function checkEvidence(
-  { target, status, backend, nonVacuity }: TargetResult,
+  { target, status, claim, obligations, backend, nonVacuity }: TargetResult,
   index: number,
   { inputs: { projectPath, projectFile } }: Receipt,
   hashes: Map<string, string>,
@@ -206,6 +342,11 @@ function checkEvidence(
   const saved = savedSource(target.relativePath);
   if (saved !== undefined && target.sourceSha256 !== undefined && saved !== target.sourceSha256) {
     return "sourceSha256 is not the hash of the saved source";
+  }
+  // The saved list and the receipt's are one, so no obligation can be left out of the receipt alone.
+  const list = hashes.get(`targets/${index}/obligations.json`);
+  if (claim !== undefined && list !== undefined && list !== sha256(obligationsFile(obligations))) {
+    return "obligations.json is not the list of obligations";
   }
   const log = hashes.get(`targets/${index}/log.txt`);
   if (backend !== undefined && log !== undefined && !backend.logDigests.includes(log)) return "logDigests lacks the hash of log.txt";
@@ -243,7 +384,7 @@ function checkParts({ target, status, reasonCode, claim, obligations, backend, n
   return null;
 }
 
-function checkTarget(result: TargetResult, { scope, options }: Receipt): string | null {
+function checkTarget(result: TargetResult, { scope, options, inputs }: Receipt): string | null {
   const { target, status, diagnostics, claim, obligations, backend, nonVacuity, replay } = result;
   const parts = checkParts(result, scope) ?? checkSpans(diagnostics);
   if (parts !== null) return parts;
@@ -253,16 +394,22 @@ function checkTarget(result: TargetResult, { scope, options }: Receipt): string 
   if (claim === undefined) return null;
   const numbered = (clauses: Clause[], list: string) => clauses.every((clause, i) => clause.id === `${list}[${i}]`);
   if (!numbered(claim.preconditions, "requires") || !numbered(claim.postconditions, "ensures")) return "clause IDs are not in order";
+  if (!isDeepStrictEqual(claim.assumptions, assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions))) {
+    return "the assumptions are not those of the claim";
+  }
   if (claim.features.some((feature, i) => i > 0 && feature <= claim.features[i - 1]!)) return "features are not sorted, or one is listed twice";
 
   const count = [0, 0, 0];
   let last = 0;
-  for (const { id, kind, clauseId, sourceSpan, viperSpan } of obligations) {
+  for (const { id, kind, clauseId, sourceSpan, silverSpan, sourceSha256 } of obligations) {
     const rank = KINDS.indexOf(kind);
     if (rank < last || id !== `${kind}:${count[rank]!++}`) return `obligation ${id} is not in order`;
     last = rank;
     if (sourceSpan.file !== (clauseId === undefined ? target.relativePath : "contracts.json")) return `obligation ${id} names another file`;
-    const { startLine, startColumn, endLine, endColumn } = viperSpan;
+    if (sourceSha256 !== (clauseId === undefined ? target.sourceSha256 : inputs.contractDigest)) {
+      return `obligation ${id}: sourceSha256 is not the hash of its file`;
+    }
+    const { startLine, startColumn, endLine, endColumn } = silverSpan;
     if (reversed(sourceSpan) || endLine < startLine || (endLine === startLine && endColumn < startColumn)) {
       return `obligation ${id}: a span ends before it starts`;
     }

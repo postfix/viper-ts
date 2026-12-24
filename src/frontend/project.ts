@@ -21,7 +21,7 @@ export type ProjectReasonCode =
 
 // The part of a receipt and of a bundle that comes from the files read.
 export interface ProjectRecord {
-  inputs: Required<Pick<Receipt["inputs"], "snapshotDigest" | "dependencyDigests" | "projectPath" | "projectFile">>
+  inputs: Required<Pick<Receipt["inputs"], "snapshotDigest" | "dependencyDigests" | "projectPath" | "projectFile" | "externalRoots">>
     & Pick<Receipt["inputs"], "effectiveConfigDigest">;
   source: SnapshotContents;
 }
@@ -93,6 +93,8 @@ export interface OpenOptions {
   // The approved TypeScript. "skip" is only for reproduce, whose saved source has no typescript
   // package. The command line of verify must never be able to reach it.
   projectCompiler: Pin | "skip";
+  // The roots outside the project that the host approved. None can be approved yet, so it is only recorded.
+  externalRoots?: readonly string[];
   // Only reproduce passes this. The compiler then answers from it, and the project folder is not read.
   source?: Saved;
   // The compiler program and the analysis time limit. Only tests pass others.
@@ -372,7 +374,9 @@ export async function watched<T>(api: API, work: () => Promise<T>, limitMs = ANA
 }
 
 // Nothing when a bundle cannot hold one of the recorded paths: it then has no source.
-function record(snapshot: SourceSnapshot, projectFile: string, options?: CompilerOptions): ProjectRecord | undefined {
+function record(
+  snapshot: SourceSnapshot, projectFile: string, externalRoots: readonly string[], options?: CompilerOptions,
+): ProjectRecord | undefined {
   const source = snapshot.contents();
   const { projectPath, files } = source;
   if (unsaveablePath(source) !== undefined) return undefined;
@@ -394,6 +398,7 @@ function record(snapshot: SourceSnapshot, projectFile: string, options?: Compile
         .sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path))),
       projectPath,
       projectFile,
+      externalRoots: [...externalRoots],
     },
   };
 }
@@ -435,7 +440,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const projects: Project[] = [];
   const refused = () => listed100(snapshot.refusedPaths(),
     (path) => ({ message: `Not read: ${shortPath(snapshot.written(relative(snapshot.root, path)))}`, span: null }), "paths were not read");
-  const read = () => record(snapshot, basename(config), projects[0]?.program.getCompilerOptions());
+  const read = () => record(snapshot, basename(config), options.externalRoots ?? [], projects[0]?.program.getCompilerOptions());
   try {
     await compiler.run(async () => {
       await openAll(api, snapshot, config, projects);

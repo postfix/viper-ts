@@ -200,7 +200,7 @@ test("a proof on number repeats; an edited witness, a removed option and an M1 r
       r.targets[0].backend.options = r.targets[0].backend.options.filter((option: string) => option !== RELEVANCY);
     }, mismatch("receipt", 0)],
     // M1 reads as a bundle, and its version of the tool is another one.
-    ["a receipt of M1", (r) => { r.targets[0].claim.profile = "m1"; r.toolchain.viperTs = "0.1.0"; }, undecided("toolchain")],
+    ["a receipt of M1", (r) => { r.targets[0].claim.profile = "m1"; r.toolchain.frontend = "0.1.0"; }, undecided("toolchain")],
   ];
   for (const [name, change, expected] of cases) {
     rmSync(s.at("out"), { recursive: true });

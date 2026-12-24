@@ -3,9 +3,9 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runRunner, type RunnerRun } from '../../../src/backend/runner.ts';
-import type { Obligation } from '../../../src/evidence/receipt.ts';
 import type { FunctionIr } from '../../../src/lower/ir.ts';
 import { emitProgram } from '../../../src/silver/emit.ts';
+import type { Listed } from '../../../src/silver/obligations.ts';
 import { hostTools } from '../helpers/tools.ts';
 
 const semantics = readFileSync(new URL('../../../semantics/bigint.vpr', import.meta.url), 'utf8');
@@ -15,7 +15,7 @@ export interface Together {
   /** The prelude when a method has a number, the division helpers, then every method. */
   text: string;
   /** The obligations of all methods, at their positions in `text`, with the member and clause text. */
-  obligations: (Obligation & { member: string })[];
+  obligations: (Listed & { member: string })[];
 }
 
 /** `edit` changes the text of each method, for a test with a fault. */
@@ -29,9 +29,9 @@ export function together(programs: FunctionIr[], edit = (method: string, _fn: Fu
     const lines = (of: string) => of.split('\n').length;
     const shift = lines(text) - lines(program.text.slice(0, from));
     for (const o of program.obligations) {
-      const { startLine, endLine } = o.viperSpan;
-      const viperSpan = { ...o.viperSpan, startLine: startLine + shift, endLine: endLine + shift };
-      obligations.push({ ...o, viperSpan, member: `m_${fn.name}` });
+      const { startLine, endLine } = o.silverSpan;
+      const silverSpan = { ...o.silverSpan, startLine: startLine + shift, endLine: endLine + shift };
+      obligations.push({ ...o, silverSpan, member: `m_${fn.name}` });
     }
     text += edit(program.text.slice(from), fn);
   }

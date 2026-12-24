@@ -203,12 +203,12 @@ export async function differences(recorded: Bundle, repeated: Bundle): Promise<D
   const [a, b] = [recorded.receipt, repeated.receipt];
 
   // toolchain.json is the receipt's toolchain once more.
-  if (!isDeepStrictEqual(read(recorded.files.get("toolchain.json")), { schemaVersion: 1, ...a.toolchain })) run.add("bundle");
+  if (!isDeepStrictEqual(read(recorded.files.get("toolchain.json")), { schemaVersion: 2, ...a.toolchain })) run.add("bundle");
 
   const sources = recorded.source.size === repeated.source.size &&
     [...recorded.source].every(([path, bytes]) => repeated.source.get(path)?.equals(bytes));
   if (
-    a.scope !== b.scope || !sources || !isDeepStrictEqual(recorded.links, repeated.links) || !isDeepStrictEqual(a.inputs, b.inputs) ||
+    a.scope !== b.scope || !isDeepStrictEqual(a.confinement, b.confinement) || !sources || !isDeepStrictEqual(recorded.links, repeated.links) || !isDeepStrictEqual(a.inputs, b.inputs) ||
     !isDeepStrictEqual(spans(a.diagnostics), spans(b.diagnostics)) || a.targets.length !== b.targets.length ||
     ["contracts.json", "witnesses.json"].some((path) => !same(recorded.files.get(path), repeated.files.get(path)))
   ) {

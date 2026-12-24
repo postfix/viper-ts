@@ -126,10 +126,12 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   assert.equal(receipt!.scope, "targets");
   assert.equal(receipt!.inputs.contractDigest, h(readFileSync(s.options.contracts, "utf8")));
   assert.deepEqual(receipt!.options, { timeoutMs: 60_000 });
+  assert.deepEqual(receipt!.inputs.externalRoots, []);
+  assert.equal(receipt!.schemaVersion, 2);
   assert.deepEqual(Object.keys(receipt!.toolchain).sort(), [
-    "java", "node", "replayImage", "runner", "semanticsDigest", "silicon", "silver", "typescript", "viperTs", "z3",
+    "compiler", "frontend", "jvm", "node", "parser", "replayImage", "runner", "semanticsDigest", "silicon", "silver", "z3",
   ]);
-  assert.deepEqual(JSON.parse(bundle!.files.get("toolchain.json")!.toString()), { schemaVersion: 1, ...receipt!.toolchain });
+  assert.deepEqual(JSON.parse(bundle!.files.get("toolchain.json")!.toString()), { schemaVersion: 2, ...receipt!.toolchain });
   const [target] = receipt!.targets;
   assert.deepEqual(target!.target.utf16Span, { start: 0, end: ABS.length - 1 });
   assert.deepEqual(target!.claim!.features, [
@@ -198,7 +200,7 @@ test("a wrong or missing tool ends the run before the contracts are read", LIMIT
   const result = await run(s.options);
   const receipt = ended(result, "TOOL_ERROR", "TOOL_HASH_MISMATCH", 0);
   assert.equal(receipt.toolchain.z3, undefined);
-  assert.ok(receipt.toolchain.java);
+  assert.ok(receipt.toolchain.jvm);
   assert.deepEqual([...result.bundle!.files.keys()], ["toolchain.json"]);
 });
 
@@ -206,7 +208,7 @@ test("a broken lock file or host configuration still gives a receipt", LIMIT, as
   const s = setup(t);
   writeFileSync(s.options.lockPath, "{}");
   const lock = ended(await run(s.options), "TOOL_ERROR", "INVALID_LOCK_FILE", 0);
-  assert.deepEqual(Object.keys(lock.toolchain).sort(), ["semanticsDigest", "viperTs"]);
+  assert.deepEqual(Object.keys(lock.toolchain).sort(), ["frontend", "semanticsDigest"]);
   const other = setup(t, { config: { extra: 1 } });
   ended(await run(other.options), "TOOL_ERROR", "INVALID_HOST_CONFIG", 0);
 });
@@ -305,7 +307,8 @@ test("a witness file that is missing or wrong ends the run, after the contracts"
   result = await run({ ...s.options, witnesses: bad, out: s.at("out/bad") });
   ended(result, "INPUT_ERROR", "INVALID_WITNESS_FILE");
   assert.equal(result.bundle!.files.get("witnesses.json")!.toString(), "{}");
-  assert.deepEqual(result.receipt!.targets, [{
+  // The reasons for what is absent follow from the other fields, and validateReceipt has checked them.
+  assert.deepEqual(result.receipt!.targets.map(({ absent: _, ...target }) => target), [{
     target: { relativePath: "src/abs.ts", symbol: "abs" }, status: "INPUT_ERROR", reasonCode: "INVALID_WITNESS_FILE", diagnostics: [], obligations: [],
   }]);
 });
@@ -341,7 +344,8 @@ test("an unexpected exception gives INTERNAL_ERROR and keeps the targets that ha
   assert.deepEqual(first!.obligations.map((o) => o.state), ["PROVED"]);
   assert.ok(first!.backend);
   // An unfinished target keeps only its `target`, and that with what was found: its position and hash.
-  const { target, ...rest } = second!;
+  const { target, absent, ...rest } = second!;
+  assert.equal(absent!.claim, "no Viper program was written: the target ended with INTERNAL_ERROR before one");
   assert.deepEqual(rest, { status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
   const text = TWO["src/abs.ts"];
   const span = { start: text.indexOf("export function other"), end: text.length - 1 };
@@ -406,7 +410,10 @@ test("witness values are judged for each target, after its clauses", LIMIT, asyn
   }));
   const { output, receipt, bundle } = await run({ ...s.options, witnesses });
   assert.deepEqual(output.targets.map((one) => one.reasonCode), [null, "INVALID_WITNESS_FILE"]);
-  assert.deepEqual(receipt!.targets[0]!.nonVacuity, { method: "user", status: "witness_found", witness: [{ type: "bigint", value: "-7" }], limitReached: false });
+  assert.deepEqual(receipt!.targets[0]!.nonVacuity, {
+    method: "user", status: "witness_found", witness: [{ type: "bigint", value: "-7" }], limitReached: false,
+    witnessDigest: h('[{"type":"bigint","value":"-7"}]'),
+  });
   assert.match(receipt!.targets[1]!.diagnostics[0]!.message, /needs a bigint for x/);
   assert.ok(bundle!.files.has("witnesses.json"));
 });
@@ -533,7 +540,10 @@ test("a main proof that runs out of time replays, and is INCONCLUSIVE without a 
   const { output, exitCode, receipt } = await run({ ...s.options, runner: standIn(() => ({ outcome: "timeout" })) });
   assert.deepEqual([exitCode, output.status, output.reasonCode], [2, "INCONCLUSIVE", "TIMEOUT"]);
   const [target] = receipt!.targets;
-  assert.deepEqual(target!.replay, { status: "no_violation_found" });
+  // The container ran, so the receipt says which image, module and harness it ran (R-SEC-04).
+  const { executionIdentity, ...replay } = target!.replay!;
+  assert.deepEqual(replay, { status: "no_violation_found" });
+  assert.equal(executionIdentity!.harnessSha256, h(readFileSync(join(REPOSITORY, "src/evidence/harness.mjs"), "utf8")));
   assert.deepEqual([target!.backend!.exitCode, target!.backend!.observedMembers], [null, []]);
 });
 

@@ -5,10 +5,12 @@
   "additionalProperties": false,
   "required": ["schemaVersion", "obligations"],
   "properties": {
-    "schemaVersion": { "const": 1 },
+    "schemaVersion": { "const": 2 },
     "obligations": { "type": "array", "items": { "$ref": "#/definitions/obligation" } }
   },
   "definitions": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "absent": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } },
     "path": {
       "type": "string",
       "pattern": "^(?![\\s\\S]*(^|/)\\.{0,2}(/|$))[^\\u0000\\n]*$"
@@ -76,65 +78,32 @@
     "obligation": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "id",
-        "kind",
-        "sourceSpan",
-        "viperSpan",
-        "state"
-      ],
+      "required": ["id", "kind", "sourceSpan", "silverSpan", "state", "origin", "sourceSha256"],
       "properties": {
-        "id": {
-          "type": "string"
-        },
-        "kind": {
-          "enum": [
-            "postcondition",
-            "source_division",
-            "contract_division"
-          ]
-        },
-        "clauseId": {
-          "type": "string"
-        },
-        "sourceSpan": {
-          "$ref": "#/definitions/sourcePosition"
-        },
-        "viperSpan": {
-          "$ref": "#/definitions/viperPosition"
-        },
-        "state": {
-          "enum": [
-            "PROVED",
-            "REJECTED",
-            "UNKNOWN",
-            "NOT_RUN"
-          ]
-        }
+        "id": { "type": "string" },
+        "kind": { "enum": ["postcondition", "source_division", "contract_division"] },
+        "clauseId": { "type": "string" },
+        "sourceSpan": { "$ref": "#/definitions/sourcePosition" },
+        "silverSpan": { "$ref": "#/definitions/viperPosition" },
+        "state": { "enum": ["PROVED", "REJECTED", "UNKNOWN", "NOT_RUN", "UNSUPPORTED"] },
+        "diagnostic": { "type": "string", "minLength": 1 },
+        "origin": { "enum": ["source", "contract"] },
+        "sourceSha256": { "$ref": "#/definitions/sha256" },
+        "nodeId": { "type": "string", "minLength": 1 },
+        "absent": { "$ref": "#/definitions/absent" }
       },
-      "if": {
-        "type": "object",
-        "properties": {
-          "kind": {
-            "const": "source_division"
-          }
+      "allOf": [
+        {
+          "if": { "type": "object", "properties": { "kind": { "const": "source_division" } } },
+          "then": { "type": "object", "properties": { "origin": { "const": "source" } }, "not": { "type": "object", "required": ["clauseId"] } },
+          "else": { "type": "object", "required": ["clauseId"], "properties": { "origin": { "const": "contract" } } }
+        },
+        {
+          "if": { "type": "object", "properties": { "state": { "enum": ["PROVED", "NOT_RUN"] } } },
+          "then": { "type": "object", "not": { "type": "object", "required": ["diagnostic"] } },
+          "else": { "type": "object", "required": ["diagnostic"] }
         }
-      },
-      "then": {
-        "type": "object",
-        "not": {
-          "type": "object",
-          "required": [
-            "clauseId"
-          ]
-        }
-      },
-      "else": {
-        "type": "object",
-        "required": [
-          "clauseId"
-        ]
-      }
+      ]
     }
   }
 }

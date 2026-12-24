@@ -9,6 +9,7 @@ import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/bac
 import { readBundle, type Bundle } from "../../src/evidence/bundle.ts";
 import type { TargetResult } from "../../src/evidence/receipt.ts";
 import { openProject } from "../../src/frontend/project.ts";
+import { witnessDigest } from "../../src/evidence/receipt.ts";
 import { loadSchema } from "../../src/json.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 import { differences, reproduce, resultOf, type Difference, type ReproduceOptions } from "../../src/reproduce.ts";
@@ -116,6 +117,11 @@ async function found(recorded: (bundle: Bundle) => void = () => {}, repeated: (b
 const target = (bundle: Bundle, index = 0) => bundle.receipt.targets[index]!;
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
 
+test("a confinement report that the repeated run does not make is a difference", async () => {
+  const claimed = (bundle: Bundle) => void (bundle.receipt.confinement = { mode: "confined", mechanism: "claimed" });
+  assert.deepEqual(await found(claimed), [item(null, "receipt")]);
+});
+
 test("a bundle and its copy have no difference", async () => {
   assert.deepEqual(await found(), []);
 });
@@ -127,7 +133,7 @@ test("what may differ is not a difference", async () => {
     receipt.requestId = "0f8fad5b-d9cb-469f-a165-70867728950e";
     receipt.options.timeoutMs = 5000;
     receipt.toolchain.containerEngine = { name: "docker", version: "1" };
-    bundle.files.set("toolchain.json", json({ schemaVersion: 1, ...receipt.toolchain }));
+    bundle.files.set("toolchain.json", json({ schemaVersion: 2, ...receipt.toolchain }));
     const backend = target(bundle).backend!;
     backend.elapsedMs = 999;
     backend.budget = 5;
@@ -186,7 +192,7 @@ test("each changed, added or missing file is a difference", async () => {
     [set("targets/0/precondition-log.txt", "log"), item(0, "receipt")],
     [set("contracts.json", "{}"), item(null, "receipt")],
     [set("witnesses.json", "{}"), item(null, "receipt")],
-    [set("toolchain.json", JSON.stringify({ schemaVersion: 1, viperTs: "9" })), item(null, "bundle")],
+    [set("toolchain.json", JSON.stringify({ schemaVersion: 2, frontend: "9" })), item(null, "bundle")],
     [drop("toolchain.json"), item(null, "bundle")],
     [(b) => { b.source.set("app/src/extra.ts", Buffer.from("")); }, item(null, "receipt")],
     [(b) => { b.links!.unreadFiles.push("app/x.js"); }, item(null, "receipt")],
@@ -198,7 +204,7 @@ test("each changed, added or missing file is a difference", async () => {
 const rejected = (bundle: Bundle, replay: TargetResult["replay"]) => {
   const of = target(bundle);
   of.obligations[0]!.state = "REJECTED";
-  bundle.files.set("targets/0/obligations.json", json({ schemaVersion: 1, obligations: of.obligations }));
+  bundle.files.set("targets/0/obligations.json", json({ schemaVersion: 2, obligations: of.obligations }));
   of.backend!.decision = "verification_failure";
   of.status = "NOT_PROVED";
   of.reasonCode = "OBLIGATION_REJECTED";
@@ -206,7 +212,7 @@ const rejected = (bundle: Bundle, replay: TargetResult["replay"]) => {
 };
 const violation: TargetResult["replay"] = {
   status: "violation_found", witness: [{ type: "bigint", value: "1" }], clauseId: "ensures[0]",
-  concreteOutcome: { returned: { type: "bigint", value: "1" } }, executionIdentity: { image: "i", moduleSha256: "0".repeat(64) },
+  concreteOutcome: { returned: { type: "bigint", value: "1" } }, executionIdentity: { image: "i", moduleSha256: "0".repeat(64), harnessSha256: "0".repeat(64) },
 };
 
 test("replay that ran in only one of the two runs is a replay difference", async () => {
@@ -238,7 +244,7 @@ test("a proof that ran out of time or memory in one run is a resource_limit diff
     of.reasonCode = decision === "timeout" ? "TIMEOUT" : "OUT_OF_MEMORY";
     of.backend!.decision = decision;
     of.obligations[0]!.state = "UNKNOWN";
-    bundle.files.set("targets/0/obligations.json", json({ schemaVersion: 1, obligations: of.obligations }));
+    bundle.files.set("targets/0/obligations.json", json({ schemaVersion: 2, obligations: of.obligations }));
     bundle.files.delete("targets/0/runner-result.json");
   };
   for (const [recorded, repeated] of [[limited("timeout"), undefined], [undefined, limited("out_of_memory")], [limited("timeout"), limited("out_of_memory")]]) {
@@ -294,11 +300,11 @@ test("an honest bundle whose proof ran out in both runs, in either way, has no f
   assert.deepEqual(await found(precondition("timeout"), precondition("out_of_memory")), []);
 });
 
-const IDENTITY = { image: `docker.io/library/node@sha256:${"0".repeat(64)}`, moduleSha256: "0".repeat(64) };
+const IDENTITY = { image: `docker.io/library/node@sha256:${"0".repeat(64)}`, moduleSha256: "0".repeat(64), harnessSha256: "0".repeat(64) };
 const input = (value: string) => [{ type: "bigint", value }];
 const ran = (value: string) => ({ input: input(value), returned: { type: "bigint", value }, violates: null });
 const stopped = (value: string) => ({ input: input(value), noResult: true, violates: null });
-const replayFile = (runs: object[], executionIdentity = IDENTITY) => json({ schemaVersion: 1, executionIdentity, runs });
+const replayFile = (runs: object[], executionIdentity = IDENTITY) => json({ schemaVersion: 2, executionIdentity, runs });
 const replayed = (replay: TargetResult["replay"], file?: Buffer) => (bundle: Bundle) => {
   rejected(bundle, replay);
   if (file) bundle.files.set("targets/0/replay.json", file);
@@ -321,7 +327,7 @@ test("replay.json is compared: its form, what ran, and what an input of both run
     assert.deepEqual(await found(replayed(NONE, good), replayed(NONE, file)), [item(0, "receipt")], String(file));
   await differs();
   await differs(json({}));
-  await differs(json({ schemaVersion: 1, executionIdentity: IDENTITY }));
+  await differs(json({ schemaVersion: 2, executionIdentity: IDENTITY }));
   await differs(replayFile([ran("1"), ran("2")], { ...IDENTITY, moduleSha256: "1".repeat(64) }));
   await differs(replayFile([{ ...ran("1"), returned: { type: "bigint", value: "5" } }]));
   // An input without a result cannot break a clause: the run would hide what it says.
@@ -500,7 +506,7 @@ test("verify tries the recorded witness first, and saves the recorded preconditi
   };
   const seven = [{ type: "bigint" as const, value: "7" }];
   const first = await run([{ witness: seven, precondition: true }], options.out);
-  assert.deepEqual(first.receipt.targets[0]!.nonVacuity, { method: "candidate", status: "witness_found", witness: seven, limitReached: false });
+  assert.deepEqual(first.receipt.targets[0]!.nonVacuity, { method: "candidate", status: "witness_found", witness: seven, limitReached: false, witnessDigest: witnessDigest(seven) });
   assert.deepEqual(ran, ["main"]);
   assert.match(first.files.get("targets/0/precondition.vpr")!.toString(), /assert false/);
 
@@ -654,6 +660,7 @@ test("a recorded witness longer than an input may be is not tried", { timeout: 6
   // 128 KiB, counted as the design counts the text of an input: the digits and 100 bytes for each value.
   const run = async (digits: number) => {
     receipt.targets[0].nonVacuity.witness = [{ type: "bigint", value: "9".repeat(digits) }];
+    receipt.targets[0].nonVacuity.witnessDigest = witnessDigest(receipt.targets[0].nonVacuity.witness);
     writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
     return (await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() })).output;
   };

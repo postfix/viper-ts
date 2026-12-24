@@ -47,7 +47,7 @@ export interface ReplayRequest {
 }
 
 export interface ReplayResult {
-  identity: { image: string; moduleSha256: string };
+  identity: { image: string; moduleSha256: string; harnessSha256: string };
   // One entry for each input, null where no valid line arrived.
   outcomes: (Outcome | null)[];
   // Not null when the run did not go as it should. The outcomes still count.
@@ -122,7 +122,8 @@ function containerArguments(engine: ContainerEngine, image: string, folder: stri
   ];
 }
 
-function writeWorkFolder(folder: string, module: Uint8Array): void {
+// Returns the hash of the harness that the container gets (R-SEC-04).
+function writeWorkFolder(folder: string, module: Uint8Array): string {
   // --mount takes a comma-separated list.
   if (folder.includes(",")) throw new Error("The work folder has a comma in its path: set TMPDIR to a folder without one");
   copyFileSync(new URL("harness.mjs", import.meta.url), join(folder, "harness.mjs"));
@@ -131,6 +132,7 @@ function writeWorkFolder(folder: string, module: Uint8Array): void {
   // The user in the container is not the owner. chmod, because the umask limits new files.
   chmodSync(folder, 0o755);
   for (const file of ["harness.mjs", "module.mjs", "package.json"]) chmodSync(join(folder, file), 0o644);
+  return sha256(readFileSync(join(folder, "harness.mjs")));
 }
 
 // The output comes from a process that ran project code: only complete lines
@@ -160,7 +162,7 @@ function readLines(stdout: Buffer, count: number): { outcomes: (Outcome | null)[
 
 export async function replayInContainer(engine: ContainerEngine, image: string, request: ReplayRequest): Promise<ReplayResult> {
   const { folder, module, inputs, timeoutMs = TIME_LIMIT_MS, engineTimeoutMs = ENGINE_LIMIT_MS } = request;
-  writeWorkFolder(folder, module);
+  const harnessSha256 = writeWorkFolder(folder, module);
   const name = `viper-ts-${randomUUID()}`;
   const stdin = Buffer.from(JSON.stringify({ schemaVersion: 1, export: request.export, inputs }));
   const seconds = Math.ceil(timeoutMs / 1000) + EXTRA_SECONDS;
@@ -193,7 +195,7 @@ export async function replayInContainer(engine: ContainerEngine, image: string, 
     : !valid ? "invalid_output"
     : outcomes.includes(null) ? "incomplete"
     : null;
-  return { identity: { image, moduleSha256: sha256(module) }, outcomes, failure };
+  return { identity: { image, moduleSha256: sha256(module), harnessSha256 }, outcomes, failure };
 }
 
 // The image and harness checks, as checkEnv() in toolchain.ts calls them.

@@ -52,6 +52,8 @@ export interface HostConfig {
   z3Path: string;
   containerPath?: string;
   containerEngine?: "podman" | "docker";
+  // Approved roots outside the project (R-SEC-02). The schema allows none yet.
+  externalRoots?: string[];
 }
 
 const MAX_BYTES = 1 << 20;
@@ -456,11 +458,13 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
 }
 
 export interface ToolchainUsed {
-  schemaVersion: 1;
-  viperTs: string;
-  typescript?: Pin;
+  schemaVersion: 2;
+  // §8 of the spec: the frontend is Viper-TS, and one TypeScript package both parses and compiles.
+  frontend: string;
+  parser?: Pin;
+  compiler?: Pin;
   node?: Pin;
-  java?: Pin;
+  jvm?: Pin;
   runner?: Pin;
   z3?: Pin;
   silicon?: string;
@@ -479,9 +483,11 @@ export function toolchainUsed(reached: {
 }): ToolchainUsed {
   const { lock, tools = [], engine, semanticsDigest } = reached;
   const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  const used: ToolchainUsed = { schemaVersion: 1, viperTs: version };
+  const used: ToolchainUsed = { schemaVersion: 2, frontend: version };
+  const fields = { typescript: ["parser", "compiler"], node: ["node"], java: ["jvm"], runner: ["runner"], z3: ["z3"] } as const;
   for (const tool of tools) {
-    if (tool.state === "ok") used[tool.name] = { version: tool.version!, sha256: tool.sha256! };
+    if (tool.state !== "ok") continue;
+    for (const field of fields[tool.name]) used[field] = { version: tool.version!, sha256: tool.sha256! };
   }
   if (lock) Object.assign(used, lock.sources, { replayImage: lock.replayImage });
   if (engine) used.containerEngine = { name: engine.name, version: engine.version };

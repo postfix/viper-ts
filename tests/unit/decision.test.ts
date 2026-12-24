@@ -1,22 +1,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { fileListDigest } from "../../src/hash.ts";
+import { fileListDigest, sha256 } from "../../src/hash.ts";
 import type { RunnerError, RunnerRun, Outcome } from "../../src/backend/runner.ts";
-import { validateReceipt, type NonVacuity, type ReasonCode, type Receipt, type Replay, type Status } from "../../src/evidence/receipt.ts";
+import { assumptionsOf, explained, obligationsFile, validateReceipt, type NonVacuity, type ReasonCode, type Receipt, type Replay, type Status } from "../../src/evidence/receipt.ts";
 import { decide, readMainProof, readPrecondition, runDecision, statusOf, type Facts, type UnjudgedObligation } from "../../src/decision.ts";
 
 const MEMBERS = ["js_bigint_div", "m_f"];
 const SPAN = { file: "src/f.ts", startByte: 0, endByte: 5, startUtf16: 0, endUtf16: 5 };
-const viper = (line: number) => ({ startLine: line, startColumn: 3, endLine: line, endColumn: 9 });
+const silver = (line: number) => ({ startLine: line, startColumn: 3, endLine: line, endColumn: 9 });
 const POST: UnjudgedObligation = {
   id: "postcondition:0", kind: "postcondition", clauseId: "ensures[0]",
-  sourceSpan: { ...SPAN, file: "contracts.json" }, viperSpan: viper(2),
+  sourceSpan: { ...SPAN, file: "contracts.json" }, silverSpan: silver(2), origin: "contract", sourceSha256: "a".repeat(64),
 };
-const SRC: UnjudgedObligation = { id: "source_division:0", kind: "source_division", sourceSpan: SPAN, viperSpan: viper(5) };
+const SRC: UnjudgedObligation = {
+  id: "source_division:0", kind: "source_division", sourceSpan: SPAN, silverSpan: silver(5), origin: "source", sourceSha256: "a".repeat(64),
+};
 const CLAUSE: UnjudgedObligation = {
   id: "contract_division:0", kind: "contract_division", clauseId: "ensures[0]",
-  sourceSpan: { ...SPAN, file: "contracts.json" }, viperSpan: viper(3),
+  sourceSpan: { ...SPAN, file: "contracts.json" }, silverSpan: silver(3), origin: "contract", sourceSha256: "a".repeat(64),
 };
 
 function error(kind: string, line: number, extra: Partial<RunnerError> = {}): RunnerError {
@@ -44,7 +46,7 @@ const unknown: NonVacuity = { method: "none", status: "unknown", limitReached: t
 const unsettled = (): Partial<Facts> => ({ nonVacuity: unknown, precondition: pre("verification_failure", [error("assert.failed", 7)]) });
 const impossible: NonVacuity = { method: "silicon", status: "impossible", limitReached: false };
 
-const identity = { image: `docker.io/library/node@sha256:${"a".repeat(64)}`, moduleSha256: "b".repeat(64) };
+const identity = { image: `docker.io/library/node@sha256:${"a".repeat(64)}`, moduleSha256: "b".repeat(64), harnessSha256: "c".repeat(64) };
 const broke: Replay = {
   status: "violation_found", witness: [{ type: "bigint", value: "0" }],
   concreteOutcome: { returned: { type: "bigint", value: "0" } }, clauseId: "ensures[0]", executionIdentity: identity,
@@ -352,14 +354,14 @@ test("every decision can be written to a receipt", () => {
     const given = facts(extra);
     const { status, reasonCode, obligations, diagnostics } = decide(given);
     const receipt: Receipt = {
-      schemaVersion: 1, requestId: "00000000-0000-4000-8000-000000000000", status, reasonCode, diagnostics: [], scope: "targets",
+      schemaVersion: 2, requestId: "00000000-0000-4000-8000-000000000000", status, reasonCode, diagnostics: [], scope: "targets",
       inputs: {
         snapshotDigest: fileListDigest([{ path: "src/f.ts", sha256: sha }, { path: "tsconfig.json", sha256: sha }]),
-        contractDigest: sha, effectiveConfigDigest: sha, dependencyDigests: [], projectPath: ".", projectFile: "tsconfig.json",
+        contractDigest: sha, effectiveConfigDigest: sha, dependencyDigests: [], projectPath: ".", projectFile: "tsconfig.json", externalRoots: [],
       },
       options: { timeoutMs: 60_000 },
       toolchain: {
-        viperTs: "0.1.0", typescript: tool, node: tool, java: tool, runner: tool, z3: tool, silicon: commit, silver: commit,
+        frontend: "0.1.0", parser: tool, compiler: tool, node: tool, jvm: tool, runner: tool, z3: tool, silicon: commit, silver: commit,
         replayImage: identity.image, semanticsDigest: sha,
       },
       artifacts,
@@ -368,7 +370,7 @@ test("every decision can be written to a receipt", () => {
         status, reasonCode, diagnostics, obligations,
         claim: {
           kind: "functional", profile: "m2", features: given.rules, inputDomain: [{ name: "x", type: "bigint" }],
-          assumptions: ["typed-callers", "termination-not-proved", "resource-limits-not-modeled", "trusted-tools"],
+          assumptions: assumptionsOf("src/f.ts", [{ name: "x", type: "bigint" }], []), conditionalOn: "external-callers",
           preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: [],
         },
         nonVacuity: given.nonVacuity,
@@ -382,7 +384,10 @@ test("every decision can be written to a receipt", () => {
         }),
       }],
     };
-    assert.equal(validateReceipt(receipt), null, `case ${i} ${status} ${reasonCode}`);
+    for (const listed of receipt.artifacts) {
+      if (listed.relativePath === "targets/0/obligations.json") listed.sha256 = sha256(obligationsFile(obligations));
+    }
+    assert.equal(validateReceipt(explained(receipt)), null, `case ${i} ${status} ${reasonCode}`);
     reached.add(reasonCode);
   }
   // Every reason that decide() gives.
@@ -404,7 +409,7 @@ test("an error must have the whole position of an obligation", () => {
   const twice = [POST, { ...POST, id: "postcondition:1", clauseId: "ensures[1]" }];
   assert.deepEqual(states(readMainProof(off({}), twice)), ["REJECTED", "REJECTED"]);
   // Two divisions on one line.
-  const beside = { ...SRC, id: "source_division:1", viperSpan: { startLine: 5, startColumn: 12, endLine: 5, endColumn: 20 } };
+  const beside = { ...SRC, id: "source_division:1", silverSpan: { startLine: 5, startColumn: 12, endLine: 5, endColumn: 20 } };
   const got = readMainProof(main("verification_failure", [error("application.precondition", 5)]), [SRC, beside]);
   assert.deepEqual(states(got), ["REJECTED", "UNKNOWN"]);
 });

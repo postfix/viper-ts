@@ -722,6 +722,7 @@ test("record: the files read, their digests, and the options with paths relative
   const name = (path: string) => join(projectPath, path);
   assert.equal(inputs.projectPath, projectPath);
   assert.equal(inputs.projectFile, "tsconfig.build.json");
+  assert.deepEqual(inputs.externalRoots, []);
   // Written out by hand: sorted keys, no spaces, no absolute path.
   const effective = `{"configFilePath":"${name("tsconfig.build.json")}","outDir":"${name("out")}",`
     + `"paths":{"@m/*":["./lib/*"]},"pathsBasePath":"${projectPath}"}`;

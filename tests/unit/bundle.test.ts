@@ -1,3 +1,4 @@
+import { explained } from "../../src/evidence/receipt.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -23,15 +24,15 @@ const saved = (path: string, text: string) => ({ path, bytes: Buffer.from(text),
 // A run that stopped with a type error: no target ran, and the files read so far are saved.
 function contents(): BundleContents {
   return {
-    receipt: {
-      schemaVersion: 1, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+    receipt: explained({
+      schemaVersion: 2, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
       status: "INPUT_ERROR", reasonCode: "TYPE_ERROR", diagnostics: [], scope: "run",
-      inputs: {}, options: { timeoutMs: 60000 }, toolchain: { viperTs: "0.1.0" },
+      inputs: {}, options: { timeoutMs: 60000 }, toolchain: { frontend: "0.1.0" },
       targets: [{
         target: { relativePath: "src/abs.ts", symbol: "abs" },
         status: "INPUT_ERROR", reasonCode: "TYPE_ERROR", diagnostics: [], obligations: [],
       }],
-    },
+    }),
     files: [
       { path: "contracts.json", bytes: Buffer.from("{ not even JSON") },
       { path: "targets/0/program.vpr", bytes: Buffer.from("method m()\n") },
@@ -288,6 +289,7 @@ test("writeBundle compares what the snapshot says with the files and the receipt
   }
   const input = contents();
   input.receipt.inputs = { projectPath: ".", snapshotDigest: fileListDigest(input.source!.files) };
+  input.receipt = explained(input.receipt);
   await writeBundle(join(folder(), "run"), input);
 });
 
@@ -334,6 +336,7 @@ test("a run of any reason that can follow the reading of sources has a bundle wi
     Object.assign(input.receipt, { status, reasonCode });
     Object.assign(input.receipt.targets[0]!, { status, reasonCode });
     delete input.source;
+    input.receipt = explained(input.receipt);
     await writeBundle(out, input);
     assert.deepEqual(listing(out).filter((path) => /^(source|links)/.test(path)), [], reasonCode);
     assert.equal((await readBundle(out)).source.size, 0);
