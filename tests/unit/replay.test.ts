@@ -4,9 +4,9 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { decide } from "../../src/decision.ts";
-import { probeReplay, type Outcome, type ReplayRequest, type ReplayResult } from "../../src/evidence/container.ts";
+import { probeReplay, replayInContainer, type Outcome, type ReplayRequest, type ReplayResult } from "../../src/evidence/container.ts";
 import { eligibility, replayTarget, type ReplayOptions } from "../../src/evidence/replay.ts";
 import { openProject, type ProjectTarget } from "../../src/frontend/project.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -284,6 +284,25 @@ test("a violation wins over a failure, and a failure over no violation", LIMIT, 
   assert.deepEqual(broken.replay, { status: "failed" });
   assert.match(broken.problem!, /no such program/);
   assert.equal(broken.record, undefined);
+});
+
+// R-SEC-04: a container that ran is identified, also when it printed no line.
+test("a program past its limit without a line keeps its identity and replay.json", LIMIT, async (t) => {
+  const state = mkdtempSync(join(tmpdir(), "viper-ts-stand-in-"));
+  t.after(() => rmSync(state, { recursive: true, force: true }));
+  // A removal ends the client, as it does with a real container.
+  writeFileSync(join(state, "rm-kills"), "");
+  const path = fileURLToPath(new URL("../replay/fixtures/engine.sh", import.meta.url));
+  const engine = { name: "podman" as const, version: "stand-in", path, env: { STATE: state } };
+  const got = await replay({
+    folder: mkdtempSync(join(state, "work-")),
+    run: (request) => replayInContainer(engine, identity.image, { ...request, timeoutMs: 500 }),
+  });
+  assert.equal(got.replay.status, "failed");
+  assert.match(got.problem!, /timeout/);
+  assert.equal(valid(got.record), null);
+  assert.deepEqual(got.replay.executionIdentity, got.record!.executionIdentity);
+  assert.ok(got.record!.runs.length > 0 && got.record!.runs.every((one) => one.noResult));
 });
 
 test("decide() accepts the violation", LIMIT, async () => {

@@ -51,7 +51,7 @@ export class BundleError extends Error {
 
 // Design limits "JSON files read from a bundle", which no other file of a run exceeds either,
 // and "All files of a bundle together".
-const MAX_FILE_BYTES = 64 * 1024 * 1024;
+export const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 const SUFFIX = ".saved";
 // Design limits "Paths in a bundle", because each parent folder of each path is kept in memory.

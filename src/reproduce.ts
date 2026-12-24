@@ -6,12 +6,12 @@ import { setImmediate as turn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
-import { BundleError, readBundle, type Bundle } from "./evidence/bundle.ts";
+import { BundleError, MAX_FILE_BYTES, readBundle, type Bundle } from "./evidence/bundle.ts";
 import { isTooLarge } from "./evidence/witness.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import type { Backend, Diagnostic, ReasonCode, TargetResult, Toolchain, Value } from "./evidence/receipt.ts";
 import { statusOf } from "./decision.ts";
-import { loadSchema } from "./json.ts";
+import { loadSchema, parseProjectJson } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
 import { removeFolderOrName } from "./terminal.ts";
 import {
@@ -108,10 +108,20 @@ const sameResult = (a: Buffer, b: Buffer) => {
 
 interface ReplayFile { executionIdentity: unknown; runs: { input: unknown; noResult?: true }[] }
 
+// Read as strictly as the receipt: a key written twice would hide text that nobody checks.
+const readReplay = async (bytes: Buffer | undefined): Promise<ReplayFile | undefined> => {
+  if (bytes === undefined) return undefined;
+  try {
+    return await parseProjectJson<ReplayFile>(bytes, { maxBytes: MAX_FILE_BYTES, validate: checkReplay });
+  } catch {
+    return undefined;
+  }
+};
+
 // The inputs can differ by Silicon's suggestions. An input that both runs have did the same in both, unless one
 // run stopped before its result.
-function sameRuns(a: Buffer, b: Buffer): boolean {
-  const [first, second] = [read<ReplayFile>(a, checkReplay), read<ReplayFile>(b, checkReplay)];
+async function sameRuns(a: Buffer, b: Buffer): Promise<boolean> {
+  const [first, second] = [await readReplay(a), await readReplay(b)];
   if (!first || !second || !isDeepStrictEqual(first.executionIdentity, second.executionIdentity)) return false;
   const runs = new Map(second.runs.map((run) => [JSON.stringify(run.input), run]));
   return first.runs.every((run) => {
@@ -121,7 +131,7 @@ function sameRuns(a: Buffer, b: Buffer): boolean {
 }
 
 // The files of one target, against each other and against the repeated run's receipt.
-function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[] {
+async function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Promise<Item[]> {
   const a = recorded.receipt.targets[index]!;
   const b = repeated.receipt.targets[index]!;
   const found = new Set<Item>();
@@ -142,7 +152,9 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
   // The recorded identity of the execution is that of replay.json (R-SEC-04). Also a replay that did not finish
   // has one, and the comparison of replay below does not look at it then.
   const identity = a.replay?.executionIdentity;
-  differ("bundle", !isDeepStrictEqual(identity, read<ReplayFile>(old("replay.json"), checkReplay)?.executionIdentity));
+  const saved = await readReplay(old("replay.json"));
+  // A file without the schema's form is not the same as no file.
+  differ("bundle", (saved === undefined) !== (old("replay.json") === undefined) || !isDeepStrictEqual(identity, saved?.executionIdentity));
   differ("receipt", identity !== undefined && b.replay?.executionIdentity !== undefined &&
     !isDeepStrictEqual(identity, b.replay.executionIdentity));
   differ("replay", replay && !limit);
@@ -181,7 +193,7 @@ function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Item[
     const [first, second] = [old("replay.json"), now("replay.json")];
     // A replay that did not finish can have stopped before it saved anything.
     const unfinished = lacking(a.replay?.status) && lacking(b.replay?.status);
-    differ("receipt", (!unfinished && !bothHave("replay.json")) || (first !== undefined && second !== undefined && !sameRuns(first, second)));
+    differ("receipt", (!unfinished && !bothHave("replay.json")) || (first !== undefined && second !== undefined && !(await sameRuns(first, second))));
   }
 
   differ("receipt", !bothHave("log.txt") || (!ranOut && !bothHave("runner-result.json")));
@@ -227,7 +239,7 @@ export async function differences(recorded: Bundle, repeated: Bundle): Promise<D
   for (let index = 0; index < Math.min(a.targets.length, b.targets.length); index++) {
     // A signal is handled from the event loop, so each target waits for one turn of it.
     await turn();
-    for (const item of compareTarget(index, recorded, repeated)) found.push({ target: index, item });
+    for (const item of await compareTarget(index, recorded, repeated)) found.push({ target: index, item });
   }
   return found;
 }

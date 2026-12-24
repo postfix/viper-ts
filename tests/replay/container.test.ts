@@ -338,9 +338,10 @@ process.exit(spawnSync(${JSON.stringify(engine.path)}, args, { stdio: "inherit" 
   });
 
   slow("a replay does not download a missing image", async () => {
-    const { outcomes, failure } = await replay("calls", "abs", [[int(1)]], {}, noImage);
+    const { outcomes, failure, started } = await replay("calls", "abs", [[int(1)]], {}, noImage);
     assert.deepEqual(outcomes, [null]);
     assert.equal(failure, "exit");
+    assert.equal(started, false);
   });
 
   test("Podman's own limit does not take the time of a late start from the program", { timeout: 900_000 }, async (t) => {
@@ -597,21 +598,31 @@ test("stand-in: the time to start the container is not taken from the program", 
 
 test("stand-in: a program past its limit is removed by name while the client still waits", async () => {
   // The limit for the engine is the default one, so only the limit of the program can end this.
-  const { failure, log } = await standInReplay({ "rm-kills": "" }, undefined, { timeoutMs: 500 });
+  const { failure, log, started } = await standInReplay({ "rm-kills": "" }, undefined, { timeoutMs: 500 });
   assert.equal(failure, "timeout");
+  assert.equal(started, true);
   const [run, removal] = log();
   assert.equal(removal, `rm --force --time=0 ${run!.slice("run ".length)} client=running`);
 });
 
 test("stand-in: a container that never starts ends at the limit of the engine and is removed by name", async () => {
-  const started = performance.now();
+  const before = performance.now();
   const limits = { timeoutMs: 500, engineTimeoutMs: 10_000 };
-  const { outcomes, failure, log } = await standInReplay({ "never-starts": "", "rm-kills": "" }, undefined, limits);
-  assert.ok(performance.now() - started >= 10_500);
+  const { outcomes, failure, log, started } = await standInReplay({ "never-starts": "", "rm-kills": "" }, undefined, limits);
+  assert.ok(performance.now() - before >= 10_500);
+  assert.equal(started, false);
   assert.deepEqual(outcomes, [null]);
   assert.equal(failure, "timeout");
   const [run, ...removals] = log();
   assert.deepEqual(removals, [`rm --force --time=0 ${run!.slice("run ".length)} client=stopped`]);
+});
+
+// R-SEC-04: a container that ran is identified, also when it printed no line.
+test("stand-in: a container that was seen running has started, also without a line", async () => {
+  const { outcomes, failure, started } = await standInReplay({ "dies-when-seen": "" }, undefined, {});
+  assert.deepEqual(outcomes, [null]);
+  assert.equal(failure, "exit");
+  assert.equal(started, true);
 });
 
 test("stand-in: the probe gives a slow inspection of the image more than 30 seconds", async (t) => {

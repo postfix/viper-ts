@@ -4,6 +4,7 @@
 # $STATE/start-delay: seconds that pass before the container of a run starts.
 # $STATE/never-starts: the container of a run does not start.
 # $STATE/rm-kills: a removal also ends the client, as it does with a real container.
+# $STATE/dies-when-seen: the client fails without output after it was said that the container runs.
 case $1 in
   image)
     # As when the program is killed before it has an answer.
@@ -12,7 +13,7 @@ case $1 in
     if [[ -f $STATE/slow-inspect ]]; then until [[ -f $STATE/go ]]; do sleep 0.05; done; fi
     ;;
   inspect)
-    if [[ -f $STATE/started ]]; then echo running; else echo created; fi
+    if [[ -f $STATE/started ]]; then echo running; echo $$ > "$STATE/asked"; else echo created; fi
     ;;
   run)
     printf '%s\n' "$@" > "$STATE/arguments"
@@ -20,6 +21,13 @@ case $1 in
     # "running" is reported from the file "started" on, so for a run that never ends it is
     # written last: a removal that follows finds the client and the line of the run.
     start() { if [[ ! -f $STATE/never-starts ]]; then : > "$STATE/started"; fi; }
+    if [[ -f $STATE/dies-when-seen ]]; then
+      start
+      # Until the answer "running" has ended, and then long enough for the caller to take it.
+      until [[ -s $STATE/asked ]] && ! kill -0 "$(cat "$STATE/asked")" 2>/dev/null; do sleep 0.05; done
+      sleep 5
+      exit 1
+    fi
     if [[ -f $STATE/output ]]; then
       start
       cat > /dev/null
