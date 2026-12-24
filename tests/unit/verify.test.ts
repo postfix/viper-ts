@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -1080,4 +1080,67 @@ export function effect(a: Cell): bigint { return a.value; }
   assert.equal(text(literal!), "{ value: x }");
   assert.equal(effect!.message, "effects[0]: the type of a has no field more");
   assert.equal(effect!.span!.file, "contracts.json");
+});
+
+// Records, from the source to the receipt, with the stand-in for Silicon.
+const CELLS = "interface Cell { value: bigint }\nexport function f(a: Cell, b: Cell): bigint {\n  a.value = a.value + 1n;\n  return b.value;\n}\n";
+const UPDATE: Target = {
+  symbol: "f",
+  ensures: ["a === b ? result === old(b.value) + 1n : result === old(b.value)"],
+  effects: [{ root: "a", field: "value", mode: "write" }, { root: "b", field: "value", mode: "read" }],
+};
+
+test("a record target has its effects, objects and assumptions in the claim, and PROVED needs them all", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/abs.ts": CELLS }, targets: [UPDATE] });
+  const { exitCode, output, receipt, bundle } = await run(s.options);
+  // PROVED also says that the facts of the decision had the effects: its obligations would not fit none.
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [0, "PROVED", null], JSON.stringify(receipt?.targets[0]));
+  const { claim, obligations } = receipt!.targets[0]!;
+  assert.deepEqual(claim!.effects, [
+    { id: "effects[0]", root: "a", field: "value", mode: "write" },
+    { id: "effects[1]", root: "b", field: "value", mode: "read" },
+  ]);
+  const fields = [{ name: "value", type: "bigint" }];
+  assert.deepEqual(claim!.inputDomain, [{ name: "a", type: "record", fields }, { name: "b", type: "record", fields }]);
+  for (const feature of ["heap.record", "read-field", "write-field", "scalar.bigint"]) assert.ok(claim!.features.includes(feature), feature);
+  // The texts of the M3 design, "Assumptions".
+  const object = (name: string) =>
+    `${name} is an ordinary object: not null, an array, a function, a proxy or another exotic object. It may be the same object as another parameter`;
+  const property = (name: string) => `${name}.value is an own data property that holds a value of type bigint, not a getter and not inherited`;
+  const texts = new Map(claim!.assumptions.map(({ id, text }) => [id, text]));
+  assert.deepEqual(
+    ["domain[0]", "domain[0].value", "domain[0].value.writable", "domain[1]", "domain[1].value", "domain[1].value.writable", "no-interference"]
+      .map((id) => texts.get(id)),
+    [object("a"), property("a"), "a.value is writable", object("b"), property("b"), undefined,
+      "no other code changes the records, their property descriptors or their prototypes during the call"],
+  );
+  assert.equal(claim!.assumptions.at(-1)!.id, "no-interference");
+  assert.match(texts.get("typed-callers")!, /a value that inputDomain describes/);
+  assert.deepEqual(obligations.map((o) => [o.kind, o.clauseId ?? null]), [
+    ["postcondition", "ensures[0]"], ["frame", "effects[1]"], ["permission_return", "effects[0]"], ["permission_return", "effects[1]"],
+    ["read_effect", null], ["read_effect", null], ["write_effect", null],
+  ]);
+  assert.match(bundle!.files.get("targets/0/program.vpr")!.toString(), /^field f0_value: Int$/m);
+});
+
+// A copy of the program that loses an obligation of one access: its own emitter is not the only witness that
+// each access of the body is checked.
+test("an access whose obligation is missing from the emitted ones ends as TOOL_ERROR", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/abs.ts": CELLS }, targets: [UPDATE] });
+  const program = s.at("program");
+  for (const path of ["src", "schemas", "semantics", "toolchain.lock.json", "package.json"]) {
+    cpSync(join(REPOSITORY, path), join(program, path), { recursive: true });
+  }
+  symlinkSync(join(REPOSITORY, "node_modules"), join(program, "node_modules"));
+  const analysis = join(program, "src/analysis.ts");
+  const emitted = "program.obligations.map(";
+  const source = readFileSync(analysis, "utf8");
+  assert.ok(source.includes(emitted));
+  writeFileSync(analysis, source.replace(emitted,
+    'program.obligations.filter((one, i, all) => i !== all.findLastIndex((other) => other.kind === "read_effect")).map('));
+  const copy: { verify: typeof verify } = await import(join(program, "src/verify.ts"));
+  const { output, exitCode } = await copy.verify(s.options);
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [3, "TOOL_ERROR", "RESULT_INCONSISTENT"], JSON.stringify(output));
+  const { receipt } = await readBundle(s.options.out);
+  assert.match(receipt.targets[0]!.diagnostics[0]!.message, /one for each field read and field write of the body/);
 });
