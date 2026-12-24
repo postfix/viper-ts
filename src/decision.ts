@@ -1,11 +1,17 @@
 // The status of a target (design "How a status is chosen"). The last guard against a false PROVED:
 // PROVED needs every part to be there and to agree with the others; anything else is a tool failure.
+import { isDeepStrictEqual } from "node:util";
 import type { Outcome, RunnerError, RunnerRun } from "./backend/runner.ts";
 import { isDivisionByZero } from "./evaluate.ts";
-import { exitCode, explainObligation, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type Status } from "./evidence/receipt.ts";
+import type { FileInput } from "./evidence/input.ts";
+import {
+  effectObligationsFit, exitCode, explainObligation, sharedPosition,
+  type Claim, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type Status,
+} from "./evidence/receipt.ts";
 import { judgeProof, preconditionErrors } from "./silver/obligations.ts";
 import { withoutFolders } from "./terminal.ts";
-import { VALUE_TYPES } from "./values.ts";
+import { stableStringify } from "./json.ts";
+import { VALUE_TYPES, type Value, type ValueType } from "./values.ts";
 
 const STATUSES: Record<ReasonCode, Status> = {
   RUNTIME_ERROR: "VIOLATION", POSTCONDITION_VIOLATED: "VIOLATION",
@@ -21,6 +27,13 @@ const STATUSES: Record<ReasonCode, Status> = {
   TOOL_MISSING: "TOOL_ERROR", TOOL_HASH_MISMATCH: "TOOL_ERROR", COMPILER_FAILED: "TOOL_ERROR", INTERNAL_ERROR: "TOOL_ERROR",
   RUNNER_FAILED: "TOOL_ERROR", RESULT_INCONSISTENT: "TOOL_ERROR", EVIDENCE_WRITE_FAILED: "TOOL_ERROR",
   CONFINEMENT_FAILED: "TOOL_ERROR",
+};
+
+// One of the two forms that a file holds an input in. What is in it is checked by validateReceipt.
+const isInput = (witness: FileInput | undefined) => {
+  if (Array.isArray(witness)) return true;
+  const { arguments: values, objects } = Object(witness) as Partial<Record<"arguments" | "objects", unknown>>;
+  return Array.isArray(values) && Array.isArray(objects);
 };
 
 export interface Outcomes { status: Status; reasonCode: ReasonCode | null }
@@ -122,12 +135,21 @@ export function readMainProof(program: ProgramRun, obligations: readonly Unjudge
   };
 }
 
+// A field read or write of the body. It has one obligation of this kind, at this place in the source.
+export type BodyAccess = Pick<Obligation, "kind" | "sourceSpan">;
+const sorted = (accesses: readonly BodyAccess[]) =>
+  accesses.map(({ kind, sourceSpan }) => stableStringify([kind, sourceSpan])).sort();
+
 export interface Facts {
   // The Viper method of the target.
   method: string;
   obligations: UnjudgedObligation[];
   // The IDs of the ensures clauses.
   postconditions: string[];
+  // Of the contract.
+  effects: Claim["effects"];
+  // Of the body, found apart from the program that makes the obligations.
+  accesses: readonly BodyAccess[];
   // The rules that the function and its clauses use, and the rules in semantics/rules.json.
   rules: string[];
   enabledRules: ReadonlySet<string>;
@@ -174,20 +196,26 @@ export function decide(facts: Facts): Decision {
   const { method, status, witness } = nonVacuity;
   const agrees = status === "unknown"
     ? method === "none" && (precondition?.kind === "not_shown" || precondition?.kind === "limit")
-    : status === "witness_found" && Array.isArray(witness) &&
+    : status === "witness_found" && isInput(witness) &&
       (method === "silicon" ? precondition?.kind === "not_shown" : (method === "user" || method === "candidate") && !precondition);
   if (!agrees) return disagree("The known input does not agree with the precondition run");
   const { run } = facts.main!;
 
   if (replay?.status === "violation_found") {
-    const { witness, concreteOutcome, clauseId, executionIdentity } = replay;
-    // Exactly one of the two, as the harness writes it.
-    const complete = main.replayDue && witness && executionIdentity && concreteOutcome && Object.keys(concreteOutcome).length === 1;
-    if (complete && "threw" in concreteOutcome && isDivisionByZero(concreteOutcome.threw) && clauseId === null) {
-      return end("RUNTIME_ERROR");
+    const { witness, concreteOutcome, clauseId, effect, executionIdentity } = replay;
+    // Exactly one of the two, as the harness writes it. A record target also has the final heap and the accesses.
+    const { heap, accesses, ...result } = concreteOutcome ?? {};
+    const complete = main.replayDue && witness && executionIdentity && Object.keys(result).length === 1;
+    if (complete && effect !== undefined) {
+      // Judged only after the result and every clause, so there is a returned value and no clause.
+      if ("returned" in result && VALUE_TYPES.includes((result.returned as Value | undefined)?.type as ValueType) &&
+        clauseId === null && heap && accesses?.some((access) => isDeepStrictEqual(access, effect))) return end("EFFECT_VIOLATED");
+    } else if (complete && "threw" in result) {
+      if (isDivisionByZero(result.threw as { name: string; message: string }) && clauseId === null) return end("RUNTIME_ERROR");
+    } else if (complete && "returned" in result && VALUE_TYPES.includes((result.returned as Value | undefined)?.type as ValueType) &&
+      facts.postconditions.includes(clauseId!)) {
+      return end("POSTCONDITION_VIOLATED");
     }
-    if (complete && "returned" in concreteOutcome && VALUE_TYPES.includes(concreteOutcome.returned?.type) &&
-      facts.postconditions.includes(clauseId!)) return end("POSTCONDITION_VIOLATED");
     return disagree("The replayed violation is incomplete or contradicts the proof");
   }
   const refused = obligations.filter((obligation) => obligation.state === "REJECTED");
@@ -204,6 +232,12 @@ export function decide(facts: Facts): Decision {
   if (JSON.stringify(postconditions.sort()) !== JSON.stringify([...facts.postconditions].sort())) {
     return disagree("The obligations are not one for each ensures clause");
   }
+  if (!effectObligationsFit(obligations, facts.effects)) return disagree("The obligations are not those of the effects");
+  const found = obligations.filter(({ kind }) => kind === "read_effect" || kind === "write_effect");
+  if (!isDeepStrictEqual(sorted(found), sorted(facts.accesses))) {
+    return disagree("The obligations are not one for each field read and field write of the body");
+  }
+  if (sharedPosition(obligations)) return disagree("Two obligations of one kind are at one place in the Viper program");
   // Every function has at least a `return`, so an empty list is a missing one.
   if (facts.rules.length === 0 || !facts.rules.every((rule) => facts.enabledRules.has(rule))) {
     return disagree("The program uses no rule, or one that is not enabled");

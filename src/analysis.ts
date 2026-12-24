@@ -3,7 +3,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
 import { runRunner } from "./backend/runner.ts";
-import { decide, readMainProof, statusOf, type Decision, type ProgramRun } from "./decision.ts";
+import { decide, readMainProof, statusOf, type BodyAccess, type Decision, type ProgramRun } from "./decision.ts";
 import {
   assumptionsOf, obligationsFile,
   type Claim, type Diagnostic, type ReasonCode, type Replay, type SourcePosition, type TargetResult,
@@ -18,6 +18,7 @@ import { readChecked } from "./frontend/snapshot.ts";
 import { checkEffects } from "./frontend/effects.ts";
 import { checkFunction } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
+import type { Expression, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
 import { emitPrecondition, emitProgram, modelParameters, type Program } from "./silver/emit.ts";
 import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
@@ -148,6 +149,34 @@ const spanned = (relativePath: string, symbol: string, sourceSha256: string, spa
 // other reasons say that there is no program or no image, which leaves replay unavailable.
 const BROKEN: ReadonlySet<ReplayReason> = new Set(["wrong_engine", "engine_not_supported", "test_run_failed", "not_confined"]);
 
+// The reads of an expression and the reads and writes of a body, each with the span that its obligation has.
+// Clauses, the copies of the entry state and the writes that fill a new object have none. Both switches name
+// every node and return a value, so a new node of the IR does not compile until it is named here.
+function readsOf(e: Expression): BodyAccess[] {
+  switch (e.kind) {
+    case "literal":
+    case "variable": return [];
+    case "unary": return readsOf(e.operand);
+    case "binary": return [e.left, e.right].flatMap(readsOf);
+    case "conditional": return [e.condition, e.whenTrue, e.whenFalse].flatMap(readsOf);
+    case "field": return [{ kind: "read_effect", sourceSpan: e.span }];
+    case "allocate": return e.fields.flatMap(({ value }) => readsOf(value));
+  }
+}
+
+function accessesOfStatement(s: Statement): BodyAccess[] {
+  switch (s.kind) {
+    case "assign":
+    case "return": return readsOf(s.value);
+    case "if": return [...readsOf(s.condition), ...accessesOf(s.thenBody), ...accessesOf(s.elseBody)];
+    case "write": return [...readsOf(s.value), { kind: "write_effect", sourceSpan: s.targetSpan }];
+  }
+}
+
+export function accessesOf(body: readonly Statement[]): BodyAccess[] {
+  return body.flatMap(accessesOfStatement);
+}
+
 async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler, contractDigest }: TargetRun): Promise<TargetResult> {
   const { file, symbol } = contract;
   let found: ProjectTarget;
@@ -205,17 +234,19 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     ? { ...obligation, origin: "source" as const, sourceSha256: found.sourceSha256 }
     : { ...obligation, origin: "contract" as const, sourceSha256: contractDigest }));
   const texts = (clauses: Clause[]) => clauses.map(({ id, text }) => ({ id, text }));
+  // The contract has them in this order, and each has passed checkEffects.
+  const claimEffects = contract.effects.map(({ root, field, mode }, i) => ({ id: `effects[${i}]`, root, field, mode }));
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
-    profile: "m2",
+    profile: "m3",
     // The rules and their capabilities.
     features: [...used, ...needs.capabilities].sort(),
     inputDomain: check.parameters,
-    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires)),
+    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects),
     conditionalOn: "external-callers",
     preconditions: texts(contract.requires),
     postconditions: texts(contract.ensures),
-    effects: [],
+    effects: claimEffects,
   };
 
   const folder = join(work, String(index));
@@ -248,7 +279,10 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const facts = {
     method,
     obligations,
+    // From the lowered body itself, before the temporaries and the program that makes the obligations.
+    accesses: accessesOf(ir.body),
     postconditions: contract.ensures.map(({ id }) => id),
+    effects: claimEffects,
     rules: used,
     enabledRules: new Set(enabledRules.map(({ id }) => id)),
     nonVacuity: search.nonVacuity,

@@ -264,11 +264,11 @@ async function checkRealPaths(links: Links["links"], files: Map<string, Buffer>)
 
 const checkResult = loadSchema("runner-result");
 
-interface Asked { file?: unknown; symbol?: unknown; requires?: unknown; ensures?: unknown }
+interface Asked { file?: unknown; symbol?: unknown; requires?: unknown; ensures?: unknown; effects?: unknown }
 
 // What the receipt says of a target must not contradict the other files. A receipt that judges targets judges
 // each one that contracts.json asks for, so that no obligation of a request is left out with its target. A
-// claim has the clauses of the request, and PROVED the success that the runner reported.
+// claim has the clauses and effects of the request, and PROVED the success that the runner reported.
 async function checkTargets({ scope, targets }: Receipt, files: Map<string, Buffer>): Promise<void> {
   const parse = <T>(bytes: Buffer, validate: (value: unknown) => string | null) =>
     parseProjectJson<T>(bytes, { maxBytes: MAX_FILE_BYTES, validate });
@@ -289,6 +289,11 @@ async function checkTargets({ scope, targets }: Receipt, files: Map<string, Buff
     if (!names(result, i) || !isDeepStrictEqual(asked[i]!.requires, texts(claim.preconditions)) ||
       !isDeepStrictEqual(asked[i]!.ensures, texts(claim.postconditions))) {
       throw new BundleError("bundle", `the clauses of targets/${i} are not those of contracts.json`);
+    }
+    // The claim has the three strings of each effect of the request, numbered in their order.
+    const effects = claim.effects.map(({ id: _, ...effect }) => effect);
+    if (!isDeepStrictEqual(asked[i]!.effects, effects)) {
+      throw new BundleError("bundle", `the effects of targets/${i} are not those of contracts.json`);
     }
     if (status !== "PROVED") continue;
     // The receipt check has shown that a PROVED target has this file.

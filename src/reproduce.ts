@@ -11,7 +11,7 @@ import { fromFile, isTooLarge, type FileInput } from "./evidence/input.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import type { Backend, Diagnostic, ReasonCode, TargetResult, Toolchain } from "./evidence/receipt.ts";
 import { statusOf } from "./decision.ts";
-import { loadSchema, parseProjectJson, type ParseOptions } from "./json.ts";
+import { loadSchema, parseProjectJson, stableStringify, type ParseOptions } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
 import { removeFolderOrName } from "./terminal.ts";
 import {
@@ -130,9 +130,10 @@ const readReplay = (bytes: Buffer | undefined) => readStrict<ReplayFile>(bytes, 
 async function sameRuns(a: Buffer, b: Buffer): Promise<boolean> {
   const [first, second] = [await readReplay(a), await readReplay(b)];
   if (!first || !second || !isDeepStrictEqual(first.executionIdentity, second.executionIdentity)) return false;
-  const runs = new Map(second.runs.map((run) => [JSON.stringify(run.input), run]));
+  // By the canonical JSON: in another order of its keys, an input would count as one that only one run has.
+  const runs = new Map(second.runs.map((run) => [stableStringify(run.input), run]));
   return first.runs.every((run) => {
-    const other = runs.get(JSON.stringify(run.input));
+    const other = runs.get(stableStringify(run.input));
     return other === undefined || run.noResult || other.noResult || isDeepStrictEqual(run, other);
   });
 }

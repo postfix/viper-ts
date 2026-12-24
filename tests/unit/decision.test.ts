@@ -5,6 +5,8 @@ import { fileListDigest, sha256 } from "../../src/hash.ts";
 import type { RunnerError, RunnerRun, Outcome } from "../../src/backend/runner.ts";
 import { assumptionsOf, explained, obligationsFile, validateReceipt, type NonVacuity, type ReasonCode, type Receipt, type Replay, type Status } from "../../src/evidence/receipt.ts";
 import { decide, readMainProof, readPrecondition, runDecision, statusOf, type Facts, type UnjudgedObligation } from "../../src/decision.ts";
+import type { Input } from "../../src/evidence/input.ts";
+import type { ObligationKind } from "../../src/evidence/receipt.ts";
 
 const MEMBERS = ["js_bigint_div", "m_f"];
 const SPAN = { file: "src/f.ts", startByte: 0, endByte: 5, startUtf16: 0, endUtf16: 5 };
@@ -56,7 +58,7 @@ const divided: Replay = { ...broke, concreteOutcome: { threw: { name: "RangeErro
 function facts(extra: Partial<Facts> = {}): Facts {
   return {
     method: "m_f", obligations: [POST, SRC], postconditions: ["ensures[0]"], rules: ["return"],
-    enabledRules: new Set(["return", "add"]), nonVacuity: known, main: main("success"), ...extra,
+    enabledRules: new Set(["return", "add"]), nonVacuity: known, main: main("success"), effects: [], accesses: [], ...extra,
   };
 }
 const is = (got: { status: Status; reasonCode: ReasonCode | null }, status: Status, reasonCode: ReasonCode | null) =>
@@ -349,9 +351,29 @@ test("every decision can be written to a receipt", () => {
       "precondition-log.txt"].map((name) => `targets/0/${name}`)];
   const artifacts = paths.map((relativePath): Receipt["artifacts"][number] =>
     ({ relativePath, sha256: sha, sizeBytes: 1, mediaType: relativePath.endsWith(".json") ? "application/json" : "text/plain" }));
+  // A record target: a has a write effect, b a read effect, and they are two objects.
+  const apart: Input = {
+    arguments: [{ type: "record", ref: "o0" }, { type: "record", ref: "o1" }],
+    objects: ["o0", "o1"].map((id) => ({ id, fields: { value: { type: "bigint", value: "0" } } })),
+  };
+  const domain = ["a", "b"].map((name) => ({ name, type: "record" as const, fields: [{ name: "value", type: "bigint" as const }] }));
+  const toSecond = { ...write, object: "o1" };
+  const record: Partial<Facts> = {
+    nonVacuity: { ...known, witness: apart }, obligations: Object.values(OWN), effects: [...EFFECTS], accesses: ACCESSES,
+  };
+  const unwritten = main("verification_failure", [rejecting(OWN.write)]);
+  cases.push(record, { ...record, main: unwritten, replay: due }, {
+    ...record, main: unwritten,
+    replay: {
+      ...undeclared, witness: apart, effect: toSecond,
+      concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: apart.objects, accesses: [toSecond] },
+    },
+  });
   const reached = new Set<ReasonCode | null>();
   for (const [i, extra] of cases.entries()) {
     const given = facts(extra);
+    const claimed = given.effects;
+    const inputDomain = claimed.length > 0 ? domain : [{ name: "x", type: "bigint" as const }];
     const { status, reasonCode, obligations, diagnostics } = decide(given);
     const receipt: Receipt = {
       schemaVersion: 2, requestId: "00000000-0000-4000-8000-000000000000", status, reasonCode, diagnostics: [], scope: "targets",
@@ -369,9 +391,9 @@ test("every decision can be written to a receipt", () => {
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: sha, utf16Span: { start: 0, end: 1 }, byteSpan: { start: 0, end: 1 } },
         status, reasonCode, diagnostics, obligations,
         claim: {
-          kind: "functional", profile: "m2", features: given.rules, inputDomain: [{ name: "x", type: "bigint" }],
-          assumptions: assumptionsOf("src/f.ts", [{ name: "x", type: "bigint" }], []), conditionalOn: "external-callers",
-          preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: [],
+          kind: "functional", profile: "m3", features: claimed.length > 0 ? ["read-field", "return", "write-field"] : given.rules, inputDomain,
+          assumptions: assumptionsOf("src/f.ts", inputDomain, [], claimed), conditionalOn: "external-callers",
+          preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: claimed,
         },
         nonVacuity: given.nonVacuity,
         ...(given.main && {
@@ -392,7 +414,7 @@ test("every decision can be written to a receipt", () => {
   }
   // Every reason that decide() gives.
   assert.deepEqual(reached, new Set<ReasonCode | null>([
-    null, "RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "TIMEOUT",
+    null, "RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "EFFECT_VIOLATED", "CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "TIMEOUT",
     "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN", "VACUOUS_CONTRACT", "RUNNER_FAILED", "RESULT_INCONSISTENT",
   ]));
 });
@@ -443,4 +465,156 @@ test("a success from a runner that did not end with exit code 0 is inconsistent"
   }
   // Exit code 3 takes nothing from a result that claims no proof.
   is(decide(facts({ main: ended(main("verification_failure", [rejected]), 3) })), "NOT_PROVED", "OBLIGATION_REJECTED");
+});
+
+// Records. The obligations, proofs and replay results are hand-made, in the shared types.
+const shared: Input = {
+  arguments: [{ type: "record", ref: "o0" }, { type: "record", ref: "o0" }],
+  objects: [{ id: "o0", fields: { value: { type: "bigint", value: "0" } } }],
+};
+const sharedKnown: NonVacuity = { ...known, witness: shared };
+
+test("a known input of a record target is the object form", () => {
+  is(decide(facts({ nonVacuity: sharedKnown })), "PROVED", null);
+  for (const witness of [{}, { arguments: [] }, { objects: [] }, { arguments: 0, objects: 0 }]) {
+    is(decide(facts({ nonVacuity: { ...known, witness: witness as never } })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  }
+});
+
+const write = { operation: "write", object: "o0", field: "value" } as const;
+const undeclared: Replay = {
+  status: "violation_found", witness: shared, clauseId: null, effect: write, executionIdentity: identity,
+  concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: shared.objects, accesses: [write] },
+};
+const recordFailed = (replay: Replay) =>
+  decide(facts({ nonVacuity: sharedKnown, main: main("verification_failure", [rejected]), replay }));
+
+test("row 3: an access that no effect allows is EFFECT_VIOLATED", () => {
+  is(recordFailed(undeclared), "VIOLATION", "EFFECT_VIOLATED");
+  is(decide(facts({ nonVacuity: sharedKnown, main: main("timeout"), replay: undeclared })), "VIOLATION", "EFFECT_VIOLATED");
+  // The other violations of a record target have the heap and the accesses beside the result.
+  const { effect: _, ...plain } = undeclared;
+  is(recordFailed({ ...plain, clauseId: "ensures[0]" }), "VIOLATION", "POSTCONDITION_VIOLATED");
+  const threw = { threw: { name: "RangeError", message: "Division by zero" }, heap: shared.objects, accesses: [write] };
+  is(recordFailed({ ...plain, concreteOutcome: threw }), "VIOLATION", "RUNTIME_ERROR");
+  for (const replay of [
+    { ...undeclared, clauseId: "ensures[0]" },
+    { ...undeclared, clauseId: undefined },
+    { ...undeclared, concreteOutcome: threw },
+    { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" } } },
+    { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, accesses: [write] } },
+    { ...undeclared, concreteOutcome: { returned: { type: "other" } as never, heap: shared.objects, accesses: [write] } },
+    { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, heap: shared.objects, accesses: [] } },
+    { ...undeclared, effect: { ...write, operation: "read" as const } },
+  ]) {
+    is(recordFailed(replay), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  }
+  is(decide(facts({ nonVacuity: sharedKnown, replay: undeclared })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+});
+
+// The obligations of the effects. Which error of Silicon rejects a kind is for obligations.ts to say, so the
+// tests ask it: they hold whatever it answers.
+const EFFECTS = [
+  { id: "effects[0]", root: "a", field: "value", mode: "write" },
+  { id: "effects[1]", root: "b", field: "value", mode: "read" },
+] as const;
+const obligation = (kind: ObligationKind, n: number, line: number, clauseId?: string): UnjudgedObligation => ({
+  ...(clauseId === undefined ? SRC : { ...POST, clauseId }), id: `${kind}:${n}`, kind, silverSpan: silver(line),
+});
+const OWN = {
+  post: POST,
+  frame: obligation("frame", 0, 10, "effects[1]"),
+  first: obligation("permission_return", 0, 11, "effects[0]"),
+  second: obligation("permission_return", 1, 12, "effects[1]"),
+  read: obligation("read_effect", 0, 13),
+  write: obligation("write_effect", 0, 14),
+};
+// What analysis.ts finds in the body of this program: one read and one write of a field.
+const accessOf = ({ kind, sourceSpan }: UnjudgedObligation) => ({ kind, sourceSpan });
+const ACCESSES = [accessOf(OWN.read), accessOf(OWN.write)];
+const ofRecord = (extra: Partial<Facts> = {}) =>
+  facts({ nonVacuity: sharedKnown, obligations: Object.values(OWN), effects: [...EFFECTS], accesses: ACCESSES, ...extra });
+// An error of Silicon that rejects this obligation.
+function rejecting(one: UnjudgedObligation): RunnerError {
+  const line = one.silverSpan.startLine;
+  const errors = ["postcondition.violated", "assert.failed", "application.precondition"].flatMap((kind) =>
+    ["assertion.false", "insufficient.permission"].map((reason) => error(kind, line, { reason })));
+  const found = errors.find((thrown) => readMainProof(main("verification_failure", [thrown]), [one]).failure === null);
+  assert.ok(found, `no error rejects ${one.kind}`);
+  return found;
+}
+
+test("PROVED needs one permission_return for each effect and one frame for each read effect", () => {
+  is(decide(ofRecord()), "PROVED", null);
+  const without = (left: UnjudgedObligation) => Object.values(OWN).filter((one) => one !== left);
+  for (const obligations of [
+    without(OWN.first), without(OWN.second), without(OWN.frame),
+    [...Object.values(OWN), { ...OWN.second, id: "permission_return:2" }],
+    [...Object.values(OWN), { ...OWN.frame, id: "frame:1", clauseId: "effects[0]" }],
+    [...without(OWN.second), { ...OWN.first, id: "permission_return:1", silverSpan: silver(20) }],
+  ]) {
+    is(decide(ofRecord({ obligations })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  }
+  // Without the effects, their obligations are not those of the claim.
+  is(decide(ofRecord({ effects: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+});
+
+test("Facts cannot be made without the effects and the accesses of the body", () => {
+  const { effects: _, ...noEffects } = facts();
+  const { accesses: __, ...noAccesses } = facts();
+  // @ts-expect-error: the effects are required, so that no caller leaves their obligations unchecked.
+  const first: Facts = noEffects;
+  // @ts-expect-error: so are the accesses.
+  const second: Facts = noAccesses;
+  assert.ok(first && second);
+});
+
+test("PROVED needs one read_effect or write_effect for each access of the body", () => {
+  const without = (left: UnjudgedObligation) => Object.values(OWN).filter((one) => one !== left);
+  const elsewhere = { ...SPAN, startByte: 7, endByte: 9 };
+  const again = (one: UnjudgedObligation) => ({ ...one, id: `${one.kind}:1`, silverSpan: silver(21) });
+  for (const obligations of [
+    without(OWN.read), without(OWN.write),
+    [...Object.values(OWN), again(OWN.read)], [...Object.values(OWN), again(OWN.write)],
+    [...without(OWN.read), { ...OWN.read, sourceSpan: elsewhere }],
+    [...without(OWN.write), again(OWN.read)],
+  ]) {
+    is(decide(ofRecord({ obligations })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  }
+  // As often as the body has them, and each at its place.
+  const twice = [...Object.values(OWN), { ...again(OWN.read), sourceSpan: elsewhere }];
+  is(decide(ofRecord({ obligations: twice, accesses: [...ACCESSES, { kind: "read_effect", sourceSpan: elsewhere }] })), "PROVED", null);
+  is(decide(ofRecord({ accesses: [...ACCESSES, ACCESSES[0]!] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(ofRecord({ accesses: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  // A target without a record has neither.
+  is(decide(facts({ accesses: ACCESSES })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+});
+
+test("two obligations of one kind at one place in the Viper program are never PROVED", () => {
+  const list = Object.values(OWN);
+  const shared = list.map((one) => (one === OWN.second ? { ...one, silverSpan: OWN.first.silverSpan } : one));
+  is(decide(ofRecord({ obligations: shared })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  const other = { ...SPAN, startByte: 7, endByte: 9 };
+  const twice = [...list, { ...OWN.read, id: "read_effect:1", sourceSpan: other }];
+  is(decide(ofRecord({ obligations: twice, accesses: [...ACCESSES, { kind: "read_effect", sourceSpan: other }] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  // Two kinds can share a place.
+  is(decide(ofRecord({ obligations: list.map((one) => (one === OWN.write ? { ...one, silverSpan: OWN.read.silverSpan } : one)) })), "PROVED", null);
+});
+
+test("a missing or rejected obligation of a record is never PROVED", () => {
+  for (const broken of [OWN.frame, OWN.first, OWN.second, OWN.read, OWN.write]) {
+    is(decide(ofRecord({ obligations: Object.values(OWN).filter((one) => one !== broken) })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+    const failed = main("verification_failure", [rejecting(broken)]);
+    for (const status of ["no_violation_found", "unavailable", "failed"] as const) {
+      const got = decide(ofRecord({ main: failed, replay: { status } }));
+      is(got, "NOT_PROVED", "OBLIGATION_REJECTED");
+      assert.equal(got.obligations.find(({ id }) => id === broken.id)!.state, "REJECTED");
+    }
+    assert.equal(readMainProof(failed, Object.values(OWN)).replayDue, true, broken.kind);
+    // A rejected obligation without a replay, and a clause that replay shows broken in the same run.
+    is(decide(ofRecord({ main: failed })), "NOT_PROVED", "OBLIGATION_REJECTED");
+    const both = main("verification_failure", [rejecting(broken), rejected]);
+    const { effect: _, ...plain } = undeclared;
+    is(decide(ofRecord({ main: both, replay: { ...plain, clauseId: "ensures[0]" } })), "VIOLATION", "POSTCONDITION_VIOLATED");
+  }
 });
