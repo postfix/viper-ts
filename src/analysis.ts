@@ -205,17 +205,19 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     ? { ...obligation, origin: "source" as const, sourceSha256: found.sourceSha256 }
     : { ...obligation, origin: "contract" as const, sourceSha256: contractDigest }));
   const texts = (clauses: Clause[]) => clauses.map(({ id, text }) => ({ id, text }));
+  // The contract has them in this order, and each has passed checkEffects.
+  const claimEffects = contract.effects.map(({ root, field, mode }, i) => ({ id: `effects[${i}]`, root, field, mode }));
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
-    profile: "m2",
+    profile: "m3",
     // The rules and their capabilities.
     features: [...used, ...needs.capabilities].sort(),
     inputDomain: check.parameters,
-    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires)),
+    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects),
     conditionalOn: "external-callers",
     preconditions: texts(contract.requires),
     postconditions: texts(contract.ensures),
-    effects: [],
+    effects: claimEffects,
   };
 
   const folder = join(work, String(index));
@@ -249,6 +251,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     method,
     obligations,
     postconditions: contract.ensures.map(({ id }) => id),
+    effects: claimEffects,
     rules: used,
     enabledRules: new Set(enabledRules.map(({ id }) => id)),
     nonVacuity: search.nonVacuity,

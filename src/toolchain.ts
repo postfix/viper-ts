@@ -433,7 +433,7 @@ export interface CheckEnvOptions {
 export type CheckEnvReport =
   | {
       ready: boolean;
-      profile: "m2";
+      profile: "m3";
       // R-SEC-03: replay is "confined" only when the test run saw it from inside. The TypeScript compiler runs on
       // the host without confinement. `engine` and `version` are there when the program named itself.
       confinement: {
@@ -491,7 +491,7 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
       exitCode: ready ? 0 : 3,
       report: {
         ready,
-        profile: "m2",
+        profile: "m3",
         confinement: {
           mode: reason === undefined ? "confined" : "unavailable",
           compiler: "unconfined",

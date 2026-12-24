@@ -139,6 +139,7 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   assert.deepEqual(target!.claim!.features, [
     "conditional", "greater-equal", "less", "literal-bigint", "negate", "return", "scalar.bigint", "scalar.bool",
   ]);
+  assert.deepEqual([target!.claim!.profile, target!.claim!.effects], ["m3", []]);
   assert.deepEqual(target!.claim!.postconditions, [{ id: "ensures[0]", text: "result >= 0n" }]);
   assert.deepEqual(target!.claim!.inputDomain, [{ name: "x", type: "bigint" }]);
   assert.deepEqual(target!.obligations.map((o) => [o.id, o.state]), [["postcondition:0", "PROVED"]]);
