@@ -7,8 +7,10 @@ import { run } from "../../../../src/process.ts";
 
 const group = () => join("/sys/fs/cgroup", /^0::(.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))![1]!);
 const before = group();
-// The second process of the program takes the memory, so the limit has to hold for both.
-const hog = "const kept = []; for (let i = 0; i < 64; i++) kept.push(Buffer.alloc(16 << 20, 1));";
+// The second process of the program takes the memory, so the limit has to hold for both. It asks to be the
+// first one that the kernel kills: under a limit around Viper-TS the kernel would otherwise take the
+// largest process there, which can be this one.
+const hog = "require('node:fs').writeFileSync('/proc/self/oom_score_adj', '1000'); const kept = []; for (let i = 0; i < 64; i++) kept.push(Buffer.alloc(16 << 20, 1));";
 const parent = `require("node:child_process").spawnSync(process.execPath, ["-e", ${JSON.stringify(hog)}]); setInterval(() => {}, 1000)`;
 const outer = process.argv[2] === "outer";
 const limited = (script: string, memoryLimitBytes = 256 << 20) => run({
