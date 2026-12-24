@@ -5,6 +5,15 @@ import { text } from "node:stream/consumers";
 // Static, because import() would call an exported function named "then".
 import * as module from "./module.mjs";
 
+// The built-ins for objects, copied before the first call of the target. Loading the module runs no code of the
+// project, which the eligibility check ensures. This is no protection against code in this realm (R-SEC-04).
+const RealProxy = Proxy;
+const {
+  get, set, has, ownKeys, getOwnPropertyDescriptor, deleteProperty, getPrototypeOf, setPrototypeOf, isExtensible,
+  preventExtensions, defineProperty: reflectDefineProperty,
+} = Reflect;
+const { defineProperty } = Object;
+
 // A number travels as the 16 hex digits of its bits, never as a decimal text.
 const view = new DataView(new ArrayBuffer(8));
 
@@ -59,15 +68,82 @@ function describe(error) {
   }
 }
 
-const request = JSON.parse(await text(process.stdin));
-for (const [index, args] of request.inputs.entries()) {
-  // Outside the try: an input that cannot be read is not an error that the target threw.
-  const values = args.map(decode);
-  let line;
+// An own data property like one of an object literal.
+function define(object, name, value) {
+  defineProperty(object, name, { value, writable: true, enumerable: true, configurable: true });
+}
+
+// One ordinary object for each object of the input, by its ID.
+function makeObjects(objects) {
+  return new Map(objects.map(({ id, fields }) => {
+    const object = {};
+    for (const name of ownKeys(fields)) define(object, name, decode(fields[name]));
+    return [id, object];
+  }));
+}
+
+// A proxy that notes what is done with the object and then does it on the object. A target of the subset only
+// reads and writes fields, so everything else is "other".
+function watch(id, object, note) {
+  const access = (operation, property) => note(typeof property === "string" ? operation : "other", id, String(property));
+  const other = (operation, named) => (target, key, ...rest) => {
+    note("other", id, named ? String(key) : "");
+    return operation(target, key, ...rest);
+  };
+  return new RealProxy(object, {
+    // Without the receiver, which would send the operation through the proxy again.
+    get: (target, property) => (access("read", property), get(target, property)),
+    set: (target, property, value) => (access("write", property), set(target, property, value)),
+    has: other(has, true),
+    deleteProperty: other(deleteProperty, true),
+    defineProperty: other(reflectDefineProperty, true),
+    getOwnPropertyDescriptor: other(getOwnPropertyDescriptor, true),
+    ownKeys: other(ownKeys),
+    getPrototypeOf: other(getPrototypeOf),
+    setPrototypeOf: other(setPrototypeOf),
+    isExtensible: other(isExtensible),
+    preventExtensions: other(preventExtensions),
+  });
+}
+
+// The fields of each object after the call, read through their descriptors, so that no getter runs.
+const heapOf = (objects) => [...objects].map(([id, object]) => {
+  const fields = {};
+  for (const key of ownKeys(object)) define(fields, String(key), encode(getOwnPropertyDescriptor(object, key).value));
+  return { id, fields };
+});
+
+function call(name, args) {
   try {
-    line = { index, returned: encode(module[request.export](...values)) };
+    return { returned: encode(module[name](...args)) };
   } catch (error) {
-    line = { index, threw: describe(error) };
+    return { threw: describe(error) };
   }
-  print(JSON.stringify(line));
+}
+
+// One run of an input with objects, on new objects. `seen` gives what the function gets for each of them.
+function runOnObjects(name, input, seen) {
+  const objects = makeObjects(input.objects);
+  const given = new Map([...objects].map(([id, object]) => [id, seen(id, object)]));
+  // Outside call(): an input that cannot be read is not an error that the target threw.
+  const args = input.arguments.map((value) => (value.type === "record" ? given.get(value.ref) : decode(value)));
+  return { ...call(name, args), heap: heapOf(objects) };
+}
+
+// Two runs: one with plain objects, which gives the result and the final heap, and one with proxies, which gives
+// the accesses. The second is there for the accesses alone, so it must do the same as the first.
+function withObjects(name, input) {
+  const plain = runOnObjects(name, input, (id, object) => object);
+  // Each operation, object and field once, in the order of its first time.
+  const accesses = new Map();
+  const note = (operation, object, field) => accesses.set(JSON.stringify([operation, object, field]), { operation, object, field });
+  const watched = runOnObjects(name, input, (id, object) => watch(id, object, note));
+  return { ...plain, accesses: [...accesses.values()], agree: JSON.stringify(plain) === JSON.stringify(watched) };
+}
+
+const request = JSON.parse(await text(process.stdin));
+for (const [index, input] of request.inputs.entries()) {
+  // A list is an input without objects. Its values are read outside call().
+  const outcome = Array.isArray(input) ? call(request.export, input.map(decode)) : withObjects(request.export, input);
+  print(JSON.stringify({ index, ...outcome }));
 }
