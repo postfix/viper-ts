@@ -44,15 +44,30 @@ const MOUNTS = new RegExp(`^(${[
   "/sys", "/sys/firmware", "/sys/dev(/block)?", "/sys/fs/selinux", "/sys/fs/cgroup(/[^/]+)?", "/sys/devices/virtual/powercap",
   "/sys/devices/system/cpu/cpu[0-9]+/thermal_throttle",
 ].join("|")})$`);
-// A listed point under these folders is the kernel's own. A folder of the host that was mounted over it shows by the
-// type of its file system. One of a type on this list, such as a tmpfs, does not.
+// The listed folders that an engine hides: the mask lists of moby (oci/defaults.go) and of Podman
+// (containers/common, older releases of Podman itself). runc and crun lay an empty read-only folder over each,
+// after the volumes of the user. It is a tmpfs, and crun 1.24 and later can use a folder of its own state folder,
+// which may be on disk. So what counts is that the folder is empty.
+const MASKED_FOLDERS = /^\/(proc\/(acpi|asound|scsi)|sys\/(firmware|dev\/block|fs\/selinux|devices\/virtual\/powercap|devices\/system\/cpu\/cpu[0-9]+\/thermal_throttle))$/;
+// Podman shows this one read-only instead of hiding it.
+const SHOWN = { "/proc/asound": "proc" };
+// Every other listed point under these folders is the kernel's own. A folder of the host that was mounted over it
+// shows by the type of its file system. One of a type on this list does not.
 const KERNEL_POINTS = /^\/(proc|sys|dev)(\/|$)/;
-const KERNEL_TYPES = ["tmpfs", "proc", "sysfs", "devtmpfs", "devpts", "mqueue", "cgroup", "cgroup2", "selinuxfs"];
+const KERNEL_TYPES = ["tmpfs", "proc", "sysfs", "devtmpfs", "devpts", "cgroup", "cgroup2"];
+// Both engines always mount the queue file system here (moby oci/defaults.go; Podman and crun), also with --ipc=none.
+const MESSAGE_QUEUES = "/dev/mqueue";
 
-// The environment variables that a replay container may have, because it must hold no secret (R-SEC-03): those of
-// the pinned image, those that Podman ("container") and Docker set for a container without a terminal, and the
-// proxy variables, which must be empty. Another image or engine version can add one, which then has to be added here.
-const VARIABLES = ["PATH", "NODE_VERSION", "YARN_VERSION", "HOSTNAME", "HOME", "container"];
+// The environment variables that a replay container may have, because it must hold no secret (R-SEC-03), with
+// their values: those of the pinned image, and Podman's "container". HOME and HOSTNAME the test run compares with
+// what the container says itself. The proxy variables must be empty. Another image or engine version can add a
+// variable or change a value, which then has to be changed here.
+const VALUES = {
+  PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+  NODE_VERSION: "24.24.0",
+  YARN_VERSION: "1.22.22",
+  container: "podman",
+};
 
 // The error by which the module of the test run names what it did not expect.
 const NOT_EXPECTED = "NotConfined";
@@ -61,10 +76,11 @@ const NOT_EXPECTED = "NotConfined";
 // because a flag that was passed shows nothing. It returns its input only when the process has the expected user,
 // no capability that it has or can get and no way to new privileges, and a system call filter, sees no network
 // and no file of the host, can write neither to the root nor to the work folder, and runs under the memory and
-// process limits. A variable or mount that is not expected it names in an error, never with a value. `hostFile`
+// process limits. A variable or mount that is not expected, or a variable with another value than expected, it
+// names in an error, never with a value. `hostFile`
 // is a file that the host made outside the work folder.
-const probeModule = (hostFile: string) => `import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { networkInterfaces } from "node:os";
+const probeModule = (hostFile: string) => `import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { hostname, networkInterfaces } from "node:os";
 const read = (...paths) => readFileSync(paths.find((path) => existsSync(path)), "utf8").trim();
 const readOnly = (path) => {
   try {
@@ -80,14 +96,34 @@ const mounts = () => readFileSync("/proc/self/mountinfo", "utf8").trim().split("
   .map((line) => [line.split(" ")[4], line.split(" - ")[1].split(" ")[0]]);
 // Shortened, so that the text stays short whatever the configuration holds.
 const named = (what, name) => what + " " + JSON.stringify(name.slice(0, 100));
-const unexpected = () => [...new Set([
-  ...Object.entries(process.env)
-    .filter(([name, value]) => !${JSON.stringify(VARIABLES)}.includes(name) && !(value === "" && ${JSON.stringify(PROXY_NAMES)}.includes(name)))
-    .map(([name]) => named("environment variable", name)),
-  ...mounts()
-    .filter(([point, type]) => !${MOUNTS}.test(point) || (${KERNEL_POINTS}.test(point) && !${JSON.stringify(KERNEL_TYPES)}.includes(type)))
-    .map(([point]) => named("mount point", point)),
-])];
+// A folder that cannot be listed is not known to be empty.
+const empty = (path) => {
+  try {
+    return readdirSync(path).length === 0;
+  } catch {
+    return false;
+  }
+};
+const expected = () => ({
+  ...${JSON.stringify(VALUES)},
+  HOME: readFileSync("/etc/passwd", "utf8").split("\\n").map((line) => line.split(":")).find((user) => user[2] === "${USER}")?.[5],
+  HOSTNAME: hostname(),
+});
+const variableAllowed = (values, name, value) =>
+  Object.hasOwn(values, name) ? values[name] === value : value === "" && ${JSON.stringify(PROXY_NAMES)}.includes(name);
+const mountAllowed = ([point, type]) => ${MOUNTS}.test(point) && (
+  ${MASKED_FOLDERS}.test(point) ? empty(point) || ${JSON.stringify(SHOWN)}[point] === type
+  : point === "${MESSAGE_QUEUES}" ? type === "mqueue"
+  : !${KERNEL_POINTS}.test(point) || ${JSON.stringify(KERNEL_TYPES)}.includes(type));
+const unexpected = () => {
+  const values = expected();
+  return [...new Set([
+    ...Object.entries(process.env)
+      .filter(([name, value]) => !variableAllowed(values, name, value))
+      .map(([name]) => named("environment variable", name)),
+    ...mounts().filter((mount) => !mountAllowed(mount)).map(([point]) => named("mount point", point)),
+  ])];
+};
 const confined = () =>
   process.getuid() === ${USER} && process.getgid() === ${USER} &&
   ["CapPrm", "CapEff", "CapBnd"].every((name) => /^0+$/.test(status(name))) &&

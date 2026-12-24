@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -327,21 +327,50 @@ process.exit(spawnSync(${JSON.stringify(engine.path)}, args, { stdio: "inherit" 
     }
   });
 
-  slow("the probe names a variable and a mount at an expected point that the engine's configuration added", async () => {
-    const host = newFolder();
-    const cases: [string, string][] = [
-      ["--env=SECRET_TOKEN=s3cret", 'environment variable "SECRET_TOKEN"'],
-      // An expected name, but Viper-TS gives a proxy variable only without a value.
-      ["--env=http_proxy=s3cret", 'environment variable "http_proxy"'],
-      [`--volume=${host}:/sys/firmware:ro`, 'mount point "/sys/firmware"'],
-      [`--volume=${host}:/dev/mqueue:ro`, 'mount point "/dev/mqueue"'],
-    ];
-    for (const [flag, named] of cases) {
-      // The last one counts: this comes behind the empty proxy variables of Docker.
-      const edit = `[...args.slice(0, args.indexOf("--entrypoint=timeout")), ${JSON.stringify(flag)}, ...args.slice(args.indexOf("--entrypoint=timeout"))]`;
-      const found: string[] = [];
-      assert.equal(await probeReplay(altered(edit), image, LIMIT, undefined, (what) => found.push(what)), "not_confined", flag);
-      assert.deepEqual(found, [named], flag);
+  // The last one counts: this comes behind the empty proxy variables of Docker.
+  const inserted = (flags: string[]) =>
+    altered(`[...args.slice(0, args.indexOf("--entrypoint=timeout")), ...${JSON.stringify(flags)}, ...args.slice(args.indexOf("--entrypoint=timeout"))]`);
+
+  slow("the probe accepts only the variables and mounts that an engine gives, and names the others", async () => {
+    // A host folder on disk, or on a tmpfs, whose type a kernel folder also can have.
+    const shared = mkdtempSync("/dev/shm/viper-ts-container-test-");
+    try {
+      const hostFolder = (parent: string, file?: string) => {
+        const folder = mkdtempSync(join(parent, "host-"));
+        if (file !== undefined) writeFileSync(join(folder, file), "");
+        // The user in the container is not the owner.
+        chmodSync(folder, 0o755);
+        return folder;
+      };
+      const volume = (folder: string, point: string) => `--volume=${folder}:${point}:ro`;
+      // Without it, the engine lays its own empty folder over the one of the volume, and nothing of that shows.
+      const unmask = engine.name === "podman" ? "--security-opt=unmask=/sys/firmware" : "--security-opt=systempaths=unconfined";
+      const firmware = (folder: string) => [unmask, volume(folder, "/sys/firmware")];
+      const variable = (name: string, value = "s3cret"): [string, string[], string] =>
+        [`${name} set`, [`--env=${name}=${value}`], `environment variable "${name}"`];
+      const cases: [string, string[], string?][] = [
+        variable("SECRET_TOKEN"),
+        // An expected name, but Viper-TS gives a proxy variable only without a value.
+        variable("http_proxy"),
+        // Expected names with other values than those of the image and the engine.
+        variable("NODE_VERSION"), variable("YARN_VERSION"), variable("container"), variable("HOME"), variable("HOSTNAME"),
+        variable("PATH", "/usr/local/bin:/usr/bin:/s3cret"),
+        ["a folder on disk over a masked folder", firmware(hostFolder(root, "secret")), 'mount point "/sys/firmware"'],
+        ["a tmpfs over a masked folder", firmware(hostFolder(shared, "secret")), 'mount point "/sys/firmware"'],
+        // What crun 1.24 and later do to mask a folder.
+        ["an empty folder on disk over a masked folder", firmware(hostFolder(root))],
+        ["a folder on disk over /dev/mqueue", [volume(hostFolder(root), "/dev/mqueue")], 'mount point "/dev/mqueue"'],
+        ["a tmpfs over /dev/mqueue", [volume(hostFolder(shared), "/dev/mqueue")], 'mount point "/dev/mqueue"'],
+      ];
+      const got = [];
+      for (const [name, flags] of cases) {
+        const found: string[] = [];
+        const reason = await probeReplay(inserted(flags), image, LIMIT, undefined, (what) => found.push(what));
+        got.push([name, reason, ...found]);
+      }
+      assert.deepEqual(got, cases.map(([name, , named]) => (named ? [name, "not_confined", named] : [name, undefined])));
+    } finally {
+      rmSync(shared, { recursive: true, force: true });
     }
   });
 
