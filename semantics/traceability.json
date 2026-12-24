@@ -173,7 +173,9 @@
       "id": "R-SRC-04",
       "rules": [],
       "cases": [
-        "reject-await"
+        "reject-await",
+        "reject-replaced-in-function",
+        "reject-replaced-through-cast"
       ],
       "tests": [
         {
@@ -203,6 +205,30 @@
         {
           "file": "tests/unit/verify.test.ts",
           "test": "a success that leaves out a member of the program is not accepted"
+        },
+        {
+          "file": "tests/unit/replaced.test.ts",
+          "test": "an assignment to the function through every form that compiles"
+        },
+        {
+          "file": "tests/unit/replaced.test.ts",
+          "test": "a direct eval in the file of the function"
+        },
+        {
+          "file": "tests/unit/replaced.test.ts",
+          "test": "another value is exported under the name of the function"
+        },
+        {
+          "file": "tests/unit/replaced.test.ts",
+          "test": "an export through which a loader hands out another object"
+        },
+        {
+          "file": "tests/unit/replaced.test.ts",
+          "test": "a file whose JavaScript Node does not load as a module"
+        },
+        {
+          "file": "tests/unit/replaced.test.ts",
+          "test": "a declaration that is not written into the JavaScript hides nothing"
         }
       ],
       "open": "Not built (M4): the call closure. A call is refused, so no dependency of a target is verified with it."

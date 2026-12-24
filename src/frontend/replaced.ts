@@ -309,7 +309,7 @@ export async function replacements(
   if (facts.directEval) refuse(facts.directEval, (where) => `a direct eval at ${where} can assign ${name}, so a call can run another function`);
 
   // Under its own name a caller has to get the function. `await import()` calls an export named `then` and
-  // hands out what it resolves to, and `require()` gives an export named "module.exports" in place of all.
+  // hands out what it resolves to, and `require` gives an export named "module.exports" in place of all.
   for (const exported of new Set([name, 'then', 'module.exports'])) {
     const node = facts.exported.get(exported) ?? facts.star;
     // The function's own `export` is the function.
