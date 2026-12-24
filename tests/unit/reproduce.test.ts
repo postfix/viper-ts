@@ -1264,3 +1264,33 @@ test("a project below a folder with a line feed in its name repeats", { timeout:
   const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
   assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
 });
+
+// A receipt of an older profile stays readable byte for byte: otherwise reproduce would call the bundle
+// corrupt before it compares the tools. `undecided` has exit code 3 (§9 of the spec).
+test("a stored m2 bundle gives the toolchain difference and nothing else", async () => {
+  const { options } = setup({ "tsconfig.json": "{}" }, []);
+  for (const name of ["proved", "violation"]) {
+    const bundle = fileURLToPath(new URL(`fixtures/m2-bundles/${name}`, import.meta.url));
+    await readBundle(bundle);
+    const { output, exitCode } = await reproduce({ ...options, bundle });
+    assert.deepEqual([output, exitCode], [{ result: "undecided", differences: [item(null, "toolchain")] }, 3], name);
+  }
+});
+
+test("a changed effect of a claim and a removed assumption are differences", async () => {
+  const effect = (bundle: Bundle) => {
+    target(bundle).claim!.effects.push({ id: "effects[0]", root: "x", field: "value", mode: "read" });
+  };
+  assert.deepEqual(await found(effect), [item(0, "receipt")]);
+  assert.deepEqual(await found((bundle) => { target(bundle).claim!.assumptions.pop(); }), [item(0, "receipt")]);
+});
+
+test("an input of replay.json is found again however its keys are ordered", async () => {
+  const run = (input: object, returned: string) => ({ input, returned: { type: "bigint", value: returned }, violates: null });
+  const fields = { value: { type: "bigint", value: "1" }, open: { type: "boolean", value: true } };
+  const reordered = { open: fields.open, value: fields.value };
+  const of = (given: typeof fields, returned: string) => replayFile(
+    [run({ arguments: [{ type: "record", ref: "o0" }], objects: [{ id: "o0", fields: given }] }, returned)]);
+  assert.deepEqual(await found(replayed(NONE, of(fields, "1")), replayed(NONE, of(reordered, "1"))), []);
+  assert.deepEqual(await found(replayed(NONE, of(fields, "1")), replayed(NONE, of(reordered, "2"))), [item(0, "receipt")]);
+});

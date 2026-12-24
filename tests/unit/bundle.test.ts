@@ -1,4 +1,4 @@
-import { explained } from "../../src/evidence/receipt.ts";
+import { assumptionsOf, explainObligation, explained, obligationsFile } from "../../src/evidence/receipt.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -633,4 +633,70 @@ test("a bundle holds at most 100,000 saved files, and the writer and the listing
   const count = (await filesBelow(out)).size;
   assert.equal((await filesBelow(out, count)).size, count);
   await assert.rejects(filesBelow(out, count - 1), code("bundle"));
+});
+
+const EFFECT = { id: "effects[0]", root: "a", field: "value", mode: "write" as const };
+
+// A NOT_PROVED target of a record with one effect. `asked` are the effects in contracts.json.
+function ofRecord(asked: unknown): BundleContents {
+  const hash = "a".repeat(64);
+  const contracts = Buffer.from(JSON.stringify({ schemaVersion: 1, targets: [
+    { file: "src/f.ts", symbol: "f", requires: [], ensures: ["true"], effects: asked, invariants: [] },
+  ] }));
+  const domain = [{ name: "a", type: "record" as const, fields: [{ name: "value", type: "bigint" as const }] }];
+  const silverSpan = { startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 };
+  const span = { file: "contracts.json", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
+  const obligation = (kind: "postcondition" | "permission_return", clauseId: string) => ({
+    id: `${kind}:0`, kind, clauseId, sourceSpan: span, silverSpan, state: "REJECTED" as const, diagnostic: "d",
+    origin: "contract" as const, sourceSha256: sha256(contracts),
+  });
+  const obligations = [obligation("postcondition", "ensures[0]"), obligation("permission_return", "effects[0]")];
+  const tool = { version: "1", sha256: hash };
+  const outcome = { status: "NOT_PROVED" as const, reasonCode: "OBLIGATION_REJECTED" as const };
+  return {
+    receipt: explained({
+      schemaVersion: 2, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e", ...outcome, diagnostics: [], scope: "targets",
+      inputs: { contractDigest: sha256(contracts) }, options: { timeoutMs: 60_000 },
+      toolchain: { frontend: "0.1.0", parser: tool, compiler: tool },
+      targets: [{
+        target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: hash, utf16Span: { start: 0, end: 1 }, byteSpan: { start: 0, end: 1 } },
+        ...outcome, diagnostics: [],
+        claim: {
+          kind: "functional", profile: "m3", features: ["heap.record"], inputDomain: domain,
+          assumptions: assumptionsOf("src/f.ts", domain, [], [EFFECT]), conditionalOn: "external-callers",
+          preconditions: [], postconditions: [{ id: "ensures[0]", text: "true" }], effects: [EFFECT],
+        },
+        obligations,
+        nonVacuity: {
+          method: "candidate", status: "witness_found", limitReached: false,
+          witness: { arguments: [{ type: "record", ref: "o0" }], objects: [{ id: "o0", fields: { value: { type: "bigint", value: "0" } } }] },
+        },
+        backend: {
+          selectedMembers: ["m_f"], observedMembers: ["m_f"], decision: "verification_failure", exitCode: 0, elapsedMs: 1,
+          budget: 60, logDigests: [], options: ["--exhaleMode=1"],
+        },
+        replay: { status: "no_violation_found" },
+      }],
+    }),
+    files: [
+      { path: "contracts.json", bytes: contracts },
+      { path: "targets/0/obligations.json", bytes: obligationsFile(obligations.map(explainObligation)) },
+    ],
+  };
+}
+
+test("readBundle compares the effects of a claim with those of contracts.json", async () => {
+  const asked = { root: "a", field: "value", mode: "write" };
+  const written = async (effects: unknown) => {
+    const out = join(folder(), "run");
+    await writeBundle(out, ofRecord(effects));
+    return out;
+  };
+  await readBundle(await written([asked]));
+  for (const effects of [
+    [], [{ ...asked, mode: "read" }], [{ ...asked, root: "b" }], [{ ...asked, field: "open" }],
+    [asked, { ...asked, root: "b" }], undefined, [null],
+  ]) {
+    await assert.rejects(readBundle(await written(effects)), code("bundle"), JSON.stringify(effects));
+  }
 });
