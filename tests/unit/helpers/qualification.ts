@@ -121,7 +121,7 @@ export const PERMITTED_SKIPS = [
   "Docker passes on no proxy of ~/.docker/config.json",
   "Podman's own limit does not take the time of a late start from the program",
   "a module that stops the limit inside does not outlive the limit outside",
-];
+].map((test) => `replay container ${test}`);
 
 /** Why the recorded runs are no evidence about the present content. */
 function evidenceGaps({ cases, files, qualification: { evidence } }: Inputs): string[] {

@@ -145,7 +145,7 @@ test("runs that did not run, skips and results that the corpus does not give clo
   );
   // The one skip that the replay tests have on Podman.
   const permitted = reviewed();
-  Object.assign(run(permitted, "npm run test:replay"), { passed: 0, skipped: 1, skippedTests: ["Docker passes on no proxy of ~/.docker/config.json"] });
+  Object.assign(run(permitted, "npm run test:replay"), { passed: 0, skipped: 1, skippedTests: ["replay container Docker passes on no proxy of ~/.docker/config.json"] });
   assert.deepEqual(problems(permitted), []);
 });
 
