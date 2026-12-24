@@ -65,6 +65,8 @@ export interface ProjectTarget {
   position(node: Node): SourcePosition;
   // The compiled JavaScript of the file. Left out when the compiler writes none.
   javascript?: string;
+  // Node runs the compiled file as a script, not as a module: see replaced.ts.
+  runsAsScript: boolean;
   // False for a file of the program that would crash the compiler if it were asked for. Call inside analyze().
   readable(path: string): boolean;
   // The compile target is missing or below ES2021: see numberLiteralProblem.
@@ -615,6 +617,18 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }
   }
 
+  // Whether the compiled text has an import or an export, as the compiler reads it. A text that would crash
+  // the compiler counts as one without.
+  async function hasModuleSyntax(name: string, javascript: string): Promise<boolean> {
+    if (crashesCompiler(javascript)) return false;
+    const lease = await api.createSourceFile(`${name}.emitted.js`, javascript);
+    try {
+      return lease.sourceFile.externalModuleIndicator !== undefined;
+    } finally {
+      await lease.dispose();
+    }
+  }
+
   // A file that cannot be read is left to the compiler, which then does not have it either.
   function readable(path: string): boolean {
     const text = files.readFile(path);
@@ -720,8 +734,15 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     const { outputFiles } = await own.program.getJavaScriptEmit([name]);
     snapshot.check();
     const javascript = [...outputFiles].find(([output]) => /\.m?js$/.test(output))?.[1].text;
+    // Node loads a .mts file as a module, and a .js file when it imports or exports or its package says so.
+    // The compiler also takes a file as a module that imports or exports only types, and then writes neither.
+    const runsAsScript = !name.endsWith(".mts") && !(javascript === undefined
+      ? source.externalModuleIndicator !== undefined
+      : await hasModuleSyntax(name, javascript)) && packageType(name) !== "module";
+    snapshot.check();
     return {
       symbol, relativePath: file, node, checker: own.checker, sourceSha256, span, position, readable, printsSeparatedLiterals,
+      runsAsScript,
       ...(javascript === undefined ? {} : { javascript }),
     };
   }
