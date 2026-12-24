@@ -1733,9 +1733,11 @@ const SCOPE = ["--user", "--scope", "-q", "-p", "Delegate=yes", "-p", "MemoryMax
 test("the compiler runs under a memory limit, and reaching it is named", {
   timeout: 600_000, skip: spawnSync("systemd-run", [...SCOPE, "true"]).status !== 0 && "systemd-run cannot make a cgroup of its own here",
 }, () => {
-  const opened = (bytes: number) => JSON.parse(execFileSync("systemd-run",
-    [...SCOPE, process.execPath, fileURLToPath(new URL("fixtures/compiler-memory.ts", import.meta.url)), String(bytes)],
+  const opened = (bytes: number, ...more: string[]) => JSON.parse(execFileSync("systemd-run",
+    [...SCOPE, process.execPath, fileURLToPath(new URL("fixtures/compiler-memory.ts", import.meta.url)), String(bytes), ...more],
     { encoding: "utf8", timeout: 500_000 }));
   assert.deepEqual(opened(1 << 30), { opened: true });
   assert.deepEqual(opened(1 << 22), { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process reached its memory limit" });
+  // Also where the /proc of another PID namespace is not searched: the group and its limit stay.
+  assert.deepEqual(opened(1 << 22, "cgroup-only"), { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process reached its memory limit" });
 });

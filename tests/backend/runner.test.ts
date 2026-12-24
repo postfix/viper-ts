@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import fs, { readdirSync, readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runRunner } from "../../src/backend/runner.ts";
@@ -148,6 +149,23 @@ test("why a runner gave no result names no folder", async () => {
   assert.equal(garbage.failure, "The result file cannot be read: it is not valid JSON");
   const absent = await run({ javaPath: join(folder, "none"), runnerJarPath: "/j", z3Path: "/z" }, "/p/program.vpr");
   assert.equal(absent.failure, "Java cannot be started (javaPath in the host configuration): ENOENT");
+});
+
+// Such as the /proc of another PID namespace, or no free file descriptor: the path to Java is not the cause.
+test("a runner that fails for another reason than its start does not name javaPath", async (t) => {
+  const read = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", ((path: string, encoding: "utf8") => {
+    if (path === "/proc/self/status") throw Object.assign(new Error("none free"), { code: "EMFILE", syscall: "open" });
+    return read(path, encoding);
+  }) as typeof fs.readFileSync);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const got = await run(java("never", ""), "/p/program.vpr");
+  assert.equal(got.outcome, "internal_error");
+  assert.equal(got.failure, "The runner could not run: EMFILE");
 });
 
 test("a runner that reaches the process limit is stopped and gives timeout", async () => {

@@ -52,7 +52,7 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 
 | Command | What it does |
 |---|---|
-| `check-env` | Says whether the tools are installed and match the pinned versions. |
+| `check-env` | Says whether the tools are installed and match the pinned versions, and whether Viper-TS can stop the programs that it starts. |
 | `verify --project <tsconfig.json> --contracts <file> --out <folder>` | Checks the targets. Optional: `--witnesses <file>`, `--timeout-ms <n>`. `--out` must not exist yet. |
 | `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), or `mismatch` or `undecided` (neither confirmed nor refuted) with exit code 3. When the bundle cannot be read or its own files contradict each other, it also prints `status` `TOOL_ERROR` with `reasonCode` `CORRUPT_EVIDENCE`. When a tool fails, it prints `status` and `reasonCode` without `result` and exits with 3. An unsupported platform or an old receipt version gives `UNSUPPORTED` and exit code 2. |
 
@@ -211,7 +211,7 @@ No call of the function is checked, so a proof holds only for callers that keep 
 - **Resource limits are not modelled.** A real run can end because memory is full or a `bigint` is too large for Node.
 - **The tools are correct.** This includes the translation in Viper-TS, its rules, the conversion of number literals, the floating-point arithmetic of Z3 and Node, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and the container program.
 
-To stop the processes that it starts, Viper-TS needs a `/proc` of its own PID namespace, or a cgroup v2 group that it can make. `unshare --pid --fork` without `--mount-proc`, and a container that is given the host's `/proc`, give it the `/proc` of another namespace. Where it then has no cgroup, it starts no program, and `verify` ends with a `TOOL_ERROR` that names this cause. Where it has one, it stops the group only: a process that has left the group is not searched for.
+To stop the processes that it starts, Viper-TS needs a `/proc` of its own PID namespace, or a cgroup v2 group that it can make. `unshare --pid --fork` without `--mount-proc`, and a container that is given the host's `/proc`, give it the `/proc` of another namespace. Where it then has no cgroup, it starts no program: `check-env` reports `ready: false` with `PROC_NOT_OWN_PID_NAMESPACE` (exit 3), and `verify` ends with a `TOOL_ERROR` that names this cause. Where it has one, it stops the group only: a process that has left the group is not searched for.
 
 Only the replay container confines code. The TypeScript compiler runs unconfined, and the receipt makes no confinement report: its `absent` field says so. It also gives a reason for every other field that the receipt lacks. After a failure of the whole run, the reason for a field of a target only says that the run's result replaced the target's own.
 

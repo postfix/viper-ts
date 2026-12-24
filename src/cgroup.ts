@@ -28,7 +28,7 @@
 // very fast chain that has left the group, which is searched for only once. Neither way
 // stops a program that asks another service of the host to start a process.
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface Tree {
@@ -73,18 +73,25 @@ const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(
 const read = (path: string) => readFileSync(path, "utf8");
 // Whether /proc shows the IDs that process.kill() takes. NSpid has the own ID in the PID namespace of
 // this /proc and in each one below it down to the own: one number where the two are the same. A /proc
-// of a namespace that does not hold the own one has no "self". Linux has the line from 4.1 on.
-// Throws when no file descriptor is free, which says nothing about /proc.
+// of a namespace that does not hold the own one has no "self". Without the line (gVisor, Linux before
+// 4.1 or without PID namespaces) the ID in "status" and the one that "self" leads to must both be the
+// own. Throws when no file descriptor is free, which says nothing about /proc.
 function procIsOwn(): boolean {
+  const own = (text: string | undefined) => Number(text) === process.pid;
   try {
-    const ids = /^NSpid:(.*)$/m.exec(read("/proc/self/status"))![1]!.trim().split(/\s+/);
-    return ids.length === 1 && Number(ids[0]) === process.pid;
+    const status = read("/proc/self/status");
+    const ids = /^NSpid:(.*)$/m.exec(status)?.[1]!.trim().split(/\s+/);
+    if (ids !== undefined) return ids.length === 1 && own(ids[0]);
+    return own(/^Pid:\s*(\d+)$/m.exec(status)?.[1]) && own(readlinkSync("/proc/self"));
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
     if (code === "EMFILE" || code === "ENFILE") throw error;
     return false;
   }
 }
+
+// Whether the processes of a program can be stopped: the test of createTree().
+export const canStopPrograms = (): boolean => procIsOwn() || find() !== null;
 
 // The time now, in the unit of the start time of a process: hundredths of a second since boot.
 const now = () => Math.round(Number(read("/proc/uptime").split(" ")[0]) * 100);
@@ -522,7 +529,8 @@ function procSearch() {
     } finally {
       // None stays stopped, however the search ends: its time can be up after a scan that stopped
       // processes, and a scan can fail.
-      for (const [pid, start] of stopped) signal({ pid, start }, "SIGKILL");
+      // Each by itself: one whose owner cannot be asked must not leave the others stopped.
+      for (const [pid, start] of stopped) attempt(() => signal({ pid, start }, "SIGKILL"));
     }
     // The same after the whole search, which killed what was in the session.
     if (leader !== undefined && entry(leader.pid) === undefined) session = undefined;
@@ -609,7 +617,7 @@ export function createTree(way?: "proc", memoryLimitBytes?: number): Tree {
   }
   // No absolute path in the message: a receipt cuts its text off there.
   if (!searchable) {
-    throw new Error("the mounted proc file system does not show the PID namespace of Viper-TS (see the NSpid line of its self/status), and no cgroup can be made, so the processes of a program could not be stopped");
+    throw new Error("the mounted proc file system does not show the PID namespace of Viper-TS, and no cgroup can be made, so the processes of a program could not be stopped");
   }
   return procTree();
 }

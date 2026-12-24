@@ -95,7 +95,9 @@
       "required": ["ready", "reasonCode"],
       "properties": {
         "ready": { "const": false },
-        "reasonCode": { "enum": ["UNSUPPORTED_PLATFORM", "INVALID_LOCK_FILE", "INVALID_HOST_CONFIG", "INTERNAL_ERROR"] }
+        "reasonCode": {
+          "enum": ["UNSUPPORTED_PLATFORM", "INVALID_LOCK_FILE", "INVALID_HOST_CONFIG", "PROC_NOT_OWN_PID_NAMESPACE", "INTERNAL_ERROR"]
+        }
       }
     },
     "invalidArguments": {

@@ -155,9 +155,12 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
         stdin: "open",
       });
     } catch (error) {
+      // Java is the only program that this starts.
+      const spawnFailed = (error as NodeJS.ErrnoException).syscall?.startsWith("spawn");
+      const what = spawnFailed ? "Java cannot be started (javaPath in the host configuration)" : "The runner could not run";
       return {
         outcome: "internal_error", result: null, resultBytes: null,
-        failure: `Java cannot be started (javaPath in the host configuration): ${portableMessage(error)}`,
+        failure: `${what}: ${portableMessage(error)}`,
         exitCode: null, elapsedMs: Math.round(performance.now() - started), budget, options, log: Buffer.alloc(0),
       };
     }

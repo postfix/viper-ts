@@ -32,6 +32,8 @@ afterEach(() => {
   mock.timers.reset();
   // A test that failed must not leave a program behind, which would also keep this process alive.
   for (const pid of started.splice(0)) {
+    // 0 and negative numbers name whole groups, such as that of this process.
+    if (!(Number.isInteger(pid) && pid > 1)) continue;
     try {
       process.kill(pid, "SIGKILL");
     } catch {
@@ -839,6 +841,7 @@ for (const [name, session] of [
 async function searching(
   done: Promise<unknown>,
   file: (path: string, text: () => string, clock: { now: number }) => string,
+  sent: (pid: number, signal: unknown) => void = () => {},
 ) {
   const read = fs.readFileSync;
   const clock = { now: performance.now() };
@@ -851,6 +854,7 @@ async function searching(
   const killed = mock.method(process, "kill", (pid: number, signal?: string | number) => {
     // A scan lists /proc twice.
     signals.push({ pid, signal, scan: Math.ceil(seen.count() / 2) });
+    sent(pid, signal);
     return kill(pid, signal);
   });
   try {
@@ -885,6 +889,30 @@ test("proc: what a search has stopped is killed also when its time is up", async
   assert.ok(signals.some(({ pid, signal }) => pid === pids[1] && signal === "SIGSTOP"), "the child was not stopped");
   assert.ok(signals.some(({ pid, signal }) => pid === pids[1] && signal === "SIGKILL"), "the child was left stopped");
   await gone(pids);
+});
+
+// The kill at the end of a search goes on where one of the processes cannot be looked at any more.
+test("proc: one process that cannot be looked at does not leave the others stopped", async () => {
+  const { done, pids } = await tree("hang", { contain: "proc" }, "daemon");
+  let first: number | undefined;
+  const stat = fs.statSync;
+  const owners = mock.method(fs, "statSync", ((path: string, options?: never) => {
+    if (path === `/proc/${first}`) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    return stat(path, options);
+  }) as typeof fs.statSync);
+  try {
+    const signals = await searching(done, (_path, text) => text(), (pid, signal) => {
+      if (signal === "SIGSTOP" && pids.includes(pid)) first ??= pid;
+    });
+    const stopped = signals.filter(({ pid, signal }) => signal === "SIGSTOP" && pids.includes(pid) && pid !== first);
+    assert.ok(stopped.length > 0, "only one was stopped");
+    for (const { pid } of stopped) {
+      assert.ok(signals.some((one) => one.pid === pid && one.signal === "SIGKILL"), `${pid} was left stopped`);
+    }
+  } finally {
+    owners.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test("proc: the waits of one search share one limit", async () => {
@@ -1058,6 +1086,34 @@ for (const [name, status] of [
       );
     });
     assert.ok(!existsSync(file));
+  });
+}
+
+// Without the NSpid line (gVisor, Linux before 4.1 or without PID namespaces) both other names of the own
+// process in /proc must be its ID.
+for (const [name, pid, link, runs] of [
+  ["both show the own ID", process.pid, process.pid, true],
+  ["its status shows another ID", process.pid + 1, process.pid, false],
+  ["its self link leads to another ID", process.pid, process.pid + 1, false],
+] as const) {
+  test(`proc: without an NSpid line, where ${name}`, async () => {
+    const file = join(folder, `status-${trees++}`);
+    const readlink = fs.readlinkSync;
+    const linked = mock.method(fs, "readlinkSync", ((path: string, options?: never) =>
+      path === "/proc/self" ? String(link) : readlink(path, options)) as typeof fs.readlinkSync);
+    try {
+      await withStatus(`Name:\tnode\nPid:\t${pid}\n`, async () => {
+        const done = run({
+          program: "/bin/touch", args: [file], cwd: folder, timeoutMs: 5000, maxOutputBytes: 100, contain: "proc",
+        });
+        if (runs) assert.equal((await done).containment, "proc");
+        else await assert.rejects(done, (error: Error) => refused.test(error.message) && !error.message.includes("NSpid"));
+      });
+    } finally {
+      linked.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(existsSync(file), runs);
   });
 }
 

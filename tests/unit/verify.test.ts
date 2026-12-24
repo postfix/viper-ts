@@ -568,7 +568,9 @@ test("SIGTERM during the analysis gives exit code 143, no output, no bundle, no 
   // So that a compiler which verify does not kill does not outlive a failed test.
   t.after(() => {
     try {
-      process.kill(Number(readFileSync(s.at("pid"), "utf8")), "SIGKILL");
+      const pid = Number(readFileSync(s.at("pid"), "utf8"));
+      // Never 0, which an empty file gives: it names the group of this process.
+      if (pid > 1) process.kill(pid, "SIGKILL");
     } catch {
       // It was killed, as the test expects.
     }
@@ -624,7 +626,7 @@ test("a compiler that dies between two targets ends the run for both", LIMIT, as
     compiler,
     runner: async (input) => {
       // Only the compiler of the project still runs: the one that read the clauses has ended.
-      const pids = readFileSync(s.at("pids"), "utf8").trim().split("\n").map(Number).filter(alive);
+      const pids = readFileSync(s.at("pids"), "utf8").trim().split("\n").map(Number).filter((pid) => pid > 1 && alive(pid));
       for (const pid of pids) process.kill(pid, "SIGKILL");
       for (const pid of pids) assert.ok(await gone(pid));
       return runner(input);
