@@ -1,0 +1,54 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "semantics/traceability.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "requirements"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "requirements": {
+      "description": "One entry for each requirement of doc/SPEC-DRAFT.md",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "rules", "cases", "tests"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^R-[A-Z]+-[0-9]{2}$" },
+          "rules": {
+            "description": "Rules of semantics/rules.json; their cases belong to the requirement",
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "cases": {
+            "description": "Cases of corpus/manifest.json that show the requirement, beside those of the rules",
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "tests": {
+            "description": "Each link is a test that fails when a demand of the requirement is broken",
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["file", "test"],
+              "properties": {
+                "file": { "type": "string", "pattern": "^tests/[a-z]+/[a-z0-9-]+\\.test\\.ts$" },
+                "test": { "description": "The whole name of the test", "type": "string", "minLength": 1 }
+              }
+            }
+          },
+          "open": {
+            "description": "The demands of the requirement that no linked test shows, built or not",
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

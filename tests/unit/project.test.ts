@@ -1741,3 +1741,16 @@ test("the compiler runs under a memory limit, and reaching it is named", {
   // Also where the /proc of another PID namespace is not searched: the group and its limit stay.
   assert.deepEqual(opened(1 << 22, "cgroup-only"), { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process reached its memory limit" });
 });
+
+// R-SEC-04 of the spec: replay never runs output that an earlier build left in the project.
+test("the JavaScript of a target is compiled from its source, not read from the output folder", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": config({ outDir: "out", rootDir: "." }, { files: ["a.ts"] }),
+    "a.ts": f("a"),
+    "out/a.js": "export function a() { return 'stale'; }\n",
+  });
+  const project = await open(t, p.at("tsconfig.json"));
+  const { javascript } = await project.target("a.ts", "a");
+  assert.match(javascript!, /export function a\(/);
+  assert.doesNotMatch(javascript!, /stale/);
+});
