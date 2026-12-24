@@ -356,8 +356,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
     try {
       if (absoluteBase === undefined) await mkdir(root, { recursive: true });
     } catch (error) {
-      // The recorded projectPath is too long behind the temporary folder.
-      // Behind a long temporary folder, so it says nothing sure about the bundle.
+      // The recorded projectPath is too long behind a long temporary folder, so this says nothing sure about the bundle.
       if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") return nothing;
       throw error;
     }

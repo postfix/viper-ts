@@ -116,7 +116,7 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 
 | Spec text | The code today |
 |---|---|
-| R-SEC-03: confinement of the compiler, harness and emitted code, with a report of it | Only the replay container confines code. The receipt has the field `confinement`, which no run fills; `absent` says so. |
+| R-SEC-03: confinement of the compiler, harness and emitted code, with a report of it | Only the replay container confines code, and `check-env` reports what it observed there. The receipt has the field `confinement`, which no run fills; `absent` says so. |
 | R-SEM-04: lowering into typed temporaries | Expressions stay nested. |
 | R-SEM-05, R-VIP-02: origin for every statement, obligations for contract checks and completeness | Only the obligations of the proof are mapped, each with its origin and source hash. The program has no node IDs, so `nodeId` is absent. |
 | §5: separate capability IDs for token, operand representation, typing and effect combinations | Each rule is one token with its operand types. The capabilities are the three of §2. |
