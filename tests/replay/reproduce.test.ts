@@ -133,7 +133,8 @@ test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t)
     ["a changed .vpr file", (folder) => writeFileSync(join(folder, "targets/0/program.vpr"), "method m()"), mismatch("bundle")],
     ["a changed .vpr file and hash", (folder) => edit(folder, undefined, { "targets/0/program.vpr": "method m()" }), mismatch("program", 0)],
     ["an edited run status", (folder) => edit(folder, (r) => Object.assign(r, { status: "NOT_PROVED", reasonCode: "OBLIGATION_REJECTED" })), mismatch("bundle")],
-    ["an edited precondition", (folder) => edit(folder, (r) => r.targets[0].claim.preconditions[0].text = "x > 0n"), mismatch("receipt", 0)],
+    // A claim has the clauses of contracts.json.
+    ["an edited precondition", (folder) => edit(folder, (r) => r.targets[0].claim.preconditions[0].text = "x > 0n"), mismatch("bundle")],
     ["a witness that breaks the precondition", (folder) => edit(folder, (r) => { r.targets[0].nonVacuity.witness[0].value = "-1"; }), mismatch("receipt", 0)],
     // The design counts every input that satisfies the preconditions as the known input.
     ["a witness that satisfies the precondition too", (folder) => edit(folder, (r) => { r.targets[0].nonVacuity.witness[0].value = "41"; }),
