@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { after, before, describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadSchema, parseJson } from "../../src/json.ts";
+import { FALSE_CASES, TRUE_CASES, type HeapCase } from "../backend/fixtures/heap.ts";
 import { reviewHash, treeHashes } from "../unit/helpers/content.ts";
 import { checkManifest, createWorkspace, runCase, totals, unreviewed, viperTs, type CorpusCase, type Manifest, type Rule } from "./harness.ts";
 
@@ -364,6 +365,31 @@ test("test262.json and the t262- cases name each other", () => {
     const source = read(`corpus/cases/${id}/src.ts`).toString();
     assert.ok(source.includes(commit) && /^\/\/ Copyright .*All rights reserved/m.test(source), id);
   }
+});
+
+// The tokens of a source without its comments and layout. A `;` before a `}` separates nothing.
+function tokens(source: string): string {
+  const found = source.match(/\/\/.*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\w+|===|!==|=>|&&|\|\||<=|>=|\+\+|--|\+=|-=|\S/g)!;
+  const code = found.filter((token) => !token.startsWith("//") && !token.startsWith("/*"));
+  return code.filter((token, i) => !(token === ";" && code[i + 1] === "}")).join(" ");
+}
+
+// The backend tests cannot read the corpus, so they hold copies (M3 design, "Backend tests").
+test("each copy in tests/backend/fixtures/heap.ts is its corpus case", () => {
+  const source = (id: string) => read(`corpus/cases/${id}/src.ts`).toString();
+  const copies: HeapCase[] = [...TRUE_CASES, ...Object.values(FALSE_CASES)];
+  for (const { id, source: copy, effects, requires = [], ensures } of copies) {
+    const [target, ...more] = JSON.parse(read(`corpus/cases/${id}/contracts.json`).toString()).targets;
+    assert.deepEqual([more, target.file, target.symbol, target.invariants], [[], "src.ts", "f", []], id);
+    assert.equal(tokens(copy), tokens(source(id)), id);
+    const written = target.effects.map(({ root, field, mode }: Record<string, string>) => `${mode![0]} ${root}.${field}`);
+    assert.deepEqual([effects, requires, ensures], [written, target.requires, target.ensures], id);
+  }
+  // Every true case of the design's table with a record parameter has its copy: the two shorthand cases
+  // have none, and a Test262 case is not in that table.
+  const listed = manifest.cases.filter((c) => c.group === "true" && c.categories?.includes("heap") && !c.id.startsWith("t262-"))
+    .map((c) => c.id).filter((id) => !id.startsWith("true-heap-shorthand"));
+  assert.deepEqual(TRUE_CASES.map((c) => c.id).sort(), listed.sort());
 });
 
 // Two cases at a time, so that at most two provers run.
