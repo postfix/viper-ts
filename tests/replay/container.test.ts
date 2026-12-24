@@ -121,6 +121,7 @@ describe("replay container", { concurrency: 2 }, () => {
     assert.deepEqual(result.identity, {
       image,
       moduleSha256: createHash("sha256").update(fixture("calls")).digest("hex"),
+      harnessSha256: createHash("sha256").update(readFileSync(new URL("../../src/evidence/harness.mjs", import.meta.url))).digest("hex"),
     });
     assert.deepEqual(readdirSync(result.folder).sort(), ["harness.mjs", "module.mjs", "package.json"]);
     assert.equal(statSync(result.folder).mode & 0o777, 0o755);
@@ -654,8 +655,8 @@ test("the harness throws on an input of an unknown type", () => {
 test("the replay schema accepts replay.json and refuses other fields", () => {
   const validate = loadSchema("replay");
   const record = {
-    schemaVersion: 1,
-    executionIdentity: { image, moduleSha256: "0".repeat(64) },
+    schemaVersion: 2,
+    executionIdentity: { image, moduleSha256: "0".repeat(64), harnessSha256: "0".repeat(64) },
     runs: [
       { input: [int(0)], returned: int(0), violates: "ensures[0]" },
       { input: [bool(true)], returned: { type: "other" }, violates: null },

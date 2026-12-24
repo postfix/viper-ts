@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { readBundle } from "../../src/evidence/bundle.ts";
+import { assumptionsOf, explained, obligationsFile } from "../../src/evidence/receipt.ts";
 import type { HostEnvironment } from "../../src/process.ts";
 import { reproduce, type ReproduceOptions } from "../../src/reproduce.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
@@ -100,7 +101,8 @@ async function repeats(s: ReturnType<typeof setup>, expected: object, options: P
 const mismatch = (item: string, target: number | null = null) => ({ result: "mismatch", differences: [{ target, item }] });
 const undecided = (item: string, target: number | null = null) => ({ result: "undecided", differences: [{ target, item }] });
 
-// Changes the bundle as someone would who also corrects the hashes that the receipt lists.
+// Changes the bundle as someone would who also corrects the hashes that the receipt lists, and what
+// follows from other fields of it: the assumptions, the witness digests and the reasons under `absent`.
 function edit(folder: string, receipt: (value: any) => void = () => {}, files: Record<string, string> = {}) {
   const path = join(folder, "receipt.json");
   const value = JSON.parse(readFileSync(path, "utf8"));
@@ -111,7 +113,10 @@ function edit(folder: string, receipt: (value: any) => void = () => {}, files: R
     artifact.sizeBytes = Buffer.byteLength(text);
   }
   receipt(value);
-  writeFileSync(path, JSON.stringify(value));
+  for (const { target, claim } of value.targets) {
+    if (claim) claim.assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions);
+  }
+  writeFileSync(path, JSON.stringify(explained(value)));
 }
 
 test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t) => {
@@ -158,8 +163,16 @@ test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t)
       const options: string[] = r.targets[0].backend.options;
       r.targets[0].backend.options = options.map((option) => option.startsWith("--z3Exe=") ? `--z3Exe=${evil}` : option);
     }), { result: "match", differences: [] }],
-    ["other contracts", (folder) => edit(folder, (r) => { r.inputs.contractDigest = sha(read("contracts.json") + "\n"); },
-      { "contracts.json": read("contracts.json") + "\n" }), { result: "match", differences: [] }],
+    // The obligations of the clauses carry the hash of the contract file, in the receipt and in their list.
+    ["other contracts", (folder) => {
+      const contracts = read("contracts.json") + "\n";
+      const { obligations } = JSON.parse(read("targets/0/obligations.json"));
+      for (const obligation of obligations) if (obligation.clauseId) obligation.sourceSha256 = sha(contracts);
+      edit(folder, (r) => {
+        r.inputs.contractDigest = sha(contracts);
+        r.targets[0].obligations = obligations;
+      }, { "contracts.json": contracts, "targets/0/obligations.json": obligationsFile(obligations) });
+    }, { result: "match", differences: [] }],
   ];
   for (const [name, change, expected] of cases) {
     rmSync(s.at("out"), { recursive: true });
@@ -182,7 +195,7 @@ test("a false contract repeats with its replayed violation, and is undecided wit
 const NUMBER_ABS = "export function abs(x: number): number {\n  return x < 0 ? -x : x;\n}\n";
 const RELEVANCY = "--proverConfigArgs=smt.relevancy=0";
 
-test("a proof on number repeats; an edited witness, a removed option and an M1 receipt are noticed", LIMIT, async (t) => {
+test("a proof on number repeats; an edited witness, a removed option and another version are noticed", LIMIT, async (t) => {
   const s = setup(t, {
     files: { "src/abs.ts": NUMBER_ABS },
     targets: [contract("src/abs.ts", "abs", ["x !== x || result >= 0"], ["x >= 0"])],
@@ -199,8 +212,8 @@ test("a proof on number repeats; an edited witness, a removed option and an M1 r
     ["a removed solver option", (r) => {
       r.targets[0].backend.options = r.targets[0].backend.options.filter((option: string) => option !== RELEVANCY);
     }, mismatch("receipt", 0)],
-    // M1 reads as a bundle, and its version of the tool is another one.
-    ["a receipt of M1", (r) => { r.targets[0].claim.profile = "m1"; r.toolchain.frontend = "0.1.0"; }, undecided("toolchain")],
+    // The profile m1 reads as a bundle, and the version of the tool is another one.
+    ["another version of the tool", (r) => { r.targets[0].claim.profile = "m1"; r.toolchain.frontend = "0.1.0"; }, undecided("toolchain")],
   ];
   for (const [name, change, expected] of cases) {
     rmSync(s.at("out"), { recursive: true });
@@ -208,7 +221,7 @@ test("a proof on number repeats; an edited witness, a removed option and an M1 r
     // toolchain.json is the receipt's toolchain once more.
     const changed = JSON.parse(readFileSync(join(pristine, "receipt.json"), "utf8"));
     change(changed);
-    const toolchain = JSON.stringify({ schemaVersion: 1, ...changed.toolchain });
+    const toolchain = JSON.stringify({ schemaVersion: 2, ...changed.toolchain });
     edit(s.at("out"), change, { "toolchain.json": toolchain });
     await t.test(name, () => repeats(s, expected));
   }
