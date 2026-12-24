@@ -716,6 +716,21 @@ test("a division by zero comes before a false clause, and a false clause before 
   assert.equal(other.replay.status, "failed");
 });
 
+// Repeats are told by the whole input: these two give the same values to a and b.
+test("two equal objects and one shared object are two inputs, and both run", LIMIT, async () => {
+  const equal = { arguments: [reference("o0"), reference("o1")], objects: [object("o0", 3n), object("o1", 3n)] };
+  const one = { arguments: [reference("o0"), reference("o0")], objects: [object("o0", 3n)] };
+  const stand = { inputs: [] as Records[] };
+  await replayTarget({
+    fn: records, target: (await TARGET).found[0]!, counterexamples: [], model: [], folder: "/work", userInputs: [equal, one],
+    run: (request) => {
+      stand.inputs = request.inputs as Records[];
+      return Promise.resolve({ identity, started: true, failure: null, outcomes: stand.inputs.map(idle) });
+    },
+  });
+  assert.deepEqual(stand.inputs.slice(0, 2), [equal, one]);
+});
+
 // The compiled function, the harness and the judging together, without a container: the source is this test's own.
 test("records through the harness: one shared object breaks a false clause, and a reader's write is found", LIMIT, async (t) => {
   const cell = "{ value: bigint }";

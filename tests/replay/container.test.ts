@@ -820,7 +820,7 @@ test("the harness makes ordinary objects with own writable data fields", () => {
 
 test("the harness notes every operation that is neither a read nor a write", () => {
   for (const body of [
-    `"value" in a;`, `Object.keys(a);`, `delete a.other;`, `Object.getPrototypeOf(a);`, `Object.setPrototypeOf(a, Object.prototype);`,
+    `"value" in a;`, `Object.keys(a);`, `Reflect.ownKeys(a);`, `delete a.other;`, `Object.getPrototypeOf(a);`, `Object.setPrototypeOf(a, Object.prototype);`,
     `Object.isExtensible(a);`, `Object.defineProperty(a, "value", { value: 3n });`, `Object.getOwnPropertyDescriptor(a, "value");`,
     `a[Symbol.iterator];`, `Object.preventExtensions(a);`,
   ]) {

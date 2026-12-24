@@ -418,7 +418,7 @@ It prints one line with `returned` or `threw` of run 1, `heap` (after run 1, the
 
 Because each access is listed once, the list is never longer than twice the number of fields.
 
-**Judging.** The host validates each line against `replay.schema.json`. An input has no usable result when `agree` is false, an access is `other`, an object or field is not of the input, a field of the heap is missing or has another type, the heap is longer than 128 KiB, or a field differs from its entry value without a `write` in `accesses`. Otherwise the first of these that applies is the violation:
+**Judging.** The host validates each line against `replay.schema.json`. An input has no usable result when `agree` is false, an access is `other`, an object or field is not of the input, a field of the heap is missing or has another type, the heap is longer than 128 KiB, or a field differs from its entry value without a `write` in `accesses`. A thrown error other than a division by zero gives no usable result either, also when an undeclared access came before it, because the proof does not model that error (spec §8.1). A returned value longer than 128 KiB does the same. Otherwise the first of these that applies is the violation:
 
 1.  A thrown division by zero: `division-by-zero`, as today.
 2.  The first `ensures` clause that is false, evaluated with the entry heap and the final heap.
@@ -426,7 +426,7 @@ Because each access is listed once, the list is never longer than twice the numb
 
 Objects that the function creates are not in the input, so they are never noted.
 
-**Statuses.** The table "How a status is chosen" stays. Row 3 also covers an undeclared access. The new reason code is `EFFECT_VIOLATED`, with status `VIOLATION` and scope target. Rejected `frame`, `permission_return`, `read_effect` and `write_effect` obligations without a violation give `NOT_PROVED` / `OBLIGATION_REJECTED`.
+**Statuses.** The table "How a status is chosen" stays. Row 3 also covers an undeclared access. The new reason code is `EFFECT_VIOLATED`, with status `VIOLATION` and scope target. Rejected `frame`, `permission_return`, `read_effect` and `write_effect` obligations without a violation give `NOT_PROVED` / `OBLIGATION_REJECTED`. An input without a usable result is never a violation, also when its line shows an undeclared access. When no other input shows the access, replay is `failed` and a run with that rejected obligation ends as `NOT_PROVED`.
 
 | Situation | Result |
 |---|---|

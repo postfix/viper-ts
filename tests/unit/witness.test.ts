@@ -9,6 +9,7 @@ import { canonicalInput, checkInput, inputText as textOfInput, isTooLarge as too
 import {
   candidates as inputsOf, checkWitnesses as checkInputs, findInput as search, readWitnesses as readInputs, WitnessError,
 } from "../../src/evidence/witness.ts";
+import { loadSchema } from "../../src/json.ts";
 import type { Parameter } from "../../src/frontend/subset.ts";
 
 // The targets here have no records, so an input is its list of values.
@@ -223,6 +224,17 @@ test("a witness file that breaks its format is refused", async () => {
     await assert.rejects(readWitnesses(bytes, CONTRACTS), refused("INVALID_WITNESS_FILE"), `case ${i}`);
   }
   await assert.rejects(readWitnesses(Buffer.alloc((1 << 20) + 1, " "), CONTRACTS), refused("INPUT_TOO_LARGE"));
+});
+
+// The schema on its own, because checkInput would refuse these files too.
+test("the witness schema refuses a wrong object ID and the field __proto__", () => {
+  const validate = loadSchema("witnesses");
+  const text = ({ ref = "o0", id = "o0", field = "value" }) => `{"schemaVersion":1,"targets":[{"file":"src/a.ts","symbol":"f","inputs":[
+    {"arguments":[{"type":"record","ref":"${ref}"}],"objects":[{"id":"${id}","fields":{"${field}":{"type":"bigint","value":"1"}}}]}]}]}`;
+  assert.equal(validate(JSON.parse(text({}))), null);
+  for (const wrong of [{ id: "o01" }, { ref: "x0" }, { field: "__proto__" }]) {
+    assert.notEqual(validate(JSON.parse(text(wrong))), null, JSON.stringify(wrong));
+  }
 });
 
 test("values are checked against the parameters of one target", () => {
