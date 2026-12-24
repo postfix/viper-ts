@@ -1294,3 +1294,16 @@ test("an input of replay.json is found again however its keys are ordered", asyn
   assert.deepEqual(await found(replayed(NONE, of(fields, "1")), replayed(NONE, of(reordered, "1"))), []);
   assert.deepEqual(await found(replayed(NONE, of(fields, "1")), replayed(NONE, of(reordered, "2"))), [item(0, "receipt")]);
 });
+
+test("a recorded undeclared access must be found again: the same operation, object and field", async () => {
+  const write = { operation: "write" as const, object: "o0", field: "value" };
+  const accessed = (effect: typeof write | { operation: "read"; object: string; field: string }) => (bundle: Bundle) => {
+    rejected(bundle, { ...violation!, clauseId: null, effect });
+    target(bundle).status = "VIOLATION";
+    target(bundle).reasonCode = "EFFECT_VIOLATED";
+  };
+  assert.deepEqual(await found(accessed(write), accessed({ ...write })), []);
+  for (const other of [{ ...write, operation: "read" as const }, { ...write, object: "o1" }, { ...write, field: "open" }]) {
+    assert.deepEqual(await found(accessed(write), accessed(other)), [item(0, "receipt")], JSON.stringify(other));
+  }
+});
