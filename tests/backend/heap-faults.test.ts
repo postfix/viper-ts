@@ -87,6 +87,15 @@ const noFrame = (text: string) => replace(text, / *ensures \(v0_\w\.f0_value == 
 fault('without the check of a write, a restored write passes', FALSE_CASES.writeRestored, noWriteCheck,
   ['write_effect -'], []);
 
+// A writer of one field allows no write of another one.
+const OTHER_FIELD: HeapCase = {
+  id: 'writer-of-another-field',
+  source: 'export function f(a: { v: bigint; w: bigint }): bigint { const t = a.v; a.v = t + 1n; a.v = t; a.w = 1n; return 0n; }',
+  effects: ['r a.v', 'w a.w'],
+  ensures: ['result === 0n'],
+};
+fault('the writer of another field does not allow a write', OTHER_FIELD, noWriteCheck, ['write_effect -'], []);
+
 const WRITE_READER: HeapCase = { ...FALSE_CASES.writeReader,
   source: 'interface Cell { value: bigint }\nexport function f(a: Cell): bigint { a.value = 1n; return 0n; }\n' };
 test('without the check of a write and without the frame, a write through a reader passes', LIMIT, async () => {
