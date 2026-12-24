@@ -1,9 +1,12 @@
 // The small typed form between the checked syntax tree and Viper (design "Lowering and Viper output").
-// Blocks are flattened into their lists, parentheses are dropped and `old(e)` is `e`.
+// Blocks are flattened into their lists and parentheses are dropped. `old(e)` is `e` with its field reads in
+// the state `entry`.
 import type { SourcePosition } from '../evidence/receipt.ts';
 import type { ValueType } from '../frontend/subset.ts';
 
 export type { ValueType };
+/** Of a variable or an expression. A record is a reference to an object. */
+export type Type = ValueType | 'record';
 
 export type UnaryOperator = '!' | '-';
 export type BinaryOperator = '+' | '-' | '*' | '/' | '%' | '<' | '<=' | '>' | '>=' | '===' | '!==' | '&&' | '||';
@@ -22,30 +25,49 @@ export interface Variable {
   kind: 'parameter' | 'local' | 'copy' | 'result' | 'temporary';
   index: number;
   name: string;
-  type: ValueType;
+  type: Type;
+  /** Of a record parameter: the modeled fields that its type declares. */
+  fields?: string[];
 }
 
 /** In a clause, `span` is the clause's whole JSON string in contracts.json. */
 interface Node { span: SourcePosition }
 
-export type Expression = Node & { type: ValueType } & (
+/** The value at entry, or the present one: in `ensures`, the value at the end. */
+export type State = 'entry' | 'current';
+
+export type Expression = Node & { type: Type } & (
   | { kind: 'literal'; value: bigint | boolean | number }
   | { kind: 'variable'; variable: Variable }
   | { kind: 'unary'; operator: UnaryOperator; operand: Expression }
   | { kind: 'binary'; operator: BinaryOperator; left: Expression; right: Expression }
   | { kind: 'conditional'; condition: Expression; whenTrue: Expression; whenFalse: Expression }
+  | { kind: 'field'; object: Variable; field: string; type: ValueType; state: State }
+  /** A new object. The fields are in source order. */
+  | { kind: 'allocate'; fields: { name: string; value: Expression }[]; type: 'record' }
 );
 
 export type Statement = Node & (
   | { kind: 'assign'; variable: Variable; value: Expression }
   | { kind: 'if'; condition: Expression; thenBody: Statement[]; elseBody: Statement[] }
   | { kind: 'return'; value: Expression }
+  /** `a.f = e`. `targetSpan` is that of `a.f`. */
+  | { kind: 'write'; object: Variable; field: string; value: Expression; targetSpan: SourcePosition }
 );
 
 export interface Clause extends Node {
   /** `requires[0]`, `ensures[1]`. */
   id: string;
   expression: Expression;
+}
+
+export interface Effect extends Node {
+  /** `effects[0]`. */
+  id: string;
+  /** The index of the root among the parameters. */
+  parameter: number;
+  field: string;
+  mode: 'read' | 'write';
 }
 
 export interface FunctionIr extends Node {
@@ -56,5 +78,9 @@ export interface FunctionIr extends Node {
   returnType: ValueType;
   requires: Clause[];
   ensures: Clause[];
+  /** The modeled fields, in their order. */
+  fields: { name: string; type: ValueType }[];
+  /** In the order of the contract. */
+  effects: Effect[];
   body: Statement[];
 }

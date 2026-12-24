@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import fs, { readdirSync, readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runRunner } from "../../src/backend/runner.ts";
@@ -150,6 +151,23 @@ test("why a runner gave no result names no folder", async () => {
   assert.equal(absent.failure, "Java cannot be started (javaPath in the host configuration): ENOENT");
 });
 
+// Such as the /proc of another PID namespace, or no free file descriptor: the path to Java is not the cause.
+test("a runner that fails for another reason than its start does not name javaPath", async (t) => {
+  const read = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", ((path: string, encoding: "utf8") => {
+    if (path === "/proc/self/status") throw Object.assign(new Error("none free"), { code: "EMFILE", syscall: "open" });
+    return read(path, encoding);
+  }) as typeof fs.readFileSync);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const got = await run(java("never", ""), "/p/program.vpr");
+  assert.equal(got.outcome, "internal_error");
+  assert.equal(got.failure, "The runner could not run: EMFILE");
+});
+
 test("a runner that reaches the process limit is stopped and gives timeout", async () => {
   // The result is complete, but a stopped runner counts as a timeout.
   const got = await run(java("slow", `${writes(answer)} setInterval(() => {}, 1000);`), "/p/program.vpr", 1000);
@@ -187,6 +205,22 @@ test("a failed proof gives counterexample values", async () => {
   const got = await real("counterexample.vpr");
   assert.equal(got.outcome, "verification_failure", got.log.toString());
   assert.equal(got.result?.errors[0].counterexample?.v0_x, "123456789");
+});
+
+// readCounterexample relies on this text (M3 design "Counterexamples"), so a new Silicon must not change it
+// unseen: a reference is `$Ref!val!<n>`, one object has one text, and the values at entry are listed.
+test("a counterexample names the references and the values at entry", async () => {
+  const got = await real("references.vpr");
+  assert.equal(got.outcome, "verification_failure", got.log.toString());
+  const of = (member: string) => got.result!.errors.find((error) => error.member === member)!.counterexample!;
+  const same = of("same");
+  const distinct = of("distinct");
+  for (const model of [same, distinct]) {
+    for (const name of ["v0_a", "v1_b"]) assert.match(model[name]!, /^\$Ref!val!(0|[1-9][0-9]*)$/, JSON.stringify(model));
+  }
+  assert.equal(same.v0_a, same.v1_b);
+  assert.notEqual(distinct.v0_a, distinct.v1_b);
+  assert.deepEqual([same.s0_0, same.s1_0, distinct.s0_0, distinct.s1_0], ["123456789", "123456789", "123456789", "(- 5)"]);
 });
 
 // Every reason that Z3 gives for the claims in the Silicon tests of the runner, here through the result file.

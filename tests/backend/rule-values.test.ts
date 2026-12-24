@@ -1,6 +1,6 @@
 // Every expression rule of semantics/rules.json against Node (design "Verification Plan"). Each case
 // is a clause that claims Node's result, and goes the whole way: parser, typed form, Viper, Silicon.
-// The signatures with number are in number-values.test.ts.
+// The signatures with number are in number-values.test.ts. A rule with a record operand has its own cases.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -11,8 +11,10 @@ import { temporaryFolder } from './helpers/tools.ts';
 
 interface Rule { id: string; syntax: string | null; signatures: { operands: string[]; result: string }[] }
 const all = JSON.parse(readFileSync(new URL('../../semantics/rules.json', import.meta.url), 'utf8')) as { rules: Rule[] };
-const rules = all.rules.map((rule) =>
+const withoutNumber = all.rules.map((rule) =>
   ({ ...rule, signatures: rule.signatures.filter((s) => ![...s.operands, s.result].includes('number')) }));
+const onRecords = ({ signatures }: Rule) => signatures.some((s) => s.operands.includes('record'));
+const rules = withoutNumber.filter((rule) => !onRecords(rule));
 
 const folder = temporaryFolder();
 const LIMIT = { timeout: 900_000 };
@@ -41,7 +43,7 @@ function write(rule: Rule, operands: string[]): string {
   return `(${operands[0]}) ${rule.syntax} (${operands[1]})`;
 }
 
-interface Group { name: string; right: string[]; wrong: string[] }
+interface Group { name: string; right: string[]; wrong: string[]; requires?: string[] }
 
 // One group for each signature of each expression rule: what Node gives, claimed for the rule and for
 // a wrong rule in its place.
@@ -75,15 +77,61 @@ const groups: Group[] = rules.filter((rule) => rule.signatures.length > 0).flatM
     };
   }));
 
-const source = groups.flatMap(({ name }) => ['right', 'wrong'].map((kind) =>
-  `export function ${kind}_${name}(): boolean { return true; }`)).join('\n');
-const lowered = lower(source, groups.flatMap(({ name, right, wrong }) =>
-  [{ symbol: `right_${name}`, ensures: right }, { symbol: `wrong_${name}`, ensures: wrong }]));
+// The rules with a record operand, over two records that can be one object. A wrong rule is: another field of
+// the same type, `!==` for `===` and the other way round, and the two sides of `? :` exchanged. For each
+// signature, the claims and the same with the wrong rule.
+const RECORD_CASES: [string, [string, string][]][] = [
+  ['read-field', [['a.v', 'a.w'], ['a.w', 'a.v'], ['b.v', 'b.w'], ['b.w', 'b.v']]],
+  ['read-field', [['a.o', 'a.q'], ['a.q', 'a.o'], ['b.o', 'b.q'], ['b.q', 'b.o']]],
+  ['equal-record', [['a === b', 'a !== b'], ['b === a', 'b !== a'], ['a === a', 'a !== a']]],
+  ['not-equal-record', [['a !== b', 'a === b'], ['b !== a', 'b === a'], ['a !== a', 'a === a']]],
+  ['conditional-record', [['(p ? a : b) === a', '(p ? b : a) === a'], ['(p ? a : b).v', '(p ? b : a).v']]],
+];
+const R = '{ v: bigint; w: bigint; o: boolean; q: boolean }';
+const EFFECTS = ['a', 'b'].flatMap((root) => ['v', 'w', 'o', 'q'].map((field) => `r ${root}.${field}`));
+const FIRST = { v: 1n, w: 2n, o: true, q: false };
+const SECOND = { v: 3n, w: 4n, o: false, q: true };
+
+// One group for each signature and each input: with one object or two, and both values of p.
+const recordGroups: Group[] = RECORD_CASES.flatMap(([id, claims], n) => [true, false].flatMap((same) =>
+  [true, false].map((p): Group => {
+    const a = FIRST;
+    const b = same ? a : SECOND;
+    const value = (expression: string) => new Function('a', 'b', 'p', `return (${expression});`)(a, b, p) as bigint | boolean;
+    // A clause cannot read a field of a choice, so `.v` of it is asked as a choice of the two fields.
+    const clause = (expression: string) => expression.replace(/\(p \? (\w) : (\w)\)\.v/, '(p ? $1.v : $2.v)');
+    const requires = [same ? 'a === b' : 'a !== b', `p === ${p}`, ...Object.entries(a).map(([f, v]) => `a.${f} === ${text(v)}`),
+      ...(same ? [] : Object.entries(b).map(([f, v]) => `b.${f} === ${text(v)}`))];
+    const claim = (expression: string, expected: string) => `(${clause(expression)}) === ${text(value(expected))}`;
+    return {
+      name: `${id.replaceAll('-', '_')}_record${n}_${same}_${p}`,
+      requires,
+      right: claims.map(([right]) => claim(right, right)),
+      // Where the wrong rule gives the same value, as exchanged sides of one object do, it is no case.
+      wrong: claims.filter(([right, wrong]) => value(right) !== value(wrong)).map(([right, wrong]) => claim(wrong, right)),
+    };
+  })));
+
+const example = (kind: 'right' | 'wrong') => (group: Group) => ({
+  symbol: `${kind}_${group.name}`, ensures: group[kind], requires: group.requires,
+  effects: group.requires ? EFFECTS : [],
+});
+const all_ = [...groups, ...recordGroups];
+const examples = [...all_.map(example('right')), ...all_.filter(({ wrong }) => wrong.length > 0).map(example('wrong'))];
+const source = examples.map(({ symbol, requires }) =>
+  `export function ${symbol}(${requires ? `a: ${R}, b: ${R}, p: boolean` : ''}): boolean { return true; }`).join('\n');
+const lowered = lower(source, examples);
 
 test('the cases cover every expression rule with each signature', () => {
   assert.equal(groups.length, rules.reduce((sum, rule) => sum + rule.signatures.length, 0));
   for (const { name, right, wrong } of groups) assert.ok(right.length > 0 && wrong.length > 0, name);
   assert.ok(groups.reduce((sum, g) => sum + g.right.length, 0) > 600);
+  // Each rule with a record operand has a case for each of its signatures, and each of them a wrong rule.
+  assert.deepEqual(RECORD_CASES.map(([id]) => id),
+    withoutNumber.filter(onRecords).flatMap((rule) => rule.signatures.map(() => rule.id)));
+  for (const [n, [id]] of RECORD_CASES.entries()) {
+    assert.ok(recordGroups.some((g) => g.name.includes(`_record${n}_`) && g.wrong.length > 0), id);
+  }
 });
 
 test('Silicon proves what Node computes, for every rule', LIMIT, async () => {
@@ -93,7 +141,7 @@ test('Silicon proves what Node computes, for every rule', LIMIT, async () => {
   const failed = judgeProof(obligations, got).obligations.flatMap((o, i) => {
     if (o.state !== 'REJECTED') return [];
     const fn = programs.find((p) => `m_${p.name}` === obligations[i]!.member)!;
-    const clause = groups.find((g) => `right_${g.name}` === fn.name)!.right[Number(/\d+/.exec(o.clauseId!)![0])];
+    const clause = all_.find((g) => `right_${g.name}` === fn.name)!.right[Number(/\d+/.exec(o.clauseId!)![0])];
     return [`${o.kind}: ${clause}`];
   });
   assert.deepEqual(failed, []);
@@ -109,5 +157,5 @@ test('Silicon rejects a wrong rule in the place of each rule', LIMIT, async () =
   const judged = judgeProof(obligations, got);
   assert.deepEqual(judged.unmatched, []);
   const caught = new Set(judged.obligations.flatMap((o, i) => (o.state === 'REJECTED' ? [obligations[i]!.member] : [])));
-  assert.deepEqual(groups.map((g) => `m_wrong_${g.name}`).filter((member) => !caught.has(member)), []);
+  assert.deepEqual(programs.map((fn) => `m_${fn.name}`).filter((member) => !caught.has(member)), []);
 });

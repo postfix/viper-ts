@@ -2,9 +2,11 @@
 // fields that link to each other; this file adds the rules that compare one list with another.
 import { isDeepStrictEqual } from "node:util";
 import { fileListDigest, sha256 } from "../hash.ts";
+import type { Parameter, ValueType } from "../frontend/subset.ts";
 import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
-import type { Value, ValueType } from "../values.ts";
+import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value } from "../values.ts";
+import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type InputObject } from "./input.ts";
 
 export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "UNSUPPORTED" | "INPUT_ERROR" | "TOOL_ERROR";
 
@@ -13,7 +15,7 @@ export type ReasonCode =
   | "MISSING_RETURN" | "INVALID_ARGUMENTS" | "INVALID_PROJECT" | "INVALID_CONTRACT" | "INVALID_WITNESS_FILE"
   | "TARGET_NOT_FOUND" | "TYPE_ERROR" | "VACUOUS_CONTRACT" | "PATH_NOT_ALLOWED" | "SOURCE_CHANGED"
   | "INPUT_TOO_LARGE" | "OUTPUT_EXISTS" | "RUNTIME_ERROR" | "POSTCONDITION_VIOLATED"
-  | "CONTRACT_NOT_WELL_DEFINED" | "OBLIGATION_REJECTED" | "TIMEOUT" | "OUT_OF_MEMORY"
+  | "CONTRACT_NOT_WELL_DEFINED" | "OBLIGATION_REJECTED" | "EFFECT_VIOLATED" | "TIMEOUT" | "OUT_OF_MEMORY"
   | "PRECONDITION_INHABITATION_UNKNOWN" | "INVALID_HOST_CONFIG" | "UNSUPPORTED_PLATFORM" | "INVALID_LOCK_FILE"
   | "TOOL_MISSING" | "TOOL_HASH_MISMATCH" | "COMPILER_FAILED" | "INTERNAL_ERROR" | "RUNNER_FAILED"
   | "RESULT_INCONSISTENT" | "EVIDENCE_WRITE_FAILED" | "CONFINEMENT_FAILED";
@@ -35,20 +37,26 @@ export interface Assumption { id: string; text: string; source: string; origin: 
 
 export interface Claim {
   kind: "functional" | "safety-only";
-  profile: "m1" | "m2";
+  profile: "m1" | "m2" | "m3";
   features: string[];
-  inputDomain: { name: string; type: ValueType }[];
+  inputDomain: Parameter[];
   assumptions: Assumption[];
   // R-CON-01: no call site is proved, so the claim holds only if callers outside keep the assumptions.
   conditionalOn: "external-callers";
   preconditions: Clause[];
   postconditions: Clause[];
-  effects: [];
+  // Empty for m1 and m2.
+  effects: { id: string; root: string; field: string; mode: "read" | "write" }[];
 }
+
+export type ObligationKind =
+  | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division";
+
+export interface Access { operation: "read" | "write"; object: string; field: string }
 
 export interface Obligation {
   id: string;
-  kind: "postcondition" | "source_division" | "contract_division";
+  kind: ObligationKind;
   clauseId?: string;
   sourceSpan: SourcePosition;
   silverSpan: ViperPosition;
@@ -78,7 +86,7 @@ export interface Backend {
 export interface NonVacuity {
   method: "user" | "candidate" | "silicon" | "none";
   status: "witness_found" | "impossible" | "unknown";
-  witness?: Value[];
+  witness?: FileInput;
   // witnessDigest() of `witness`.
   witnessDigest?: string;
   limitReached: boolean;
@@ -86,10 +94,14 @@ export interface NonVacuity {
 
 export interface Replay {
   status: "not_needed" | "violation_found" | "no_violation_found" | "unavailable" | "failed";
-  witness?: Value[];
+  witness?: FileInput;
   witnessDigest?: string;
-  concreteOutcome?: { returned: Value } | { threw: { name: string; message: string } };
+  // `heap` and `accesses` are there for a target with a record parameter.
+  concreteOutcome?: ({ returned: Value } | { threw: { name: string; message: string } }) &
+    { heap?: InputObject[]; accesses?: Access[] };
   clauseId?: string | null;
+  // The access that no effect allows. clauseId is then null.
+  effect?: Access;
   executionIdentity?: { image: string; moduleSha256: string; harnessSha256: string };
 }
 
@@ -156,7 +168,7 @@ export function exitCode(status: Status): 0 | 1 | 2 | 3 {
 }
 
 // The canonical form of a witness: its JSON with sorted keys and no spaces, in UTF-8.
-export const witnessDigest = (witness: Value[]) => sha256(Buffer.from(stableStringify(witness)));
+export const witnessDigest = (witness: FileInput) => sha256(Buffer.from(stableStringify(witness)));
 
 // The content of targets/<n>/obligations.json.
 export const obligationsFile = (obligations: Obligation[]) =>
@@ -169,14 +181,58 @@ export const ASSUMPTIONS: readonly Assumption[] = [
   ["trusted-tools", "the Viper-TS translator and rules, with the conversion of number literals and the meaning of semantics/number.vpr, Z3's floating-point theory, Node's number arithmetic, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and, for replay, the container program are correct"],
 ].map(([id, text]) => ({ id: id!, text: text!, source: "viper-ts", origin: "verifier" }));
 
-// Everything that the claim of a target takes for granted.
-export function assumptionsOf(file: string, domain: Claim["inputDomain"], preconditions: Clause[]): Assumption[] {
+// The texts of a target with a record parameter (M3 design "Assumptions"). A target without one keeps all
+// its texts, because a stored receipt is compared with the texts of the running version.
+const TYPED_RECORD_CALLERS = "for each parameter, every caller passes a value that inputDomain describes: a value of the listed type, or an object with the listed fields. Other fields of a declared record type are neither checked nor assumed, so two parameters count as possibly one object also when their types exclude it. The compiler does not check this for all callers";
+const NO_INTERFERENCE: Assumption = {
+  id: "no-interference", text: "no other code changes the records, their property descriptors or their prototypes during the call",
+  source: "viper-ts", origin: "verifier",
+};
+
+// The diagnostic of what the search for an input left untried. Its form is written here only: reproduce does not
+// compare it when it finds the recorded witness again, because it tries that one first.
+const SEARCH_NOTE = "The search for an input: ";
+export const searchNote = (problem: string): Diagnostic => ({ message: `${SEARCH_NOTE}${problem}`, span: null });
+export const isSearchNote = ({ message, span }: Diagnostic) => span === null && message.startsWith(SEARCH_NOTE);
+
+// One key for a list of names, which can hold any character.
+const key = (...names: string[]) => JSON.stringify(names);
+
+// A receipt can come from another person and be as long as a file of a bundle, and it is checked without a turn
+// of the event loop. So no check walks one of its lists once for each entry of another one.
+function parameterAssumptions(
+  file: string, parameter: Claim["inputDomain"][number], i: number, written: ReadonlySet<string>,
+): Assumption[] {
+  const { name, type } = parameter;
+  const annotated = (id: string, text: string): Assumption => ({ id, text, source: file, origin: "type-annotation" });
+  if (parameter.type !== "record") return [annotated(`domain[${i}]`, `${name} is a value of type ${type}`)];
   return [
-    ...ASSUMPTIONS,
-    ...domain.map(({ name, type }, i): Assumption =>
-      ({ id: `domain[${i}]`, text: `${name} is a value of type ${type}`, source: file, origin: "type-annotation" })),
+    annotated(`domain[${i}]`, `${name} is an ordinary object: not null, an array, a function, a proxy or another exotic object. It may be the same object as another parameter`),
+    ...parameter.fields.flatMap((field): Assumption[] => {
+      const path = `${name}.${field.name}`;
+      return [
+        annotated(`domain[${i}].${field.name}`, `${path} is an own data property that holds a value of type ${field.type}, not a getter and not inherited`),
+        ...(written.has(key(name, field.name))
+          ? [{ id: `domain[${i}].${field.name}.writable`, text: `${path} is writable`, source: "contracts.json", origin: "contract" as const }]
+          : []),
+      ];
+    }),
+  ];
+}
+
+// Everything that the claim of a target takes for granted.
+export function assumptionsOf(
+  file: string, domain: Claim["inputDomain"], preconditions: Clause[], effects: Claim["effects"] = [],
+): Assumption[] {
+  const records = domain.some(({ type }) => type === "record");
+  const written = new Set(effects.flatMap(({ root, field, mode }) => (mode === "write" ? [key(root, field)] : [])));
+  return [
+    ...ASSUMPTIONS.map((assumption) =>
+      (records && assumption.id === "typed-callers" ? { ...assumption, text: TYPED_RECORD_CALLERS } : assumption)),
+    ...domain.flatMap((parameter, i) => parameterAssumptions(file, parameter, i, written)),
     ...preconditions.map(({ id, text }): Assumption =>
       ({ id, text: `every caller satisfies: ${text}`, source: "contracts.json", origin: "contract" })),
+    ...(records ? [NO_INTERFERENCE] : []),
   ];
 }
 
@@ -255,7 +311,7 @@ function digested<T extends NonVacuity | Replay>({ witnessDigest: _, ...part }: 
   return (part.witness ? { ...part, witnessDigest: witnessDigest(part.witness) } : part) as T;
 }
 
-function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"]): TargetResult {
+export function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"] = "targets"): TargetResult {
   const target: TargetResult = {
     ...given,
     ...(given.obligations && { obligations: given.obligations.map(explainObligation) }),
@@ -263,6 +319,12 @@ function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["sc
     ...(given.replay && { replay: digested(given.replay) }),
   };
   const absent = absentOf(target, TARGET_FIELDS, scope);
+  // Only a target with a record parameter says why replay.effect is missing: a stored receipt of another
+  // target has no such entry, and validateReceipt compares `absent` exactly.
+  const { claim, replay } = target;
+  if (replay && !replay.effect && claim?.inputDomain.some(({ type }) => type === "record")) {
+    absent["replay.effect"] = replay.status === "violation_found" ? "no undeclared access" : noViolation(target);
+  }
   // An empty list is a result only when there is a Viper program.
   if (target.claim === undefined) absent.obligations = noProgram(target, scope);
   return withAbsent(target, absent);
@@ -377,7 +439,29 @@ function checkEvidence(
   return missing === undefined ? null : `PROVED without the artifact ${missing}`;
 }
 
-const KINDS = ["postcondition", "source_division", "contract_division"] as const;
+const KINDS: readonly ObligationKind[] =
+  ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division"];
+
+/**
+ * Whether there is one frame obligation for each effect with mode read, and one permission_return for each
+ * effect. Silicon cannot show that the line of one is missing, so this list is what shows it (design
+ * "Returned permissions").
+ */
+export function effectObligationsFit(
+  obligations: readonly Pick<Obligation, "kind" | "clauseId">[], effects: readonly Pick<Claim["effects"][number], "id" | "mode">[],
+): boolean {
+  const fits = (kind: ObligationKind, expected: typeof effects) => isDeepStrictEqual(
+    obligations.filter((o) => o.kind === kind).map((o) => o.clauseId).sort(), expected.map(({ id }) => id).sort());
+  return fits("frame", effects.filter(({ mode }) => mode === "read")) && fits("permission_return", effects);
+}
+
+// Whether two obligations of one kind are at one place in the Viper program. One error, and one line, would
+// then stand for both, and nothing would show that the other one is checked.
+export function sharedPosition(obligations: readonly Pick<Obligation, "kind" | "silverSpan">[]): boolean {
+  const places = obligations.map(({ kind, silverSpan: { startLine, startColumn, endLine, endColumn } }) =>
+    `${kind} ${startLine}:${startColumn}-${endLine}:${endColumn}`);
+  return new Set(places).size !== places.length;
+}
 
 // The rules for how a target ended that are shorter here than in the schema.
 function checkParts({ target, status, reasonCode, claim, obligations, backend, nonVacuity, replay }: TargetResult, scope: Receipt["scope"]): string | null {
@@ -400,6 +484,116 @@ function checkParts({ target, status, reasonCode, claim, obligations, backend, n
   return null;
 }
 
+// null, or what is wrong with the effects of a claim: their numbers, their records and their fields.
+function effectsProblem({ effects, inputDomain }: Claim): string | null {
+  // The fields of each record parameter. The first parameter of a name is the one that an effect means.
+  const fields = new Map<string, ReadonlySet<string>>();
+  for (const parameter of inputDomain) {
+    if (!fields.has(parameter.name)) {
+      fields.set(parameter.name, new Set(parameter.type === "record" ? parameter.fields.map(({ name }) => name) : []));
+    }
+  }
+  const seen = new Set<string>();
+  for (const [i, { id, root, field }] of effects.entries()) {
+    if (id !== `effects[${i}]`) return "the IDs of the effects are not in order";
+    if (!fields.get(root)?.has(field)) {
+      return `${id} of the effects names no field of a record parameter`;
+    }
+    const pair = key(root, field);
+    if (seen.has(pair)) return `${id} of the effects repeats a root and field`;
+    seen.add(pair);
+  }
+  return null;
+}
+
+// Design "Inputs": the types and field names of the records, and the profile that has records.
+function domainProblem({ profile, inputDomain }: Claim): string | null {
+  const types = new Map<string, ValueType>();
+  let records = 0;
+  let count = 0;
+  for (const parameter of inputDomain) {
+    if (parameter.type !== "record") continue;
+    if (profile !== "m3") return "a target with a record parameter has profile m3";
+    if (++records > MAX_RECORD_PARAMETERS) return `inputDomain has more than ${MAX_RECORD_PARAMETERS} record parameters`;
+    // reproduce reads all of them again for each recorded run of replay.
+    count += parameter.fields.length;
+    if (count > MAX_RECORD_FIELDS) return `inputDomain has more than ${MAX_RECORD_FIELDS} fields of record parameters`;
+    const names = new Set<string>();
+    for (const { name, type } of parameter.fields) {
+      if (names.has(name)) return `a record of inputDomain has the field ${name} twice`;
+      names.add(name);
+      if (name === "__proto__" || [...name].length > 1000) {
+        return "a field name of inputDomain is __proto__ or longer than 1,000 characters";
+      }
+      if ((types.get(name) ?? type) !== type) return `the field ${name} has two types in inputDomain`;
+      types.set(name, type);
+    }
+  }
+  return null;
+}
+
+// A replayed violation of a target with records shows, beside a returned value, the final heap and the
+// accesses. They are of the objects of the witness, and each change has its write. A thrown error has neither.
+function heapProblem({ claim, replay }: TargetResult): string | null {
+  if (replay?.status !== "violation_found") return null;
+  const { heap, accesses } = replay.concreteOutcome!;
+  const wanted = "returned" in replay.concreteOutcome! && claim!.inputDomain.some(({ type }) => type === "record");
+  if ((heap !== undefined) !== wanted || (accesses !== undefined) !== wanted) {
+    return "replay shows the heap and accesses exactly for a returned value of a target with a record parameter";
+  }
+  if (heap === undefined || accesses === undefined) return null;
+  const { objects } = fromFile(replay.witness!);
+  const sameShape = ({ id, fields }: InputObject, n: number) => {
+    const after = heap[n]!;
+    const names = Object.keys(fields);
+    return after.id === id && Object.keys(after.fields).length === names.length &&
+      names.every((name) => Object.hasOwn(after.fields, name) && after.fields[name]!.type === fields[name]!.type);
+  };
+  if (heap.length !== objects.length || !objects.every(sameShape)) return "replay's final heap does not fit the objects of the witness";
+  if (heapText(heap) > 128 * 1024) return "replay's final heap is longer than 128 KiB";
+  const entry = new Map(objects.map(({ id, fields }) => [id, fields]));
+  const written = new Set<string>();
+  for (const { operation, object, field } of accesses) {
+    const fields = entry.get(object);
+    if (!fields || !Object.hasOwn(fields, field)) return "an access of replay names no field of an object of the witness";
+    if (operation === "write") written.add(JSON.stringify([object, field]));
+  }
+  const unseen = objects.some(({ id, fields }, n) => Object.entries(fields).some(([name, { value }]) =>
+    heap[n]!.fields[name]!.value !== value && !written.has(JSON.stringify([id, name]))));
+  return unseen ? "a field of replay's final heap changed without a write in the accesses" : null;
+}
+
+// The reason EFFECT_VIOLATED and replay.effect come together, and the access is the first one of replay that
+// no effect of the claim allows.
+function accessProblem({ status, reasonCode, claim, replay }: TargetResult, scope: Receipt["scope"]): string | null {
+  const effect = replay?.effect;
+  // With scope run the target's own reason is gone, and a TOOL_ERROR keeps a violation that contradicts the proof.
+  if (scope === "targets" && status !== "TOOL_ERROR" && (reasonCode === "EFFECT_VIOLATED") !== (effect !== undefined)) {
+    return "the reason EFFECT_VIOLATED and replay.effect come together";
+  }
+  if (effect === undefined) return null;
+  // The schema gives an effect to a violation only, which has a witness and an outcome.
+  const { arguments: values, objects } = fromFile(replay!.witness!);
+  if (!objects.some(({ id }) => id === effect.object)) return "replay.effect names an object that is not in the witness";
+  if (!replay!.concreteOutcome!.accesses?.some((access) => isDeepStrictEqual(access, effect))) {
+    return "replay.effect is not in the accesses of the run";
+  }
+  // By objects, so that a write through an alias of a writer is allowed. write includes read.
+  const places = new Map<string, number>();
+  for (const [i, { name }] of claim!.inputDomain.entries()) if (!places.has(name)) places.set(name, i);
+  const open = new Set<string>();
+  for (const { root, field, mode } of claim!.effects) {
+    const value = values[places.get(root) ?? -1];
+    if (value?.type !== "record") continue;
+    open.add(key("read", value.ref, field));
+    if (mode === "write") open.add(key("write", value.ref, field));
+  }
+  const allowed = ({ operation, object, field }: typeof effect) => open.has(key(operation, object, field));
+  if (allowed(effect)) return "an effect of the claim allows replay.effect";
+  return isDeepStrictEqual(replay!.concreteOutcome!.accesses!.find((access) => !allowed(access)), effect)
+    ? null : "replay.effect is not the first access that no effect of the claim allows";
+}
+
 function checkTarget(result: TargetResult, { scope, options, inputs }: Receipt): string | null {
   const { target, status, diagnostics, claim, obligations, backend, nonVacuity, replay } = result;
   const parts = checkParts(result, scope) ?? checkSpans(diagnostics);
@@ -410,12 +604,17 @@ function checkTarget(result: TargetResult, { scope, options, inputs }: Receipt):
   if (claim === undefined) return null;
   const numbered = (clauses: Clause[], list: string) => clauses.every((clause, i) => clause.id === `${list}[${i}]`);
   if (!numbered(claim.preconditions, "requires") || !numbered(claim.postconditions, "ensures")) return "clause IDs are not in order";
-  if (!isDeepStrictEqual(claim.assumptions, assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions))) {
+  const assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects);
+  if (!isDeepStrictEqual(claim.assumptions, assumptions)) {
     return "the assumptions are not those of the claim";
   }
   if (claim.features.some((feature, i) => i > 0 && feature <= claim.features[i - 1]!)) return "features are not sorted, or one is listed twice";
+  const wrongDomain = domainProblem(claim);
+  if (wrongDomain !== null) return wrongDomain;
+  const wrongEffects = effectsProblem(claim);
+  if (wrongEffects !== null) return wrongEffects;
 
-  const count = [0, 0, 0];
+  const count = KINDS.map(() => 0);
   let last = 0;
   for (const { id, kind, clauseId, sourceSpan, silverSpan, sourceSha256 } of obligations) {
     const rank = KINDS.indexOf(kind);
@@ -437,13 +636,29 @@ function checkTarget(result: TargetResult, { scope, options, inputs }: Receipt):
     return "the postcondition obligations are not one for each ensures clause";
   }
   const clauses = new Set([...ensures, ...claim.preconditions.map((clause) => clause.id)]);
-  if (obligations.some((o) => o.clauseId !== undefined && !clauses.has(o.clauseId))) return "an obligation names an unknown clause";
+  const effects = new Set(claim.effects.map((effect) => effect.id));
+  for (const { id, kind, clauseId } of obligations) {
+    if (kind === "frame" || kind === "permission_return") {
+      if (!effects.has(clauseId!)) return `obligation ${id} names an unknown effect`;
+    } else if (clauseId !== undefined && !clauses.has(clauseId)) {
+      return "an obligation names an unknown clause";
+    }
+  }
+  if (!effectObligationsFit(obligations, claim.effects)) return "not one frame or permission_return obligation for each effect that needs one";
+  // The body is not here. The features say whether it writes a field, and whether it or a clause reads one.
+  const has = (kind: ObligationKind) => obligations.some((o) => o.kind === kind);
+  if (has("write_effect") !== claim.features.includes("write-field")) return "write_effect obligations and the feature write-field come together";
+  if (has("read_effect") && !claim.features.includes("read-field")) return "a read_effect obligation without the feature read-field";
+  if (sharedPosition(obligations)) return "two obligations of one kind are at one place in the Viper program";
 
-  const fits = (witness: Value[]) =>
-    witness.length === claim.inputDomain.length && witness.every((value, i) => value.type === claim.inputDomain[i]!.type);
+  const fits = (witness: FileInput) => checkInput(fromFile(witness), claim.inputDomain) === null;
   if (nonVacuity?.witness && !fits(nonVacuity.witness)) return "the nonVacuity witness does not fit the parameters";
   if (replay?.witness && !fits(replay.witness)) return "the replay witness does not fit the parameters";
+  const witnesses = [nonVacuity?.witness, replay?.witness];
+  if (witnesses.some((witness) => witness && isTooLarge(fromFile(witness)))) return "a witness is longer than 128 KiB";
   if (typeof replay?.clauseId === "string" && !ensures.includes(replay.clauseId)) return "replay names an unknown clause";
+  const access = accessProblem(result, scope) ?? heapProblem(result);
+  if (access !== null) return access;
 
   if (backend !== undefined && backend.budget !== Math.ceil(options.timeoutMs / 1000)) return "budget is not the proof time";
   if (status === "PROVED") {

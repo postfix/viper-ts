@@ -43,7 +43,7 @@
             }
           },
           "group": { "enum": ["true", "false", "rejected", "open"] },
-          "categories": { "type": "array", "items": { "enum": ["floating-point"] }, "uniqueItems": true },
+          "categories": { "type": "array", "items": { "enum": ["floating-point", "heap"] }, "uniqueItems": true },
           "rules": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
           "expected": {
             "type": "object",

@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 2,
+  "obligations": [
+    {
+      "id": "postcondition:0",
+      "kind": "postcondition",
+      "clauseId": "ensures[0]",
+      "sourceSpan": {
+        "file": "contracts.json",
+        "startUtf16": 139,
+        "startByte": 139,
+        "endUtf16": 163,
+        "endByte": 163
+      },
+      "silverSpan": {
+        "startLine": 20,
+        "startColumn": 12,
+        "endLine": 20,
+        "endColumn": 82
+      },
+      "origin": "contract",
+      "sourceSha256": "f319522cef83d0fe5ce29e2ac87eb2a8f60c6ed586fb3078737cdff9f3adb2ce",
+      "state": "PROVED",
+      "absent": {
+        "diagnostic": "nothing to report: the obligation is PROVED",
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    },
+    {
+      "id": "postcondition:1",
+      "kind": "postcondition",
+      "clauseId": "ensures[1]",
+      "sourceSpan": {
+        "file": "contracts.json",
+        "startUtf16": 173,
+        "startByte": 173,
+        "endUtf16": 215,
+        "endByte": 215
+      },
+      "silverSpan": {
+        "startLine": 21,
+        "startColumn": 12,
+        "endLine": 21,
+        "endColumn": 108
+      },
+      "origin": "contract",
+      "sourceSha256": "f319522cef83d0fe5ce29e2ac87eb2a8f60c6ed586fb3078737cdff9f3adb2ce",
+      "state": "PROVED",
+      "absent": {
+        "diagnostic": "nothing to report: the obligation is PROVED",
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    }
+  ]
+}

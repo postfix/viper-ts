@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -14,7 +14,7 @@ import { SourceSnapshot } from "../../src/frontend/snapshot.ts";
 import { loadSchema } from "../../src/json.ts";
 import { installedPrograms } from "../../src/toolchain.ts";
 import { verify, withoutHome, type VerifyOptions } from "../../src/verify.ts";
-import { ALL_CAPABILITIES } from "./helpers/gates.ts";
+import { ALL_CAPABILITIES, WITHOUT_RECORDS } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
 
 // Each run starts a compiler, which on a busy machine takes long.
@@ -138,6 +138,7 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   assert.deepEqual(target!.claim!.features, [
     "conditional", "greater-equal", "less", "literal-bigint", "negate", "return", "scalar.bigint", "scalar.bool",
   ]);
+  assert.deepEqual([target!.claim!.profile, target!.claim!.effects], ["m3", []]);
   assert.deepEqual(target!.claim!.postconditions, [{ id: "ensures[0]", text: "result >= 0n" }]);
   assert.deepEqual(target!.claim!.inputDomain, [{ name: "x", type: "bigint" }]);
   assert.deepEqual(target!.obligations.map((o) => [o.id, o.state]), [["postcondition:0", "PROVED"]]);
@@ -389,7 +390,7 @@ export function fall(x: bigint): bigint { if (true) { return x; } }
     [{ symbol: "text" }, "UNSUPPORTED", "UNSUPPORTED_TYPE"],
     [{ symbol: "fall", ensures: ["nothing"] }, "UNSUPPORTED", "MISSING_RETURN"],
     [{ ensures: ["result >= zz", "result + 1n"] }, "INPUT_ERROR", "INVALID_CONTRACT"],
-    [{ effects: [{ root: "x", field: "v", mode: "read" }] }, "UNSUPPORTED", "UNSUPPORTED_SYNTAX"],
+    [{ effects: [{ root: "x", field: "v", mode: "read" }] }, "INPUT_ERROR", "INVALID_CONTRACT"],
   ];
   // One contract file cannot list a function twice.
   const s = setup(t, { files: { "src/abs.ts": source, "src/b.ts": ABS, "src/c.ts": ABS } });
@@ -568,7 +569,9 @@ test("SIGTERM during the analysis gives exit code 143, no output, no bundle, no 
   // So that a compiler which verify does not kill does not outlive a failed test.
   t.after(() => {
     try {
-      process.kill(Number(readFileSync(s.at("pid"), "utf8")), "SIGKILL");
+      const pid = Number(readFileSync(s.at("pid"), "utf8"));
+      // Never 0, which an empty file gives: it names the group of this process.
+      if (pid > 1) process.kill(pid, "SIGKILL");
     } catch {
       // It was killed, as the test expects.
     }
@@ -624,7 +627,7 @@ test("a compiler that dies between two targets ends the run for both", LIMIT, as
     compiler,
     runner: async (input) => {
       // Only the compiler of the project still runs: the one that read the clauses has ended.
-      const pids = readFileSync(s.at("pids"), "utf8").trim().split("\n").map(Number).filter(alive);
+      const pids = readFileSync(s.at("pids"), "utf8").trim().split("\n").map(Number).filter((pid) => pid > 1 && alive(pid));
       for (const pid of pids) process.kill(pid, "SIGKILL");
       for (const pid of pids) assert.ok(await gone(pid));
       return runner(input);
@@ -1052,4 +1055,263 @@ test("a missing image leaves replay unavailable and the target NOT_PROVED", LIMI
   const { output, receipt } = await run({ ...s.options, runner: refusing });
   assert.deepEqual([output.status, output.reasonCode], ["NOT_PROVED", "OBLIGATION_REJECTED"]);
   assert.equal(receipt!.targets[0]!.replay!.status, "unavailable");
+});
+
+test("a target with a record ends before lowering: its contract is checked, then the closed gate", LIMIT, async (t) => {
+  const interfaces = "interface Cell { value: bigint }\n";
+  const source = `${interfaces}export function parameter(a: Cell): bigint { return a.value; }
+export function literal(x: bigint): bigint { const c = { value: x }; return c.value; }
+export function effect(a: Cell): bigint { return a.value; }
+`;
+  const read = { root: "a", field: "value", mode: "read" as const };
+  const targets = [
+    { symbol: "parameter", ensures: ["result === a.value"], effects: [read] },
+    { symbol: "literal", ensures: ["result === x"] },
+    { symbol: "effect", ensures: ["true"], effects: [{ ...read, field: "more" }] },
+  ];
+  const s = setup(t, { files: { "src/abs.ts": source }, targets });
+  // Only heap.record is closed, and not the gates of semantics/qualification.json, which a campaign closes all.
+  const { receipt } = await run({ ...s.options, openCapabilities: WITHOUT_RECORDS });
+  assert.deepEqual(receipt!.targets.map((one) => [one.status, one.reasonCode]),
+    [["UNSUPPORTED", "UNSUPPORTED_TYPE"], ["UNSUPPORTED", "UNSUPPORTED_SYNTAX"], ["INPUT_ERROR", "INVALID_CONTRACT"]]);
+  const [parameter, literal, effect] = receipt!.targets.map((one) => one.diagnostics[0]!);
+  const text = ({ span }: typeof parameter & {}) => source.slice(span!.startUtf16, span!.endUtf16);
+  assert.match(parameter!.message, /heap\.record is closed/);
+  assert.equal(text(parameter!), "Cell");
+  assert.equal(text(literal!), "{ value: x }");
+  assert.equal(effect!.message, "effects[0]: the type of a has no field more");
+  assert.equal(effect!.span!.file, "contracts.json");
+});
+
+// Records, from the source to the receipt, with the stand-in for Silicon.
+const CELLS = "interface Cell { value: bigint }\nexport function f(a: Cell, b: Cell): bigint {\n  a.value = a.value + 1n;\n  return b.value;\n}\n";
+const UPDATE: Target = {
+  symbol: "f",
+  ensures: ["a === b ? result === old(b.value) + 1n : result === old(b.value)"],
+  effects: [{ root: "a", field: "value", mode: "write" }, { root: "b", field: "value", mode: "read" }],
+};
+
+test("a record target has its effects, objects and assumptions in the claim, and PROVED needs them all", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/abs.ts": CELLS }, targets: [UPDATE] });
+  const { exitCode, output, receipt, bundle } = await run(s.options);
+  // PROVED also says that the facts of the decision had the effects: its obligations would not fit none.
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [0, "PROVED", null], JSON.stringify(receipt?.targets[0]));
+  const { claim, obligations } = receipt!.targets[0]!;
+  assert.deepEqual(claim!.effects, [
+    { id: "effects[0]", root: "a", field: "value", mode: "write" },
+    { id: "effects[1]", root: "b", field: "value", mode: "read" },
+  ]);
+  const fields = [{ name: "value", type: "bigint" }];
+  assert.deepEqual(claim!.inputDomain, [{ name: "a", type: "record", fields }, { name: "b", type: "record", fields }]);
+  for (const feature of ["heap.record", "read-field", "write-field", "scalar.bigint"]) assert.ok(claim!.features.includes(feature), feature);
+  // The texts of the M3 design, "Assumptions".
+  const object = (name: string) =>
+    `${name} is an ordinary object: not null, an array, a function, a proxy or another exotic object. It may be the same object as another parameter`;
+  const property = (name: string) => `${name}.value is an own data property that holds a value of type bigint, not a getter and not inherited`;
+  const texts = new Map(claim!.assumptions.map(({ id, text }) => [id, text]));
+  assert.deepEqual(
+    ["domain[0]", "domain[0].value", "domain[0].value.writable", "domain[1]", "domain[1].value", "domain[1].value.writable", "no-interference"]
+      .map((id) => texts.get(id)),
+    [object("a"), property("a"), "a.value is writable", object("b"), property("b"), undefined,
+      "no other code changes the records, their property descriptors or their prototypes during the call"],
+  );
+  assert.equal(claim!.assumptions.at(-1)!.id, "no-interference");
+  assert.match(texts.get("typed-callers")!, /a value that inputDomain describes/);
+  assert.deepEqual(obligations.map((o) => [o.kind, o.clauseId ?? null]), [
+    ["postcondition", "ensures[0]"], ["frame", "effects[1]"], ["permission_return", "effects[0]"], ["permission_return", "effects[1]"],
+    ["read_effect", null], ["read_effect", null], ["write_effect", null],
+  ]);
+  assert.match(bundle!.files.get("targets/0/program.vpr")!.toString(), /^field f0_value: Int$/m);
+});
+
+// A copy of the program that loses an obligation of one access: its own emitter is not the only witness that
+// each access of the body is checked.
+test("an access whose obligation is missing from the emitted ones ends as TOOL_ERROR", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/abs.ts": CELLS }, targets: [UPDATE] });
+  const program = s.at("program");
+  for (const path of ["src", "schemas", "semantics", "toolchain.lock.json", "package.json"]) {
+    cpSync(join(REPOSITORY, path), join(program, path), { recursive: true });
+  }
+  symlinkSync(join(REPOSITORY, "node_modules"), join(program, "node_modules"));
+  const analysis = join(program, "src/analysis.ts");
+  const emitted = "program.obligations.map(";
+  const source = readFileSync(analysis, "utf8");
+  assert.ok(source.includes(emitted));
+  writeFileSync(analysis, source.replace(emitted,
+    'program.obligations.filter((one, i, all) => i !== all.findLastIndex((other) => other.kind === "read_effect")).map('));
+  const copy: { verify: typeof verify } = await import(join(program, "src/verify.ts"));
+  const { output, exitCode } = await copy.verify(s.options);
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [3, "TOOL_ERROR", "RESULT_INCONSISTENT"], JSON.stringify(output));
+  const { receipt } = await readBundle(s.options.out);
+  assert.match(receipt.targets[0]!.diagnostics[0]!.message, /one for each field read and field write of the body/);
+});
+
+// A small project that would make `verify` run out of memory ends its target, and the next one is still judged.
+const HONEST: Target = { symbol: "honest", ensures: ["result === n"] };
+const honest = "export function honest(n: bigint): bigint { return n; }\n";
+const numbered = (count: number, prefix: string) => Array.from({ length: count }, (_, i) => `${prefix}${i.toString(36)}`);
+
+for (const [name, source, effects, message] of [
+  ["20,000 fields, parameters and effects",
+    () => `interface C { ${numbered(20_000, "f").map((f) => `${f}: bigint`).join("; ")} }\n` +
+      `export function f(${numbered(28_000, "p").map((p) => `${p}:C`).join(",")}): bigint { return 0n; }\n`,
+    () => numbered(20_000, "f").map((field) => ({ root: "p0", field, mode: "read" })), /more than 4096 effects/],
+  ["23,000 record parameters with one effect each",
+    () => `interface C { v: bigint }\nexport function f(${numbered(23_000, "p").map((p) => `${p}:C`).join(",")}): bigint { return pa.v; }\n`,
+    () => numbered(23_000, "p").map((root) => ({ root, field: "v", mode: "read" })), /more than 4096 effects/],
+  // Each check of an access names all 256 record parameters, here with long names.
+  ["256 records and 4,000 accesses",
+    () => `interface C { v: bigint }\nexport function f(${numbered(256, "p".repeat(100)).map((p) => `${p}:C`).join(",")}): bigint ` +
+      `{ let n=0n;const a=${"p".repeat(100)}1;${"n=a.v;".repeat(4_000)}return n; }\n`,
+    () => numbered(256, "p".repeat(100)).map((root) => ({ root, field: "v", mode: "read" })), /Viper program would be longer than 67108864/],
+] as const) {
+  test(`${name}: the target ends with a reason, and the next one is judged`, { timeout: 120_000 }, async (t) => {
+    const targets = [{ symbol: "f", ensures: [], effects: effects() }, HONEST];
+    const s = setup(t, { files: { "src/abs.ts": source() + honest }, targets });
+    const { receipt } = await run(s.options);
+    assert.deepEqual(receipt!.targets.map((one) => [one.status, one.reasonCode]),
+      [["UNSUPPORTED", "UNSUPPORTED_SYNTAX"], ["PROVED", null]]);
+    assert.match(receipt!.targets[0]!.diagnostics[0]!.message, message);
+  });
+}
+
+test("the programs of one run are kept in memory up to a limit, and the targets before it keep their results", LIMIT, async (t) => {
+  const source = "export function one(n: bigint): bigint { return n; }\nexport function two(n: bigint): bigint { return n; }\n";
+  const targets = ["one", "two"].map((symbol) => ({ symbol, ensures: ["result === n"] }));
+  const s = setup(t, { files: { "src/abs.ts": source }, targets });
+  const { receipt } = await run({ ...s.options, maxRunProgramBytes: 200 });
+  assert.deepEqual(receipt!.targets.map((one) => [one.status, one.reasonCode]),
+    [["PROVED", null], ["UNSUPPORTED", "UNSUPPORTED_SYNTAX"]]);
+  assert.match(receipt!.targets[1]!.diagnostics[0]!.message, /programs of one run/);
+});
+
+// M3 design "Limits of one target": receipt.json is a file of at most 64 MiB, and no target loses its result
+// because of the size of the others.
+test("targets that together would give too long a receipt end one by one, and the others keep their results", LIMIT, async (t) => {
+  const fields = Array.from({ length: 4096 }, (_, i) => `f${i}`);
+  const names = Array.from({ length: 14 }, (_, i) => `f${i}`);
+  const source = `interface C { ${fields.map((f) => `${f}: bigint`).join("; ")} }\n` + names.map((name) =>
+    `export function ${name}(a: C): bigint { let n = 0n; ${fields.map((f) => `n = a.${f};`).join("")} return n; }\n`).join("");
+  const honest = "export function honest(n: bigint): bigint { return n; }\n";
+  const targets = [...names.map((symbol) => ({ symbol, ensures: [] as string[] })), { symbol: "honest", ensures: ["result === n"] }];
+  const s = setup(t, { files: { "src/abs.ts": source + honest }, targets });
+  const { receipt } = await run(s.options);
+  assert.ok(receipt, "no receipt");
+  const reasons = receipt.targets.map((one) => one.reasonCode);
+  const kept = reasons.indexOf("UNSUPPORTED_SYNTAX");
+  assert.ok(kept >= 6, `${kept} targets kept`);
+  assert.deepEqual(reasons, [...names.map((_, i) => (i < kept ? reasons[0] : "UNSUPPORTED_SYNTAX")), null]);
+  assert.match(receipt.targets[kept]!.diagnostics[0]!.message, /more than 50331648 bytes in the receipt together/);
+});
+
+// Each target has its own share of the receipt, so that one large target does not use up that of the run.
+test("a target over its share of the receipt ends, and the one after it keeps its result", LIMIT, async (t) => {
+  const fields = Array.from({ length: 200 }, (_, i) => `f${i}`);
+  const source = `interface C { ${fields.map((f) => `${f}: bigint`).join("; ")} }\n` +
+    `export function large(a: C): bigint { let n = 0n; ${fields.map((f) => `n = a.${f};`).join("")} return n; }\n` +
+    "export function honest(n: bigint): bigint { return n; }\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ symbol: "large", ensures: [] }, { symbol: "honest", ensures: ["result === n"] }] });
+  const { receipt } = await run({ ...s.options, maxTargetReceiptBytes: 800_000 });
+  assert.deepEqual(receipt!.targets.map((one) => one.reasonCode), ["UNSUPPORTED_SYNTAX", null]);
+  assert.match(receipt!.targets[0]!.diagnostics[0]!.message, /more than 800000 bytes in the receipt/);
+  assert.equal(receipt!.targets[0]!.claim, undefined);
+});
+
+// The precondition program is kept too.
+test("the precondition program counts for the programs of one run", LIMIT, async (t) => {
+  // Without a candidate that satisfies the clause, Silicon is asked for an input.
+  const s = setup(t, { targets: [{ requires: ["x * x === 2n"] }] });
+  const runner = standIn((program) => (program.includes("assert false") ? {} : {}));
+  const { bundle } = await run({ ...s.options, runner });
+  const size = (name: string) => bundle!.files.get(`targets/0/${name}.vpr`)!.length;
+  const both = size("program") + size("precondition");
+  const small = await run({ ...s.options, runner, out: s.at("out/small"), maxRunProgramBytes: both - 1 });
+  assert.equal(small.receipt!.targets[0]!.reasonCode, "UNSUPPORTED_SYNTAX");
+});
+
+// Design "Limits of one target": each clause is parsed as a file of its own, which takes memory and time.
+test("a target with more than 1,000 clauses ends before they are parsed, and the others keep their results", LIMIT, async (t) => {
+  const source = "export function many(p: boolean): boolean { return p; }\nexport function honest(n: bigint): bigint { return n; }\n";
+  const targets = [
+    { symbol: "many", requires: Array<string>(600).fill("p"), ensures: Array<string>(401).fill("result === p") },
+    { symbol: "honest", ensures: ["result === n"] },
+  ];
+  const s = setup(t, { files: { "src/abs.ts": source }, targets });
+  let parsed = 0;
+  const { receipt } = await run({ ...s.options, parse: (clauses, compiler, limit) => (parsed += clauses.length, parseClauses(clauses, compiler, limit)) });
+  assert.deepEqual(receipt!.targets.map((one) => one.reasonCode), ["UNSUPPORTED_SYNTAX", null]);
+  assert.match(receipt!.targets[0]!.diagnostics[0]!.message, /more than 1000 clauses/);
+  assert.equal(parsed, 1);
+});
+
+test("the targets of one run have at most 10,000 clauses parsed, and those with the most end", LIMIT, async (t) => {
+  const names = Array.from({ length: 12 }, (_, i) => `f${i}`);
+  const source = [...names, "honest"].map((name) => `export function ${name}(p: boolean): boolean { return p; }\n`).join("");
+  const targets = [...names, "honest"].map((symbol) => ({ symbol, requires: Array<string>(symbol === "honest" ? 1 : 1000).fill("p"), ensures: [] }));
+  const s = setup(t, { files: { "src/abs.ts": source }, targets });
+  let parsed = 0;
+  const { receipt } = await run({ ...s.options, parse: (clauses, compiler, limit) => (parsed += clauses.length, parseClauses(clauses, compiler, limit)) });
+  assert.deepEqual(receipt!.targets.map((one) => one.reasonCode),
+    [...names.map((_, i) => (i < 9 ? null : "UNSUPPORTED_SYNTAX")), null]);
+  assert.match(receipt!.targets[9]!.diagnostics[0]!.message, /more than 10000 clauses/);
+  assert.equal(parsed, 9001);
+});
+
+
+// The estimate before the proof is never below what the target then has in the receipt.
+for (const [what, errors] of [["proved", false], ["rejected", true]] as const) {
+  test(`a target whose ${what} result does not fit the receipt of one run ends before its proof`, LIMIT, async (t) => {
+    const source = "interface C { value: bigint }\nexport function f(a: C, b: C, n: bigint): bigint { a.value = n; return b.value / a.value; }\n";
+    const targets = [{ symbol: "f", ensures: ["result === 1n"], effects: ["a", "b"].map((root) => ({ root, field: "value", mode: "write" })) }];
+    const s = setup(t, { files: { "src/abs.ts": source }, targets });
+    let proofs = 0;
+    const runner = standIn((program) => {
+      proofs++;
+      return errors && !program.includes("assert false") ? { outcome: "timeout" } : {};
+    });
+    const { receipt } = await run({ ...s.options, runner });
+    const length = Buffer.byteLength(JSON.stringify({ targets: receipt!.targets }, null, 2));
+    proofs = 0;
+    const small = await run({ ...s.options, runner, out: s.at("out/small"), maxRunReceiptBytes: length });
+    assert.deepEqual([small.receipt!.targets[0]!.reasonCode, proofs], ["UNSUPPORTED_SYNTAX", 0]);
+  });
+}
+
+// replay.json is a file of a bundle too. A container can print enough to make its indented text too long, and
+// that would end the whole run without a receipt.
+test("a replay record whose indented text is over the file limit is written without spaces", LIMIT, async (t) => {
+  const s = setup(t);
+  const runner = standIn((program) => (program.includes("assert false") ? {} : { outcome: "timeout" }));
+  const replay = async () => ({
+    replay: { status: "unavailable" as const },
+    record: { runs: Array<number>(10_000_000).fill(1) } as never,
+  });
+  const { receipt, bundle } = await run({ ...s.options, runner, replay });
+  assert.ok(receipt, "no receipt");
+  assert.equal(receipt.targets[0]!.reasonCode, "TIMEOUT");
+  assert.equal(bundle!.files.get("targets/0/replay.json")!.length, 20_000_011);
+});
+
+// The evaluation of clauses has a limit of work. What it left untried is said, also when no main proof runs.
+const COSTLY = Array<string>(400).fill(`${Array<string>(30).fill("x").join(" * ")} > 0n`);
+
+test("a witness that needs too much work is named, also when the contract is vacuous", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ requires: [...COSTLY, "x === x + 1n"] }] });
+  const input = [{ type: "bigint", value: "9".repeat(9999) }];
+  const witnesses = s.write("app/witnesses.json", JSON.stringify({ schemaVersion: 1, targets: [{ file: "src/abs.ts", symbol: "abs", inputs: [input] }] }));
+  // Silicon proves that no input exists.
+  const runner = standIn(() => ({ errors: [] }));
+  const { receipt } = await run({ ...s.options, witnesses, runner });
+  const [target] = receipt!.targets;
+  assert.equal(target!.reasonCode, "VACUOUS_CONTRACT");
+  assert.match(target!.diagnostics.map(({ message }) => message).join("\n"), /witness file: inputs\[0\] needs more evaluation work than the limit/);
+});
+
+test("a precondition that uses up the limit of work is named", LIMIT, async (t) => {
+  // The first clause lets a long candidate through to the products.
+  const s = setup(t, { targets: [{ requires: [`x > ${"9".repeat(9000)}n`, ...COSTLY, "x === x + 1n"] }] });
+  const { receipt } = await run(s.options);
+  const [target] = receipt!.targets;
+  assert.equal(target!.reasonCode, "PRECONDITION_INHABITATION_UNKNOWN");
+  assert.match(target!.diagnostics.map(({ message }) => message).join("\n"), /witness search stopped at its limit of evaluation work/);
 });

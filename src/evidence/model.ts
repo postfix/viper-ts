@@ -1,8 +1,11 @@
 // Reads Silicon's `variables` counterexample. It is only a suggestion: replay checks what it says.
 import type { Value, ValueType } from "../values.ts";
+import type { Input } from "./input.ts";
 
-// `name` is the Viper name of the parameter, such as v0_x.
-export interface ModelParameter { name: string; type: ValueType }
+// `name` is the Viper name of the parameter, such as v0_x. `entry` is null for a modeled field without an effect.
+export type ModelParameter =
+  | { name: string; type: ValueType }
+  | { name: string; type: "record"; fields: { name: string; type: ValueType; entry: string | null }[] };
 
 // Z3 writes a negative number as (- 5), and Silicon writes a stored literal as -5.
 const BIGINT = /^(?:(0|-?[1-9][0-9]*)|\(- ([1-9][0-9]*)\))$/;
@@ -42,14 +45,51 @@ function read(text: string, type: ValueType): Value | null {
   }
 }
 
-// The inputs in parameter order, or null when a parameter has no readable value.
-export function readCounterexample(model: Record<string, string> | undefined, parameters: readonly ModelParameter[]): Value[] | null {
+const REFERENCE = /^\$Ref!val!(0|[1-9][0-9]*)$/;
+
+// The first value of each type's fixed list in the witness search. A field without an effect is not in the
+// model: no requires clause can read it under this name, so any value serves.
+const UNLISTED: Record<ValueType, Value> = {
+  bigint: { type: "bigint", value: "0" },
+  boolean: { type: "boolean", value: true },
+  number: { type: "number", value: "0000000000000000" },
+};
+
+// The input, or null when a parameter or a value at entry has no readable value, or when one field of one
+// object has two different values.
+export function readCounterexample(model: Record<string, string> | undefined, parameters: readonly ModelParameter[]): Input | null {
   if (model === undefined) return null;
-  const values: Value[] = [];
-  for (const { name, type } of parameters) {
-    const value = Object.hasOwn(model, name) ? read(model[name]!, type) : null;
-    if (value === null) return null;
-    values.push(value);
+  const textOf = (name: string) => (Object.hasOwn(model, name) ? model[name]! : undefined);
+  const values: Input["arguments"] = [];
+  // By the text of the reference, in the order in which the arguments first use them. A field has null until
+  // one of the parameters gives its value at entry.
+  const objects = new Map<string, { id: string; fields: Map<string, { type: ValueType; value: Value | null }> }>();
+  for (const parameter of parameters) {
+    const text = textOf(parameter.name);
+    if (text === undefined) return null;
+    if (parameter.type !== "record") {
+      const value = read(text, parameter.type);
+      if (value === null) return null;
+      values.push(value);
+      continue;
+    }
+    if (!REFERENCE.test(text)) return null;
+    let object = objects.get(text);
+    if (!object) objects.set(text, (object = { id: `o${objects.size}`, fields: new Map() }));
+    values.push({ type: "record", ref: object.id });
+    for (const { name, type, entry } of parameter.fields) {
+      let field = object.fields.get(name);
+      if (!field) object.fields.set(name, (field = { type, value: null }));
+      if (entry === null) continue;
+      const given = textOf(entry);
+      const value = given === undefined ? null : read(given, type);
+      if (value === null || (field.value !== null && field.value.value !== value.value)) return null;
+      field.value = value;
+    }
   }
-  return values;
+  return {
+    arguments: values,
+    objects: [...objects.values()].map(({ id, fields }) =>
+      ({ id, fields: Object.fromEntries([...fields].map(([name, { type, value }]) => [name, value ?? UNLISTED[type]])) })),
+  };
 }

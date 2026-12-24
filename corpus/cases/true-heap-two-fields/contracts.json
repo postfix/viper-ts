@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "a.open === old(a.open)",
+        "!(old(a.open) && n > 0n) || result === old(a.balance) + n",
+        "old(a.open) && n > 0n || result === old(a.balance)"
+      ],
+      "effects": [
+        { "root": "a", "field": "balance", "mode": "write" },
+        { "root": "a", "field": "open", "mode": "read" }
+      ],
+      "invariants": []
+    }
+  ]
+}

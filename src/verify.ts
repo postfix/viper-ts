@@ -11,7 +11,8 @@ import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { runDecision, statusOf } from "./decision.ts";
 import { BundleError, writeBundle } from "./evidence/bundle.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
-import { explained, exitCode, RECEIPT_VERSION, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult, type Value } from "./evidence/receipt.ts";
+import type { Input } from "./evidence/input.ts";
+import { explained, exitCode, RECEIPT_VERSION, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
 import type { parseClauses } from "./frontend/contracts.ts";
@@ -28,8 +29,8 @@ import {
 // What reproduce knows about a target from the bundle that it repeats.
 export interface Recorded {
   // Tried before every other input.
-  witness?: Value[];
-  replayWitness?: Value[];
+  witness?: Input;
+  replayWitness?: Input;
   // The precondition program is saved also when the witness makes its run needless.
   precondition?: boolean;
 }
@@ -48,6 +49,12 @@ export interface VerifyOptions {
   configPath?: string;
   compiler?: string;
   openCapabilities?: ReadonlySet<CapabilityId>;
+  /** The bytes of the Viper programs that one run may keep. Only for tests. */
+  maxRunProgramBytes?: number;
+  /** The bytes that the targets may have in receipt.json together. Only for tests. */
+  maxRunReceiptBytes?: number;
+  /** The bytes that one target may have in receipt.json. Only for tests. */
+  maxTargetReceiptBytes?: number;
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
   replay?: typeof replayTarget;
   parse?: typeof parseClauses;

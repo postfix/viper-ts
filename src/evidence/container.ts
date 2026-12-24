@@ -8,6 +8,8 @@ import { parseJson } from "../json.ts";
 import { onInterrupt, run, type RunOptions, type RunResult } from "../process.ts";
 import type { ContainerEngine, ReplayReason } from "../toolchain.ts";
 import type { Value } from "../values.ts";
+import type { FileInput, InputObject } from "./input.ts";
+import type { Access } from "./receipt.ts";
 
 // The limits of the design. Only tests pass other ones.
 // For the program, from the moment its container runs.
@@ -168,9 +170,19 @@ export function id(x) {
 
 export type { Value };
 
-export type Outcome =
+// What the harness also prints for an input with objects. "other" is an operation on an object that is neither
+// a read nor a write: the harness saw something that no function of the subset does.
+export type SeenAccess = Access | (Omit<Access, "operation"> & { operation: "other" });
+export interface Effects {
+  heap?: InputObject[];
+  accesses?: SeenAccess[];
+  agree?: boolean;
+}
+
+export type Outcome = Effects & (
   | { returned: Value | { type: "other" } }
-  | { threw: { name: string; message: string } };
+  | { threw: { name: string; message: string } }
+);
 
 export interface ReplayRequest {
   // An empty folder for this run. The caller deletes it.
@@ -178,7 +190,7 @@ export interface ReplayRequest {
   // The compiled JavaScript of the target's file.
   module: Uint8Array;
   export: string;
-  inputs: Value[][];
+  inputs: FileInput[];
   timeoutMs?: number;
   engineTimeoutMs?: number;
 }

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { exitCode, explained, obligationsFile, validateReceipt, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
+import { assumptionsOf, exitCode, explained, obligationsFile, validateReceipt, type Obligation, type ObligationKind, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
 import { fileListDigest } from "../../src/hash.ts";
 import { loadSchema } from "../../src/json.ts";
 import { LOCK_PATH, loadLockFile, toolchainUsed } from "../../src/toolchain.ts";
@@ -613,7 +614,7 @@ test("a result of toolchainUsed is toolchain.json, and without schemaVersion the
 
 test("a receipt with the profile m1 is still accepted, another profile is not", () => {
   accepted(change(proved, (r) => (r.targets[0].claim.profile = "m1")));
-  refused(change(proved, (r) => (r.targets[0].claim.profile = "m3")), "an unknown profile", /profile/);
+  refused(change(proved, (r) => (r.targets[0].claim.profile = "m4")), "an unknown profile", /profile/);
 });
 
 test("a number can be a parameter, a witness and a returned value", () => {
@@ -756,4 +757,527 @@ test("the approved external roots and the confinement report have their places",
   accepted(change(proved, (r) => (r.confinement = { mode: "unconfined", mechanism: "none" })));
   refused(change(proved, (r) => delete r.inputs.externalRoots), "roots", /externalRoots/);
   refused(change(proved, (r) => (r.confinement = { mode: "safe" })), "mode", /confinement/);
+});
+
+// Records. The texts are those of the M3 design "Assumptions", for parameters a and b with the field value.
+const verifier = (id: string, text: string) => ({ id, text, source: "viper-ts", origin: "verifier" as const });
+const annotated = (id: string, text: string) => ({ id, text, source: "src/abs.ts", origin: "type-annotation" as const });
+const stated = (id: string, text: string) => ({ id, text, source: "contracts.json", origin: "contract" as const });
+const ordinary = (i: number, name: string) => annotated(`domain[${i}]`, `${name} is an ordinary object: not null, an array, a function, a proxy or another exotic object. It may be the same object as another parameter`);
+const own = (i: number, name: string, field: string, type: string) =>
+  annotated(`domain[${i}].${field}`, `${name}.${field} is an own data property that holds a value of type ${type}, not a getter and not inherited`);
+const TYPED_RECORDS = "for each parameter, every caller passes a value that inputDomain describes: a value of the listed type, or an object with the listed fields. Other fields of a declared record type are neither checked nor assumed, so two parameters count as possibly one object also when their types exclude it. The compiler does not check this for all callers";
+
+const cell = (name: string) => ({ name, type: "record" as const, fields: [{ name: "value", type: "bigint" as const }] });
+const EFFECTS = [
+  { id: "effects[0]", root: "a", field: "value", mode: "write" as const },
+  { id: "effects[1]", root: "b", field: "value", mode: "read" as const },
+];
+
+test("the assumptions about records, and those about a target without one as they were", () => {
+  const n = { name: "n", type: "bigint" as const };
+  const two = { name: "a", type: "record" as const, fields: [{ name: "open", type: "boolean" as const }, { name: "value", type: "bigint" as const }] };
+  const effects = [
+    { id: "effects[0]", root: "a", field: "value", mode: "write" as const },
+    { id: "effects[1]", root: "a", field: "open", mode: "read" as const },
+    { id: "effects[2]", root: "b", field: "value", mode: "read" as const },
+  ];
+  assert.deepEqual(assumptionsOf("src/abs.ts", [two, n, cell("b")], [{ id: "requires[0]", text: "a !== b" }], effects), [
+    verifier("typed-callers", TYPED_RECORDS),
+    ...ASSUMPTIONS.slice(1, 4),
+    ordinary(0, "a"),
+    own(0, "a", "open", "boolean"),
+    own(0, "a", "value", "bigint"),
+    stated("domain[0].value.writable", "a.value is writable"),
+    annotated("domain[1]", "n is a value of type bigint"),
+    ordinary(2, "b"),
+    own(2, "b", "value", "bigint"),
+    stated("requires[0]", "every caller satisfies: a !== b"),
+    verifier("no-interference", "no other code changes the records, their property descriptors or their prototypes during the call"),
+  ]);
+  assert.deepEqual(assumptionsOf("src/abs.ts", [{ name: "x", type: "bigint" }], [], []), ASSUMPTIONS);
+});
+
+// false-heap-update and true-heap-update of the corpus design, hand-made: a writes, b reads, both have `value`.
+const zeroValue = { type: "bigint" as const, value: "0" };
+const twice = {
+  arguments: [{ type: "record" as const, ref: "o0" }, { type: "record" as const, ref: "o0" }],
+  objects: [{ id: "o0", fields: { value: zeroValue } }],
+};
+// Each at its own line of the program: two of one kind never share a place.
+const obligation = (kind: ObligationKind, n: number, clauseId?: string): Obligation => ({
+  id: `${kind}:${n}`, kind, silverSpan: { ...silverSpan, startLine: 3 + n, endLine: 3 + n }, state: "PROVED", sourceSha256: hash,
+  ...(clauseId === undefined ? { sourceSpan, origin: "source" } : { clauseId, sourceSpan: span, origin: "contract" }),
+});
+
+function update(): TargetResult {
+  const domain = [cell("a"), cell("b")];
+  const base = abs();
+  return {
+    ...base,
+    claim: {
+      ...base.claim!, profile: "m3", features: ["heap.record", "read-field", "write-field"], inputDomain: domain,
+      assumptions: assumptionsOf("src/abs.ts", domain, [], EFFECTS), effects: structuredClone(EFFECTS),
+    },
+    obligations: [
+      obligation("postcondition", 0, "ensures[0]"), obligation("frame", 0, "effects[1]"),
+      obligation("permission_return", 0, "effects[0]"), obligation("permission_return", 1, "effects[1]"),
+      obligation("read_effect", 0), obligation("write_effect", 0),
+    ],
+    nonVacuity: { method: "candidate", status: "witness_found", witness: structuredClone(twice), limitReached: false },
+  };
+}
+const rejectedAt = (t: any, kind: ObligationKind) => {
+  for (const o of t.obligations) Object.assign(o, o.kind === kind ? { state: "REJECTED" } : { state: "UNKNOWN" }, { diagnostic: "d" });
+  Object.assign(t, { status: "NOT_PROVED", reasonCode: "OBLIGATION_REJECTED", replay: { status: "no_violation_found" } });
+  t.backend.decision = "verification_failure";
+};
+const updated = (edit: (t: any) => void) => endedAfter(update(), edit);
+
+test("a receipt of a record target is accepted, proved and with each new obligation rejected", () => {
+  accepted(ended(update()));
+  for (const kind of ["frame", "permission_return", "read_effect", "write_effect"] as const) accepted(updated((t) => rejectedAt(t, kind)));
+});
+
+test("PROVED is refused without one permission_return for each effect and one frame for each read effect", () => {
+  const drop = (kind: ObligationKind, n: number) => (t: any) =>
+    (t.obligations = t.obligations.filter((o: Obligation) => o.id !== `${kind}:${n}`));
+  const message = /frame or permission_return/;
+  refused(updated(drop("frame", 0)), "no frame", message);
+  refused(updated(drop("permission_return", 1)), "no permission_return of the read effect", message);
+  refused(updated((t) => {
+    drop("permission_return", 0)(t);
+    t.obligations.find((o: Obligation) => o.kind === "permission_return").id = "permission_return:0";
+  }), "no permission_return of the write effect", message);
+  const also = (extra: Obligation, after: string) => (t: any) =>
+    t.obligations.splice(t.obligations.findIndex((o: Obligation) => o.id === after) + 1, 0, extra);
+  refused(updated(also(obligation("permission_return", 2, "effects[1]"), "permission_return:1")), "a second permission_return", message);
+  refused(updated(also(obligation("frame", 1, "effects[0]"), "frame:0")), "a frame of a write effect", message);
+  refused(updated((t) => (t.obligations[3].clauseId = "effects[0]")), "two of one effect, none of the other", message);
+  refused(updated((t) => (t.obligations[1].clauseId = "effects[2]")), "an effect that is not there", /unknown effect/);
+  refused(updated((t) => (t.obligations[1].clauseId = "ensures[0]")), "a frame of a clause", /unknown effect/);
+  refused(updated((t) => (t.obligations[0].clauseId = "effects[0]")), "a clause obligation of an effect", /clause/);
+  for (const at of [4, 5]) {
+    refused(updated((t) => Object.assign(t.obligations[at], { clauseId: "effects[0]", origin: "contract", sourceSpan: span })), "an access with a clauseId");
+  }
+});
+
+test("a receipt has a write_effect exactly with the feature write-field, and a read_effect only with read-field", () => {
+  const without = (kind: ObligationKind) => (t: any) => (t.obligations = t.obligations.filter((o: Obligation) => o.kind !== kind));
+  const features = (...list: string[]) => (t: any) => (t.claim.features = list);
+  refused(updated(without("write_effect")), "a write without its obligation", /write-field/);
+  refused(updated(features("heap.record", "read-field")), "a write_effect without a write", /write-field/);
+  refused(updated(features("heap.record", "write-field")), "a read_effect without a read", /read-field/);
+  // Clauses read fields too, without an obligation.
+  accepted(updated(without("read_effect")));
+  accepted(updated((t) => { without("write_effect")(t); without("read_effect")(t); features("heap.record", "read-field")(t); }));
+});
+
+test("a receipt with two obligations of one kind at one place in the Viper program is refused", () => {
+  const at = (from: number, to: number) => (t: any) => (t.obligations[to].silverSpan = { ...t.obligations[from].silverSpan });
+  refused(updated(at(2, 3)), "both permission_return at one place", /one place/);
+  refused(updated((t) => {
+    t.obligations.splice(5, 0, { ...structuredClone(t.obligations[4]), id: "read_effect:1" });
+  }), "two read_effect at one place", /one place/);
+  // Two kinds can share one.
+  accepted(updated(at(4, 5)));
+});
+
+test("an effect violation has no clauseId, an access obligation has none, and m1 and m2 have no effects", () => {
+  refused(endedAfter(undeclared(), (t) => (t.replay.clauseId = "ensures[0]")), "an effect violation with a clauseId");
+  for (const at of [4, 5]) {
+    // A clause that the claim has, so that only the rule about the kind can refuse.
+    refused(updated((t) => Object.assign(t.obligations[at], { clauseId: "ensures[0]", origin: "contract", sourceSpan: span })), "an access obligation with a clauseId");
+  }
+  for (const profile of ["m1", "m2"]) {
+    refused(updated((t) => (t.claim.profile = profile)), `${profile} with effects`);
+  }
+});
+
+test("effects are numbered, name a field of a record parameter and occur once", () => {
+  // The obligations and assumptions follow the change, so only the rule about effects can refuse.
+  const withEffects = (effects: any[], domain = [cell("a"), cell("b")] as any[]) => updated((t) => {
+    Object.assign(t.claim, { effects, inputDomain: domain, assumptions: assumptionsOf("src/abs.ts", domain, [], effects) });
+    const listed = (kind: ObligationKind, ofKind: any[]) => ofKind.map((effect, n) => obligation(kind, n, effect.id));
+    t.obligations = [
+      t.obligations[0], ...listed("frame", effects.filter((e) => e.mode === "read")), ...listed("permission_return", effects),
+      t.obligations.at(-2), t.obligations.at(-1),
+    ];
+  });
+  const [a, b] = EFFECTS;
+  accepted(withEffects([...EFFECTS]));
+  const message = /effects/;
+  refused(withEffects([b, a].map((e) => ({ ...e }))), "out of order", message);
+  refused(withEffects([a, { ...b!, id: "effects[2]" }]), "a number left out", message);
+  refused(withEffects([a, { ...b!, root: "c" }]), "an unknown root", message);
+  refused(withEffects([a, { ...b!, field: "open" }]), "an unknown field", message);
+  refused(withEffects([a, { ...b!, root: "a" }]), "one field twice", message);
+  refused(withEffects([a, { ...b!, root: "n" }], [cell("a"), cell("b"), { name: "n", type: "bigint" }]), "a root that is no record");
+});
+
+const zeroRead = { operation: "read" as const, object: "o0", field: "value" };
+const zeroWrite = { operation: "write" as const, object: "o0", field: "value" };
+const apart = {
+  arguments: [{ type: "record" as const, ref: "o0" }, { type: "record" as const, ref: "o1" }],
+  objects: [{ id: "o0", fields: { value: zeroValue } }, { id: "o1", fields: { value: zeroValue } }],
+};
+// b has only a read effect, so a write to the second object is undeclared. a is the first object.
+function undeclared(): TargetResult {
+  const write = { ...zeroWrite, object: "o1" };
+  const target = update();
+  rejectedAt(target, "write_effect");
+  return {
+    ...target, status: "VIOLATION", reasonCode: "EFFECT_VIOLATED",
+    nonVacuity: { method: "candidate", status: "witness_found", witness: structuredClone(apart), limitReached: false },
+    replay: {
+      status: "violation_found", witness: structuredClone(apart), clauseId: null, effect: write, executionIdentity: identity,
+      concreteOutcome: { returned: zeroValue, heap: structuredClone(apart.objects), accesses: [write, { ...zeroRead }] },
+    },
+  };
+}
+
+test("EFFECT_VIOLATED and replay.effect come together, and no effect of the claim allows the access", () => {
+  accepted(ended(undeclared()));
+  const refuse = (why: string, edit: (t: any) => void, message = /effect/) => refused(endedAfter(undeclared(), edit), why, message);
+  const access = (effect: object) => (t: any) => (t.replay.effect = t.replay.concreteOutcome.accesses[0] = effect);
+  refuse("EFFECT_VIOLATED without replay.effect", (t) => { delete t.replay.effect; t.replay.clauseId = "ensures[0]"; });
+  refuse("replay.effect with another reason", (t) => (t.reasonCode = "POSTCONDITION_VIOLATED"), /EFFECT_VIOLATED/);
+  refuse("an object that is not in the witness", access({ ...zeroWrite, object: "o2" }));
+  refuse("an access that the run did not make", (t) => (t.replay.effect = { ...zeroRead, object: "o1" }));
+  refuse("no accesses", (t) => { delete t.replay.concreteOutcome.accesses; delete t.replay.concreteOutcome.heap; });
+  refuse("a write of a writer", access({ ...zeroWrite }));
+  refuse("a read that write includes", access({ ...zeroRead }));
+  refuse("a read of a reader", access({ ...zeroRead, object: "o1" }));
+  // One shared object: the write through the reader is a write of the writer's object, which is allowed.
+  refuse("a write through an alias of a writer", (t) => {
+    t.replay.witness = structuredClone(twice);
+    access({ ...zeroWrite })(t);
+  });
+});
+
+test("a run that failed later, and a contradictory violation, keep replay.effect", () => {
+  const changed = { ...undeclared(), status: "INPUT_ERROR", reasonCode: "SOURCE_CHANGED" } as TargetResult;
+  accepted(seal({ ...ended(changed), scope: "run" } as Receipt));
+  const broken = { ...undeclared(), status: "TOOL_ERROR", reasonCode: "RESULT_INCONSISTENT" } as TargetResult;
+  accepted(ended(broken));
+});
+
+test("a violation that returned shows the heap and the accesses exactly for a record target", () => {
+  const scalar = (edit: (t: any) => void) => endedAfter(violation(), edit);
+  refused(scalar((t) => Object.assign(t.replay.concreteOutcome, { heap: [], accesses: [] })), "a scalar target with them", /heap and accesses/);
+  const record = (why: string, edit: (outcome: any) => void, message: RegExp) =>
+    refused(endedAfter(undeclared(), (t) => edit(t.replay.concreteOutcome)), why, message);
+  refused(endedAfter(undeclared(), (t) => {
+    Object.assign(t, { reasonCode: "POSTCONDITION_VIOLATED" });
+    Object.assign(t.replay, { clauseId: "ensures[0]", concreteOutcome: { returned: zeroValue } });
+    delete t.replay.effect;
+  }), "neither", /heap and accesses/);
+  record("an empty heap", (o) => (o.heap = []), /heap does not fit/);
+  record("an object left out", (o) => o.heap.pop(), /heap does not fit/);
+  record("a foreign object", (o) => o.heap.push({ id: "o2", fields: { value: zeroValue } }), /heap does not fit/);
+  record("another ID", (o) => (o.heap[0].id = "o2"), /heap does not fit/);
+  record("a field left out", (o) => (o.heap[0].fields = {}), /heap does not fit/);
+  record("another field", (o) => (o.heap[0].fields = { open: zeroValue }), /heap does not fit/);
+  record("a field too many", (o) => (o.heap[0].fields.open = zeroValue), /heap does not fit/);
+  record("another type", (o) => (o.heap[0].fields.value = { type: "boolean", value: true }), /heap does not fit/);
+  record("an access to an unknown object", (o) => o.accesses.push({ ...zeroRead, object: "o2" }), /names no field of an object/);
+  record("an access to an unknown field", (o) => o.accesses.push({ ...zeroRead, field: "open" }), /names no field of an object/);
+  const one = { type: "bigint", value: "1" };
+  record("a changed field without a write", (o) => (o.heap[0].fields.value = one), /changed without a write/);
+  accepted(endedAfter(undeclared(), (t) => (t.replay.concreteOutcome.heap[1].fields.value = one)));
+  // The harness writes a thrown error of replay without them.
+  const threw = (outcome: object) => updated((t) => {
+    rejectedAt(t, "source_division");
+    t.obligations.push({ ...obligation("source_division", 0), state: "REJECTED", diagnostic: "d" });
+    Object.assign(t, {
+      status: "VIOLATION", reasonCode: "RUNTIME_ERROR",
+      replay: { status: "violation_found", witness: structuredClone(twice), clauseId: null, executionIdentity: identity, concreteOutcome: outcome },
+    });
+  });
+  const error = { name: "RangeError", message: "Division by zero" };
+  accepted(threw({ threw: error }));
+  refused(threw({ threw: error, heap: structuredClone(twice.objects), accesses: [] }), "a thrown error with them", /heap and accesses/);
+});
+
+test("replay.effect is the first access that no effect of the claim allows", () => {
+  // Only the read effect of b, so that a write to either object is undeclared.
+  const only = (effect: object) => endedAfter(undeclared(), (t) => {
+    const effects = [{ ...EFFECTS[1]!, id: "effects[0]" }];
+    Object.assign(t.claim, { effects, assumptions: assumptionsOf("src/abs.ts", t.claim.inputDomain, [], effects) });
+    t.obligations = t.obligations.filter((o: Obligation) => o.id !== "permission_return:1");
+    for (const o of t.obligations) if (o.clauseId?.startsWith("effects")) o.clauseId = "effects[0]";
+    t.replay.concreteOutcome.accesses = [{ ...zeroRead, object: "o1" }, zeroWrite, { ...zeroWrite, object: "o1" }];
+    t.replay.effect = effect;
+  });
+  accepted(only({ ...zeroWrite }));
+  refused(only({ ...zeroWrite, object: "o1" }), "a later one", /first/);
+});
+
+test("one field name has one type in all records of a target", () => {
+  refused(updated((t) => {
+    const value = { type: "boolean", value: true };
+    t.claim.inputDomain[1].fields[0].type = "boolean";
+    t.claim.assumptions = assumptionsOf("src/abs.ts", t.claim.inputDomain, [], EFFECTS);
+    Object.assign(t.nonVacuity.witness, { arguments: apart.arguments, objects: [apart.objects[0], { id: "o1", fields: { value } }] });
+  }), "two types", /two types/);
+});
+
+test("a field name is not __proto__ and has at most 1,000 characters, with and without a witness", () => {
+  // Without a witness, only this rule looks at the names.
+  const named = (name: string) => ended(as("INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN", update, (t) => {
+    t.nonVacuity = unknownWitness;
+    t.claim.inputDomain[0].fields.push({ name, type: "bigint" });
+    t.claim.assumptions = assumptionsOf("src/abs.ts", t.claim.inputDomain, [], EFFECTS);
+  }));
+  accepted(named("x".repeat(1000)));
+  for (const name of ["__proto__", "x".repeat(1001)]) refused(named(name), name.slice(0, 20), /field name/);
+});
+
+test("a witness and a final heap have at most 128 KiB", () => {
+  const long = { type: "bigint", value: `1${"0".repeat(1 << 20)}` };
+  refused(endedAfter(abs(), (t) => (t.nonVacuity.witness = [long])), "a scalar witness", /128 KiB/);
+  refused(endedAfter(violation(), (t) => (t.replay.witness = [long])), "a replay witness", /128 KiB/);
+  refused(updated((t) => (t.nonVacuity.witness.objects[0].fields.value = long)), "a field of a witness", /128 KiB/);
+  // 100 for each of two objects, and for each field its name of 5, its value and 100.
+  const heap = (digits: number) => endedAfter(undeclared(), (t) =>
+    (t.replay.concreteOutcome.heap[1].fields.value = { type: "bigint", value: "1".repeat(digits) }));
+  const most = 128 * 1024 - 2 * 100 - 2 * 105 - 1;
+  accepted(heap(most));
+  refused(heap(most + 1), "a heap", /128 KiB/);
+});
+
+test("a target with a record parameter has profile m3", () => {
+  for (const profile of ["m1", "m2"]) {
+    refused(updated((t) => {
+      Object.assign(t.claim, { profile, effects: [], assumptions: assumptionsOf("src/abs.ts", t.claim.inputDomain, [], []) });
+      t.obligations = t.obligations.filter((o: Obligation) => o.kind !== "frame" && o.kind !== "permission_return");
+    }), `${profile} with records`, /profile/);
+  }
+});
+
+test("replay.effect that a record target lacks has a reason, and a target without a record gets none", () => {
+  const absentOfReplay = (receipt: Receipt) => receipt.targets[0]!.absent?.["replay.effect"];
+  assert.equal(absentOfReplay(ended(update())), "no violation to report: replay is not_needed");
+  assert.equal(absentOfReplay(updated((t) => rejectedAt(t, "frame"))), "no violation to report: replay is no_violation_found");
+  const broke = updated((t) => {
+    rejectedAt(t, "postcondition");
+    Object.assign(t, {
+      status: "VIOLATION", reasonCode: "POSTCONDITION_VIOLATED",
+      replay: {
+        status: "violation_found", witness: structuredClone(twice), clauseId: "ensures[0]", executionIdentity: identity,
+        concreteOutcome: { returned: zeroValue, heap: structuredClone(twice.objects), accesses: [{ ...zeroRead }] },
+      },
+    });
+  });
+  accepted(broke);
+  assert.equal(absentOfReplay(broke), "no undeclared access");
+  assert.equal(absentOfReplay(ended(undeclared())), undefined);
+  for (const receipt of [proved(), ended(violation()), ended(notProved())]) assert.equal(absentOfReplay(receipt), undefined);
+});
+
+test("each witness of a record target fits its parameters, also the shared object", () => {
+  const witness = (edit: (w: any) => void) => updated((t) => edit(t.nonVacuity.witness));
+  accepted(witness(() => {}));
+  refused(witness((w) => (w.objects[0].fields = {})), "a field left out", /nonVacuity witness/);
+  refused(witness((w) => (w.arguments[1].ref = "o1")), "an unknown object", /nonVacuity witness/);
+  refused(updated((t) => (t.nonVacuity.witness = [zeroValue, zeroValue])), "values for records", /nonVacuity witness/);
+});
+
+// false-heap-tagged-types: the types of a and b exclude a shared object, the witness is one, and no
+// assumption may exclude it.
+test("a violation with one shared object keeps the assumptions of a proof, with typed-callers for records", () => {
+  const shared = updated((t) => {
+    rejectedAt(t, "postcondition");
+    Object.assign(t, {
+      status: "VIOLATION", reasonCode: "POSTCONDITION_VIOLATED",
+      replay: {
+        status: "violation_found", witness: structuredClone(twice), clauseId: "ensures[0]", executionIdentity: identity,
+        concreteOutcome: { returned: zeroValue, heap: structuredClone(twice.objects), accesses: [{ ...zeroRead }] },
+      },
+    });
+  });
+  accepted(shared);
+  const assumptions = (receipt: Receipt) => receipt.targets[0]!.claim!.assumptions;
+  assert.deepEqual(assumptions(shared), assumptions(ended(update())));
+  assert.equal(assumptions(shared)[0]!.text, TYPED_RECORDS);
+  const scalar: any = structuredClone(shared);
+  scalar.targets[0].claim.assumptions[0].text = ASSUMPTIONS[0]!.text;
+  refused(scalar, "the text for targets without records", /assumptions/);
+  for (const at of assumptions(shared).keys()) {
+    const without: any = structuredClone(shared);
+    without.targets[0].claim.assumptions.splice(at, 1);
+    refused(without, `assumption ${at} removed`, /assumptions/);
+  }
+});
+
+// Written by verify before the records work, without a change by hand.
+test("the receipts of the stored m2 bundles are still accepted", () => {
+  for (const name of ["proved", "violation"]) {
+    const receipt = JSON.parse(readFileSync(new URL(`fixtures/m2-bundles/${name}/receipt.json`, import.meta.url), "utf8"));
+    assert.equal(receipt.targets[0].claim.profile, "m2");
+    assert.equal(validateReceipt(receipt), null, name);
+  }
+});
+
+// A receipt can come from another person and be 64 MiB, and it is read without a turn of the event loop. So
+// its checks look at each list a few times, not once for each entry of another list. Reads of names are
+// counted, not time.
+let reads = 0;
+function watched<T extends object>(item: T, names: (keyof T & string)[]): T {
+  const out: any = { ...item };
+  for (const name of names) {
+    const value = item[name];
+    Object.defineProperty(out, name, { enumerable: true, get: () => (reads++, value) });
+  }
+  return out;
+}
+
+test("assumptionsOf looks at each field and each effect a few times", () => {
+  const n = 2000;
+  const names = Array.from({ length: n }, (_, i) => `f${i}`);
+  const domain = [{ name: "a", type: "record" as const, fields: names.map((name) => watched({ name, type: "bigint" as const }, ["name"])) }];
+  const effects = names.map((field, i) => watched({ id: `effects[${i}]`, root: "a", field, mode: "write" as const }, ["root", "field", "mode"]));
+  reads = 0;
+  assert.equal(assumptionsOf("src/abs.ts", domain, [], effects).filter(({ id }) => id.endsWith(".writable")).length, n);
+  assert.ok(reads <= 8 * 2 * n, `${reads} reads`);
+});
+
+// An effect violation of one record with n fields, all but the last written: each list of the claim and of the
+// replay is long.
+function wide(n: number): Receipt {
+  const names = Array.from({ length: n }, (_, i) => `f${i}`);
+  const value = { type: "bigint" as const, value: "0" };
+  const domain = [{ name: "a", type: "record" as const, fields: names.map((name) => ({ name, type: "bigint" as const })) }];
+  const effects = names.slice(0, -1).map((field, i) => ({ id: `effects[${i}]`, root: "a", field, mode: "write" as const }));
+  const witness = { arguments: [{ type: "record" as const, ref: "o0" }], objects: [{ id: "o0", fields: Object.fromEntries(names.map((name) => [name, value])) }] };
+  const effect = { operation: "write" as const, object: "o0", field: names.at(-1)! };
+  return endedAfter(undeclared(), (t) => {
+    Object.assign(t.claim, { inputDomain: domain, effects, assumptions: assumptionsOf("src/abs.ts", domain, [], effects) });
+    const [post, frame, first, , read, write] = t.obligations;
+    t.obligations = [post, ...effects.map((e, i) => ({ ...first, id: `permission_return:${i}`, clauseId: e.id, silverSpan: { ...silverSpan, startLine: 3 + i, endLine: 3 + i } })), read, write];
+    assert.equal(frame.kind, "frame");
+    t.nonVacuity.witness = witness;
+    Object.assign(t.replay, {
+      witness, effect,
+      concreteOutcome: {
+        returned: value, heap: structuredClone(witness.objects),
+        accesses: [...names.slice(0, -1).map((field) => ({ operation: "read", object: "o0", field })), effect],
+      },
+    });
+  });
+}
+
+test("validateReceipt looks at each effect and field a few times", () => {
+  const n = 600;
+  const receipt: any = wide(n);
+  accepted(receipt);
+  const claim = receipt.targets[0].claim;
+  claim.inputDomain[0].fields = claim.inputDomain[0].fields.map((field: any) => watched(field, ["name"]));
+  claim.effects = claim.effects.map((effect: any) => watched(effect, ["root", "field"]));
+  reads = 0;
+  accepted(receipt);
+  assert.ok(reads <= 60 * n, `${reads} reads`);
+});
+
+test("a record has each field name once, and a target has at most 256 record parameters", () => {
+  const named = (domain: any[]) => ended(as("INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN", update, (t) => {
+    t.nonVacuity = unknownWitness;
+    t.claim.inputDomain = domain;
+    t.claim.assumptions = assumptionsOf("src/abs.ts", domain, [], EFFECTS);
+  }));
+  const records = (count: number) => [cell("a"), cell("b"), ...Array.from({ length: count - 2 }, (_, i) => cell(`p${i}`))];
+  accepted(named(records(256)));
+  refused(named(records(257)), "257 record parameters", /256 record parameters/);
+  const twice = cell("a");
+  twice.fields.push(twice.fields[0]!);
+  refused(named([twice, cell("b")]), "a field twice", /twice/);
+});
+
+test("the record parameters of a target have at most 4,096 fields together", () => {
+  // As verify allows. reproduce reads all of them again for each recorded run.
+  const named = (more: number) => ended(as("INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN", update, (t) => {
+    t.nonVacuity = unknownWitness;
+    const fields = Array.from({ length: more }, (_, i) => ({ name: `f${i}`, type: "bigint" }));
+    t.claim.inputDomain[0].fields.push(...fields);
+    t.claim.assumptions = assumptionsOf("src/abs.ts", t.claim.inputDomain, [], EFFECTS);
+  }));
+  accepted(named(4094));
+  refused(named(4095), "4,097 fields", /more than 4096 fields of record parameters/);
+});
+
+// A target of verify has no two parameters of one name. A receipt that has them means the first one.
+test("of two parameters of one name an effect means the first", () => {
+  const domain = [{ name: "a", type: "bigint" as const }, cell("a"), cell("b")];
+  refused(ended(as("INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN", update, (t) => {
+    t.nonVacuity = unknownWitness;
+    Object.assign(t.claim, { inputDomain: domain, assumptions: assumptionsOf("src/abs.ts", domain, [], EFFECTS) });
+  })), "the first is no record", /names no field of a record parameter/);
+
+  // Both write effects are of the first parameter `a`, the object o0.
+  const records = [cell("a"), cell("a")];
+  const effects = [{ ...EFFECTS[0]!, id: "effects[0]" }];
+  refused(endedAfter(undeclared(), (t) => {
+    Object.assign(t.claim, { inputDomain: records, effects, assumptions: assumptionsOf("src/abs.ts", records, [], effects) });
+    t.obligations = t.obligations.filter((o: Obligation) => o.kind !== "frame" && o.id !== "permission_return:1");
+    const writes = [{ ...zeroWrite }, { ...zeroWrite, object: "o1" }];
+    t.replay.concreteOutcome.accesses = writes;
+    t.replay.effect = writes[0];
+  }), "the first writes its object", /an effect of the claim allows replay\.effect/);
+});
+
+// `a` with the field "b.c" and `a.b` with the field "c" are two places, however their names are joined.
+test("a separator inside a name does not join two fields to one", () => {
+  const record = (name: string, field: string) => ({ name, type: "record" as const, fields: [{ name: field, type: "bigint" as const }] });
+  const domain = [record("a", "b.c"), record("a.b", "c")];
+  const first = { id: "effects[0]", root: "a", field: "b.c", mode: "write" as const };
+  const second = { id: "effects[1]", root: "a.b", field: "c", mode: "read" as const };
+  const receipt = (assumed: (typeof first | typeof second)[]) => ended(as("INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN", update, (t) => {
+    t.nonVacuity = unknownWitness;
+    Object.assign(t.claim, {
+      inputDomain: domain, effects: [first, second], assumptions: assumptionsOf("src/abs.ts", domain, [], assumed),
+    });
+  }));
+  accepted(receipt([first, second]));
+  refused(receipt([first, { ...second, mode: "write" }]), "a.b.c writable by the effect of the other", /assumptions/);
+});
+
+// A receipt has a reason for each field that it lacks, of which there are about 20. More are refused before
+// each one is looked at.
+test("the schema refuses an absent with more than 64 entries", () => {
+  const schema = loadSchema("receipt", "toolchain-used");
+  const problem = (n: number, at: (receipt: any) => any) => {
+    const receipt: any = ended(update());
+    at(receipt).absent = Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, "x"]));
+    return schema(receipt) ?? "";
+  };
+  for (const at of [(r: any) => r, (r: any) => r.targets[0], (r: any) => r.targets[0].obligations[0]]) {
+    assert.doesNotMatch(problem(64, at), /more than/);
+    assert.match(problem(65, at), /more than 64 items|more than 64 properties/);
+  }
+});
+
+// The second barrier: no list is longer than verify can write it (design "Sizes of a receipt").
+test("the schema refuses each list that is longer than verify can write", () => {
+  const schema = loadSchema("receipt", "toolchain-used");
+  const many = <T>(length: number, of: (i: number) => T) => Array.from({ length }, (_, i) => of(i));
+  const value = { type: "bigint", value: "0" };
+  const object = (i: number, fields = 1) => ({ id: `o${i}`, fields: Object.fromEntries(many(fields, (n) => [`f${n}`, value])) });
+  const reference = { type: "record", ref: "o0" };
+  const field = (i: number) => ({ name: `f${i}`, type: "bigint" });
+  const limits: [string, number, (t: any, n: number) => void][] = [
+    ["inputDomain", 65_536, (t, n) => (t.claim.inputDomain = many(n, field))],
+    ["fields", 4096, (t, n) => (t.claim.inputDomain[0].fields = many(n, field))],
+    ["effects", 4096, (t, n) => (t.claim.effects = many(n, () => EFFECTS[0]))],
+    ["witness values", 1310, (t, n) => (t.nonVacuity.witness = many(n, () => value))],
+    ["arguments", 1310, (t, n) => (t.nonVacuity.witness = { arguments: many(n, () => reference), objects: [object(0)] })],
+    ["objects", 256, (t, n) => (t.nonVacuity.witness = { arguments: [reference], objects: many(n, (i) => object(i)) })],
+    ["fields of an object", 1285, (t, n) => (t.nonVacuity.witness = { arguments: [reference], objects: [object(0, n)] })],
+    ["heap", 256, (t, n) => (t.replay.concreteOutcome.heap = many(n, (i) => object(i)))],
+    ["accesses", 2570, (t, n) => (t.replay.concreteOutcome.accesses = many(n, () => zeroRead))],
+  ];
+  for (const [name, most, set] of limits) {
+    const problem = (n: number) => schema(endedAfter(undeclared(), (t) => set(t, n)));
+    assert.doesNotMatch(problem(most) ?? "", /more than/, name);
+    assert.match(problem(most + 1) ?? "", /more than/, name);
+  }
 });

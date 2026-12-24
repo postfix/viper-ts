@@ -9,8 +9,9 @@ import { fileURLToPath } from "node:url";
 import { readBundle } from "../../src/evidence/bundle.ts";
 import type { TargetResult } from "../../src/evidence/receipt.ts";
 import type { HostEnvironment } from "../../src/process.ts";
-import { numberText } from "../../src/values.ts";
+import { numberText, type Value } from "../../src/values.ts";
 import { verify } from "../../src/verify.ts";
+import { FALSE_CASES } from "../backend/fixtures/heap.ts";
 import { hostTools } from "../backend/helpers/tools.ts";
 import { ALL_CAPABILITIES } from "../unit/helpers/gates.ts";
 
@@ -20,7 +21,14 @@ const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const containerEngine = process.env.VIPER_TS_CONTAINER_ENGINE ?? "podman";
 const containerPath = process.env.VIPER_TS_CONTAINER_PATH ?? `/usr/bin/${containerEngine}`;
 
-interface Case { source: string; symbol?: string; requires?: string[]; ensures: string[] }
+interface Case { source: string; symbol?: string; requires?: string[]; ensures: string[]; effects?: string[] }
+
+/** `w a.value` or `r b.value`, as in the heap fixtures. */
+const effect = (text: string) => {
+  const [mode, path] = text.split(" ");
+  const [root, field] = path!.split(".");
+  return { root, field, mode: mode === "w" ? "write" : "read" };
+};
 
 // A Z3 that never answers, so the runner is stopped at its time limit on any machine.
 function silentZ3(t: TestContext) {
@@ -43,8 +51,8 @@ async function run(t: TestContext, cases: Record<string, Case>, more: { z3Path?:
   write("app/tsconfig.json", "{}");
   write("app/src/types.ts", "export type T = bigint;\n");
   for (const [name, { source }] of Object.entries(cases)) write(`app/src/${name}.ts`, `${source}\n`);
-  const targets = Object.entries(cases).map(([name, { symbol = "f", requires = [], ensures }]) =>
-    ({ file: `src/${name}.ts`, symbol, requires, ensures, effects: [], invariants: [] }));
+  const targets = Object.entries(cases).map(([name, { symbol = "f", requires = [], ensures, effects = [] }]) =>
+    ({ file: `src/${name}.ts`, symbol, requires, ensures, effects: effects.map(effect), invariants: [] }));
   symlinkSync(join(REPOSITORY, "node_modules"), join(dir, "node_modules"));
   const tools = { ...hostTools(), ...(more.z3Path && { z3Path: more.z3Path }) };
   // The lock file of the project, with the runner that the tests were given: it is not published yet.
@@ -82,7 +90,7 @@ const number = (value: number) => ({ type: "number", value: numberText(value) })
 
 // The parts of a target that say how it ended.
 const ended = ({ status, reasonCode, replay }: TargetResult) =>
-  [status, reasonCode, replay?.status, replay?.witness?.map(({ value }) => String(value)), replay?.clauseId];
+  [status, reasonCode, replay?.status, (replay?.witness as Value[] | undefined)?.map(({ value }) => String(value)), replay?.clauseId];
 
 test("replay confirms a false contract on the compiled function, or says why it cannot run", LIMIT, async (t) => {
   const violation = (witness: string, clause = "ensures[0]") =>
@@ -158,4 +166,49 @@ test("after a timeout, an input of the witness file shows a violation that no tr
   assert.equal(target.backend!.decision, "timeout");
   assert.deepEqual(ended(target),
     ["VIOLATION", "POSTCONDITION_VIOLATED", "violation_found", input.map(({ value }) => value), "ensures[0]"]);
+});
+
+// Records: the objects of a witness, and what the compiled function did with their fields.
+const object = (id: string, value: bigint) => ({ id, fields: { value: big(value) } });
+const reference = (ref: string) => ({ type: "record", ref });
+const shared = (value: bigint) => ({ arguments: [reference("o0"), reference("o0")], objects: [object("o0", value)] });
+
+test("replay shows a violation that needs one object, and a write or a read that no effect allows", LIMIT, async (t) => {
+  const { results } = await run(t, {
+    update: FALSE_CASES.update,
+    // The value stays the same: only the write breaks the contract.
+    same: FALSE_CASES.writeReader,
+    read: {
+      source: "interface Cell { value: bigint }\nexport function f(a: Cell, b: Cell): bigint { a.value = 1n; return b.value; }",
+      effects: ["w a.value"], ensures: ["a.value === 1n"],
+    },
+  });
+  const update = results.get("update")!;
+  assert.deepEqual([update.status, update.reasonCode, update.replay!.clauseId], ["VIOLATION", "POSTCONDITION_VIOLATED", "ensures[0]"]);
+  const witness = update.replay!.witness as ReturnType<typeof shared>;
+  assert.deepEqual([witness.arguments, witness.objects.map(({ id }) => id)], [[reference("o0"), reference("o0")], ["o0"]]);
+  for (const [name, effect, objects] of [
+    ["same", { operation: "write", object: "o0", field: "value" }, ["o0"]],
+    // With one object the effect on `a` covers the read, so the witness has two.
+    ["read", { operation: "read", object: "o1", field: "value" }, ["o0", "o1"]],
+  ] as const) {
+    const { status, reasonCode, replay } = results.get(name)!;
+    assert.deepEqual([status, reasonCode, replay!.clauseId, replay!.effect], ["VIOLATION", "EFFECT_VIOLATED", null, effect], name);
+    assert.deepEqual((replay!.witness as ReturnType<typeof shared>).objects.map(({ id }) => id), objects, name);
+  }
+});
+
+test("after a timeout, an object of the witness file shows a violation that no tried value does", LIMIT, async (t) => {
+  // Only a root that no list of values holds breaks the clause, and only when both arguments are one object.
+  const contract = {
+    source: "interface Cell { value: bigint }\nexport function f(a: Cell, b: Cell): bigint { a.value = a.value; return b.value; }",
+    effects: ["w a.value", "r b.value"],
+    ensures: ["a !== b || result * result !== 15241578750190521n"],
+  };
+  const input = shared(123456789n);
+  const { results } = await run(t, { square: contract },
+    { z3Path: silentZ3(t), timeoutMs: 1000, witnesses: [{ file: "src/square.ts", symbol: "f", inputs: [input] }] });
+  const target = results.get("square")!;
+  assert.equal(target.backend!.decision, "timeout");
+  assert.deepEqual([target.status, target.reasonCode, target.replay!.witness], ["VIOLATION", "POSTCONDITION_VIOLATED", input]);
 });

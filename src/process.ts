@@ -31,7 +31,8 @@ export interface RunResult {
   ended: "exit" | "timeout" | "output_limit";
   elapsedMs: number;
   // The way the processes were stopped. What each way can miss is named in cgroup.ts.
-  containment: "cgroup" | "proc" | "group";
+  // "cgroup-only": processes that left the group were not searched for.
+  containment: "cgroup" | "cgroup-only" | "proc" | "group";
   // There when a memory limit was asked for. Where it was not enforced, the program ran
   // without one. At the limit the whole tree is stopped with SIGKILL. A kill for want of
   // memory under a limit around Viper-TS is not `reached`.

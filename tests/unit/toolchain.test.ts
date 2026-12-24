@@ -345,7 +345,7 @@ test("checkEnv reports ready with exit code 0 and probes replay with the engine 
     exitCode: 0,
     report: {
       ready: true,
-      profile: "m2",
+      profile: "m3",
       confinement: { mode: "confined", compiler: "unconfined", engine: "podman", version: "5.4.2", imageDigest: s.lock.replayImage.split("@")[1] },
       toolTrust: "pinned_hash",
       capabilities: [...openCapabilities()].sort(),
@@ -424,6 +424,29 @@ test("checkEnv gives only the reason code when it cannot check the tools", async
     assert.deepEqual(await checkEnv(s.options(more)), { exitCode: 3, report: { ready: false, reasonCode } }, reasonCode);
   }
 });
+
+// With the /proc of another PID namespace no program can be stopped, unless a cgroup can be made. verify would
+// start nothing then.
+for (const [cgroup, name] of [["none", "is not ready"], ["group", "is ready"]] as const) {
+  test(`checkEnv ${name} where /proc is of another PID namespace and ${cgroup === "none" ? "no" : "a"} cgroup can be made`, (t) => {
+    const s = environment(t);
+    // An engine that leaves a trace when it is started.
+    const started = s.at("started");
+    const program = s.write("traced", `#!/bin/sh\necho >'${started}'\necho "podman version 5.4.2"\n`, 0o755);
+    const configPath = s.write("traced.json", JSON.stringify({ ...s.config, containerPath: program }));
+    const fixture = fileURLToPath(new URL("fixtures/checkenv.ts", import.meta.url));
+    const output = JSON.parse(execFileSync(
+      process.execPath, [fixture, cgroup, JSON.stringify(s.options({ configPath }))], { encoding: "utf8", timeout: 60_000 }));
+    if (cgroup === "group") {
+      assert.deepEqual([output.exitCode, output.report.ready, output.report.replay, output.probed], [0, true, "available", true]);
+      return;
+    }
+    const report = { ready: false, reasonCode: "PROC_NOT_OWN_PID_NAMESPACE" };
+    assert.deepEqual(output, { exitCode: 3, report, probed: false });
+    assert.equal(loadSchema("command-output")(report), null);
+    assert.ok(!existsSync(started), "a program was started");
+  });
+}
 
 test("toolchainUsed records the tools that were reached, in the form of its schema", async (t) => {
   const s = installation(t);

@@ -25,7 +25,7 @@ export interface CorpusCase {
   allowed?: string[];
   review?: { role: string; claim: string; witness: string; sha256: string };
   group: "true" | "false" | "rejected" | "open";
-  categories?: "floating-point"[];
+  categories?: ("floating-point" | "heap")[];
   rules: string[];
   expected: Result & { targets: Target[] };
   args?: string[];
@@ -42,7 +42,7 @@ export interface Rule {
   cases: { true: string[]; false: string[] };
 }
 
-const REPRODUCED = ["true-abs", "false-abs-positive", "true-number-abs", "false-number-abs-nan"];
+const REPRODUCED = ["true-abs", "false-abs-positive", "true-number-abs", "false-number-abs-nan", "true-heap-update", "false-heap-update"];
 
 // The mark of section 11 of the spec that an expected result stands for. A refused case is
 // marked with the name of its rejection, which is the reason code. A tool error has no mark.
@@ -96,11 +96,14 @@ export function checkManifest(manifest: Manifest, rules: Rule[], folders: string
     const listed = ids.filter((other) => other === id).length;
     if (listed !== 1 || !folders.includes(id)) problems.push(`${id}: listed ${listed} times, folder: ${folders.includes(id)}`);
   }
-  if (ids.length < 100) problems.push(`Only ${ids.length} cases`);
-  const floating = manifest.cases.filter((c) => c.categories?.includes("floating-point"));
-  if (floating.length < 15) problems.push(`Only ${floating.length} cases with floating-point`);
-  for (const group of ["true", "false", "rejected", "open"] as const) {
-    if (!floating.some((c) => c.group === group)) problems.push(`No ${group} case with floating-point`);
+  if (ids.length < 200) problems.push(`Only ${ids.length} cases`);
+  // A claim about records is proved, refuted or refused: the list has no open case with heap.
+  for (const [category, groups] of [["floating-point", ["true", "false", "rejected", "open"]], ["heap", ["true", "false", "rejected"]]] as const) {
+    const marked = manifest.cases.filter((c) => c.categories?.includes(category));
+    if (marked.length < 15) problems.push(`Only ${marked.length} cases with ${category}`);
+    for (const group of groups) {
+      if (!marked.some((c) => c.group === group)) problems.push(`No ${group} case with ${category}`);
+    }
   }
   for (const { id, group, mark, allowed: set, rules: used, expected } of manifest.cases) {
     if (mark !== markOf(expected)) problems.push(`${id}: mark ${mark}, but the expected result is ${show(expected)}`);
@@ -233,7 +236,7 @@ export async function runCase(
 
   // claim.features has the rules of the case and, among them, the capabilities that the target needs.
   const features: string[] | undefined = receipt?.targets?.[0]?.claim?.features;
-  const used = features?.filter((feature) => !feature.startsWith("scalar."));
+  const used = features?.filter((feature) => !/^(scalar|heap)\./.test(feature));
   if (c.rules.length > 0 && !isDeepStrictEqual(used, c.rules)) {
     problems.push(`claim.features: expected ${show(c.rules)}, got ${show(features)}`);
   }

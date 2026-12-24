@@ -5,12 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Identifier, Node } from 'typescript/ast';
 import { checkClauses, parseClauses, type Clause, type TargetContract } from '../../../src/frontend/contracts.ts';
+import { checkEffects } from '../../../src/frontend/effects.ts';
 import { openProject } from '../../../src/frontend/project.ts';
 import { checkFunction } from '../../../src/frontend/subset.ts';
 import type { FunctionIr } from '../../../src/lower/ir.ts';
 import { lowerFunction } from '../../../src/lower/lower.ts';
 
-export interface Example { symbol: string; requires?: string[]; ensures?: string[] }
+/** An effect is written as `w a.value` or `r b.value`. */
+export interface Example { symbol: string; requires?: string[]; ensures?: string[]; effects?: string[] }
 
 /** Where the clause `id` of the target stands in the made-up contracts.json. */
 export const clauseSpan = (symbol: string, id: string) => {
@@ -36,11 +38,17 @@ export async function lowerUnchecked(source: string, examples: Example[], edit?:
 async function run(
   source: string, examples: Example[], checked: boolean, edit?: (fn: Node) => void,
 ): Promise<(FunctionIr | string)[]> {
-  const contracts = examples.map(({ symbol, requires = [], ensures = [] }): TargetContract => {
+  const contracts = examples.map(({ symbol, requires = [], ensures = [], effects = [] }): TargetContract => {
     const clauses = (list: string, texts: string[]): Clause[] =>
       texts.map((text, n) => ({ id: `${list}[${n}]`, text, span: clauseSpan(symbol, `${list}[${n}]`) }));
     return { file: 'a.ts', symbol, requires: clauses('requires', requires), ensures: clauses('ensures', ensures),
-      effects: [], invariants: [] };
+      effects: effects.map((text) => {
+        const [mode, root, field] = text.split(/[ .]/) as [string, string, string];
+        return { root, field, mode: mode === 'w' ? 'write' : 'read' };
+      }),
+      effectSpans: effects.map((_, n) =>
+        ({ root: clauseSpan(symbol, `effects[${n}].root`), field: clauseSpan(symbol, `effects[${n}].field`) })),
+      invariants: [] };
   });
   const parsed = await parseClauses(contracts.flatMap((c) => [...c.requires, ...c.ensures]));
   const dir = mkdtempSync(join(tmpdir(), 'viper-ts-lower-'));
@@ -65,8 +73,10 @@ async function run(
           const check = await checkFunction(file, target.node, target.checker, contract, { readable, printsSeparatedLiterals });
           assert.deepEqual(check.rejections, [], contract.symbol);
           const returnType = check.returnType!;
+          assert.deepEqual(checkEffects(contract, check.parameters, check.records), [], contract.symbol);
           assert.deepEqual(checkClauses(contract, { parameters: check.parameters, returnType }, parsed).rejections, []);
-          return lowerFunction(target, contract, { parameters: check.parameters, returnType }, parsed);
+          const signature = { parameters: check.parameters, returnType, fields: check.fields };
+          return lowerFunction(target, contract, signature, parsed);
         });
         out.push(checked ? await lowered : await lowered.then(() => 'lowered', (error: Error) => error.name));
       }

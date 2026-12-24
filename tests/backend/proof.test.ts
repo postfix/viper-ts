@@ -7,7 +7,7 @@ import type { FunctionIr } from '../../src/lower/ir.ts';
 import { emitPrecondition, emitProgram } from '../../src/silver/emit.ts';
 import { judgeProof, preconditionErrors } from '../../src/silver/obligations.ts';
 import { lower, type Example } from '../unit/fixtures/lowered.ts';
-import { FORMS, method, NUMBER_FORMS, shapes, type Shape } from './fixtures/shapes.ts';
+import { FORMS, HEAP_FORMS, method, NUMBER_FIELD_FORMS, NUMBER_FORMS, shapes, type Form, type Shape } from './fixtures/shapes.ts';
 import { together } from './fixtures/together.ts';
 import { hostTools, temporaryFolder } from './helpers/tools.ts';
 
@@ -166,13 +166,17 @@ const sampled = (all: Shape[]) =>
 const blanked = (text: string) => text.replace(/ interpretation (\([^\n]*?"\)|"[^"\n]*")/g, (found) => ' '.repeat(found.length));
 
 // The number forms inside each other and inside and around the others.
-const numberNames = new Set(NUMBER_FORMS.map((form) => form.name));
-const withNumbers = shapes([...FORMS, ...NUMBER_FORMS])
-  .filter(({ name }) => [...numberNames].some((number) => name.includes(number)));
+const holding = (all: Form[], wanted: Form[]) =>
+  shapes(all).filter(({ name }) => wanted.some((form) => name.includes(form.name)));
 
 const SAMPLES = [
   { of: '', sample: sampled(shapes()), numbers: false, edit: (text: string) => text },
-  { of: ' with numbers', sample: sampled(withNumbers), numbers: true, edit: blanked },
+  { of: ' with numbers', sample: sampled(holding([...FORMS, ...NUMBER_FORMS], NUMBER_FORMS)), numbers: true, edit: blanked },
+  // Field reads, also at entry, and the forms on records, inside each other and around the others.
+  { of: ' with records', sample: sampled(holding([...FORMS, ...HEAP_FORMS], HEAP_FORMS)), numbers: false,
+    edit: (text: string) => text },
+  { of: ' with number fields', sample: sampled(holding([...FORMS, ...NUMBER_FORMS, ...NUMBER_FIELD_FORMS], NUMBER_FIELD_FORMS)),
+    numbers: true, edit: blanked },
 ];
 
 test('blanking takes every interpretation out of the prelude and keeps the length', () => {
@@ -182,8 +186,9 @@ test('blanking takes every interpretation out of the prelude and keeps the lengt
 });
 
 for (const { of, sample, numbers, edit } of SAMPLES) {
-  // No number shape holds a bigint division, so an unguarded number sample would be the same program.
-  for (const guarded of numbers ? [true] : [true, false]) {
+  // No number shape holds a bigint division, so an unguarded number sample would be the same program. The
+  // record shapes have the divisions of the first sample.
+  for (const guarded of of === '' ? [true, false] : [true]) {
     const name = guarded ? 'no division fails' : 'any divisor may be zero';
     test(`each error is at exactly one obligation, when ${name}${of}`, LIMIT, async () => {
       const { text, obligations } = together(sample.map(({ shape, i }) => method(`s${i}`, shape, guarded)));
@@ -219,4 +224,59 @@ test('a false number clause is rejected at its position', LIMIT, async () => {
   const judged = judgeProof(obligations, got);
   assert.deepEqual(judged.unmatched, []);
   assert.deepEqual(judged.obligations.map((o) => o.state), NUMBER_CLAUSES.map(() => 'REJECTED'));
+});
+
+// The clauses of a record function with their real meaning, one method for each: whether it is proved.
+const HEAP_CLAUSES: [string, boolean][] = [
+  ['a.open', false], ['old(a.open)', false], ['a === b', false], ['a !== b', false], ['!a.open', false],
+  ['a.value < 0n', false], ['old(a.value) < 0n', false], ['old(a.value) + 1n === a.value', true],
+  ['(p ? a : b) === a', false], ['a === b ? a.open : old(b.open)', false], ['a.open === old(a.open)', true],
+  ['b.value === old(b.value)', false], ['b.value === old(b.value) || a === b', true],
+  ['a === b ? b.value === old(a.value) + 1n : b.value === old(b.value)', true],
+];
+const RECORDS = 'a: { value: bigint; open: boolean }, b: { value: bigint; open: boolean }, p: boolean';
+const record = (symbol: string) =>
+  `export function ${symbol}(${RECORDS}): boolean { a.value = a.value + 1n; return p; }`;
+const HEAP_EFFECTS = ['w a.value', 'r a.open', 'r b.value', 'r b.open'];
+
+test('a clause on records has its real meaning, and each rejection is at its position', LIMIT, async () => {
+  const examples = HEAP_CLAUSES.map(([clause], i) => ({ symbol: `h${i}`, effects: HEAP_EFFECTS, ensures: [clause] }));
+  const programs = await lower(examples.map(({ symbol }) => record(symbol)).join('\n'), examples);
+  const { text, obligations } = together(programs);
+  const got = await prove(text);
+  assert.equal(got.outcome, 'verification_failure', got.log.toString() + JSON.stringify(got.result?.errors));
+  const judged = judgeProof(obligations, got);
+  assert.deepEqual(judged.unmatched, [], text);
+  const rejected = new Set(judged.obligations.flatMap((o, i) => (o.state === 'REJECTED' ? [obligations[i]!.member] : [])));
+  assert.deepEqual(HEAP_CLAUSES.map(([clause], i) => [clause, !rejected.has(`m_h${i}`)]), HEAP_CLAUSES);
+});
+
+// A frame and a returned permission can only be rejected by a fault: a statement put in front of the end of
+// the body, without a check, changes a field or gives the permission away. Silicon must name the line of the
+// obligation, with and without its condition. The roots of a returned permission write, so that no frame reads
+// the field whose permission is gone.
+const END = '  r_result := true\n';
+const FAULTS: [string, string, string[], string][] = [
+  ['frame', 'v0_a.f0_value := v0_a.f0_value + 1', ['r a.value'], 'effects[0]'],
+  ['frame', 'if (v1_b != v0_a) { v1_b.f0_value := v1_b.f0_value + 1 }', ['w a.value', 'r b.value'], 'effects[1]'],
+  ['permission_return', 'exhale acc(v0_a.f0_value)', ['w a.value', 'w b.value'], 'effects[0]'],
+  ['permission_return', 'if (v1_b != v0_a) { exhale acc(v1_b.f0_value) }', ['w a.value', 'w b.value'], 'effects[1]'],
+];
+
+test('a frame and a returned permission are rejected at their positions, with and without a condition', LIMIT, async () => {
+  const symbols = FAULTS.map((_, i) => `g${i}`);
+  const programs = await lower(symbols.map((symbol) =>
+    `export function ${symbol}(a: { value: bigint }, b: { value: bigint }): boolean { return true; }`).join('\n'),
+  FAULTS.map(([, , effects], i) => ({ symbol: symbols[i]!, effects })));
+  const { text, obligations } = together(programs, (methodText, fn) => {
+    assert.ok(methodText.includes(END), methodText);
+    return methodText.replace(END, `  ${FAULTS[symbols.indexOf(fn.name)]![1]}\n${END}`);
+  });
+  const got = await prove(text);
+  assert.equal(got.outcome, 'verification_failure', got.log.toString() + JSON.stringify(got.result?.errors));
+  const judged = judgeProof(obligations, got);
+  assert.deepEqual(judged.unmatched, [], text);
+  assert.deepEqual(judged.obligations.flatMap((o, i) => (o.state === 'REJECTED'
+    ? [`${obligations[i]!.member} ${o.kind} ${o.clauseId}`] : [])),
+  FAULTS.map(([kind, , , clause], i) => `m_g${i} ${kind} ${clause}`), text);
 });

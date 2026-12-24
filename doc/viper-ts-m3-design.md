@@ -85,7 +85,7 @@ Records as results, records in fields and arrays are left out because the spec d
 | D12 | An input is a list of arguments and a table of objects. Files keep the plain list for targets without a record parameter. | §4.3 and §8.1. Old witness files and receipts stay valid. |
 | D13 | Receipt version 2 and every other `schemaVersion` stay. The profile of new runs is `m3`; `m1` and `m2` can still be read. | No field changes its meaning, as in M2. Nothing has been released. |
 | D14 | `readonly` is not a promise that a field stays the same. | TypeScript lets a `readonly` view and a changeable view refer to one object. |
-| D15 | There is no fixed limit on roots, fields or writes. Slow proofs end as `INCONCLUSIVE`. | A limit in the code would refuse functions that are proved. `doc/support.md` names the sizes that worked. |
+| D15 | No limit is set by the time of a proof: everything within "Limits of one target" is tried, and a slow proof ends as `INCONCLUSIVE`. The limits there bound only memory and the size of the evidence, so that a run has a receipt, far above the sizes that are proved. Two sizes have no limit of their own yet and can still leave a run without a receipt: the replay records of a run together, and long names in the messages of refused targets. | A limit at a proof's size would refuse functions that are proved; no limit let a small project end `verify` with no receipt for any target (R-SEC-01). `doc/support.md` names the sizes that worked. |
 | D16 | Interfaces with `extends`, and types with an index signature beside fields, are refused in M3. | The first needs the fields of every base type, the second allows dynamic names (§2.1). Both can be added later without changing a proof. |
 | D17 | A field name is one IR node and never a variable. | The M1 scan asks the compiler for the symbol of every identifier. For `{ value }` that symbol is the property, not the variable. See "Shorthand". |
 
@@ -95,7 +95,7 @@ Records as results, records in fields and arrays are left out because the spec d
 
 1.  Remove parentheses. A `TypeLiteral` is a record type. A `TypeReference` with an `Identifier` and no type arguments is followed to its symbol, which must have exactly one declaration. A type alias without type parameters is followed, at most 100 in a row. An interface without type parameters and without `extends` is a record type. The file of each declaration must pass `readable(path)`. Everything else is refused.
 2.  Each member must be a `PropertySignature` or a `MethodSignature` whose name is an `Identifier` other than `__proto__`. Any other member refuses the type: accessors, index, call and construct signatures, and quoted, numeric and computed names. At least one member must be a `PropertySignature`. So `{}`, an empty interface and a type with only methods are refused: TypeScript accepts the value `1n` for all three.
-3.  The result maps each name to one of these: a value type with `readonly` or not, `optional`, `other type`, or `method`. The written type of a property is read by `writtenType`. A field that is not modeled may be anything; `{ value: bigint; name: string }` is accepted when only `value` is used.
+3.  The result maps each name to one of these: a value type with `readonly` or not, `optional`, `other type`, or `method`. The written type of a property is read by `writtenType`. A field that is not modeled may be anything; `{ value: bigint; name: string }` is accepted when only `value` is used. A modeled field whose name is longer than 1,000 UTF-16 units is `UNSUPPORTED_SYNTAX`, because the schemas of a receipt and of an input hold no longer name.
 
 **Modeled fields.** A field name is modeled in a target when the body reads or writes it, a literal in the body has it, or an effect names it. An effect counts here only when its `root` is a record parameter whose type declares `field` as a `bigint`, `boolean` or `number` that is not optional. Any other effect is an error of the contract, see "Effects". For each modeled name, every record type in the target that declares it must give it a written `bigint`, `boolean` or `number`, not optional, and all must give the same one. The record types of a target are those of its parameters and of its variables, written or taken from a literal. The modeled fields are ordered by comparing names as UTF-16 text with `<`, and numbered from 0.
 
@@ -262,6 +262,10 @@ A target without a record keeps the program and the obligations that it has at t
 
 All need the same position, and all except `permission_return` the reason `assertion.false`. The two division kinds stay as they are. The order of kinds is `postcondition`, `frame`, `permission_return`, `read_effect`, `write_effect`, `source_division`, `contract_division`. IDs and order within a kind stay as in M1.
 
+**Every access has its obligation.** `analysis.ts` collects the accesses from the lowered body, before the temporaries: a `read_effect` for each field read and a `write_effect` for each field write, with the `sourceSpan` of the table. Clauses, the values at entry and the writes that fill a new object have none. The walk names every node of the typed form, so a new node does not compile until it is named there. `decide` gets this list and the effects of the contract, both required, and compares the accesses as a multiset with the `read_effect` and `write_effect` obligations.
+
+No two obligations of one kind have the same `silverSpan`: one error, and one line, would then stand for both. `decide` and `validateReceipt` refuse such a list. A difference in any of these checks is `TOOL_ERROR` / `RESULT_INCONSISTENT`.
+
 **Returned permissions.** `emit.ts` records a `permission_return` obligation while it writes the `ensures` line of step 4 for that effect. Silicon alone cannot show that such a line is missing: in a trial, a program without both lines was proved. So `validateReceipt` asks for exactly one obligation for each effect, `emit.test.ts` compares the text at each `silverSpan`, and `heap-faults.test.ts` calls the method and then writes the fields. A rejected `permission_return` is treated like a rejected `frame`: replay is due, and without a violation the result is `NOT_PROVED` / `OBLIGATION_REJECTED`, as §8 of the spec says for permissions. No statement of M3 gives a permission away, so only a fault of Viper-TS or a condition that Z3 cannot decide is expected to cause it.
 
 **Positions.** `silverSpan` of a check is the asserted text without all of its outer brackets, for example `v1_b == v0_a || (v1_b != v0_a && v1_b != v1_b)`, and `v0_a != v0_a` for a check with one comparison. The span of a frame is the text after `ensures `, without outer brackets when it has no condition. The span of a returned permission is the whole text after `ensures `, `acc(v0_a.f0_value)` or `(v1_b != v0_a) ==> acc(v1_b.f0_value)`; a trial gave both. When two of them are missing, Silicon reports the first. A clause that is only a field read is the whole read, `v0_a.f0_open` or `old(v0_a.f0_open)`. A left operand that is a field read starts at `v0_a` or at `old(`. A trial with 14 clause forms, two frames and the checks above gave exactly these positions, and `+` and `<` on `bigint` fields kept the M1 rule for left operands. `proof.test.ts` must confirm them for the emitted text.
@@ -401,7 +405,7 @@ An input that was already given is left out and does not count. The limit of 1,0
 
 ### Counterexamples
 
-`readCounterexample` gets the names from `modelParameters`. For a record it accepts only the text `^\$Ref!val!(0|[1-9][0-9]*)$`. Equal texts are one object. The fields come from `s<i>_<n>`, read as the M1 and M2 forms of their type. A modeled field without an effect is not in the model and gets the first value of its type's list. The counterexample is unusable when a parameter or an entry value is missing, when a text has another form, such as `$Ref.null`, or when one location gets two different values.
+`readCounterexample` gets the names from `modelParameters`. For a record it accepts only the text `^\$Ref!val!(0|[1-9][0-9]*)$`. Equal texts are one object. The fields come from `s<i>_<n>`, read as the M1 and M2 forms of their type. A modeled field without an effect is not in the model and gets `0`, `true` or `0`, the first value of its type's fixed list: `readCounterexample` does not get the literals of the function, and no clause can read the field under this name. Where another parameter of the same object has an effect on the field, its entry value counts. The counterexample is unusable when a parameter or an entry value is missing, when a text has another form, such as `$Ref.null`, or when one location gets two different values.
 
 `runner.test.ts` gets a program with two `Ref` parameters. It fixes this text, equal texts for one object, and the entry values, so a new Silicon version cannot change them unseen.
 
@@ -418,7 +422,7 @@ It prints one line with `returned` or `threw` of run 1, `heap` (after run 1, the
 
 Because each access is listed once, the list is never longer than twice the number of fields.
 
-**Judging.** The host validates each line against `replay.schema.json`. An input has no usable result when `agree` is false, an access is `other`, an object or field is not of the input, a field of the heap is missing or has another type, the heap is longer than 128 KiB, or a field differs from its entry value without a `write` in `accesses`. Otherwise the first of these that applies is the violation:
+**Judging.** The host validates each line against `replay.schema.json`. An input has no usable result when `agree` is false, an access is `other`, an object or field is not of the input, a field of the heap is missing or has another type, the heap is longer than 128 KiB, or a field differs from its entry value without a `write` in `accesses`. A thrown error other than a division by zero gives no usable result either, also when an undeclared access came before it, because the proof does not model that error (spec §8.1). A returned value longer than 128 KiB does the same. Otherwise the first of these that applies is the violation:
 
 1.  A thrown division by zero: `division-by-zero`, as today.
 2.  The first `ensures` clause that is false, evaluated with the entry heap and the final heap.
@@ -426,7 +430,7 @@ Because each access is listed once, the list is never longer than twice the numb
 
 Objects that the function creates are not in the input, so they are never noted.
 
-**Statuses.** The table "How a status is chosen" stays. Row 3 also covers an undeclared access. The new reason code is `EFFECT_VIOLATED`, with status `VIOLATION` and scope target. Rejected `frame`, `permission_return`, `read_effect` and `write_effect` obligations without a violation give `NOT_PROVED` / `OBLIGATION_REJECTED`.
+**Statuses.** The table "How a status is chosen" stays. Row 3 also covers an undeclared access. The new reason code is `EFFECT_VIOLATED`, with status `VIOLATION` and scope target. Rejected `frame`, `permission_return`, `read_effect` and `write_effect` obligations without a violation give `NOT_PROVED` / `OBLIGATION_REJECTED`. An input without a usable result is never a violation, also when its line shows an undeclared access. When no other input shows the access, replay is `failed` and a run with that rejected obligation ends as `NOT_PROVED`.
 
 | Situation | Result |
 |---|---|
@@ -458,15 +462,35 @@ Objects that the function creates are not in the input, so they are never noted.
 *   There is one `frame` obligation for each effect with mode `read`, and no other.
 *   There is exactly one `permission_return` obligation for each effect. The `clauseId` of these two kinds is the ID of an effect, and that of every other kind is the ID of a clause.
 *   `read_effect` and `write_effect` have no `clauseId`.
-*   The reason `EFFECT_VIOLATED` and the field `replay.effect` are there together or not at all. The object is in the witness, the access is in `accesses`, and no effect of the claim allows it.
+*   There is a `write_effect` exactly when `claim.features` has `write-field`, and a `read_effect` only with `read-field`. The receipt has no body, so this is all that it can say about the accesses; clauses read fields without an obligation.
+*   No two obligations of one kind have the same `silverSpan`.
+*   A target with a record parameter has profile `m3`. One field name has one type in all records of `inputDomain` (D4). No field name is `__proto__` or longer than 1,000 characters.
+*   No witness and no final heap is longer than 128 KiB.
+*   A replayed violation has `heap` and `accesses` exactly for a returned value of a target with a record parameter; a thrown error has neither. The heap has the objects, fields and types of the witness. Each access names a field of one of these objects, and a field that differs from its entry value has a `write` in `accesses`.
+*   The reason `EFFECT_VIOLATED` and the field `replay.effect` are there together or not at all. Two receipts keep `replay.effect` without the reason: scope `run`, where the reason of the run replaces the target's own, and a `TOOL_ERROR` for a replayed violation that contradicts the proof. The object is in the witness, the access is in `accesses`, no effect of the claim allows it, and it is the first such access in `accesses`.
 
 `checkTargets` in `bundle.ts` compares `claim.effects` with `contracts.json`, as it does for the clauses.
 
+**Sizes of a receipt.** A receipt can come from another person, be 64 MiB long, and is checked without a turn of the event loop, so Ctrl-C does not stop the check. It works between the parts of reading a file, which are `JSON.parse`, the search for duplicate keys, which also gives a turn after each 100,000 keys, and the check. Reading a 40 MiB receipt with an `absent` of 3.5 million keys, which the schema refuses for their number, took about 6 seconds in one trial, 2.5 of them in `JSON.parse`. Each check of `validateReceipt` therefore takes time about linear in the receipt: it makes a set or a map of one list before it walks another one, and `checkInput` refuses an object with fewer fields than its parameter declares before it walks them. A record of `inputDomain` also has each field name once, and `inputDomain` has at most 256 record parameters with at most 4,096 fields together. As a second barrier the schema limits these lists. No limit is below what `verify` can write:
+
+| List | `maxItems` | Derived from |
+|---|---|---|
+| `claim.inputDomain` | 65,536 | A target function has at most 262,144 UTF-16 units, and a parameter takes at least 4, as `a:T,` |
+| `fields` of a record parameter | 4,096 | The limit of a target on the fields of all record parameters. No `verify` before that limit could write a record claim, because `heap.record` was closed |
+| `claim.effects` | 4,096 | The limit of a target |
+| Witness: the values or `arguments` | 1,310 | An input has at most 128 KiB, and each argument counts at least 100 |
+| Witness: `objects`, and `heap` | 256 | One object at most for each record parameter |
+| Fields of one object (`maxProperties`) | 1,285 | 128 KiB, and each field counts at least 102 |
+| `accesses` | 2,570 | Each read and each write of each of at most 1,285 fields of the heap, once |
+| Entries of an `absent` (`maxProperties`) | 64 | The receipt has about 20 fields that can be absent at one place |
+
+`replay.json` has no such limits: it also holds what a run without a usable result printed.
+
 ### `reproduce`
 
-Nothing changes in the way it works. A replay witness must cause the same violation: for an undeclared access, the same operation, object and field. The object form is compared like every other witness. A bundle of receipt version 2 with profile `m1` or `m2` gives a `toolchain` difference, `undecided` and exit code 2, as the M2 design says for `m1`.
+Nothing changes in the way it works. When the recorded witness is found again, what the search for an input left untried is not compared: `verify` can say that an input of the witness file needs more work than the limit, and `reproduce`, which tries the recorded witness first, does not come to it. A replay witness must cause the same violation: for an undeclared access, the same operation, object and field. The object form is compared like every other witness. In the recorded `replay.json`, each input passes `checkInput` for `claim.inputDomain`, and the first run whose `violates` is not `null` is, with a `violation_found`, the run of its witness with the same outcome and `violates`, and there is no such run with any other replay status; otherwise the target has a `bundle` difference. A bundle of receipt version 2 with profile `m1` or `m2` gives a `toolchain` difference and `undecided`, with exit code 3 as for every result of `reproduce` but `match` (§9 of the spec).
 
-For this, `validateReceipt` must accept an old receipt byte for byte; otherwise `reproduce` answers `bundle`, `mismatch` and exit code 1 before it compares the tools. Two changes would break that, and M3 avoids both: a new text of an assumption, and a new reason in `absent`, for a target without a record parameter. In a trial on 60 stored version 2 receipts, all valid today, the first made 52 invalid and the second 50.
+For this, `validateReceipt` must accept an old receipt byte for byte; otherwise `reproduce` answers `TOOL_ERROR` / `CORRUPT_EVIDENCE` with a `bundle` mismatch and exit code 3 before it compares the tools. Two changes would break that, and M3 avoids both: a new text of an assumption, and a new reason in `absent`, for a target without a record parameter. In a trial on 60 stored version 2 receipts, all valid today, the first made 52 invalid and the second 50.
 
 `package.json` and `package-lock.json` get the version 0.3.0.
 
@@ -478,7 +502,7 @@ For this, `validateReceipt` must accept an old receipt byte for byte; otherwise 
 
 ## Measurements
 
-All programs were written by hand after the rules above and run through the pinned runner with the present options, one at a time, on a shared 32-core computer. Times are wall times of single runs and include the start of Java. No run went from TypeScript to a receipt.
+All programs were written by hand after the rules above and run through the pinned runner with the present options, one at a time, on a shared 32-core computer. Times are wall times of single runs and include the start of Java. None of these runs went from TypeScript to a receipt.
 
 **The final form of this document**, on 2026-12-24 at a load average of 27 to 40, with checks of reads and writes, frame and entry values together: 28 programs, all as expected, 1.7 to 3.9 s. They cover `update` (true, false, `a !== b` required), its precondition program, an impossible precondition, a write through a reader (also undone later, and with a known alias), an undeclared read (also with a known alias), a new object on one branch, two fields, a number field, and the first alias benchmark. In it, the first of `n` roots writes and the last one reads:
 
@@ -506,7 +530,25 @@ Each false contract gave a usable model in which the first and the last root wer
 
 Ten such `if` statements took 2.0 s when `requires` said that the two records differ. The cause of the slow cases is not known.
 
-**Not measured:** the limits above with the checks of reads, times over 60 s except where stated, 5 or more roots with every alias case shown possible one by one, and a complete run of `verify`.
+**Not measured:** the limits above with the checks of reads, times over 60 s except where stated, and 5 or more roots with every alias case shown possible one by one. `tests/replay/` runs `verify` on records from TypeScript to a receipt; its times are not recorded here.
+
+**The alias benchmark with the emitted programs** (`tests/backend/aliases.test.ts`, which prints these times), on 2026-12-24 at commit d2a850f, one run, on the same computer at a load average of 23 to 33. Times are wall times of single runs and include the start of Java:
+
+| Roots | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|
+| One writer, true contract | 5.3 s | 3.2 s | 4.6 s | 3.1 s | 2.5 s | 2.9 s |
+| One writer, false contract | 3.6 s | 3.2 s | 3.3 s | 3.5 s | 4.5 s | 6.7 s |
+| All write, true contract | 2.1 s | 2.3 s | 5.4 s | | | |
+| All write, false contract | 2.0 s | 2.2 s | 7.6 s | | | |
+
+The 22 alias cases of 2 to 4 roots, in one program, were each refuted by a counterexample of exactly this case; that run took 111 s, and the whole file 184 s.
+
+**Many `if` statements with two written records, emitted programs**, the same day at a load average of 14 to 29. Each `if` adds 1 to `value` of `a` or of `b`: with `else` each `if` writes `a` in one branch and `b` in the other (contract `result === 0n`), without `else` the `if`s write `a` and `b` in turn (contract `a.value >= old(a.value)`).
+
+| `if` statements | 6 | 8 | 10 | 10 with `a !== b` | 12 |
+|---|---|---|---|---|---|
+| With `else` | 3.7 s | 6.0 s | 14.7 s | 2.7 s | |
+| Without `else` | 3.0 s | 5.9 s | 20.0 s | 2.2 s | 105.8 s |
 
 ### Alternatives that were measured
 
@@ -517,6 +559,35 @@ Ten such `if` statements took 2.0 s when `requires` said that the two records di
 | A helper method for each write | Right in 14 of 14 programs, and 40 writes through three writers took 46 s. But five writers and eight branches ran out of time, and the program gets a call. |
 | `assert perm(x.f) == write` before each access | Works and gives a model. It needs a second check for writes through a reader. The chosen text does both. |
 | Entry values as extra parameters | Works. It adds clauses to the precondition. |
+
+## Limits of one target
+
+Parameters, fields, effects and accesses multiply each other in the checks, the program and the receipt. Without limits, a project of less than 1 MiB of source and contract made `verify` run out of memory: no target got a receipt and the temporary folder stayed. Each limit ends its target with `UNSUPPORTED` / `UNSUPPORTED_SYNTAX` and a message that names it; the other targets are judged as before. The same project made the receipt or the programs of a run longer than a bundle holds, which again left no target a result; the limits of a run end the targets that do not fit. Everything within them is tried. The largest sizes that are proved are 8 records and 32 fields.
+
+| Limit | Value | Checked |
+|---|---|---|
+| Effects of a contract | 4,096 | Before anything of the function is read |
+| Record parameters | 256 | After the parameter types, before the body |
+| Modeled fields | 4,096 | Before the fields are collected |
+| Fields of all record parameters together, a shared type counted for each parameter | 4,096 | Before any list for each parameter |
+| Names of those fields: for each, the UTF-16 units of the parameter's name and the field's | 262,144 | With the row above |
+| Text of the Viper program of one target | 64 MiB, the limit of one file of a bundle, which holds it. The runner has no limit of its own. | Before each part is added to the text |
+| Text of the Viper programs of one run | 256 MiB, half of all files of a bundle. They stay in memory until the bundle is written. | Before a program is kept |
+| Bytes of one target in `receipt.json`, as estimated before its proof | 16 MiB | Before the first proof of the target |
+| Bytes of all targets in `receipt.json` | 48 MiB together, of which the last 8 MiB are for targets of at most 1 MiB; the file may have 64 MiB | Before the first proof of a target |
+| Clauses (`requires` and `ensures`) | 1,000 for a target, 10,000 for a run, the targets with the fewest taken first | Before any clause is parsed |
+
+The arithmetic:
+
+*   The receipt and the assumptions have one entry for each field of each record parameter, with both names. At most 4,096 entries and 262,144 units of names make several MiB for one target: one that reads a record of 4,096 fields has 4.9 MiB. The bound on effects and modeled fields alone would allow 256 × 4,096 entries of up to 1,000 units each.
+*   100 such targets would not fit `receipt.json`, and a run without a receipt loses every result. So before the first proof of a target, `verify` estimates what the target adds: the bytes of its claim and of its obligations, each at its longest, and an upper bound of the rest, which is the members that run, two witnesses, and the heap, accesses and returned value of a replay, all of the shape that `inputDomain` gives. A target over 16 MiB ends, and so does one that does not fit what the finished targets have left of 48 MiB. A target that ends keeps nothing of its program or obligations.
+*   16 MiB: a target of the largest sizes that are proved has less than 1 MiB. A function of 262,144 units can have 40,000 obligations, which are about 30 MiB, far above the sizes that are proved. 48 MiB leaves 16 MiB of the file for what the run has beside its targets; a project with a very long list of source files can still exceed them.
+*   The last 8 MiB of the 48 are for targets of at most 1 MiB, and the same holds for the 256 MiB of programs. So large targets that stand before a small one cannot take its place: a small target is lost only when the targets before it have more than 40 MiB and the small ones among them filled the rest.
+*   Each clause is parsed as a file of its own. 50,000 clauses took 26 seconds and 0.9 GB, and 250,000 ended without a receipt at 2.9 GB. A contract of one function has a few clauses.
+*   `replay.json` is written without spaces when it would be longer than 64 MiB with them, so that what a container prints for one target does not end the run. `contracts.json` and `witnesses.json` have 1 MiB at most, and `links.json` depends on the project only.
+*   One field list is kept for each record type and not one for each parameter, and each record type is looked at once. The work of the checks then grows with the declarations, not with their number times that of the fields.
+*   The check of an access names every record parameter and every root of its field, at most 256 of each. A function of 262,144 units can hold about 40,000 accesses, so the text can still reach gigabytes, which is why the program is counted while it is written.
+*   The permissions of one field are at most 256 lines of at most 256 comparisons.
 
 ## Known limits
 
@@ -557,10 +628,10 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 | `src/evidence/harness.mjs` | Modify | 3 | Objects, two runs, accesses. |
 | `src/evidence/container.ts` | Modify | 1, then 3 | Unit 1: "Signatures". Unit 3: the input form and the new line. |
 | `src/evidence/replay.ts` | Modify | 1, then 3 | Unit 1: "Signatures". Unit 3: the key of an input, judging with the final heap and the accesses. |
-| `src/analysis.ts` | Modify | 1, then 4 | Unit 1: "Signatures". Unit 4: passes effects, fields and names on. Profile, `effects`, `inputDomain`. |
+| `src/analysis.ts` | Modify | 1, then 4 | Unit 1: "Signatures". Unit 4: passes effects, fields and names on. Profile, `effects`, `inputDomain`, the accesses of the body. |
 | `src/decision.ts` | Modify | 4 | `EFFECT_VIOLATED`. A rejected `permission_return` makes replay due, like a rejected `frame`. |
 | `src/reproduce.ts` | Modify | 1 | "Signatures". |
-| `src/evidence/bundle.ts`, `src/reproduce.ts` | Modify | 4 | The comparison of effects, and of an undeclared access. |
+| `src/evidence/bundle.ts`, `src/reproduce.ts` | Modify | 4 | The comparison of effects and of an undeclared access, and the checks of the recorded `replay.json`. |
 | `src/toolchain.ts`, `schemas/command-output.schema.json` | Modify | 4 | Profile `m3`. |
 | `schemas/corpus.schema.json` | Modify | 5 | The category `heap`. |
 | `corpus/manifest.json`, `corpus/cases/<id>/`, `corpus/test262.json` | Modify, create | 5 | The cases below and the four folders of Test262. |
@@ -596,7 +667,8 @@ The runner in Scala, `toolchain.lock.json`, `semantics/bigint.vpr`, `semantics/n
 | `tests/unit/replay.test.ts` | Modify | 3 | Each cause of "no usable result", with a final heap of exactly 128 KiB and one byte more. The three violations and their order. A write through an alias of a writer is allowed. A write of the same value through a reader is a violation. A file with a class, a call at the top level or an import stays refused. |
 | `tests/unit/decision.test.ts`, `tests/unit/receipt.test.ts`, `tests/unit/bundle.test.ts`, `tests/unit/reproduce.test.ts`, `tests/unit/toolchain.test.ts`, `tests/unit/cli.test.ts`, `tests/unit/verify.test.ts` | Modify | 4 | Each new check with one receipt that breaks it. The assumptions of a proof and of a violation are the same. A changed effect and a removed assumption are found. A missing and a second `permission_return` are refused. A rejected one gives `NOT_PROVED` without a violation, and `VIOLATION` when replay finds one for a clause that was rejected in the same run. |
 | `tests/unit/fixtures/m2-bundles/` | Create | 4 | Two whole bundles that `verify` wrote at the start commit, one `PROVED` and one `VIOLATION`, without a change by hand. |
-| `tests/unit/receipt.test.ts`, `tests/unit/reproduce.test.ts` | Modify | 4 | `validateReceipt` accepts the receipts of both stored bundles. `reproduce` on each gives the `toolchain` difference and exit code 2. No assumption excludes the witness: the `VIOLATION` of `false-heap-tagged-types` with one shared object is accepted with the text of `typed-callers` for records and refused with the other text. |
+| `tests/unit/analysis.test.ts` | Create | 4 | The accesses of each node of the typed form. |
+| `tests/unit/receipt.test.ts`, `tests/unit/reproduce.test.ts` | Modify | 4 | `validateReceipt` accepts the receipts of both stored bundles. `reproduce` on each gives the `toolchain` difference and exit code 3. No assumption excludes the witness: the `VIOLATION` of `false-heap-tagged-types` with one shared object is accepted with the text of `typed-callers` for records and refused with the other text. |
 | `tests/unit/value-types.test.ts` | Modify | 6 | `record` has an emitter name, slots, a counterexample text and a way through the harness. |
 | `tests/unit/qualification.test.ts`, `tests/unit/helpers/qualification.ts`, `tests/unit/helpers/gates.ts` | Modify | 1, then 6 | The capability and the folders. Unit 6: the tests that qualify the rules. |
 
@@ -619,7 +691,7 @@ All belong to unit 2, except `runner.test.ts` (unit 1). Unit 5 creates the corpu
     | No check of a write and no frame | `false-heap-write-reader`, with `a.value = 1n` as the body |
     | `js_num_eq` in the frame | A number field with `requires b.value === 0`, read effect, no check of the write, and `b.value = 0` |
     | The parameter `v0_a` in place of `new(...)` | `false-heap-allocate-same` |
-    | The first `ensures acc(...)` left out, then the second | `(a: Cell, b: Cell)` `a.value = 1n; return 0n;` with `w a.value`, `r b.value` and `result === 0n`, behind a second method that has the same `requires`, calls the first one and then writes `0` to `a.value` and `b.value`. The correct program is proved. The changed one is rejected in the second method, with `assignment.failed` and `insufficient.permission`. |
+    | The first `ensures acc(...)` left out, then the second | `(a: Cell, b: Cell)` `a.value = 1n; return 0n;` with `w a.value`, `w b.value` and `result === 0n`, behind a second method that has the same `requires`, calls the first one and then writes `0` to `a.value` and `b.value`. The correct program is proved. The changed one is rejected in the second method only, with `assignment.failed` and `insufficient.permission`. Both roots write: a frame of `b.value` would read the field whose permission is gone, and Silicon would already find the first method ill-formed (`not.wellformed`, then `call.failed` in the second). |
 
     The second method exists only in this test. A program of `emit.ts` never contains a call.
 
@@ -711,7 +783,7 @@ In `false-heap-three`, the effect on `c` is `r c.value`: the claim is false beca
 | `reject-heap-getter` | `const c = { get value() { return 1n; } }; return c.value;`, `result === 1n` | `UNSUPPORTED_SYNTAX` |
 | `reject-heap-proto` | `const c = { __proto__: a, value: 1n }; return c.value;`, `result === 1n` | `UNSUPPORTED_SYNTAX` |
 | `reject-heap-readonly-write` | `{ readonly value: bigint }`, `a.value = 1n; return 0n;`, `w a.value`, `result === 0n` | `TYPE_ERROR` |
-| `reject-heap-effect-root` | The effect `r c.value` instead | `INVALID_CONTRACT` |
+| `reject-heap-effect-root` | The effects `r a.value` and `r c.value` | `INVALID_CONTRACT` |
 | `reject-heap-effect-twice` | `r a.value` and `w a.value` | `INVALID_CONTRACT` |
 | `reject-heap-effect-missing` | No effects | `INVALID_CONTRACT` |
 | `reject-heap-vacuous` | `(a: Cell, b: Cell)`, `r a.value`, `r b.value`; requires `a === b` and `a.value > b.value` | `VACUOUS_CONTRACT` |
@@ -725,7 +797,7 @@ In `false-heap-three`, the effect on `c` is `r c.value`: the claim is false beca
 | `t262-true-heap-inequality` | `expressions/strict-does-not-equals/S11.9.5_A7.js` (the same parts) |
 | `t262-true-heap-read` | `expressions/property-accessors/S8.12.3_A3.js` (#1) |
 | `t262-true-heap-write` | `expressions/assignment/S8.12.5_A2.js` (#4), `types/reference/8.7.2-6-s.js` (with a declared field) |
-| `t262-true-heap-literal` | `expressions/object/S11.1.5_A1.4.js` (#5), `S11.1.5_A2.js` (primitive values), `11.1.5_5-4-1.js` (the value) |
+| `t262-true-heap-literal` | `expressions/object/S11.1.5_A1.4.js` (#5), `S11.1.5_A2.js` (primitive values), `11.1.5_5-4-1.js` (the value). Objects whose values have different types give their fields different names, because D4 refuses one name with two types |
 | `t262-true-heap-shorthand` | `expressions/object/prop-def-id-valid.js` |
 | `t262-true-heap-reserved-names` | `expressions/object/ident-name-prop-name-literal-default.js`, `ident-name-prop-name-literal-if-escaped.js` and `expressions/assignment/member-expr-ident-name-case-escaped.js` (reserved words as field names, also with an escape) |
 
@@ -813,7 +885,7 @@ Unit 6 makes these changes. Line numbers are those of commit e593458. The three 
 *   Line 205: “JavaScript code that passes a string or `undefined` is not covered.” becomes “JavaScript code that passes a string or `undefined` is not covered. For records, more is assumed: see “Records”.”
 *   Line 216: “Strings, objects, arrays, unions, literal types” becomes “Strings, arrays, unions, literal types, and objects other than the records described above”
 *   In the table of statuses, `PROVED` and `VIOLATION` also name the effects: “and the function uses only the fields in `effects`”, and “or used a field that `effects` does not allow”.
-*   In “Limits”, a new row: `Records that share a field` | `up to 8 with one written, up to 4 that are all written` | `INCONCLUSIVE` / `TIMEOUT`. In the row “Text of one input, or of a returned value”, the first cell becomes “Text of one input, of a returned value, or of all fields after the call”.
+*   In “Limits”, a new row: `Name of a used field` | `1,000 UTF-16 units` | `UNSUPPORTED_SYNTAX`. Also a new row: `Records that share a field` | `up to 8 with one written, up to 4 that are all written` | `INCONCLUSIVE` / `TIMEOUT`. In the row “Text of one input, or of a returned value”, the first cell becomes “Text of one input, of a returned value, or of all fields after the call”.
 *   In “Known problems”, the items of “Known limits” in this document.
 
 After the section “Numbers” comes this new section:
@@ -873,7 +945,9 @@ After the section “Numbers” comes this new section:
 | Proofs with several written records are slow | `INCONCLUSIVE`, the limits in `doc/support.md`, and `requires` that say more. |
 | The three merges change the base | They come first. "Base" says which names count. |
 
-**Not established:** a complete run from TypeScript to a receipt, the `Proxy` run inside the real container, how Silicon prints a reference that does not matter, declarations merged through `declare global` or module augmentation, and other TypeScript versions.
+**Since established:** complete runs from TypeScript to a receipt (`tests/replay/replay.test.ts` and `reproduce.test.ts`) and the `Proxy` run inside the real container (`tests/replay/container.test.ts`).
+
+**Not established:** how Silicon prints a reference that does not matter, declarations merged through `declare global` or module augmentation, and other TypeScript versions.
 
 ## What would stop M3
 

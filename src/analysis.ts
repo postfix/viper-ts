@@ -3,26 +3,87 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
 import { runRunner } from "./backend/runner.ts";
-import { decide, readMainProof, statusOf, type Decision, type ProgramRun } from "./decision.ts";
+import { decide, readMainProof, statusOf, type BodyAccess, type Decision, type ProgramRun } from "./decision.ts";
 import {
-  assumptionsOf, obligationsFile,
-  type Claim, type Diagnostic, type ReasonCode, type Replay, type SourcePosition, type TargetResult, type Value,
+  assumptionsOf, explainObligation, explainTarget, obligationsFile, searchNote,
+  type Claim, type Diagnostic, type ReasonCode, type Replay, type SourcePosition, type TargetResult,
 } from "./evidence/receipt.ts";
+import { MAX_FILE_BYTES } from "./evidence/bundle.ts";
 import { replayTarget } from "./evidence/replay.ts";
+import type { Input } from "./evidence/input.ts";
 import { checkWitnesses, findInput, readWitnesses } from "./evidence/witness.ts";
 import { capabilitiesOf, capabilityOf, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
 import { checkClauses, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
+import { checkEffects } from "./frontend/effects.ts";
 import { checkFunction } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
+import type { Expression, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
-import { emitPrecondition, emitProgram, viperName, type Program } from "./silver/emit.ts";
+import { emitPrecondition, emitProgram, modelParameters, ProgramLimitError, type Program } from "./silver/emit.ts";
 import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
 import { bareTarget, json, projectRootOf, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
 // The design limit for contracts.json and the witness file.
 const MAX_INPUT_BYTES = 1 << 20;
+// M3 design "Limits of one target". The programs of all targets are kept in memory until the bundle is written.
+const MAX_RUN_PROGRAM_BYTES = 256 * 1024 * 1024;
+// What the targets have in receipt.json together. It is a file of a bundle, at most 64 MiB, and the other 16 MiB
+// are for what the run has beside its targets, such as the list of the source files.
+const MAX_RUN_RECEIPT_BYTES = 48 * 1024 * 1024;
+const MAX_TARGET_RECEIPT_BYTES = 16 * 1024 * 1024;
+// Of what one run may hold, the last part is kept for small targets: large ones that stand before a small
+// one must not take its place.
+const SMALL_BYTES = 1024 * 1024;
+const KEPT_BYTES = 8 * 1024 * 1024;
+const fits = (held: number, size: number, limit: number) => held + size <= (size <= SMALL_BYTES ? limit : limit - KEPT_BYTES);
+// Each clause is parsed as a file of its own, which takes memory and time.
+const MAX_TARGET_CLAUSES = 1000;
+const MAX_RUN_CLAUSES = 10_000;
+
+// A replay record is indented as the other files are, unless the file of the bundle would then be too long: what
+// a container prints can grow by a factor of three with the spaces.
+function recordBytes(record: unknown): Buffer {
+  const indented = json(record);
+  return indented.length <= MAX_FILE_BYTES ? indented : Buffer.from(`${JSON.stringify(record)}\n`);
+}
+
+// As many bytes as receipt.json has for this in its list of targets.
+const receiptBytes = (target: object) => Buffer.byteLength(JSON.stringify({ targets: [target] }, null, 2));
+
+// Design "Inputs": an input has at most 128 KiB of values, and so have a returned value and a final heap.
+const MAX_VALUE_TEXT = 128 * 1024;
+// More than any number or boolean, and than a bigint of an input that is not counted apart.
+const SHORT_VALUE = 32;
+// The status, the reason, the diagnostics, the digests and the options of the runner.
+const OTHER_BYTES = 64 * 1024;
+
+// An upper bound of what the proofs of a target can add to the receipt: the members that ran, two witnesses,
+// and the final heap, accesses and returned value of a replay. The claim gives the shape of all of them.
+function resultBytes(domain: Claim["inputDomain"], members: readonly string[]): number {
+  let values = 0;
+  let bigint = false;
+  const value = (type: string) => {
+    values++;
+    bigint ||= type === "bigint";
+    return { type, value: "" };
+  };
+  const given = domain.map((parameter, i) => (parameter.type === "record" ? { type: "record", ref: `o${i}` } : value(parameter.type)));
+  const objects = domain.flatMap((parameter, i) => (parameter.type === "record"
+    ? [{ id: `o${i}`, fields: Object.fromEntries(parameter.fields.map(({ name, type }) => [name, value(type)])) }] : []));
+  const accesses = objects.flatMap(({ id, fields }) => Object.keys(fields)
+    .flatMap((field) => ["read", "write"].map((operation) => ({ operation, object: id, field }))));
+  const witness = { arguments: given, objects };
+  const shape = receiptBytes({
+    backend: { selectedMembers: members, observedMembers: members },
+    nonVacuity: { witness },
+    replay: { witness, concreteOutcome: { heap: objects, accesses } },
+  });
+  const long = bigint ? MAX_VALUE_TEXT : 0;
+  // Two witnesses, a heap and a returned value.
+  return shape + 3 * (values * SHORT_VALUE + long) + long + OTHER_BYTES;
+}
 
 // A reason that this file finds itself.
 class Refusal extends Error {
@@ -57,6 +118,8 @@ export async function analyse(
   { lock, tools, container, externalRoots }: { lock: LockFile; tools: Tools; container: Container; externalRoots: readonly string[] },
 ): Promise<void> {
   const { files, targets } = gathered;
+  // Of the targets that have finished.
+  let held = 0;
   const root = projectRootOf(options.projectFile);
   const contractBytes = readInput(options.contracts, root, "INVALID_CONTRACT");
   files.set("contracts.json", contractBytes);
@@ -66,7 +129,7 @@ export async function analyse(
     targets.push(bareTarget(file, symbol));
   }
 
-  let witnesses: Value[][][] = contracts.map(() => []);
+  let witnesses: Input[][] = contracts.map(() => []);
   if (options.witnesses !== undefined) {
     const bytes = readInput(options.witnesses, root, "INVALID_WITNESS_FILE");
     files.set("witnesses.json", bytes);
@@ -82,7 +145,8 @@ export async function analyse(
   });
   try {
     const compiler = options.compiler ?? join(installedPrograms().typescriptPlatform, "lib", "tsc");
-    const clauses = contracts.flatMap((contract) => [...contract.requires, ...contract.ensures]);
+    const unparsed = overClauseLimits(contracts);
+    const clauses = contracts.flatMap((contract, i) => (unparsed.has(i) ? [] : [...contract.requires, ...contract.ensures]));
     let parsed: Map<Clause, ParsedClause> | undefined;
     const parse = async () => {
       // Asked before analyze(), during which the time that is left does not change.
@@ -91,7 +155,8 @@ export async function analyse(
     };
     for (const [index, contract] of contracts.entries()) {
       const userInputs = witnesses[index]!;
-      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, entry: targets[index]!, userInputs, container, parse, compiler, contractDigest: gathered.contractDigest });
+      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, entry: targets[index]!, userInputs, container, parse, compiler, contractDigest: gathered.contractDigest, held, unparsed: unparsed.get(index) });
+      held += receiptBytes(explainTarget(targets[index]!));
     }
     // After the last target, so that a change during any of them is seen.
     project.snapshot.verifyUnchanged();
@@ -106,6 +171,20 @@ export async function analyse(
   }
 }
 
+// The targets whose clauses are not parsed, each with why. Those with the fewest clauses are taken first, so
+// that no target loses its place to a larger one.
+function overClauseLimits(contracts: readonly TargetContract[]): Map<number, string> {
+  const counts = contracts.map(({ requires, ensures }, i) => ({ i, count: requires.length + ensures.length }));
+  const over = new Map<number, string>();
+  let total = 0;
+  for (const { i, count } of counts.sort((a, b) => a.count - b.count || a.i - b.i)) {
+    if (count > MAX_TARGET_CLAUSES) over.set(i, `the target has more than ${MAX_TARGET_CLAUSES} clauses`);
+    else if (total + count > MAX_RUN_CLAUSES) over.set(i, `the targets of one run have more than ${MAX_RUN_CLAUSES} clauses together`);
+    else total += count;
+  }
+  return over;
+}
+
 interface TargetRun {
   options: VerifyOptions;
   project: OpenProject;
@@ -116,13 +195,17 @@ interface TargetRun {
   contract: TargetContract;
   // What the receipt holds of the target if it does not finish.
   entry: TargetResult;
-  userInputs: Value[][];
+  userInputs: Input[];
   container: Container;
   parse: () => Promise<Map<Clause, ParsedClause>>;
   // The program that reads the clauses. The replay parses with the same one.
   compiler: string;
   // Of contracts.json, where the clauses of the obligations are.
   contractDigest: string;
+  // The bytes that the targets before this one have in receipt.json.
+  held: number;
+  // Why the clauses of this target are not parsed, when they are over a limit.
+  unparsed: string | undefined;
 }
 
 // The reasons of openProject().target() that end only their target.
@@ -146,7 +229,35 @@ const spanned = (relativePath: string, symbol: string, sourceSha256: string, spa
 // other reasons say that there is no program or no image, which leaves replay unavailable.
 const BROKEN: ReadonlySet<ReplayReason> = new Set(["wrong_engine", "engine_not_supported", "test_run_failed", "not_confined"]);
 
-async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler, contractDigest }: TargetRun): Promise<TargetResult> {
+// The reads of an expression and the reads and writes of a body, each with the span that its obligation has.
+// Clauses, the copies of the entry state and the writes that fill a new object have none. Both switches name
+// every node and return a value, so a new node of the IR does not compile until it is named here.
+function readsOf(e: Expression): BodyAccess[] {
+  switch (e.kind) {
+    case "literal":
+    case "variable": return [];
+    case "unary": return readsOf(e.operand);
+    case "binary": return [e.left, e.right].flatMap(readsOf);
+    case "conditional": return [e.condition, e.whenTrue, e.whenFalse].flatMap(readsOf);
+    case "field": return [{ kind: "read_effect", sourceSpan: e.span }];
+    case "allocate": return e.fields.flatMap(({ value }) => readsOf(value));
+  }
+}
+
+function accessesOfStatement(s: Statement): BodyAccess[] {
+  switch (s.kind) {
+    case "assign":
+    case "return": return readsOf(s.value);
+    case "if": return [...readsOf(s.condition), ...accessesOf(s.thenBody), ...accessesOf(s.elseBody)];
+    case "write": return [...readsOf(s.value), { kind: "write_effect", sourceSpan: s.targetSpan }];
+  }
+}
+
+export function accessesOf(body: readonly Statement[]): BodyAccess[] {
+  return body.flatMap(accessesOfStatement);
+}
+
+async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler, contractDigest, held, unparsed }: TargetRun): Promise<TargetResult> {
   const { file, symbol } = contract;
   let found: ProjectTarget;
   try {
@@ -159,11 +270,16 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const { node, checker } = found;
   const target = spanned(file, symbol, found.sourceSha256, found.span);
   entry.target = target;
+  if (unparsed !== undefined) return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: unparsed, span: null }]);
   const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found));
   if (check.reasonCode !== null) {
     const path = resolve(project.snapshot.root, file);
     return rejected(target, check.reasonCode, check.rejections.map(({ message, range }) =>
       ({ message, span: range && project.snapshot.position(path, range.start, range.end) })));
+  }
+  const effects = checkEffects(contract, check.parameters, check.records);
+  if (effects.length > 0) {
+    return rejected(target, "INVALID_CONTRACT", effects.map(({ span, message }) => ({ message, span })));
   }
   const parsed = await parse();
   const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType! }, parsed);
@@ -191,26 +307,52 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   }
   const problem = checkWitnesses(userInputs, check.parameters);
   if (problem !== null) return rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]);
-  const signature = { parameters: check.parameters, returnType: check.returnType! };
+  const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
   const ir = await project.analyze(() => lowerFunction(found, contract, signature, parsed));
-  const program = emitProgram(ir);
+  let program: ReturnType<typeof emitProgram>;
+  try {
+    program = emitProgram(ir);
+  } catch (error) {
+    if (!(error instanceof ProgramLimitError)) throw error;
+    return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: error.message, span: null }]);
+  }
+  const precondition = emitPrecondition(ir);
+  const programs = [...files].reduce((sum, [name, bytes]) => sum + (name.endsWith(".vpr") ? bytes.length : 0), 0);
+  const budget = options.maxRunProgramBytes ?? MAX_RUN_PROGRAM_BYTES;
+  // The precondition program is kept when it runs.
+  if (!fits(programs, program.text.length + precondition.text.length, budget)) {
+    return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `the Viper programs of one run would be longer than ${budget} bytes together`, span: null }]);
+  }
   const method = program.members.at(-1)!;
   const obligations = program.obligations.map(({ state: _, ...obligation }) => (obligation.clauseId === undefined
     ? { ...obligation, origin: "source" as const, sourceSha256: found.sourceSha256 }
     : { ...obligation, origin: "contract" as const, sourceSha256: contractDigest }));
   const texts = (clauses: Clause[]) => clauses.map(({ id, text }) => ({ id, text }));
+  // The contract has them in this order, and each has passed checkEffects.
+  const claimEffects = contract.effects.map(({ root, field, mode }, i) => ({ id: `effects[${i}]`, root, field, mode }));
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
-    profile: "m2",
+    profile: "m3",
     // The rules and their capabilities.
     features: [...used, ...needs.capabilities].sort(),
     inputDomain: check.parameters,
-    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires)),
+    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects),
     conditionalOn: "external-callers",
     preconditions: texts(contract.requires),
     postconditions: texts(contract.ensures),
-    effects: [],
+    effects: claimEffects,
   };
+
+  // What the receipt will hold of the target, with each obligation at its longest. Before the first proof, so
+  // that a target that does not fit costs none and the targets before it keep their results.
+  const receiptShare = options.maxTargetReceiptBytes ?? MAX_TARGET_RECEIPT_BYTES;
+  const receiptLimit = options.maxRunReceiptBytes ?? MAX_RUN_RECEIPT_BYTES;
+  const unjudged = obligations.map((obligation) => explainObligation({ ...obligation, state: "UNSUPPORTED", diagnostic: "x".repeat(256) }));
+  const size = receiptBytes({ target, claim, obligations: unjudged }) + resultBytes(claim.inputDomain, program.members);
+  const over = size > receiptShare ? `the target would have more than ${receiptShare} bytes in the receipt`
+    : !fits(held, size, receiptLimit) ? `the targets of one run would have more than ${receiptLimit} bytes in the receipt together, of which ${
+      KEPT_BYTES} are kept for targets of at most ${SMALL_BYTES}` : undefined;
+  if (over !== undefined) return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: over, span: null }]);
 
   const folder = join(work, String(index));
   await mkdir(folder);
@@ -227,22 +369,24 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     return { run, members };
   };
 
-  const viperNames = ir.parameters.map(viperName);
-  const precondition = emitPrecondition(ir);
+  const model = modelParameters(ir);
   const recorded = options.recorded?.[index];
   // A recorded value that no longer fits the parameters is left out.
-  const usable = (input?: Value[]) => (input && checkWitnesses([input], check.parameters) === null ? input : undefined);
+  const usable = (input?: Input) => (input && checkWitnesses([input], check.parameters) === null ? input : undefined);
   const known = usable(recorded?.witness);
   if (recorded?.precondition) save("precondition.vpr", Buffer.from(precondition.text));
-  const search = await findInput(ir, known ? [known, ...userInputs] : userInputs, viperNames, () =>
+  const search = await findInput(ir, known ? [known, ...userInputs] : userInputs, model, () =>
     prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", precondition));
   // The receipt needs a witness file for "user", and this input need not come from one.
-  if (known && search.nonVacuity.witness === known) search.nonVacuity.method = "candidate";
+  if (known && search.input === known) search.nonVacuity.method = "candidate";
   const replayWitness = usable(recorded?.replayWitness);
   const facts = {
     method,
     obligations,
+    // From the lowered body itself, before the temporaries and the program that makes the obligations.
+    accesses: accessesOf(ir.body),
     postconditions: contract.ensures.map(({ id }) => id),
+    effects: claimEffects,
     rules: used,
     enabledRules: new Set(enabledRules.map(({ id }) => id)),
     nonVacuity: search.nonVacuity,
@@ -254,12 +398,16 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     const { status, reasonCode, diagnostics } = decision;
     return { target, status, reasonCode, diagnostics, claim, obligations: decision.obligations, nonVacuity: search.nonVacuity };
   };
-  if (!search.proveMain) return ended(decide(facts));
+  // What the search left untried is said, also when no main proof runs.
+  const problems: Diagnostic[] = search.problem ? [searchNote(search.problem)] : [];
+  if (!search.proveMain) {
+    const rejected = decide(facts);
+    return { ...ended(rejected), diagnostics: [...rejected.diagnostics, ...problems] };
+  }
 
   const main = await prove("program.vpr", "runner-result.json", "log.txt", program);
   const proof = readMainProof(main, obligations);
   let replay: Replay = { status: "not_needed" };
-  const problems: Diagnostic[] = [];
   let confinementFailure: string | undefined;
   if (proof.replayDue) {
     const available = await container();
@@ -269,8 +417,8 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
       fn: ir,
       target: found,
       counterexamples: proof.counterexamples,
-      viperNames,
-      witness: search.nonVacuity.witness,
+      model,
+      witness: search.input,
       userInputs,
       ...(replayWitness && { recorded: replayWitness }),
       folder: replayFolder,
@@ -279,7 +427,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
       ...("run" in available ? { run: available.run } : BROKEN.has(available.reason) && { broken: true }),
     });
     replay = report.replay;
-    if (report.record) save("replay.json", json(report.record));
+    if (report.record) save("replay.json", recordBytes(report.record));
     if (report.problem !== undefined) {
       const why = "reason" in available ? ` (${[available.reason, available.detail].filter(Boolean).join(": ")})` : "";
       // A failed container program is the reason of the target, so its text is that of the decision.

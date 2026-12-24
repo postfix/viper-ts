@@ -162,8 +162,12 @@ test('no program has a construct with which Silicon could report a false success
       const { members } = program;
       const text = hasPrelude(program) ? program.text.slice(prelude.length + 1) : program.text;
       // Whole words: `v0_inhale` and `m_assume` are names.
-      assert.doesNotMatch(text, /\b(assume|inhale|exhale|domain|axiom|predicate|field|acc|while|new)\b/, fn.name);
-      assert.equal(text.match(/\bassert\b/g)?.length ?? 0, method ? 0 : 1, fn.name);
+      assert.doesNotMatch(text, /\b(assume|inhale|exhale|domain|axiom|predicate|while)\b/, fn.name);
+      // Only a record brings fields, permissions and new objects.
+      if (fn.fields.length === 0) assert.doesNotMatch(text, /\b(field|acc|new)\b/, fn.name);
+      // One check for each access to a field, and the one `assert false`.
+      const accesses = method ? emitProgram(fn).obligations.filter((o) => o.kind.endsWith('_effect')).length : 1;
+      assert.equal(text.match(/\bassert\b/g)?.length ?? 0, accesses, fn.name);
       // Every method and function has a body.
       const declared = [...text.matchAll(/^(?:method|function) (\w+)\(.*\n(?: .*\n)*\{\n/gm)].map((found) => found[1]);
       assert.deepEqual(declared, members, fn.name);
@@ -423,7 +427,10 @@ test('Viper compares no numbers with == or !=', LIMIT, async () => {
   for (const fn of await examples) {
     for (const program of [emitProgram(fn), emitPrecondition(fn)]) {
       if (!hasPrelude(program)) continue;
-      const { text } = program;
+      // A frame compares a field with its value at entry with Viper's `==`, also a number field (design D6).
+      const frames = 'obligations' in program ? (program as ReturnType<typeof emitProgram>).obligations
+        .filter((o) => o.kind === 'frame').map((o) => at(program.text, o.silverSpan)) : [];
+      const text = frames.reduce((all, frame) => all.replace(frame, 'B'), program.text);
       // Each number expression becomes N and each comparison of two numbers B, from the inside out.
       const names = new Set([...text.matchAll(/(\w+): JSNumber/g)].map((found) => found[1]!));
       let left = text.slice(prelude.length)
@@ -572,4 +579,194 @@ test('a statement takes the temporaries of the statements before it again, by ty
   label l_end
 }
 `);
+});
+
+const UPDATE = `field f0_value: Int
+method m_update(v0_a: Ref, v1_b: Ref) returns (r_result: Int)
+  requires v0_a != null
+  requires v1_b != null
+  requires acc(v0_a.f0_value)
+  requires (v1_b != v0_a) ==> acc(v1_b.f0_value)
+  ensures acc(v0_a.f0_value)
+  ensures (v1_b != v0_a) ==> acc(v1_b.f0_value)
+  ensures (v1_b != v0_a) ==> (v1_b.f0_value == old(v1_b.f0_value))
+  ensures ((v0_a == v1_b) ? (r_result == (old(v1_b.f0_value) + 1)) : (r_result == old(v1_b.f0_value)))
+{
+  var s0_0: Int
+  var s1_0: Int
+  var t0: Int
+  var t1: Int
+  s0_0 := v0_a.f0_value
+  s1_0 := v1_b.f0_value
+  assert (v0_a == v0_a || v0_a == v1_b || (v0_a != v0_a && v0_a != v1_b))
+  t0 := v0_a.f0_value
+  t1 := (t0 + 1)
+  assert (v0_a == v0_a || (v0_a != v0_a && v0_a != v1_b))
+  v0_a.f0_value := t1
+  assert (v1_b == v0_a || v1_b == v1_b || (v1_b != v0_a && v1_b != v1_b))
+  t0 := v1_b.f0_value
+  r_result := t0
+  goto l_end
+  label l_end
+}
+`;
+
+test('the program of the design for two records, byte for byte', LIMIT, async () => {
+  const program = emitProgram(await example('update'));
+  assert.equal(program.text, UPDATE);
+  assert.deepEqual(program.members, ['m_update']);
+  assert.deepEqual(program.obligations.map((o) => `${o.id} ${o.clauseId ?? '-'} ${at(program.text, o.silverSpan)}`), [
+    'postcondition:0 ensures[0] (v0_a == v1_b) ? (r_result == (old(v1_b.f0_value) + 1)) : (r_result == old(v1_b.f0_value))',
+    'frame:0 effects[1] (v1_b != v0_a) ==> (v1_b.f0_value == old(v1_b.f0_value))',
+    'permission_return:0 effects[0] acc(v0_a.f0_value)',
+    'permission_return:1 effects[1] (v1_b != v0_a) ==> acc(v1_b.f0_value)',
+    'read_effect:0 - v0_a == v0_a || v0_a == v1_b || (v0_a != v0_a && v0_a != v1_b)',
+    'read_effect:1 - v1_b == v0_a || v1_b == v1_b || (v1_b != v0_a && v1_b != v1_b)',
+    'write_effect:0 - v0_a == v0_a || (v0_a != v0_a && v0_a != v1_b)',
+  ]);
+  // The entry values are assigned before the `assert false`, so that a counterexample has them.
+  assert.deepEqual(emitPrecondition(await example('update')), {
+    text: `${UPDATE.slice(0, UPDATE.indexOf(' returns'))}
+  requires v0_a != null
+  requires v1_b != null
+  requires acc(v0_a.f0_value)
+  requires (v1_b != v0_a) ==> acc(v1_b.f0_value)
+{
+  var s0_0: Int
+  var s1_0: Int
+  s0_0 := v0_a.f0_value
+  s1_0 := v1_b.f0_value
+  assert false
+}
+`,
+    members: ['m_update'],
+  });
+});
+
+test('the source positions of the obligations of fields', LIMIT, async () => {
+  const fn = await example('update');
+  const { obligations } = emitProgram(fn);
+  const of = (kind: string) => obligations.filter((o) => o.kind === kind).map((o) => o.sourceSpan);
+  assert.deepEqual(of('frame'), [clauseSpan('update', 'effects[1].field')]);
+  assert.deepEqual(of('permission_return'),
+    [clauseSpan('update', 'effects[0].field'), clauseSpan('update', 'effects[1].field')]);
+  const source = (span: { startUtf16: number; endUtf16: number }) => SOURCE.slice(span.startUtf16, span.endUtf16);
+  assert.deepEqual(of('read_effect').map(source), ['a.value', 'b.value']);
+  assert.deepEqual(of('write_effect').map(source), ['a.value']);
+});
+
+test('each permission is conditional on every earlier root, and a parameter without an effect has none', LIMIT, async () => {
+  const { text } = emitProgram(await example('heapRoots'));
+  const permissions = [
+    'acc(v0_a.f0_value)',
+    '(v1_b != v0_a) ==> acc(v1_b.f0_value)',
+    '(v2_c != v0_a && v2_c != v1_b) ==> acc(v2_c.f0_value)',
+  ];
+  assert.ok(text.startsWith(`field f0_value: Int
+method m_heapRoots(v0_a: Ref, v1_b: Ref, v2_c: Ref, v3_d: Ref) returns (r_result: Int)
+  requires v0_a != null
+  requires v1_b != null
+  requires v2_c != null
+  requires v3_d != null
+${permissions.map((line) => `  requires ${line}\n`).join('')}  requires (v0_a.f0_value > 0)
+${permissions.map((line) => `  ensures ${line}\n`).join('')}  ensures (v1_b != v0_a) ==> (v1_b.f0_value == old(v1_b.f0_value))
+  ensures (v2_c != v0_a) ==> (v2_c.f0_value == old(v2_c.f0_value))
+  ensures (r_result == old(v2_c.f0_value))
+`), text);
+  // The write of d is allowed only for the one writer or a new object, and d itself is no new object.
+  assert.match(text, /assert \(v3_d == v0_a \|\| \(v3_d != v0_a && v3_d != v1_b && v3_d != v2_c && v3_d != v3_d\)\)\n {2}v3_d\.f0_value := 2\n/);
+});
+
+test('a target without a record parameter: a new object, and checks that are plainly true', LIMIT, async () => {
+  const { text, obligations } = emitProgram(await example('heapFresh'));
+  assert.equal(text, `field f0_value: Int
+method m_heapFresh(v0_n: Int) returns (r_result: Int)
+  ensures (r_result == ((v0_n + 1) + v0_n))
+{
+  var v1_value: Int
+  var v2_c: Ref
+  var t0: Int
+  var t1: Ref
+  var t2: Int
+  t0 := (v0_n + 1)
+  v1_value := t0
+  t1 := new(f0_value)
+  t1.f0_value := v1_value
+  v2_c := t1
+  assert (true)
+  t0 := v2_c.f0_value
+  t2 := (t0 + v0_n)
+  assert (true)
+  v2_c.f0_value := t2
+  assert (true)
+  t0 := v2_c.f0_value
+  r_result := t0
+  goto l_end
+  label l_end
+}
+`);
+  assert.deepEqual(obligations.filter((o) => o.kind.endsWith('_effect')).map((o) => at(text, o.silverSpan)),
+    ['true', 'true', 'true']);
+});
+
+test('fields whose names become equal have different numbers', LIMIT, async () => {
+  const { text } = emitProgram(await example('heapNames'));
+  assert.ok(text.startsWith('field f0_x_: Int\nfield f1_x_: Bool\nmethod m_heapNames(v0_a: Ref)'), text);
+  assert.match(text, /s0_0 := v0_a\.f0_x_\n {2}s0_1 := v0_a\.f1_x_\n/);
+  assert.match(text, /ensures \(v0_a\.f0_x_ == old\(v0_a\.f0_x_\)\)\n {2}ensures \(v0_a\.f1_x_ == old\(v0_a\.f1_x_\)\)\n/);
+});
+
+// Every value of type Ref is a parameter, a copy of one, or a new object of this method. "The access is to
+// none of the record parameters" means "to an object made here" only while that holds (design, M4).
+test('a Ref is assigned only from a Ref variable, a choice of two, or new', LIMIT, async () => {
+  let assignments = 0;
+  for (const fn of await examples) {
+    const { text } = emitProgram(fn);
+    const references = new Set([...text.matchAll(/(\w+): Ref\b/g)].map((found) => found[1]!));
+    const reference = (value: string) => references.has(value);
+    for (const [, target, value] of text.matchAll(/^ *(\w+) := (.*)$/gm)) {
+      if (!reference(target!)) continue;
+      assignments++;
+      const choice = /^\((.+) \? (\w+) : (\w+)\)$/.exec(value!);
+      assert.ok(reference(value!) || /^new\([\w, ]+\)$/.test(value!) || (choice && reference(choice[2]!) && reference(choice[3]!)),
+        `${fn.name}: ${target} := ${value}`);
+    }
+    // No field holds a reference.
+    for (const [, type] of text.matchAll(/^field \w+: (\w+)$/gm)) assert.notEqual(type, 'Ref', fn.name);
+  }
+  assert.ok(assignments > 5, `${assignments} assignments`);
+});
+
+test('a returned permission is a whole ensures line, with and without a condition', LIMIT, async () => {
+  const lines = new Set<string>();
+  for (const fn of await examples) {
+    const { text, obligations } = emitProgram(fn);
+    const returned = obligations.filter((o) => o.kind === 'permission_return');
+    assert.equal(returned.length, fn.effects.length, fn.name);
+    for (const o of returned) {
+      const found = at(text, o.silverSpan);
+      assert.match(found, /^(\(.*\) ==> )?acc\(\w+\.\w+\)$/, fn.name);
+      assert.equal(text.split('\n')[o.silverSpan.startLine - 1], `  ensures ${found}`, fn.name);
+      lines.add(found.startsWith('(') ? 'conditional' : 'plain');
+    }
+    assert.equal(obligations.filter((o) => o.kind === 'frame').length,
+      fn.effects.filter((effect) => effect.mode === 'read').length, fn.name);
+  }
+  assert.deepEqual([...lines].sort(), ['conditional', 'plain']);
+});
+
+test('the check of an access names the roots of its own field only, and for a write its writers', LIMIT, async () => {
+  const [fn] = await lower(
+    'export function f(a: { v: bigint; w: bigint }, b: { v: bigint; w: bigint }): bigint { a.w = a.v; a.v = b.w; return 0n; }',
+    [{ symbol: 'f', effects: ['r a.v', 'w a.w', 'w b.v'] }]);
+  assert.deepEqual(emitProgram(fn!).text.split('\n').filter((line) => line.startsWith('  assert ')), [
+    // Read of a.v, which a reads and b writes.
+    '  assert (v0_a == v0_a || v0_a == v1_b || (v0_a != v0_a && v0_a != v1_b))',
+    // Write of a.w, which only a names.
+    '  assert (v0_a == v0_a || (v0_a != v0_a && v0_a != v1_b))',
+    // Read of b.w, which only a names.
+    '  assert (v1_b == v0_a || (v1_b != v0_a && v1_b != v1_b))',
+    // Write of a.v: a only reads it, so only b counts.
+    '  assert (v0_a == v1_b || (v0_a != v0_a && v0_a != v1_b))',
+  ]);
 });

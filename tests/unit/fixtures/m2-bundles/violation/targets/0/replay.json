@@ -1,0 +1,153 @@
+{
+  "schemaVersion": 2,
+  "executionIdentity": {
+    "image": "docker.io/library/node@sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0",
+    "moduleSha256": "bd2ae633cbcdb3e5b9bc6bef98059db16ee09834488061220f7e48a42241ec32",
+    "harnessSha256": "d313f7ab966ea9fca194d36d5682d7638cafb753d153a36a022453bca06a9cdf"
+  },
+  "runs": [
+    {
+      "input": [
+        {
+          "type": "bigint",
+          "value": "0"
+        }
+      ],
+      "returned": {
+        "type": "bigint",
+        "value": "0"
+      },
+      "violates": "ensures[0]"
+    },
+    {
+      "input": [
+        {
+          "type": "bigint",
+          "value": "-1"
+        }
+      ],
+      "returned": {
+        "type": "bigint",
+        "value": "1"
+      },
+      "violates": null
+    },
+    {
+      "input": [
+        {
+          "type": "bigint",
+          "value": "1"
+        }
+      ],
+      "returned": {
+        "type": "bigint",
+        "value": "1"
+      },
+      "violates": null
+    },
+    {
+      "input": [
+        {
+          "type": "bigint",
+          "value": "2"
+        }
+      ],
+      "returned": {
+        "type": "bigint",
+        "value": "2"
+      },
+      "violates": null
+    },
+    {
+      "input": [
+        {
+          "type": "bigint",
+          "value": "-2"
+        }
+      ],
+      "returned": {
+        "type": "bigint",
+        "value": "2"
+      },
+      "violates": null
+    },
+    {
+      "input": [
+        {
+          "type": "bigint",
+          "value": "2147483648"
+        }
+      ],
+      "returned": {
+        "type": "bigint",
+        "value": "2147483648"
+      },
+      "violates": null
+    },
+    {
+      "input": [
+        {
+          "type": "bigint",
+          "value": "-2147483648"
+        }
+      ],
+      "returned": {
+        "type": "bigint",
+        "value": "2147483648"
+      },
+      "violates": null
+    },
+    {
+      "input": [
+        {
+          "type": "bigint",
+          "value": "9007199254740992"
+        }
+      ],
+      "returned": {
+        "type": "bigint",
+        "value": "9007199254740992"
+      },
+      "violates": null
+    },
+    {
+      "input": [
+        {
+          "type": "bigint",
+          "value": "-9007199254740992"
+        }
+      ],
+      "returned": {
+        "type": "bigint",
+        "value": "9007199254740992"
+      },
+      "violates": null
+    },
+    {
+      "input": [
+        {
+          "type": "bigint",
+          "value": "18446744073709551616"
+        }
+      ],
+      "returned": {
+        "type": "bigint",
+        "value": "18446744073709551616"
+      },
+      "violates": null
+    },
+    {
+      "input": [
+        {
+          "type": "bigint",
+          "value": "-18446744073709551616"
+        }
+      ],
+      "returned": {
+        "type": "bigint",
+        "value": "18446744073709551616"
+      },
+      "violates": null
+    }
+  ]
+}

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { after, before, describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadSchema, parseJson } from "../../src/json.ts";
+import { FALSE_CASES, TRUE_CASES, type HeapCase } from "../backend/fixtures/heap.ts";
 import { reviewHash, treeHashes } from "../unit/helpers/content.ts";
 import { checkManifest, createWorkspace, runCase, totals, unreviewed, viperTs, type CorpusCase, type Manifest, type Rule } from "./harness.ts";
 
@@ -107,6 +108,13 @@ describe("harness", { concurrency: true }, () => {
     assert.match((await judge(t, c, { ...good, output: { ...good.output, targets: [] } })).join("\n"), /expected.*got/s);
   });
 
+  test("takes a heap capability in claim.features as a capability, not as a rule", LIMIT, async (t) => {
+    const c = byId("true-heap-update");
+    const answer = correct(c);
+    assert.deepEqual(await judge(t, c, { ...answer, features: [...c.rules, "heap.record", "scalar.bigint"].sort() }), []);
+    assert.match((await judge(t, c, { ...answer, features: c.rules })).join("\n"), /no capability/);
+  });
+
   test("refuses a claim without the rules of the case", LIMIT, async (t) => {
     const c = byId("true-abs");
     const problems = await judge(t, c, { ...correct(c), features: c.rules.filter((rule) => rule !== "negate") });
@@ -118,7 +126,7 @@ describe("harness", { concurrency: true }, () => {
   });
 
   test("refuses a bundle that does not reproduce", LIMIT, async (t) => {
-    for (const id of ["true-abs", "false-abs-positive", "true-number-abs", "false-number-abs-nan"]) {
+    for (const id of ["true-abs", "false-abs-positive", "true-number-abs", "false-number-abs-nan", "true-heap-update", "false-heap-update"]) {
       const c = byId(id);
       assert.match((await judge(t, c, { ...correct(c), reproduce: "mismatch" })).join("\n"), /reproduce.*mismatch/s, id);
     }
@@ -240,7 +248,8 @@ describe("harness", { concurrency: true }, () => {
     assert.match(checkManifest(fewer, rules, fewer.cases.map((c) => c.id)).join("\n"), /Only 99 cases/);
     const keep = (cases: CorpusCase[]): Manifest => {
       const ids = new Set(cases.map((c) => c.id));
-      return { ...manifest, cases: manifest.cases.map((c) => (ids.has(c.id) ? c : { ...c, categories: undefined })) };
+      const unmarked = (c: CorpusCase) => ({ ...c, categories: c.categories?.filter((category) => category !== "floating-point") });
+      return { ...manifest, cases: manifest.cases.map((c) => (ids.has(c.id) ? c : unmarked(c))) };
     };
     const marked = manifest.cases.filter((c) => c.categories?.includes("floating-point"));
     // One of each group and then others, so that only the number is too small.
@@ -251,6 +260,27 @@ describe("harness", { concurrency: true }, () => {
     for (const group of ["true", "false", "rejected", "open"]) {
       const without = keep(marked.filter((c) => c.group !== group));
       assert.deepEqual(checkManifest(without, rules, folders), [`No ${group} case with floating-point`], group);
+    }
+  });
+
+  test("refuses a manifest with fewer than 200 cases, or too few with heap", () => {
+    // Only the counts: the other problems of a manifest have their own tests.
+    const counted = (cases: CorpusCase[]) =>
+      checkManifest({ ...manifest, cases }, rules, cases.map((c) => c.id)).filter((problem) => /^(Only|No) /.test(problem));
+    const marked = manifest.cases.filter((c) => c.categories?.includes("heap"));
+    assert.deepEqual(counted(manifest.cases), []);
+    const others = manifest.cases.filter((c) => !marked.includes(c) && !c.categories?.includes("floating-point"));
+    const fewer = manifest.cases.filter((c) => !others.slice(199 - manifest.cases.length).includes(c));
+    assert.deepEqual(counted(fewer), ["Only 199 cases"]);
+    const keep = (kept: CorpusCase[]) => manifest.cases.map((c) =>
+      kept.includes(c) ? c : { ...c, categories: c.categories?.filter((category) => category !== "heap") });
+    // One of each group and then others, so that only the number is too small. No heap case is open.
+    const one = ["true", "false", "rejected"].map((group) => marked.find((c) => c.group === group)!);
+    const rest = marked.filter((c) => !one.includes(c));
+    assert.deepEqual(counted(keep([...one, ...rest.slice(0, 12)])), []);
+    assert.deepEqual(counted(keep([...one, ...rest.slice(0, 11)])), ["Only 14 cases with heap"]);
+    for (const group of ["true", "false", "rejected"]) {
+      assert.deepEqual(counted(keep(marked.filter((c) => c.group !== group))), [`No ${group} case with heap`], group);
     }
   });
 
@@ -303,14 +333,16 @@ describe("harness", { concurrency: true }, () => {
     assert.deepEqual(unreviewed([{ ...record(first), review: record(second).review }]), ["true-abs"]);
   });
 
-  test("the schema takes floating-point once as the only category", () => {
+  test("the schema takes the categories floating-point and heap, each once", () => {
     const parse = (categories: string[]) => {
       const text = JSON.stringify({ ...manifest, cases: [{ ...manifest.cases[0], categories }] });
       return parseJson<Manifest>(Buffer.from(text), { maxBytes: 1 << 20, validate: loadSchema("corpus") });
     };
     assert.deepEqual(parse(["floating-point"]).cases[0].categories, ["floating-point"]);
+    assert.deepEqual(parse(["heap", "floating-point"]).cases[0].categories, ["heap", "floating-point"]);
     assert.deepEqual(parse([]).cases[0].categories, []);
     assert.throws(() => parse(["floating-point", "floating-point"]));
+    assert.throws(() => parse(["heap", "heap"]));
     assert.throws(() => parse(["integer"]));
   });
 });
@@ -333,6 +365,31 @@ test("test262.json and the t262- cases name each other", () => {
     const source = read(`corpus/cases/${id}/src.ts`).toString();
     assert.ok(source.includes(commit) && /^\/\/ Copyright .*All rights reserved/m.test(source), id);
   }
+});
+
+// The tokens of a source without its comments and layout. A `;` before a `}` separates nothing.
+function tokens(source: string): string {
+  const found = source.match(/\/\/.*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\w+|===|!==|=>|&&|\|\||<=|>=|\+\+|--|\+=|-=|\S/g)!;
+  const code = found.filter((token) => !token.startsWith("//") && !token.startsWith("/*"));
+  return code.filter((token, i) => !(token === ";" && code[i + 1] === "}")).join(" ");
+}
+
+// The backend tests cannot read the corpus, so they hold copies (M3 design, "Backend tests").
+test("each copy in tests/backend/fixtures/heap.ts is its corpus case", () => {
+  const source = (id: string) => read(`corpus/cases/${id}/src.ts`).toString();
+  const copies: HeapCase[] = [...TRUE_CASES, ...Object.values(FALSE_CASES)];
+  for (const { id, source: copy, effects, requires = [], ensures } of copies) {
+    const [target, ...more] = JSON.parse(read(`corpus/cases/${id}/contracts.json`).toString()).targets;
+    assert.deepEqual([more, target.file, target.symbol, target.invariants], [[], "src.ts", "f", []], id);
+    assert.equal(tokens(copy), tokens(source(id)), id);
+    const written = target.effects.map(({ root, field, mode }: Record<string, string>) => `${mode![0]} ${root}.${field}`);
+    assert.deepEqual([effects, requires, ensures], [written, target.requires, target.ensures], id);
+  }
+  // Every true case of the design's table with a record parameter has its copy: the two shorthand cases
+  // have none, and a Test262 case is not in that table.
+  const listed = manifest.cases.filter((c) => c.group === "true" && c.categories?.includes("heap") && !c.id.startsWith("t262-"))
+    .map((c) => c.id).filter((id) => !id.startsWith("true-heap-shorthand"));
+  assert.deepEqual(TRUE_CASES.map((c) => c.id).sort(), listed.sort());
 });
 
 // Two cases at a time, so that at most two provers run.

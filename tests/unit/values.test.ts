@@ -78,13 +78,15 @@ test('the schemas accept every finite value, both infinities and one NaN as a nu
   }
 });
 
-test('the receipt schema has the same number value, the type number and both profiles', () => {
+test('the receipt schema has the same number value, the type number and all three profiles', () => {
   const schema = JSON.parse(readFileSync(new URL('../../schemas/receipt.schema.json', import.meta.url), 'utf8'));
   const witnesses = JSON.parse(readFileSync(new URL('../../schemas/witnesses.schema.json', import.meta.url), 'utf8'));
   const number = (value: { oneOf: { properties: { type: { const: string } } }[] }) =>
     value.oneOf.find((one) => one.properties.type.const === 'number');
   assert.deepEqual(number(schema.definitions.value), number(witnesses.definitions.value));
   const { properties } = schema.definitions.claim;
-  assert.deepEqual(properties.profile, { enum: ['m1', 'm2'] });
-  assert.deepEqual(properties.inputDomain.items.properties.type, { enum: VALUE_TYPES });
+  assert.deepEqual(properties.profile, { enum: ['m1', 'm2', 'm3'] });
+  // A parameter is a value, or a record with fields that are values.
+  assert.deepEqual(schema.definitions.field.properties.type, { enum: VALUE_TYPES });
+  assert.deepEqual(properties.inputDomain.items, { anyOf: [{ $ref: '#/definitions/field' }, { $ref: '#/definitions/recordParameter' }] });
 });

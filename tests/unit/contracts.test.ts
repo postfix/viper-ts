@@ -232,3 +232,42 @@ test('a clause of 10,000 units still passes', LIMIT, async () => {
   assert.deepEqual((await check([], [text])).rejections, []);
   assert.match((await check([], [`${text} `])).rejections[0]!.message, /longer than 10000/);
 });
+
+// a: { value: bigint; open: boolean }, b: { value: bigint }, n: bigint; a.value and a.open are in effects.
+const CELL: Parameter[] = [
+  { name: 'a', type: 'record', fields: [{ name: 'open', type: 'boolean' }, { name: 'value', type: 'bigint' }] },
+  { name: 'b', type: 'record', fields: [{ name: 'value', type: 'bigint' }] },
+  { name: 'n', type: 'bigint' },
+];
+const EFFECTS = [{ root: 'a', field: 'value', mode: 'read' }, { root: 'a', field: 'open', mode: 'write' }];
+
+async function checkRecords(requires: string[], ensures: string[]) {
+  const found = (await read([target({ requires, ensures, effects: EFFECTS })]))[0]!;
+  const parsed = await parseClauses([...found.requires, ...found.ensures]);
+  return checkClauses(found, { parameters: CELL, returnType: 'bigint' }, parsed);
+}
+
+test('accepts fields with an effect, old, and identity of records', LIMIT, async () => {
+  const found = await checkRecords(
+    ['a.value > 0n', '(a).value === a.value && a.open', 'a !== b', 'a === a'],
+    ['old(a.value) === a.value', 'old(a) === a', 'result === old(a.value + n)', '(a.open ? a : b) === b', 'a === b || a.open'],
+  );
+  assert.deepEqual(found.rejections, []);
+  assert.deepEqual(found.rules, ['add', 'and', 'conditional-record', 'equal', 'equal-record', 'greater', 'literal-bigint',
+    'not-equal-record', 'or', 'read-field']);
+});
+
+test('a field without an effect names the effect that it needs', LIMIT, async () => {
+  const found = await checkRecords([], ['b.value === 0n', 'old(b.value) === 0n']);
+  assert.deepEqual(found.rejections.map((r) => r.message), [0, 1].map((n) =>
+    `ensures[${n}]: b.value needs { "root": "b", "field": "value", "mode": "read" } in effects`));
+});
+
+test('records in clauses: what is refused', LIMIT, async () => {
+  const texts = ['result === a', 'a === 1n', 'a !== true', 'a["value"] === 0n', 'a === { value: 1n }', 'n.value === 0n',
+    'result.value === 0n', 'a.value.value === 0n', 'a', 'old(a)', 'a?.value === 0n', 'a.more === 0n', 'a.constructor === a.constructor',
+    '!a', 'a < b', 'a.value'];
+  const found = await checkRecords([], texts);
+  const rejected = new Set(found.rejections.map((r) => r.clause?.id));
+  assert.deepEqual(texts.filter((_, i) => !rejected.has(`ensures[${i}]`)), []);
+});

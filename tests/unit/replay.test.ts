@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -10,7 +10,8 @@ import { probeReplay, replayInContainer, type Outcome, type ReplayRequest, type 
 import { eligibility, replayTarget, type ReplayOptions } from "../../src/evidence/replay.ts";
 import { openProject, type ProjectTarget } from "../../src/frontend/project.ts";
 import { loadSchema } from "../../src/json.ts";
-import type { BinaryOperator, Expression, FunctionIr, Variable } from "../../src/lower/ir.ts";
+import type { BinaryOperator, Expression, FunctionIr, ValueType, Variable } from "../../src/lower/ir.ts";
+import type { Value } from "../../src/values.ts";
 
 // Each test starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: 600_000 };
@@ -155,7 +156,7 @@ const bin = (operator: BinaryOperator, left: Expression, right: Expression): Exp
   kind: "binary", operator, left, right, type: "boolean", span,
 });
 const fn: FunctionIr = {
-  name: "f", span, parameters: [x], locals: [], returnType: "bigint", body: [],
+  name: "f", span, parameters: [x], locals: [], returnType: "bigint", body: [], fields: [], effects: [],
   requires: [{ id: "requires[0]", expression: bin(">", X, lit(0n)), span }],
   ensures: [
     { id: "ensures[0]", expression: bin("<", R, lit(100n)), span },
@@ -168,12 +169,16 @@ const identity = { image: `docker.io/library/node@sha256:${"a".repeat(64)}`, mod
 const returned = (value: bigint): Outcome => ({ returned: big(value) });
 const threw = (name: string, message: string): Outcome => ({ threw: { name, message } });
 
+// The targets here have no records, so each input of a request is a list of values.
+const scalars = (request: ReplayRequest) => request.inputs as Value[][];
+const input = (values: Value[]) => ({ arguments: values, objects: [] });
+
 // The stand-in container: each input returns itself unless `outcome` says otherwise.
 function container(outcome: (value: bigint, index: number) => Outcome | null = returned, failure: ReplayResult["failure"] = null) {
   const calls: ReplayRequest[] = [];
   const run = (request: ReplayRequest): Promise<ReplayResult> => {
     calls.push(request);
-    const outcomes = request.inputs.map((input, i) => outcome(BigInt(input[0]!.value as string), i));
+    const outcomes = scalars(request).map((input, i) => outcome(BigInt(input[0]!.value as string), i));
     return Promise.resolve({ identity, started: true, outcomes, failure });
   };
   return { calls, run };
@@ -182,13 +187,19 @@ function container(outcome: (value: bigint, index: number) => Outcome | null = r
 const TARGET = targets([EXPORTED]);
 test.after(async () => (await TARGET).close());
 
-async function replay(extra: Partial<ReplayOptions> = {}) {
+type Extra = Partial<Omit<ReplayOptions, "model" | "witness" | "recorded" | "userInputs">> &
+  { viperNames?: string[]; witness?: Value[]; recorded?: Value[]; userInputs?: Value[][] };
+
+async function replay({ viperNames = ["v0_x"], witness, recorded, userInputs = [], ...extra }: Extra = {}) {
+  const { parameters } = extra.fn ?? fn;
   return replayTarget({
-    fn, target: (await TARGET).found[0]!, counterexamples: [], viperNames: ["v0_x"], userInputs: [], folder: "/work", ...extra,
+    fn, target: (await TARGET).found[0]!, counterexamples: [], folder: "/work",
+    model: viperNames.map((name, i) => ({ name, type: parameters[i]!.type as ValueType })),
+    witness: witness && input(witness), recorded: recorded && input(recorded), userInputs: userInputs.map(input), ...extra,
   });
 }
 const valid = loadSchema("replay");
-const values = (request: ReplayRequest) => request.inputs.map((input) => BigInt(input[0]!.value as string));
+const values = (request: ReplayRequest) => scalars(request).map((input) => BigInt(input[0]!.value as string));
 
 test("the inputs run in order, once each, and only those that satisfy the preconditions", LIMIT, async () => {
   const stand = container();
@@ -313,7 +324,7 @@ test("decide() accepts the violation", LIMIT, async () => {
     options: [], log: Buffer.alloc(0),
   };
   const decision = decide({
-    method: "m_f", postconditions: ["ensures[0]", "ensures[1]"], rules: [], enabledRules: new Set(),
+    method: "m_f", postconditions: ["ensures[0]", "ensures[1]"], effects: [], accesses: [], rules: [], enabledRules: new Set(),
     obligations: fn.ensures.map((clause, i) => ({ id: `postcondition:${i}`, kind: "postcondition", clauseId: clause.id, sourceSpan: span, silverSpan, origin: "contract", sourceSha256: "a".repeat(64) })),
     nonVacuity: { method: "candidate", status: "witness_found", witness: [big(1n)], limitReached: false }, main: { run, members: ["m_f"] }, replay: got.replay,
   });
@@ -393,7 +404,7 @@ test("the event loop gets a turn between the clauses of one input and of one res
 // Design "Limits": 8 MiB for all inputs of a target together, each value counting its text and 100 bytes.
 const TEXT_LIMIT = 8 * 1024 * 1024;
 const textOf = (inputs: ReplayRequest["inputs"]) =>
-  inputs.reduce((sum, input) => sum + input.reduce((of, { value }) => of + String(value).length + 100, 0), 0);
+  (inputs as Value[][]).reduce((sum, input) => sum + input.reduce((of, { value }) => of + String(value).length + 100, 0), 0);
 const many = (count: number, literal: bigint): FunctionIr => ({
   ...fn, requires: [], ensures: [],
   parameters: Array.from({ length: count }, (_, index) => ({ kind: "parameter", index, name: `p${index}`, type: "bigint" })),
@@ -576,4 +587,265 @@ test("the test run of replay sees from inside that nothing confines it", LIMIT, 
   // Names only: the value of a variable may be the secret.
   assert.match(found.join(), /environment variable "SECRET_TOKEN"/);
   assert.doesNotMatch(found.join(), /s3cret|user:pw/);
+});
+
+// Records (M3 design "Judging"): a has a write effect on value, b only a read effect.
+const cellVariable = (index: number): Variable => ({ kind: "parameter", index, name: "ab"[index]!, type: "record", fields: ["value"] });
+const fieldOf = (index: number, state: "entry" | "current"): Expression =>
+  ({ kind: "field", object: cellVariable(index), field: "value", type: "bigint", state, span });
+const effect = (i: number, parameter: number, mode: "read" | "write") => ({ id: `effects[${i}]`, parameter, field: "value", mode, span });
+const records: FunctionIr = {
+  name: "f", span, parameters: [cellVariable(0), cellVariable(1)], locals: [], returnType: "bigint", body: [],
+  fields: [{ name: "value", type: "bigint" }], effects: [effect(0, 0, "write"), effect(1, 1, "read")], requires: [], ensures: [],
+};
+const object = (id: string, value: bigint) => ({ id, fields: { value: big(value) } });
+const reference = (ref: string) => ({ type: "record" as const, ref });
+const apart = { arguments: [reference("o0"), reference("o1")], objects: [object("o0", 3n), object("o1", 4n)] };
+const shared = { arguments: [reference("o0"), reference("o0")], objects: [object("o0", 3n)] };
+const access = (operation: "read" | "write" | "other", id: string, field = "value") => ({ operation, object: id, field });
+type Records = Extract<ReplayRequest["inputs"][number], { objects: unknown }>;
+// What a function that does nothing prints.
+const idle = ({ objects }: Records): Outcome => ({ returned: big(0n), heap: objects, accesses: [], agree: true });
+
+// Replays `first` before every generated input, which does nothing.
+async function replayRecords(first: Records, outcome: Outcome, fn: FunctionIr = records, resultBudget?: number) {
+  const run = (request: ReplayRequest): Promise<ReplayResult> => Promise.resolve({
+    identity, started: true, failure: null,
+    outcomes: (request.inputs as Records[]).map((one, i) => (i === 0 ? outcome : idle(one))),
+  });
+  const got = await replayTarget({ fn, target: (await TARGET).found[0]!, counterexamples: [], model: [], folder: "/work", userInputs: [first], run, resultBudget });
+  assert.equal(valid(got.record), null);
+  assert.deepEqual(got.record!.runs[0]!.input, first);
+  return got;
+}
+const changed = (value: bigint, ...more: ReturnType<typeof access>[]): Outcome =>
+  ({ returned: big(0n), heap: [object("o0", value), object("o1", 4n)], accesses: more, agree: true });
+
+test("an input with objects that did only what the effects allow is no violation", LIMIT, async () => {
+  const got = await replayRecords(apart, changed(9n, access("read", "o0"), access("write", "o0"), access("read", "o1")));
+  assert.deepEqual(got.replay, { status: "no_violation_found", executionIdentity: identity });
+  assert.equal(got.problem, undefined);
+});
+
+test("each fault of a line with objects gives no usable result, never a violation", LIMIT, async () => {
+  const good = changed(9n, access("write", "o0"), access("write", "o1"));
+  // As it is, it is a violation: b is only read.
+  assert.equal((await replayRecords(apart, good)).replay.status, "violation_found");
+  const { heap: _, ...noHeap } = good;
+  const { accesses: __, ...noAccesses } = good;
+  const { agree: ___, ...noAgree } = good;
+  const flag = { type: "boolean" as const, value: true };
+  const bad: Outcome[] = [
+    noHeap, noAccesses, noAgree, { ...good, agree: false },
+    { ...good, accesses: [...good.accesses!, access("other", "o0")] },
+    { ...good, accesses: [...good.accesses!, access("read", "o2")] },
+    { ...good, accesses: [...good.accesses!, access("read", "o0", "other")] },
+    { ...good, accesses: [...good.accesses!, access("read", "o0", "constructor")] },
+    { ...good, heap: [object("o0", 9n)] },
+    { ...good, heap: [object("o0", 9n), object("o1", 4n), object("o2", 4n)] },
+    { ...good, heap: [object("o0", 9n), object("o0", 9n)] },
+    { ...good, heap: [object("o0", 9n), { id: "o1", fields: {} }] },
+    { ...good, heap: [object("o0", 9n), { id: "o1", fields: { value: big(4n), extra: big(1n) } }] },
+    { ...good, heap: [object("o0", 9n), { id: "o1", fields: { value: flag } }] },
+    // A field changed, and no write of it was seen.
+    changed(9n, access("read", "o0"), access("write", "o1")),
+    { returned: big(0n) },
+    { threw: { name: "RangeError", message: "Division by zero" } },
+    { threw: { name: "RangeError", message: "Division by zero" }, heap: apart.objects, accesses: [], agree: false },
+  ];
+  for (const outcome of bad) {
+    const got = await replayRecords(apart, outcome);
+    assert.deepEqual(got.replay, { status: "failed", executionIdentity: identity }, JSON.stringify(outcome));
+    assert.equal(got.record!.runs[0]!.violates, null, JSON.stringify(outcome));
+  }
+});
+
+test("an input without objects takes no line with objects", LIMIT, async () => {
+  for (const extra of [{ heap: [] }, { accesses: [] }, { agree: true }]) {
+    const got = await replay({ run: container((value) => ({ ...returned(value), ...extra })).run, fn: { ...fn, ensures: [] } });
+    assert.equal(got.replay.status, "failed", JSON.stringify(extra));
+  }
+});
+
+test("a final heap of 128 KiB is used, and one byte more is not", LIMIT, async () => {
+  // 100 for the object, then the name, the digits and 100 for the value.
+  for (const [digits, status] of [[128 * 1024 - 205, "no_violation_found"], [128 * 1024 - 204, "failed"]] as const) {
+    const long = BigInt("9".repeat(digits));
+    const one = { arguments: [reference("o0"), reference("o0")], objects: [object("o0", 3n)] };
+    const got = await replayRecords(one, { returned: big(0n), heap: [object("o0", long)], accesses: [access("write", "o0")], agree: true });
+    assert.equal(got.replay.status, status);
+  }
+});
+
+test("a write through an alias of a writer is allowed, and a write of the same value through a reader is not", LIMIT, async () => {
+  const written: Outcome = { returned: big(0n), heap: shared.objects, accesses: [access("write", "o0")], agree: true };
+  assert.equal((await replayRecords(shared, written)).replay.status, "no_violation_found");
+  const through = changed(3n, access("read", "o1"), access("write", "o1"), access("write", "o0"));
+  const got = await replayRecords(apart, through);
+  assert.deepEqual(got.replay, {
+    status: "violation_found", witness: apart, clauseId: null, effect: access("write", "o1"), executionIdentity: identity,
+    concreteOutcome: { returned: big(0n), heap: through.heap!, accesses: through.accesses! as never },
+  });
+  assert.equal(got.record!.runs[0]!.violates, "undeclared-access");
+});
+
+test("a read needs an effect of either mode on the same object and field", LIMIT, async () => {
+  const none: FunctionIr = { ...records, effects: [effect(0, 0, "write")] };
+  const read = changed(3n, access("read", "o0"), access("read", "o1"));
+  assert.deepEqual((await replayRecords(apart, read, none)).replay.effect, access("read", "o1"));
+  const other: FunctionIr = { ...records, effects: [{ ...effect(0, 0, "write"), field: "other" }] };
+  assert.deepEqual((await replayRecords(apart, read, other)).replay.effect, access("read", "o0"));
+});
+
+test("a division by zero comes before a false clause, and a false clause before an undeclared access", LIMIT, async () => {
+  const ensures = [{ id: "ensures[0]", expression: bin("===", fieldOf(0, "current"), fieldOf(0, "entry")), span }];
+  const fn: FunctionIr = { ...records, ensures };
+  const all = changed(9n, access("write", "o0"), access("write", "o1"));
+  const clause = await replayRecords(apart, all, fn);
+  assert.deepEqual([clause.replay.clauseId, clause.replay.effect], ["ensures[0]", undefined]);
+  assert.equal(clause.record!.runs[0]!.violates, "ensures[0]");
+  assert.deepEqual(clause.replay.concreteOutcome, { returned: big(0n), heap: all.heap, accesses: all.accesses });
+  const threw: Outcome = { threw: { name: "RangeError", message: "Division by zero" }, heap: all.heap!, accesses: all.accesses!, agree: true };
+  const division = await replayRecords(apart, threw, fn);
+  assert.deepEqual(division.replay, {
+    status: "violation_found", witness: apart, clauseId: null, executionIdentity: identity,
+    concreteOutcome: { threw: { name: "RangeError", message: "Division by zero" } },
+  });
+  // Another error is one that the proof does not model.
+  const other = await replayRecords(apart, { ...threw, threw: { name: "TypeError", message: "no" } }, fn);
+  assert.equal(other.replay.status, "failed");
+});
+
+// Repeats are told by the whole input: these two give the same values to a and b.
+test("two equal objects and one shared object are two inputs, and both run", LIMIT, async () => {
+  const equal = { arguments: [reference("o0"), reference("o1")], objects: [object("o0", 3n), object("o1", 3n)] };
+  const one = { arguments: [reference("o0"), reference("o0")], objects: [object("o0", 3n)] };
+  const stand = { inputs: [] as Records[] };
+  await replayTarget({
+    fn: records, target: (await TARGET).found[0]!, counterexamples: [], model: [], folder: "/work", userInputs: [equal, one],
+    run: (request) => {
+      stand.inputs = request.inputs as Records[];
+      return Promise.resolve({ identity, started: true, failure: null, outcomes: stand.inputs.map(idle) });
+    },
+  });
+  assert.deepEqual(stand.inputs.slice(0, 2), [equal, one]);
+});
+
+// The compiled function, the harness and the judging together, without a container: the source is this test's own.
+test("records through the harness: one shared object breaks a false clause, and a reader's write is found", LIMIT, async (t) => {
+  const cell = "{ value: bigint }";
+  const source = (body: string) => `export function f(a: ${cell}, b: ${cell}): bigint { ${body} }`;
+  const bodies = ["a.value = a.value + 1n; return b.value;", "b.value = b.value; return 0n;"];
+  const { found, close } = await targets(bodies.map(source));
+  t.after(close);
+  const dir = mkdtempSync(join(tmpdir(), "viper-ts-replay-harness-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "harness.mjs"), readFileSync(new URL("../../src/evidence/harness.mjs", import.meta.url)));
+  const run = (request: ReplayRequest): Promise<ReplayResult> => {
+    writeFileSync(join(dir, "module.mjs"), request.module);
+    const stdout = execFileSync(process.execPath, [join(dir, "harness.mjs")], {
+      input: JSON.stringify({ schemaVersion: 1, export: request.export, inputs: request.inputs }), encoding: "utf8", timeout: 60_000,
+    });
+    const outcomes = stdout.trimEnd().split("\n").map((line) => {
+      const { index: _, ...outcome } = JSON.parse(line);
+      return outcome as Outcome;
+    });
+    return Promise.resolve({ identity, started: true, outcomes, failure: null });
+  };
+  const replayed = async (i: number, fn: FunctionIr) => {
+    const got = await replayTarget({ fn, target: found[i]!, counterexamples: [], model: [], folder: "/work", userInputs: [], run });
+    assert.equal(valid(got.record), null);
+    return got.replay;
+  };
+  const result: Expression = { kind: "variable", variable: { kind: "result", index: -1, name: "result", type: "bigint" }, type: "bigint", span };
+  const ensures = [{ id: "ensures[0]", expression: bin("===", result, fieldOf(1, "entry")), span }];
+  const update = await replayed(0, { ...records, ensures });
+  assert.deepEqual([update.status, update.clauseId, update.witness], ["violation_found", "ensures[0]", shared0]);
+  const write = await replayed(1, records);
+  assert.deepEqual([write.status, write.clauseId, write.effect], ["violation_found", null, access("write", "o1")]);
+});
+const shared0 = { arguments: [reference("o0"), reference("o0")], objects: [object("o0", 0n)] };
+
+// The limit of evaluation work (design "Work of evaluation"). A clause of many nodes that is true.
+const costlyTrue = (count: number): Expression => {
+  let clause = bin("===", X, X);
+  for (let i = 0; i < count; i++) clause = bin("&&", clause, bin("===", X, X));
+  return clause;
+};
+const UNCHECKED = /preconditions .* limit of evaluation work/;
+const UNJUDGED = /postconditions .* limit of evaluation work/;
+
+test("inputs whose preconditions are past the limit of work are not run, and replay is not without a violation", LIMIT, async () => {
+  // Every input would break the clause.
+  const stand = container(() => returned(500n));
+  const slow: FunctionIr = { ...fn, requires: [{ id: "requires[0]", expression: costlyTrue(100), span }] };
+  const none = await replay({ run: stand.run, fn: slow, workBudget: 100 });
+  assert.deepEqual(none.replay, { status: "failed" });
+  assert.match(none.problem!, UNCHECKED);
+  assert.equal(stand.calls.length, 0);
+  // With work for two of them, those two run, and with no violation replay has not finished.
+  const two = container((value) => returned(value));
+  const got = await replay({ run: two.run, fn: { ...slow, ensures: [] }, workBudget: 1000 });
+  assert.equal(two.calls[0]!.inputs.length, 2);
+  assert.deepEqual(got.replay, { status: "failed", executionIdentity: identity });
+  assert.match(got.problem!, UNCHECKED);
+  assert.match(got.problem!, /Replay did not finish: inputs that were not checked/);
+  assert.doesNotMatch(got.problem!, /without a usable result/);
+  // A violation among them counts.
+  assert.equal((await replay({ run: stand.run, fn: slow, workBudget: 1000 })).replay.status, "violation_found");
+});
+
+test("each source of inputs has work of its own", LIMIT, async () => {
+  const stand = container();
+  const slow: FunctionIr = {
+    ...fn, ensures: [],
+    requires: [{ id: "requires[0]", expression: bin("||", bin("===", X, lit(-7n)), costlyTrue(100)), span }],
+  };
+  await replay({ run: stand.run, fn: slow, counterexamples: [{ v0_x: "5" }], userInputs: [[big(-7n)]], workBudget: 100 });
+  // Silicon's input is past the limit. The witness file's and the first candidate, -7 both, run once.
+  assert.deepEqual(stand.calls[0]!.inputs, [[big(-7n)]]);
+});
+
+// The value of x decides how much of the clause is read: for 500n it is past a limit that 5n stays within.
+const costlyAbove: Expression = bin("||", bin("<", X, lit(100n)), costlyTrue(100));
+const judged: FunctionIr = {
+  ...fn, requires: [], ensures: [{ id: "ensures[0]", expression: costlyAbove, span }, { ...fn.ensures[0]!, id: "ensures[1]" }],
+};
+const verdicts = (got: Awaited<ReturnType<typeof replay>>) =>
+  got.record!.runs.map(({ input, violates, pastLimit }) => [(input as Value[])[0]!.value, violates, pastLimit ?? false]);
+
+test("a result whose postconditions are past the limit of work is marked, never as nothing broken", LIMIT, async () => {
+  const stand = container(() => returned(500n));
+  const none = await replay({ run: stand.run, fn: judged, resultBudget: 100 });
+  assert.deepEqual(none.replay, { status: "failed", executionIdentity: identity });
+  assert.match(none.problem!, UNJUDGED);
+  assert.ok(none.record!.runs.every((run) => run.violates === null && run.pastLimit === true));
+  assert.equal(valid(none.record), null);
+  for (const forged of [{ pastLimit: false }, { violates: "ensures[0]" }]) {
+    assert.notEqual(valid({ ...none.record!, runs: [{ ...none.record!.runs[0]!, ...forged }] }), null);
+  }
+});
+
+test("the judgment of a result depends on that result only, not on the others or their order", LIMIT, async () => {
+  const stand = container(() => returned(500n));
+  const run = (witness?: Value[]) =>
+    replay({ run: stand.run, fn: judged, userInputs: [[big(500n)], [big(5n)]], witness, resultBudget: 200 });
+  const without = verdicts(await run());
+  assert.deepEqual(without.slice(0, 2), [["500", null, true], ["5", "ensures[1]", false]]);
+  // With one more input in front, or with another first, each input gets the same answer.
+  const expected = new Map(without.map(([value, ...verdict]) => [value, verdict]));
+  for (const [value, ...verdict] of [...verdicts(await run([big(501n)])), ...verdicts(await run([big(5n)]))]) {
+    if (expected.has(value)) assert.deepEqual(verdict, expected.get(value), String(value));
+  }
+});
+
+test("an access that the effects do not allow is a violation also when the postconditions are past the limit", LIMIT, async () => {
+  const reads = bin("===", fieldOf(0, "current"), fieldOf(0, "current"));
+  let many = reads;
+  for (let i = 0; i < 100; i++) many = bin("&&", many, reads);
+  const slow: FunctionIr = { ...records, ensures: [{ id: "ensures[0]", expression: many, span }] };
+  // b is only read, so this write breaks the contract.
+  const got = await replayRecords(apart, changed(3n, access("write", "o1")), slow, 100);
+  assert.equal(got.replay.status, "violation_found");
+  assert.deepEqual([got.record!.runs[0]!.violates, got.record!.runs[0]!.pastLimit], ["undeclared-access", true]);
 });

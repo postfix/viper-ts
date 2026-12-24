@@ -3,8 +3,16 @@ import assert from "node:assert/strict";
 import { GCProfiler } from "node:v8";
 import type { Value } from "../../src/values.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "../../src/lower/ir.ts";
-import { brokenClause, evaluate, isDivisionByZero, satisfies, type Concrete } from "../../src/evaluate.ts";
+import {
+  brokenClause as brokenOfInput, CLAUSE_WORK, evaluate, isDivisionByZero, OutOfWork, satisfies as satisfiesInput, Work, type Concrete,
+} from "../../src/evaluate.ts";
 import { numberText } from "../../src/values.ts";
+
+// An input of scalar values has no objects, and a target without records has no final heap.
+const input = (values: Value[]) => ({ arguments: values, objects: [] });
+const satisfies = (requires: readonly Clause[], values: Value[]) => satisfiesInput(requires, input(values));
+const brokenClause = (ensures: readonly Clause[], values: Value[], returned: Value) =>
+  brokenOfInput(ensures, input(values), returned, []);
 
 const span = { file: "contracts.json", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
 const typeOf = (value: Concrete) => typeof value as Variable["type"];
@@ -253,4 +261,127 @@ test("a number has no size limit, and a value of another type is a defect", () =
   assert.throws(() => evaluate(P, [1n]), /No number value/);
   assert.throws(() => evaluate(X, [1]), /No bigint value/);
   assert.throws(() => evaluate(read(variable("parameter", 0, "boolean")), [1]), /No boolean value/);
+});
+
+// Records (M3 design "Evaluation").
+const record = (index: number): Variable => variable("parameter", index, "record");
+const [A, B] = [read(record(0)), read(record(1))];
+const field = (index: number, name: string, state: "entry" | "current", type: "bigint" | "number" = "bigint"): Expression =>
+  ({ kind: "field", object: record(index), field: name, state, type, span });
+const reference = (ref: string) => ({ type: "record" as const, ref });
+const num = (value: number): Value => ({ type: "number", value: numberText(value) });
+const object = (id: string, value: Value) => ({ id, fields: { value } });
+const shared = { arguments: [reference("o0"), reference("o0")], objects: [object("o0", big(1n))] };
+const apart = { arguments: [reference("o0"), reference("o1")], objects: [object("o0", big(1n)), object("o1", big(1n))] };
+const clauses = (...expressions: Expression[]): Clause[] => expressions.map((expression, i) => ({ id: `ensures[${i}]`, expression, span }));
+const zero = read(variable("result", -1));
+
+test("in ensures a field is read from the final heap, and old from the heap at entry", () => {
+  const ensures = clauses(
+    bin("===", field(0, "value", "current"), bin("+", field(0, "value", "entry"), lit(1n))),
+    bin("===", field(0, "value", "current"), field(0, "value", "entry")),
+  );
+  assert.equal(brokenOfInput(ensures, apart, big(0n), [object("o0", big(2n)), object("o1", big(1n))]), "ensures[1]");
+});
+
+test("in requires a field is the value at entry", () => {
+  assert.equal(satisfiesInput(clauses(bin("===", field(0, "value", "current"), lit(1n))), shared), true);
+  assert.equal(satisfiesInput(clauses(bin("===", field(1, "value", "current"), lit(2n))), apart), false);
+});
+
+test("equal references are one object, and two objects with equal fields are not", () => {
+  const same = clauses(bin("===", A, B));
+  assert.equal(satisfiesInput(same, shared), true);
+  assert.equal(satisfiesInput(same, apart), false);
+  assert.equal(satisfiesInput(clauses(bin("!==", A, B)), apart), true);
+  // p ? a : b is one of the two objects.
+  assert.equal(satisfiesInput(clauses(bin("===", choose(lit(false), A, B), B)), apart), true);
+});
+
+test("a shared object has one final value under both names", () => {
+  const ensures = clauses(bin("===", field(1, "value", "current"), field(1, "value", "entry")));
+  assert.equal(brokenOfInput(ensures, shared, big(0n), [object("o0", big(2n))]), "ensures[0]");
+  assert.equal(brokenOfInput(ensures, apart, big(0n), [object("o0", big(2n)), object("o1", big(1n))]), null);
+});
+
+test("-0 and NaN in fields keep their meaning", () => {
+  const one = (value: number) => ({ arguments: [reference("o0")], objects: [object("o0", num(value))] });
+  const value = field(0, "value", "current", "number");
+  const reciprocal = bin("===", bin("/", lit(1), value), lit(-Infinity));
+  assert.equal(satisfiesInput(clauses(reciprocal), one(-0)), true);
+  assert.equal(satisfiesInput(clauses(reciprocal), one(0)), false);
+  assert.equal(satisfiesInput(clauses(bin("!==", value, value)), one(NaN)), true);
+});
+
+test("a field that the object or the final heap does not have is a defect, never a value", () => {
+  assert.throws(() => satisfiesInput(clauses(bin("===", field(0, "other", "current"), lit(1n))), shared));
+  assert.throws(() => brokenOfInput(clauses(bin("===", field(0, "value", "current"), lit(1n))), shared, big(0n), []));
+  assert.throws(() => satisfiesInput(clauses(bin("===", field(0, "value", "current", "number"), lit(1))), shared));
+  assert.equal(brokenOfInput(clauses(bin("===", zero, lit(0n))), shared, big(0n), []), null);
+});
+
+test("a bigint in a field has the size limit of a bigint parameter", () => {
+  const long = { arguments: [reference("o0")], objects: [object("o0", { type: "bigint", value: "1".repeat(400_000) })] };
+  assert.equal(satisfiesInput(clauses(bin("===", field(0, "value", "current"), field(0, "value", "current"))), long), false);
+});
+
+// The limit of evaluation work (design "Work of evaluation"): a count, the same on every computer.
+const workOf = (expression: Expression, values: Value[] = []) => {
+  const work = new Work();
+  satisfiesInput(clauses(expression), input(values), work);
+  return work.used;
+};
+// A bigint of this many times 64 bits.
+const limbs = (count: number): Value => ({ type: "bigint", value: String((1n << BigInt(64 * count)) - 1n) });
+const x = read(variable("parameter", 0));
+
+test("each argument, each clause and each evaluated node costs 1, or a fixed number", () => {
+  const one = bin("===", x, lit(1n));
+  // One argument, one clause, and the nodes: ===, x and 1n.
+  assert.equal(workOf(one, [big(1n)]), 1 + CLAUSE_WORK + 3);
+  // What JavaScript does not read costs nothing.
+  assert.equal(workOf(bin("||", one, bin("===", x, lit(2n))), [big(1n)]), 1 + CLAUSE_WORK + 4);
+  assert.equal(workOf(bin("&&", one, one), [big(2n)]), 1 + CLAUSE_WORK + 4);
+  const record = new Work();
+  satisfiesInput([], shared, record);
+  // Two arguments and one field.
+  assert.equal(record.used, 3);
+});
+
+test("an operation on long bigints costs by the lengths of its operands", () => {
+  const nodes = (operator: BinaryOperator, count: number) => workOf(bin(operator, x, x), [limbs(count)]) - 1 - CLAUSE_WORK - 3;
+  // Lengths are counted in words of 64 bits, up to the next power of two.
+  for (const operator of ["+", "-", "<", "===", "!=="] as const) assert.equal(nodes(operator, 1024), 128, operator);
+  assert.equal(nodes("*", 1024), 1024 * 32 / 8);
+  assert.equal(nodes("/", 1024), 1024 * 32 / 4);
+  assert.equal(nodes("%", 1024), 1024 * 32 / 4);
+  assert.equal(nodes("*", 513), 1024 * 32 / 8);
+  assert.equal(workOf(minus(x), [limbs(1024)]) - 1 - CLAUSE_WORK - 2, 128);
+  // Short numbers cost their nodes only.
+  for (const operator of ["+", "*", "/"] as const) assert.equal(nodes(operator, 2), 0, operator);
+});
+
+test("work past the limit stops the evaluation before the operation that passes it", () => {
+  const square = bin("===", bin("*", x, x), lit(0n));
+  const full = workOf(square, [limbs(1024)]);
+  assert.equal(satisfiesInput(clauses(square), input([limbs(1024)]), new Work(full)), false);
+  assert.throws(() => satisfiesInput(clauses(square), input([limbs(1024)]), new Work(full - 1)), OutOfWork);
+  const work = new Work(200);
+  assert.throws(() => satisfiesInput(clauses(square), input([limbs(1024)]), work), OutOfWork);
+  // Once it is over, all that follows is refused.
+  assert.throws(() => satisfiesInput(clauses(lit(true)), input([]), work), OutOfWork);
+});
+
+test("a product or sum over the size limit still has no value", () => {
+  const half = limbs(8192);
+  const square = bin("*", x, x);
+  assert.equal(workOf(square, [half]) > 0, true);
+  assert.equal(satisfiesInput(clauses(bin("===", bin("*", square, x), lit(0n))), input([half])), false);
+});
+
+test("a product near the size limit costs also the reading of its exact lengths", () => {
+  const work = new Work();
+  satisfiesInput(clauses(bin("===", bin("*", x, lit(3n)), lit(0n))), input([limbs(16384 - 1)]), work);
+  // The product: 16384 / 8 for the operation and 16384 + 1 for the lengths. Its comparison: 16384 / 8.
+  assert.equal(work.used, 1 + CLAUSE_WORK + 5 + 16384 / 8 + 16385 + 16384 / 8);
 });

@@ -8,16 +8,17 @@ import {
   type SourceFile,
 } from "typescript/ast";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
-import { brokenClause, isDivisionByZero } from "../evaluate.ts";
+import { argumentsOf, clauseValue, isDivisionByZero, OutOfWork, resultOf, Work } from "../evaluate.ts";
 import { PADDING } from "../frontend/precheck.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import { sha256 } from "../hash.ts";
+import { canonicalInput, heapText, inputText, isTooLarge, toFile, type FileInput, type Input, type Reference } from "./input.ts";
 import { portableMessage } from "../terminal.ts";
 import type { FunctionIr } from "../lower/ir.ts";
-import type { Outcome, ReplayRequest, ReplayResult } from "./container.ts";
-import { readCounterexample } from "./model.ts";
-import type { Replay, Value } from "./receipt.ts";
-import { candidates, inputText, isTooLarge, satisfiesInTurns } from "./witness.ts";
+import type { Effects, Outcome, ReplayRequest, ReplayResult } from "./container.ts";
+import { readCounterexample, type ModelParameter } from "./model.ts";
+import type { Access, Replay, Value } from "./receipt.ts";
+import { candidates, satisfiesInTurns } from "./witness.ts";
 
 type Eligibility = { exportName: string } | { reason: string };
 
@@ -135,27 +136,32 @@ export interface ReplayOptions extends CheckOptions {
   target: Pick<ProjectTarget, "node" | "javascript" | "symbol">;
   // Silicon's counterexamples from the main proof, in error order, and the parameters' Viper names.
   counterexamples: readonly Record<string, string>[];
-  viperNames: readonly string[];
-  // The input of the witness search, and the values of the witness file.
-  witness?: Value[];
-  userInputs: readonly Value[][];
+  model: readonly ModelParameter[];
+  // The input of the witness search, and those of the witness file.
+  witness?: Input;
+  userInputs: readonly Input[];
   // An empty folder for the container. The caller deletes it.
   folder: string;
   // The witness of a recorded violation, which reproduce tries before every other input. Its values
   // have the types of the parameters.
-  recorded?: Value[];
+  recorded?: Input;
   // replayInContainer with its engine and image. Left out when there is no container program or image.
   run?: (request: ReplayRequest) => Promise<ReplayResult>;
   // There is a container program, and it cannot start a container or cannot confine one.
   broken?: boolean;
+  // The work that each source of inputs has, and that the judging of each result has. Only tests pass them.
+  workBudget?: number;
+  resultBudget?: number;
 }
 
-export interface ReplayRun {
-  input: Value[];
+export interface ReplayRun extends Effects {
+  input: FileInput;
   returned?: Value | { type: "other" };
   threw?: { name: string; message: string };
   noResult?: true;
   violates: string | null;
+  // The postconditions were past the limit of work, so `violates` does not say what they are on this result.
+  pastLimit?: true;
 }
 
 export interface ReplayReport {
@@ -173,58 +179,136 @@ const MAX_INPUT_TEXT = 8 * 1024 * 1024;
 const MAX_RETURNED_TEXT = 128 * 1024;
 const LEFT_OUT = "Some replay inputs were left out: together their text is longer than 8 MiB";
 const SKIPPED = "Replay inputs longer than 128 KiB were skipped";
+const UNCHECKED = "Some replay inputs were left out: checking the preconditions needs more than the limit of evaluation work";
+const UNJUDGED = "Some results were not judged: checking the postconditions needs more than the limit of evaluation work";
 
 // The inputs to run, in order: each once, and only those that satisfy the preconditions, until one no longer fits.
-// An input that is too long by itself is skipped. `notes` says what is missing.
+// An input that is too long by itself is skipped. `notes` says what is missing, and `unchecked` that the limit of
+// work ended a source of inputs.
 async function inputsOf(
-  { fn, recorded, counterexamples, viperNames, witness, userInputs }: ReplayOptions,
-): Promise<{ inputs: Value[][]; notes: string[] }> {
-  const model = fn.parameters.map(({ type }, i) => ({ name: viperNames[i]!, type }));
+  { fn, recorded, counterexamples, model, witness, userInputs, workBudget }: ReplayOptions,
+): Promise<{ inputs: Input[]; notes: string[]; unchecked: boolean }> {
   const suggested = counterexamples.flatMap((counterexample) => {
     const input = readCounterexample(counterexample, model);
     return input ? [input] : [];
   });
-  const seen = new Set<string>();
-  const inputs: Value[][] = [];
+  // By the hash of each input, the work that checking it took.
+  const seen = new Map<string, number>();
+  const inputs: Input[] = [];
   let room = MAX_INPUT_TEXT;
   const notes = new Set<string>();
+  const done = () => ({ inputs, notes: [...notes], unchecked: notes.has(UNCHECKED) });
   for (const list of [recorded ? [recorded] : [], suggested, witness ? [witness] : [], userInputs, candidates(fn)]) {
-    for (const input of list) {
-      // Counted before the text is joined, which for many long values is itself too much.
-      if (isTooLarge(input)) {
-        notes.add(SKIPPED);
-        continue;
+    const work = new Work(workBudget);
+    try {
+      for (const input of list) {
+        // Counted before the text is joined, which for many long values is itself too much.
+        if (isTooLarge(input)) {
+          notes.add(SKIPPED);
+          continue;
+        }
+        const size = inputText(input);
+        if (size > room) {
+          notes.add(LEFT_OUT);
+          return done();
+        }
+        // Only the hash is kept: an input that does not run takes no room, but its text can be megabytes.
+        const key = sha256(canonicalInput(input));
+        const cost = seen.get(key);
+        if (cost !== undefined) {
+          // Counted again, so that each source ends at the same input whatever the sources before it had:
+          // Silicon's inputs can differ from one run to the next.
+          work.charge(cost);
+          continue;
+        }
+        const before = work.used;
+        if (await satisfiesInTurns(fn.requires, input, work)) {
+          inputs.push(input);
+          room -= size;
+        }
+        seen.set(key, work.used - before);
       }
-      const size = inputText(input);
-      if (size > room) return { inputs, notes: [...notes, LEFT_OUT] };
-      // Only the hash is kept: an input that does not run takes no room, but its text can be megabytes.
-      const key = sha256(input.map(({ value }) => String(value)).join());
-      if (!seen.has(key) && (await satisfiesInTurns(fn.requires, input))) {
-        inputs.push(input);
-        room -= size;
-      }
-      seen.add(key);
+    } catch (error) {
+      if (!(error instanceof OutOfWork)) throw error;
+      notes.add(UNCHECKED);
     }
   }
-  return { inputs, notes: [...notes] };
+  return done();
 }
 
-// What one input did. `violates` is undefined when it cannot be judged.
-async function judge(fn: FunctionIr, input: Value[], outcome: Outcome): Promise<string | null | undefined> {
+const MAX_HEAP_TEXT = 128 * 1024;
+
+// Whether a line can be judged by what it says about objects (design "Judging"). The harness prints a final heap,
+// accesses and whether both runs agree for an input with objects, and none of them otherwise.
+function completeEffects({ objects }: Input, { heap, accesses, agree }: Outcome): boolean {
+  if (objects.length === 0) return heap === undefined && accesses === undefined && agree === undefined;
+  if (heap === undefined || accesses === undefined || agree !== true) return false;
+  const entry = new Map(objects.map(({ id, fields }) => [id, fields]));
+  const written = new Set<string>();
+  for (const { operation, object, field } of accesses) {
+    const fields = entry.get(object);
+    if (operation === "other" || !fields || !Object.hasOwn(fields, field)) return false;
+    if (operation === "write") written.add(JSON.stringify([object, field]));
+  }
+  // The harness prints the objects in the order of the input.
+  if (heap.length !== objects.length || heapText(heap) > MAX_HEAP_TEXT) return false;
+  return heap.every(({ id, fields }, n) => {
+    const before = objects[n]!;
+    const names = Object.keys(before.fields);
+    return id === before.id && Object.keys(fields).length === names.length && names.every((name) => {
+      if (!Object.hasOwn(fields, name)) return false;
+      const [was, is] = [before.fields[name]!, fields[name]!];
+      // A field that changed without a write that was seen: the accesses are not complete.
+      return is.type === was.type && (is.value === was.value || written.has(JSON.stringify([id, name])));
+    });
+  });
+}
+
+// The first access that no effect allows. Both modes include reading. Arguments that are one object share the
+// effects on it, so a write through an alias of a writer is allowed.
+function undeclared(fn: FunctionIr, input: Input, accesses: NonNullable<Effects["accesses"]>): Access | undefined {
+  return (accesses as Access[]).find(({ operation, object, field }) => !fn.effects.some((effect) =>
+    effect.field === field && (input.arguments[effect.parameter] as Reference).ref === object &&
+    (operation === "read" || effect.mode === "write")));
+}
+
+// The work for the judging of one result. Each result has its own, so that what is said of it does not depend
+// on the other results or their order, which differ between verify and reproduce.
+const RESULT_BUDGET = 500_000;
+
+// `violates` is null when nothing was found broken, which `pastLimit` limits. `effect` is the access that no
+// effect allows.
+interface Judged { violates: string | null; effect?: Access; pastLimit?: true }
+
+// What one input did, or undefined when it cannot be judged.
+async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work): Promise<Judged | undefined> {
+  if (!completeEffects(input, outcome)) return undefined;
   if ("threw" in outcome) {
     // Any other error is one that the proof does not model.
-    return isDivisionByZero(outcome.threw) ? "division-by-zero" : undefined;
+    return isDivisionByZero(outcome.threw) ? { violates: "division-by-zero" } : undefined;
   }
   const { returned } = outcome;
   // Design "Limits": a longer value is not written into the receipt.
   if (returned.type !== fn.returnType || String((returned as Value).value).length > MAX_RETURNED_TEXT) return undefined;
-  // Clause by clause, each after a turn of the event loop, as in the search.
-  for (const clause of fn.ensures) {
-    await setImmediate();
-    const broken = brokenClause([clause], input, returned as Value);
-    if (broken !== null) return broken;
+  // Clause by clause, each after a turn of the event loop, as in the search. Past the limit of work the clauses
+  // say nothing, but an access that the effects do not allow is still one.
+  let pastLimit: true | undefined;
+  if (fn.ensures.length > 0) {
+    try {
+      const values = argumentsOf(input, outcome.heap ?? [], work);
+      const result = resultOf(returned as Value);
+      for (const clause of fn.ensures) {
+        await setImmediate();
+        if (clauseValue(clause, values, work, result) === false) return { violates: clause.id };
+      }
+    } catch (error) {
+      if (!(error instanceof OutOfWork)) throw error;
+      pastLimit = true;
+    }
   }
-  return null;
+  const effect = undeclared(fn, input, outcome.accesses ?? []);
+  const limited = pastLimit && { pastLimit };
+  return effect ? { violates: "undeclared-access", effect, ...limited } : { violates: null, ...limited };
 }
 
 export async function replayTarget(options: ReplayOptions): Promise<ReplayReport> {
@@ -235,17 +319,19 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   if (!run && !options.broken) return unavailable("Replay needs a container program and its image");
   const eligible = await eligibility(options.target, options);
   if ("reason" in eligible) return unavailable(`Replay does not run this file: ${eligible.reason}`);
-  const { inputs, notes } = await inputsOf(options);
+  const { inputs, notes, unchecked } = await inputsOf(options);
   const noted = (report: ReplayReport): ReplayReport => {
     const problem = [report.problem, ...notes].filter(Boolean).join(". ");
     return problem ? { ...report, problem } : report;
   };
-  if (inputs.length === 0) return noted({ replay: { status: "no_violation_found" } });
+  // Inputs that were not checked can hold a violation, so replay has then not finished.
+  if (inputs.length === 0) return noted({ replay: { status: unchecked ? "failed" : "no_violation_found" } });
   if (!run) return noted(unconfined("The container program cannot run a confined container"));
 
   let ran: ReplayResult;
   try {
-    ran = await run({ folder, module: Buffer.from(options.target.javascript!), export: eligible.exportName, inputs });
+    const module = Buffer.from(options.target.javascript!);
+    ran = await run({ folder, module, export: eligible.exportName, inputs: inputs.map(toFile) });
   } catch (error) {
     // The container program is the only one that replay starts.
     const started = (error as NodeJS.ErrnoException).syscall?.startsWith("spawn");
@@ -261,31 +347,44 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
 
   let unjudged = 0;
   const runs: ReplayRun[] = [];
+  let first: { run: ReplayRun; effect?: Access } | undefined;
   for (const [i, input] of inputs.entries()) {
     await setImmediate();
     const outcome = ran.outcomes[i];
-    const violates = outcome ? await judge(fn, input, outcome) : undefined;
-    if (violates === undefined) unjudged += 1;
-    runs.push({ input, ...(outcome ?? { noResult: true }), violates: violates ?? null });
+    const judged = outcome ? await judge(fn, input, outcome, new Work(options.resultBudget ?? RESULT_BUDGET)) : undefined;
+    if (judged?.pastLimit && !notes.includes(UNJUDGED)) notes.push(UNJUDGED);
+    if (judged === undefined || (judged.pastLimit && judged.violates === null)) unjudged += 1;
+    const one: ReplayRun = {
+      input: toFile(input), ...(outcome ?? { noResult: true }), violates: judged?.violates ?? null,
+      ...(judged?.pastLimit && { pastLimit: true }),
+    };
+    runs.push(one);
+    if (one.violates !== null) first ??= { run: one, effect: judged!.effect };
   }
   const record = { schemaVersion: 2 as const, executionIdentity: ran.identity, runs };
 
   // A violation in a complete result counts, whatever happened to the other inputs.
-  const first = runs.find(({ violates }) => violates !== null);
   if (first) {
+    const { run: { input, returned, threw, heap, accesses, violates }, effect } = first;
     const replay: Replay = {
       status: "violation_found",
-      witness: first.input,
-      // Only a value of the result type or a division by zero is judged as a violation.
-      concreteOutcome: first.threw ? { threw: first.threw } : { returned: first.returned as Value },
-      clauseId: first.threw ? null : first.violates,
+      witness: input,
+      // Only a value of the result type or a division by zero is judged as a violation. A result of a target with
+      // records comes with its final heap and accesses, which are complete then.
+      concreteOutcome: threw ? { threw }
+        : { returned: returned as Value, ...(heap && { heap, accesses: accesses as Access[] }) },
+      // A division and an undeclared access break no clause.
+      clauseId: threw || effect ? null : violates,
+      ...(effect && { effect }),
       executionIdentity: ran.identity,
     };
     return noted({ replay, record });
   }
-  if (ran.failure !== null || unjudged > 0) {
-    const why = ran.failure ?? "a result that cannot be judged";
-    const { problem } = failed(`Replay did not finish: ${why} (${unjudged} of ${inputs.length} inputs without a usable result)`);
+  if (ran.failure !== null || unjudged > 0 || unchecked) {
+    const why = ran.failure ?? (unjudged > 0 ? "a result that cannot be judged" : "inputs that were not checked");
+    // Inputs that were not checked were not run, so no count of results says anything about them.
+    const count = ran.failure !== null || unjudged > 0 ? ` (${unjudged} of ${inputs.length} inputs without a usable result)` : "";
+    const { problem } = failed(`Replay did not finish: ${why}${count}`);
     return noted({ replay: { status: "failed", executionIdentity: ran.identity }, problem, record });
   }
   return noted({ replay: { status: "no_violation_found", executionIdentity: ran.identity }, record });

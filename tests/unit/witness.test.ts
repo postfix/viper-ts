@@ -5,7 +5,31 @@ import { satisfies } from "../../src/evaluate.ts";
 import type { Outcome, RunnerError, RunnerRun } from "../../src/backend/runner.ts";
 import { numberText, type Value } from "../../src/values.ts";
 import type { BinaryOperator, Expression, FunctionIr, Statement, ValueType, Variable } from "../../src/lower/ir.ts";
-import { candidates, checkWitnesses, findInput, inputText, isTooLarge, readWitnesses, WitnessError } from "../../src/evidence/witness.ts";
+import { canonicalInput, checkInput, inputText as textOfInput, isTooLarge as tooLarge, toFile, type Input } from "../../src/evidence/input.ts";
+import {
+  candidates as inputsOf, checkWitnesses as checkInputs, findInput as search, readWitnesses as readInputs, WitnessError,
+} from "../../src/evidence/witness.ts";
+import { loadSchema } from "../../src/json.ts";
+import { CLAUSE_WORK } from "../../src/evaluate.ts";
+import type { ProgramRun } from "../../src/decision.ts";
+import type { Parameter } from "../../src/frontend/subset.ts";
+
+// The targets here have no records, so an input is its list of values.
+const input = (values: readonly Value[]): Input => ({ arguments: [...values], objects: [] });
+const inputText = (values: Value[]) => textOfInput(input(values));
+const isTooLarge = (values: Value[]) => tooLarge(input(values));
+const candidates = (fn: FunctionIr) => [...inputsOf(fn)].map((found) => toFile(found) as Value[]);
+const checkWitnesses = (inputs: Value[][], types: { name: string; type: ValueType | "record" }[]) =>
+  checkInputs(inputs.map(input), types as Parameter[]);
+const readWitnesses = async (...args: Parameters<typeof readInputs>) =>
+  (await readInputs(...args)).map((inputs) => inputs.map(toFile));
+async function findInput(fn: FunctionIr, users: Value[][], names: string[], run: Parameters<typeof search>[3]) {
+  const model = fn.parameters.map(({ type }, i) => ({ name: names[i]!, type: type as ValueType }));
+  const { input: found, ...rest } = await search(fn, users.map(input), model, run);
+  // The receipt has the file form of the input that was found.
+  assert.deepEqual(rest.nonVacuity.witness, found && toFile(found));
+  return rest;
+}
 
 const span = { file: "src/f.ts", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
 const lit = (value: bigint | boolean | number): Expression => ({ kind: "literal", value, type: typeof value as ValueType, span });
@@ -22,7 +46,7 @@ function func(types: ValueType[], extra: { requires?: Expression[]; ensures?: Ex
     expressions.map((expression, i) => ({ id: `${list}[${i}]`, expression, span }));
   return {
     name: "f", span, parameters: types.map((type, i) => parameter(i, type)), locals: [], returnType: "bigint",
-    requires: clauses("requires", extra.requires), ensures: clauses("ensures", extra.ensures), body: extra.body ?? [],
+    requires: clauses("requires", extra.requires), ensures: clauses("ensures", extra.ensures), body: extra.body ?? [], fields: [], effects: [],
   };
 }
 
@@ -204,6 +228,17 @@ test("a witness file that breaks its format is refused", async () => {
   await assert.rejects(readWitnesses(Buffer.alloc((1 << 20) + 1, " "), CONTRACTS), refused("INPUT_TOO_LARGE"));
 });
 
+// The schema on its own, because checkInput would refuse these files too.
+test("the witness schema refuses a wrong object ID and the field __proto__", () => {
+  const validate = loadSchema("witnesses");
+  const text = ({ ref = "o0", id = "o0", field = "value" }) => `{"schemaVersion":1,"targets":[{"file":"src/a.ts","symbol":"f","inputs":[
+    {"arguments":[{"type":"record","ref":"${ref}"}],"objects":[{"id":"${id}","fields":{"${field}":{"type":"bigint","value":"1"}}}]}]}]}`;
+  assert.equal(validate(JSON.parse(text({}))), null);
+  for (const wrong of [{ id: "o01" }, { ref: "x0" }, { field: "__proto__" }]) {
+    assert.notEqual(validate(JSON.parse(text(wrong))), null, JSON.stringify(wrong));
+  }
+});
+
 test("values are checked against the parameters of one target", () => {
   const types = [parameter(0), parameter(1, "boolean")];
   assert.equal(checkWitnesses([], types), null);
@@ -228,7 +263,7 @@ test("the search gives control back to the event loop", async () => {
 test("each value is converted from its text once", () => {
   let reads = 0;
   const value: Value = { type: "bigint", get value() { reads += 1; return "5"; } };
-  for (let i = 0; i < 3; i++) assert.equal(satisfies(above(1n).requires, [value]), true);
+  for (let i = 0; i < 3; i++) assert.equal(satisfies(above(1n).requires, input([value])), true);
   assert.equal(reads, 1);
 });
 
@@ -421,4 +456,165 @@ test("a bigint parameter takes only bigint literals, and a number parameter only
   assert.deepEqual(column(0), bigints);
   assert.deepEqual(column(1), numbers);
   assert.deepEqual(inputs.slice(0, 3), [[7n, numbers[0]], [7n, numbers[1]], [6n, numbers[0]]]);
+});
+
+// Records (M3 design "Witness search"). `shape` has for each parameter a scalar type, or the fields of its record.
+type Shape = ValueType | Record<string, ValueType>;
+function records(shape: Shape[], body: Statement[] = [], requires: Expression[] = []): FunctionIr {
+  const parameters = shape.map((type, index): Variable => (typeof type === "string" ? parameter(index, type)
+    : { kind: "parameter", index, name: `p${index}`, type: "record", fields: Object.keys(type).sort() }));
+  const fields = new Map(shape.flatMap((type) => (typeof type === "string" ? [] : Object.entries(type))));
+  return { ...func([], { body, requires }), parameters, fields: [...fields].sort().map(([name, type]) => ({ name, type })) };
+}
+const CELL: Shape = { value: "bigint" };
+// An input as its references and scalars, and the values of each object's fields in the order of their names.
+const short = ({ arguments: values, objects }: Input) => [
+  values.map((v) => (v.type === "record" ? v.ref : plain([v])[0])),
+  objects.map(({ fields }) => plain(Object.keys(fields).sort().map((name) => fields[name]!))),
+];
+const first = (fn: FunctionIr, count: number) => {
+  const found: Input[] = [];
+  for (const one of inputsOf(fn)) if (found.push(one) === count) break;
+  return found.map(short);
+};
+
+test("one record: one object with each value of its field", () => {
+  assert.deepEqual(first(records([CELL]), 4), [[["o0"], [[0n]]], [["o0"], [[1n]]], [["o0"], [[-1n]]], [["o0"], [[2n]]]]);
+  assert.equal([...inputsOf(records([CELL]))].length, FIXED.length);
+});
+
+test("two records: different values first, apart then shared, then all values, each input once", () => {
+  assert.deepEqual(first(records([CELL, CELL]), 10), [
+    [["o0", "o1"], [[0n], [1n]]],
+    // A shared object has the value of the first parameter.
+    [["o0", "o0"], [[0n]]],
+    [["o0", "o1"], [[0n], [0n]]],
+    [["o0", "o1"], [[1n], [0n]]],
+    [["o0", "o0"], [[1n]]],
+    [["o0", "o1"], [[0n], [-1n]]],
+    [["o0", "o1"], [[1n], [1n]]],
+    [["o0", "o1"], [[-1n], [0n]]],
+    [["o0", "o0"], [[-1n]]],
+    [["o0", "o1"], [[0n], [2n]]],
+  ]);
+});
+
+test("three records: the alias cases from all different to one object", () => {
+  assert.deepEqual(first(records([CELL, CELL, CELL]), 5), [
+    [["o0", "o1", "o2"], [[0n], [1n], [-1n]]],
+    [["o0", "o1", "o1"], [[0n], [1n]]],
+    [["o0", "o1", "o0"], [[0n], [1n]]],
+    [["o0", "o0", "o1"], [[0n], [-1n]]],
+    [["o0", "o0", "o0"], [[0n]]],
+  ]);
+});
+
+test("each slot takes the value that counts the earlier slots of its type, from the start again", () => {
+  const shape: Shape[] = [CELL, "bigint", { open: "boolean", value: "bigint" }, "boolean", "boolean"];
+  assert.deepEqual(first(records(shape), 2), [
+    [["o0", 1n, "o1", false, true], [[0n], [true, -1n]]],
+    [["o0", 1n, "o0", false, true], [[true, 0n]]],
+  ]);
+});
+
+test("objects of parameters of different types have the fields of both, and a record may have none", () => {
+  assert.deepEqual(first(records([{ a: "bigint" }, { constructor: "boolean" } as Record<string, ValueType>]), 2), [
+    [["o0", "o1"], [[0n], [true]]],
+    [["o0", "o0"], [[0n, true]]],
+  ]);
+  assert.deepEqual([...inputsOf(records([{}, {}]))].map(short), [[["o0", "o1"], [[], []]], [["o0", "o0"], [[]]]]);
+});
+
+test("every candidate is a right input, none repeats, and there are at most 1,000", () => {
+  // Two records have 11 * 11 inputs with two objects and 11 with one.
+  for (const [count, inputs] of [[2, 132], [3, 1000], [7, 1000]] as const) {
+    const fn = records(Array<Shape>(count).fill(CELL));
+    const found = [...inputsOf(fn)];
+    assert.equal(found.length, inputs);
+    assert.equal(new Set(found.map(canonicalInput)).size, inputs);
+    const types = fn.parameters.map(({ name }) => ({ name, type: "record" as const, fields: fn.fields }));
+    assert.deepEqual(found.map((one) => checkInput(one, types)), found.map(() => null));
+  }
+  // 877 alias cases of seven records, each with the first choice of values.
+  const cases = [...inputsOf(records(Array<Shape>(7).fill(CELL)))].slice(0, 877);
+  assert.equal(new Set(cases.map((one) => JSON.stringify(one.arguments))).size, 877);
+});
+
+test("thousands of record parameters do not overflow the stack", () => {
+  const found = first(records(Array<Shape>(5000).fill({ on: "boolean" })), 1000);
+  assert.equal(found.length, 1000);
+});
+
+test("literals of a field write and of an object literal come into the value lists", () => {
+  const object = records([CELL]).parameters[0]!;
+  const body: Statement[] = [
+    { kind: "write", object, field: "value", value: lit(40n), span, targetSpan: span },
+    {
+      kind: "assign", variable: { kind: "local", index: 1, name: "c", type: "record" }, span,
+      value: { kind: "allocate", type: "record", span, fields: [{ name: "value", value: bin("+", { kind: "field", object, field: "value", type: "bigint", state: "current", span }, lit(50n)) }] },
+    },
+  ];
+  assert.deepEqual(first(records([CELL], body), 3).map(([, objects]) => objects), [[[40n]], [[39n]], [[41n]]]);
+  assert.deepEqual(first(records([CELL], body), 6)[3]![1], [[50n]]);
+});
+
+test("the first input that fits the preconditions on fields and identity is found", async () => {
+  const fn = records([CELL, CELL]);
+  const [a, b] = fn.parameters as [Variable, Variable];
+  const value = (object: Variable): Expression => ({ kind: "field", object, field: "value", type: "bigint", state: "current", span });
+  const requires = [bin("===", read(a), read(b)), bin(">", value(b), lit(0n))];
+  const found = await search(records([CELL, CELL], [], requires), [], [], () => assert.fail("no program is needed"));
+  assert.deepEqual(short(found.input!), [["o0", "o0"], [[1n]]]);
+  assert.deepEqual(found.nonVacuity.witness, found.input);
+});
+
+// The limit of evaluation work for one target (design "Work of evaluation").
+// A clause of `count` nodes and more that is never true, with a parameter in it.
+const costly = (count: number): Expression => {
+  let clause = bin("===", X, X);
+  for (let i = 0; i < count; i++) clause = bin("&&", clause, bin("===", X, X));
+  return bin("&&", clause, lit(false));
+};
+const noProgram = () => assert.fail("no program is needed");
+const notShown = (value?: string) => runner("verification_failure", [error("assert.failed", value)]);
+const searched = (fn: FunctionIr, users: Value[][], run: () => Promise<ProgramRun>, limit: number) =>
+  search(fn, users.map(input), [{ name: "v0_x", type: "bigint" }], run, limit);
+
+test("the candidate search stops at the limit of work, as after 1,000 candidates", async () => {
+  const stand = notShown();
+  const got = await searched(func(["bigint"], { requires: [costly(100)] }), [], stand.run, 1000);
+  assert.equal(stand.calls.count, 1);
+  assert.deepEqual(got.nonVacuity, { method: "none", status: "unknown", limitReached: true });
+  assert.equal(got.proveMain, true);
+  assert.match(got.problem!, /witness search stopped at its limit of evaluation work/);
+});
+
+test("the work of all candidates counts together, the same at each run", async () => {
+  // Each candidate costs 1 for its argument, the clause, and the nodes ===, +, x, 10n and 12n.
+  const cost = 1 + CLAUSE_WORK + 5;
+  // The candidates are 10, 9, 11, 12, 13, then the fixed 0, 1, -1 and 2: the ninth is 2.
+  const fn = func(["bigint"], { requires: [bin("===", bin("+", X, lit(10n)), lit(12n))] });
+  assert.equal((await searched(fn, [], notShown().run, 9 * cost - 1)).nonVacuity.status, "unknown");
+  const got = await searched(fn, [], noProgram, 9 * cost);
+  assert.deepEqual([got.nonVacuity.status, got.nonVacuity.limitReached, got.problem], ["witness_found", false, undefined]);
+});
+
+test("Silicon's input is checked with work of its own", async () => {
+  // Every candidate is costly, and 123456 is none and is cheap.
+  const only = func(["bigint"], {
+    requires: [bin("||", bin("===", bin("+", X, X), bin("+", bin("+", lit(61_728n), lit(61_728n)), bin("+", lit(61_728n), lit(61_728n)))), costly(100))],
+  });
+  const stand = notShown("123456");
+  const got = await searched(only, [], stand.run, 100);
+  assert.deepEqual([stand.calls.count, got.nonVacuity.method, got.nonVacuity.limitReached], [1, "silicon", true]);
+  assert.equal(got.problem, undefined);
+});
+
+test("a witness of the file that needs more than the limit is named, and the candidates are still tried", async () => {
+  const fn = func(["bigint"], { requires: [bin("||", bin("===", X, lit(0n)), costly(100))] });
+  const got = await searched(fn, [[big(7n)], [big(0n)]], noProgram, 100);
+  assert.equal(got.nonVacuity.method, "candidate");
+  assert.match(got.problem!, /witness file: inputs\[0\] needs more evaluation work than the limit/);
+  // Within the limit nothing is said.
+  assert.equal((await searched(fn, [[big(0n)]], noProgram, 100)).problem, undefined);
 });

@@ -65,6 +65,8 @@ const FOLDERS: Record<string, string[]> = {
   equal: ["expressions/strict-equals"], "not-equal": ["expressions/strict-does-not-equals"],
   declare: ["statements/const", "statements/let"], assign: ["expressions/assignment"],
   block: ["statements/block", "block-scope"], if: ["statements/if"], return: ["statements/return", "block-scope/return-from"],
+  "read-field": ["expressions/property-accessors", "types/reference"], "write-field": ["expressions/assignment"],
+  "allocate-record": ["expressions/object", "types/object"],
 };
 
 export function references(rule: Rule) {
@@ -88,9 +90,14 @@ export function references(rule: Rule) {
       unsupportedNeighbor: neighbor,
     };
   }
+  const adversarial = [at("backend/rule-values.test.ts", "Silicon rejects a wrong rule in the place of each rule")];
+  // A number field has its wrong rule with the other tests of number.
+  if (rule.id === "read-field") {
+    adversarial.push(at("backend/number-values.test.ts", "read-field has the value of its number field, and not that of another"));
+  }
   return {
     differential: [at("backend/rule-values.test.ts", "Silicon proves what Node computes, for every rule")],
-    adversarial: [at("backend/rule-values.test.ts", "Silicon rejects a wrong rule in the place of each rule")],
+    adversarial,
     unsupportedNeighbor: neighbor,
   };
 }
@@ -153,7 +160,7 @@ function evidenceGaps({ cases, files, qualification: { evidence } }: Inputs): st
 /** The entry of one rule, as the rules, the corpus and the recorded runs have it now. */
 export function entryOf(rule: Rule, found: Inputs): Entry {
   const { cases, test262, files: tree, qualification } = found;
-  const folders = (FOLDERS[rule.id] ?? FOLDERS[rule.id.replace(/-number$/, "")]!).map((folder) => `test/language/${folder}`);
+  const folders = (FOLDERS[rule.id] ?? FOLDERS[rule.id.replace(/-(number|record)$/, "")]!).map((folder) => `test/language/${folder}`);
   const uses = cases.filter((one) => one.rules.includes(rule.id));
   const used = new Set(uses.map((one) => one.id));
   const files = test262.files.filter(({ file, cases }) =>

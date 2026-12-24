@@ -16,7 +16,7 @@
       "required": ["ready", "profile", "confinement", "toolTrust", "capabilities", "replay", "tools"],
       "properties": {
         "ready": { "type": "boolean" },
-        "profile": { "const": "m2" },
+        "profile": { "const": "m3" },
         "confinement": {
           "type": "object",
           "additionalProperties": false,
@@ -30,7 +30,7 @@
           }
         },
         "toolTrust": { "const": "pinned_hash" },
-        "capabilities": { "type": "array", "items": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number"] } },
+        "capabilities": { "type": "array", "items": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "heap.record"] } },
         "replay": { "enum": ["available", "unavailable"] },
         "replayReason": {
           "enum": ["not_configured", "program_missing", "wrong_engine", "engine_not_supported", "image_missing", "test_run_failed", "not_confined"]
@@ -95,7 +95,9 @@
       "required": ["ready", "reasonCode"],
       "properties": {
         "ready": { "const": false },
-        "reasonCode": { "enum": ["UNSUPPORTED_PLATFORM", "INVALID_LOCK_FILE", "INVALID_HOST_CONFIG", "INTERNAL_ERROR"] }
+        "reasonCode": {
+          "enum": ["UNSUPPORTED_PLATFORM", "INVALID_LOCK_FILE", "INVALID_HOST_CONFIG", "PROC_NOT_OWN_PID_NAMESPACE", "INTERNAL_ERROR"]
+        }
       }
     },
     "invalidArguments": {

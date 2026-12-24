@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { toFile } from "../../src/evidence/input.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,9 @@ import { openProject } from "../../src/frontend/project.ts";
 import { explained, witnessDigest } from "../../src/evidence/receipt.ts";
 import { loadSchema } from "../../src/json.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
+import type { ReplayRequest, ReplayResult } from "../../src/evidence/container.ts";
+import { replayTarget } from "../../src/evidence/replay.ts";
+import type { Value } from "../../src/values.ts";
 import { differences, reproduce, resultOf, type Difference, type ReproduceOptions } from "../../src/reproduce.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
 
@@ -202,8 +206,13 @@ test("each changed, added or missing file is a difference", async () => {
 });
 
 const IDENTITY = { image: `docker.io/library/node@sha256:${"0".repeat(64)}`, moduleSha256: "0".repeat(64), harnessSha256: "0".repeat(64) };
+// The run of replay that showed a violation: its witness, what it did and what it broke.
+const shown = (replay: TargetResult["replay"]) => replay?.status !== "violation_found" ? [] : [{
+  input: replay.witness, ...replay.concreteOutcome, violates: replay.effect ? "undeclared-access" : replay.clauseId ?? "division-by-zero",
+}];
 // What verify saves beside an execution identity.
-const recordOf = (executionIdentity: unknown) => ({ schemaVersion: 2 as const, executionIdentity, runs: [] });
+const recordOf = (executionIdentity: unknown, replay?: TargetResult["replay"]) =>
+  ({ schemaVersion: 2 as const, executionIdentity, runs: shown(replay) });
 // The repeated run rejects the obligation, and replay ran in only one of the two runs.
 const rejected = (bundle: Bundle, replay: TargetResult["replay"]) => {
   const of = target(bundle);
@@ -213,7 +222,7 @@ const rejected = (bundle: Bundle, replay: TargetResult["replay"]) => {
   of.status = "NOT_PROVED";
   of.reasonCode = "OBLIGATION_REJECTED";
   of.replay = replay;
-  if (replay?.executionIdentity) bundle.files.set("targets/0/replay.json", json(recordOf(replay.executionIdentity)));
+  if (replay?.executionIdentity) bundle.files.set("targets/0/replay.json", json(recordOf(replay.executionIdentity, replay)));
 };
 const violation: TargetResult["replay"] = {
   status: "violation_found", witness: [{ type: "bigint", value: "1" }], clauseId: "ensures[0]",
@@ -512,14 +521,14 @@ test("verify tries the recorded witness first, and saves the recorded preconditi
     return readBundle(out);
   };
   const seven = [{ type: "bigint" as const, value: "7" }];
-  const first = await run([{ witness: seven, precondition: true }], options.out);
+  const first = await run([{ witness: { arguments: seven, objects: [] }, precondition: true }], options.out);
   assert.deepEqual(first.receipt.targets[0]!.nonVacuity, { method: "candidate", status: "witness_found", witness: seven, limitReached: false, witnessDigest: witnessDigest(seven) });
   assert.deepEqual(ran, ["main"]);
   assert.match(first.files.get("targets/0/precondition.vpr")!.toString(), /assert false/);
 
   // One that fails its check is left out.
   for (const [i, witness] of [[{ type: "bigint" as const, value: "1" }], [{ type: "boolean" as const, value: true }], []].entries()) {
-    const other = await run([{ witness }], `${options.out}-${i}`);
+    const other = await run([{ witness: { arguments: witness, objects: [] } }], `${options.out}-${i}`);
     assert.deepEqual(other.receipt.targets[0]!.nonVacuity!.witness, [{ type: "bigint", value: "6" }]);
     assert.equal(other.files.has("targets/0/precondition.vpr"), false);
   }
@@ -590,14 +599,15 @@ test("a recorded witness with another number of values or another type is not pa
     return program.includes("assert false") || !found ? {} : { outcome: "timeout" };
   });
   const value = { type: "bigint" as const, value: "-7" };
-  const cases = [[[value], [value]], [[value, value], undefined], [[], undefined], [[{ type: "boolean" as const, value: true }], undefined]] as const;
+  const input = { arguments: [value], objects: [] };
+  const cases = [[[value], input], [[value, value], undefined], [[], undefined], [[{ type: "boolean" as const, value: true }], undefined]] as const;
   for (const [i, [recorded, expected]] of cases.entries()) {
     let passed: unknown = "replay did not run";
     const replay: VerifyOptions["replay"] = async (given) => {
       passed = given.recorded;
       return { replay: { status: "no_violation_found" } };
     };
-    await verify({ ...options, out: `${options.out}-${i}`, runner: rejecting, replay, recorded: [{ replayWitness: [...recorded] }] });
+    await verify({ ...options, out: `${options.out}-${i}`, runner: rejecting, replay, recorded: [{ replayWitness: { arguments: [...recorded], objects: [] } }] });
     assert.deepEqual(passed, expected, JSON.stringify(recorded));
   }
 });
@@ -660,7 +670,7 @@ test("the temporary folder may be behind a link", { timeout: 600_000 }, async ()
   assert.deepEqual(readdirSync(at("work")), []);
 });
 
-test("a recorded witness longer than an input may be is not tried", { timeout: 600_000 }, async () => {
+test("a receipt with a witness longer than an input may be is corrupt evidence", { timeout: 600_000 }, async () => {
   const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
   await verify(options);
   const { lockPath, host, workDir, configPath, out } = options;
@@ -673,7 +683,8 @@ test("a recorded witness longer than an input may be is not tried", { timeout: 6
     return (await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() })).output;
   };
   assert.deepEqual(await run(128 * 1024 - 100), { result: "match", differences: [] });
-  assert.deepEqual(await run(128 * 1024 - 99), { result: "mismatch", differences: [{ target: 0, item: "receipt" }] });
+  assert.deepEqual(await run(128 * 1024 - 99),
+    { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }] });
   assert.deepEqual(readdirSync(at("work")), []);
 });
 
@@ -840,13 +851,13 @@ test("a repeat that gives no receipt, or a failed run, is a failure", { timeout:
 test("the recorded replay witness is tried in the repeat", { timeout: 600_000 }, async () => {
   const value = (of: string) => [{ type: "bigint" as const, value: of }];
   // Finds the violation at the recorded witness, or else at `first`.
-  const replay = (first: string): ReproduceOptions["replay"] => async ({ recorded }) => ({
-    replay: {
-      status: "violation_found", witness: recorded ?? value(first), clauseId: "ensures[0]",
+  const replay = (first: string): ReproduceOptions["replay"] => async ({ recorded }) => {
+    const found: TargetResult["replay"] = {
+      status: "violation_found", witness: recorded ? toFile(recorded) : value(first), clauseId: "ensures[0]",
       concreteOutcome: { returned: { type: "bigint", value: "0" } }, executionIdentity: IDENTITY,
-    },
-    record: recordOf(IDENTITY) as never,
-  });
+    };
+    return { replay: found, record: recordOf(IDENTITY, found) as never };
+  };
   const rejecting = standIn((program) => (/^method /m.test(program) && !program.includes("assert false") ? { outcome: "timeout" } : {}));
   const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result > x"])]);
   await verify({ ...options, runner: rejecting, replay: replay("5") });
@@ -1261,4 +1272,191 @@ test("a project below a folder with a line feed in its name repeats", { timeout:
   const { lockPath, host, workDir, configPath, out } = options;
   const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
   assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+});
+
+// A receipt of an older profile stays readable byte for byte: otherwise reproduce would call the bundle
+// corrupt before it compares the tools. `undecided` has exit code 3 (§9 of the spec).
+test("a stored m2 bundle gives the toolchain difference and nothing else", async () => {
+  const { options } = setup({ "tsconfig.json": "{}" }, []);
+  for (const name of ["proved", "violation"]) {
+    const bundle = fileURLToPath(new URL(`fixtures/m2-bundles/${name}`, import.meta.url));
+    await readBundle(bundle);
+    const { output, exitCode } = await reproduce({ ...options, bundle });
+    assert.deepEqual([output, exitCode], [{ result: "undecided", differences: [item(null, "toolchain")] }, 3], name);
+  }
+});
+
+test("a changed effect of a claim and a removed assumption are differences", async () => {
+  const effect = (bundle: Bundle) => {
+    target(bundle).claim!.effects.push({ id: "effects[0]", root: "x", field: "value", mode: "read" });
+  };
+  assert.deepEqual(await found(effect), [item(0, "receipt")]);
+  assert.deepEqual(await found((bundle) => { target(bundle).claim!.assumptions.pop(); }), [item(0, "receipt")]);
+});
+
+test("an input of replay.json is found again however its keys are ordered", async () => {
+  const run = (input: object, returned: string) => ({ input, returned: { type: "bigint", value: returned }, violates: null });
+  const fields = { value: { type: "bigint", value: "1" }, open: { type: "boolean", value: true } };
+  const reordered = { open: fields.open, value: fields.value };
+  const of = (given: typeof fields, returned: string) => (bundle: Bundle) => {
+    replayed(NONE, replayFile([run({ arguments: [{ type: "record", ref: "o0" }], objects: [{ id: "o0", fields: given }] }, returned)]))(bundle);
+    target(bundle).claim!.inputDomain = [{ name: "x", type: "record", fields: [{ name: "value", type: "bigint" }, { name: "open", type: "boolean" }] }];
+  };
+  assert.deepEqual(await found(of(fields, "1"), of(reordered, "1")), []);
+  assert.deepEqual(await found(of(fields, "1"), of(reordered, "2")), [item(0, "receipt")]);
+});
+
+test("a recorded undeclared access must be found again: the same operation, object and field", async () => {
+  const write = { operation: "write" as const, object: "o0", field: "value" };
+  const accessed = (effect: typeof write | { operation: "read"; object: string; field: string }) => (bundle: Bundle) => {
+    rejected(bundle, { ...violation!, clauseId: null, effect });
+    target(bundle).status = "VIOLATION";
+    target(bundle).reasonCode = "EFFECT_VIOLATED";
+  };
+  assert.deepEqual(await found(accessed(write), accessed({ ...write })), []);
+  for (const other of [{ ...write, operation: "read" as const }, { ...write, object: "o1" }, { ...write, field: "open" }]) {
+    assert.deepEqual(await found(accessed(write), accessed(other)), [item(0, "receipt")], JSON.stringify(other));
+  }
+});
+
+test("each input of the recorded replay.json fits the parameters of the claim", async () => {
+  const record = { arguments: [{ type: "record", ref: "o0" }], objects: [{ id: "o0", fields: { value: { type: "bigint", value: "1" } } }] };
+  for (const given of [record, [{ type: "boolean", value: true }], [...input("1"), ...input("2")]]) {
+    const extra = { input: given, returned: { type: "bigint", value: "1" }, violates: null };
+    const items = await found(replayed(NONE, replayFile([ran("1"), extra])), replayed(NONE, replayFile([ran("1")])));
+    assert.deepEqual(items, [item(0, "bundle")], JSON.stringify(given));
+  }
+  // A foreign object for a record parameter, in a run that claims a violation.
+  const of = (runs: object[]) => (bundle: Bundle) => {
+    replayed(NONE, replayFile(runs))(bundle);
+    target(bundle).claim!.inputDomain = [{ name: "x", type: "record", fields: [{ name: "value", type: "bigint" }] }];
+  };
+  const good = { input: record, returned: { type: "bigint", value: "1" }, violates: null };
+  const foreign = {
+    ...good, agree: false, violates: "undeclared-access",
+    input: { ...record, objects: [...record.objects, { id: "o1", fields: {} }] },
+  };
+  assert.deepEqual(await found(of([good]), of([good])), []);
+  assert.deepEqual(await found(of([good, foreign]), of([good])), [item(0, "bundle")]);
+});
+
+test("a recorded violation has the run of its witness in replay.json", async () => {
+  const violated = (runs: object[], replay = violation) => (bundle: Bundle) => {
+    replayed(replay, replayFile(runs))(bundle);
+    target(bundle).status = "VIOLATION";
+    target(bundle).reasonCode = "POSTCONDITION_VIOLATED";
+  };
+  const own = shown(violation)[0]!;
+  const same = (runs: object[]) => found(violated(runs), violated([own]));
+  assert.deepEqual(await same([ran("2"), own]), []);
+  for (const run of [
+    undefined, { ...own, violates: null }, { ...own, violates: "ensures[1]" }, { ...own, input: input("2") },
+    { ...own, returned: { type: "bigint", value: "2" } },
+  ]) {
+    // With the same input and another result, the runs differ too.
+    assert.deepEqual((await same(run ? [run] : []))[0], item(0, "bundle"), JSON.stringify(run));
+  }
+  // The heap and the accesses of a record target are part of what the run did.
+  const value = { type: "bigint" as const, value: "1" };
+  const witness = { arguments: [{ type: "record" as const, ref: "o0" }], objects: [{ id: "o0", fields: { value } }] };
+  const write = { operation: "write" as const, object: "o0", field: "value" };
+  const undeclared: TargetResult["replay"] = {
+    status: "violation_found", witness, clauseId: null, effect: write, executionIdentity: IDENTITY,
+    concreteOutcome: { returned: value, heap: witness.objects, accesses: [write] },
+  };
+  const threw: TargetResult["replay"] = {
+    status: "violation_found", witness, clauseId: null, executionIdentity: IDENTITY,
+    concreteOutcome: { threw: { name: "RangeError", message: "Division by zero" } },
+  };
+  for (const replay of [undeclared, threw]) {
+    const of = (runs: object[]) => (bundle: Bundle) => {
+      violated(runs, replay)(bundle);
+      target(bundle).claim!.inputDomain = [{ name: "x", type: "record", fields: [{ name: "value", type: "bigint" }] }];
+    };
+    // As replay writes it: a run of an input with objects also has them beside a thrown error.
+    const run = { heap: witness.objects, accesses: [write], agree: true, ...shown(replay)[0]! };
+    assert.deepEqual(await found(of([run]), of([run])), []);
+    assert.deepEqual(await found(of([]), of([run])), [item(0, "bundle")]);
+    if (replay === undeclared) {
+      assert.deepEqual(await found(of([{ ...run, accesses: [] }]), of([run])), [item(0, "bundle"), item(0, "receipt")]);
+    }
+  }
+});
+
+test("no run of the recorded replay.json breaks anything that the receipt does not report", async () => {
+  const broke = (value: string, violates: string) => ({ ...ran(value), violates });
+  for (const replay of [NONE, { status: "failed" } as const]) {
+    const same = (runs: object[]) => found(replayed(replay, replayFile(runs)), replayed(replay, replayFile([ran("1")])));
+    // An input that only the recorded run has and that broke nothing is allowed.
+    assert.deepEqual(await same([ran("1"), ran("2")]), []);
+    for (const violates of ["ensures[0]", "division-by-zero", "undeclared-access"]) {
+      assert.deepEqual(await same([ran("1"), broke("2", violates)]), [item(0, "bundle")], `${replay.status} ${violates}`);
+    }
+  }
+  // The witness of a violation is the first input that broke something, as replay takes it.
+  const violated = (runs: object[]) => (bundle: Bundle) => {
+    replayed(violation, replayFile(runs))(bundle);
+    target(bundle).status = "VIOLATION";
+    target(bundle).reasonCode = "POSTCONDITION_VIOLATED";
+  };
+  const own = shown(violation)[0]!;
+  const same = (runs: object[]) => found(violated(runs), violated([own]));
+  assert.deepEqual(await same([ran("2"), own, broke("3", "ensures[0]")]), []);
+  for (const violates of ["ensures[0]", "undeclared-access"]) {
+    assert.deepEqual(await same([broke("2", violates), own]), [item(0, "bundle")], violates);
+  }
+});
+
+// reproduce tries the recorded witness before the witness file, so it does not come to the input that verify
+// left untried.
+test("a bundle whose verify left an input of the witness file untried is a match", { timeout: 600_000 }, async () => {
+  const costly = Array<string>(400).fill(`${Array<string>(30).fill("x").join(" * ")} > 0n`);
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [{ ...contract("abs", ["result === x"]), requires: costly }]);
+  const inputs = ["9".repeat(9999), "1"].map((value) => [{ type: "bigint", value }]);
+  writeFileSync(at("app/witnesses.json"), JSON.stringify({ schemaVersion: 1, targets: [{ file: "src/abs.ts", symbol: "abs", inputs }] }));
+  const { output } = await verify({ ...options, witnesses: at("app/witnesses.json") });
+  assert.equal(output.status, "PROVED", JSON.stringify(output));
+  const receipt = JSON.parse(readFileSync(join(options.out, "receipt.json"), "utf8"));
+  assert.match(receipt.targets[0].diagnostics[0].message, /inputs\[0\] needs more evaluation work/);
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+});
+
+// Each result judged by itself: what verify says about one, reproduce says too, although it judges the recorded
+// witness first. The clauses here are past the limit of work for one result.
+test("a bundle whose results are past the limit of work is matched by the repeated run", { timeout: 600_000 }, async () => {
+  // A clause has at most 10,000 units, so a product of two is written without its brackets.
+  const tree = (count: number): string => {
+    const product = count === 1 ? "x" : `${tree(count >> 1)}*${tree(count - (count >> 1))}`;
+    return count > 2 ? `(${product})` : product;
+  };
+  const sum = (count: number): string => (count === 1 ? tree(30) : `(${sum(count >> 1)}+${sum(count - (count >> 1))})`);
+  const heavy = [`${sum(60)} !== 5n`];
+  const source = "export function f(a: { v: bigint }, x: bigint, p: boolean): bigint {\n  if (p) {\n    a.v = 5n;\n    return 7n;\n  }\n  return x;\n}\n";
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": source }, [{
+    file: "src/abs.ts", symbol: "f", requires: [], ensures: [...heavy, "result !== 7n"],
+    effects: [{ root: "a", field: "v", mode: "read" }], invariants: [],
+  }]);
+  const objects = [{ id: "o0", fields: { v: { type: "bigint" as const, value: "1" } } }];
+  const inputs = [false, true].map((p) => ({
+    arguments: [{ type: "record", ref: "o0" }, { type: "bigint", value: "9".repeat(9900) }, { type: "boolean", value: p }], objects,
+  }));
+  writeFileSync(at("app/witnesses.json"), JSON.stringify({ schemaVersion: 1, targets: [{ file: "src/abs.ts", symbol: "f", inputs }] }));
+  // Stands for the container: what the function above does.
+  const run = async ({ inputs }: ReplayRequest): Promise<ReplayResult> => ({
+    identity: IDENTITY, started: true, failure: null,
+    outcomes: (inputs as { arguments: Value[]; objects: typeof objects }[]).map(({ arguments: [, x, p], objects }): ReplayResult["outcomes"][number] =>
+      (p!.value
+        ? { returned: { type: "bigint", value: "7" }, heap: [{ id: "o0", fields: { v: { type: "bigint" as const, value: "5" } } }], accesses: [{ operation: "write", object: "o0", field: "v" }], agree: true }
+        : { returned: x as Value, heap: objects, accesses: [], agree: true })),
+  });
+  const replay: VerifyOptions["replay"] = ({ broken: _, ...wanted }) => replayTarget({ ...wanted, run });
+  const timeout = standIn((program) => (program.includes("assert false") ? {} : { outcome: "timeout" }));
+  await verify({ ...options, witnesses: at("app/witnesses.json"), runner: timeout, replay });
+  const [target] = (await readBundle(options.out)).receipt.targets;
+  assert.deepEqual([target!.replay?.status, target!.reasonCode], ["violation_found", "EFFECT_VIOLATED"]);
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeated = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: timeout, replay });
+  assert.deepEqual(repeated.output, { result: "match", differences: [] });
 });

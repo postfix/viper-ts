@@ -132,3 +132,18 @@ test("stableStringify sorts keys at every depth and writes no spaces", () => {
   assert.equal(stableStringify(JSON.parse('{"__proto__":1}')), '{"__proto__":1}');
   assert.equal(stableStringify([undefined, "\n"]), '[null,"\\n"]');
 });
+
+// A signal is handled from the event loop, and reading a file of a bundle can take seconds.
+test("parseProjectJson lets the event loop turn while it looks for duplicate keys and before the check", async () => {
+  const bytes = Buffer.from(`{${Array.from({ length: 250_000 }, (_, i) => `"k${i}":0`).join(",")}}`);
+  // The first call loads the scanner.
+  await parseProjectJson(Buffer.from("{}"), { maxBytes: 2, validate: () => null });
+  let turns = 0;
+  let next: NodeJS.Immediate;
+  const count = () => { turns++; next = setImmediate(count); };
+  next = setImmediate(count);
+  let before = 0;
+  await parseProjectJson(bytes, { maxBytes: bytes.length, validate: () => { before = turns; return null; } });
+  clearImmediate(next);
+  assert.ok(before >= 3, `${before} turns`);
+});

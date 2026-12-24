@@ -7,11 +7,11 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { BundleError, MAX_FILE_BYTES, readBundle, type Bundle } from "./evidence/bundle.ts";
-import { isTooLarge } from "./evidence/witness.ts";
+import { checkInput, fromFile, type FileInput } from "./evidence/input.ts";
 import type { replayTarget } from "./evidence/replay.ts";
-import type { Backend, Diagnostic, ReasonCode, TargetResult, Toolchain, Value } from "./evidence/receipt.ts";
+import { isSearchNote, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
 import { statusOf } from "./decision.ts";
-import { loadSchema, parseProjectJson, type ParseOptions } from "./json.ts";
+import { loadSchema, parseProjectJson, stableStringify, type ParseOptions } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
 import { removeFolderOrName } from "./terminal.ts";
 import {
@@ -121,7 +121,8 @@ const sameResult = (a: Buffer, b: Buffer) => {
     first.outcome === second.outcome && isDeepStrictEqual(first.checkedMembers, second.checkedMembers);
 };
 
-interface ReplayFile { executionIdentity: unknown; runs: { input: unknown; noResult?: true }[] }
+interface ReplayFileRun { input: FileInput; noResult?: true; violates: string | null; [outcome: string]: unknown }
+interface ReplayFile { executionIdentity: unknown; runs: ReplayFileRun[] }
 
 const readReplay = (bytes: Buffer | undefined) => readStrict<ReplayFile>(bytes, checkReplay);
 
@@ -130,11 +131,26 @@ const readReplay = (bytes: Buffer | undefined) => readStrict<ReplayFile>(bytes, 
 async function sameRuns(a: Buffer, b: Buffer): Promise<boolean> {
   const [first, second] = [await readReplay(a), await readReplay(b)];
   if (!first || !second || !isDeepStrictEqual(first.executionIdentity, second.executionIdentity)) return false;
-  const runs = new Map(second.runs.map((run) => [JSON.stringify(run.input), run]));
+  // By the canonical JSON: in another order of its keys, an input would count as one that only one run has.
+  const runs = new Map(second.runs.map((run) => [stableStringify(run.input), run]));
   return first.runs.every((run) => {
-    const other = runs.get(JSON.stringify(run.input));
+    const other = runs.get(stableStringify(run.input));
     return other === undefined || run.noResult || other.noResult || isDeepStrictEqual(run, other);
   });
+}
+
+// Whether the runs of a replay.json can be those of its target: each input fits the parameters. Replay takes
+// the first run that broke something as the violation, so that run is the one of the receipt's witness, with
+// what it did and what it broke, and without a violation no run broke anything.
+function runsFit(runs: ReplayFileRun[], { claim, replay }: TargetResult): boolean {
+  if (!claim || !runs.every(({ input }) => checkInput(fromFile(input), claim.inputDomain) === null)) return false;
+  const first = runs.find((run) => run.violates !== null);
+  if (replay?.status !== "violation_found") return first === undefined;
+  const { witness, concreteOutcome, clauseId, effect } = replay;
+  const violates = effect ? "undeclared-access" : (clauseId ?? "division-by-zero");
+  const own = stableStringify(witness);
+  return first !== undefined && first.violates === violates && stableStringify(first.input) === own &&
+    Object.entries(concreteOutcome!).every(([name, value]) => isDeepStrictEqual(first[name], value));
 }
 
 // The files of one target, against each other and against the repeated run's receipt.
@@ -162,6 +178,7 @@ async function compareTarget(index: number, recorded: Bundle, repeated: Bundle):
   const saved = await readReplay(old("replay.json"));
   // A file without the schema's form is not the same as no file.
   differ("bundle", (saved === undefined) !== (old("replay.json") === undefined) || !isDeepStrictEqual(identity, saved?.executionIdentity));
+  differ("bundle", saved !== undefined && !runsFit(saved.runs, a));
   differ("receipt", identity !== undefined && b.replay?.executionIdentity !== undefined &&
     !isDeepStrictEqual(identity, b.replay.executionIdentity));
   differ("replay", replay && !limit);
@@ -190,7 +207,8 @@ async function compareTarget(index: number, recorded: Bundle, repeated: Bundle):
   differ("obligations", !isDeepStrictEqual(a.obligations, b.obligations) || !same(old("obligations.json"), now("obligations.json")));
 
   // The text of a replay problem is a diagnostic without a position.
-  const messages = ({ diagnostics }: TargetResult) => spans(diagnostics).filter((span) => !replay || span !== null);
+  const messages = ({ diagnostics }: TargetResult) =>
+    spans(diagnostics.filter((one) => !(known && isSearchNote(one)))).filter((span) => !replay || span !== null);
   differ("receipt", !isDeepStrictEqual(messages(a), messages(b)) || !isDeepStrictEqual(backendOf(a.backend, ranOut), backendOf(b.backend, ranOut)));
 
   differ("receipt", !known && !isDeepStrictEqual(a.nonVacuity, b.nonVacuity));
@@ -306,12 +324,9 @@ async function installedToolchain(lock: LockFile, options: ReproduceOptions): Pr
   }
 }
 
-// Design limit "Text of one input". A longer one was never recorded, and no number of it is read.
-const short = (input: Value[] | undefined) => (input && !isTooLarge(input) ? input : undefined);
-
 function recordedOf({ nonVacuity, replay }: TargetResult, index: number, bundle: Bundle): Recorded {
-  const witness = nonVacuity?.status === "witness_found" ? short(nonVacuity.witness) : undefined;
-  const replayWitness = short(replay?.witness);
+  const witness = nonVacuity?.status === "witness_found" ? fromFile(nonVacuity.witness!) : undefined;
+  const replayWitness = replay?.witness && fromFile(replay.witness);
   return {
     ...(witness && { witness }),
     ...(replayWitness && { replayWitness }),
