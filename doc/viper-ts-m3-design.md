@@ -471,7 +471,16 @@ Objects that the function creates are not in the input, so they are never noted.
 
 `checkTargets` in `bundle.ts` compares `claim.effects` with `contracts.json`, as it does for the clauses.
 
-**Sizes of a receipt.** A receipt can come from another person, be 160 MiB long, and is checked without a turn of the event loop, so Ctrl-C does not stop the check. It works between the parts of reading a file, which are `JSON.parse`, the search for duplicate keys, which also gives a turn after each 100,000 keys, and the check. Reading a 40 MiB receipt with an `absent` of 3.5 million keys, which the schema refuses for their number, took about 6 seconds in one trial, 2.5 of them in `JSON.parse`. Each check of `validateReceipt` therefore takes time about linear in the receipt: it makes a set or a map of one list before it walks another one, and `checkInput` refuses an object with fewer fields than its parameter declares before it walks them. A record of `inputDomain` also has each field name once, and `inputDomain` has at most 256 record parameters with at most 4,096 fields together. As a second barrier the schema limits these lists. No limit is below what `verify` can write:
+**Sizes of a receipt.** A receipt, like every file of a bundle, can come from another person. What reading it costs grows with its values more than with its bytes: 100 MiB of `{},` in one list made `reproduce` end for want of memory. So before a JSON file is parsed, its `{`, `[`, `,` and `:` outside strings are counted (the values below), and the different names of its keys. The source files of a bundle are not parsed and do not count.
+
+| Limit of a bundle | Value | Why `verify` stays within it |
+|---|---|---|
+| Values of `receipt.json` | 8,000,000 | A target is admitted by an estimate that is never below what it gets, and the targets of a run have 6,000,000 together. A target that ends has at most 101 diagnostics. Beside the targets are at most 303 diagnostics and 100,000 source files with their digests, which have less than 1,500,000 |
+| Values of one other JSON file | 16,000,000 | `fit.ts` cuts a larger one |
+| Values of all JSON files | 80,000,000 | `fit.ts` cuts results and replay records until the other files have 72,000,000. What cannot be cut has less than 25,000,000: the obligations (less than in the receipt), the contract and witness files (1 MiB each), `links.json`, and 200 results cut to 64 KiB |
+| Different key names of each file, added up | 3,000,000 | The names of fields are at most 4,096 for a target and a file, and `receipt.json` has less than 1,000,000 names. `fit.ts` cuts the counterexamples of failed proofs that bring the others over 2,000,000 |
+
+A writer counts the same way and refuses a bundle over a limit, and the reader ends with `CORRUPT_EVIDENCE` before it parses the file. The check of `validateReceipt` and `JSON.parse` run without a turn of the event loop, so Ctrl-C waits for them. In trials with 4 GiB of memory, forged bundles under these limits and over them, of up to 450 MiB, were answered in at most 16 seconds, with at most 3 seconds without a turn for `receipt.json` and 4 for another file, and at most 2.1 GiB of memory. Each check of `validateReceipt` therefore takes time about linear in the receipt: it makes a set or a map of one list before it walks another one, and `checkInput` refuses an object with fewer fields than its parameter declares before it walks them. A record of `inputDomain` also has each field name once, and `inputDomain` has at most 256 record parameters with at most 4,096 fields together. As a second barrier the schema limits these lists. No limit is below what `verify` can write:
 
 | List | `maxItems` | Derived from |
 |---|---|---|
@@ -574,6 +583,7 @@ Parameters, fields, effects and accesses multiply each other in the checks, the 
 | Text of the Viper program of one target | 64 MiB, the limit of one file of a bundle, which holds it. The runner has no limit of its own. | Before each part is added to the text |
 | Text of the Viper programs of one run | 256 MiB, half of all files of a bundle. They stay in memory until the bundle is written. | Before a program is kept |
 | Bytes of one target in `receipt.json`, as estimated before its proof | 16 MiB | Before the first proof of the target |
+| Values of all targets in `receipt.json`, as estimated | 6,000,000 together. A receipt has about 20 bytes to a value or more, so the bytes are reached first | Before the first proof of a target |
 | Bytes of all targets in `receipt.json`, without the long values of their results | 80 MiB together, of which the last 8 MiB are for targets of at most 1 MiB; the file may have 160 MiB | Before the first proof of a target |
 | Clauses (`requires` and `ensures`) | 1,000 for a target, 10,000 for a run, the targets with the fewest taken first | Before any clause is parsed |
 
@@ -603,7 +613,7 @@ Every part of the bundle and of the output of `verify`, with who decides how lon
 | `nonVacuity.witness`, `replay.witness`, `replay.concreteOutcome` | Contract, witness file, proofs, function | 512 KiB | 50 MiB beside the 80 | `verify.test.ts`: a returned value counts; `bundle.test.ts`: a receipt over 64 MiB |
 | `targets[].nonVacuity` and `replay`, the other fields, and `absent` | Fixed texts | In the 16 MiB | In the 80 MiB | `receipt.test.ts` |
 | `diagnostics` of the run | The compiler, paths of the project | | 303 entries, 1 MiB | `verify.test.ts`: the diagnostics of one target have a limit |
-| `inputs.dependencyDigests`, `artifacts` | The number and names of the source files | 9 files | 100,000 files, paths of 4,096 bytes; `receipt.json` 160 MiB | `bundle.test.ts`: paths |
+| `inputs.dependencyDigests`, `artifacts` | The number and names of the source files | 8 files | 100,000 files, paths of 4,096 bytes; `receipt.json` 160 MiB | `bundle.test.ts`: paths |
 | `inputs`, `options`, `toolchain`, `confinement`, the run's `absent` | Host and lock file | | Some KiB | `receipt.test.ts` |
 | Output on standard output | Contract file, and the diagnostics of the run | | 100 targets and the run's diagnostics | `verify.test.ts`: a very long name |
 | `contracts.json`, `witnesses.json` | The user | | 1 MiB each | `verify.test.ts`: a contract file that breaks its size |
@@ -616,7 +626,7 @@ Every part of the bundle and of the output of `verify`, with who decides how lon
 | `replay.json` | The inputs (8 MiB of text) and what the function printed (16 MiB) | 64 MiB | The run of a violation, or none, when the total is over | `verify.test.ts`, `reproduce.test.ts`: a replay record |
 | All files | | | 512 MiB | `bundle.test.ts`: a total over the limit |
 
-When the files together would be over 512 MiB, `src/evidence/fit.ts` makes them smaller in the order of the last column but one: replay records, then logs, then results. It changes no status or reason, and a line of each changed target says what was left out. A replay without a violation whose runs are left out is `failed`. `reproduce` compares such a line with nothing, and takes the replay as one that did not finish.
+When the files together would be over 512 MiB, or a limit on the values or key names of the JSON files ("Sizes of a receipt"), `src/evidence/fit.ts` makes them smaller in the order of the last column but one: replay records, then logs, then results. It changes no status or reason, and a line of each changed target says what was left out. A cut `replay.json` or result also has `"cut": true`, which older readers refuse as an unknown field and older files do not have. A log has a line in the place of its middle, and so does a result that is not whole JSON, which stays unreadable. A replay without a violation whose runs are left out is `failed`. `reproduce` compares such a line with nothing, and takes the replay as one that did not finish.
 
 A run has no receipt only in these cases:
 
@@ -624,6 +634,8 @@ A run has no receipt only in these cases:
 *   The files are over 512 MiB also after all that can be left out: programs of 256 MiB, 64 MiB of source, a full receipt and the runs of many violations with values of 128 KiB together. `EVIDENCE_WRITE_FAILED`.
 *   The bundle cannot be written: `--out` exists, the disk is full, or the run is interrupted.
 *   `verify` is ended for want of memory, for example by a source file of many megabytes (`doc/support.md`).
+*   The command line is not understood: `INVALID_ARGUMENTS`.
+*   An error that nothing else handles: the last handler of `src/cli.ts` prints `TOOL_ERROR` / `INTERNAL_ERROR`.
 
 ## Known limits
 
