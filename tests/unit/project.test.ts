@@ -1694,6 +1694,13 @@ test("a refused option has no span where the place is not certain", LIMIT, async
     ["a number in a base", { "tsconfig.json": '{"extends":"./b.json"}', "b.json": '{"a":1e20,"compilerOptions":{"strict":false}}' }],
     // The compiler reads a backslash as a slash. A file can have the name with the backslash.
     ["a backslash", { "tsconfig.json": '{"extends":"./x\\\\b.json"}', "x/b.json": off, "x\\b.json": off }],
+    // The compiler takes the options from an object inside an array, and from a file that it reads as JSON
+    // whatever its name is.
+    ["a base that is an array", { "tsconfig.json": '{"extends":["./b.json","./c.json"]}', "b.json": off, "c.json": `[${off}]` }],
+    ["a base in an array that extends", {
+      "tsconfig.json": '{"extends":["./b.json","./c.json"]}', "b.json": off, "c.json": '[{"extends":"./d.json"}]', "d.json": off,
+    }],
+    ["a base that is not named .json", { "tsconfig.json": '{"extends":["./b.json","./c.ts"],"files":["a.ts"]}', "b.json": off, "c.ts": off }],
   ];
   for (const [name, files] of cases) {
     const p = folder(t, { ...OK, ...files });

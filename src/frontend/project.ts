@@ -162,6 +162,10 @@ async function optionSpan(
     try {
       const source = lease.sourceFile;
       const root = (source.statements[0] as ExpressionStatement | undefined)?.expression;
+      // The compiler reads every such file as JSON, whatever its name is, and takes the options also from an
+      // object inside an array. In anything but one object, the search does not find what counts.
+      const { length } = source.statements;
+      if (length > 1 || (length === 1 && root?.kind !== SyntaxKind.ObjectLiteralExpression)) return null;
       // The compiler joins the options of an object that is written twice.
       const keys = root?.kind === SyntaxKind.ObjectLiteralExpression
         ? (root as ObjectLiteralExpression).properties.map((one) => ((one as PropertyAssignment).name as StringLiteral).text)
