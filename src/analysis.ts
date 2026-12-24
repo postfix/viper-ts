@@ -6,18 +6,20 @@ import { runRunner } from "./backend/runner.ts";
 import { decide, readMainProof, statusOf, type Decision, type ProgramRun } from "./decision.ts";
 import {
   assumptionsOf, obligationsFile,
-  type Claim, type Diagnostic, type ReasonCode, type Replay, type SourcePosition, type TargetResult, type Value,
+  type Claim, type Diagnostic, type ReasonCode, type Replay, type SourcePosition, type TargetResult,
 } from "./evidence/receipt.ts";
 import { replayTarget } from "./evidence/replay.ts";
+import type { Input } from "./evidence/input.ts";
 import { checkWitnesses, findInput, readWitnesses } from "./evidence/witness.ts";
 import { capabilitiesOf, capabilityOf, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
 import { checkClauses, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
+import { checkEffects } from "./frontend/effects.ts";
 import { checkFunction } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
-import { emitPrecondition, emitProgram, viperName, type Program } from "./silver/emit.ts";
+import { emitPrecondition, emitProgram, modelParameters, type Program } from "./silver/emit.ts";
 import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
 import { bareTarget, json, projectRootOf, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
@@ -66,7 +68,7 @@ export async function analyse(
     targets.push(bareTarget(file, symbol));
   }
 
-  let witnesses: Value[][][] = contracts.map(() => []);
+  let witnesses: Input[][] = contracts.map(() => []);
   if (options.witnesses !== undefined) {
     const bytes = readInput(options.witnesses, root, "INVALID_WITNESS_FILE");
     files.set("witnesses.json", bytes);
@@ -116,7 +118,7 @@ interface TargetRun {
   contract: TargetContract;
   // What the receipt holds of the target if it does not finish.
   entry: TargetResult;
-  userInputs: Value[][];
+  userInputs: Input[];
   container: Container;
   parse: () => Promise<Map<Clause, ParsedClause>>;
   // The program that reads the clauses. The replay parses with the same one.
@@ -165,6 +167,10 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     return rejected(target, check.reasonCode, check.rejections.map(({ message, range }) =>
       ({ message, span: range && project.snapshot.position(path, range.start, range.end) })));
   }
+  const effects = checkEffects(contract, check.parameters, check.records);
+  if (effects.length > 0) {
+    return rejected(target, "INVALID_CONTRACT", effects.map(({ span, message }) => ({ message, span })));
+  }
   const parsed = await parse();
   const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType! }, parsed);
   if (clauseCheck.rejections.length > 0) {
@@ -191,7 +197,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   }
   const problem = checkWitnesses(userInputs, check.parameters);
   if (problem !== null) return rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]);
-  const signature = { parameters: check.parameters, returnType: check.returnType! };
+  const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
   const ir = await project.analyze(() => lowerFunction(found, contract, signature, parsed));
   const program = emitProgram(ir);
   const method = program.members.at(-1)!;
@@ -227,17 +233,17 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     return { run, members };
   };
 
-  const viperNames = ir.parameters.map(viperName);
+  const model = modelParameters(ir);
   const precondition = emitPrecondition(ir);
   const recorded = options.recorded?.[index];
   // A recorded value that no longer fits the parameters is left out.
-  const usable = (input?: Value[]) => (input && checkWitnesses([input], check.parameters) === null ? input : undefined);
+  const usable = (input?: Input) => (input && checkWitnesses([input], check.parameters) === null ? input : undefined);
   const known = usable(recorded?.witness);
   if (recorded?.precondition) save("precondition.vpr", Buffer.from(precondition.text));
-  const search = await findInput(ir, known ? [known, ...userInputs] : userInputs, viperNames, () =>
+  const search = await findInput(ir, known ? [known, ...userInputs] : userInputs, model, () =>
     prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", precondition));
   // The receipt needs a witness file for "user", and this input need not come from one.
-  if (known && search.nonVacuity.witness === known) search.nonVacuity.method = "candidate";
+  if (known && search.input === known) search.nonVacuity.method = "candidate";
   const replayWitness = usable(recorded?.replayWitness);
   const facts = {
     method,
@@ -269,8 +275,8 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
       fn: ir,
       target: found,
       counterexamples: proof.counterexamples,
-      viperNames,
-      witness: search.nonVacuity.witness,
+      model,
+      witness: search.input,
       userInputs,
       ...(replayWitness && { recorded: replayWitness }),
       folder: replayFolder,

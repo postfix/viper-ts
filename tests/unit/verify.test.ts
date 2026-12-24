@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { readBundle } from "../../src/evidence/bundle.ts";
 import { assumptionsOf, explained, obligationsFile, validateReceipt, type Diagnostic } from "../../src/evidence/receipt.ts";
+import { openCapabilities } from "../../src/frontend/capabilities.ts";
 import { parseClauses } from "../../src/frontend/contracts.ts";
 import { SourceSnapshot } from "../../src/frontend/snapshot.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -389,7 +390,7 @@ export function fall(x: bigint): bigint { if (true) { return x; } }
     [{ symbol: "text" }, "UNSUPPORTED", "UNSUPPORTED_TYPE"],
     [{ symbol: "fall", ensures: ["nothing"] }, "UNSUPPORTED", "MISSING_RETURN"],
     [{ ensures: ["result >= zz", "result + 1n"] }, "INPUT_ERROR", "INVALID_CONTRACT"],
-    [{ effects: [{ root: "x", field: "v", mode: "read" }] }, "UNSUPPORTED", "UNSUPPORTED_SYNTAX"],
+    [{ effects: [{ root: "x", field: "v", mode: "read" }] }, "INPUT_ERROR", "INVALID_CONTRACT"],
   ];
   // One contract file cannot list a function twice.
   const s = setup(t, { files: { "src/abs.ts": source, "src/b.ts": ABS, "src/c.ts": ABS } });
@@ -1052,4 +1053,30 @@ test("a missing image leaves replay unavailable and the target NOT_PROVED", LIMI
   const { output, receipt } = await run({ ...s.options, runner: refusing });
   assert.deepEqual([output.status, output.reasonCode], ["NOT_PROVED", "OBLIGATION_REJECTED"]);
   assert.equal(receipt!.targets[0]!.replay!.status, "unavailable");
+});
+
+test("a target with a record ends before lowering: its contract is checked, then the closed gate", LIMIT, async (t) => {
+  const interfaces = "interface Cell { value: bigint }\n";
+  const source = `${interfaces}export function parameter(a: Cell): bigint { return a.value; }
+export function literal(x: bigint): bigint { const c = { value: x }; return c.value; }
+export function effect(a: Cell): bigint { return a.value; }
+`;
+  const read = { root: "a", field: "value", mode: "read" as const };
+  const targets = [
+    { symbol: "parameter", ensures: ["result === a.value"], effects: [read] },
+    { symbol: "literal", ensures: ["result === x"] },
+    { symbol: "effect", ensures: ["true"], effects: [{ ...read, field: "more" }] },
+  ];
+  const s = setup(t, { files: { "src/abs.ts": source }, targets });
+  // The gates of semantics/qualification.json, where heap.record is closed, and not every gate as in the other tests.
+  const { receipt } = await run({ ...s.options, openCapabilities: openCapabilities() });
+  assert.deepEqual(receipt!.targets.map((one) => [one.status, one.reasonCode]),
+    [["UNSUPPORTED", "UNSUPPORTED_TYPE"], ["UNSUPPORTED", "UNSUPPORTED_SYNTAX"], ["INPUT_ERROR", "INVALID_CONTRACT"]]);
+  const [parameter, literal, effect] = receipt!.targets.map((one) => one.diagnostics[0]!);
+  const text = ({ span }: typeof parameter & {}) => source.slice(span!.startUtf16, span!.endUtf16);
+  assert.match(parameter!.message, /heap\.record is closed/);
+  assert.equal(text(parameter!), "Cell");
+  assert.equal(text(literal!), "{ value: x }");
+  assert.equal(effect!.message, "effects[0]: the type of a has no field more");
+  assert.equal(effect!.span!.file, "contracts.json");
 });

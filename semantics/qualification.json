@@ -14,6 +14,10 @@
   {
    "id": "scalar.number",
    "gate": "open"
+  },
+  {
+   "id": "heap.record",
+   "gate": "closed"
   }
  ],
  "evidence": {

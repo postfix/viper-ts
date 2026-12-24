@@ -12,12 +12,13 @@ import { brokenClause, isDivisionByZero } from "../evaluate.ts";
 import { PADDING } from "../frontend/precheck.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import { sha256 } from "../hash.ts";
+import { canonicalInput, inputText, isTooLarge, toFile, type FileInput, type Input } from "./input.ts";
 import { portableMessage } from "../terminal.ts";
 import type { FunctionIr } from "../lower/ir.ts";
 import type { Outcome, ReplayRequest, ReplayResult } from "./container.ts";
-import { readCounterexample } from "./model.ts";
+import { readCounterexample, type ModelParameter } from "./model.ts";
 import type { Replay, Value } from "./receipt.ts";
-import { candidates, inputText, isTooLarge, satisfiesInTurns } from "./witness.ts";
+import { candidates, satisfiesInTurns } from "./witness.ts";
 
 type Eligibility = { exportName: string } | { reason: string };
 
@@ -135,15 +136,15 @@ export interface ReplayOptions extends CheckOptions {
   target: Pick<ProjectTarget, "node" | "javascript" | "symbol">;
   // Silicon's counterexamples from the main proof, in error order, and the parameters' Viper names.
   counterexamples: readonly Record<string, string>[];
-  viperNames: readonly string[];
-  // The input of the witness search, and the values of the witness file.
-  witness?: Value[];
-  userInputs: readonly Value[][];
+  model: readonly ModelParameter[];
+  // The input of the witness search, and those of the witness file.
+  witness?: Input;
+  userInputs: readonly Input[];
   // An empty folder for the container. The caller deletes it.
   folder: string;
   // The witness of a recorded violation, which reproduce tries before every other input. Its values
   // have the types of the parameters.
-  recorded?: Value[];
+  recorded?: Input;
   // replayInContainer with its engine and image. Left out when there is no container program or image.
   run?: (request: ReplayRequest) => Promise<ReplayResult>;
   // There is a container program, and it cannot start a container or cannot confine one.
@@ -151,7 +152,7 @@ export interface ReplayOptions extends CheckOptions {
 }
 
 export interface ReplayRun {
-  input: Value[];
+  input: FileInput;
   returned?: Value | { type: "other" };
   threw?: { name: string; message: string };
   noResult?: true;
@@ -177,15 +178,14 @@ const SKIPPED = "Replay inputs longer than 128 KiB were skipped";
 // The inputs to run, in order: each once, and only those that satisfy the preconditions, until one no longer fits.
 // An input that is too long by itself is skipped. `notes` says what is missing.
 async function inputsOf(
-  { fn, recorded, counterexamples, viperNames, witness, userInputs }: ReplayOptions,
-): Promise<{ inputs: Value[][]; notes: string[] }> {
-  const model = fn.parameters.map(({ type }, i) => ({ name: viperNames[i]!, type }));
+  { fn, recorded, counterexamples, model, witness, userInputs }: ReplayOptions,
+): Promise<{ inputs: Input[]; notes: string[] }> {
   const suggested = counterexamples.flatMap((counterexample) => {
     const input = readCounterexample(counterexample, model);
     return input ? [input] : [];
   });
   const seen = new Set<string>();
-  const inputs: Value[][] = [];
+  const inputs: Input[] = [];
   let room = MAX_INPUT_TEXT;
   const notes = new Set<string>();
   for (const list of [recorded ? [recorded] : [], suggested, witness ? [witness] : [], userInputs, candidates(fn)]) {
@@ -198,7 +198,7 @@ async function inputsOf(
       const size = inputText(input);
       if (size > room) return { inputs, notes: [...notes, LEFT_OUT] };
       // Only the hash is kept: an input that does not run takes no room, but its text can be megabytes.
-      const key = sha256(input.map(({ value }) => String(value)).join());
+      const key = sha256(canonicalInput(input));
       if (!seen.has(key) && (await satisfiesInTurns(fn.requires, input))) {
         inputs.push(input);
         room -= size;
@@ -210,7 +210,7 @@ async function inputsOf(
 }
 
 // What one input did. `violates` is undefined when it cannot be judged.
-async function judge(fn: FunctionIr, input: Value[], outcome: Outcome): Promise<string | null | undefined> {
+async function judge(fn: FunctionIr, input: Input, outcome: Outcome): Promise<string | null | undefined> {
   if ("threw" in outcome) {
     // Any other error is one that the proof does not model.
     return isDivisionByZero(outcome.threw) ? "division-by-zero" : undefined;
@@ -221,7 +221,7 @@ async function judge(fn: FunctionIr, input: Value[], outcome: Outcome): Promise<
   // Clause by clause, each after a turn of the event loop, as in the search.
   for (const clause of fn.ensures) {
     await setImmediate();
-    const broken = brokenClause([clause], input, returned as Value);
+    const broken = brokenClause([clause], input, returned as Value, outcome.heap ?? []);
     if (broken !== null) return broken;
   }
   return null;
@@ -245,7 +245,8 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
 
   let ran: ReplayResult;
   try {
-    ran = await run({ folder, module: Buffer.from(options.target.javascript!), export: eligible.exportName, inputs });
+    const module = Buffer.from(options.target.javascript!);
+    ran = await run({ folder, module, export: eligible.exportName, inputs: inputs.map(toFile) });
   } catch (error) {
     // The container program is the only one that replay starts.
     const started = (error as NodeJS.ErrnoException).syscall?.startsWith("spawn");
@@ -266,7 +267,7 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
     const outcome = ran.outcomes[i];
     const violates = outcome ? await judge(fn, input, outcome) : undefined;
     if (violates === undefined) unjudged += 1;
-    runs.push({ input, ...(outcome ?? { noResult: true }), violates: violates ?? null });
+    runs.push({ input: toFile(input), ...(outcome ?? { noResult: true }), violates: violates ?? null });
   }
   const record = { schemaVersion: 2 as const, executionIdentity: ran.identity, runs };
 

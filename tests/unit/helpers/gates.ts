@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CapabilityId } from "../../../src/frontend/capabilities.ts";
 
-export const ALL_CAPABILITIES: ReadonlySet<CapabilityId> = new Set(["scalar.bool", "scalar.bigint", "scalar.number"]);
+export const ALL_CAPABILITIES: ReadonlySet<CapabilityId> = new Set(["scalar.bool", "scalar.bigint", "scalar.number", "heap.record"]);
 
 /** Opens every gate in a copy of the program, never in the repository. */
 export function openGatesOfCopy(program: string): void {

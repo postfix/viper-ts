@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "result === (a === b && b.value > 0n ? 1n : 0n)"
+      ],
+      "effects": [
+        { "root": "b", "field": "value", "mode": "read" }
+      ],
+      "invariants": []
+    }
+  ]
+}

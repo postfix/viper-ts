@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 2,
+  "obligations": [
+    {
+      "id": "postcondition:0",
+      "kind": "postcondition",
+      "clauseId": "ensures[0]",
+      "sourceSpan": {
+        "file": "contracts.json",
+        "startUtf16": 141,
+        "startByte": 141,
+        "endUtf16": 154,
+        "endByte": 154
+      },
+      "silverSpan": {
+        "startLine": 2,
+        "startColumn": 12,
+        "endLine": 2,
+        "endColumn": 24
+      },
+      "origin": "contract",
+      "sourceSha256": "7400e04d74a14e7426d254e78a0a66f2931105e8a3caffd4c6182d14890d3661",
+      "state": "REJECTED",
+      "diagnostic": "Silicon: postcondition.violated (assertion.false)",
+      "absent": {
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    }
+  ]
+}

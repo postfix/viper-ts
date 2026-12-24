@@ -1,0 +1,244 @@
+// Record types (M3 design "Record types"). Read from the syntax and the symbols only: asked for a type, the
+// compiler's client would convert the text of a literal type on the main thread.
+import { SymbolFlags, type Checker, type Symbol } from 'typescript/async';
+import {
+  SyntaxKind, type Identifier, type InterfaceDeclaration, type MethodSignatureDeclaration, type Node,
+  type ParenthesizedTypeNode, type PropertySignatureDeclaration, type TypeAliasDeclaration, type TypeElement,
+  type TypeLiteralNode, type TypeNode, type TypeReferenceNode,
+} from 'typescript/ast';
+import type { ValueType } from '../values.ts';
+import type { ProjectTarget } from './project.ts';
+
+// Design "Types": how many type aliases in a row are followed.
+const MAX_ALIASES = 100;
+
+export type Member =
+  | { kind: 'value'; type: ValueType; readonly: boolean }
+  | { kind: 'optional' | 'other' | 'method' };
+
+export interface RecordType {
+  /** The interface, type literal or object literal that declares it. */
+  declaration: Node | undefined;
+  members: ReadonlyMap<string, Member>;
+}
+
+/** A field that the target reads, writes, creates or names in an effect, with its one type. */
+export interface Field { name: string; type: ValueType }
+
+type End =
+  | { kind: 'value'; type: ValueType }
+  | { kind: 'members'; declaration: TypeLiteralNode | InterfaceDeclaration }
+  // `cause` says why a named type is not accepted.
+  | { kind: 'refused'; cause?: string }
+  | { kind: 'unreadable'; path: string };
+
+/** Where a written type ends, and the number of aliases it goes through. */
+export type Followed = End & { aliases: number };
+
+/**
+ * The answer for each name followed in one function, so that no chain is followed twice; undefined after too
+ * many aliases. The key is the symbol object, which the client keeps while the project is open: it promises no
+ * id that is unique over files.
+ */
+export type Known = Map<Symbol, Followed | undefined>;
+
+const KEYWORDS = new Map<SyntaxKind, ValueType>([
+  [SyntaxKind.BigIntKeyword, 'bigint'], [SyntaxKind.BooleanKeyword, 'boolean'], [SyntaxKind.NumberKeyword, 'number'],
+]);
+
+/** Follows parentheses, aliases and imports. Undefined when more than 100 aliases stand in a row. */
+export async function followType(
+  node: TypeNode, checker: Checker, known: Known, readable: ProjectTarget['readable'],
+): Promise<Followed | undefined> {
+  // The names passed on the way, each of which gets the answer.
+  const passed: Symbol[] = [];
+  let end: Followed | undefined;
+  const refused = (cause?: string): Followed => ({ kind: 'refused', cause, aliases: 0 });
+  for (;;) {
+    while (node.kind === SyntaxKind.ParenthesizedType) node = (node as ParenthesizedTypeNode).type;
+    const keyword = KEYWORDS.get(node.kind);
+    if (keyword) {
+      end = { kind: 'value', type: keyword, aliases: 0 };
+      break;
+    }
+    if (node.kind === SyntaxKind.TypeLiteral) {
+      end = { kind: 'members', declaration: node as TypeLiteralNode, aliases: 0 };
+      break;
+    }
+    // Otherwise only the plain name of an alias or an interface.
+    end = refused();
+    if (node.kind !== SyntaxKind.TypeReference) break;
+    const { typeName, typeArguments } = node as TypeReferenceNode;
+    if (typeArguments || typeName.kind !== SyntaxKind.Identifier) break;
+    let symbol = await checker.getSymbolAtLocation(typeName);
+    if (!symbol) break;
+    if (known.has(symbol)) {
+      end = known.get(symbol);
+      break;
+    }
+    if (passed.length >= MAX_ALIASES) {
+      // Too long from the first name. The names behind it may still be short enough.
+      known.set(passed[0]!, undefined);
+      return undefined;
+    }
+    passed.push(symbol);
+    const { text } = typeName as Identifier;
+    const several = `${text} has more than one declaration`;
+    if (symbol.flags & SymbolFlags.Alias) {
+      // An import. Its own name must not be merged with anything either.
+      if (symbol.declarations?.length !== 1) {
+        end = refused(several);
+        break;
+      }
+      symbol = await checker.getAliasedSymbol(symbol);
+    }
+    if (symbol?.declarations?.length !== 1) {
+      if (symbol?.declarations?.length) end = refused(several);
+      break;
+    }
+    // The declaration's file is asked for, and a long number at its start would crash the compiler.
+    const { path } = symbol.declarations[0]!;
+    if (!readable(path)) {
+      end = { kind: 'unreadable', path, aliases: 0 };
+      break;
+    }
+    const declaration = await symbol.declarations[0]!.resolve();
+    if (declaration?.kind === SyntaxKind.InterfaceDeclaration) {
+      const { typeParameters, heritageClauses } = declaration as InterfaceDeclaration;
+      if (typeParameters) end = refused(`${text} has type parameters`);
+      else if (heritageClauses?.length) end = refused(`${text} uses extends`);
+      else end = { kind: 'members', declaration: declaration as InterfaceDeclaration, aliases: 0 };
+      break;
+    }
+    if (declaration?.kind !== SyntaxKind.TypeAliasDeclaration) break;
+    const alias = declaration as TypeAliasDeclaration;
+    if (alias.typeParameters) {
+      end = refused(`${text} has type parameters`);
+      break;
+    }
+    node = alias.type;
+  }
+  const aliases = passed.length + (end?.aliases ?? 0);
+  passed.forEach((name, i) => known.set(name, end && { ...end, aliases: aliases - i }));
+  return end && aliases <= MAX_ALIASES ? { ...end, aliases } : undefined;
+}
+
+// Why a member refuses its type, or its name.
+function memberName(member: TypeElement): { name: string } | { cause: string } {
+  switch (member.kind) {
+    case SyntaxKind.PropertySignature:
+    case SyntaxKind.MethodSignature: {
+      const { name } = member as PropertySignatureDeclaration | MethodSignatureDeclaration;
+      if (name.kind !== SyntaxKind.Identifier) return { cause: 'a member has a quoted, numeric or computed name' };
+      const { text } = name as Identifier;
+      return text === '__proto__' ? { cause: 'a member is named __proto__' } : { name: text };
+    }
+    case SyntaxKind.GetAccessor:
+    case SyntaxKind.SetAccessor: return { cause: 'it has a getter or setter' };
+    case SyntaxKind.IndexSignature: return { cause: 'it has an index signature' };
+    default: return { cause: 'it has a call or construct signature' };
+  }
+}
+
+export interface Refused {
+  cause?: string;
+  /** The file of the declaration that was refused, also when it is that of the target. */
+  path?: string;
+  unreadable?: boolean;
+}
+
+/** The record types read in one function, so that two uses of one declaration give one object. */
+export type ReadTypes = Map<Node, RecordType | Refused>;
+
+/** The record type that a type node gives (rules 1 to 3), or why it gives none. */
+export async function readRecordType(
+  node: TypeNode, checker: Checker, known: Known, readable: ProjectTarget['readable'], read: ReadTypes = new Map(),
+): Promise<RecordType | Refused> {
+  return recordOf(await followType(node, checker, known, readable), checker, known, readable, read);
+}
+
+/** As readRecordType, for a type that is already followed, so that no name is asked for twice. */
+export async function recordOf(
+  end: Followed | undefined, checker: Checker, known: Known, readable: ProjectTarget['readable'], read: ReadTypes,
+): Promise<RecordType | Refused> {
+  if (!end || end.kind === 'value') return {};
+  if (end.kind === 'refused') return { cause: end.cause };
+  if (end.kind === 'unreadable') return { path: end.path, unreadable: true };
+  const { declaration } = end;
+  let found = read.get(declaration);
+  if (!found) {
+    found = await readMembers(declaration, checker, known, readable);
+    read.set(declaration, found);
+  }
+  return found;
+}
+
+async function readMembers(
+  declaration: TypeLiteralNode | InterfaceDeclaration, checker: Checker, known: Known, readable: ProjectTarget['readable'],
+): Promise<RecordType | Refused> {
+  const path = declaration.getSourceFile().fileName;
+  const members = new Map<string, Member>();
+  let property = false;
+  for (const member of declaration.members) {
+    const named = memberName(member);
+    if ('cause' in named) return { cause: named.cause, path };
+    if (member.kind === SyntaxKind.MethodSignature) {
+      members.set(named.name, { kind: 'method' });
+      continue;
+    }
+    property = true;
+    const { type, postfixToken, modifiers } = member as PropertySignatureDeclaration;
+    const written = type && await followType(type, checker, known, readable);
+    members.set(named.name, postfixToken?.kind === SyntaxKind.QuestionToken ? { kind: 'optional' }
+      : written?.kind === 'value'
+        ? { kind: 'value', type: written.type, readonly: [...modifiers ?? []].some((m) => m.kind === SyntaxKind.ReadonlyKeyword) }
+        : { kind: 'other' });
+  }
+  // TypeScript accepts the value 1n for a type without a property.
+  return property ? { declaration, members } : { cause: 'it is a type without a property', path };
+}
+
+const typeOf = (member: Member) => (member.kind === 'value' ? member.type : member.kind);
+
+/** The same declaration, or equal names and value types. `readonly` is no difference. */
+export function sameRecordType(a: RecordType, b: RecordType): boolean {
+  return a === b || (a.members.size === b.members.size && [...a.members].every(([name, member]) => {
+    const other = b.members.get(name);
+    return other !== undefined && typeOf(member) === typeOf(other);
+  }));
+}
+
+/**
+ * The modeled fields of a target, ordered as UTF-16 text, and the record types that disagree about one of them.
+ * `declared` has the record types of the parameters and then of the variables, each with what a rejection points
+ * at. `reported` has the fields of a type that already have a rejection.
+ */
+export function modeledFields<At>(
+  names: ReadonlySet<string>,
+  declared: readonly { type: RecordType; at: At }[],
+  reported: ReadonlyMap<RecordType, ReadonlySet<string>>,
+): { fields: Field[]; conflicts: { at: At; message: string }[] } {
+  const fields: Field[] = [];
+  const conflicts: { at: At; message: string }[] = [];
+  // sort() compares UTF-16 units, as the design asks.
+  for (const name of [...names].sort()) {
+    let found: ValueType | undefined;
+    for (const { type } of declared) {
+      const member = type.members.get(name);
+      if (member?.kind === 'value') {
+        found = member.type;
+        break;
+      }
+    }
+    if (!found) continue;
+    fields.push({ name, type: found });
+    for (const { type, at } of declared) {
+      const member = type.members.get(name);
+      if (!member || typeOf(member) === found || reported.get(type)?.has(name)) continue;
+      const what = member.kind === 'value' || member.kind === 'other' ? `of another type than ${found}`
+        : member.kind === 'method' ? 'a method' : 'optional';
+      conflicts.push({ at, message: `the field ${name} is ${found} in one record type and ${what} in this one` });
+    }
+  }
+  return { fields, conflicts };
+}

@@ -81,7 +81,7 @@
       "required": ["id", "kind", "sourceSpan", "silverSpan", "state", "origin", "sourceSha256"],
       "properties": {
         "id": { "type": "string" },
-        "kind": { "enum": ["postcondition", "source_division", "contract_division"] },
+        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division"] },
         "clauseId": { "type": "string" },
         "sourceSpan": { "$ref": "#/definitions/sourcePosition" },
         "silverSpan": { "$ref": "#/definitions/viperPosition" },
@@ -94,7 +94,7 @@
       },
       "allOf": [
         {
-          "if": { "type": "object", "properties": { "kind": { "const": "source_division" } } },
+          "if": { "type": "object", "properties": { "kind": { "enum": ["source_division", "read_effect", "write_effect"] } } },
           "then": { "type": "object", "properties": { "origin": { "const": "source" } }, "not": { "type": "object", "required": ["clauseId"] } },
           "else": { "type": "object", "required": ["clauseId"], "properties": { "origin": { "const": "contract" } } }
         },

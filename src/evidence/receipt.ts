@@ -2,9 +2,11 @@
 // fields that link to each other; this file adds the rules that compare one list with another.
 import { isDeepStrictEqual } from "node:util";
 import { fileListDigest, sha256 } from "../hash.ts";
+import type { Parameter } from "../frontend/subset.ts";
 import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
-import type { Value, ValueType } from "../values.ts";
+import type { Value } from "../values.ts";
+import { checkInput, fromFile, type FileInput, type InputObject } from "./input.ts";
 
 export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "UNSUPPORTED" | "INPUT_ERROR" | "TOOL_ERROR";
 
@@ -13,7 +15,7 @@ export type ReasonCode =
   | "MISSING_RETURN" | "INVALID_ARGUMENTS" | "INVALID_PROJECT" | "INVALID_CONTRACT" | "INVALID_WITNESS_FILE"
   | "TARGET_NOT_FOUND" | "TYPE_ERROR" | "VACUOUS_CONTRACT" | "PATH_NOT_ALLOWED" | "SOURCE_CHANGED"
   | "INPUT_TOO_LARGE" | "OUTPUT_EXISTS" | "RUNTIME_ERROR" | "POSTCONDITION_VIOLATED"
-  | "CONTRACT_NOT_WELL_DEFINED" | "OBLIGATION_REJECTED" | "TIMEOUT" | "OUT_OF_MEMORY"
+  | "CONTRACT_NOT_WELL_DEFINED" | "OBLIGATION_REJECTED" | "EFFECT_VIOLATED" | "TIMEOUT" | "OUT_OF_MEMORY"
   | "PRECONDITION_INHABITATION_UNKNOWN" | "INVALID_HOST_CONFIG" | "UNSUPPORTED_PLATFORM" | "INVALID_LOCK_FILE"
   | "TOOL_MISSING" | "TOOL_HASH_MISMATCH" | "COMPILER_FAILED" | "INTERNAL_ERROR" | "RUNNER_FAILED"
   | "RESULT_INCONSISTENT" | "EVIDENCE_WRITE_FAILED" | "CONFINEMENT_FAILED";
@@ -35,20 +37,26 @@ export interface Assumption { id: string; text: string; source: string; origin: 
 
 export interface Claim {
   kind: "functional" | "safety-only";
-  profile: "m1" | "m2";
+  profile: "m1" | "m2" | "m3";
   features: string[];
-  inputDomain: { name: string; type: ValueType }[];
+  inputDomain: Parameter[];
   assumptions: Assumption[];
   // R-CON-01: no call site is proved, so the claim holds only if callers outside keep the assumptions.
   conditionalOn: "external-callers";
   preconditions: Clause[];
   postconditions: Clause[];
-  effects: [];
+  // Empty for m1 and m2.
+  effects: { id: string; root: string; field: string; mode: "read" | "write" }[];
 }
+
+export type ObligationKind =
+  | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division";
+
+export interface Access { operation: "read" | "write"; object: string; field: string }
 
 export interface Obligation {
   id: string;
-  kind: "postcondition" | "source_division" | "contract_division";
+  kind: ObligationKind;
   clauseId?: string;
   sourceSpan: SourcePosition;
   silverSpan: ViperPosition;
@@ -78,7 +86,7 @@ export interface Backend {
 export interface NonVacuity {
   method: "user" | "candidate" | "silicon" | "none";
   status: "witness_found" | "impossible" | "unknown";
-  witness?: Value[];
+  witness?: FileInput;
   // witnessDigest() of `witness`.
   witnessDigest?: string;
   limitReached: boolean;
@@ -86,10 +94,14 @@ export interface NonVacuity {
 
 export interface Replay {
   status: "not_needed" | "violation_found" | "no_violation_found" | "unavailable" | "failed";
-  witness?: Value[];
+  witness?: FileInput;
   witnessDigest?: string;
-  concreteOutcome?: { returned: Value } | { threw: { name: string; message: string } };
+  // `heap` and `accesses` are there for a target with a record parameter.
+  concreteOutcome?: ({ returned: Value } | { threw: { name: string; message: string } }) &
+    { heap?: InputObject[]; accesses?: Access[] };
   clauseId?: string | null;
+  // The access that no effect allows. clauseId is then null.
+  effect?: Access;
   executionIdentity?: { image: string; moduleSha256: string; harnessSha256: string };
 }
 
@@ -156,7 +168,7 @@ export function exitCode(status: Status): 0 | 1 | 2 | 3 {
 }
 
 // The canonical form of a witness: its JSON with sorted keys and no spaces, in UTF-8.
-export const witnessDigest = (witness: Value[]) => sha256(Buffer.from(stableStringify(witness)));
+export const witnessDigest = (witness: FileInput) => sha256(Buffer.from(stableStringify(witness)));
 
 // The content of targets/<n>/obligations.json.
 export const obligationsFile = (obligations: Obligation[]) =>
@@ -377,7 +389,8 @@ function checkEvidence(
   return missing === undefined ? null : `PROVED without the artifact ${missing}`;
 }
 
-const KINDS = ["postcondition", "source_division", "contract_division"] as const;
+const KINDS: readonly ObligationKind[] =
+  ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division"];
 
 // The rules for how a target ended that are shorter here than in the schema.
 function checkParts({ target, status, reasonCode, claim, obligations, backend, nonVacuity, replay }: TargetResult, scope: Receipt["scope"]): string | null {
@@ -415,7 +428,7 @@ function checkTarget(result: TargetResult, { scope, options, inputs }: Receipt):
   }
   if (claim.features.some((feature, i) => i > 0 && feature <= claim.features[i - 1]!)) return "features are not sorted, or one is listed twice";
 
-  const count = [0, 0, 0];
+  const count = KINDS.map(() => 0);
   let last = 0;
   for (const { id, kind, clauseId, sourceSpan, silverSpan, sourceSha256 } of obligations) {
     const rank = KINDS.indexOf(kind);
@@ -439,8 +452,7 @@ function checkTarget(result: TargetResult, { scope, options, inputs }: Receipt):
   const clauses = new Set([...ensures, ...claim.preconditions.map((clause) => clause.id)]);
   if (obligations.some((o) => o.clauseId !== undefined && !clauses.has(o.clauseId))) return "an obligation names an unknown clause";
 
-  const fits = (witness: Value[]) =>
-    witness.length === claim.inputDomain.length && witness.every((value, i) => value.type === claim.inputDomain[i]!.type);
+  const fits = (witness: FileInput) => checkInput(fromFile(witness), claim.inputDomain) === null;
   if (nonVacuity?.witness && !fits(nonVacuity.witness)) return "the nonVacuity witness does not fit the parameters";
   if (replay?.witness && !fits(replay.witness)) return "the replay witness does not fit the parameters";
   if (typeof replay?.clauseId === "string" && !ensures.includes(replay.clauseId)) return "replay names an unknown clause";

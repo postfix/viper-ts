@@ -1,18 +1,26 @@
 // The list of allowed syntax. A node passes only when a case below names its kind and every
 // one of its children; anything else is rejected.
 import { dirname, relative } from 'node:path';
-import { SymbolFlags, type Checker, type Symbol } from 'typescript/async';
+import type { Checker } from 'typescript/async';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
-  type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ParenthesizedExpression, type ParenthesizedTypeNode,
-  type PrefixUnaryExpression, type ReturnStatement, type SourceFile, type Statement, type TypeAliasDeclaration, type TypeNode, type TypeReferenceNode, type VariableStatement,
+  type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ObjectLiteralExpression, type ParenthesizedExpression,
+  type PrefixUnaryExpression, type PropertyAccessExpression, type PropertyAssignment, type ReturnStatement,
+  type ShorthandPropertyAssignment, type SourceFile, type Statement, type TypeNode, type VariableStatement,
 } from 'typescript/ast';
 import { ruleFor, rules } from '../lower/lower.ts';
 import type { ValueType } from '../values.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import type { ProjectTarget } from './project.ts';
+import {
+  followType, modeledFields, recordOf, sameRecordType, type Field, type Known, type Member, type ReadTypes, type RecordType,
+} from './records.ts';
 
-export type { ValueType };
+export type { Field, ValueType };
+/** The type of an expression: of a value, or of a record. */
+export type ExpressionType = ValueType | RecordType;
+/** The name of a type in the signatures of the rules. */
+export const kindOf = (type: ExpressionType) => (typeof type === 'string' ? type : 'record');
 export type ReasonCode = 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'MISSING_RETURN';
 export interface Rejection {
   reasonCode: ReasonCode;
@@ -20,7 +28,8 @@ export interface Rejection {
   /** UTF-16 offsets in the source file; null when the cause is in the contract. */
   range: { start: number; end: number } | null;
 }
-export interface Parameter { name: string; type: ValueType }
+/** A record parameter has the modeled fields that its type declares. */
+export type Parameter = { name: string; type: ValueType } | { name: string; type: 'record'; fields: Field[] };
 export interface FunctionCheck {
   reasonCode: ReasonCode | null;
   rejections: Rejection[];
@@ -28,6 +37,10 @@ export interface FunctionCheck {
   rules: string[];
   parameters: Parameter[];
   returnType: ValueType | null;
+  /** The modeled fields of the target, in their order. */
+  fields: Field[];
+  /** The type of each record parameter, by its name. */
+  records: ReadonlyMap<string, RecordType>;
   /** Where the function first uses each rule, by its ID, and each type of its signature: what a closed capability points at. */
   places: ReadonlyMap<string, { start: number; end: number }>;
 }
@@ -36,8 +49,6 @@ export interface FunctionCheck {
 const MAX_DEPTH = 200;
 // Design limit "Length of a target function", checked before anything in it is read.
 const MAX_FUNCTION_LENGTH = 262_144;
-// Design "Types": how many type aliases in a row are followed.
-const MAX_ALIASES = 100;
 // Design limit "Rejections listed for one target": a receipt could not hold hundreds of thousands.
 const MAX_REJECTIONS = 100;
 
@@ -47,6 +58,8 @@ export function listed<T>(all: T[], last: (more: number) => T): T[] {
 }
 // Design limit "Length of a bigint literal", in UTF-16 units of the source text.
 const MAX_LITERAL_LENGTH = 10_000;
+// Design "Record types": the schemas of a receipt and of an input hold no longer name of a field.
+const MAX_FIELD_NAME = 1000;
 
 const OPERATORS = new Map<SyntaxKind, string>([
   [SyntaxKind.ExclamationToken, '!'], [SyntaxKind.MinusToken, '-'], [SyntaxKind.PlusToken, '+'],
@@ -66,17 +79,21 @@ export interface ExpressionContext {
   rejectType: Reject;
   /** Gets the ID of each rule used, with the node that uses it. A set of the IDs is enough for that. */
   used: { add(rule: string, node: Node): unknown };
-  identifier(node: Identifier): ValueType | undefined;
+  identifier(node: Identifier): ExpressionType | undefined;
+  /** `a.f`, after the check of its form. */
+  property(node: PropertyAccessExpression): ExpressionType | undefined;
+  /** Both sides of `? :` need one record type: in a function body, not in a clause. */
+  sameRecords: boolean;
   /** See numberLiteralProblem. */
   printsSeparatedLiterals: boolean;
   /** Only a clause accepts a call: `old`. */
-  call?(node: CallExpression, depth: number): ValueType | undefined;
+  call?(node: CallExpression, depth: number): ExpressionType | undefined;
 }
 
 interface Variable {
   kind: 'parameter' | 'const' | 'let';
   /** Undefined when it was rejected, which silences the checks of its uses. */
-  type?: ValueType | undefined;
+  type?: ExpressionType | undefined;
   /** False until the end of its declaration. */
   declared: boolean;
 }
@@ -87,8 +104,14 @@ interface Scope { parent?: Scope; variables: Map<string, Variable> }
 interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' | 'printsSeparatedLiterals'> {
   rejectName: Reject;
   /** The written type, or undefined after rejecting it. */
-  typeOf: (node: TypeNode) => Promise<ValueType | undefined>;
+  typeOf: (node: TypeNode) => Promise<ExpressionType | undefined>;
   returnType?: ValueType | undefined;
+  /** The names of the fields that are read, written or created. */
+  modeled: Set<string>;
+  /** The record types of the parameters and then of the variables, each with what a rejection points at. */
+  declared: { type: RecordType; at: Node }[];
+  /** The fields of a type that have a rejection of their own. */
+  reported: Map<RecordType, Set<string>>;
 }
 
 function lookup(scope: Scope | undefined, name: string): Variable | undefined {
@@ -113,13 +136,36 @@ export function only(walk: Pick<ExpressionContext, 'reject'>, node: Node, parts:
   });
 }
 
-// The type of an accepted expression. Undefined means that it, or a part of it, was rejected.
-export function checkExpression(context: ExpressionContext, node: Node, depth: number): ValueType | undefined {
+function unwrapped(context: Pick<ExpressionContext, 'reject'>, node: Node): Node {
   while (node.kind === SyntaxKind.ParenthesizedExpression) {
     const inner = (node as ParenthesizedExpression).expression;
     only(context, node, [inner]);
     node = inner;
   }
+  return node;
+}
+
+// Whether `a.f` has the one accepted form: a name, then a field name.
+function accessOfName(context: Pick<ExpressionContext, 'reject'>, node: PropertyAccessExpression): boolean {
+  const { expression, name } = node;
+  // `?.` is a child that is not listed here.
+  only(context, node, [expression, name]);
+  const object = unwrapped(context, expression);
+  if (object.kind === SyntaxKind.Identifier && name.kind === SyntaxKind.Identifier) return true;
+  context.reject(node, 'a field can be read and written only as a.f, where a is a parameter or a local variable');
+  return false;
+}
+
+/** The name in `a.f` of an accepted form. */
+export function objectName({ expression }: PropertyAccessExpression): Identifier {
+  let node: Node = expression;
+  while (node.kind === SyntaxKind.ParenthesizedExpression) node = (node as ParenthesizedExpression).expression;
+  return node as Identifier;
+}
+
+// The type of an accepted expression. Undefined means that it, or a part of it, was rejected.
+export function checkExpression(context: ExpressionContext, node: Node, depth: number): ExpressionType | undefined {
+  node = unwrapped(context, node);
   // `syntax` is null for a conditional expression.
   const operation = (syntax: string | null | undefined, operands: Node[]) => {
     // The first rule with the syntax and the number of operands names the operator in a message. The number
@@ -135,13 +181,22 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     }
     const types = operands.map((operand) => checkExpression(context, operand, depth + 1));
     if (types.includes(undefined)) return undefined;
-    const found = ruleFor(syntax, types as ValueType[]);
+    const kinds = (types as ExpressionType[]).map(kindOf);
+    const found = ruleFor(syntax, kinds);
     if (!found) {
-      context.rejectType(node, `${first.id} does not accept ${types.join(' and ')}`);
+      context.rejectType(node, `${first.id} does not accept ${kinds.join(' and ')}`);
       return undefined;
     }
     context.used.add(found.rule.id, node);
-    return found.signature.result;
+    const { result } = found.signature;
+    if (result !== 'record') return result;
+    // Only `? :` has a record as its result.
+    const [, whenTrue, whenFalse] = types as RecordType[];
+    if (context.sameRecords && !sameRecordType(whenTrue!, whenFalse!)) {
+      context.rejectType(node, 'the two sides of ? : have different record types');
+      return undefined;
+    }
+    return whenTrue;
   };
   const literal = (type: ValueType) => {
     context.used.add(ruleFor(null, [], type)!.rule.id, node);
@@ -159,6 +214,14 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       return literal('boolean');
     case SyntaxKind.Identifier:
       return context.identifier(node as Identifier);
+    case SyntaxKind.PropertyAccessExpression:
+      // A field read is one level of nesting.
+      if (depth >= MAX_DEPTH) {
+        context.reject(node, `more than ${MAX_DEPTH} nested levels`);
+        return undefined;
+      }
+      return accessOfName(context, node as PropertyAccessExpression)
+        ? context.property(node as PropertyAccessExpression) : undefined;
     case SyntaxKind.PrefixUnaryExpression: {
       const { operator, operand } = node as PrefixUnaryExpression;
       only(context, node, [operand]);
@@ -190,16 +253,122 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
   return undefined;
 }
 
-// An expression in a function body, where names are the parameters and local variables.
-function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): ValueType | undefined {
-  const identifier = (name: Identifier) => resolve(walk, name, scope)?.type;
-  const { reject, rejectType, used, printsSeparatedLiterals } = walk;
-  return checkExpression({ reject, rejectType, used, identifier, printsSeparatedLiterals }, node, depth);
+// Rejects a field that its record type does not declare with a value type.
+function noPlainValue(walk: Walk, node: Node, type: RecordType, text: string, member: Member['kind'] | undefined): void {
+  walk.reported.set(type, (walk.reported.get(type) ?? new Set()).add(text));
+  walk.rejectType(node, !member ? `the type of the record has no field ${text}`
+    : member === 'other' ? `the field ${text} is not a bigint, boolean or number`
+    : member === 'method' ? `${text} is a method` : `the field ${text} is optional`);
 }
 
-function checkValue(walk: Walk, node: Node, scope: Scope, depth: number, expected: ValueType | undefined): void {
-  const type = typeOf(walk, node, scope, depth);
-  if (type && expected && type !== expected) walk.rejectType(node, `expected ${expected}, not ${type}`);
+// The type of the field in an accepted `a.f` of a function body.
+function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): ValueType | undefined {
+  const object = resolve(walk, objectName(node), scope)?.type;
+  if (!object) return undefined;
+  const { text } = node.name as Identifier;
+  if (typeof object === 'string') {
+    walk.rejectType(node.name, `a ${object} has no fields`);
+    return undefined;
+  }
+  walk.modeled.add(text);
+  const member = object.members.get(text);
+  if (member?.kind === 'value') return member.type;
+  noPlainValue(walk, node.name, object, text, member?.kind);
+  return undefined;
+}
+
+// An expression in a function body, where names are the parameters and local variables.
+function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): ExpressionType | undefined {
+  const identifier = (name: Identifier) => resolve(walk, name, scope)?.type;
+  const property = (access: PropertyAccessExpression) => {
+    const type = fieldOf(walk, access, scope);
+    if (type) walk.used.add('read-field', access);
+    return type;
+  };
+  const { reject, rejectType, used, printsSeparatedLiterals } = walk;
+  return checkExpression({ reject, rejectType, used, identifier, property, sameRecords: true, printsSeparatedLiterals }, node, depth);
+}
+
+function mismatch(walk: Walk, node: Node, type: ExpressionType | undefined, expected: ExpressionType | undefined): void {
+  if (type && expected && kindOf(type) !== kindOf(expected)) walk.rejectType(node, `expected ${kindOf(expected)}, not ${kindOf(type)}`);
+}
+
+// The object literal that stands, also in parentheses, as the whole value of a variable.
+function literalOf(node: Node): ObjectLiteralExpression | undefined {
+  let inner = node;
+  while (inner.kind === SyntaxKind.ParenthesizedExpression) inner = (inner as ParenthesizedExpression).expression;
+  return inner.kind === SyntaxKind.ObjectLiteralExpression ? inner as ObjectLiteralExpression : undefined;
+}
+
+// The record type of an object literal. `of` is the type of the variable that gets it, when that is known.
+function checkLiteral(
+  walk: Walk, node: ObjectLiteralExpression, scope: Scope, depth: number, of: ExpressionType | undefined,
+): RecordType | undefined {
+  if (depth >= MAX_DEPTH) {
+    walk.reject(node, `more than ${MAX_DEPTH} nested levels`);
+    return undefined;
+  }
+  walk.used.add('allocate-record', node);
+  only(walk, node, node.properties);
+  const members = new Map<string, { kind: 'value'; type: ValueType; readonly: false }>();
+  const names = new Set<string>();
+  let complete = true;
+  if (node.properties.length === 0) walk.rejectType(node, 'an object literal needs a field: {} is a type without a property');
+  for (const member of node.properties) {
+    let value: Node;
+    let name: Identifier;
+    if (member.kind === SyntaxKind.PropertyAssignment && (member as PropertyAssignment).name.kind === SyntaxKind.Identifier) {
+      const assignment = member as PropertyAssignment;
+      name = assignment.name as Identifier;
+      value = assignment.initializer;
+      only(walk, member, [name, value]);
+    } else if (member.kind === SyntaxKind.ShorthandPropertyAssignment) {
+      // The name is also the value. `{ a = 1n }` has more children and is refused.
+      name = (member as ShorthandPropertyAssignment).name as Identifier;
+      value = name;
+      only(walk, member, [name]);
+    } else {
+      walk.reject(member, 'a literal has only fields with a plain name, such as { value: x } or { value }');
+      complete = false;
+      continue;
+    }
+    const { text } = name;
+    if (text === '__proto__' || names.has(text)) {
+      walk.reject(member, text === '__proto__' ? '__proto__ is not supported' : `${text} is in the literal twice`);
+      complete = false;
+      continue;
+    }
+    names.add(text);
+    walk.modeled.add(text);
+    const type = typeOf(walk, value, scope, depth + 1);
+    if (!type) {
+      complete = false;
+      continue;
+    }
+    if (typeof type !== 'string') {
+      walk.rejectType(value, 'a field holds a bigint, boolean or number');
+      complete = false;
+      continue;
+    }
+    members.set(text, { kind: 'value', type, readonly: false });
+    if (!of || typeof of === 'string') continue;
+    const declared = of.members.get(text);
+    if (!declared) walk.rejectType(value, `the type of the variable has no field ${text}`);
+    else if (declared.kind === 'value') mismatch(walk, value, type, declared.type);
+    // Otherwise the field would be in the literal and not among the fields of the record.
+    else noPlainValue(walk, value, of, text, declared.kind);
+  }
+  return complete && members.size > 0 ? { declaration: node, members } : undefined;
+}
+
+// The type of the whole value of a variable: a literal or an expression.
+function assigned(walk: Walk, node: Node, scope: Scope, depth: number, of: ExpressionType | undefined): ExpressionType | undefined {
+  const literal = literalOf(node);
+  return literal ? checkLiteral(walk, literal, scope, depth, of) : typeOf(walk, node, scope, depth);
+}
+
+function checkValue(walk: Walk, node: Node, scope: Scope, depth: number, expected: ExpressionType | undefined): void {
+  mismatch(walk, node, typeOf(walk, node, scope, depth), expected);
 }
 
 async function checkDeclarations(walk: Walk, node: VariableStatement, scope: Scope, depth: number): Promise<void> {
@@ -214,10 +383,15 @@ async function checkDeclarations(walk: Walk, node: VariableStatement, scope: Sco
     const { name, type, initializer } = declaration;
     only(walk, declaration, [name, type, initializer]);
     const written = type && await walk.typeOf(type);
-    let value: ValueType | undefined;
-    if (initializer) value = typeOf(walk, initializer, scope, depth);
+    let value: ExpressionType | undefined;
+    if (initializer) value = assigned(walk, initializer, scope, depth, written);
     else walk.reject(declaration, 'a variable needs an initial value');
-    if (written && value && written !== value) walk.rejectType(declaration, `expected ${written}, not ${value}`);
+    mismatch(walk, declaration, value, written);
+    // A variable can bring a record type of its own: a written one, or that of a literal.
+    if (written && typeof written !== 'string') walk.declared.push({ type: written, at: type! });
+    else if (!type && value && typeof value !== 'string' && literalOf(initializer!)) {
+      walk.declared.push({ type: value, at: initializer! });
+    }
     if (name.kind !== SyntaxKind.Identifier) continue;
     const variable = scope.variables.get((name as Identifier).text)!;
     variable.declared = true;
@@ -293,19 +467,26 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
       return checkValue(walk, expression, scope, depth, walk.returnType);
     }
     case SyntaxKind.ExpressionStatement: {
-      // The only expression statement is an assignment to a variable.
+      // The only expression statements are assignments to a variable and to a field.
       const { expression } = node as ExpressionStatement;
       only(walk, node, [expression]);
       const { left, operatorToken, right } = expression as BinaryExpression;
       if (expression.kind !== SyntaxKind.BinaryExpression || operatorToken.kind !== SyntaxKind.EqualsToken ||
-        left.kind !== SyntaxKind.Identifier) {
-        return walk.reject(node, 'the only supported expression statement assigns to a variable');
+        (left.kind !== SyntaxKind.Identifier && left.kind !== SyntaxKind.PropertyAccessExpression)) {
+        return walk.reject(node, 'the only supported expression statements assign to a variable or a field');
       }
       only(walk, expression, [left, operatorToken, right]);
+      if (left.kind === SyntaxKind.PropertyAccessExpression) {
+        walk.used.add('write-field', node);
+        const access = left as PropertyAccessExpression;
+        // A write is no level of nesting of its own; the check of the form does not recurse.
+        const field = accessOfName(walk, access) ? fieldOf(walk, access, scope) : undefined;
+        return checkValue(walk, right, scope, depth, field);
+      }
       walk.used.add('assign', node);
       const variable = resolve(walk, left as Identifier, scope);
       if (variable?.kind === 'const') walk.rejectName(left, 'a const cannot be assigned');
-      checkValue(walk, right, scope, depth, variable?.type);
+      mismatch(walk, right, assigned(walk, right, scope, depth, variable?.type), variable?.type);
       return;
     }
     default:
@@ -327,72 +508,9 @@ function returns(statements: Iterable<Statement>, depth = 0): boolean {
   });
 }
 
-/**
- * Where a written type ends, and the number of aliases it goes through: at an accepted type, or at an alias
- * whose file must not be asked for.
- */
-type Written = ({ type: ValueType } | { unreadable: string }) & { aliases: number };
-/**
- * The answer for each name followed in one function, so that no chain is followed twice. The key is
- * the symbol object, which the client keeps while the project is open: it promises no id that is
- * unique over files.
- */
-type Known = Map<Symbol, Written | undefined>;
-
-// Read from the syntax and the symbols only: asked for a type, the compiler's client would convert the
-// text of a literal type on the main thread.
-async function writtenType(
-  node: TypeNode, checker: Checker, known: Known, readable: ProjectTarget['readable'],
-): Promise<Written | undefined> {
-  // The names passed on the way, each of which gets the answer.
-  const passed: Symbol[] = [];
-  let end: Written | undefined;
-  for (;;) {
-    while (node.kind === SyntaxKind.ParenthesizedType) node = (node as ParenthesizedTypeNode).type;
-    if (node.kind === SyntaxKind.BigIntKeyword) end = { type: 'bigint', aliases: 0 };
-    if (node.kind === SyntaxKind.BooleanKeyword) end = { type: 'boolean', aliases: 0 };
-    if (node.kind === SyntaxKind.NumberKeyword) end = { type: 'number', aliases: 0 };
-    // Otherwise only the plain name of an alias.
-    if (node.kind !== SyntaxKind.TypeReference) break;
-    const { typeName, typeArguments } = node as TypeReferenceNode;
-    if (typeArguments || typeName.kind !== SyntaxKind.Identifier) break;
-    let symbol = await checker.getSymbolAtLocation(typeName);
-    if (!symbol) break;
-    if (known.has(symbol)) {
-      end = known.get(symbol);
-      break;
-    }
-    if (passed.length >= MAX_ALIASES) {
-      // Too long from the first name. The names behind it may still be short enough.
-      known.set(passed[0]!, undefined);
-      return undefined;
-    }
-    passed.push(symbol);
-    if (symbol.flags & SymbolFlags.Alias) {
-      // An import. Its own name must not be merged with anything either.
-      if (symbol.declarations?.length !== 1) break;
-      symbol = await checker.getAliasedSymbol(symbol);
-    }
-    if (symbol?.declarations?.length !== 1) break;
-    // The declaration's file is asked for, and a long number at its start would crash the compiler.
-    const { path } = symbol.declarations[0]!;
-    if (!readable(path)) {
-      end = { unreadable: path, aliases: 0 };
-      break;
-    }
-    const declaration = await symbol.declarations[0]!.resolve();
-    if (declaration?.kind !== SyntaxKind.TypeAliasDeclaration) break;
-    const alias = declaration as TypeAliasDeclaration;
-    if (alias.typeParameters) break;
-    node = alias.type;
-  }
-  const aliases = passed.length + (end?.aliases ?? 0);
-  passed.forEach((name, i) => known.set(name, end && { ...end, aliases: aliases - i }));
-  return end && aliases <= MAX_ALIASES ? { ...end, aliases } : undefined;
-}
-
 export async function checkFunction(
-  file: SourceFile, fn: FunctionDeclaration, checker: Checker, contract: { effects: unknown[]; invariants: unknown[] },
+  file: SourceFile, fn: FunctionDeclaration, checker: Checker,
+  contract: { effects: readonly { root: string; field: string }[]; invariants: unknown[] },
   { readable, printsSeparatedLiterals }: Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals'>,
 ): Promise<FunctionCheck> {
   // `check` is the position in the design's order of checks: the first that fails gives the reason.
@@ -404,9 +522,18 @@ export async function checkFunction(
   if (fn.end - start > MAX_FUNCTION_LENGTH) {
     const message = `the function is longer than ${MAX_FUNCTION_LENGTH} UTF-16 units`;
     const rejections: Rejection[] = [{ reasonCode: 'UNSUPPORTED_SYNTAX', message, range: { start, end: fn.end } }];
-    return { reasonCode: 'UNSUPPORTED_SYNTAX', rejections, rules: [], parameters: [], returnType: null, places: new Map() };
+    return {
+      reasonCode: 'UNSUPPORTED_SYNTAX', rejections, rules: [], parameters: [], returnType: null,
+      fields: [], records: new Map(), places: new Map(),
+    };
   }
   const known: Known = new Map();
+  const readTypes: ReadTypes = new Map();
+  // A file in a message, named from the target's folder, so that the message holds no folder above the project.
+  const fileName = (path: string) => {
+    const from = relative(dirname(file.fileName), path);
+    return from.startsWith('../') ? from : `./${from}`;
+  };
   const places = new Map<string, { start: number; end: number }>();
   const rulesUsed = new Set<string>();
   const place = (of: string, node: Node) => {
@@ -417,15 +544,22 @@ export async function checkFunction(
     rejectName: reject(2, 'UNSUPPORTED_SYNTAX'),
     rejectType: reject(3, 'UNSUPPORTED_TYPE'),
     typeOf: async (node) => {
-      const written = await writtenType(node, checker, known, readable);
-      if (written && 'type' in written) return written.type;
-      if (written) {
-        // Named from the target's folder, so that the message holds no folder above the project.
-        const from = relative(dirname(file.fileName), written.unreadable);
-        walk.rejectType(node, `the compiler crashes on a long number at the start of ${from.startsWith('../') ? from : `./${from}`}, which declares the type; put a comment in front of the number`);
-      } else walk.rejectType(node, 'the type must be bigint, boolean or number, or an alias of one');
+      const end = await followType(node, checker, known, readable);
+      if (end?.kind === 'value') return end.type;
+      const record = await recordOf(end, checker, known, readable, readTypes);
+      if ('members' in record) return record;
+      if (record.unreadable) {
+        walk.rejectType(node, `the compiler crashes on a long number at the start of ${fileName(record.path!)}, which declares the type; put a comment in front of the number`);
+      } else {
+        const cause = record.cause === undefined ? '' : `: ${record.cause}`;
+        const other = record.path === undefined || record.path === file.fileName ? '' : ` (declared in ${fileName(record.path)})`;
+        walk.rejectType(node, `the type must be bigint, boolean, number or a record type, or an alias of one${cause}${other}`);
+      }
       return undefined;
     },
+    modeled: new Set(),
+    declared: [],
+    reported: new Map(),
     used: {
       add: (rule, node) => {
         rulesUsed.add(rule);
@@ -441,17 +575,16 @@ export async function checkFunction(
     const range = { start: directive.index, end: directive.index + directive[0].length };
     found.push({ check: 0, reasonCode: 'UNSUPPORTED_SYNTAX', message: `the file hides type errors with ${directive[0]}`, range });
   }
-  for (const part of ['effects', 'invariants'] as const) {
-    if (contract[part].length > 0) {
-      found.push({ check: 1, reasonCode: 'UNSUPPORTED_SYNTAX', message: `${part} are not supported`, range: null });
-    }
+  if (contract.invariants.length > 0) {
+    found.push({ check: 1, reasonCode: 'UNSUPPORTED_SYNTAX', message: 'invariants are not supported', range: null });
   }
 
   const { modifiers, name, parameters, type, body } = fn;
   const exports = [...modifiers ?? []].filter((modifier) => modifier.kind === SyntaxKind.ExportKeyword);
   only(walk, fn, [...exports, name, ...parameters, type, body]);
   const scope: Scope = { variables: new Map() };
-  const signature: Parameter[] = [];
+  const signature: { name: string; type: ExpressionType }[] = [];
+  const records = new Map<string, RecordType>();
   for (const parameter of parameters) {
     const { name, type, questionToken } = parameter;
     only(walk, parameter, [name, type, questionToken]);
@@ -465,12 +598,20 @@ export async function checkFunction(
     if (variable) variable.type = questionToken ? undefined : written;
     if (written && !questionToken) {
       signature.push({ name: text, type: written });
-      place(written, type!);
+      place(kindOf(written), type!);
+      if (typeof written !== 'string') {
+        records.set(text, written);
+        walk.declared.push({ type: written, at: type! });
+      }
     }
   }
   if (type) {
-    walk.returnType = await walk.typeOf(type);
-    if (walk.returnType) place(walk.returnType, type);
+    const result = await walk.typeOf(type);
+    if (result && typeof result !== 'string') walk.rejectType(type, 'a record cannot be the result');
+    else if (result) {
+      walk.returnType = result;
+      place(result, type);
+    }
   } else walk.rejectType(fn, 'the result type must be written');
   if (body) {
     only(walk, body, (body as Block).statements);
@@ -478,6 +619,19 @@ export async function checkFunction(
     // Not left to the compiler, which accepts `{ if (true) { return x; } }`.
     if (!returns((body as Block).statements)) reject(4, 'MISSING_RETURN')(fn, 'a path can reach the end without a value');
   } else walk.reject(fn, 'a function without a body is not supported');
+
+  // An effect makes a field modeled when its root is a record parameter that declares it with a value type.
+  for (const { root, field } of contract.effects) {
+    if (records.get(root)?.members.get(field)?.kind === 'value') walk.modeled.add(field);
+  }
+  const { fields, conflicts } = modeledFields(walk.modeled, walk.declared, walk.reported);
+  for (const { at, message } of conflicts) walk.rejectType(at, message);
+  for (const { name } of fields) {
+    if (name.length <= MAX_FIELD_NAME) continue;
+    // At the first record type that declares it: a name that only an effect has stands in no other part.
+    const { at } = walk.declared.find(({ type }) => type.members.get(name)?.kind === 'value')!;
+    walk.reject(at, `a field name longer than ${MAX_FIELD_NAME} UTF-16 units`);
+  }
 
   const sorted = found.sort((a, b) => a.check - b.check || (a.range?.start ?? 0) - (b.range?.start ?? 0))
     .map(({ reasonCode, message, range }) => ({ reasonCode, message, range }));
@@ -488,8 +642,11 @@ export async function checkFunction(
     reasonCode,
     rejections,
     rules: [...rulesUsed].sort(),
-    parameters: signature,
+    parameters: signature.map(({ name, type }): Parameter => (typeof type === 'string' ? { name, type }
+      : { name, type: 'record', fields: fields.filter((field) => type.members.get(field.name)?.kind === 'value') })),
     returnType: walk.returnType ?? null,
+    fields,
+    records,
     places,
   };
 }

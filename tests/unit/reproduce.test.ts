@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { toFile } from "../../src/evidence/input.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -512,14 +513,14 @@ test("verify tries the recorded witness first, and saves the recorded preconditi
     return readBundle(out);
   };
   const seven = [{ type: "bigint" as const, value: "7" }];
-  const first = await run([{ witness: seven, precondition: true }], options.out);
+  const first = await run([{ witness: { arguments: seven, objects: [] }, precondition: true }], options.out);
   assert.deepEqual(first.receipt.targets[0]!.nonVacuity, { method: "candidate", status: "witness_found", witness: seven, limitReached: false, witnessDigest: witnessDigest(seven) });
   assert.deepEqual(ran, ["main"]);
   assert.match(first.files.get("targets/0/precondition.vpr")!.toString(), /assert false/);
 
   // One that fails its check is left out.
   for (const [i, witness] of [[{ type: "bigint" as const, value: "1" }], [{ type: "boolean" as const, value: true }], []].entries()) {
-    const other = await run([{ witness }], `${options.out}-${i}`);
+    const other = await run([{ witness: { arguments: witness, objects: [] } }], `${options.out}-${i}`);
     assert.deepEqual(other.receipt.targets[0]!.nonVacuity!.witness, [{ type: "bigint", value: "6" }]);
     assert.equal(other.files.has("targets/0/precondition.vpr"), false);
   }
@@ -590,14 +591,15 @@ test("a recorded witness with another number of values or another type is not pa
     return program.includes("assert false") || !found ? {} : { outcome: "timeout" };
   });
   const value = { type: "bigint" as const, value: "-7" };
-  const cases = [[[value], [value]], [[value, value], undefined], [[], undefined], [[{ type: "boolean" as const, value: true }], undefined]] as const;
+  const input = { arguments: [value], objects: [] };
+  const cases = [[[value], input], [[value, value], undefined], [[], undefined], [[{ type: "boolean" as const, value: true }], undefined]] as const;
   for (const [i, [recorded, expected]] of cases.entries()) {
     let passed: unknown = "replay did not run";
     const replay: VerifyOptions["replay"] = async (given) => {
       passed = given.recorded;
       return { replay: { status: "no_violation_found" } };
     };
-    await verify({ ...options, out: `${options.out}-${i}`, runner: rejecting, replay, recorded: [{ replayWitness: [...recorded] }] });
+    await verify({ ...options, out: `${options.out}-${i}`, runner: rejecting, replay, recorded: [{ replayWitness: { arguments: [...recorded], objects: [] } }] });
     assert.deepEqual(passed, expected, JSON.stringify(recorded));
   }
 });
@@ -842,7 +844,7 @@ test("the recorded replay witness is tried in the repeat", { timeout: 600_000 },
   // Finds the violation at the recorded witness, or else at `first`.
   const replay = (first: string): ReproduceOptions["replay"] => async ({ recorded }) => ({
     replay: {
-      status: "violation_found", witness: recorded ?? value(first), clauseId: "ensures[0]",
+      status: "violation_found", witness: recorded ? toFile(recorded) : value(first), clauseId: "ensures[0]",
       concreteOutcome: { returned: { type: "bigint", value: "0" } }, executionIdentity: IDENTITY,
     },
     record: recordOf(IDENTITY) as never,

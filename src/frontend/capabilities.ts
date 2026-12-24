@@ -4,11 +4,13 @@
 import { readFileSync } from 'node:fs';
 import { rules } from '../lower/lower.ts';
 import { loadSchema, parseJson } from '../json.ts';
-import type { ValueType } from '../values.ts';
+import type { Type } from '../lower/ir.ts';
 
-export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number';
+export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'heap.record';
 
-const OF_TYPE: Record<ValueType, CapabilityId> = { boolean: 'scalar.bool', bigint: 'scalar.bigint', number: 'scalar.number' };
+const OF_TYPE: Record<Type, CapabilityId> = {
+  boolean: 'scalar.bool', bigint: 'scalar.bigint', number: 'scalar.number', record: 'heap.record',
+};
 
 /** The gates as the installed program states them. */
 export function openCapabilities(): ReadonlySet<CapabilityId> {
@@ -21,7 +23,7 @@ export function openCapabilities(): ReadonlySet<CapabilityId> {
 
 /** The capability that a type, or a rule by its ID, needs. */
 export const capabilityOf = (of: string): CapabilityId | undefined =>
-  OF_TYPE[of as ValueType] ?? rules.find((rule) => rule.id === of)?.capability;
+  OF_TYPE[of as Type] ?? rules.find((rule) => rule.id === of)?.capability;
 
 export interface Needs {
   /** Sorted. */
@@ -30,7 +32,7 @@ export interface Needs {
   byType: ReadonlySet<CapabilityId>;
 }
 
-export function capabilitiesOf(used: readonly string[], types: readonly ValueType[]): Needs {
+export function capabilitiesOf(used: readonly string[], types: readonly Type[]): Needs {
   const byType = new Set(types.map((type) => OF_TYPE[type]));
   const byRule = rules.filter((rule) => used.includes(rule.id)).map((rule) => rule.capability);
   return { capabilities: [...new Set([...byType, ...byRule])].sort(), byType };

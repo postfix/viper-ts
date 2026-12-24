@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { readBundle } from "../../src/evidence/bundle.ts";
 import type { TargetResult } from "../../src/evidence/receipt.ts";
 import type { HostEnvironment } from "../../src/process.ts";
-import { numberText } from "../../src/values.ts";
+import { numberText, type Value } from "../../src/values.ts";
 import { verify } from "../../src/verify.ts";
 import { hostTools } from "../backend/helpers/tools.ts";
 import { ALL_CAPABILITIES } from "../unit/helpers/gates.ts";
@@ -82,7 +82,7 @@ const number = (value: number) => ({ type: "number", value: numberText(value) })
 
 // The parts of a target that say how it ended.
 const ended = ({ status, reasonCode, replay }: TargetResult) =>
-  [status, reasonCode, replay?.status, replay?.witness?.map(({ value }) => String(value)), replay?.clauseId];
+  [status, reasonCode, replay?.status, (replay?.witness as Value[] | undefined)?.map(({ value }) => String(value)), replay?.clauseId];
 
 test("replay confirms a false contract on the compiled function, or says why it cannot run", LIMIT, async (t) => {
   const violation = (witness: string, clause = "ensures[0]") =>

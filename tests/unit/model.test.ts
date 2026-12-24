@@ -1,6 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readCounterexample, type ModelParameter } from "../../src/evidence/model.ts";
+import { readCounterexample as readInput, type ModelParameter } from "../../src/evidence/model.ts";
+import type { Effect, FunctionIr, Variable } from "../../src/lower/ir.ts";
+import { modelParameters } from "../../src/silver/emit.ts";
+
+// The parameters here are scalars, so the input is its list of arguments.
+function readCounterexample(model: Record<string, string> | undefined, parameters: ModelParameter[]) {
+  const input = readInput(model, parameters);
+  if (input === null) return null;
+  assert.deepEqual(input.objects, []);
+  return input.arguments;
+}
 
 const x: ModelParameter = { name: "v0_x", type: "bigint" };
 const flag: ModelParameter = { name: "v1_flag", type: "boolean" };
@@ -88,4 +98,19 @@ test("any other text is not a number", () => {
   // The texts of a number are no other value.
   assert.equal(readCounterexample({ v0_x: "(_ +zero 11 53)" }, [x]), null);
   assert.equal(readCounterexample({ v1_flag: "(_ NaN 11 53)" }, [flag]), null);
+});
+
+test("an entry value is named by the parameter and the modeled field, and only for a field with an effect", () => {
+  const span = { file: "a.ts", startUtf16: 0, endUtf16: 0, startByte: 0, endByte: 0 };
+  const parameters: Variable[] = [
+    { kind: "parameter", index: 0, name: "n", type: "bigint" },
+    { kind: "parameter", index: 1, name: "b", type: "record", fields: ["y", "z"] },
+  ];
+  const effects: Effect[] = [{ id: "effects[0]", parameter: 1, field: "z", mode: "read", span }];
+  const fields = [{ name: "x", type: "bigint" }, { name: "y", type: "boolean" }, { name: "z", type: "number" }] as const;
+  const fn = { parameters, effects, fields: [...fields] } as unknown as FunctionIr;
+  assert.deepEqual(modelParameters(fn)[1], {
+    name: "v1_b", type: "record",
+    fields: [{ name: "y", type: "boolean", entry: null }, { name: "z", type: "number", entry: "s1_2" }],
+  });
 });

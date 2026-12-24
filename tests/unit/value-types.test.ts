@@ -37,7 +37,7 @@ function identity(type: ValueType) {
   const read: Expression = { kind: 'variable', type, variable, span };
   const fn: FunctionIr = {
     name: 'f', span, parameters: [variable], locals: [], returnType: type, requires: [], ensures: [],
-    body: [{ kind: 'return', value: read, span }],
+    body: [{ kind: 'return', value: read, span }], fields: [], effects: [],
   };
   return { fn, read };
 }
@@ -53,15 +53,16 @@ for (const type of VALUE_TYPES) {
     assert.ok(Object.is(evaluate(literal, []), concrete), 'literal');
     assert.ok(Object.is(evaluate(read, [concrete]), concrete), 'variable');
     // Replay and the search read an input and a returned value in the file form.
+    const input = { arguments: [value], objects: [] };
     const result: Expression = { kind: 'variable', type, variable: { kind: 'result', index: 0, name: 'result', type }, span };
     const equals = (left: Expression, operator: '===' | '!=='): Clause =>
       ({ id: operator, span, expression: { kind: 'binary', type: 'boolean', operator, left, right: read, span } });
-    assert.equal(satisfies([equals(read, '===')], [value]), true, 'input in the file form');
-    assert.equal(brokenClause([equals(result, '===')], [value], value), null, 'returned value in the file form');
-    assert.equal(brokenClause([equals(result, '!==')], [value], value), '!==', 'broken clause');
+    assert.equal(satisfies([equals(read, '===')], input), true, 'input in the file form');
+    assert.equal(brokenClause([equals(result, '===')], input, value, []), null, 'returned value in the file form');
+    assert.equal(brokenClause([equals(result, '!==')], input, value, []), '!==', 'broken clause');
     const first = candidates(fn).next().value;
-    assert.equal(first?.[0]?.type, type, 'candidates');
-    assert.deepEqual(readCounterexample({ v0_x: model }, [{ name: 'v0_x', type }]), [value]);
+    assert.equal(first?.arguments[0]?.type, type, 'candidates');
+    assert.deepEqual(readCounterexample({ v0_x: model }, [{ name: 'v0_x', type }]), input);
   });
 
   test(`${type} returns unchanged through harness.mjs`, (t) => {

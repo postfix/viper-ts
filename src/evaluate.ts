@@ -1,6 +1,7 @@
 // Evaluates a contract clause on concrete values, as Node would (design "Contract clauses").
 // undefined means that the clause has no value: it divides a bigint by zero, or a bigint passes the size limit.
 // An expression over numbers always has a value.
+import type { Input, InputObject, Reference } from "./evidence/input.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "./lower/ir.ts";
 import { numberOf, type Value } from "./values.ts";
 
@@ -88,6 +89,9 @@ export function evaluate(expression: Expression, inputs: readonly Concrete[], re
       const right = value(expression.right);
       return right === undefined ? undefined : binary(operator, left, right);
     }
+    case "field":
+    case "allocate":
+      throw new TypeError("records are not built yet");
   }
 }
 
@@ -106,8 +110,9 @@ const bigints = new WeakMap<Value, bigint>();
 // The largest value has this many decimal digits, so a longer text is over the limit without being read.
 const MAX_DIGITS = Math.ceil(MAX_BITS * Math.log10(2));
 
-function concrete(value: Value): Concrete {
+function concrete(value: Value | Reference): Concrete {
   switch (value.type) {
+    case "record": throw new TypeError("records are not built yet");
     case "boolean": return value.value;
     case "number": return numberOf(value.value);
     case "bigint": {
@@ -124,14 +129,18 @@ function concrete(value: Value): Concrete {
 }
 
 // Whether the input satisfies every requires clause. A clause without a value does not hold.
-export function satisfies(requires: readonly Clause[], inputs: readonly Value[]): boolean {
-  const values = inputs.map(concrete);
+export function satisfies(requires: readonly Clause[], input: Input): boolean {
+  const values = input.arguments.map(concrete);
   return requires.every(({ expression }) => evaluate(expression, values) === true);
 }
 
 // The ID of the first ensures clause that is false. A clause without a value is a fault of the contract, not a violation.
-export function brokenClause(ensures: readonly Clause[], inputs: readonly Value[], returned: Value): string | null {
-  const values = inputs.map(concrete);
+// `heap` has the objects of the input after the call, and is empty for a target without records.
+export function brokenClause(
+  ensures: readonly Clause[], input: Input, returned: Value, heap: readonly InputObject[],
+): string | null {
+  if (heap.length > 0) throw new TypeError("records are not built yet");
+  const values = input.arguments.map(concrete);
   const result = concrete(returned);
   return ensures.find(({ expression }) => evaluate(expression, values, result) === false)?.id ?? null;
 }

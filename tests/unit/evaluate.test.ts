@@ -3,8 +3,16 @@ import assert from "node:assert/strict";
 import { GCProfiler } from "node:v8";
 import type { Value } from "../../src/values.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "../../src/lower/ir.ts";
-import { brokenClause, evaluate, isDivisionByZero, satisfies, type Concrete } from "../../src/evaluate.ts";
+import {
+  brokenClause as brokenOfInput, evaluate, isDivisionByZero, satisfies as satisfiesInput, type Concrete,
+} from "../../src/evaluate.ts";
 import { numberText } from "../../src/values.ts";
+
+// An input of scalar values has no objects, and a target without records has no final heap.
+const input = (values: Value[]) => ({ arguments: values, objects: [] });
+const satisfies = (requires: readonly Clause[], values: Value[]) => satisfiesInput(requires, input(values));
+const brokenClause = (ensures: readonly Clause[], values: Value[], returned: Value) =>
+  brokenOfInput(ensures, input(values), returned, []);
 
 const span = { file: "contracts.json", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
 const typeOf = (value: Concrete) => typeof value as Variable["type"];

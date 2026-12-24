@@ -613,7 +613,7 @@ test("a result of toolchainUsed is toolchain.json, and without schemaVersion the
 
 test("a receipt with the profile m1 is still accepted, another profile is not", () => {
   accepted(change(proved, (r) => (r.targets[0].claim.profile = "m1")));
-  refused(change(proved, (r) => (r.targets[0].claim.profile = "m3")), "an unknown profile", /profile/);
+  refused(change(proved, (r) => (r.targets[0].claim.profile = "m4")), "an unknown profile", /profile/);
 });
 
 test("a number can be a parameter, a witness and a returned value", () => {

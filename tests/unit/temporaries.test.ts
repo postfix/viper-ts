@@ -40,7 +40,7 @@ function run(body: Statement[], parameters: Value[]): Value {
     for (const s of statements) {
       if (s.kind === 'assign') store.set(s.variable, operation(s.value));
       else if (s.kind === 'return') return { returned: atom(s.value) };
-      else {
+      else if (s.kind === 'if') {
         const found = list(atom(s.condition) ? s.thenBody : s.elseBody);
         if (found) return found;
       }

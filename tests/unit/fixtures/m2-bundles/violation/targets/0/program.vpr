@@ -1,0 +1,13 @@
+method m_abs(v0_x: Int) returns (r_result: Int)
+  ensures (r_result > 0)
+{
+  var t0: Bool
+  var t1: Int
+  var t2: Int
+  t0 := (v0_x < 0)
+  t1 := (-v0_x)
+  t2 := (t0 ? t1 : v0_x)
+  r_result := t2
+  goto l_end
+  label l_end
+}

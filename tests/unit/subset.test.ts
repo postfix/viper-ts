@@ -48,8 +48,14 @@ const COVERAGE: [string, string | null, string, string][] = [
   ['greater-equal-number', '>=', 'true-number-infinity', 'false-number-not-less'],
   ['equal-number', '===', 'true-number-nan-value', 'false-number-self-equal'],
   ['not-equal-number', '!==', 'true-number-nan', 'false-number-not-equal'],
+  ['read-field', null, 'true-heap-update', 'false-heap-undeclared-read'],
+  ['equal-record', '===', 'true-heap-guarded-read', 'false-heap-allocate-same'],
+  ['not-equal-record', '!==', 'true-heap-fresh-identity', 'false-heap-distinct'],
+  ['conditional-record', null, 'true-heap-conditional', 'false-heap-conditional'],
+  ['write-field', null, 'true-heap-swap', 'false-heap-write-reader'],
+  ['allocate-record', null, 'true-heap-allocate', 'false-heap-allocate-same'],
 ];
-const STATEMENT_RULES = ['declare', 'assign', 'block', 'if', 'return'];
+const STATEMENT_RULES = ['declare', 'assign', 'block', 'if', 'return', 'write-field', 'allocate-record'];
 
 interface Rule {
   id: string; syntax: string | null; ecmascript: string; viper: string | null; helper: string | null;
@@ -83,7 +89,7 @@ after(() => api.close());
 // Type errors are left in: project.ts stops on them, and the check must not rely on that.
 async function check(
   source: string,
-  contract: { effects: unknown[]; invariants: unknown[] } = { effects: [], invariants: [] },
+  contract: Parameters<typeof checkFunction>[3] = { effects: [], invariants: [] },
   { files = {}, wrap = (fn: FunctionDeclaration) => fn, asked = [], printsSeparatedLiterals = false }: {
     files?: Record<string, string>; wrap?: (fn: FunctionDeclaration) => FunctionDeclaration;
     asked?: string[]; printsSeparatedLiterals?: boolean;
@@ -221,7 +227,6 @@ const SYNTAX: Record<string, string> = {
   'angle assertion': fn('return <bigint>x;'),
   satisfies: fn('return x satisfies bigint;'),
   'non-null': fn('return x!;'),
-  'property access': fn('return x.y;'),
   'element access': fn('return x[0n];'),
   object: fn('return { x };'),
   array: fn('return [x];'),
@@ -258,6 +263,10 @@ for (const [name, source] of Object.entries(SYNTAX)) {
 
 // A function of two number parameters.
 const num = (body: string, result = 'number') => `export function f(x: number, y: number): ${result} {\n${body}\n}\n`;
+
+// A function of two records.
+const cell = (body: string, result = 'bigint') =>
+  `interface Cell { value: bigint; open: boolean }\nexport function f(a: Cell, b: Cell): ${result} {\n${body}\n}\n`;
 
 const NEIGHBORS: Record<string, string> = {
   'literal-bigint': fn('return 5;'),
@@ -296,9 +305,15 @@ const NEIGHBORS: Record<string, string> = {
   'greater-equal-number': num('return x >= 5n;', 'boolean'),
   'equal-number': num('return x == y;', 'boolean'),
   'not-equal-number': num('return x != y;', 'boolean'),
+  'read-field': cell('return a["value"];'),
+  'write-field': cell('a.value += 1n; return 0n;'),
+  'allocate-record': cell('const c = { ...a }; return 0n;'),
+  'equal-record': cell('return a == b;', 'boolean'),
+  'not-equal-record': cell('return a != b;', 'boolean'),
+  'conditional-record': cell('const c = a ? a : b; return 0n;'),
 };
 const TYPE_NEIGHBORS = ['not', 'and', 'or', 'conditional', 'literal-bigint', 'less', 'less-equal', 'greater', 'greater-equal',
-  'conditional-number', 'add-number', 'divide-number', 'less-number', 'less-equal-number', 'greater-number', 'greater-equal-number'];
+  'conditional-record', 'conditional-number', 'add-number', 'divide-number', 'less-number', 'less-equal-number', 'greater-number', 'greater-equal-number'];
 
 for (const { id } of rulesFile().rules) {
   test(`${id}-neighbor`, LIMIT, async () => {
@@ -604,7 +619,7 @@ test('a function has at most 262,144 UTF-16 units, and a longer one is not read'
     },
   });
   const source = sized(MAX_FUNCTION + 1);
-  const found = await check(source, { effects: [{}], invariants: [] }, { wrap });
+  const found = await check(source, { effects: [], invariants: [{}] }, { wrap });
   assert.equal(found.reasonCode, 'UNSUPPORTED_SYNTAX');
   assert.equal(found.rejections.length, 1);
   assert.deepEqual(found.rejections[0]!.range, { start: source.indexOf('export'), end: source.lastIndexOf('}') + 1 });
@@ -624,13 +639,160 @@ test('type errors that the file hides', LIMIT, async () => {
   }
 });
 
-test('effects and invariants are not supported', LIMIT, async () => {
-  const source = fn('return x;');
-  for (const contract of [{ effects: [{}], invariants: [] }, { effects: [], invariants: [{}] }]) {
-    const found = await check(source, contract);
-    assert.equal(found.reasonCode, 'UNSUPPORTED_SYNTAX');
-    assert.deepEqual(found.rejections.map((r) => r.range), [null]);
+test('invariants are not supported', LIMIT, async () => {
+  const found = await check(fn('return x;'), { effects: [], invariants: [{}] });
+  assert.equal(found.reasonCode, 'UNSUPPORTED_SYNTAX');
+  assert.deepEqual(found.rejections.map((r) => r.range), [null]);
+});
+
+const RECORD_FORMS: Record<string, [body: string, rules: string[], result?: string]> = {
+  'a read': ['return a.value;', ['read-field', 'return']],
+  'an escaped name of a field': ['return a.v\\u0061lue;', ['read-field', 'return']],
+  'a read behind parentheses': ['return ((a)).value;', ['read-field', 'return']],
+  'a write': ['a.value = 1n; return 0n;', ['literal-bigint', 'return', 'write-field']],
+  identity: ['return a === b && a !== b;', ['and', 'equal-record', 'not-equal-record', 'return'], 'boolean'],
+  'a second name': ['const c = a; let d = c; d = b; d.open = true; return c.value;',
+    ['assign', 'declare', 'literal-boolean', 'read-field', 'return', 'write-field']],
+  'a choice of records': ['const c = a.open ? a : b; return c.value;', ['conditional-record', 'declare', 'read-field', 'return']],
+  'a literal': ['const c = { value: a.value, open: true }; return c.value;', ['allocate-record', 'declare', 'literal-boolean', 'read-field', 'return']],
+  'a literal in parentheses': ['const c: Cell = ({ value: 1n, open: false }); return c.value;', ['allocate-record', 'declare', 'literal-bigint', 'literal-boolean', 'read-field', 'return']],
+  'an assigned literal': ['let c = a; c = { value: 1n, open: true }; return c.value;', ['allocate-record', 'assign', 'declare', 'literal-bigint', 'literal-boolean', 'read-field', 'return']],
+  'a shorthand': ['const value = 1n; const c = { value }; return c.value;', ['allocate-record', 'declare', 'literal-bigint', 'read-field', 'return']],
+};
+for (const [name, [body, rules, result]] of Object.entries(RECORD_FORMS)) {
+  test(`accepted record form: ${name}`, LIMIT, async () => {
+    const found = await accepted(cell(body, result));
+    assert.deepEqual(found.rules, rules);
+  });
+}
+
+// The expected text is that of the span.
+const RECORD_REFUSALS: Record<string, [body: string, reasonCode: string, span: string, result?: string]> = {
+  'element access': ['return a["value"];', 'UNSUPPORTED_SYNTAX', 'a["value"]'],
+  'optional chain': ['return a?.value;', 'UNSUPPORTED_SYNTAX', '?.'],
+  'non-null assertion': ['return a!.value;', 'UNSUPPORTED_SYNTAX', 'a!.value'],
+  as: ['return (a as Cell).value;', 'UNSUPPORTED_SYNTAX', '(a as Cell).value'],
+  satisfies: ['const c = a satisfies Cell; return 0n;', 'UNSUPPORTED_SYNTAX', 'a satisfies Cell'],
+  'type assertion': ['const c = <Cell>a; return 0n;', 'UNSUPPORTED_SYNTAX', '<Cell>a'],
+  destructuring: ['const { value } = a; return value;', 'UNSUPPORTED_SYNTAX', '{ value }'],
+  delete: ['return delete a.value;', 'UNSUPPORTED_SYNTAX', 'delete a.value', 'boolean'],
+  in: ["return 'value' in a;", 'UNSUPPORTED_SYNTAX', "'value' in a", 'boolean'],
+  new: ['const c = new Cell(); return 0n;', 'UNSUPPORTED_SYNTAX', 'new Cell()'],
+  compound: ['a.value += 1n; return 0n;', 'UNSUPPORTED_SYNTAX', 'a.value += 1n;'],
+  increment: ['a.value++; return 0n;', 'UNSUPPORTED_SYNTAX', 'a.value++;'],
+  'chained write': ['a.value = b.value = 1n; return 0n;', 'UNSUPPORTED_SYNTAX', 'b.value = 1n'],
+  'optional write': ['a?.value = 1n; return 0n;', 'UNSUPPORTED_SYNTAX', '?.'],
+  'field of a choice': ['return (a.open ? a : b).value;', 'UNSUPPORTED_SYNTAX', '(a.open ? a : b).value'],
+  'field of a literal': ['return { value: 1n }.value;', 'UNSUPPORTED_SYNTAX', '{ value: 1n }.value'],
+  'field of a field': ['return a.value.value;', 'UNSUPPORTED_SYNTAX', 'a.value.value'],
+  spread: ['const c = { ...a }; return 0n;', 'UNSUPPORTED_SYNTAX', '...a'],
+  method: ['const c = { value() { return 1n; } }; return 0n;', 'UNSUPPORTED_SYNTAX', 'value() { return 1n; }'],
+  getter: ['const c = { get value() { return 1n; } }; return 0n;', 'UNSUPPORTED_SYNTAX', 'get value() { return 1n; }'],
+  setter: ['const c = { set value(v: bigint) {} }; return 0n;', 'UNSUPPORTED_SYNTAX', 'set value(v: bigint) {}'],
+  'computed name': ['const c = { ["value"]: 1n }; return 0n;', 'UNSUPPORTED_SYNTAX', '["value"]: 1n'],
+  'quoted name': ['const c = { "value": 1n }; return 0n;', 'UNSUPPORTED_SYNTAX', '"value": 1n'],
+  'numeric name': ['const c = { 1: 1n }; return 0n;', 'UNSUPPORTED_SYNTAX', '1: 1n'],
+  'the same name twice': ['const c = { value: 1n, value: 2n }; return 0n;', 'UNSUPPORTED_SYNTAX', 'value: 2n'],
+  'the same name twice, one escaped': ['const c = { value: 1n, v\\u0061lue: 2n }; return 0n;', 'UNSUPPORTED_SYNTAX', 'v\\u0061lue: 2n'],
+  'a literal field __proto__': ['const c = { __proto__: a, value: 1n }; return 0n;', 'UNSUPPORTED_SYNTAX', '__proto__: a'],
+  'quoted __proto__': ['const c = { "__proto__": a, value: 1n }; return 0n;', 'UNSUPPORTED_SYNTAX', '"__proto__": a'],
+  'shorthand __proto__': ['const __proto__ = 1n; const c = { __proto__ }; return 0n;', 'UNSUPPORTED_SYNTAX', '__proto__'],
+  'computed __proto__': ['const c = { ["__proto__"]: 1n }; return 0n;', 'UNSUPPORTED_SYNTAX', '["__proto__"]: 1n'],
+  'literal in a comparison': ['return a === { value: 1n, open: true };', 'UNSUPPORTED_SYNTAX', '{ value: 1n, open: true }', 'boolean'],
+  'literal in a choice': ['const c = a.open ? { value: 1n } : b; return 0n;', 'UNSUPPORTED_SYNTAX', '{ value: 1n }'],
+  'literal in a write': ['a.value = { value: 1n }; return 0n;', 'UNSUPPORTED_SYNTAX', '{ value: 1n }'],
+  'literal in a literal': ['const c = { value: { value: 1n } }; return 0n;', 'UNSUPPORTED_SYNTAX', '{ value: 1n }'],
+  'empty literal': ['const c = {}; return 0n;', 'UNSUPPORTED_TYPE', '{}'],
+  'a record in a literal': ['const c = { value: a }; return 0n;', 'UNSUPPORTED_TYPE', 'a'],
+  'a record as a condition': ['if (a) {} return 0n;', 'UNSUPPORTED_TYPE', 'a'],
+  'a record as an operand': ['return a.value + b;', 'UNSUPPORTED_TYPE', 'a.value + b'],
+  'a record under not': ['return !a;', 'UNSUPPORTED_TYPE', '!a', 'boolean'],
+  'a record compared with a value': ['return a === 1n;', 'UNSUPPORTED_TYPE', 'a === 1n', 'boolean'],
+  'a returned record': ['return a;', 'UNSUPPORTED_TYPE', 'a'],
+  'a written value of another type': ['a.value = true; return 0n;', 'UNSUPPORTED_TYPE', 'true'],
+  'a literal value of another type': ['const c: Cell = { value: true, open: true }; return 0n;', 'UNSUPPORTED_TYPE', 'true'],
+  'a literal field that the type lacks': ['let c = a; c = { value: 1n, open: true, more: 2n }; return 0n;', 'UNSUPPORTED_TYPE', '2n'],
+  'a record for a value': ['let n = 1n; n = a; return n;', 'UNSUPPORTED_TYPE', 'a'],
+  'a value for a record': ['let c = a; c = 1n; return 0n;', 'UNSUPPORTED_TYPE', '1n'],
+  'a field of a value': ['const n = 1n; return n.value;', 'UNSUPPORTED_TYPE', 'value'],
+  'a.constructor': ['const c = a.constructor; return 0n;', 'UNSUPPORTED_TYPE', 'constructor'],
+};
+for (const [name, [body, reasonCode, span, result]] of Object.entries(RECORD_REFUSALS)) {
+  test(`refused record form: ${name}`, LIMIT, async () => {
+    const source = cell(body, result);
+    const found = await rejected(source, reasonCode);
+    const { start, end } = found.rejections[0]!.range!;
+    assert.equal(source.slice(start, end), span);
+  });
+}
+
+test('a write to a const record is a write, not an assignment of the const', LIMIT, async () => {
+  await accepted(cell('const c = a; c.value = 1n; return 0n;'));
+});
+
+test('a shorthand reads the variable where a variable and a field have one name', LIMIT, async () => {
+  const found = await accepted(cell('const value = true; if (value) { const value = a.value; const c = { value }; return c.value; } return 0n;'));
+  assert.deepEqual(found.fields, [{ name: 'value', type: 'bigint' }]);
+});
+
+test('two record types of a target that disagree about a modeled field are refused at the second', LIMIT, async () => {
+  for (const [second, body] of [
+    ['{ value: number }', 'return a.value;'], ['{ value?: bigint }', 'return a.value;'], ['{ value: string }', 'return a.value;'],
+    ['{ x: bigint; value(): bigint }', 'return a.value;'],
+  ] as const) {
+    const source = `export function f(a: { value: bigint }, b: ${second}): bigint { ${body} }`;
+    const found = await rejected(source, 'UNSUPPORTED_TYPE');
+    assert.equal(found.rejections.length, 1, second);
+    const { start, end } = found.rejections[0]!.range!;
+    assert.equal(source.slice(start, end), second);
   }
+  // The field is not used, so the types may differ.
+  await accepted('export function f(a: { value: bigint; x: bigint }, b: { value: number; x: bigint }): bigint { return a.x + b.x; }');
+  // A literal without a written type, at its value.
+  const source = cell('const c = { value: true }; return a.value;');
+  const found = await rejected(source, 'UNSUPPORTED_TYPE');
+  assert.equal(source.slice(found.rejections[0]!.range!.start, found.rejections[0]!.range!.end), '{ value: true }');
+});
+
+test('a literal field that its written type does not declare as a plain value is refused once', LIMIT, async () => {
+  const local = (type: string, literal: string, result = 'return c.w;') =>
+    `export function f(): bigint { const c: ${type} = ${literal}; ${result} }`;
+  for (const source of [
+    local('{ v: 1n }', '{ v: 1n }', 'return 2n;'),
+    local('{ v?: bigint; w: bigint }', '{ v: 1n, w: 2n }'),
+    local('{ v: bigint | boolean; w: bigint }', '{ v: 1n, w: 2n }'),
+    'export function f(a: { v: true; w: bigint }): bigint { a = { v: true, w: 2n }; return a.w; }',
+    // Another record type has the field as a value: still one rejection.
+    'export function f(b: { v: bigint }): bigint { const c: { v: 1n } = { v: 1n }; return b.v; }',
+  ]) {
+    const found = await rejected(source, 'UNSUPPORTED_TYPE');
+    assert.equal(found.rejections.length, 1, source);
+    const { start, end } = found.rejections[0]!.range!;
+    assert.equal(source.slice(start, end), /v: (1n|true)(?=,| \};)/.exec(source.slice(source.indexOf('= {')))![1], source);
+  }
+});
+
+test('the two sides of ? : need the same record type', LIMIT, async () => {
+  const two = (b: string, body = 'const c = p ? a : b; return 0n;') =>
+    `type A = { value: bigint; name: string }; export function f(a: A, b: ${b}, p: boolean): bigint { ${body} }`;
+  await accepted(two('A'));
+  await accepted(two('{ name: string; value: bigint }'));
+  await accepted(two('{ readonly value: bigint; name: string }'));
+  for (const other of ['{ value: bigint }', '{ value: number; name: string }', '{ value: bigint; name: boolean }',
+    '{ value: bigint; name: string; more: string }']) {
+    const source = two(other);
+    const found = await rejected(source, 'UNSUPPORTED_TYPE');
+    assert.equal(source.slice(found.rejections[0]!.range!.start, found.rejections[0]!.range!.end), 'p ? a : b', other);
+  }
+});
+
+test('a field read and a literal each count as one level of nesting', LIMIT, async () => {
+  const nested = (levels: number, inner: string) => cell(`return ${'-'.repeat(1)}${'(-'.repeat(levels - 1)}${inner}${')'.repeat(levels - 1)};`);
+  await accepted(nested(199, 'a.value'));
+  await rejected(nested(200, 'a.value'), 'UNSUPPORTED_SYNTAX');
+  const literal = (levels: number) => cell(`const c = { value: ${'(-'.repeat(levels)}1n${')'.repeat(levels)} }; return 0n;`);
+  await accepted(literal(199));
+  await rejected(literal(200), 'UNSUPPORTED_SYNTAX');
 });
 
 test('200 nested levels are accepted and 201 are not', LIMIT, async () => {

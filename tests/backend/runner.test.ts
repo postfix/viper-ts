@@ -189,6 +189,22 @@ test("a failed proof gives counterexample values", async () => {
   assert.equal(got.result?.errors[0].counterexample?.v0_x, "123456789");
 });
 
+// readCounterexample relies on this text (M3 design "Counterexamples"), so a new Silicon must not change it
+// unseen: a reference is `$Ref!val!<n>`, one object has one text, and the values at entry are listed.
+test("a counterexample names the references and the values at entry", async () => {
+  const got = await real("references.vpr");
+  assert.equal(got.outcome, "verification_failure", got.log.toString());
+  const of = (member: string) => got.result!.errors.find((error) => error.member === member)!.counterexample!;
+  const same = of("same");
+  const distinct = of("distinct");
+  for (const model of [same, distinct]) {
+    for (const name of ["v0_a", "v1_b"]) assert.match(model[name]!, /^\$Ref!val!(0|[1-9][0-9]*)$/, JSON.stringify(model));
+  }
+  assert.equal(same.v0_a, same.v1_b);
+  assert.notEqual(distinct.v0_a, distinct.v1_b);
+  assert.deepEqual([same.s0_0, same.s1_0, distinct.s0_0, distinct.s1_0], ["123456789", "123456789", "123456789", "(- 5)"]);
+});
+
 // Every reason that Z3 gives for the claims in the Silicon tests of the runner, here through the result file.
 test("an error names the reason that Z3 gave for its unknown answer", async () => {
   const got = await real("unknown-reasons.vpr");

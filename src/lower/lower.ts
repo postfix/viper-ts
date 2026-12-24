@@ -14,12 +14,12 @@ import type { CapabilityId } from '../frontend/capabilities.ts';
 import type { Clause as ContractClause, ParsedClause, TargetContract } from '../frontend/contracts.ts';
 import { numberLiteralValue } from '../frontend/number-literal.ts';
 import type { ProjectTarget } from '../frontend/project.ts';
-import type { Parameter } from '../frontend/subset.ts';
+import type { Field, Parameter } from '../frontend/subset.ts';
 import { loadSchema, parseJson } from '../json.ts';
 import { numberBits } from '../values.ts';
-import type { Clause, Expression, FunctionIr, Statement, ValueType, Variable } from './ir.ts';
+import type { Clause, Expression, FunctionIr, Statement, Type, ValueType, Variable } from './ir.ts';
 
-export interface Signature { operands: ValueType[]; result: ValueType }
+export interface Signature { operands: Type[]; result: Type }
 
 export interface Rule {
   id: string;
@@ -41,22 +41,23 @@ export const { rules } = parseJson<{ rules: Rule[] }>(
 
 /**
  * The rule of an expression that is not a variable, and its signature, which gives the type of the
- * expression. The syntax and the operand types select it. `resultType` is given only for a literal, because
- * the literal rules differ only in their result.
+ * expression. The syntax and the operand types select it. `resultType` is given for a literal and for a field
+ * read, because their signatures differ only in the result.
  */
 export function ruleFor(
-  syntax: string | null, operandTypes: readonly ValueType[], resultType?: ValueType,
+  syntax: string | null, operandTypes: readonly Type[], resultType?: Type,
 ): { rule: Rule; signature: Signature } | undefined {
   for (const rule of rules) {
     if (rule.syntax !== syntax) continue;
-    const signature = rule.signatures.find(({ operands, result }) => operands.length === operandTypes.length &&
+    const found = rule.signatures.filter(({ operands, result }) => operands.length === operandTypes.length &&
       operands.every((type, i) => type === operandTypes[i]) && (resultType === undefined ? operands.length > 0 : result === resultType));
-    if (signature) return { rule, signature };
+    // Without the result, a rule whose signatures differ only in it selects none.
+    if (found.length === 1) return { rule, signature: found[0]! };
   }
   return undefined;
 }
 
-function typeOfRule(syntax: string | null, operands: Expression[]): ValueType {
+function typeOfRule(syntax: string | null, operands: Expression[]): Type {
   const types = operands.map((operand) => operand.type);
   const found = ruleFor(syntax, types);
   if (!found) throw new TypeError(`no rule for ${syntax ?? 'conditional'} on ${types.join(' and ')}`);
@@ -156,11 +157,15 @@ function scan(body: Node): { identifiers: Identifier[]; assigned: Identifier[] }
  */
 export async function lowerFunction(
   target: Pick<ProjectTarget, 'node' | 'checker' | 'position' | 'span' | 'symbol'>,
-  contract: Pick<TargetContract, 'requires' | 'ensures'>,
-  signature: { parameters: Parameter[]; returnType: ValueType },
+  contract: Pick<TargetContract, 'requires' | 'ensures'> & Partial<Pick<TargetContract, 'effects' | 'effectSpans'>>,
+  signature: { parameters: Parameter[]; returnType: ValueType; fields?: Field[] },
   parsed: Map<ContractClause, ParsedClause>,
 ): Promise<FunctionIr> {
   const { node: fn, checker, position } = target;
+  // Every use of a record brings a record parameter or a modeled field.
+  if (signature.fields?.length || signature.parameters.some(({ type }) => type === 'record')) {
+    throw new TypeError('records are not built yet');
+  }
   const parameters: Variable[] = signature.parameters.map(({ name, type }, index) => ({ kind: 'parameter', index, name, type }));
 
   if (fn.asteriskToken || fn.modifiers?.some((modifier) => modifier.kind !== SyntaxKind.ExportKeyword)) {
@@ -283,6 +288,8 @@ export async function lowerFunction(
     returnType: signature.returnType,
     requires: clauses(contract.requires, false),
     ensures: clauses(contract.ensures, true),
+    fields: [],
+    effects: [],
     body,
   };
 }

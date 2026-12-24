@@ -95,7 +95,7 @@ Records as results, records in fields and arrays are left out because the spec d
 
 1.  Remove parentheses. A `TypeLiteral` is a record type. A `TypeReference` with an `Identifier` and no type arguments is followed to its symbol, which must have exactly one declaration. A type alias without type parameters is followed, at most 100 in a row. An interface without type parameters and without `extends` is a record type. The file of each declaration must pass `readable(path)`. Everything else is refused.
 2.  Each member must be a `PropertySignature` or a `MethodSignature` whose name is an `Identifier` other than `__proto__`. Any other member refuses the type: accessors, index, call and construct signatures, and quoted, numeric and computed names. At least one member must be a `PropertySignature`. So `{}`, an empty interface and a type with only methods are refused: TypeScript accepts the value `1n` for all three.
-3.  The result maps each name to one of these: a value type with `readonly` or not, `optional`, `other type`, or `method`. The written type of a property is read by `writtenType`. A field that is not modeled may be anything; `{ value: bigint; name: string }` is accepted when only `value` is used.
+3.  The result maps each name to one of these: a value type with `readonly` or not, `optional`, `other type`, or `method`. The written type of a property is read by `writtenType`. A field that is not modeled may be anything; `{ value: bigint; name: string }` is accepted when only `value` is used. A modeled field whose name is longer than 1,000 UTF-16 units is `UNSUPPORTED_SYNTAX`, because the schemas of a receipt and of an input hold no longer name.
 
 **Modeled fields.** A field name is modeled in a target when the body reads or writes it, a literal in the body has it, or an effect names it. An effect counts here only when its `root` is a record parameter whose type declares `field` as a `bigint`, `boolean` or `number` that is not optional. Any other effect is an error of the contract, see "Effects". For each modeled name, every record type in the target that declares it must give it a written `bigint`, `boolean` or `number`, not optional, and all must give the same one. The record types of a target are those of its parameters and of its variables, written or taken from a literal. The modeled fields are ordered by comparing names as UTF-16 text with `<`, and numbered from 0.
 
@@ -711,7 +711,7 @@ In `false-heap-three`, the effect on `c` is `r c.value`: the claim is false beca
 | `reject-heap-getter` | `const c = { get value() { return 1n; } }; return c.value;`, `result === 1n` | `UNSUPPORTED_SYNTAX` |
 | `reject-heap-proto` | `const c = { __proto__: a, value: 1n }; return c.value;`, `result === 1n` | `UNSUPPORTED_SYNTAX` |
 | `reject-heap-readonly-write` | `{ readonly value: bigint }`, `a.value = 1n; return 0n;`, `w a.value`, `result === 0n` | `TYPE_ERROR` |
-| `reject-heap-effect-root` | The effect `r c.value` instead | `INVALID_CONTRACT` |
+| `reject-heap-effect-root` | The effects `r a.value` and `r c.value` | `INVALID_CONTRACT` |
 | `reject-heap-effect-twice` | `r a.value` and `w a.value` | `INVALID_CONTRACT` |
 | `reject-heap-effect-missing` | No effects | `INVALID_CONTRACT` |
 | `reject-heap-vacuous` | `(a: Cell, b: Cell)`, `r a.value`, `r b.value`; requires `a === b` and `a.value > b.value` | `VACUOUS_CONTRACT` |
@@ -725,7 +725,7 @@ In `false-heap-three`, the effect on `c` is `r c.value`: the claim is false beca
 | `t262-true-heap-inequality` | `expressions/strict-does-not-equals/S11.9.5_A7.js` (the same parts) |
 | `t262-true-heap-read` | `expressions/property-accessors/S8.12.3_A3.js` (#1) |
 | `t262-true-heap-write` | `expressions/assignment/S8.12.5_A2.js` (#4), `types/reference/8.7.2-6-s.js` (with a declared field) |
-| `t262-true-heap-literal` | `expressions/object/S11.1.5_A1.4.js` (#5), `S11.1.5_A2.js` (primitive values), `11.1.5_5-4-1.js` (the value) |
+| `t262-true-heap-literal` | `expressions/object/S11.1.5_A1.4.js` (#5), `S11.1.5_A2.js` (primitive values), `11.1.5_5-4-1.js` (the value). Objects whose values have different types give their fields different names, because D4 refuses one name with two types |
 | `t262-true-heap-shorthand` | `expressions/object/prop-def-id-valid.js` |
 | `t262-true-heap-reserved-names` | `expressions/object/ident-name-prop-name-literal-default.js`, `ident-name-prop-name-literal-if-escaped.js` and `expressions/assignment/member-expr-ident-name-case-escaped.js` (reserved words as field names, also with an escape) |
 
@@ -813,7 +813,7 @@ Unit 6 makes these changes. Line numbers are those of commit e593458. The three 
 *   Line 205: “JavaScript code that passes a string or `undefined` is not covered.” becomes “JavaScript code that passes a string or `undefined` is not covered. For records, more is assumed: see “Records”.”
 *   Line 216: “Strings, objects, arrays, unions, literal types” becomes “Strings, arrays, unions, literal types, and objects other than the records described above”
 *   In the table of statuses, `PROVED` and `VIOLATION` also name the effects: “and the function uses only the fields in `effects`”, and “or used a field that `effects` does not allow”.
-*   In “Limits”, a new row: `Records that share a field` | `up to 8 with one written, up to 4 that are all written` | `INCONCLUSIVE` / `TIMEOUT`. In the row “Text of one input, or of a returned value”, the first cell becomes “Text of one input, of a returned value, or of all fields after the call”.
+*   In “Limits”, a new row: `Name of a used field` | `1,000 UTF-16 units` | `UNSUPPORTED_SYNTAX`. Also a new row: `Records that share a field` | `up to 8 with one written, up to 4 that are all written` | `INCONCLUSIVE` / `TIMEOUT`. In the row “Text of one input, or of a returned value”, the first cell becomes “Text of one input, of a returned value, or of all fields after the call”.
 *   In “Known problems”, the items of “Known limits” in this document.
 
 After the section “Numbers” comes this new section:

@@ -3,9 +3,11 @@ import { setImmediate } from "node:timers/promises";
 import { readPrecondition, type ProgramRun } from "../decision.ts";
 import { satisfies } from "../evaluate.ts";
 import { JsonInputError, loadSchema, parseProjectJson } from "../json.ts";
-import type { Clause, Expression, FunctionIr, Statement, ValueType, Variable } from "../lower/ir.ts";
+import type { Parameter } from "../frontend/subset.ts";
+import type { Clause, Expression, FunctionIr, Statement, Type } from "../lower/ir.ts";
 import { nextHigher, nextLower, numberText, type Value } from "../values.ts";
-import { readCounterexample } from "./model.ts";
+import { checkInput, fromFile, isTooLarge, toFile, type FileInput, type Input } from "./input.ts";
+import { readCounterexample, type ModelParameter } from "./model.ts";
 import type { NonVacuity } from "./receipt.ts";
 
 export class WitnessError extends Error {
@@ -19,10 +21,10 @@ export class WitnessError extends Error {
 
 const validate = loadSchema("witnesses");
 
-interface Entry { file: string; symbol: string; inputs: Value[][] }
+interface Entry { file: string; symbol: string; inputs: FileInput[] }
 
 // The format is checked for the whole run. The result has the inputs of each target, in the order of `targets`.
-export async function readWitnesses(bytes: Uint8Array, targets: readonly { file: string; symbol: string }[]): Promise<Value[][][]> {
+export async function readWitnesses(bytes: Uint8Array, targets: readonly { file: string; symbol: string }[]): Promise<Input[][]> {
   let entries: Entry[];
   try {
     ({ targets: entries } = await parseProjectJson<{ targets: Entry[] }>(bytes, { maxBytes: 1 << 20, validate }));
@@ -32,28 +34,21 @@ export async function readWitnesses(bytes: Uint8Array, targets: readonly { file:
   }
   const key = ({ file, symbol }: { file: string; symbol: string }) => JSON.stringify([file, symbol]);
   const places = new Map(targets.map((target, i) => [key(target), i]));
-  const inputs: (Value[][] | undefined)[] = targets.map(() => undefined);
+  const inputs: (Input[] | undefined)[] = targets.map(() => undefined);
   for (const entry of entries) {
     const place = places.get(key(entry));
     if (place === undefined) throw new WitnessError("INVALID_WITNESS_FILE", `${key(entry)} is not a target of the contracts`);
     if (inputs[place]) throw new WitnessError("INVALID_WITNESS_FILE", `${key(entry)} is listed twice`);
-    inputs[place] = entry.inputs;
+    inputs[place] = entry.inputs.map(fromFile);
   }
   return inputs.map((list) => list ?? []);
 }
 
-// Design "Limits": the text of an input is that of its values and 100 bytes for each. An input that was found
-// is written into the receipt, so one input has a limit. replay.ts counts in the same way.
-export const inputText = (input: readonly Value[]): number => input.reduce((sum, { value }) => sum + String(value).length + 100, 0);
-export const isTooLarge = (input: readonly Value[]): boolean => inputText(input) > 128 * 1024;
-
 // The values of one target: null, or why it ends with INVALID_WITNESS_FILE.
-export function checkWitnesses(inputs: readonly Value[][], parameters: readonly Pick<Variable, "name" | "type">[]): string | null {
+export function checkWitnesses(inputs: readonly Input[], parameters: readonly Parameter[]): string | null {
   for (const [i, input] of inputs.entries()) {
-    if (input.length !== parameters.length) return `witness file: inputs[${i}] needs ${parameters.length} values`;
-    const wrong = parameters.find(({ type }, n) => input[n]!.type !== type);
-    if (wrong) return `witness file: inputs[${i}] needs a ${wrong.type} for ${wrong.name}`;
-    if (isTooLarge(input)) return `witness file: inputs[${i}] is longer than 128 KiB`;
+    const problem = checkInput(input, parameters) ?? (isTooLarge(input) ? "is longer than 128 KiB" : null);
+    if (problem !== null) return `witness file: inputs[${i}] ${problem}`;
   }
   return null;
 }
@@ -80,6 +75,10 @@ function literals(expression: Expression, found: (bigint | number)[]): void {
       return;
     case "conditional":
       for (const part of [expression.condition, expression.whenTrue, expression.whenFalse]) literals(part, found);
+      return;
+    case "field":
+    case "allocate":
+      throw new TypeError("records are not built yet");
   }
 }
 
@@ -119,16 +118,18 @@ function numberValues(found: readonly (bigint | number)[]): Value[] {
 const BOOLEANS: Value[] = [{ type: "boolean", value: true }, { type: "boolean", value: false }];
 
 // The values that a parameter of each type takes, in their order.
-function valueLists({ requires, ensures, body }: FunctionIr): Record<ValueType, Value[]> {
+function valueLists({ requires, ensures, body }: FunctionIr): Record<Type, Value[]> {
   const found: (bigint | number)[] = [];
   for (const { expression } of [...requires, ...ensures]) literals(expression, found);
   bodyLiterals(body, found);
-  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found) };
+  // A record has no list: its slots are its fields, see candidates().
+  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found), record: [] };
 }
 
 // The first 1,000 inputs in the design's order: by the sum of the positions in the parameters' value
 // lists, then by the first parameter's position, then the second's. The witness search and replay share it.
-export function* candidates(fn: FunctionIr): Generator<Value[]> {
+export function* candidates(fn: FunctionIr): Generator<Input> {
+  if (fn.parameters.some(({ type }) => type === "record")) throw new TypeError("records are not built yet");
   const values = valueLists(fn);
   const lists = fn.parameters.map(({ type }) => values[type]);
   const at = lists.map(() => 0);
@@ -157,7 +158,7 @@ export function* candidates(fn: FunctionIr): Generator<Value[]> {
   for (let sum = 0; sum <= largest; sum++) {
     place(0, sum);
     do {
-      yield lists.map((list, i) => list[at[i]!]!);
+      yield { arguments: lists.map((list, i) => list[at[i]!]!), objects: [] };
       if (++count === MAX_CANDIDATES) return;
     } while (step());
   }
@@ -166,7 +167,7 @@ export function* candidates(fn: FunctionIr): Generator<Value[]> {
 // satisfies() with a turn of the event loop before each clause, and at least one for each input: a signal is
 // handled from the event loop. A turn costs microseconds; one clause on very long numbers still blocks for
 // as long as it takes. replay.ts uses it too.
-export async function satisfiesInTurns(requires: readonly Clause[], input: readonly Value[]): Promise<boolean> {
+export async function satisfiesInTurns(requires: readonly Clause[], input: Input): Promise<boolean> {
   await setImmediate();
   for (const [i, clause] of requires.entries()) {
     if (i > 0) await setImmediate();
@@ -177,26 +178,28 @@ export async function satisfiesInTurns(requires: readonly Clause[], input: reado
 
 export interface InputSearch {
   nonVacuity: NonVacuity;
+  // The found input itself. nonVacuity.witness is its form in files, which is another value.
+  input?: Input;
   // The run of the precondition program, when it was needed. decide() takes it.
   precondition?: ProgramRun;
   // false when the target ends here: no input exists, or the precondition program failed.
   proveMain: boolean;
 }
 
-// `userInputs` have passed checkWitnesses. `viperNames` are the parameters' names in the precondition
-// program, in parameter order. `runPrecondition` runs that program, and only when no input was found.
+// `userInputs` have passed checkWitnesses. `model` has the parameters' names in the precondition program. `runPrecondition` runs that program, and only when no input was found.
 export async function findInput(
   fn: FunctionIr,
-  userInputs: readonly Value[][],
-  viperNames: readonly string[],
+  userInputs: readonly Input[],
+  model: readonly ModelParameter[],
   runPrecondition: () => Promise<ProgramRun>,
 ): Promise<InputSearch> {
   let tried = 0;
-  const found = (method: "user" | "candidate" | "silicon", witness: Value[]): InputSearch => ({
-    nonVacuity: { method, status: "witness_found", witness, limitReached: tried === MAX_CANDIDATES },
+  const found = (method: "user" | "candidate" | "silicon", input: Input): InputSearch => ({
+    input,
+    nonVacuity: { method, status: "witness_found", witness: toFile(input), limitReached: tried === MAX_CANDIDATES },
     proveMain: true,
   });
-  const fits = async (input: Value[]) => !isTooLarge(input) && satisfiesInTurns(fn.requires, input);
+  const fits = async (input: Input) => !isTooLarge(input) && satisfiesInTurns(fn.requires, input);
 
   for (const input of userInputs) if (await fits(input)) return found("user", input);
   for (const input of candidates(fn)) {
@@ -207,7 +210,6 @@ export async function findInput(
   const precondition = await runPrecondition();
   const read = readPrecondition(precondition);
   if (read.kind === "not_shown") {
-    const model = fn.parameters.map(({ type }, i) => ({ name: viperNames[i]!, type }));
     for (const counterexample of read.counterexamples) {
       const input = readCounterexample(counterexample, model);
       if (input && (await fits(input))) return { ...found("silicon", input), precondition };

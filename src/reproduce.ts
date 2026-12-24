@@ -7,9 +7,9 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { BundleError, MAX_FILE_BYTES, readBundle, type Bundle } from "./evidence/bundle.ts";
-import { isTooLarge } from "./evidence/witness.ts";
+import { fromFile, isTooLarge, type FileInput } from "./evidence/input.ts";
 import type { replayTarget } from "./evidence/replay.ts";
-import type { Backend, Diagnostic, ReasonCode, TargetResult, Toolchain, Value } from "./evidence/receipt.ts";
+import type { Backend, Diagnostic, ReasonCode, TargetResult, Toolchain } from "./evidence/receipt.ts";
 import { statusOf } from "./decision.ts";
 import { loadSchema, parseProjectJson, type ParseOptions } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
@@ -307,7 +307,10 @@ async function installedToolchain(lock: LockFile, options: ReproduceOptions): Pr
 }
 
 // Design limit "Text of one input". A longer one was never recorded, and no number of it is read.
-const short = (input: Value[] | undefined) => (input && !isTooLarge(input) ? input : undefined);
+const short = (file: FileInput | undefined) => {
+  const input = file && fromFile(file);
+  return input && !isTooLarge(input) ? input : undefined;
+};
 
 function recordedOf({ nonVacuity, replay }: TargetResult, index: number, bundle: Bundle): Recorded {
   const witness = nonVacuity?.status === "witness_found" ? short(nonVacuity.witness) : undefined;
