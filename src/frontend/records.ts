@@ -209,36 +209,46 @@ export function sameRecordType(a: RecordType, b: RecordType): boolean {
 }
 
 /**
- * The modeled fields of a target, ordered as UTF-16 text, and the record types that disagree about one of them.
- * `declared` has the record types of the parameters and then of the variables, each with what a rejection points
- * at. `reported` has the fields of a type that already have a rejection.
+ * The modeled fields of a target, ordered as UTF-16 text, the record types that disagree about one of them, and
+ * for each field what the first record type with it was declared at. `declared` has the record types of the
+ * parameters and then of the variables, each with what a rejection points at. `reported` has the fields of a
+ * type that already have a rejection.
  */
 export function modeledFields<At>(
   names: ReadonlySet<string>,
   declared: readonly { type: RecordType; at: At }[],
   reported: ReadonlyMap<RecordType, ReadonlySet<string>>,
-): { fields: Field[]; conflicts: { at: At; message: string }[] } {
-  const fields: Field[] = [];
-  const conflicts: { at: At; message: string }[] = [];
-  // sort() compares UTF-16 units, as the design asks.
-  for (const name of [...names].sort()) {
-    let found: ValueType | undefined;
-    for (const { type } of declared) {
-      const member = type.members.get(name);
-      if (member?.kind === 'value') {
-        found = member.type;
-        break;
-      }
-    }
-    if (!found) continue;
-    fields.push({ name, type: found });
-    for (const { type, at } of declared) {
-      const member = type.members.get(name);
-      if (!member || typeOf(member) === found || reported.get(type)?.has(name)) continue;
-      const what = member.kind === 'value' || member.kind === 'other' ? `of another type than ${found}`
-        : member.kind === 'method' ? 'a method' : 'optional';
-      conflicts.push({ at, message: `the field ${name} is ${found} in one record type and ${what} in this one` });
+): { fields: Field[]; conflicts: { at: At; message: string }[]; declaredAt: ReadonlyMap<string, At> } {
+  // Each record type once, at its first use. Thousands of parameters and variables can share one declaration
+  // with thousands of members, so the work is that of the declarations, not the one number times the other.
+  const types = new Map<RecordType, At>();
+  for (const { type, at } of declared) if (!types.has(type)) types.set(type, at);
+  const first = new Map<string, ValueType>();
+  const declaredAt = new Map<string, At>();
+  for (const [type, at] of types) {
+    for (const [name, member] of type.members) {
+      if (member.kind !== 'value' || !names.has(name) || first.has(name)) continue;
+      first.set(name, member.type);
+      declaredAt.set(name, at);
     }
   }
-  return { fields, conflicts };
+  const conflicts: { at: At; name: string; message: string }[] = [];
+  for (const [type, at] of types) {
+    for (const [name, member] of type.members) {
+      const found = first.get(name);
+      if (!found || typeOf(member) === found || reported.get(type)?.has(name)) continue;
+      const what = member.kind === 'value' || member.kind === 'other' ? `of another type than ${found}`
+        : member.kind === 'method' ? 'a method' : 'optional';
+      conflicts.push({ at, name, message: `the field ${name} is ${found} in one record type and ${what} in this one` });
+    }
+  }
+  // sort() compares UTF-16 units, as the design asks. No two entries of `first` have one name.
+  const fields = [...first.keys()].sort().map((name) => ({ name, type: first.get(name)! }));
+  return {
+    fields,
+    // By field, and within one field in the order of the record types: the sort keeps that order.
+    conflicts: conflicts.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      .map(({ at, message }) => ({ at, message })),
+    declaredAt,
+  };
 }

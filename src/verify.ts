@@ -49,6 +49,8 @@ export interface VerifyOptions {
   configPath?: string;
   compiler?: string;
   openCapabilities?: ReadonlySet<CapabilityId>;
+  /** The bytes of the Viper programs that one run may keep. Only for tests. */
+  maxRunProgramBytes?: number;
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
   replay?: typeof replayTarget;
   parse?: typeof parseClauses;

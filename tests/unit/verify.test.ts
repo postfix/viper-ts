@@ -1146,3 +1146,42 @@ test("an access whose obligation is missing from the emitted ones ends as TOOL_E
   const { receipt } = await readBundle(s.options.out);
   assert.match(receipt.targets[0]!.diagnostics[0]!.message, /one for each field read and field write of the body/);
 });
+
+// A small project that would make `verify` run out of memory ends its target, and the next one is still judged.
+const HONEST: Target = { symbol: "honest", ensures: ["result === n"] };
+const honest = "export function honest(n: bigint): bigint { return n; }\n";
+const numbered = (count: number, prefix: string) => Array.from({ length: count }, (_, i) => `${prefix}${i.toString(36)}`);
+
+for (const [name, source, effects, message] of [
+  ["20,000 fields, parameters and effects",
+    () => `interface C { ${numbered(20_000, "f").map((f) => `${f}: bigint`).join("; ")} }\n` +
+      `export function f(${numbered(28_000, "p").map((p) => `${p}:C`).join(",")}): bigint { return 0n; }\n`,
+    () => numbered(20_000, "f").map((field) => ({ root: "p0", field, mode: "read" })), /more than 4096 effects/],
+  ["23,000 record parameters with one effect each",
+    () => `interface C { v: bigint }\nexport function f(${numbered(23_000, "p").map((p) => `${p}:C`).join(",")}): bigint { return pa.v; }\n`,
+    () => numbered(23_000, "p").map((root) => ({ root, field: "v", mode: "read" })), /more than 4096 effects/],
+  // Each check of an access names all 256 record parameters, here with long names.
+  ["256 records and 4,000 accesses",
+    () => `interface C { v: bigint }\nexport function f(${numbered(256, "p".repeat(100)).map((p) => `${p}:C`).join(",")}): bigint ` +
+      `{ let n=0n;const a=${"p".repeat(100)}1;${"n=a.v;".repeat(4_000)}return n; }\n`,
+    () => numbered(256, "p".repeat(100)).map((root) => ({ root, field: "v", mode: "read" })), /Viper program would be longer than 67108864/],
+] as const) {
+  test(`${name}: the target ends with a reason, and the next one is judged`, { timeout: 120_000 }, async (t) => {
+    const targets = [{ symbol: "f", ensures: [], effects: effects() }, HONEST];
+    const s = setup(t, { files: { "src/abs.ts": source() + honest }, targets });
+    const { receipt } = await run(s.options);
+    assert.deepEqual(receipt!.targets.map((one) => [one.status, one.reasonCode]),
+      [["UNSUPPORTED", "UNSUPPORTED_SYNTAX"], ["PROVED", null]]);
+    assert.match(receipt!.targets[0]!.diagnostics[0]!.message, message);
+  });
+}
+
+test("the programs of one run are kept in memory up to a limit, and the targets before it keep their results", LIMIT, async (t) => {
+  const source = "export function one(n: bigint): bigint { return n; }\nexport function two(n: bigint): bigint { return n; }\n";
+  const targets = ["one", "two"].map((symbol) => ({ symbol, ensures: ["result === n"] }));
+  const s = setup(t, { files: { "src/abs.ts": source }, targets });
+  const { receipt } = await run({ ...s.options, maxRunProgramBytes: 200 });
+  assert.deepEqual(receipt!.targets.map((one) => [one.status, one.reasonCode]),
+    [["PROVED", null], ["UNSUPPORTED", "UNSUPPORTED_SYNTAX"]]);
+  assert.match(receipt!.targets[1]!.diagnostics[0]!.message, /programs of one run/);
+});

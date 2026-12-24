@@ -60,6 +60,14 @@ export function listed<T>(all: T[], last: (more: number) => T): T[] {
 const MAX_LITERAL_LENGTH = 10_000;
 // Design "Record types": the schemas of a receipt and of an input hold no longer name of a field.
 const MAX_FIELD_NAME = 1000;
+// Design "Limits of one target". Parameters, fields, effects and accesses multiply each other in the checks,
+// the program and the receipt. These bound the products; emit.ts bounds the text of the program.
+const MAX_RECORD_PARAMETERS = 256;
+const MAX_EFFECTS = 4096;
+const MAX_MODELED_FIELDS = 4096;
+// The fields of all record parameters together, each with the name of its parameter and its own.
+const MAX_RECORD_FIELDS = 4096;
+const MAX_FIELD_PATHS_LENGTH = 262_144;
 
 const OPERATORS = new Map<SyntaxKind, string>([
   [SyntaxKind.ExclamationToken, '!'], [SyntaxKind.MinusToken, '-'], [SyntaxKind.PlusToken, '+'],
@@ -521,14 +529,13 @@ export async function checkFunction(
     found.push({ check, reasonCode, message, range: { start: node.getStart(file), end: node.end } });
   };
   const start = fn.getStart(file);
-  if (fn.end - start > MAX_FUNCTION_LENGTH) {
-    const message = `the function is longer than ${MAX_FUNCTION_LENGTH} UTF-16 units`;
-    const rejections: Rejection[] = [{ reasonCode: 'UNSUPPORTED_SYNTAX', message, range: { start, end: fn.end } }];
-    return {
-      reasonCode: 'UNSUPPORTED_SYNTAX', rejections, rules: [], parameters: [], returnType: null,
-      fields: [], records: new Map(), places: new Map(),
-    };
-  }
+  // A target over a limit: nothing else is said about it, and no further work is done on it.
+  const overLimit = (message: string): FunctionCheck => ({
+    reasonCode: 'UNSUPPORTED_SYNTAX', rejections: [{ reasonCode: 'UNSUPPORTED_SYNTAX', message, range: { start, end: fn.end } }],
+    rules: [], parameters: [], returnType: null, fields: [], records: new Map(), places: new Map(),
+  });
+  if (fn.end - start > MAX_FUNCTION_LENGTH) return overLimit(`the function is longer than ${MAX_FUNCTION_LENGTH} UTF-16 units`);
+  if (contract.effects.length > MAX_EFFECTS) return overLimit(`the contract has more than ${MAX_EFFECTS} effects`);
   const known: Known = new Map();
   const readTypes: ReadTypes = new Map();
   // A file in a message, named from the target's folder, so that the message holds no folder above the project.
@@ -607,6 +614,9 @@ export async function checkFunction(
       }
     }
   }
+  if (signature.filter(({ type }) => typeof type !== 'string').length > MAX_RECORD_PARAMETERS) {
+    return overLimit(`the function has more than ${MAX_RECORD_PARAMETERS} record parameters`);
+  }
   if (type) {
     const result = await walk.typeOf(type);
     if (result && typeof result !== 'string') walk.rejectType(type, 'a record cannot be the result');
@@ -626,13 +636,38 @@ export async function checkFunction(
   for (const { root, field } of contract.effects) {
     if (records.get(root)?.members.get(field)?.kind === 'value') walk.modeled.add(field);
   }
-  const { fields, conflicts } = modeledFields(walk.modeled, walk.declared, walk.reported);
+  if (walk.modeled.size > MAX_MODELED_FIELDS) return overLimit(`the function has more than ${MAX_MODELED_FIELDS} modeled fields`);
+  const { fields, conflicts, declaredAt } = modeledFields(walk.modeled, walk.declared, walk.reported);
   for (const { at, message } of conflicts) walk.rejectType(at, message);
   for (const { name } of fields) {
-    if (name.length <= MAX_FIELD_NAME) continue;
     // At the first record type that declares it: a name that only an effect has stands in no other part.
-    const { at } = walk.declared.find(({ type }) => type.members.get(name)?.kind === 'value')!;
-    walk.reject(at, `a field name longer than ${MAX_FIELD_NAME} UTF-16 units`);
+    if (name.length > MAX_FIELD_NAME) walk.reject(declaredAt.get(name)!, `a field name longer than ${MAX_FIELD_NAME} UTF-16 units`);
+  }
+
+  // The modeled fields of each record type, in the order of `fields`. Parameters of one type share the list.
+  const order = new Map(fields.map(({ name }, i) => [name, i]));
+  const lists = new Map<RecordType, { fields: Field[]; length: number }>();
+  const listOf = (type: RecordType) => {
+    let list = lists.get(type);
+    if (!list) {
+      const own = [...type.members].flatMap(([name, member]) => (member.kind === 'value' && order.has(name) ? [order.get(name)!] : []))
+        .sort((a, b) => a - b).map((i) => fields[i]!);
+      list = { fields: own, length: own.reduce((sum, field) => sum + field.name.length, 0) };
+      lists.set(type, list);
+    }
+    return list;
+  };
+  let count = 0;
+  let length = 0;
+  for (const { name, type } of signature) {
+    if (typeof type === 'string') continue;
+    const list = listOf(type);
+    count += list.fields.length;
+    length += list.fields.length * name.length + list.length;
+  }
+  if (count > MAX_RECORD_FIELDS) return overLimit(`the function has more than ${MAX_RECORD_FIELDS} fields of record parameters`);
+  if (length > MAX_FIELD_PATHS_LENGTH) {
+    return overLimit(`the names of the fields of record parameters are longer than ${MAX_FIELD_PATHS_LENGTH} UTF-16 units together`);
   }
 
   const sorted = found.sort((a, b) => a.check - b.check || (a.range?.start ?? 0) - (b.range?.start ?? 0))
@@ -645,7 +680,7 @@ export async function checkFunction(
     rejections,
     rules: [...rulesUsed].sort(),
     parameters: signature.map(({ name, type }): Parameter => (typeof type === 'string' ? { name, type }
-      : { name, type: 'record', fields: fields.filter((field) => type.members.get(field.name)?.kind === 'value') })),
+      : { name, type: 'record', fields: listOf(type).fields })),
     returnType: walk.returnType ?? null,
     fields,
     records,
