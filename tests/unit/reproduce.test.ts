@@ -1379,3 +1379,27 @@ test("a recorded violation has the run of its witness in replay.json", async () 
     }
   }
 });
+
+test("no run of the recorded replay.json breaks anything that the receipt does not report", async () => {
+  const broke = (value: string, violates: string) => ({ ...ran(value), violates });
+  for (const replay of [NONE, { status: "failed" } as const]) {
+    const same = (runs: object[]) => found(replayed(replay, replayFile(runs)), replayed(replay, replayFile([ran("1")])));
+    // An input that only the recorded run has and that broke nothing is allowed.
+    assert.deepEqual(await same([ran("1"), ran("2")]), []);
+    for (const violates of ["ensures[0]", "division-by-zero", "undeclared-access"]) {
+      assert.deepEqual(await same([ran("1"), broke("2", violates)]), [item(0, "bundle")], `${replay.status} ${violates}`);
+    }
+  }
+  // The witness of a violation is the first input that broke something, as replay takes it.
+  const violated = (runs: object[]) => (bundle: Bundle) => {
+    replayed(violation, replayFile(runs))(bundle);
+    target(bundle).status = "VIOLATION";
+    target(bundle).reasonCode = "POSTCONDITION_VIOLATED";
+  };
+  const own = shown(violation)[0]!;
+  const same = (runs: object[]) => found(violated(runs), violated([own]));
+  assert.deepEqual(await same([ran("2"), own, broke("3", "ensures[0]")]), []);
+  for (const violates of ["ensures[0]", "undeclared-access"]) {
+    assert.deepEqual(await same([broke("2", violates), own]), [item(0, "bundle")], violates);
+  }
+});

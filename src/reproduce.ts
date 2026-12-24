@@ -139,16 +139,18 @@ async function sameRuns(a: Buffer, b: Buffer): Promise<boolean> {
   });
 }
 
-// Whether the runs of a replay.json can be those of its target: each input fits the parameters, and a
-// violation has the run of its witness, with what it did and what it broke, as replay writes it.
+// Whether the runs of a replay.json can be those of its target: each input fits the parameters. Replay takes
+// the first run that broke something as the violation, so that run is the one of the receipt's witness, with
+// what it did and what it broke, and without a violation no run broke anything.
 function runsFit(runs: ReplayFileRun[], { claim, replay }: TargetResult): boolean {
   if (!claim || !runs.every(({ input }) => checkInput(fromFile(input), claim.inputDomain) === null)) return false;
-  if (replay?.status !== "violation_found") return true;
+  const first = runs.find((run) => run.violates !== null);
+  if (replay?.status !== "violation_found") return first === undefined;
   const { witness, concreteOutcome, clauseId, effect } = replay;
   const violates = effect ? "undeclared-access" : (clauseId ?? "division-by-zero");
   const own = stableStringify(witness);
-  return runs.some((run) => run.violates === violates && stableStringify(run.input) === own &&
-    Object.entries(concreteOutcome!).every(([name, value]) => isDeepStrictEqual(run[name], value)));
+  return first !== undefined && first.violates === violates && stableStringify(first.input) === own &&
+    Object.entries(concreteOutcome!).every(([name, value]) => isDeepStrictEqual(first[name], value));
 }
 
 // The files of one target, against each other and against the repeated run's receipt.
