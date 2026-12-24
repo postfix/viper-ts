@@ -301,6 +301,32 @@ describe("replay container", { concurrency: 2 }, () => {
     assert.deepEqual(await all(temporary), []);
   });
 
+  // The engine, with the arguments of "run" changed on the way, as its configuration or a wrapper can do it.
+  const altered = (edit: string) => {
+    const path = join(newFolder(), "engine.cjs");
+    writeFileSync(path, `#!${process.execPath}
+const { spawnSync } = require("node:child_process");
+let args = process.argv.slice(2);
+if (args[0] === "run") args = ${edit};
+process.exit(spawnSync(${JSON.stringify(engine.path)}, args, { stdio: "inherit" }).status ?? 125);
+`, { mode: 0o755 });
+    return { ...engine, path };
+  };
+  const without = (flag: string) => `args.filter((one) => one !== ${JSON.stringify(flag)})`;
+  const added = (flag: string) => `["run", ${JSON.stringify(flag)}, ...args.slice(1)]`;
+
+  slow("the probe sees a mount of the host and each confinement that was taken away", async () => {
+    assert.equal(await probeReplay(altered("args"), image, LIMIT), undefined);
+    const host = newFolder();
+    writeFileSync(join(host, "secret"), "");
+    for (const edit of [
+      added(`--volume=${host}:/host:ro`), without("--cap-drop=ALL"), without("--security-opt=no-new-privileges"),
+      without("--ipc=none"), added("--security-opt=seccomp=unconfined"),
+    ]) {
+      assert.equal(await probeReplay(altered(edit), image, LIMIT), "not_confined", edit);
+    }
+  });
+
   slow("a missing image and a failed test run are reported", async () => {
     const started = performance.now();
     const reason = await probeReplay(engine, noImage, LIMIT);

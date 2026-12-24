@@ -32,10 +32,23 @@ const MAX_PROCESSES = 64;
 // The user "nobody".
 const USER = 65534;
 
+// The mount points that a replay container may have: its root and work folder, what Podman and Docker always
+// mount, mask or make read-only, and the engine's own small files. Anything else, such as a folder or a socket of
+// the host from the user's engine configuration, or /dev/shm, is refused. Another engine version can add a mount,
+// which then has to be added here.
+const MOUNTS = new RegExp(`^(${[
+  "/", "/work", "/etc/hostname", "/etc/hosts", "/etc/resolv\\.conf", "/run/\\.containerenv",
+  "/dev", "/dev/(pts|mqueue|null|zero|full|tty|random|urandom|console)",
+  "/proc", "/proc/(acpi|asound|bus|fs|interrupts|irq|kcore|keys|latency_stats|sched_debug|scsi|sys|sysrq-trigger|timer_list|timer_stats)",
+  "/sys", "/sys/firmware", "/sys/dev(/block)?", "/sys/fs/selinux", "/sys/fs/cgroup(/[^/]+)?", "/sys/devices/virtual/powercap",
+  "/sys/devices/system/cpu/cpu[0-9]+/thermal_throttle",
+].join("|")})$`);
+
 // The module of the test run, which shows that replay works and observes its confinement from inside (R-SEC-03),
 // because a flag that was passed shows nothing. It returns its input only when the process has the expected user,
-// sees no network and no file of the host, can write neither to the root nor to the work folder, and runs under
-// the memory and process limits. `hostFile` is a file that the host made outside the work folder.
+// no capability that it has or can get and no way to new privileges, and a system call filter, sees no network,
+// no mount beside the expected ones and no file of the host, can write neither to the root nor to the work folder,
+// and runs under the memory and process limits. `hostFile` is a file that the host made outside the work folder.
 const probeModule = (hostFile: string) => `import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 const read = (...paths) => readFileSync(paths.find((path) => existsSync(path)), "utf8").trim();
@@ -47,8 +60,14 @@ const readOnly = (path) => {
     return error.code === "EROFS";
   }
 };
+const status = (name) => new RegExp("^" + name + ":\\\\s*(\\\\S+)$", "m").exec(readFileSync("/proc/self/status", "utf8"))?.[1];
+// The fifth field of a line is the mount point.
+const mounts = () => readFileSync("/proc/self/mountinfo", "utf8").trim().split("\\n").map((line) => line.split(" ")[4]);
 const confined = () =>
   process.getuid() === ${USER} && process.getgid() === ${USER} &&
+  ["CapPrm", "CapEff", "CapBnd"].every((name) => /^0+$/.test(status(name))) &&
+  status("NoNewPrivs") === "1" && status("Seccomp") === "2" &&
+  mounts().every((point) => ${MOUNTS}.test(point)) &&
   Object.values(networkInterfaces()).flat().every((one) => one.internal) &&
   read("/proc/net/route").split("\\n").length === 1 &&
   readOnly("/tmp/probe") && readOnly("/work/probe") &&
