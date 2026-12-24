@@ -37,7 +37,7 @@ TypeScript itself refuses most mixes in a function: `+`, `-`, `*`, `/`, `%`, `==
 
 | | Decision | Reason |
 |---|---|---|
-| D1 | A `number` is a value of a Viper domain that Silicon maps to Z3's `(_ FloatingPoint 11 53)`. `===` is `fp.eq`. Viper's `==` on two numbers is never written into a program. | `fp.eq` is JavaScript's `===`: NaN differs from itself, and `0` equals `-0`. Viper's `==` says the opposite in both cases. |
+| D1 | A `number` is a value of a Viper domain that Silicon maps to Z3's `(_ FloatingPoint 11 53)`. `===` is `fp.eq`. Viper's `==` on two numbers is written only by M3, to compare a field with its value at entry. | `fp.eq` is JavaScript's `===`: NaN differs from itself, and `0` equals `-0`. Viper's `==` says the opposite in both cases. |
 | D2 | The M1 rule that a program never contains a domain gets one exception: the unchanged text of `semantics/number.vpr`. | A domain without an axiom, in which every function has a fixed meaning in Z3, adds no assumption. Tests check both properties. |
 | D3 | The refused operations above stay refused. | Each needs its own rule and tests. `fp.rem` is not JavaScript's `%`. |
 | D4 | The names `NaN` and `Infinity` stay refused. `doc/support.md` shows how to write the values. | They are globals, and M1 allows only local names. |

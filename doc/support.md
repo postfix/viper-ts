@@ -1,10 +1,10 @@
 # What Viper-TS supports
 
-Viper-TS checks that a TypeScript function meets a contract that you write. It proves the contract for every input of the declared types, not for samples. In this version (M2) functions work with `number`, `bigint` and `boolean`.
+Viper-TS checks that a TypeScript function meets a contract that you write. It proves the contract for every input of the declared types, not for samples. In this version (M3) functions work with `number`, `bigint` and `boolean`, and with records that hold them.
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
 
-The three capabilities, `scalar.bool`, `scalar.bigint` and `scalar.number`, are open: each of their rules is qualified, as `semantics/qualification.json` records. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
+The four capabilities, `scalar.bool`, `scalar.bigint`, `scalar.number` and `heap.record`, are open: each of their rules is qualified, as `semantics/qualification.json` records. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
 
 ## Example
 
@@ -105,7 +105,7 @@ A type alias of `number`, `bigint` or `boolean` works, also an imported one and 
 
 ### Contracts
 
-All six fields of a target are required. `effects` and `invariants` must be empty. `file` is relative to the folder of `tsconfig.json`, with `/` and no `.` or `..` parts.
+All six fields of a target are required. `effects` lists the fields that the function may use, see "Records". `invariants` must be empty. `file` is relative to the folder of `tsconfig.json`, with `/` and no `.` or `..` parts.
 
 Each clause is one boolean TypeScript expression, without `;`, and with no comment before or after the expression. It can use the same operators as a target, the parameters, and in `ensures` also `result` and `old(expression)`. No parameter can be named `result` or `old`.
 
@@ -169,14 +169,53 @@ node -e 'console.log(Buffer.from("401c000000000000", "hex").readDoubleBE())'
 
 NaN is always `7ff8000000000000`.
 
+### Records
+
+A record is an object with fixed fields that hold `number`, `bigint` or `boolean`:
+
+```ts
+interface Cell { value: bigint }
+export function update(a: Cell, b: Cell): bigint {
+  a.value = a.value + 1n;
+  return b.value;
+}
+```
+
+List every field of a parameter that the function reads or writes. `write` includes reading:
+
+```json
+"effects": [
+  { "root": "a", "field": "value", "mode": "write" },
+  { "root": "b", "field": "value", "mode": "read" }
+],
+"ensures": ["a === b ? result === old(b.value) + 1n : result === old(b.value)"]
+```
+
+- **Two parameters can be the same object.** `result === old(b.value)` alone is false, because a caller may pass one object twice. If callers never do that, write `a !== b` in `requires`.
+- **Types do not make two parameters different.** Fields that the function does not use are not looked at. With `interface Metres { unit: "m"; value: bigint }` and `interface Feet { unit: "ft"; value: bigint }`, TypeScript refuses `f(o, o)`, but the result can still be a `VIOLATION` with one object. Write `a !== b` in `requires` here too.
+- **`a.value` in `ensures` is the value at the end**, and `old(a.value)` the value at the start. A clause can read only fields that `effects` lists.
+- **Writing a field that is listed as `read` is a violation**, also when the value stays the same or is restored.
+- **New objects** need no effect: `const c = { value: 1n };`. They can be used only inside the function.
+- **`readonly` does not mean that a field stays the same.** Another parameter can refer to the same object.
+- **Field types.** Other fields, such as a string, may be in the type if the function does not use them. Optional fields, classes, `extends`, `Readonly<T>` and `| null` are refused.
+
+**What is assumed about each record.** It is an ordinary object, each used field is its own plain property with the declared type, written fields are writable, and nothing else changes it during the call. Nothing is assumed about the other fields of its type. TypeScript does not check this. It accepts, for example, `Object.freeze({ value: 1n })`, an object or class with a getter, a `Proxy`, `Object.create(other)`, and data from `JSON.parse`. A proof says nothing about calls with these, and a check of the object's fields does not make them safe.
+
+A witness for a function with records names each object once. Here both parameters are one object:
+
+```json
+{ "arguments": [{ "type": "record", "ref": "o0" }, { "type": "record", "ref": "o0" }],
+  "objects": [{ "id": "o0", "fields": { "value": { "type": "bigint", "value": "1" } } }] }
+```
+
 ## What each status means
 
 Each target gets its own status and reason code.
 
 | Status | Meaning | What it does not mean |
 |---|---|---|
-| `PROVED` | Every input that meets `requires` and gives a normal return meets `ensures`, and no `bigint` is divided by zero. | Not that the function ends. See "What is assumed". |
-| `VIOLATION` | The function was run with an input that meets `requires`, and it broke a clause or divided a `bigint` by zero. | Not that this is the only such input. |
+| `PROVED` | Every input that meets `requires` and gives a normal return meets `ensures`, no `bigint` is divided by zero, and the function uses only the fields in `effects`. | Not that the function ends. See "What is assumed". |
+| `VIOLATION` | The function was run with an input that meets `requires`, and it broke a clause, divided a `bigint` by zero or used a field that `effects` does not allow. | Not that this is the only such input. |
 | `NOT_PROVED` | The proof failed, and no run showed a failing input. `CONTRACT_NOT_WELL_DEFINED`: a clause has no value for some input. | Not that the function is wrong. The solver can fail to prove a true contract. |
 | `INCONCLUSIVE` | Time or memory ran out, or no input that meets `requires` is known. | Nothing about the function. |
 | `UNSUPPORTED` | The code, types, options, compiler version or computer (not Linux x64) are outside what Viper-TS handles. | Not that the code is wrong. |
@@ -198,15 +237,17 @@ To report `VIOLATION`, Viper-TS compiles the function and runs it in a container
 - the compiled file has no import;
 - the file is at most 1,048,576 UTF-16 units long.
 
+A run of the function is never reported as a violation when it throws an error other than a division by zero, or returns a value of more than 128 KiB, also when it used a field that `effects` does not allow. When no other input shows the access, the result is `NOT_PROVED` or `INCONCLUSIVE`.
+
 Without a container program or image, or for a file that does not fit this list, a false contract gives `NOT_PROVED` without an example. A container program that is set up and cannot start or confine a container gives `TOOL_ERROR` / `CONFINEMENT_FAILED` (exit 3) for each target that needs a replay. `check-env` reports what confinement it observed. A container counts as confined only when the test run sees from inside no capability, no way to new privileges, a system call filter, no environment variable beyond those of the image and the engine and with their values, no mount beyond those that the engine needs, and nothing in the folders that the engine hides. `/proc/acpi`, `/proc/scsi` and `/sys/firmware` must show nothing also when nothing is mounted on them, so a setting that unhides them, such as `unmask`, gives `CONFINEMENT_FAILED`; the other hidden folders are checked only when something is mounted on them. So a setting such as `env` or `volumes` in your `containers.conf`, which adds a variable or mounts a folder of yours into every container, gives `CONFINEMENT_FAILED`; take it out, or point the configured `containerPath` at a program that does not use it. The message names the variable, mount point or folder, never a value, and `check-env` names it in `replayDetail`. An engine that mounts `/run/secrets` into containers by itself, as on Fedora and RHEL, is refused on purpose.
 
-These checks have limits. A file of yours that is mounted over `/etc/hostname`, `/etc/hosts`, `/etc/resolv.conf` or a similar file of the engine is not noticed. A folder that is mounted over a point that the engine uses under `/proc`, `/sys` or `/dev`, other than the hidden folders and `/dev/mqueue`, is noticed only when its file system is not one of the kernel's kinds: a `tmpfs` folder, for example, is not. At a hidden folder, an empty `tmpfs` that is mounted whole and read-only is not noticed, nor is an empty read-only folder named `.empty-directory`. The values of `HOME` and `HOSTNAME` are only compared with what the container says about itself, so a text that a setting puts into both is not noticed. At commit aa4155f GitHub's run 51601299258 on ubuntu-24.04 ran the replay tests with Podman (89 passed, 1 skipped) and with Docker (88 passed, 2 skipped). The checks of variable values, hidden folders and `/dev/mqueue` changed after that run and were tried with Podman 5.4.2 (with crun and runc) only. This also holds for a file that only an import reaches, for example in a linked package.
+These checks have limits. A file of yours that is mounted over `/etc/hostname`, `/etc/hosts`, `/etc/resolv.conf` or a similar file of the engine is not noticed. A folder that is mounted over a point that the engine uses under `/proc`, `/sys` or `/dev`, other than the hidden folders and `/dev/mqueue`, is noticed only when its file system is not one of the kernel's kinds: a `tmpfs` folder, for example, is not. At a hidden folder, an empty `tmpfs` that is mounted whole and read-only is not noticed, nor is an empty read-only folder named `.empty-directory`. The values of `HOME` and `HOSTNAME` are only compared with what the container says about itself, so a text that a setting puts into both is not noticed. At commit aa4155f GitHub's run 51601299258 on ubuntu-24.04 ran the replay tests with Podman (89 passed, 1 skipped) and with Docker (88 passed, 2 skipped). The checks of variable values, hidden folders and `/dev/mqueue` changed after that run. GitHub's run 51614553951 at commit f948a93 (on `main` as 21a8b20) ran them again and passed, with Podman (90 passed, 1 skipped) and with Docker (89 passed, 2 skipped). They were also tried with Podman 5.4.2 (with crun and runc). This also holds for a file that only an import reaches, for example in a linked package.
 
 ## What is assumed and not checked
 
 No call of the function is checked, so a proof holds only for callers that keep the assumptions. The receipt says so (`conditionalOn: "external-callers"`). It lists each assumption with its text, the file that states it and where it comes from: each parameter type, each `requires` clause, and these:
 
-- **Callers respect the types.** JavaScript code that passes a string or `undefined` is not covered.
+- **Callers respect the types.** JavaScript code that passes a string or `undefined` is not covered. For records, more is assumed: see "Records".
 - **Termination is not proved.**
 - **Resource limits are not modelled.** A real run can end because memory is full or a `bigint` is too large for Node.
 - **The tools are correct.** This includes the translation in Viper-TS, its rules, the conversion of number literals, the floating-point arithmetic of Z3 and Node, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and the container program.
@@ -219,7 +260,7 @@ A proof is about the files and settings that were read in that run. It does not 
 
 | Not supported | Write instead |
 |---|---|
-| Strings, objects, arrays, unions, literal types | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
+| Strings, arrays, unions, literal types, and objects other than the records described above | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
 | Computed types: `typeof x`, `NonNullable<bigint>`, `true \| false` | `number`, `bigint` or `boolean`, or an alias of one. |
 | Loops, recursion, calls | No replacement. Move the calculation that has no calls into its own function and prove that. |
 | Module constants and globals | A literal, or a parameter with a `requires` clause. |
@@ -258,7 +299,9 @@ Only the proof time is a setting.
 | Clause | 10,000 UTF-16 units | `INVALID_CONTRACT` |
 | Nesting in a function or clause | 200 levels | `UNSUPPORTED`, or `INVALID_CONTRACT` |
 | `bigint` in the witness file | 10,000 characters | `INVALID_WITNESS_FILE` |
-| Text of one input, or of a returned value | 128 KiB | A generated input, or one from Silicon, is skipped. An input in the witness file ends its target with `INVALID_WITNESS_FILE`. A returned value is not judged |
+| Text of one input, of a returned value, or of all fields after the call | 128 KiB | A generated input, or one from Silicon, is skipped. An input in the witness file ends its target with `INVALID_WITNESS_FILE`. A returned value is not judged |
+| Name of a used field | 1,000 UTF-16 units | `UNSUPPORTED_SYNTAX` |
+| Records that share a field | up to 8 with one written, up to 4 that are all written | `INCONCLUSIVE` / `TIMEOUT` |
 | All replay inputs of one target | 8 MiB | The rest are not run |
 | Inputs that are generated | first 1,000 combinations | The search ends |
 | `bigint` value while a clause is evaluated on an input | 1,048,576 bits | The clause has no value for that input |
@@ -292,3 +335,10 @@ Removing files from a bundle makes `reproduce` refuse it.
 - **Monorepo packages** that link to a sibling package cannot be checked from their own folder: the run ends with `TYPE_ERROR` or `INVALID_PROJECT`. Give `--project` a `tsconfig.json` in the root folder of the monorepo, whose own `include` contains the target, for example `"include": ["packages/*/src"]`; the paths in the contract file are then relative to the root. A root file with `"files": []` and only `references` does not work: the result is `TARGET_NOT_FOUND`.
 - **A very large contract file with extreme targets** can end with `EVIDENCE_WRITE_FAILED` and no receipt. Use smaller contract files.
 - **The runner JAR is not published.** You build it yourself, as [doc/toolchain.md](toolchain.md) describes. The build must give the SHA-256 in `toolchain.lock.json`. A mismatch is an error, not a reason to edit the lock file.
+- **Records that may be one object make proofs slow.** Up to 8 records of which one is written, 4 records that are all written, and 80 writes through one record worked in the default time.
+- **Expect timeouts** from 5 records that all write the same field, about 10 writes in turn through three records, and 32 fields with 4 records.
+- **Many `if` statements that write through one of two records that may be one object** run out of the default time: ten or more in a trial, while eight took 47 seconds. With `a !== b` in `requires`, ten took 2 seconds.
+- What helps: `a !== b` in `requires` when that is meant, a function split in two, a longer `--timeout-ms`.
+- **TypeScript does not see that two names can be one object.** After `a.flag = true; b.flag = false;`, it reports TS2367 for `a.flag === false`, and the run ends with `TYPE_ERROR`. Write `!a.flag`. It also reports TS2367 for `a === b` when the two types have different required fields. Such a comparison works in a clause but not in the function.
+- **Records have limits.** Records are not results, fields hold only `bigint`, `boolean` and `number`, and a target with records says nothing about frozen objects, getters, proxies and inherited fields.
+- **Two parameters count as possibly one object** even when fields that the function does not use exclude it, such as `unit: "m"` and `unit: "ft"`. A `VIOLATION` can then rest on an object that no typed caller can pass. Write `a !== b` in `requires`.
