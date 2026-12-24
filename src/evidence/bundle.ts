@@ -100,7 +100,7 @@ export function pathsProblem(projectPath: string | undefined, files: string[], l
   // The length first, so that a huge text is not split.
   if (Buffer.byteLength(projectPath) > MAX_PATH_BYTES) return "projectPath is over the limit";
   const folders = projectPath.split("/");
-  // A saved file has ".saved" behind its name, and reproduce makes the folders of projectPath.
+  // A saved file has ".saved" behind its name, and writeBundle makes the folders of projectPath below source/.
   if (folders.length > MAX_PROJECT_PARTS || folders.some((part) => Buffer.byteLength(part) > 249)) {
     return "projectPath is over the limit";
   }
