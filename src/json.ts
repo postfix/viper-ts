@@ -87,14 +87,15 @@ export function structureOf(bytes: Uint8Array, names?: Set<string>, most = Infin
   for (let i = 0; i < text.length; i++) {
     const byte = text[i];
     if (byte === 0x22) {
-      // To the quote that ends the string: one with an even number of backslashes before it.
+      // To the quote that ends the string. indexOf passes a long string at once, but costs much for each call. So
+      // after a quote that a backslash escapes, where many more may be near, the rest is read byte by byte.
       start = i + 1;
-      for (i = text.indexOf(0x22, i + 1); i > 0; i = text.indexOf(0x22, i + 1)) {
-        let before = i - 1;
-        while (text[before] === 0x5c) before--;
-        if ((i - before) % 2 === 1) break;
-      }
+      i = text.indexOf(0x22, start);
       if (i < 0) break;
+      if (text[i - 1] === 0x5c) {
+        while (text[i - 1] === 0x5c) i--;
+        for (; i < text.length && text[i] !== 0x22; i++) if (text[i] === 0x5c) i++;
+      }
       end = i;
     } else if (byte === 0x7b || byte === 0x5b || byte === 0x2c) {
       marks++;
