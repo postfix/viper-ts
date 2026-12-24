@@ -1,6 +1,6 @@
 // Repeats the run of a bundle and compares the two (design "`reproduce`"). A bundle can come from another
 // person: nothing in it chooses a program or an option, and nothing is written but into the temporary folder.
-import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setImmediate as turn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -337,7 +337,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   if (malformed(recorded)) return only("bundle");
   // Only in the form that verify writes, so that source/ stands for one folder.
   const { absoluteBase } = links;
-  if (absoluteBase !== undefined && resolve(absoluteBase) !== absoluteBase) return only("bundle");
+  if (absoluteBase === undefined || resolve(absoluteBase) !== absoluteBase) return only("bundle");
   const { containerEngine: _, ...then } = receipt.toolchain;
   if (!isDeepStrictEqual(then, installed)) return only("toolchain");
 
@@ -350,16 +350,8 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       await writeFile(path, bytes);
       return path;
     };
-    // The compiler answers from the bundle. Only the folder that it starts in exists, and not even that one
-    // when the project names its own folders by absolute paths: the answers are then given as at those folders.
-    const root = resolve(absoluteBase ?? join(work, "source"), projectPath);
-    try {
-      if (absoluteBase === undefined) await mkdir(root, { recursive: true });
-    } catch (error) {
-      // The recorded projectPath is too long behind a long temporary folder, so this says nothing sure about the bundle.
-      if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") return nothing;
-      throw error;
-    }
+    // The compiler answers from the bundle, as at the folders where the project was. Nothing has to exist there.
+    const root = resolve(absoluteBase, projectPath);
     const witnesses = files.get("witnesses.json");
     const missed: string[] = [];
     const out = join(work, "run");
@@ -386,7 +378,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
         unreadFolders: links.unreadFolders,
         ...(links.outside && { outside: links.outside }),
         ...(receipt.inputs.externalRoots && { externalRoots: receipt.inputs.externalRoots }),
-        ...(absoluteBase !== undefined && { absoluteBase }),
+        absoluteBase,
         missed: (paths) => missed.push(...paths),
       },
       recorded: receipt.targets.map((target, index) => recordedOf(target, index, recorded)),

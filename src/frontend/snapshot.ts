@@ -66,8 +66,7 @@ export interface SavedSource {
   outside?: string[];
   // The roots outside the project that the host had approved and that were asked about, relative to the project.
   externalRoots?: string[];
-  // The folder that source/ stands for, when a saved file names it or the project by an absolute path. The
-  // repeat then answers as at that folder, where nothing has to exist.
+  // The folder that source/ stands for. The repeat answers as at that folder, where nothing has to exist.
   absoluteBase?: string;
 }
 
@@ -148,6 +147,8 @@ export class SourceSnapshot {
   #listings = new Map<string, string>();
   #refused = new Set<string>();
   #outside = new Set<string>();
+  // Those that a saved source recorded. Only one that is asked about counts for this run.
+  #savedOutside = new Set<string>();
   #own = false;
   // The approved roots outside the project, and those that a question was about.
   #external: string[] = [];
@@ -165,7 +166,7 @@ export class SourceSnapshot {
       const up = saved.projectPath.split('/').filter((part) => part !== '.').map(() => '..');
       const base = resolve(this.root, ...up);
       this.#saved = savedSource(base, saved);
-      for (const path of saved.outside ?? []) this.#outside.add(resolve(base, path));
+      for (const path of saved.outside ?? []) this.#savedOutside.add(resolve(base, path));
     }
     this.#libs = [resolve(compilerLibDir), kernelPath(compilerLibDir)];
   }
@@ -205,8 +206,7 @@ export class SourceSnapshot {
 
   // Whether a path of the project leads outside it. A saved source answers from what was recorded then.
   leadsOutside(path: string): boolean {
-    if (this.#saved) return this.#outside.has(path);
-    const out = leads(path, this.root);
+    const out = this.#saved ? this.#savedOutside.has(path) : leads(path, this.root);
     if (out) this.#outside.add(path);
     return out;
   }
@@ -314,9 +314,9 @@ export class SourceSnapshot {
       unreadFiles: names(false),
       unreadFolders: names(true),
       ...(out.length > 0 && { outside: out.map(name).sort() }),
-      // "/" alone is in every file.
-      ...(files.some(([, { bytes }]) => bytes.includes(this.root) || (base !== sep && bytes.includes(base + sep))) &&
-        { absoluteBase: base }),
+      // Always: a project can depend on its place in ways that its files do not show as text, such as an
+      // "include" that climbs out of the project folder and back by its name.
+      absoluteBase: base,
     };
   }
 
@@ -365,7 +365,8 @@ export class SourceSnapshot {
   // A parent folder of the project or of an approved root. It exists for the compiler, but shows only what
   // #allowed lets through.
   #isParent(path: string): boolean {
-    return !inside(path, this.root) && [this.root, ...this.#external].some((base) => path !== base && inside(base, path));
+    const bases = [this.root, ...this.#external];
+    return !bases.some((base) => inside(path, base)) && bases.some((base) => inside(base, path));
   }
 
   #allowed(path: string): boolean {

@@ -44,8 +44,8 @@ function standIn(decide: (program: string) => { outcome?: Outcome; errors?: Runn
 }
 
 // A project, stand-in tools with a lock file that pins them, and a host configuration.
-function setup(files: Record<string, string>, targets: object[]) {
-  const dir = mkdtempSync(join(root, "p-"));
+function setup(files: Record<string, string>, targets: object[], parent = root) {
+  const dir = mkdtempSync(join(parent, "p-"));
   const at = (path: string) => join(dir, path);
   const write = (path: string, content: string) => {
     mkdirSync(dirname(at(path)), { recursive: true });
@@ -1132,4 +1132,78 @@ test("an approved root that is missing, is not a folder or passes through the pr
     const { output } = await verify({ ...options, out: at(`out/${i}`) });
     assert.equal(output.reasonCode, "INVALID_HOST_CONFIG", `${root} ${JSON.stringify(output)}`);
   }
+});
+
+// Each project depends on its place on disk in a way that a search of the saved bytes for its path does not
+// show. The project is made in /var/tmp, where no folder above it has a package.json, so that without more
+// source/ stands for the project folder. With a root that the host approved below the temporary folder, in
+// another top folder, it stands for "/".
+const BY_PLACE: [name: string, disjoint: boolean, tsconfig: (dir: string, shared: string) => string][] = [
+  ["paths that name an approved root by its absolute path", true,
+    (_, shared) => JSON.stringify({ compilerOptions: { paths: { shared: [`${shared}/types.ts`] } }, include: ["src"] })],
+  ...[false, true].flatMap((disjoint): typeof BY_PLACE => [
+    [`an include with escaped slashes${disjoint ? ", base /" : ""}`, disjoint,
+      (dir) => `{"include":[${JSON.stringify(join(dir, "app/src")).replaceAll("/", "\\/")}]}`],
+    [`an include that climbs out of the project and back${disjoint ? ", base /" : ""}`, disjoint,
+      () => '{"include":["../app/src"]}'],
+  ]),
+];
+
+for (const [name, disjoint, tsconfig] of BY_PLACE) {
+  test(`a project with ${name} repeats`, { timeout: 600_000 }, async (t) => {
+    const parent = realpathSync(mkdtempSync("/var/tmp/viper-ts-place-"));
+    const shared = mkdtempSync(join(root, "shared-"));
+    t.after(() => [parent, shared].forEach((folder) => rmSync(folder, { recursive: true, force: true })));
+    writeFileSync(join(shared, "types.ts"), "export type N = bigint;\n");
+    const source = disjoint
+      ? `import type { N } from "${name.startsWith("paths") ? "shared" : join(shared, "types")}";\nexport function abs(x: N): N {\n  return x;\n}\n`
+      : FOUND;
+    const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": source }, [contract("abs", ["result === x"])], parent);
+    writeFileSync(at("app/tsconfig.json"), tsconfig(at("."), shared));
+    const config = JSON.parse(readFileSync(options.configPath!, "utf8"));
+    if (disjoint) writeFileSync(options.configPath!, JSON.stringify({ ...config, externalRoots: [shared] }));
+    const { output } = await verify(options);
+    assert.equal(output.status, "PROVED", JSON.stringify(output));
+    // The repeat reads the project from the bundle only.
+    rmSync(at("app"), { recursive: true });
+    rmSync(shared, { recursive: true });
+    writeFileSync(options.configPath!, JSON.stringify(config));
+    const { lockPath, host, workDir, configPath, out } = options;
+    const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+    assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+    assert.equal((await readBundle(out)).links!.absoluteBase, disjoint ? "/" : at("app"));
+  });
+}
+
+test("a path that links.json says leads outside, and that no run asks about, is a difference", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
+  const { output } = await verify(options);
+  assert.equal(output.status, "PROVED", JSON.stringify(output));
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  // Rewritten without a change, it still matches.
+  rewrite(out, () => {});
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+  rewrite(out, (receipt, links) => (links.outside = [join(receipt.inputs.projectPath, "src/never-there.ts")]));
+  assert.deepEqual((await reproduce(repeat)).output, { result: "mismatch", differences: [{ target: null, item: "receipt" }] });
+  // Without the folder that source/ stands for there is nothing to answer from.
+  rewrite(out, (_, links) => {
+    delete links.outside;
+    delete links.absoluteBase;
+  });
+  assert.deepEqual((await reproduce(repeat)).output,
+    { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }] });
+});
+
+// The folder that source/ stands for is recorded for every project, so each folder name must be held.
+test("a project below a folder with a line feed in its name repeats", { timeout: 600_000 }, async (t) => {
+  // In /var/tmp, where no folder above has a package.json, so that the line feed is above the recorded folder.
+  const parent = realpathSync(mkdtempSync("/var/tmp/viper-ts-line\nfeed-"));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])], parent);
+  const { output } = await verify(options);
+  assert.equal(output.status, "PROVED", JSON.stringify(output));
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
 });
