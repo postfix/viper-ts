@@ -117,7 +117,7 @@ Proofs have explicit runtime input domains, environmental assumptions, and effec
 
 ## Roadmap
 
-An item is checked when it is implemented and qualified. None is yet. M1 implements the Boolean/BigInt item and M2 the binary64 item, both without that qualification.
+An item is checked when it is implemented and qualified. None is yet. M1 implements the Boolean/BigInt item and M2 the binary64 item, and the rules of both are qualified (`semantics/qualification.json`). Their boxes stay open because the toolchain as a whole is not qualified, and some parts of the spec are not built yet; the design lists them.
 
 - [ ] Pin and qualify the native TypeScript 7.1 API, Silver, Silicon, Z3 and the small adapted Gobra runner/error dispatch.
 - [ ] Implement deterministic Boolean/BigInt lowering, qualified Gobra-derived signed division/remainder, contracts and source mapping.
