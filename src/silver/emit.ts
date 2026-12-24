@@ -1,11 +1,13 @@
 // Writes one Viper program for a target, and its precondition program (design "Lowering and Viper
 // output"). The forms of expressions come from semantics/rules.json. The program must never contain
-// `assume`, `inhale`, a domain, a method or function without a body, or a call to the method that is
-// checked: with any of these, Silicon can report success for a false contract.
+// `assume`, `inhale`, a domain other than the unchanged text of semantics/number.vpr, a method or function
+// without a body, or a call to the method that is checked: with any of these, Silicon can report success
+// for a false contract.
 import { readFileSync } from 'node:fs';
 import type { Obligation, ViperPosition } from '../evidence/receipt.ts';
 import type { Expression, FunctionIr, Statement, ValueType, Variable } from '../lower/ir.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
+import { numberBits } from '../values.ts';
 import { listObligations, type Site } from './obligations.ts';
 
 export interface Program {
@@ -15,6 +17,8 @@ export interface Program {
 }
 
 const semantics = readFileSync(new URL('../../semantics/bigint.vpr', import.meta.url), 'utf8');
+// The domains of number. A program holds this whole text or nothing of it.
+const PRELUDE = readFileSync(new URL('../../semantics/number.vpr', import.meta.url), 'utf8');
 const HELPERS = new Map([...semantics.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
 
 // The prefixes v, c, m_, r_ and l_ keep every name away from Viper's reserved words.
@@ -22,18 +26,25 @@ const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
 /** The name in the program, under which Silicon also lists the value in a counterexample. */
 export const viperName = ({ kind, index, name }: Variable) =>
   kind === 'result' ? 'r_result' : `${kind === 'copy' ? 'c' : 'v'}${index}_${plain(name)}`;
-const typeName = (type: ValueType) => (type === 'bigint' ? 'Int' : 'Bool');
-const declaration = (variable: Variable) => `${viperName(variable)}: ${typeName(variable.type)}`;
+const TYPE_NAMES: Record<ValueType, string> = { bigint: 'Int', boolean: 'Bool', number: 'JSNumber' };
+
+/** The argument of js_bits64. `int2bv` would silently drop the higher bits of a greater integer. */
+export function numberLiteral(bits: bigint): string {
+  if (bits < 0n || bits >= 1n << 64n) throw new TypeError(`${bits} is not 64 bits`);
+  return String(bits);
+}
 
 function ruleOf(e: Exclude<Expression, { kind: 'variable' }>): Rule {
-  if (e.kind === 'literal') return ruleFor(null, 0, `literal-${e.type}`);
-  if (e.kind === 'conditional') return ruleFor(null, 3, 'conditional');
-  return ruleFor(e.operator, e.kind === 'unary' ? 1 : 2);
+  const syntax = e.kind === 'literal' || e.kind === 'conditional' ? null : e.operator;
+  const types = (operandsOf(e).filter((operand) => typeof operand !== 'string') as Expression[]).map(({ type }) => type);
+  const found = ruleFor(syntax, types, e.kind === 'literal' ? e.type : undefined);
+  if (!found) throw new TypeError(`no rule for ${syntax ?? e.kind} on ${types.join(' and ')}`);
+  return found.rule;
 }
 
 function operandsOf(e: Expression): (Expression | string)[] {
   switch (e.kind) {
-    case 'literal': return [String(e.value)];
+    case 'literal': return [typeof e.value === 'number' ? numberLiteral(numberBits(e.value)) : String(e.value)];
     case 'variable': return [];
     case 'unary': return [e.operand];
     case 'binary': return [e.left, e.right];
@@ -52,9 +63,20 @@ class Writer {
   text = '';
   marks: Mark[] = [];
   helpers = new Set<string>();
+  // Set while writing, never found by reading the text: a name can hold any of the prelude's words.
+  usesNumber = false;
 
   write(text: string): void {
     this.text += text;
+  }
+
+  type(type: ValueType): string {
+    this.usesNumber ||= type === 'number';
+    return TYPE_NAMES[type];
+  }
+
+  declaration(variable: Variable): string {
+    return `${viperName(variable)}: ${this.type(variable.type)}`;
   }
 
   /**
@@ -62,6 +84,8 @@ class Writer {
    * of the text without the form's own brackets. `clauseId` is undefined in the body.
    */
   expression(e: Expression, clauseId?: string): number {
+    // Every number rule has a number operand or is a number literal, so the types alone show the need.
+    this.usesNumber ||= e.type === 'number';
     if (e.kind === 'variable') {
       const start = this.text.length;
       this.write(viperName(e.variable));
@@ -81,11 +105,14 @@ class Writer {
         if (typeof operand === 'string') this.write(operand);
         else {
           const at = this.expression(operand, clauseId);
-          if (Number(part) === 0 && e.kind === 'binary' && STARTS_AT_LEFT_OPERAND.has(e.operator)) leftmost = at;
+          // Only an infix form, whose text starts with its left operand: a number form is a call.
+          if (Number(part) === 0 && e.kind === 'binary' && STARTS_AT_LEFT_OPERAND.has(e.operator) &&
+            rule.viper!.startsWith('({0} ')) leftmost = at;
         }
       }
     }
-    if (e.kind === 'binary' && (e.operator === '/' || e.operator === '%')) {
+    // Dividing numbers never throws.
+    if (e.kind === 'binary' && (e.operator === '/' || e.operator === '%') && e.type === 'bigint') {
       const clause = clauseId === undefined ? {} : { clauseId };
       const kind = clauseId === undefined ? 'source_division' : 'contract_division';
       this.mark({ kind, ...clause, sourceSpan: e.span }, leftmost, e);
@@ -128,11 +155,13 @@ class Writer {
     }
   }
 
-  // The helpers in front of the method, in the order of the file that defines them.
+  // The prelude and the helpers in front of the method, the helpers in the order of their file.
   program(method: string): Program & { offset: number } {
     const used = [...HELPERS].filter(([name]) => this.helpers.has(name));
-    const prefix = used.map(([, text]) => `${text}\n`).join('');
-    return { text: prefix + this.text, members: [...used.map(([name]) => name), method], offset: prefix.length };
+    const prefix = (this.usesNumber ? `${PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('');
+    const members = [...used.map(([name]) => name), method];
+    // Domain functions are not members: Silicon does not report them as checked.
+    return { text: prefix + this.text, members, offset: prefix.length };
   }
 }
 
@@ -156,7 +185,8 @@ function positions(text: string): (start: number, end: number) => ViperPosition 
   };
 }
 
-const header = (fn: FunctionIr) => `method m_${plain(fn.name)}(${fn.parameters.map(declaration).join(', ')})`;
+const header = (out: Writer, fn: FunctionIr) =>
+  `method m_${plain(fn.name)}(${fn.parameters.map((p) => out.declaration(p)).join(', ')})`;
 
 function requires(out: Writer, fn: FunctionIr): void {
   for (const clause of fn.requires) {
@@ -167,7 +197,7 @@ function requires(out: Writer, fn: FunctionIr): void {
 
 export function emitProgram(fn: FunctionIr): Program & { obligations: Obligation[] } {
   const out = new Writer();
-  out.write(`${header(fn)} returns (r_result: ${typeName(fn.returnType)})`);
+  out.write(`${header(out, fn)} returns (r_result: ${out.type(fn.returnType)})`);
   requires(out, fn);
   for (const clause of fn.ensures) {
     out.write('\n  ensures ');
@@ -175,7 +205,7 @@ export function emitProgram(fn: FunctionIr): Program & { obligations: Obligation
     out.mark({ kind: 'postcondition', clauseId: clause.id, sourceSpan: clause.span }, start, clause.expression);
   }
   out.write('\n{\n');
-  for (const local of fn.locals) out.write(`  var ${declaration(local)}\n`);
+  for (const local of fn.locals) out.write(`  var ${out.declaration(local)}\n`);
   out.statements(fn.body, '  ');
   out.write('  label l_end\n}\n');
 
@@ -188,7 +218,7 @@ export function emitProgram(fn: FunctionIr): Program & { obligations: Obligation
 /** Silicon proves it exactly when no input satisfies the preconditions. */
 export function emitPrecondition(fn: FunctionIr): Program {
   const out = new Writer();
-  out.write(header(fn));
+  out.write(header(out, fn));
   requires(out, fn);
   out.write('\n{\n  assert false\n}\n');
   const { text, members } = out.program(`m_${plain(fn.name)}`);

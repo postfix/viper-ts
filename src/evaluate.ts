@@ -1,9 +1,10 @@
 // Evaluates a contract clause on concrete values, as Node would (design "Contract clauses").
-// undefined means that the clause has no value: it divides by zero, or a value passes the size limit.
-import type { Value } from "./evidence/receipt.ts";
+// undefined means that the clause has no value: it divides a bigint by zero, or a bigint passes the size limit.
+// An expression over numbers always has a value.
 import type { BinaryOperator, Clause, Expression, Variable } from "./lower/ir.ts";
+import { numberOf, type Value } from "./values.ts";
 
-export type Concrete = bigint | boolean;
+export type Concrete = bigint | boolean | number;
 
 // Of the errors that a replayed function can throw, only this one is a violation (design "Replay"):
 // others, such as Node's limit on the size of a bigint, are not modeled by the proof.
@@ -26,6 +27,7 @@ function bits(value: bigint): number {
 function binary(operator: Exclude<BinaryOperator, "&&" | "||">, a: Concrete, b: Concrete): Concrete | undefined {
   if (operator === "===") return a === b;
   if (operator === "!==") return a !== b;
+  if (typeof a === "number") return numberBinary(operator, a, b as number);
   const x = a as bigint;
   const y = b as bigint;
   switch (operator) {
@@ -42,6 +44,21 @@ function binary(operator: Exclude<BinaryOperator, "&&" | "||">, a: Concrete, b: 
   }
 }
 
+function numberBinary(operator: string, x: number, y: number): number | boolean {
+  switch (operator) {
+    case "+": return x + y;
+    case "-": return x - y;
+    case "*": return x * y;
+    case "/": return x / y;
+    case "<": return x < y;
+    case "<=": return x <= y;
+    case ">": return x > y;
+    case ">=": return x >= y;
+  }
+  // No rule accepts another operator on numbers.
+  throw new Error(`No operator ${operator} on numbers`);
+}
+
 // `inputs` are the arguments in parameter order, `result` the returned value for an ensures clause.
 // The recursion is as deep as the nesting, which the syntax check limits to 200 levels.
 export function evaluate(expression: Expression, inputs: readonly Concrete[], result?: Concrete): Concrete | undefined {
@@ -54,7 +71,8 @@ export function evaluate(expression: Expression, inputs: readonly Concrete[], re
     case "unary": {
       const operand = value(expression.operand);
       if (operand === undefined) return undefined;
-      return expression.operator === "!" ? !operand : -(operand as bigint);
+      // The minus of a bigint and of a number; TypeScript has no type for "either of the two".
+      return expression.operator === "!" ? !operand : -(operand as number);
     }
     case "conditional": {
       const condition = value(expression.condition);
@@ -76,27 +94,33 @@ export function evaluate(expression: Expression, inputs: readonly Concrete[], re
 // A clause reads only parameters and the result. Anything else is a defect in Viper-TS, so it throws.
 function lookup({ kind, index, type }: Variable, inputs: readonly Concrete[], result: Concrete | undefined): Concrete | undefined {
   const value = kind === "parameter" ? inputs[index] : kind === "result" ? result : undefined;
-  if (typeof value !== (type === "bigint" ? "bigint" : "boolean")) throw new Error(`No ${type} value for a ${kind} in a clause`);
+  // The names of the value types are those that typeof gives.
+  if (typeof value !== type) throw new Error(`No ${type} value for a ${kind} in a clause`);
   return typeof value === "bigint" ? bounded(value) : value;
 }
 
 // The search and replay give the same Value objects to many inputs, and a long number takes long to read
 // from its text. A Value is never changed, so what was read once is kept with it.
-const numbers = new WeakMap<Value, bigint>();
+const bigints = new WeakMap<Value, bigint>();
 
 // The largest value has this many decimal digits, so a longer text is over the limit without being read.
 const MAX_DIGITS = Math.ceil(MAX_BITS * Math.log10(2));
 
 function concrete(value: Value): Concrete {
-  if (value.type !== "bigint") return value.value;
-  let number = numbers.get(value);
-  if (number === undefined) {
-    const text = value.value;
-    // BOUND stands for every text that is too long: reading a variable that has it gives undefined.
-    number = text.length - (text.startsWith("-") ? 1 : 0) > MAX_DIGITS ? BOUND : BigInt(text);
-    numbers.set(value, number);
+  switch (value.type) {
+    case "boolean": return value.value;
+    case "number": return numberOf(value.value);
+    case "bigint": {
+      let found = bigints.get(value);
+      if (found === undefined) {
+        const text = value.value;
+        // BOUND stands for every text that is too long: reading a variable that has it gives undefined.
+        found = text.length - (text.startsWith("-") ? 1 : 0) > MAX_DIGITS ? BOUND : BigInt(text);
+        bigints.set(value, found);
+      }
+      return found;
+    }
   }
-  return number;
 }
 
 // Whether the input satisfies every requires clause. A clause without a value does not hold.

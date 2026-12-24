@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { openGatesOfCopy } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
 import { loadSchema } from "../../src/json.ts";
 
@@ -62,6 +63,7 @@ function program(f: ReturnType<typeof folder>, files: Record<string, string> = {
     },
   };
   f.write("program/toolchain.lock.json", JSON.stringify(lock));
+  openGatesOfCopy(f.at("program"));
   for (const [path, content] of Object.entries(files)) f.write(`program/${path}`, content);
   return f.at("program");
 }
@@ -126,7 +128,7 @@ test("check-env reports the tools with exit code 0, and --json changes nothing",
   const first = await output(["check-env"], s.env, root);
   assert.equal(first.exitCode, 0);
   assert.equal(first.value.ready, true);
-  assert.equal(first.value.profile, "m1");
+  assert.equal(first.value.profile, "m2");
   assert.deepEqual([first.value.replay, first.value.replayReason], ["unavailable", "not_configured"]);
   assert.deepEqual(first.value.tools.map((tool: { name: string; state: string }) => `${tool.name} ${tool.state}`), [
     "typescript ok", "node ok", "java ok", "runner ok", "z3 ok",
@@ -387,13 +389,14 @@ test("an unexpected exception gives INTERNAL_ERROR and exit code 3", LIMIT, asyn
 test("the output schema refuses what check-env never prints", () => {
   const names = ["typescript", "node", "java", "runner", "z3"];
   const tools = names.map((name) => ({ name, state: "ok", version: "1", sha256: "0".repeat(64) }));
-  const report = { ready: true, profile: "m1", replay: "available", tools };
+  const report = { ready: true, profile: "m2", replay: "available", tools };
   const but = (index: number, tool: object) => tools.map((original, i) => (i === index ? tool : original));
   const unpinned = { name: "runner", state: "missing" };
   assert.equal(validate(report), null);
   assert.equal(validate({ ...report, ready: false, tools: but(3, unpinned) }), null);
   const bad = [
     { ...report, extra: 1 },
+    { ...report, profile: "m1" },
     { ...report, tools: tools.slice(1) },
     { ...report, tools: [...tools, tools[4]] },
     { ...report, tools: Array(5).fill(tools[4]) },
@@ -469,7 +472,10 @@ test("verify prints the result, exits with 0, and leaves no temporary folder", L
       targets: [{ file: "src/abs.ts", symbol: "abs", status: "PROVED", reasonCode: null }],
     },
   });
-  assert.deepEqual(JSON.parse(readFileSync(s.at("out/receipt.json"), "utf8")).options, { timeoutMs: 1000 });
+  const receipt = JSON.parse(readFileSync(s.at("out/receipt.json"), "utf8"));
+  assert.deepEqual(receipt.options, { timeoutMs: 1000 });
+  // Every new run has the profile m2, also one without a number.
+  assert.equal(receipt.targets[0].claim.profile, "m2");
   const again = await output(VERIFY, s.env, root, s.dir);
   assert.deepEqual([again.exitCode, again.value.reasonCode, again.value.receipt], [2, "OUTPUT_EXISTS", null]);
   assert.deepEqual(readdirSync(s.at("tmp")), []);

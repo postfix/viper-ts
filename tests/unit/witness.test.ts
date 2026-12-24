@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { satisfies } from "../../src/evaluate.ts";
 import type { Outcome, RunnerError, RunnerRun } from "../../src/backend/runner.ts";
-import type { Value } from "../../src/evidence/receipt.ts";
+import { numberText, type Value } from "../../src/values.ts";
 import type { BinaryOperator, Expression, FunctionIr, Statement, ValueType, Variable } from "../../src/lower/ir.ts";
 import { candidates, checkWitnesses, findInput, inputText, isTooLarge, readWitnesses, WitnessError } from "../../src/evidence/witness.ts";
 
 const span = { file: "src/f.ts", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
-const lit = (value: bigint | boolean): Expression => ({ kind: "literal", value, type: typeof value === "bigint" ? "bigint" : "boolean", span });
+const lit = (value: bigint | boolean | number): Expression => ({ kind: "literal", value, type: typeof value as ValueType, span });
 const parameter = (index: number, type: ValueType = "bigint"): Variable => ({ kind: "parameter", index, name: `p${index}`, type });
 const read = (v: Variable): Expression => ({ kind: "variable", variable: v, type: v.type, span });
 const bin = (operator: BinaryOperator, left: Expression, right: Expression): Expression => ({
@@ -28,6 +28,7 @@ function func(types: ValueType[], extra: { requires?: Expression[]; ensures?: Ex
 
 const big = (value: bigint): Value => ({ type: "bigint", value: String(value) });
 const bool = (value: boolean): Value => ({ type: "boolean", value });
+// A number stays its 16 digits, which tell -0 from 0.
 const plain = (input: Value[]) => input.map((v) => (v.type === "bigint" ? BigInt(v.value) : v.value));
 const all = (fn: FunctionIr) => [...candidates(fn)].map(plain);
 
@@ -361,4 +362,63 @@ test("the inputs of 100 targets, each of the worst size, stay under the limit of
     const bytes = Buffer.byteLength(JSON.stringify({ targets: [{ nonVacuity: { witness }, replay }] }, null, 2));
     assert.ok(100 * bytes < 64 * 1024 * 1024, `${value.type}: ${100 * bytes}`);
   }
+});
+
+// The fixed values of a number, written out: 0, -0, 1, -1, NaN, Infinity, -Infinity, then n and -n for each n.
+const MAX = 1.7976931348623157e308;
+const FIXED_NUMBERS = [
+  0, -0, 1, -1, NaN, Infinity, -Infinity, 0.5, -0.5, 2, -2, 0.1, -0.1, 2147483648, -2147483648,
+  9007199254740992, -9007199254740992, 5e-324, -5e-324, MAX, -MAX,
+  2.2250738585072014e-308, -2.2250738585072014e-308, 2.225073858507201e-308, -2.225073858507201e-308,
+];
+const texts = (values: number[]) => values.map(numberText);
+const firstOf = (fn: FunctionIr) => all(fn).map(([v]) => v);
+// A function whose body is `return <literal>`, with a number parameter.
+const returning = (value: Expression) => func(["number"], { body: [{ kind: "return", value, span }] });
+const negative = (operand: Expression): Expression => ({ kind: "unary", operator: "-", operand, type: "number", span });
+// The values of the literals, then the fixed values without them.
+const after = (first: number[]) => [...texts(first), ...texts(FIXED_NUMBERS).filter((text) => !texts(first).includes(text))];
+
+test("one number parameter: the 25 fixed values in their order, with both zeros", () => {
+  assert.equal(new Set(texts(FIXED_NUMBERS)).size, 25);
+  assert.deepEqual(firstOf(func(["number"])), texts(FIXED_NUMBERS));
+  assert.deepEqual(all(func(["number"]))[1], ["8000000000000000"]);
+});
+
+test("a number literal comes with n - 1, n + 1 and its two neighbours", () => {
+  assert.deepEqual(firstOf(returning(lit(5))), after([5, 4, 6, 4.999999999999999, 5.000000000000001]));
+  // A minus before the literal belongs to it.
+  assert.deepEqual(firstOf(returning(negative(lit(0)))), after([-0, -1, 1, -5e-324, 5e-324]));
+  // 1e400 is Infinity, which has itself as next higher.
+  assert.deepEqual(firstOf(returning(lit(Infinity))), after([Infinity, MAX]));
+  assert.deepEqual(firstOf(returning(negative(lit(Infinity)))), after([-Infinity, -MAX]));
+  // Only the inner of two minuses belongs to the literal; the greatest finite number has Infinity above it.
+  const twice = negative(negative(lit(MAX)));
+  assert.deepEqual(firstOf(returning(twice)), after([-MAX, -Infinity, -1.7976931348623155e308]));
+});
+
+test("number literals are read from requires, then ensures, then the body", () => {
+  const P = read(parameter(0, "number"));
+  const fn = func(["number"], {
+    requires: [bin(">", P, lit(100))], ensures: [bin(">", P, lit(200))],
+    body: [{ kind: "return", value: lit(300), span }],
+  });
+  const near = (n: number, below: number, above: number) => [n, n - 1, n + 1, below, above];
+  assert.deepEqual(firstOf(fn), after([
+    ...near(100, 99.99999999999999, 100.00000000000001), ...near(200, 199.99999999999997, 200.00000000000003),
+    ...near(300, 299.99999999999994, 300.00000000000006),
+  ]));
+});
+
+test("a bigint parameter takes only bigint literals, and a number parameter only number literals", () => {
+  const fn = func(["bigint", "number"], {
+    requires: [bin(">", read(parameter(0)), lit(7n)), bin(">", read(parameter(1, "number")), lit(5))],
+  });
+  const inputs = all(fn);
+  const column = (i: number) => [...new Set(inputs.map((input) => input[i]))];
+  const bigints = [7n, 6n, 8n, ...FIXED];
+  const numbers = after([5, 4, 6, 4.999999999999999, 5.000000000000001]);
+  assert.deepEqual(column(0), bigints);
+  assert.deepEqual(column(1), numbers);
+  assert.deepEqual(inputs.slice(0, 3), [[7n, numbers[0]], [7n, numbers[1]], [6n, numbers[0]]]);
 });

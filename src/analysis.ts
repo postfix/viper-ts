@@ -7,13 +7,14 @@ import { decide, readMainProof, statusOf, type Decision, type ProgramRun } from 
 import type { Claim, Diagnostic, ReasonCode, Replay, SourcePosition, TargetResult, Value } from "./evidence/receipt.ts";
 import { replayTarget } from "./evidence/replay.ts";
 import { checkWitnesses, findInput, readWitnesses } from "./evidence/witness.ts";
+import { capabilitiesOf, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
 import { checkClauses, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
 import { checkFunction } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
-import { emitPrecondition, emitProgram, viperName } from "./silver/emit.ts";
+import { emitPrecondition, emitProgram, viperName, type Program } from "./silver/emit.ts";
 import { installedPrograms, type LockFile } from "./toolchain.ts";
 import { json, projectRootOf, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
@@ -151,7 +152,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const { node, checker } = found;
   const target = spanned(file, symbol, found.sourceSha256, found.span);
   entry.target = target;
-  const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract));
+  const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found));
   if (check.reasonCode !== null) {
     const path = resolve(project.snapshot.root, file);
     return rejected(target, check.reasonCode, check.rejections.map(({ message, range }) =>
@@ -163,6 +164,15 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     return rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
       ({ message, span: clause?.span ?? null })));
   }
+  const used = [...new Set([...check.rules, ...clauseCheck.rules])];
+  const needs = capabilitiesOf(used, [...check.parameters.map(({ type }) => type), check.returnType!]);
+  const open: ReadonlySet<CapabilityId> = options.openCapabilities ?? openCapabilities();
+  const closed = needs.capabilities.filter((id) => !open.has(id));
+  if (closed.length > 0) {
+    const reason = closed.some((id) => needs.byType.has(id)) ? "UNSUPPORTED_TYPE" : "UNSUPPORTED_SYNTAX";
+    return rejected(target, reason, closed.map((id) =>
+      ({ message: `the capability ${id} is closed: its rules are not qualified, see semantics/qualification.json`, span: null })));
+  }
   const problem = checkWitnesses(userInputs, check.parameters);
   if (problem !== null) return rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]);
   const signature = { parameters: check.parameters, returnType: check.returnType! };
@@ -173,8 +183,9 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const texts = (clauses: Clause[]) => clauses.map(({ id, text }) => ({ id, text }));
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
-    profile: "m1",
-    features: [...new Set([...check.rules, ...clauseCheck.rules])].sort(),
+    profile: "m2",
+    // The rules and their capabilities.
+    features: [...used, ...needs.capabilities].sort(),
     inputDomain: check.parameters,
     assumptions: ASSUMPTIONS,
     preconditions: texts(contract.requires),
@@ -187,7 +198,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const save = (name: string, bytes: Uint8Array) => files.set(`targets/${index}/${name}`, bytes);
   const runner = options.runner ?? runRunner;
   // Writes a program and runs it. The files of the run are evidence also when it gives nothing.
-  const prove = async (name: string, resultName: string, logName: string, text: string, members: string[]) => {
+  const prove = async (name: string, resultName: string, logName: string, { text, members }: Program) => {
     const programPath = join(folder, name);
     await writeFile(programPath, text);
     save(name, Buffer.from(text));
@@ -205,7 +216,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const known = usable(recorded?.witness);
   if (recorded?.precondition) save("precondition.vpr", Buffer.from(precondition.text));
   const search = await findInput(ir, known ? [known, ...userInputs] : userInputs, viperNames, () =>
-    prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", precondition.text, precondition.members));
+    prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", precondition));
   // The receipt needs a witness file for "user", and this input need not come from one.
   if (known && search.nonVacuity.witness === known) search.nonVacuity.method = "candidate";
   const replayWitness = usable(recorded?.replayWitness);
@@ -213,7 +224,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     method,
     obligations,
     postconditions: contract.ensures.map(({ id }) => id),
-    rules: claim.features,
+    rules: used,
     enabledRules: new Set(enabledRules.map(({ id }) => id)),
     nonVacuity: search.nonVacuity,
     precondition: search.precondition,
@@ -226,7 +237,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   };
   if (!search.proveMain) return ended(decide(facts));
 
-  const main = await prove("program.vpr", "runner-result.json", "log.txt", program.text, program.members);
+  const main = await prove("program.vpr", "runner-result.json", "log.txt", program);
   const proof = readMainProof(main, obligations);
   let replay: Replay = { status: "not_needed" };
   const problems: Diagnostic[] = [];

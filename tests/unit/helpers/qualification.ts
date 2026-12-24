@@ -1,0 +1,197 @@
+// What semantics/qualification.json has to say, computed from the rules, the corpus and the tests.
+// Its test compares the file with this; tests/qualify.ts and tests/record.ts write it.
+import { readFileSync, writeFileSync } from "node:fs";
+import { sha256 } from "../../../src/hash.ts";
+import { stableStringify } from "../../../src/json.ts";
+import type { Rule } from "../../../src/lower/lower.ts";
+import { counts, type CorpusCase } from "../../corpus/harness.ts";
+import { reviewHash, testedHash, treeHashes } from "./content.ts";
+
+export const read = (path: string) => readFileSync(new URL(`../../../${path}`, import.meta.url));
+const json = (path: string) => JSON.parse(read(path).toString());
+
+export type Case = CorpusCase;
+export interface Run { command: string; tests: number; passed: number; failed: number; skipped: number; skippedTests: string[] }
+export interface Reference { file: string; test: string }
+export interface Entry {
+  id: string; digest: string; qualified: boolean; missing: string[];
+  validProof: string[]; falseClaim: string[];
+  differential: Reference[]; adversarial: Reference[]; unsupportedNeighbor: Reference[];
+  test262: { folders: string[]; files: string[] };
+}
+export interface Corpus { cases: number; byMark: Record<string, number>; byStatus: Record<string, number>; byOrigin: Record<string, number> }
+export interface Qualification {
+  schemaVersion: 1; ecmascriptEdition: string; test262Commit: string;
+  capabilities: { id: string; gate: "open" | "closed" }[];
+  evidence: {
+    commit: string; tested: string; toolchain: Record<string, unknown>; runs: Run[]; linked: Reference[];
+    corpus: Corpus & { allowed: Record<string, string> };
+  };
+  rules: Entry[];
+}
+export interface Inputs {
+  rules: Rule[];
+  cases: Case[];
+  test262: { folders: string[]; files: { file: string; cases?: string[] }[] };
+  files: Record<string, string>;
+  qualification: Qualification;
+}
+
+export const inputs = (): Inputs => ({
+  rules: json("semantics/rules.json").rules,
+  cases: json("corpus/manifest.json").cases,
+  test262: json("corpus/test262.json"),
+  files: treeHashes(),
+  qualification: json("semantics/qualification.json"),
+});
+
+export const REQUIRED_RUNS = ["npm run build", "npm run test:unit", "npm run test:backend", "npm run test:corpus", "npm run test:replay"];
+
+/** The rule without its links to cases, and the Viper text that its forms call. */
+export function ruleDigest({ id, capability, syntax, ecmascript, signatures, viper, helper }: Rule): string {
+  const prelude = capability === "scalar.number" ? "number.vpr" : helper === null ? null : "bigint.vpr";
+  const definition = { id, capability, syntax, ecmascript, signatures, viper, helper, prelude: prelude && sha256(read(`semantics/${prelude}`)) };
+  return sha256(Buffer.from(stableStringify(definition)));
+}
+
+// The folders of Test262 that are about a rule, below test/language/. `-number` rules share them.
+const FOLDERS: Record<string, string[]> = {
+  "literal-bigint": ["literals/bigint"], "literal-boolean": ["literals/boolean", "types/boolean"], "literal-number": ["literals/numeric", "types/number"],
+  not: ["expressions/logical-not", "types/boolean"], and: ["expressions/logical-and"], or: ["expressions/logical-or"],
+  conditional: ["expressions/conditional"], negate: ["expressions/unary-minus"], add: ["expressions/addition"],
+  subtract: ["expressions/subtraction"], multiply: ["expressions/multiplication"], divide: ["expressions/division"],
+  remainder: ["expressions/modulus"], less: ["expressions/less-than"], "less-equal": ["expressions/less-than-or-equal"],
+  greater: ["expressions/greater-than"], "greater-equal": ["expressions/greater-than-or-equal"],
+  equal: ["expressions/strict-equals"], "not-equal": ["expressions/strict-does-not-equals"],
+  declare: ["statements/const", "statements/let"], assign: ["expressions/assignment"],
+  block: ["statements/block", "block-scope"], if: ["statements/if"], return: ["statements/return", "block-scope/return-from"],
+};
+
+export function references(rule: Rule) {
+  const at = (file: string, test: string): Reference => ({ file: `tests/${file}`, test });
+  const neighbor = [at("unit/subset.test.ts", `${rule.id}-neighbor`)];
+  if (rule.signatures.length === 0) {
+    return {
+      differential: [at("backend/statement-values.test.ts", "Silicon proves what Node computes, for every statement rule on")],
+      adversarial: [at("backend/statement-values.test.ts", "Silicon rejects a result of every rule")],
+      unsupportedNeighbor: neighbor,
+    };
+  }
+  if (rule.capability === "scalar.number") {
+    const literal = rule.id === "literal-number";
+    return {
+      differential: [
+        at("backend/number-values.test.ts", "on constants: Node's value is proved and a wrong one rejected"),
+        at("backend/number-values.test.ts", literal ? "each form of literal has Node" : "every number rule on parameters: Node"),
+      ],
+      adversarial: [at("backend/number-values.test.ts", "Silicon rejects a wrong rule in the place of")],
+      unsupportedNeighbor: neighbor,
+    };
+  }
+  return {
+    differential: [at("backend/rule-values.test.ts", "Silicon proves what Node computes, for every rule")],
+    adversarial: [at("backend/rule-values.test.ts", "Silicon rejects a wrong rule in the place of each rule")],
+    unsupportedNeighbor: neighbor,
+  };
+}
+
+/** Every test that a rule is linked to, once. */
+export function linkedOf(rules: Rule[]): Reference[] {
+  const all = rules.flatMap((rule) => Object.values(references(rule)).flat());
+  all.push({ file: "tests/unit/test262.test.ts", test: "every Test262 case says in Node what its contract claims" });
+  return [...new Map(all.map((one) => [`${one.file} ${one.test}`, one])).values()];
+}
+
+/** The linked tests that ran and passed. A neighbor test has one name; another link names a part. */
+export function passedLinks(links: Reference[], passed: Reference[], skipped: string[]): Reference[] {
+  return links.filter(({ file, test }) => {
+    const names = (name: string) => (test.endsWith("-neighbor") ? name === test : name.includes(test));
+    return passed.some((one) => one.file === file && names(one.test)) && !skipped.some(names);
+  });
+}
+
+/** The counts that runs of these cases have to give. `ended` has the status of the cases that may vary. */
+export function expectedCorpus(cases: Case[], ended: Record<string, string>): Corpus {
+  const actual = new Map(cases.map((one) => [one.id, ended[one.id] ?? one.expected.status]));
+  return counts(cases, actual);
+}
+
+// The tests that may skip: each needs a container engine or a system setting that not every computer has.
+export const PERMITTED_SKIPS = [
+  "Docker passes on no proxy of ~/.docker/config.json",
+  "Podman's own limit does not take the time of a late start from the program",
+  "a module that stops the limit inside does not outlive the limit outside",
+].map((test) => `replay container ${test}`);
+
+/** Why the recorded runs are no evidence about the present content. */
+function evidenceGaps({ cases, files, qualification: { evidence } }: Inputs): string[] {
+  const gaps: string[] = [];
+  if (evidence.tested !== testedHash(files, cases)) gaps.push("the recorded runs tested other content than the present");
+  for (const command of REQUIRED_RUNS) {
+    const run = evidence.runs.find((one) => one.command === command);
+    if (run === undefined) {
+      gaps.push(`no recorded run of ${command}`);
+      continue;
+    }
+    const { tests, passed, failed, skipped, skippedTests } = run;
+    if (failed > 0) gaps.push(`${failed} failures in ${command}`);
+    if (command !== "npm run build" && tests === 0) gaps.push(`no tests in ${command}`);
+    if (passed + failed + skipped !== tests) gaps.push(`the counts of ${command} do not add up`);
+    if (skippedTests.length !== skipped) gaps.push(`the skipped tests of ${command} are not named`);
+    for (const name of skippedTests) if (!PERMITTED_SKIPS.includes(name)) gaps.push(`skipped in ${command}: ${name}`);
+  }
+  for (const [id, status] of Object.entries(evidence.corpus.allowed)) {
+    if (!cases.find((one) => one.id === id)?.allowed?.includes(status)) gaps.push(`${id} may not end as ${status}`);
+  }
+  const expected = expectedCorpus(cases, evidence.corpus.allowed);
+  for (const key of Object.keys(expected) as (keyof Corpus)[]) {
+    if (stableStringify(evidence.corpus[key]) !== stableStringify(expected[key])) gaps.push(`${key} is not what the corpus expects`);
+  }
+  return gaps;
+}
+
+/** The entry of one rule, as the rules, the corpus and the recorded runs have it now. */
+export function entryOf(rule: Rule, found: Inputs): Entry {
+  const { cases, test262, files: tree, qualification } = found;
+  const folders = (FOLDERS[rule.id] ?? FOLDERS[rule.id.replace(/-number$/, "")]!).map((folder) => `test/language/${folder}`);
+  const uses = cases.filter((one) => one.rules.includes(rule.id));
+  const used = new Set(uses.map((one) => one.id));
+  const files = test262.files.filter(({ file, cases }) =>
+    folders.some((folder) => file.startsWith(`${folder}/`)) && cases?.some((id) => used.has(id))).map(({ file }) => file);
+  const { differential, adversarial, unsupportedNeighbor } = references(rule);
+  if (files.length > 0) differential.push({ file: "tests/unit/test262.test.ts", test: "every Test262 case says in Node what its contract claims" });
+
+  const missing: string[] = [];
+  const unreviewed = uses.filter((one) => one.review?.sha256 !== reviewHash(one, tree)).length;
+  if (unreviewed > 0) missing.push(`no independent review of ${unreviewed} of the ${uses.length} cases that use the rule`);
+  for (const folder of folders) {
+    if (!test262.folders.some((known) => known === folder || known.startsWith(`${folder}/`))) missing.push(`Test262 folder not assessed: ${folder}`);
+  }
+  missing.push(...evidenceGaps(found));
+  for (const { file, test } of [...differential, ...adversarial, ...unsupportedNeighbor]) {
+    if (!qualification.evidence.linked.some((one) => one.file === file && one.test === test)) missing.push(`no passing test "${test}" in ${file}`);
+  }
+  return {
+    id: rule.id,
+    digest: ruleDigest(rule),
+    qualified: missing.length === 0,
+    missing,
+    validProof: rule.cases.true,
+    falseClaim: rule.cases.false,
+    differential,
+    adversarial,
+    unsupportedNeighbor,
+    test262: { folders, files },
+  };
+}
+
+/** Writes semantics/qualification.json with the rule entries of the present content. */
+export function writeQualification(found: Inputs): void {
+  const rules = found.rules.map((rule) => entryOf(rule, found));
+  // One line for each rule, so that a change shows which rules it touched.
+  const { rules: _, ...head } = found.qualification;
+  const text = `${JSON.stringify(head, null, 1).slice(0, -2)},\n "rules": [\n${rules.map((rule) => JSON.stringify(rule)).join(",\n")}\n ]\n}\n`;
+  writeFileSync(new URL("../../../semantics/qualification.json", import.meta.url), text);
+  for (const { id, missing } of rules) if (missing.length > 0) console.log(`${id}: ${missing.join("; ")}`);
+  console.log(`${rules.filter((rule) => rule.qualified).length} of ${rules.length} rules qualified`);
+}

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { SyntaxKind } from 'typescript/ast';
 import { checkClauses, ContractError, parseClauses, readContracts, type TargetContract } from '../../src/frontend/contracts.ts';
 import type { Parameter } from '../../src/frontend/subset.ts';
+import type { ValueType } from '../../src/values.ts';
 
 const target = (more: object = {}) =>
   ({ file: 'src/abs.ts', symbol: 'abs', requires: [], ensures: [], effects: [], invariants: [], ...more });
@@ -91,11 +92,11 @@ async function contract(requires: string[], ensures: string[]): Promise<TargetCo
   return (await read([target({ requires, ensures })]))[0]!;
 }
 
-// The function returns a bigint. One program holds all clauses of a test.
-async function check(requires: string[], ensures: string[], parameters = PARAMETERS) {
+// The function returns a bigint unless another type is given. One program holds all clauses of a test.
+async function check(requires: string[], ensures: string[], parameters = PARAMETERS, returnType: ValueType = 'bigint') {
   const found = await contract(requires, ensures);
   const parsed = await parseClauses([...found.requires, ...found.ensures]);
-  return { ...checkClauses(found, { parameters, returnType: 'bigint' }, parsed), contract: found, parsed };
+  return { ...checkClauses(found, { parameters, returnType }, parsed), contract: found, parsed };
 }
 
 test('accepts boolean expressions over parameters, result and old, and gives their rules', LIMIT, async () => {
@@ -203,4 +204,31 @@ test('at most 100 rejections are listed for the clauses of a target', LIMIT, asy
   // One clause can give more than 100 by itself.
   const one = await check([Array<string>(150).fill('y').join(' && ')], []);
   assert.match(one.rejections[100]!.message, /50 more/);
+});
+
+const NUMBERS: Parameter[] = [{ name: 'x', type: 'number' }, { name: 'b', type: 'bigint' }];
+
+// The compiler crashes on the first three without the padding in front of the clause.
+test('clauses over numbers are read, also with a long literal at the start', LIMIT, async () => {
+  const found = await check(['.5 < x', 'x<1e5', 'x < 1e20'], ['1e21 + 1e21 > x', 'result === x || x !== x', 'old(-x) === -x'],
+    NUMBERS, 'number');
+  assert.deepEqual(found.rejections, []);
+  assert.deepEqual(found.rules, ['add-number', 'equal-number', 'greater-number', 'less-number', 'literal-number', 'negate-number',
+    'not-equal-number', 'or']);
+});
+
+test('a clause of another type than boolean, a mix and a shebang are refused', LIMIT, async () => {
+  const texts = ['x', '1', 'x + 1', 'b', 'result', 'b === 1', 'x === 1n', 'x < b', 'x % 2 === 0', '-x', 'NaN === x',
+    'x === 9007199254740993.00001', '#!/bin/sh\nx === x'];
+  const found = await check([], texts, NUMBERS, 'number');
+  const rejected = new Set(found.rejections.map((r) => r.clause?.id));
+  assert.deepEqual(texts.filter((_, i) => !rejected.has(`ensures[${i}]`)), []);
+  assert.match(found.rejections.at(-1)!.message, /TS18026/);
+});
+
+// The limit is that of the text as written, not of the padded text that the compiler reads.
+test('a clause of 10,000 units still passes', LIMIT, async () => {
+  const text = 'true'.padEnd(10_000);
+  assert.deepEqual((await check([], [text])).rejections, []);
+  assert.match((await check([], [`${text} `])).rejections[0]!.message, /longer than 10000/);
 });

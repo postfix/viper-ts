@@ -9,8 +9,10 @@ import { fileURLToPath } from "node:url";
 import { readBundle } from "../../src/evidence/bundle.ts";
 import type { TargetResult } from "../../src/evidence/receipt.ts";
 import type { HostEnvironment } from "../../src/process.ts";
+import { numberText } from "../../src/values.ts";
 import { verify } from "../../src/verify.ts";
 import { hostTools } from "../backend/helpers/tools.ts";
+import { ALL_CAPABILITIES } from "../unit/helpers/gates.ts";
 
 const LIMIT = { timeout: 900_000 };
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
@@ -20,8 +22,17 @@ const containerPath = process.env.VIPER_TS_CONTAINER_PATH ?? `/usr/bin/${contain
 
 interface Case { source: string; symbol?: string; requires?: string[]; ensures: string[] }
 
+// A Z3 that never answers, so the runner is stopped at its time limit on any machine.
+function silentZ3(t: TestContext) {
+  const folder = mkdtempSync(join(tmpdir(), "viper-ts-replay-z3-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const z3Path = join(folder, "z3");
+  writeFileSync(z3Path, "#!/bin/sh\nexec sleep 600\n", { mode: 0o755 });
+  return z3Path;
+}
+
 // A project with one file for each case, and a run of verify over all of them.
-async function run(t: TestContext, cases: Record<string, Case>, more: { z3Path?: string; timeoutMs?: number } = {}) {
+async function run(t: TestContext, cases: Record<string, Case>, more: { z3Path?: string; timeoutMs?: number; witnesses?: object[] } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-replay-test-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const write = (path: string, content: string) => {
@@ -45,12 +56,14 @@ async function run(t: TestContext, cases: Record<string, Case>, more: { z3Path?:
   const { output } = await verify({
     projectFile: join(dir, "app/tsconfig.json"),
     contracts: write("app/contracts.json", JSON.stringify({ schemaVersion: 1, targets })),
+    ...(more.witnesses && { witnesses: write("app/witnesses.json", JSON.stringify({ schemaVersion: 1, targets: more.witnesses })) }),
     out: join(dir, "out"),
     timeoutMs: more.timeoutMs ?? 60_000,
     lockPath: write("lock.json", JSON.stringify(lock)),
     configPath: write("config.json", JSON.stringify({ schemaVersion: 1, ...tools, containerPath, containerEngine })),
     host: process.env as HostEnvironment,
     workDir: join(dir, "work"),
+    openCapabilities: ALL_CAPABILITIES,
   });
   assert.notEqual(output.receipt, null, JSON.stringify(output));
   const { receipt, files } = await readBundle(join(dir, "out"));
@@ -64,6 +77,8 @@ async function run(t: TestContext, cases: Record<string, Case>, more: { z3Path?:
 
 const big = (value: bigint) => ({ type: "bigint", value: String(value) });
 const ABS = "export function f(x: bigint): bigint { return x < 0n ? -x : x; }";
+
+const number = (value: number) => ({ type: "number", value: numberText(value) });
 
 // The parts of a target that say how it ended.
 const ended = ({ status, reasonCode, replay }: TargetResult) =>
@@ -110,13 +125,37 @@ test("replay confirms a false contract on the compiled function, or says why it 
 });
 
 test("a false contract whose proof runs out of time is still replayed", LIMIT, async (t) => {
-  const folder = mkdtempSync(join(tmpdir(), "viper-ts-replay-z3-"));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
-  // Never answers, so the runner is stopped at its time limit on any machine.
-  const z3Path = join(folder, "z3");
-  writeFileSync(z3Path, "#!/bin/sh\nexec sleep 600\n", { mode: 0o755 });
-  const { results } = await run(t, { positive: { source: ABS, ensures: ["result > 0n"] } }, { z3Path, timeoutMs: 1000 });
+  const { results } = await run(t, { positive: { source: ABS, ensures: ["result > 0n"] } }, { z3Path: silentZ3(t), timeoutMs: 1000 });
   const target = results.get("positive")!;
   assert.equal(target.backend!.decision, "timeout");
   assert.deepEqual(ended(target), ["VIOLATION", "POSTCONDITION_VIOLATED", "violation_found", ["0"], "ensures[0]"]);
+});
+
+test("replay confirms violations that need -0 and NaN", LIMIT, async (t) => {
+  const cases: Record<string, Case> = {
+    // 0 meets the clause and -0 breaks it: the two differ in their digits only.
+    zero: { source: "export function f(x: number): number { return 1 / x; }", requires: ["x === 0"], ensures: ["result === 1 / 0"] },
+    nan: { source: "export function f(x: number): boolean { return x === x; }", ensures: ["result"] },
+  };
+  const { results } = await run(t, cases);
+  const violation = (value: number) =>
+    ["VIOLATION", "POSTCONDITION_VIOLATED", "violation_found", [number(value).value], "ensures[0]"];
+  assert.deepEqual(Object.fromEntries([...results].map(([name, target]) => [name, ended(target)])),
+    { zero: violation(-0), nan: violation(NaN) });
+});
+
+test("after a timeout, an input of the witness file shows a violation that no tried value does", LIMIT, async (t) => {
+  // The rounding of the product gives a discount above the price for this price only.
+  const source = "export function f(price: number, percent: number): number {\n" +
+    "  let discount = price * percent / 100;\n  if (discount > 50) { discount = 50; }\n  return price - discount;\n}";
+  const contract = {
+    source, requires: ["price >= 0 && price <= 1_000_000", "percent >= 0 && percent <= 100"], ensures: ["result >= 0"],
+  };
+  const input = [number(11.884899125710964), number(100)];
+  const { results } = await run(t, { discount: contract },
+    { z3Path: silentZ3(t), timeoutMs: 1000, witnesses: [{ file: "src/discount.ts", symbol: "f", inputs: [input] }] });
+  const target = results.get("discount")!;
+  assert.equal(target.backend!.decision, "timeout");
+  assert.deepEqual(ended(target),
+    ["VIOLATION", "POSTCONDITION_VIOLATED", "violation_found", input.map(({ value }) => value), "ensures[0]"]);
 });

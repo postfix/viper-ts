@@ -5,11 +5,34 @@ import { text } from "node:stream/consumers";
 // Static, because import() would call an exported function named "then".
 import * as module from "./module.mjs";
 
-const decode = ({ type, value }) => (type === "bigint" ? BigInt(value) : value);
+// A number travels as the 16 hex digits of its bits, never as a decimal text.
+const view = new DataView(new ArrayBuffer(8));
+
+function decode({ type, value }) {
+  switch (type) {
+    case "bigint":
+      return BigInt(value);
+    case "boolean":
+      return value;
+    case "number":
+      view.setBigUint64(0, BigInt(`0x${value}`));
+      return view.getFloat64(0);
+    default:
+      throw new Error(`Unknown type of an input: ${type}`);
+  }
+}
+
+function numberDigits(value) {
+  // One NaN: its bits are not read, because JavaScript cannot tell one NaN from another.
+  if (Number.isNaN(value)) return "7ff8000000000000";
+  view.setFloat64(0, value);
+  return view.getBigUint64(0).toString(16).padStart(16, "0");
+}
 
 function encode(value) {
   if (typeof value === "bigint") return { type: "bigint", value: String(value) };
   if (typeof value === "boolean") return { type: "boolean", value };
+  if (typeof value === "number") return { type: "number", value: numberDigits(value) };
   return { type: "other" };
 }
 
@@ -38,9 +61,11 @@ function describe(error) {
 
 const request = JSON.parse(await text(process.stdin));
 for (const [index, args] of request.inputs.entries()) {
+  // Outside the try: an input that cannot be read is not an error that the target threw.
+  const values = args.map(decode);
   let line;
   try {
-    line = { index, returned: encode(module[request.export](...args.map(decode))) };
+    line = { index, returned: encode(module[request.export](...values)) };
   } catch (error) {
     line = { index, threw: describe(error) };
   }

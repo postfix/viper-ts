@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { after, before, describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadSchema, parseJson } from "../../src/json.ts";
-import { checkManifest, createWorkspace, runCase, viperTs, type CorpusCase, type Manifest, type Rule } from "./harness.ts";
+import { reviewHash, treeHashes } from "../unit/helpers/content.ts";
+import { checkManifest, createWorkspace, runCase, totals, unreviewed, viperTs, type CorpusCase, type Manifest, type Rule } from "./harness.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const read = (path: string) => readFileSync(join(root, path));
@@ -37,7 +38,7 @@ interface Answer {
 function correct(c: CorpusCase): Answer {
   const { status, reasonCode, targets } = c.expected;
   const exit = status === "PROVED" ? 0 : status === "VIOLATION" || status === "NOT_PROVED" ? 1 : status === "TOOL_ERROR" ? 3 : 2;
-  return { output: { status, reasonCode, targets: targets.map((t) => ({ file: "src.ts", ...t })) }, exit, features: c.rules };
+  return { output: { status, reasonCode, targets: targets.map((t) => ({ file: "src.ts", ...t })) }, exit, features: [...c.rules, "scalar.bool"].sort() };
 }
 
 // A command that gives the same answer whatever it is asked.
@@ -110,14 +111,17 @@ describe("harness", { concurrency: true }, () => {
     const c = byId("true-abs");
     const problems = await judge(t, c, { ...correct(c), features: c.rules.filter((rule) => rule !== "negate") });
     assert.match(problems.join("\n"), /features.*negate/s);
+    assert.match((await judge(t, c, { ...correct(c), features: c.rules })).join("\n"), /no capability/);
     const safety = byId("true-safety-only");
     assert.match((await judge(t, safety, correct(safety))).join("\n"), /safety-only/);
     assert.deepEqual(await judge(t, safety, { ...correct(safety), kind: "safety-only" }), []);
   });
 
   test("refuses a bundle that does not reproduce", LIMIT, async (t) => {
-    const c = byId("true-abs");
-    assert.match((await judge(t, c, { ...correct(c), reproduce: "mismatch" })).join("\n"), /reproduce.*mismatch/s);
+    for (const id of ["true-abs", "false-abs-positive", "true-number-abs", "false-number-abs-nan"]) {
+      const c = byId(id);
+      assert.match((await judge(t, c, { ...correct(c), reproduce: "mismatch" })).join("\n"), /reproduce.*mismatch/s, id);
+    }
   });
 
   test("reports a PROVED for a false or rejected case as a false proof", LIMIT, async (t) => {
@@ -136,6 +140,92 @@ describe("harness", { concurrency: true }, () => {
     assert.match((await judge(t, mixed, answer))[0], /^FALSE PROOF/);
   });
 
+  test("accepts only the allowed statuses for a case that depends on the environment", LIMIT, async (t) => {
+    const c: CorpusCase = { ...byId("open-number-commutative"), allowed: ["INCONCLUSIVE", "PROVED"] };
+    const answer = (status: string, reasonCode: string | null, exit: number): Answer => ({
+      output: { status, reasonCode, targets: [{ file: "src.ts", symbol: "f", status, reasonCode }] },
+      exit,
+      features: correct(c).features,
+    });
+    assert.deepEqual(await judge(t, c, correct(c)), []);
+    assert.deepEqual(await judge(t, c, answer("PROVED", null, 0)), []);
+    assert.match((await judge(t, c, answer("NOT_PROVED", "OBLIGATION_REJECTED", 1))).join("\n"), /expected.*got.*NOT_PROVED/s);
+    // The exit code and the reason still have to fit the status that came.
+    assert.match((await judge(t, c, answer("PROVED", null, 2))).join("\n"), /exit code: expected 0/);
+    assert.match((await judge(t, c, answer("PROVED", "TIMEOUT", 0))).join("\n"), /expected.*got.*TIMEOUT/s);
+    // Without the set, only the expected status.
+    const strict = { ...byId("open-number-commutative"), allowed: undefined };
+    assert.match((await judge(t, strict, answer("PROVED", null, 0))).join("\n"), /expected.*got.*PROVED/s);
+  });
+
+  test("refuses a set of allowed statuses that could hide a wrong result", () => {
+    const check = (id: string, allowed: string[]) =>
+      checkManifest({ ...manifest, cases: manifest.cases.map((c) => (c.id === id ? { ...c, allowed } : c)) }, rules, folders);
+    assert.deepEqual(check("open-number-commutative", ["INCONCLUSIVE", "PROVED"]), []);
+    for (const [id, allowed] of [
+      ["open-number-commutative", ["PROVED", "NOT_PROVED"]],
+      ["open-number-commutative", ["INCONCLUSIVE", "TOOL_ERROR"]],
+      ["open-number-commutative", ["INCONCLUSIVE", "PROVED", "VIOLATION"]],
+      ["false-abs-positive", ["VIOLATION", "PROVED"]],
+      ["reject-loop", ["UNSUPPORTED", "PROVED"]],
+      ["true-abs", ["PROVED", "VIOLATION"]],
+    ] as const) {
+      assert.match(check(id, [...allowed]).join("\n"), new RegExp(`${id}: allowed`), `${id} ${allowed}`);
+    }
+  });
+
+  // Section 11 of the spec: a set of statuses for a case that depends on the environment. A faster
+  // computer may decide what a slower one gives up on; with the status INCONCLUSIVE, TIMEOUT stays.
+  test("every case that runs out of time has a set of statuses, none of them VIOLATION", LIMIT, async (t) => {
+    const timed = manifest.cases.filter((c) => c.expected.reasonCode === "TIMEOUT");
+    assert.deepEqual(timed.map((c) => c.id), ["open-number-commutative", "open-short-time-limit"]);
+    for (const c of timed) assert.deepEqual(c.allowed, ["INCONCLUSIVE", "NOT_PROVED", "PROVED"], c.id);
+    const other = withTarget(correct(timed[0]!), { reasonCode: "SOLVER_UNKNOWN" });
+    assert.match((await judge(t, timed[0]!, other)).join("\n"), /expected.*TIMEOUT.*got.*SOLVER_UNKNOWN/s);
+  });
+
+  test("tells the status that the command printed", LIMIT, async (t) => {
+    const seen: string[] = [];
+    const run = (id: string, answer: Answer) => runCase(byId(id), workspace, standIn(t, answer), undefined, (status) => seen.push(status));
+    await run("false-abs-positive", correct(byId("false-abs-positive")));
+    await run("true-abs", { ...correct(byId("true-abs")), output: { status: "NOT_PROVED", reasonCode: "OBLIGATION_REJECTED", targets: [] } });
+    await runCase(byId("true-abs"), workspace, [process.execPath, "-e", "process.exit(3)", "--"], undefined, (status) => seen.push(status));
+    assert.deepEqual(seen, ["VIOLATION", "NOT_PROVED", "NO_RESULT"]);
+  });
+
+  test("counts every case by mark, actual status and origin", () => {
+    const cases = ["true-abs", "true-min", "false-abs-positive", "reject-loop", "open-number-commutative"].map((id): CorpusCase => ({ ...byId(id), review: undefined }));
+    const actual = new Map([
+      ["true-abs", "PROVED"],
+      ["true-min", "NO_RESULT"],
+      ["false-abs-positive", "VIOLATION"],
+      ["reject-loop", "UNSUPPORTED"],
+    ]);
+    const review = { role: "reviewer", claim: "true", witness: "none", sha256: reviewHash(cases[0]!, treeHashes()) };
+    assert.deepEqual(totals([{ ...cases[0], review }, ...cases.slice(1)], actual), {
+      cases: 5,
+      byMark: { prove: 2, counterexample: 1, UNSUPPORTED_SYNTAX: 1, not_proved: 1 },
+      byStatus: { PROVED: 1, NO_RESULT: 1, VIOLATION: 1, UNSUPPORTED: 1, NOT_RUN: 1 },
+      byOrigin: { written: 5 },
+      rows: [
+        { mark: "prove", status: "PROVED", origin: "written", cases: 1 },
+        { mark: "prove", status: "NO_RESULT", origin: "written", cases: 1 },
+        { mark: "counterexample", status: "VIOLATION", origin: "written", cases: 1 },
+        { mark: "UNSUPPORTED_SYNTAX", status: "UNSUPPORTED", origin: "written", cases: 1 },
+        { mark: "not_proved", status: "NOT_RUN", origin: "written", cases: 1 },
+      ],
+      unreviewed: ["true-min", "false-abs-positive", "reject-loop", "open-number-commutative"],
+    });
+  });
+
+  test("counts the Test262 cases of one commit as one origin", () => {
+    const origins = ["test262 3bdf15a6e251: test/a.js (all assertions)", "test262 3bdf15a6e251: test/b.js, CHECK#1", "written"];
+    const cases = origins.map((origin, i) => ({ ...byId("true-abs"), id: `case-${i}`, origin }));
+    const counted = totals(cases, new Map());
+    assert.deepEqual(counted.byOrigin, { "test262 3bdf15a6e251": 2, written: 1 });
+    assert.equal(counted.rows.length, 2);
+  });
+
   test("refuses a manifest with a missing case or a case that does not use its rule", () => {
     const without = { ...manifest, cases: manifest.cases.filter((c) => c.id !== "false-early-return") };
     assert.match(checkManifest(without, rules, folders).join("\n"), /false-early-return/);
@@ -144,16 +234,124 @@ describe("harness", { concurrency: true }, () => {
     const proved = { ...manifest, cases: manifest.cases.map((c) => (c.id === "false-subtract" ? { ...c, expected: byId("true-abs").expected } : c)) };
     assert.match(checkManifest(proved, rules, folders).join("\n"), /false-subtract.*PROVED/);
   });
+
+  test("refuses a manifest with too few cases, or too few with floating-point", () => {
+    const fewer = { ...manifest, cases: manifest.cases.slice(0, 99) };
+    assert.match(checkManifest(fewer, rules, fewer.cases.map((c) => c.id)).join("\n"), /Only 99 cases/);
+    const keep = (cases: CorpusCase[]): Manifest => {
+      const ids = new Set(cases.map((c) => c.id));
+      return { ...manifest, cases: manifest.cases.map((c) => (ids.has(c.id) ? c : { ...c, categories: undefined })) };
+    };
+    const marked = manifest.cases.filter((c) => c.categories?.includes("floating-point"));
+    // One of each group and then others, so that only the number is too small.
+    const one = ["true", "false", "rejected", "open"].map((group) => marked.find((c) => c.group === group)!);
+    const rest = marked.filter((c) => !one.includes(c));
+    assert.deepEqual(checkManifest(keep([...one, ...rest.slice(0, 11)]), rules, folders), []);
+    assert.deepEqual(checkManifest(keep([...one, ...rest.slice(0, 10)]), rules, folders), ["Only 14 cases with floating-point"]);
+    for (const group of ["true", "false", "rejected", "open"]) {
+      const without = keep(marked.filter((c) => c.group !== group));
+      assert.deepEqual(checkManifest(without, rules, folders), [`No ${group} case with floating-point`], group);
+    }
+  });
+
+  test("refuses a mark that disagrees with the expected result", () => {
+    const marked = (id: string, mark: string) => ({ ...manifest, cases: manifest.cases.map((c) => (c.id === id ? { ...c, mark } : c)) });
+    for (const [id, wrong] of [
+      ["true-abs", "counterexample"],
+      ["false-abs-positive", "prove"],
+      ["open-clause-division", "counterexample"],
+      ["open-number-commutative", "prove"],
+      ["reject-loop", "UNSUPPORTED_TYPE"],
+      ["reject-loop", "not_proved"],
+      ["reject-vacuous", "counterexample"],
+    ]) {
+      assert.deepEqual(checkManifest(marked(id, wrong), rules, folders).filter((p) => p.includes("mark")).length, 1, `${id} ${wrong}`);
+    }
+    // A run that is PROVED with a target that is not.
+    const mixed = byId("mixed-targets");
+    const half = { ...mixed, mark: "prove", expected: { ...mixed.expected, status: "PROVED", reasonCode: null } };
+    const cases = manifest.cases.map((c) => (c.id === mixed.id ? half : c));
+    assert.match(checkManifest({ ...manifest, cases }, rules, folders).join("\n"), /mixed-targets: mark/);
+  });
+
+  test("the schema needs a mark, and takes a set of allowed statuses and a review record", () => {
+    const parse = (change: object) => {
+      const text = JSON.stringify({ ...manifest, cases: [{ ...manifest.cases[0], ...change }] });
+      return parseJson<Manifest>(Buffer.from(text), { maxBytes: 1 << 20, validate: loadSchema("corpus") }).cases[0];
+    };
+    const review = { role: "reviewer of the corpus", claim: "true for every input", witness: "none: the claim is true", sha256: "0".repeat(64) };
+    assert.deepEqual(parse({ review }).review, review);
+    assert.deepEqual(parse({ allowed: ["PROVED", "INCONCLUSIVE"] }).allowed, ["PROVED", "INCONCLUSIVE"]);
+    assert.throws(() => parse({ mark: undefined }));
+    assert.throws(() => parse({ mark: "proved" }));
+    assert.throws(() => parse({ allowed: ["PROVED"] }));
+    assert.throws(() => parse({ allowed: ["PROVED", "PROVED"] }));
+    assert.throws(() => parse({ allowed: ["PROVED", "OTHER"] }));
+    for (const missing of ["role", "claim", "witness", "sha256"]) {
+      assert.throws(() => parse({ review: { ...review, [missing]: undefined } }), missing);
+      assert.throws(() => parse({ review: { ...review, [missing]: "" } }), missing);
+    }
+  });
+
+  // The gates ask for the records, see tests/unit/qualification.test.ts.
+  test("counts a review record only for the content that it names", () => {
+    const files = treeHashes();
+    const [first, second] = ["true-abs", "true-min"].map((id): CorpusCase => ({ ...byId(id), review: undefined }));
+    const record = (c: CorpusCase) => ({ ...c, review: { role: "reviewer", claim: "true", witness: "none", sha256: reviewHash(c, files) } });
+    assert.deepEqual(unreviewed([record(first), second]), ["true-min"]);
+    assert.deepEqual(unreviewed([{ ...record(first), args: ["--timeout-ms", "1"] }, record(second)]), ["true-abs"]);
+    assert.deepEqual(unreviewed([{ ...record(first), review: record(second).review }]), ["true-abs"]);
+  });
+
+  test("the schema takes floating-point once as the only category", () => {
+    const parse = (categories: string[]) => {
+      const text = JSON.stringify({ ...manifest, cases: [{ ...manifest.cases[0], categories }] });
+      return parseJson<Manifest>(Buffer.from(text), { maxBytes: 1 << 20, validate: loadSchema("corpus") });
+    };
+    assert.deepEqual(parse(["floating-point"]).cases[0].categories, ["floating-point"]);
+    assert.deepEqual(parse([]).cases[0].categories, []);
+    assert.throws(() => parse(["floating-point", "floating-point"]));
+    assert.throws(() => parse(["integer"]));
+  });
 });
 
 test("the manifest has every case, and each rule has its cases", () => {
   assert.deepEqual(checkManifest(manifest, rules, folders), []);
 });
 
+test("test262.json and the t262- cases name each other", () => {
+  const { commit, files } = JSON.parse(read("corpus/test262.json").toString());
+  // The manifest is the lock of the campaign: it pins the Test262 commit and the ECMAScript edition.
+  assert.equal(manifest.test262Commit, commit);
+  assert.equal(manifest.ecmascriptEdition, JSON.parse(read("semantics/rules.json").toString()).ecmascriptEdition);
+  for (const { file, cases, reason } of files) assert.ok((cases === undefined) !== (reason === undefined), file);
+  const listed = [...new Set<string>(files.flatMap((f: { cases?: string[] }) => f.cases ?? []))].sort();
+  const adapted = manifest.cases.map((c) => c.id).filter((id) => id.startsWith("t262-")).sort();
+  assert.deepEqual(listed, adapted);
+  // Each adapted source keeps where it comes from and the copyright notice that the license asks for.
+  for (const id of adapted) {
+    const source = read(`corpus/cases/${id}/src.ts`).toString();
+    assert.ok(source.includes(commit) && /^\/\/ Copyright .*All rights reserved/m.test(source), id);
+  }
+});
+
 // Two cases at a time, so that at most two provers run.
 // Its own limit, so that a --test-timeout for single tests does not cancel the whole group.
 describe("corpus", { concurrency: 2, timeout: 86_400_000 }, () => {
   let command: string[];
+  const actual = new Map<string, string>();
+  // VIPER_TS_CORPUS_TOTALS names a file that also gets the totals.
+  after(() => {
+    const found = totals(manifest.cases, actual);
+    console.log(`corpus totals, ${found.cases} cases`);
+    for (const name of ["byMark", "byStatus", "byOrigin"] as const) console.log(`${name} ${JSON.stringify(found[name])}`);
+    for (const { mark, status, origin, cases } of found.rows) console.log(`${cases} x ${mark} / ${status} / ${origin}`);
+    console.log(`${found.unreviewed.length} cases without a review record: ${found.unreviewed.join(" ")}`);
+    const file = process.env.VIPER_TS_CORPUS_TOTALS;
+    // The record of the runs also needs the status of each case that may end in more than one way.
+    const allowed = Object.fromEntries(manifest.cases.filter((c) => c.allowed).map((c) => [c.id, actual.get(c.id) ?? "NOT_RUN"]));
+    if (file) writeFileSync(file, `${JSON.stringify({ ...found, allowed }, null, 2)}\n`);
+  });
   before(() => {
     command = viperTs(workspace, { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME });
   });
@@ -161,7 +359,7 @@ describe("corpus", { concurrency: 2, timeout: 86_400_000 }, () => {
     // A proof may take its whole time limit, and then a second time in reproduce.
     test(c.id, { timeout: 3_600_000 }, async (t) => {
       const start = Date.now();
-      const problems = await runCase(c, workspace, command, t.signal);
+      const problems = await runCase(c, workspace, command, t.signal, (status) => actual.set(c.id, status));
       // Printed at once: a false proof must not wait for the end of the run.
       console.log(`${c.id} ${Math.round((Date.now() - start) / 1000)}s ${problems[0]?.split("\n")[0] ?? "as expected"}`);
       if (problems.length > 0) assert.fail(problems.join("\n"));

@@ -25,6 +25,10 @@ const FILES: [string, string | null][] = [
   [`export { f as h };\n${EXPORTED}`, "h"],
   [`${F}export { f as default };`, "default"],
   [`${F}export { f as then };`, "then"],
+  // The compiled JavaScript has no type annotation, so the number stands where it would crash the compiler.
+  [`function g(a: number = 1e20): number { return a; }\n${EXPORTED}`, "f"],
+  // A shebang is read although the compiler gets the JavaScript behind padding.
+  [`#!/usr/bin/env node\n${EXPORTED}`, "f"],
   [`${F}export { f as "a b" };`, "a b"],
   [`import type { T } from "./types.ts";\ntype A = T;\ninterface B { b: A }\n${EXPORTED}export type { A, B };\n`
     + "export function other(b: B): A { return b.b; }\n", "f"],

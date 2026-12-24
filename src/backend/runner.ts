@@ -133,6 +133,8 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
       "--proverArgs=-memory:4096",
       "--disableDefaultPlugins",
       "--reportReasonUnknown",
+      // The same for every program, with and without the type number (M2 design "Solver options").
+      "--proverConfigArgs=smt.relevancy=0",
     ];
     await mkdir(temp);
     await mkdir(javaTemp);

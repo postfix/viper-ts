@@ -47,3 +47,45 @@ test("text that is not a value of the parameter's type discards the counterexamp
     assert.equal(readCounterexample({ v1_flag: text }, [flag]), null, JSON.stringify(text));
   }
 });
+
+const n: ModelParameter = { name: "v0_n", type: "number" };
+const numberFor = (text: string) => readCounterexample({ v0_n: text }, [n]);
+// (fp sign exponent fraction), as Z3 writes a number: S * 2^63 + E * 2^52 + M.
+const fp = (s: string | number, e: string | number, m: string | number) => `(fp (_ bv${s} 1) (_ bv${e} 11) (_ bv${m} 52))`;
+
+test("reads each form of a number", () => {
+  for (const [text, bits] of [
+    ["(_ NaN 11 53)", "7ff8000000000000"],
+    ["(_ +zero 11 53)", "0000000000000000"],
+    ["(_ -zero 11 53)", "8000000000000000"],
+    ["(_ +oo 11 53)", "7ff0000000000000"],
+    ["(_ -oo 11 53)", "fff0000000000000"],
+    [fp(0, 1023, 0), "3ff0000000000000"],
+    [fp(1, 1024, "2251799813685248"), "c008000000000000"],
+    [fp(0, 0, 1), "0000000000000001"],
+    [fp(1, 0, 1), "8000000000000001"],
+    [fp(0, 1, 0), "0010000000000000"],
+    [fp(0, 2046, "4503599627370495"), "7fefffffffffffff"],
+    [fp(1, 2046, "4503599627370495"), "ffefffffffffffff"],
+  ] as const) {
+    assert.deepEqual(numberFor(text), [{ type: "number", value: bits }], text);
+  }
+});
+
+test("any other text is not a number", () => {
+  for (const text of [
+    // An infinity and a NaN have their own forms, and so has a zero.
+    fp(0, 2047, 0), fp(0, 2047, 1), fp(0, 0, 0), fp(1, 0, 0),
+    // M = 2^52 does not fit the fraction.
+    fp(0, 1, "4503599627370496"), fp(0, 1, "9999999999999999"), fp(0, 1, "10000000000000000"),
+    fp(2, 1, 1), fp(0, "01", 1), fp(0, 1, "01"), fp(0, 10000, 1),
+    "1.0", "1", "0", "-0", "(- 5)", "NaN", "Infinity", "true", "", "toString",
+    "3ff0000000000000", "(_ NaN 8 24)", "(_ +zero 11 53) ", " (_ NaN 11 53)",
+    `${fp(0, 1023, 0)} `, `${fp(0, 1023, 0)}\n`, ` ${fp(0, 1023, 0)}`, "(fp #b0 #b01111111111 #x0000000000000)",
+  ]) {
+    assert.equal(numberFor(text), null, JSON.stringify(text));
+  }
+  // The texts of a number are no other value.
+  assert.equal(readCounterexample({ v0_x: "(_ +zero 11 53)" }, [x]), null);
+  assert.equal(readCounterexample({ v1_flag: "(_ NaN 11 53)" }, [flag]), null);
+});

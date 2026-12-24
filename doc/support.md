@@ -1,8 +1,10 @@
 # What Viper-TS supports
 
-Viper-TS checks that a TypeScript function meets a contract that you write. It proves the contract for every input of the declared types, not for samples. In this version (M1) functions work only with `bigint` and `boolean`.
+Viper-TS checks that a TypeScript function meets a contract that you write. It proves the contract for every input of the declared types, not for samples. In this version (M2) functions work with `number`, `bigint` and `boolean`.
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
+
+The three capabilities, `scalar.bool`, `scalar.bigint` and `scalar.number`, are open: each of their rules is qualified, as `semantics/qualification.json` records. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
 
 ## Example
 
@@ -78,16 +80,16 @@ A bundle with a `TOOL_ERROR` proves nothing about that target. It gives `match` 
 
 A **target** is a function declaration at the top level of a `.ts` or `.mts` file, with or without `export`. It can contain:
 
-- `boolean` and `bigint` parameters and results. The result type must be written.
+- `number`, `boolean` and `bigint` parameters and results. The result type must be written.
 - `const` and `let` with a start value. A `let` can be assigned again, as a statement of its own.
 - Blocks, `if` and `else`, and `return` with a value, also early. Every path must return.
 - `!`, `&&`, `||`, the conditional operator, parentheses, unary `-`.
-- `+ - * / %` and `< <= > >= === !==`.
-- `bigint` and `boolean` literals.
+- `+ - * /` and `< <= > >= === !==` on two `number` or two `bigint` values, `%` on two `bigint` values, and `=== !==` on two `boolean` values.
+- `number`, `bigint` and `boolean` literals.
 
 It can use only its own parameters and local variables, each after its declaration.
 
-A type alias of `bigint` or `boolean` works, also an imported one and an alias of an alias.
+A type alias of `number`, `bigint` or `boolean` works, also an imported one and an alias of an alias.
 
 ### Project settings
 
@@ -105,9 +107,9 @@ All six fields of a target are required. `effects` and `invariants` must be empt
 
 Each clause is one boolean TypeScript expression, without `;`, and with no comment before or after the expression. It can use the same operators as a target, the parameters, and in `ensures` also `result` and `old(expression)`. No parameter can be named `result` or `old`.
 
-With an empty `ensures`, only safety is checked, for example that nothing divides by zero.
+With an empty `ensures`, only safety is checked, for example that no `bigint` is divided by zero.
 
-A clause must have a value for every input. Guard a division: write `result !== 0n && 10n / result > 0n`, not `10n / result > 0n`.
+A clause must have a value for every input. Guard a `bigint` division: write `result !== 0n && 10n / result > 0n`, not `10n / result > 0n`.
 
 The path of the contract file and of the witness file must not lead through a link. Give the real path.
 
@@ -119,14 +121,60 @@ Optional. Its inputs are tried first to show that `requires` can be met. In repl
 {"schemaVersion":1,"targets":[{"file":"src/abs.ts","symbol":"abs","inputs":[[{"type":"bigint","value":"-7"}]]}]}
 ```
 
+A number is written as the 16 lowercase hexadecimal digits of its 64 bits, for example `{"type":"number","value":"3ff0000000000000"}` for 1. See "Numbers".
+
+### Numbers
+
+A `number` is the exact 64-bit value that JavaScript uses. A contract holds for every value of the type, also NaN, Infinity and `-0`, unless `requires` excludes it.
+
+The names `NaN` and `Infinity` and functions such as `Number.isNaN` cannot be used. Write instead:
+
+| Meaning | Write |
+|---|---|
+| `x` is NaN | `x !== x` |
+| `x` is not NaN | `x === x` |
+| `x` is finite | `x - x === 0` |
+| Infinity, `-Infinity` | `1 / 0`, `-1 / 0` |
+| `x` is `-0` | `x === 0 && 1 / x < 0` |
+| NaN as a value | `0 / 0` |
+
+- **A comparison with NaN is false, also `===`.** `result !== 0 / 0` is always true and checks nothing. Write `result === result`. `!(x > y)` is not the same as `x <= y`.
+- **Results are rounded.** `0.1 + 0.2 === 0.3` is false. `x + 1 > x` is false for `9007199254740992`.
+- **Two types in one operator are refused**, such as `x + 1n`. A number is not a condition: write `x !== 0 && x === x`, which, as JavaScript does, is false for `0`, `-0` and NaN. `%` on numbers, `Math` and the members of `Number` are refused too.
+- **TypeScript refuses some comparisons.** After `const a = 5`, `a === 6` is the type error TS2367. Write `const a: number = 5`.
+- **Literals.** A decimal literal with more than 20 significant digits is refused when JavaScript engines may read it differently. Under `target` ES2020 or without a `target`, a literal with `_` that is too large for a number, such as `1_0e400`, is refused.
+- **A number literal at the start of a file** can crash the compiler, for example `const MAX = 1e18;` in the first line. Such a target is refused. A type alias that is imported from such a file is refused too. Put a comment in front of the number.
+
+#### Slow contracts
+
+Proofs about numbers take longer than about `bigint`. Contracts that relate results of several operations on variables often run out of time. These worked in the default time: maximum, limits (clamp), absolute value, the average of two numbers with fixed bounds, and branches with fixed bounds. These did not: `x + y === y + x`, `x <= y` implies `x + z <= y + z`, percentages with a maximum discount, interpolation, and long chains of additions or multiplications, such as 200 in one expression.
+
+- Give each number fixed bounds in `requires`, for example `x >= 0 && x <= 1000000`.
+- One slow clause hides the results of the others. Check it alone, with a contract file of its own. One contract file cannot name a function twice.
+- Raise `--timeout-ms`.
+
+A false contract can still give `VIOLATION` when its proof runs out of time, if one of the inputs that are tried breaks it. Put inputs that you suspect into the witness file. This prints the digits of a number:
+
+```sh
+node -e 'const b = Buffer.alloc(8); b.writeDoubleBE(0.1); console.log(b.toString("hex"))'
+```
+
+A receipt shows an input and a returned value in the same form. This prints the number for the digits, here `7`:
+
+```sh
+node -e 'console.log(Buffer.from("401c000000000000", "hex").readDoubleBE())'
+```
+
+NaN is always `7ff8000000000000`.
+
 ## What each status means
 
 Each target gets its own status and reason code.
 
 | Status | Meaning | What it does not mean |
 |---|---|---|
-| `PROVED` | Every input that meets `requires` and gives a normal return meets `ensures`, and nothing divides by zero. | Not that the function ends. See "What is assumed". |
-| `VIOLATION` | The function was run with an input that meets `requires`, and it broke a clause or divided by zero. | Not that this is the only such input. |
+| `PROVED` | Every input that meets `requires` and gives a normal return meets `ensures`, and no `bigint` is divided by zero. | Not that the function ends. See "What is assumed". |
+| `VIOLATION` | The function was run with an input that meets `requires`, and it broke a clause or divided a `bigint` by zero. | Not that this is the only such input. |
 | `NOT_PROVED` | The proof failed, and no run showed a failing input. `CONTRACT_NOT_WELL_DEFINED`: a clause has no value for some input. | Not that the function is wrong. The solver can fail to prove a true contract. |
 | `INCONCLUSIVE` | Time or memory ran out, or no input that meets `requires` is known. | Nothing about the function. |
 | `UNSUPPORTED` | The code, types, options or compiler version are outside what Viper-TS handles. | Not that the code is wrong. |
@@ -154,10 +202,10 @@ Otherwise a false contract gives `NOT_PROVED` without an example. This also hold
 
 The receipt lists these for each proof:
 
-- **Callers respect the types.** JavaScript code that passes a `number` or `undefined` is not covered.
+- **Callers respect the types.** JavaScript code that passes a string or `undefined` is not covered.
 - **Termination is not proved.**
 - **Resource limits are not modelled.** A real run can end because memory is full or a `bigint` is too large for Node.
-- **The tools are correct.** This includes the translation in Viper-TS, its rules, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and the container program.
+- **The tools are correct.** This includes the translation in Viper-TS, its rules, the conversion of number literals, the floating-point arithmetic of Z3 and Node, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and the container program.
 
 A proof is about the files and settings that were read in that run. It does not replace tests.
 
@@ -165,15 +213,15 @@ A proof is about the files and settings that were read in that run. It does not 
 
 | Not supported | Write instead |
 |---|---|
-| `number`, strings, objects, arrays, unions, literal types | Keep the target to `bigint` and `boolean`. Test the rest. |
-| Computed types: `typeof x`, `NonNullable<bigint>`, `true \| false` | `bigint` or `boolean`, or an alias of one. |
+| Strings, objects, arrays, unions, literal types | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
+| Computed types: `typeof x`, `NonNullable<bigint>`, `true \| false` | `number`, `bigint` or `boolean`, or an alias of one. |
 | Loops, recursion, calls | No replacement. Move the calculation that has no calls into its own function and prove that. |
 | Module constants and globals | A literal, or a parameter with a `requires` clause. |
 | `x += 1n`, `x++`, assignment inside an expression | `x = x + 1n;` |
 | `==`, `!=` | `===`, `!==` |
 | `var` | `let` or `const` |
-| `!x` or `x && y` on a `bigint` | `x === 0n`, `x !== 0n && y !== 0n` |
-| `**`, bitwise operators, unary `+` | Write it with `*`, or leave it out. |
+| `!x` or `x && y` on a `bigint` or `number` | For `bigint`: `x === 0n`, `x !== 0n && y !== 0n`. For `number`, where NaN counts as false: `x === 0 \|\| x !== x` for `!x`, and `x !== 0 && x === x` for a truthy `x`. |
+| `**`, bitwise operators, unary `+`, `%` on numbers, `Math`, `Number.isNaN`, `Object.is` | Write it with `*`, or see "Numbers". |
 | Optional, default and rest parameters | Required parameters. |
 | `async`, generators, type parameters, `export default`, `declare`, `this`, `arguments`, `await` as a name | A plain named function. |
 | `.js`, `.jsx`, `.tsx`, `.cts`, `.d.ts` files | A `.ts` or `.mts` source file. |
@@ -188,7 +236,7 @@ Only the proof time is a setting.
 | What | Limit | When it is exceeded |
 |---|---|---|
 | Proof time, for each solver run | `--timeout-ms`: default 60,000; 1,000 to 3,600,000 | `INCONCLUSIVE` / `TIMEOUT` |
-| `if` statements in a row that are proved in the default time | about 300, depending on the contract and the computer | `INCONCLUSIVE` / `TIMEOUT` |
+| `if` statements in a row that are proved in the default time | about 300 on `bigint`, about 15 that each calculate with a `number`, depending on the contract and the computer | `INCONCLUSIVE` / `TIMEOUT` |
 | Memory for a proof | up to about 12 GiB: 4 GiB Java and 4 GiB for each of two Z3 processes | `INCONCLUSIVE` / `OUT_OF_MEMORY` |
 | TypeScript analysis of a run | 10 minutes | `TOOL_ERROR` / `COMPILER_FAILED` |
 | TypeScript packages of the project | 512 MiB and 20,000 entries | `UNSUPPORTED` / `UNSUPPORTED_COMPILER_VERSION` |
@@ -199,14 +247,14 @@ Only the proof time is a setting.
 | Referenced projects | 1,000 | `INVALID_PROJECT` |
 | Rejections listed for a target, compiler errors and paths that were not read, listed for a run | 100 each | A last line says how many more there are |
 | Target function | 262,144 UTF-16 units | `UNSUPPORTED` |
-| `bigint` literal in a target | 10,000 UTF-16 units | `UNSUPPORTED` |
+| `bigint` or `number` literal in a target | 10,000 UTF-16 units | `UNSUPPORTED` |
 | Clause | 10,000 UTF-16 units | `INVALID_CONTRACT` |
 | Nesting in a function or clause | 200 levels | `UNSUPPORTED`, or `INVALID_CONTRACT` |
 | `bigint` in the witness file | 10,000 characters | `INVALID_WITNESS_FILE` |
 | Text of one input, or of a returned value | 128 KiB | A generated input, or one from Silicon, is skipped. An input in the witness file ends its target with `INVALID_WITNESS_FILE`. A returned value is not judged |
 | All replay inputs of one target | 8 MiB | The rest are not run |
 | Inputs that are generated | first 1,000 combinations | The search ends |
-| Value while a clause is evaluated on an input | 1,048,576 bits | The clause has no value for that input |
+| `bigint` value while a clause is evaluated on an input | 1,048,576 bits | The clause has no value for that input |
 | Replay container | 30 seconds, 512 MiB, 64 processes | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
 | Replay container, with its creation, start and removal | The 30 seconds above count only the function. The rest has 120 seconds, and a removal 120; at most 270 seconds for one run | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
 | One file of a bundle | 64 MiB | `EVIDENCE_WRITE_FAILED` |
@@ -231,8 +279,8 @@ Removing files from a bundle makes `reproduce` refuse it.
 
 ## Known problems
 
-- **More than about 300 `if` statements in a row** can run out of time. A longer `--timeout-ms` or splitting the function can help.
-- **Multiplication or division of two variables** can run out of time even for a true contract. One contract with `x / result` did.
+- **More than about 300 `if` statements in a row**, or about 15 that each calculate with a `number`, can run out of time. A longer `--timeout-ms` or splitting the function can help.
+- **Multiplication or division of two `bigint` variables** can run out of time even for a true contract. One contract with `x / result` did.
 - **Monorepo packages** that link to a sibling package cannot be checked from their own folder: the run ends with `TYPE_ERROR` or `INVALID_PROJECT`. Give `--project` a `tsconfig.json` in the root folder of the monorepo, whose own `include` contains the target, for example `"include": ["packages/*/src"]`; the paths in the contract file are then relative to the root. A root file with `"files": []` and only `references` does not work: the result is `TARGET_NOT_FOUND`.
 - **A very large contract file with extreme targets** can end with `EVIDENCE_WRITE_FAILED` and no receipt. Use smaller contract files.
 - **The runner JAR is not published.** You build it yourself, as [doc/toolchain.md](toolchain.md) describes. The build must give the SHA-256 in `toolchain.lock.json`. A mismatch is an error, not a reason to edit the lock file.

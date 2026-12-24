@@ -6,7 +6,8 @@
 // environment). For "removed"
 // the program and its child move to the group above and the program removes its own group;
 // it then hangs. "moved", "moved-daemon" and "moved-cleared" are "session", "daemon" and "cleared"
-// with the child moved to the group above the program's.
+// with the child moved to the group above the program's. With "single-" in front, the child is
+// /bin/sleep, which has one thread: a child that starts a thread takes the next free process ID.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -16,7 +17,8 @@ const [pidFile, mode, kind = "same"] = process.argv.slice(2) as [string, string,
 const late = `const wait = () => require("node:fs").existsSync(${JSON.stringify(`${pidFile}.go`)})
   ? process.stdout.write("late\\n") : setTimeout(wait, 10); wait();`;
 const script = mode === "late" ? late : "setInterval(() => {}, 1000)";
-const like = kind === "moved" ? "session" : kind.replace("moved-", "");
+const single = kind.startsWith("single");
+const like = kind === "moved" ? "session" : single ? kind.slice("single-".length) || "same" : kind.replace("moved-", "");
 const detached = like !== "same" || mode === "late";
 const env = like === "cleared" || like === "lost" ? {} : process.env;
 
@@ -36,7 +38,8 @@ function start(): number {
       child.unref(); process.stdout.write(String(child.pid));`;
     return Number(spawnSync(process.execPath, ["-e", between], { encoding: "utf8" }).stdout);
   }
-  const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "inherit", "inherit"], detached, env });
+  const [program, args] = single ? ["/bin/sleep", ["600"]] : [process.execPath, ["-e", script]];
+  const child = spawn(program, args, { stdio: ["ignore", "inherit", "inherit"], detached, env });
   child.unref();
   return child.pid!;
 }

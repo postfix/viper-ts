@@ -17,6 +17,7 @@ import {
   checkPlatform, checkTools, folderDigest, hostConfigPath, loadHostConfig, loadLockFile, requireTools, ToolError,
   toolchainUsed, type LockFile,
 } from "./toolchain.ts";
+import type { CapabilityId } from "./frontend/capabilities.ts";
 import { verify, type Recorded } from "./verify.ts";
 
 export interface Difference {
@@ -233,6 +234,7 @@ export interface ReproduceOptions {
   // Only tests pass these.
   configPath?: string;
   compiler?: string;
+  openCapabilities?: ReadonlySet<CapabilityId>;
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
   replay?: typeof replayTarget;
 }
@@ -341,6 +343,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       workDir: work,
       ...(options.configPath !== undefined && { configPath: options.configPath }),
       ...(options.compiler !== undefined && { compiler: options.compiler }),
+      ...(options.openCapabilities && { openCapabilities: options.openCapabilities }),
       ...(options.runner && { runner: options.runner }),
       ...(options.replay && { replay: options.replay }),
       skipProjectCompiler: true,

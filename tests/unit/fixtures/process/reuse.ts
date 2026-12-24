@@ -83,7 +83,7 @@ if (when === "search") {
 
 const done = run({
   program: process.execPath,
-  args: [new URL("tree.ts", import.meta.url).pathname, pidFile, ...(when === "parent" ? ["hang"] : ["leave", "cleared"])],
+  args: [new URL("tree.ts", import.meta.url).pathname, pidFile, ...(when === "parent" ? ["hang", "single"] : ["leave", "single-cleared"])],
   cwd: folder, timeoutMs: 60000, maxOutputBytes: 1000, contain: "proc",
 });
 await until(() => existsSync(pidFile));

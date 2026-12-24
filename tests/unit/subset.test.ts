@@ -6,7 +6,9 @@ import { after, test } from 'node:test';
 import { API } from 'typescript/async';
 import { SyntaxKind, type FunctionDeclaration } from 'typescript/ast';
 import { checkFunction } from '../../src/frontend/subset.ts';
+import { crashesCompiler } from '../../src/frontend/precheck.ts';
 import { loadSchema, parseJson } from '../../src/json.ts';
+import type { ValueType } from '../../src/values.ts';
 
 // The table under "Rule coverage": rule ID, syntax, true case, false case.
 const COVERAGE: [string, string | null, string, string][] = [
@@ -33,6 +35,19 @@ const COVERAGE: [string, string | null, string, string][] = [
   ['block', null, 'true-shadow', 'false-inner-variable'],
   ['if', null, 'true-clamp', 'false-clamp-unordered'],
   ['return', null, 'true-sign', 'false-early-return'],
+  ['literal-number', null, 'true-number-literals', 'false-number-decimal-sum'],
+  ['conditional-number', null, 'true-number-abs', 'false-number-abs-nan'],
+  ['negate-number', '-', 'true-number-negative-zero', 'false-number-negate-zero'],
+  ['add-number', '+', 'true-number-decimal-sum', 'false-number-increment'],
+  ['subtract-number', '-', 'true-number-subnormal', 'false-number-subtract-self'],
+  ['multiply-number', '*', 'true-number-square', 'false-number-overflow'],
+  ['divide-number', '/', 'true-number-zero-sign', 'false-number-underflow'],
+  ['less-number', '<', 'true-number-nan', 'false-number-not-less'],
+  ['less-equal-number', '<=', 'true-number-clamp', 'false-number-less-equal'],
+  ['greater-number', '>', 'true-number-max', 'false-number-max-swapped'],
+  ['greater-equal-number', '>=', 'true-number-infinity', 'false-number-not-less'],
+  ['equal-number', '===', 'true-number-nan-value', 'false-number-self-equal'],
+  ['not-equal-number', '!==', 'true-number-nan', 'false-number-not-equal'],
 ];
 const STATEMENT_RULES = ['declare', 'assign', 'block', 'if', 'return'];
 
@@ -69,9 +84,9 @@ after(() => api.close());
 async function check(
   source: string,
   contract: { effects: unknown[]; invariants: unknown[] } = { effects: [], invariants: [] },
-  { files = {}, wrap = (fn: FunctionDeclaration) => fn, asked = [] }: {
+  { files = {}, wrap = (fn: FunctionDeclaration) => fn, asked = [], printsSeparatedLiterals = false }: {
     files?: Record<string, string>; wrap?: (fn: FunctionDeclaration) => FunctionDeclaration;
-    asked?: string[];
+    asked?: string[]; printsSeparatedLiterals?: boolean;
   } = {},
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'viper-ts-subset-')));
@@ -96,7 +111,8 @@ async function check(
         };
       },
     });
-    const found = await checkFunction(file, wrap(fn), spy, contract);
+    const readable = (path: string) => !crashesCompiler(readFileSync(path, 'utf8'));
+    const found = await checkFunction(file, wrap(fn), spy, contract, { readable, printsSeparatedLiterals });
     assert.deepEqual(asked.filter((name) => name !== 'getSymbolAtLocation' && name !== 'getAliasedSymbol'), [], source.slice(0, 200));
     return found;
   } finally {
@@ -218,7 +234,6 @@ const SYNTAX: Record<string, string> = {
   enum: fn('enum E {} return x;'),
   string: fn('return "a";'),
   template: fn('return `a`;'),
-  number: fn('return 1;'),
   regex: fn('return /a/;'),
   this: fn('return this;'),
   new: fn('return new f();'),
@@ -240,6 +255,9 @@ const SYNTAX: Record<string, string> = {
 for (const [name, source] of Object.entries(SYNTAX)) {
   test(`rejected syntax: ${name}`, LIMIT, async () => { await rejected(source, 'UNSUPPORTED_SYNTAX'); });
 }
+
+// A function of two number parameters.
+const num = (body: string, result = 'number') => `export function f(x: number, y: number): ${result} {\n${body}\n}\n`;
 
 const NEIGHBORS: Record<string, string> = {
   'literal-bigint': fn('return 5;'),
@@ -265,8 +283,22 @@ const NEIGHBORS: Record<string, string> = {
   block: fn('a: { return x; }'),
   if: fn('switch (x) { default: return x; }'),
   return: fn('return;'),
+  'literal-number': num('return 9007199254740993.00001;'),
+  'conditional-number': num('return x ? x : y;'),
+  'negate-number': num('return +x;'),
+  'add-number': num('return x + 1n;'),
+  'subtract-number': num('x -= y; return x;'),
+  'multiply-number': num('return x ** y;'),
+  'divide-number': num('return x % y;'),
+  'less-number': num('return x < 5n;', 'boolean'),
+  'less-equal-number': num('return x <= 5n;', 'boolean'),
+  'greater-number': num('return x > 5n;', 'boolean'),
+  'greater-equal-number': num('return x >= 5n;', 'boolean'),
+  'equal-number': num('return x == y;', 'boolean'),
+  'not-equal-number': num('return x != y;', 'boolean'),
 };
-const TYPE_NEIGHBORS = ['not', 'and', 'or', 'conditional'];
+const TYPE_NEIGHBORS = ['not', 'and', 'or', 'conditional', 'literal-bigint', 'less', 'less-equal', 'greater', 'greater-equal',
+  'conditional-number', 'add-number', 'divide-number', 'less-number', 'less-equal-number', 'greater-number', 'greater-equal-number'];
 
 for (const { id } of rulesFile().rules) {
   test(`${id}-neighbor`, LIMIT, async () => {
@@ -279,7 +311,7 @@ test('returns every rejected location, with its range', LIMIT, async () => {
   const source = fn('var a = 1n; while (true) {} return +x + 1;');
   const found = await rejected(source, 'UNSUPPORTED_SYNTAX');
   assert.deepEqual(found.rejections.map((r) => source.slice(r.range!.start, r.range!.end)),
-    ['var a = 1n;', 'while (true) {}', '+x', '1']);
+    ['var a = 1n;', 'while (true) {}', '+x']);
 });
 
 // Names must be local, declared before use, and a const is not assigned. All are UNSUPPORTED_SYNTAX.
@@ -310,7 +342,7 @@ for (const [name, source] of Object.entries(NAMES)) {
 
 // All UNSUPPORTED_TYPE.
 const TYPES: Record<string, string> = {
-  'number parameter': 'function f(x: number): bigint { return 0n; }',
+  'number literal as bigint': fn('return 1;'),
   'number result': 'function f(x: bigint): number { return x; }',
   'literal parameter': 'function f(x: 0n): bigint { return x; }',
   'literal result': 'function f(x: bigint): 0n { return 0n; }',
@@ -346,7 +378,7 @@ test('one rejected value gives one rejection, not one for every use', LIMIT, asy
 });
 
 test('the first check in the order gives the reason, and every location is returned', LIMIT, async () => {
-  const source = 'function f(x: number): bigint { return z + +1n; }';
+  const source = 'function f(x: string): bigint { return z + +1n; }';
   const found = await rejected(source, 'UNSUPPORTED_SYNTAX');
   assert.deepEqual(found.rejections.map((r) => r.reasonCode), ['UNSUPPORTED_SYNTAX', 'UNSUPPORTED_SYNTAX', 'UNSUPPORTED_TYPE']);
 });
@@ -617,4 +649,79 @@ test('200 nested levels are accepted and 201 are not', LIMIT, async () => {
   // No check may recurse over the whole depth of a long function.
   const chained = await rejected(elseIfs(10_000), 'UNSUPPORTED_SYNTAX');
   assert.match(chained.rejections[0]!.message, /nested/);
+});
+
+const NUMBERS: Record<string, string> = {
+  arithmetic: num('return -(x + y - x * y / x);'),
+  comparisons: num('return x < y === x <= y && x > y !== x >= y || x === y || x !== 0;', 'boolean'),
+  conditional: num('return x < 0 ? -x : x;'),
+  literals: num('const a = 1_000, b = 0x1F, c = 0o7, d = 0b1, e = .5, g = 5., h = 1e400, i: number = -0; return a + b + c + d + e + g + h + i;'),
+  statements: num('let r = x; { let r = 5; r = r + 1; } x = 7; if (r === x) { return r; } return y;'),
+  'all three types': 'export function f(n: bigint, p: boolean, r: number): number { if (p && n > 0n) { return r * 0.5; } return r + 1; }',
+  alias: 'type Price = number;\nexport function f(x: Price): Price { const y: Price = x; return y; }',
+  'parameters named NaN and Infinity': 'export function f(NaN: number, Infinity: number): number { return NaN + Infinity; }',
+};
+
+for (const [name, source] of Object.entries(NUMBERS)) {
+  test(`accepted number: ${name}`, LIMIT, async () => { await accepted(source); });
+}
+
+test('gives the number rules and types', LIMIT, async () => {
+  const found = await accepted('export function abs(x: number): number { return x < 0 ? -x : x; }');
+  assert.deepEqual(found.rules, ['conditional-number', 'less-number', 'literal-number', 'negate-number', 'return']);
+  assert.deepEqual(found.parameters, [{ name: 'x', type: 'number' }]);
+  assert.equal(found.returnType, 'number');
+});
+
+// Everything under "Still refused" of the M2 design.
+const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE', string][] = [
+  ...['x % y', 'x + 1n', 'x - 1n', 'x * true', 'x / 1n', 'x === 1n', 'x !== false', 'x < true', '1n < x', 'x ? 1 : 2']
+    .map((e): [string, 'UNSUPPORTED_TYPE', string] => [e, 'UNSUPPORTED_TYPE', num(`const a = ${e}; return x;`)]),
+  ...['!x', 'x && y', 'x || y']
+    .map((e): [string, 'UNSUPPORTED_TYPE', string] => [e, 'UNSUPPORTED_TYPE', num(`const a = ${e}; return x;`)]),
+  ['a number condition', 'UNSUPPORTED_TYPE', num('if (x) { return x; } return y;')],
+  ...['x ** y', '+x', '++x', '--x', 'x++', 'x--', 'x == y', 'x != y', 'x & y', 'x | y', 'x ^ y', '~x', 'x << y', 'x >> y', 'x >>> y',
+    'Object.is(x, y)', 'Number.isNaN(x)', 'Number.MAX_VALUE', 'Math.abs(x)', 'parseFloat("1")', 'NaN', 'Infinity']
+    .map((e): [string, 'UNSUPPORTED_SYNTAX', string] => [e, 'UNSUPPORTED_SYNTAX', num(`const a = ${e}; return x;`)]),
+  ...['+=', '-=', '*=', '/=', '%=', '**=']
+    .map((o): [string, 'UNSUPPORTED_SYNTAX', string] => [o, 'UNSUPPORTED_SYNTAX', num(`x ${o} y; return x;`)]),
+  ['a literal type', 'UNSUPPORTED_TYPE', 'export function f(x: 0 | 1): number { return x; }'],
+  ['a union', 'UNSUPPORTED_TYPE', 'export function f(x: number | bigint): number { return 0; }'],
+  ['an optional parameter', 'UNSUPPORTED_TYPE', 'export function f(x?: number): number { return 0; }'],
+  ['a long literal', 'UNSUPPORTED_SYNTAX', num(`return ${'1'.padEnd(10_001, '0')};`)],
+];
+
+for (const [name, reasonCode, source] of REFUSED) {
+  test(`refused number form: ${name}`, LIMIT, async () => { await rejected(source, reasonCode); });
+}
+
+test('a mix gives the ID of the first rule with the syntax and the number of operands', LIMIT, async () => {
+  for (const [body, message] of [['return x < 5n;', 'less does not accept number and bigint'],
+    ['return 5n - x < 1;', 'subtract does not accept bigint and number']] as const) {
+    const found = await rejected(num(body, 'boolean'), 'UNSUPPORTED_TYPE');
+    assert.deepEqual(found.rejections.map((r) => r.message), [message]);
+  }
+});
+
+test('a separated literal that is Infinity is refused only where the compiler would print its name', LIMIT, async () => {
+  const source = num('return 1_0e400;');
+  assert.equal((await check(source, undefined, { printsSeparatedLiterals: true })).reasonCode, 'UNSUPPORTED_SYNTAX');
+  assert.equal((await check(source)).reasonCode, null);
+});
+
+// The compiler would crash on the alias's file, so its declaration is never asked for.
+test('an alias from a file that starts with a long literal is refused at its use', LIMIT, async () => {
+  const source = "import type { T } from './b';\nexport function f(x: T): number { return 0; }";
+  const found = await check(source, undefined, { files: { 'b.ts': 'const MAX=1e18;\nexport type T = number;\n' } });
+  assert.equal(found.reasonCode, 'UNSUPPORTED_TYPE');
+  assert.deepEqual(found.rejections.map((r) => source.slice(r.range!.start, r.range!.end)), ['T']);
+  // The type is an alias of number, so the message names the real cause and the alias's file.
+  const cause = 'the compiler crashes on a long number at the start of ./b.ts, which declares the type; put a comment in front of the number';
+  assert.deepEqual(found.rejections.map((r) => r.message), [cause]);
+  // Each use has the message, also through an alias that is not in that file.
+  const passed = "import type { T } from './b';\ntype U = T;\nexport function f(x: U, y: T): number { return 0; }";
+  const twice = await check(passed, undefined, { files: { 'b.ts': 'const MAX=1e18;\nexport type T = number;\n' } });
+  assert.deepEqual(twice.rejections.map((r) => r.message), [cause, cause]);
+  const commented = await check(source, undefined, { files: { 'b.ts': '// the limit\nconst MAX=1e18;\nexport type T = number;\n' } });
+  assert.equal(commented.reasonCode, null);
 });

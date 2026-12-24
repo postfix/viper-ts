@@ -7,6 +7,7 @@ import { sha256 } from "../hash.ts";
 import { parseJson } from "../json.ts";
 import { onInterrupt, run, type RunOptions, type RunResult } from "../process.ts";
 import type { ContainerEngine, ReplayReason } from "../toolchain.ts";
+import type { Value } from "../values.ts";
 
 // The limits of the design. Only tests pass other ones.
 // For the program, from the moment its container runs.
@@ -28,7 +29,7 @@ const EMPTY_PROXIES = PROXY_VARIABLES.flatMap((name) => [`--env=${name}=`, `--en
 // The constant module of the test run that shows that replay works.
 const ID_MODULE = "export function id(x) { return x; }\n";
 
-export type Value = { type: "bigint"; value: string } | { type: "boolean"; value: boolean };
+export type { Value };
 
 export type Outcome =
   | { returned: Value | { type: "other" } }

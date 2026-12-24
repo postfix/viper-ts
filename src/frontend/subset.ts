@@ -1,15 +1,18 @@
-// The list of allowed syntax for M1. A node passes only when a case below names its kind and every
+// The list of allowed syntax. A node passes only when a case below names its kind and every
 // one of its children; anything else is rejected.
-import { readFileSync } from 'node:fs';
+import { dirname, relative } from 'node:path';
 import { SymbolFlags, type Checker, type Symbol } from 'typescript/async';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
   type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ParenthesizedExpression, type ParenthesizedTypeNode,
   type PrefixUnaryExpression, type ReturnStatement, type SourceFile, type Statement, type TypeAliasDeclaration, type TypeNode, type TypeReferenceNode, type VariableStatement,
 } from 'typescript/ast';
-import { loadSchema, parseJson } from '../json.ts';
+import { ruleFor, rules } from '../lower/lower.ts';
+import type { ValueType } from '../values.ts';
+import { numberLiteralProblem } from './number-literal.ts';
+import type { ProjectTarget } from './project.ts';
 
-export type ValueType = 'bigint' | 'boolean';
+export type { ValueType };
 export type ReasonCode = 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'MISSING_RETURN';
 export interface Rejection {
   reasonCode: ReasonCode;
@@ -26,13 +29,6 @@ export interface FunctionCheck {
   parameters: Parameter[];
   returnType: ValueType | null;
 }
-
-interface Rule { id: string; syntax: string | null; signatures: { operands: ValueType[]; result: ValueType }[] }
-
-const { rules } = parseJson<{ rules: Rule[] }>(
-  readFileSync(new URL('../../semantics/rules.json', import.meta.url)),
-  { maxBytes: 1 << 20, validate: loadSchema('rules') },
-);
 
 // Design limit "Nesting of expressions and statements": operators, conditional expressions, blocks and `if`s.
 const MAX_DEPTH = 200;
@@ -59,13 +55,6 @@ const OPERATORS = new Map<SyntaxKind, string>([
   [SyntaxKind.AmpersandAmpersandToken, '&&'], [SyntaxKind.BarBarToken, '||'],
 ]);
 
-// The number of operands tells unary `-` and binary `-` apart.
-function operatorRule(token: SyntaxKind, operands: number): Rule | undefined {
-  const syntax = OPERATORS.get(token);
-  return syntax === undefined ? undefined
-    : rules.find((rule) => rule.syntax === syntax && rule.signatures[0]!.operands.length === operands);
-}
-
 type Reject = (node: Node, message: string) => void;
 
 /** What the check of an expression needs; function bodies and contract clauses share that check. */
@@ -76,6 +65,8 @@ export interface ExpressionContext {
   /** IDs of the rules used. */
   used: Set<string>;
   identifier(node: Identifier): ValueType | undefined;
+  /** See numberLiteralProblem. */
+  printsSeparatedLiterals: boolean;
   /** Only a clause accepts a call: `old`. */
   call?(node: CallExpression, depth: number): ValueType | undefined;
 }
@@ -91,7 +82,7 @@ interface Variable {
 // One per statement list. A function body shares its scope with the parameters.
 interface Scope { parent?: Scope; variables: Map<string, Variable> }
 
-interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used'> {
+interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' | 'printsSeparatedLiterals'> {
   rejectName: Reject;
   /** The written type, or undefined after rejecting it. */
   typeOf: (node: TypeNode) => Promise<ValueType | undefined>;
@@ -127,64 +118,81 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     only(context, node, [inner]);
     node = inner;
   }
-  const operation = (rule: Rule | undefined, operands: Node[]) => {
-    if (!rule) {
+  // `syntax` is null for a conditional expression.
+  const operation = (syntax: string | null | undefined, operands: Node[]) => {
+    // The first rule with the syntax and the number of operands names the operator in a message. The number
+    // tells unary `-` and binary `-` apart.
+    const first = rules.find((rule) => rule.syntax === syntax && rule.signatures.some((s) => s.operands.length === operands.length));
+    if (syntax === undefined || !first) {
       context.reject(node, 'this operator is not supported');
       return undefined;
     }
-    context.used.add(rule.id);
     if (depth >= MAX_DEPTH) {
       context.reject(node, `more than ${MAX_DEPTH} nested levels`);
       return undefined;
     }
     const types = operands.map((operand) => checkExpression(context, operand, depth + 1));
     if (types.includes(undefined)) return undefined;
-    const signature = rule.signatures.find((s) => s.operands.every((type, i) => type === types[i]));
-    if (!signature) context.rejectType(node, `${rule.id} does not accept ${types.join(' and ')}`);
-    return signature?.result;
+    const found = ruleFor(syntax, types as ValueType[]);
+    if (!found) {
+      context.rejectType(node, `${first.id} does not accept ${types.join(' and ')}`);
+      return undefined;
+    }
+    context.used.add(found.rule.id);
+    return found.signature.result;
+  };
+  const literal = (type: ValueType) => {
+    context.used.add(ruleFor(null, [], type)!.rule.id);
+    return type;
   };
   switch (node.kind) {
     case SyntaxKind.BigIntLiteral:
-      context.used.add('literal-bigint');
       // Judged from the positions alone, so that the text of a long literal is never converted.
       if (node.end - node.getStart(node.getSourceFile()) > MAX_LITERAL_LENGTH) {
         context.reject(node, `a bigint literal longer than ${MAX_LITERAL_LENGTH} UTF-16 units`);
       }
-      return 'bigint';
+      return literal('bigint');
     case SyntaxKind.TrueKeyword:
     case SyntaxKind.FalseKeyword:
-      context.used.add('literal-boolean');
-      return 'boolean';
+      return literal('boolean');
     case SyntaxKind.Identifier:
       return context.identifier(node as Identifier);
     case SyntaxKind.PrefixUnaryExpression: {
       const { operator, operand } = node as PrefixUnaryExpression;
       only(context, node, [operand]);
-      return operation(operatorRule(operator, 1), [operand]);
+      return operation(OPERATORS.get(operator), [operand]);
     }
     case SyntaxKind.BinaryExpression: {
       const { left, operatorToken, right } = node as BinaryExpression;
       only(context, node, [left, operatorToken, right]);
-      return operation(operatorRule(operatorToken.kind, 2), [left, right]);
+      return operation(OPERATORS.get(operatorToken.kind), [left, right]);
     }
     case SyntaxKind.ConditionalExpression: {
       const { condition, questionToken, whenTrue, colonToken, whenFalse } = node as ConditionalExpression;
       only(context, node, [condition, questionToken, whenTrue, colonToken, whenFalse]);
-      return operation(rules.find((rule) => rule.id === 'conditional'), [condition, whenTrue, whenFalse]);
+      return operation(null, [condition, whenTrue, whenFalse]);
+    }
+    case SyntaxKind.NumericLiteral: {
+      const file = node.getSourceFile();
+      const start = node.getStart(file);
+      const problem = numberLiteralProblem(node.end - start, () => file.text.slice(start, node.end),
+        context.printsSeparatedLiterals);
+      if (problem) context.reject(node, problem);
+      return literal('number');
     }
     case SyntaxKind.CallExpression:
       if (context.call) return context.call(node as CallExpression, depth);
-    // Falls through: a function has no calls.
-    default:
-      context.reject(node, `${SyntaxKind[node.kind]} is not supported`);
-      return undefined;
   }
+  // A function has no calls.
+  context.reject(node, `${SyntaxKind[node.kind]} is not supported`);
+  return undefined;
 }
 
 // An expression in a function body, where names are the parameters and local variables.
 function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): ValueType | undefined {
   const identifier = (name: Identifier) => resolve(walk, name, scope)?.type;
-  return checkExpression({ reject: walk.reject, rejectType: walk.rejectType, used: walk.used, identifier }, node, depth);
+  const { reject, rejectType, used, printsSeparatedLiterals } = walk;
+  return checkExpression({ reject, rejectType, used, identifier, printsSeparatedLiterals }, node, depth);
 }
 
 function checkValue(walk: Walk, node: Node, scope: Scope, depth: number, expected: ValueType | undefined): void {
@@ -317,8 +325,11 @@ function returns(statements: Iterable<Statement>, depth = 0): boolean {
   });
 }
 
-/** A written type that is accepted, and the number of aliases it goes through. */
-interface Written { type: ValueType; aliases: number }
+/**
+ * Where a written type ends, and the number of aliases it goes through: at an accepted type, or at an alias
+ * whose file must not be asked for.
+ */
+type Written = ({ type: ValueType } | { unreadable: string }) & { aliases: number };
 /**
  * The answer for each name followed in one function, so that no chain is followed twice. The key is
  * the symbol object, which the client keeps while the project is open: it promises no id that is
@@ -328,7 +339,9 @@ type Known = Map<Symbol, Written | undefined>;
 
 // Read from the syntax and the symbols only: asked for a type, the compiler's client would convert the
 // text of a literal type on the main thread.
-async function writtenType(node: TypeNode, checker: Checker, known: Known): Promise<ValueType | undefined> {
+async function writtenType(
+  node: TypeNode, checker: Checker, known: Known, readable: ProjectTarget['readable'],
+): Promise<Written | undefined> {
   // The names passed on the way, each of which gets the answer.
   const passed: Symbol[] = [];
   let end: Written | undefined;
@@ -336,6 +349,7 @@ async function writtenType(node: TypeNode, checker: Checker, known: Known): Prom
     while (node.kind === SyntaxKind.ParenthesizedType) node = (node as ParenthesizedTypeNode).type;
     if (node.kind === SyntaxKind.BigIntKeyword) end = { type: 'bigint', aliases: 0 };
     if (node.kind === SyntaxKind.BooleanKeyword) end = { type: 'boolean', aliases: 0 };
+    if (node.kind === SyntaxKind.NumberKeyword) end = { type: 'number', aliases: 0 };
     // Otherwise only the plain name of an alias.
     if (node.kind !== SyntaxKind.TypeReference) break;
     const { typeName, typeArguments } = node as TypeReferenceNode;
@@ -358,6 +372,12 @@ async function writtenType(node: TypeNode, checker: Checker, known: Known): Prom
       symbol = await checker.getAliasedSymbol(symbol);
     }
     if (symbol?.declarations?.length !== 1) break;
+    // The declaration's file is asked for, and a long number at its start would crash the compiler.
+    const { path } = symbol.declarations[0]!;
+    if (!readable(path)) {
+      end = { unreadable: path, aliases: 0 };
+      break;
+    }
     const declaration = await symbol.declarations[0]!.resolve();
     if (declaration?.kind !== SyntaxKind.TypeAliasDeclaration) break;
     const alias = declaration as TypeAliasDeclaration;
@@ -365,12 +385,13 @@ async function writtenType(node: TypeNode, checker: Checker, known: Known): Prom
     node = alias.type;
   }
   const aliases = passed.length + (end?.aliases ?? 0);
-  passed.forEach((name, i) => known.set(name, end && { type: end.type, aliases: aliases - i }));
-  return aliases <= MAX_ALIASES ? end?.type : undefined;
+  passed.forEach((name, i) => known.set(name, end && { ...end, aliases: aliases - i }));
+  return end && aliases <= MAX_ALIASES ? { ...end, aliases } : undefined;
 }
 
 export async function checkFunction(
   file: SourceFile, fn: FunctionDeclaration, checker: Checker, contract: { effects: unknown[]; invariants: unknown[] },
+  { readable, printsSeparatedLiterals }: Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals'>,
 ): Promise<FunctionCheck> {
   // `check` is the position in the design's order of checks: the first that fails gives the reason.
   const found: (Rejection & { check: number })[] = [];
@@ -389,11 +410,17 @@ export async function checkFunction(
     rejectName: reject(2, 'UNSUPPORTED_SYNTAX'),
     rejectType: reject(3, 'UNSUPPORTED_TYPE'),
     typeOf: async (node) => {
-      const type = await writtenType(node, checker, known);
-      if (!type) walk.rejectType(node, 'the type must be bigint or boolean, or an alias of one');
-      return type;
+      const written = await writtenType(node, checker, known, readable);
+      if (written && 'type' in written) return written.type;
+      if (written) {
+        // Named from the target's folder, so that the message holds no folder above the project.
+        const from = relative(dirname(file.fileName), written.unreadable);
+        walk.rejectType(node, `the compiler crashes on a long number at the start of ${from.startsWith('../') ? from : `./${from}`}, which declares the type; put a comment in front of the number`);
+      } else walk.rejectType(node, 'the type must be bigint, boolean or number, or an alias of one');
+      return undefined;
     },
     used: new Set(),
+    printsSeparatedLiterals,
   };
 
   // A directive can hide any type error, also one outside the target.

@@ -16,7 +16,7 @@
       "required": ["ready", "profile", "replay", "tools"],
       "properties": {
         "ready": { "type": "boolean" },
-        "profile": { "const": "m1" },
+        "profile": { "const": "m2" },
         "replay": { "enum": ["available", "unavailable"] },
         "replayReason": {
           "enum": ["not_configured", "program_missing", "wrong_engine", "engine_not_supported", "image_missing", "test_run_failed"]

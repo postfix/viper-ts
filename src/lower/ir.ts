@@ -27,7 +27,7 @@ export interface Variable {
 interface Node { span: SourcePosition }
 
 export type Expression = Node & { type: ValueType } & (
-  | { kind: 'literal'; value: bigint | boolean }
+  | { kind: 'literal'; value: bigint | boolean | number }
   | { kind: 'variable'; variable: Variable }
   | { kind: 'unary'; operator: UnaryOperator; operand: Expression }
   | { kind: 'binary'; operator: BinaryOperator; left: Expression; right: Expression }

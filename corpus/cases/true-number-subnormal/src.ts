@@ -1,0 +1,3 @@
+export function f(): number {
+  return 2.2250738585072014e-308 - 2.225073858507201e-308;
+}

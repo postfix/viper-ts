@@ -19,7 +19,7 @@ function abs(): TargetResult {
     target: { relativePath: "src/abs.ts", symbol: "abs", sourceSha256: hash, utf16Span: { start: 0, end: 68 }, byteSpan: { start: 0, end: 68 } },
     status: "PROVED", reasonCode: null, diagnostics: [],
     claim: {
-      kind: "functional", profile: "m1", features: ["negate", "return"], inputDomain: [{ name: "x", type: "bigint" }],
+      kind: "functional", profile: "m2", features: ["negate", "return"], inputDomain: [{ name: "x", type: "bigint" }],
       assumptions: ["typed-callers", "termination-not-proved", "resource-limits-not-modeled", "trusted-tools"],
       preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: [],
     },
@@ -581,4 +581,19 @@ test("a result of toolchainUsed is toolchain.json, and without schemaVersion the
   accepted(receipt);
   refused({ ...receipt, toolchain: used }, "schemaVersion in the receipt", /toolchain/);
   refused({ ...receipt, toolchain: { ...toolchain, extra: 1 } }, "unknown field", /extra/);
+});
+
+test("a receipt with the profile m1 is still accepted, another profile is not", () => {
+  accepted(change(proved, (r) => (r.targets[0].claim.profile = "m1")));
+  refused(change(proved, (r) => (r.targets[0].claim.profile = "m3")), "an unknown profile", /profile/);
+});
+
+test("a number can be a parameter, a witness and a returned value", () => {
+  const nan = { type: "number", value: "7ff8000000000000" } as const;
+  const target = violation();
+  target.claim!.inputDomain = [{ name: "x", type: "number" }];
+  target.nonVacuity!.witness = [nan];
+  target.replay = { ...target.replay!, witness: [nan], concreteOutcome: { returned: nan } };
+  accepted(ended(target));
+  refused(endedAfter(target, (t) => (t.replay.concreteOutcome.returned = { type: "number", value: "7ff8000000000001" })), "another NaN");
 });

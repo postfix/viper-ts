@@ -77,6 +77,20 @@ const fixture = (name: string) => readFileSync(new URL(`fixtures/${name}.mjs`, i
 const int = (value: bigint | number): Value => ({ type: "bigint", value: String(value) });
 const bool = (value: boolean): Value => ({ type: "boolean", value });
 const returned = (value: bigint | number) => ({ returned: int(value) });
+const double = (bits: string): Value => ({ type: "number", value: bits });
+// NaN, -0, Infinity, -Infinity, 5e-324 and 0.1.
+const DOUBLES = [
+  "7ff8000000000000", "8000000000000000", "7ff0000000000000", "fff0000000000000", "0000000000000001", "3fb999999999999a",
+].map(double);
+// `same` returns its argument. `otherNaN` returns a NaN with other bits than the one of the files.
+const NUMBER_MODULE = `
+  export function same(x) { return x; }
+  export function otherNaN() {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setBigUint64(0, 0xfff8000000000001n);
+    return view.getFloat64(0);
+  }
+`;
 
 async function replay(module: string, name: string, inputs: Value[][] = [[]], more: Partial<ReplayRequest> = {}, from = image) {
   const folder = newFolder();
@@ -116,6 +130,18 @@ describe("replay container", { concurrency: 2 }, () => {
   slow("boolean values pass both ways", async () => {
     const { outcomes } = await replay("calls", "not", [[bool(true)], [bool(false)]]);
     assert.deepEqual(outcomes, [{ returned: bool(false) }, { returned: bool(true) }]);
+  });
+
+  slow("number values pass both ways with the same digits, and there is one NaN", async () => {
+    const run = async (name: string, inputs: Value[][]) => {
+      const module = new TextEncoder().encode(NUMBER_MODULE);
+      const request = { folder: newFolder(), module, export: name, inputs, timeoutMs: LIMIT };
+      const { outcomes, failure } = await replayInContainer(engine, image, request);
+      assert.equal(failure, null);
+      return outcomes;
+    };
+    assert.deepEqual(await run("same", DOUBLES.map((value) => [value])), DOUBLES.map((value) => ({ returned: value })));
+    assert.deepEqual(await run("otherNaN", [[]]), [{ returned: double("7ff8000000000000") }]);
   });
 
   slow("a module that exports then is not called while it loads", async () => {
@@ -595,6 +621,34 @@ test("a thrown value that cannot be described gets fixed texts and the next inpu
     { index: 1, threw: fixed },
     { index: 2, returned: int(2) },
   ]);
+});
+
+// Runs the harness without a container on a module of its own.
+function harness(module: string, name: string, inputs: unknown[][]) {
+  const folder = newFolder();
+  writeFileSync(join(folder, "harness.mjs"), readFileSync(new URL("../../src/evidence/harness.mjs", import.meta.url)));
+  writeFileSync(join(folder, "module.mjs"), module);
+  const output = execFileSync(process.execPath, [join(folder, "harness.mjs")], {
+    input: JSON.stringify({ schemaVersion: 1, export: name, inputs }),
+    encoding: "utf8",
+    stdio: "pipe",
+    timeout: 60_000,
+  });
+  return output.trimEnd().split("\n").map((text) => JSON.parse(text));
+}
+
+test("the harness decodes a number to the value of its digits and encodes it back", () => {
+  const inputs = DOUBLES.map((value) => [value]);
+  assert.deepEqual(harness(NUMBER_MODULE, "same", inputs), DOUBLES.map((value, index) => ({ index, returned: value })));
+  // What the module gets is the number itself, not its text.
+  const thrown = `export function f(x) { throw new Error(typeof x + " " + (Object.is(x, -0) ? "-0" : x)); }`;
+  const messages = harness(thrown, "f", inputs).map(({ threw }) => threw.message);
+  assert.deepEqual(messages, ["NaN", "-0", "Infinity", "-Infinity", "5e-324", "0.1"].map((text) => `number ${text}`));
+  assert.deepEqual(harness(NUMBER_MODULE, "otherNaN", [[]]), [{ index: 0, returned: double("7ff8000000000000") }]);
+});
+
+test("the harness throws on an input of an unknown type", () => {
+  assert.throws(() => harness(NUMBER_MODULE, "same", [[{ type: "string", value: "a" }]]), /Unknown type of an input: string/);
 });
 
 test("the replay schema accepts replay.json and refuses other fields", () => {

@@ -11,6 +11,7 @@ import { stableStringify } from "../json.ts";
 import { isInterrupted, onInterrupt } from "../process.ts";
 import { installedPrograms, type Pin } from "../toolchain.ts";
 import { checkProjectCompiler, CompilerError } from "./compiler.ts";
+import { crashesCompiler } from "./precheck.ts";
 import { kernelPath, shortPath, SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
 
 export type ProjectReasonCode =
@@ -59,6 +60,10 @@ export interface ProjectTarget {
   position(node: Node): SourcePosition;
   // The compiled JavaScript of the file. Left out when the compiler writes none.
   javascript?: string;
+  // False for a file of the program that would crash the compiler if it were asked for. Call inside analyze().
+  readable(path: string): boolean;
+  // The compile target is missing or below ES2021: see numberLiteralProblem.
+  printsSeparatedLiterals: boolean;
 }
 
 export interface OpenProject {
@@ -487,6 +492,12 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }
   }
 
+  // A file that cannot be read is left to the compiler, which then does not have it either.
+  function readable(path: string): boolean {
+    const text = files.readFile(path);
+    return text === undefined || !crashesCompiler(text);
+  }
+
   async function find(file: string, symbol: string): Promise<ProjectTarget> {
     const path = resolve(snapshot.root, file);
     if (outside(snapshot.root, path) || leads(path, snapshot.root)) {
@@ -511,6 +522,10 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     });
     const renamed = listing.some(({ sameName }) => !sameName);
     const own = renamed ? main : listing[0]?.project ?? main;
+    if (!snapshot.own(() => readable(name))) {
+      const why = "the compiler crashes on a long number at the start of the file; put a comment in front of the number";
+      throw new ProjectError("UNSUPPORTED_SYNTAX", `${file}: ${why}`);
+    }
     const source = (await own.program.getSourceFile(name))!;
     const found = source.statements.filter((statement): statement is FunctionDeclaration =>
       statement.kind === SyntaxKind.FunctionDeclaration && (statement as FunctionDeclaration).name?.text === symbol);
@@ -577,11 +592,13 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     if (installed && [name, real].some((used) => packageType(used) === "commonjs")) {
       throw refuse("UNSUPPORTED_COMPILER_OPTIONS", 'a file in node_modules with "type": "commonjs" is compiled to CommonJS');
     }
+    const { target } = own.program.getCompilerOptions();
+    const printsSeparatedLiterals = (target ?? 0) < ScriptTarget.ES2021;
     const { outputFiles } = await own.program.getJavaScriptEmit([name]);
     snapshot.check();
     const javascript = [...outputFiles].find(([output]) => /\.m?js$/.test(output))?.[1].text;
     return {
-      symbol, relativePath: file, node, checker: own.checker, sourceSha256, span, position,
+      symbol, relativePath: file, node, checker: own.checker, sourceSha256, span, position, readable, printsSeparatedLiterals,
       ...(javascript === undefined ? {} : { javascript }),
     };
   }

@@ -3,6 +3,7 @@
 import { fileListDigest } from "../hash.ts";
 import { loadSchema } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
+import type { Value, ValueType } from "../values.ts";
 
 export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "UNSUPPORTED" | "INPUT_ERROR" | "TOOL_ERROR";
 
@@ -16,7 +17,7 @@ export type ReasonCode =
   | "TOOL_MISSING" | "TOOL_HASH_MISMATCH" | "COMPILER_FAILED" | "INTERNAL_ERROR" | "RUNNER_FAILED"
   | "RESULT_INCONSISTENT" | "EVIDENCE_WRITE_FAILED";
 
-export type Value = { type: "bigint"; value: string } | { type: "boolean"; value: boolean };
+export type { Value };
 
 export interface SourcePosition { file: string; startByte: number; endByte: number; startUtf16: number; endUtf16: number }
 export interface ViperPosition { startLine: number; startColumn: number; endLine: number; endColumn: number }
@@ -25,9 +26,9 @@ export interface Clause { id: string; text: string }
 
 export interface Claim {
   kind: "functional" | "safety-only";
-  profile: "m1";
+  profile: "m1" | "m2";
   features: string[];
-  inputDomain: { name: string; type: Value["type"] }[];
+  inputDomain: { name: string; type: ValueType }[];
   assumptions: ["typed-callers", "termination-not-proved", "resource-limits-not-modeled", "trusted-tools"];
   preconditions: Clause[];
   postconditions: Clause[];

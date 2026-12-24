@@ -1577,3 +1577,51 @@ test("nothing in src/frontend asks for a real path without the C library", () =>
   const plain = readdirSync(sources).filter((name) => /\brealpathSync\(/.test(readFileSync(new URL(name, sources), "utf8")));
   assert.deepEqual(plain, []);
 });
+
+// TypeScript 7.1.2 crashes on a file whose text up to the end of a number literal has fewer bytes than the
+// value has characters. Such a file is never asked for.
+test("a target file that starts with a long number ends only its target", LIMIT, async (t) => {
+  const p = folder(t, {
+    "tsconfig.json": "{}",
+    "long.ts": `const MAX=1e18;\n${f("g")}`,
+    "bom.ts": `\uFEFF1e20;\n${f("h")}`,
+    "commented.ts": `// the largest total\nconst MAX=1e18;\n${f("k")}`,
+    // Bytes count, not UTF-16 units: 24 bytes are enough for the 21 characters of the value, 14 are not.
+    "bytes.ts": `/*éééééééé*/1e20;\n${f("i")}`,
+    "short.ts": `/*ééé*/1e20;\n${f("j")}`,
+    "a.ts": f("f"),
+  });
+  const project = await open(t, p.at("tsconfig.json"));
+  for (const [file, symbol] of [["long.ts", "g"], ["bom.ts", "h"], ["short.ts", "j"]] as const) {
+    await assert.rejects(project.target(file, symbol), rejected("UNSUPPORTED_SYNTAX", /comment in front of the number/), file);
+  }
+  const { readable } = await project.target("commented.ts", "k");
+  assert.match((await project.target("bytes.ts", "i")).javascript!, /function i/);
+  assert.match((await project.target("a.ts", "f")).javascript!, /function f/);
+  const answers = await project.analyze(async () =>
+    ["long.ts", "bom.ts", "short.ts", "commented.ts", "bytes.ts", "a.ts", "gone.ts"].map((file) => readable(p.at(file))));
+  assert.deepEqual(answers, [false, false, false, true, true, true, true]);
+});
+
+test("printsSeparatedLiterals follows the project that compiles the file", LIMIT, async (t) => {
+  // [main target, referenced target, the answer for the main file, the answer for the referenced file]
+  const cases: [string | undefined, string | undefined, boolean, boolean][] = [
+    ["es2022", "es2020", false, true],
+    ["es2020", "es2021", true, false],
+    [undefined, "es2022", true, false],
+    ["es2021", undefined, false, true],
+  ];
+  for (const [main, lib, ofMain, ofLib] of cases) {
+    const p = folder(t, {
+      "tsconfig.json": config({ module: "esnext", ...(main && { target: main }) }, { references: [{ path: "./lib" }], files: ["main.ts"] }),
+      "main.ts": f("m"),
+      "lib/tsconfig.json": config({ composite: true, outDir: "out", rootDir: ".", module: "esnext", ...(lib && { target: lib }) }, { files: ["l.ts"] }),
+      "lib/l.ts": f("l"),
+      "both.ts": "",
+    });
+    writeFileSync(p.at("main.ts"), `import { l } from "./lib/l.js";\n${f("m")}export const n = l;\n`);
+    const project = await open(t, p.at("tsconfig.json"));
+    assert.equal((await project.target("main.ts", "m")).printsSeparatedLiterals, ofMain, `main ${main}`);
+    assert.equal((await project.target("lib/l.ts", "l")).printsSeparatedLiterals, ofLib, `lib ${lib}`);
+  }
+});

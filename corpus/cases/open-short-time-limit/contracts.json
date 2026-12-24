@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "quotient",
+      "requires": [
+        "b > 0n && c > 0n"
+      ],
+      "ensures": [
+        "result === a / (b * c)"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 {
   "name": "viper-ts",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Checks that a TypeScript function meets a written contract, using Viper, Silicon and Z3",
   "license": "MIT",
   "private": true,

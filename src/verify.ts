@@ -13,6 +13,7 @@ import { BundleError, writeBundle } from "./evidence/bundle.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import { exitCode, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult, type Value } from "./evidence/receipt.ts";
 import type { replayTarget } from "./evidence/replay.ts";
+import type { CapabilityId } from "./frontend/capabilities.ts";
 import type { parseClauses } from "./frontend/contracts.ts";
 import type { ProjectRecord, Saved } from "./frontend/project.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
@@ -41,9 +42,10 @@ export interface VerifyOptions {
   host: HostEnvironment;
   // The private folder of the run.
   workDir: string;
-  // Only tests pass these, and reproduce the last three. No option or environment variable may reach them.
+  // Only tests pass these, and reproduce passes some of them on. No option or environment variable may reach them.
   configPath?: string;
   compiler?: string;
+  openCapabilities?: ReadonlySet<CapabilityId>;
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
   replay?: typeof replayTarget;
   parse?: typeof parseClauses;

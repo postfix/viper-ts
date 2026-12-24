@@ -57,7 +57,7 @@ setTimeout(() => {
   assert.deepEqual(config, { schemaVersion: 1, siliconOptions: ["--exhaleMode=1", "--moreJoins=2",
     "--numberOfParallelVerifiers=1", "--numberOfErrorsToReport=0", "--counterexample=variables", "--z3Exe=/z3/bin/z3",
     "--timeout=2", `--tempDirectory=${temp}`, "--proverArgs=-memory:4096", "--disableDefaultPlugins",
-    "--reportReasonUnknown"] });
+    "--reportReasonUnknown", "--proverConfigArgs=smt.relevancy=0"] });
   for (const path of [javaTemp, configPath, outputPath, temp]) assert.ok(path.startsWith(work + "/"), path);
   assert.equal(open, true);
   assert.equal(javaTempExists, true);
