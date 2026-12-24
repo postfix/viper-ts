@@ -13,7 +13,18 @@ export interface Site {
 // An obligation as the emitter and the judgement of a run know it, without what only the receipt says.
 export type Listed = Site & Pick<Obligation, 'id' | 'state' | 'diagnostic'>;
 
-const KINDS: Obligation['kind'][] = ['postcondition', 'source_division', 'contract_division'];
+// The one error, and its reason, that rejects a kind of obligation. A division takes any reason.
+const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
+  postcondition: { error: 'postcondition.violated', reason: 'assertion.false' },
+  frame: { error: 'postcondition.violated', reason: 'assertion.false' },
+  permission_return: { error: 'postcondition.violated', reason: 'insufficient.permission' },
+  read_effect: { error: 'assert.failed', reason: 'assertion.false' },
+  write_effect: { error: 'assert.failed', reason: 'assertion.false' },
+  source_division: { error: 'application.precondition' },
+  contract_division: { error: 'application.precondition' },
+};
+// The order of the list.
+const KINDS = Object.keys(ERRORS) as Obligation['kind'][];
 
 /** The list of a program, all NOT_RUN: by kind, then by start, the outer expression first. */
 export function listObligations(sites: Site[]): Listed[] {
@@ -28,9 +39,8 @@ export function listObligations(sites: Site[]): Listed[] {
   });
 }
 
-// The kinds of error that reject a kind of obligation.
-const rejects = (error: string, kind: Obligation['kind']) =>
-  error === (kind === 'postcondition' ? 'postcondition.violated' : 'application.precondition');
+const rejects = ({ kind, reason }: RunnerError, of: Obligation['kind']) =>
+  kind === ERRORS[of].error && (ERRORS[of].reason === undefined || reason === ERRORS[of].reason);
 
 function atPosition({ start, end }: RunnerError, span: ViperPosition): boolean {
   return start?.line === span.startLine && start.column === span.startColumn &&
@@ -48,7 +58,7 @@ export function judgeProof<T extends Listed>(obligations: T[], run: Pick<RunnerR
   // The kinds and reasons of the errors at each rejected obligation. No message text, which can differ between runs.
   const rejected = new Map<T, Set<string>>();
   const unmatched = failed.filter((error) => {
-    const found = obligations.filter((o) => rejects(error.kind, o.kind) && atPosition(error, o.silverSpan));
+    const found = obligations.filter((o) => rejects(error, o.kind) && atPosition(error, o.silverSpan));
     for (const obligation of found) {
       rejected.set(obligation, (rejected.get(obligation) ?? new Set()).add(`${error.kind} (${error.reason})`));
     }

@@ -47,6 +47,35 @@ export function numberMixed(n: bigint, rate: number): number {
 }
 export function numberLocal(x: bigint): bigint { const y = 1.5; return x; }
 export function numberClause(x: bigint): bigint { return x; }
+export interface Cell { value: bigint }
+export function update(a: Cell, b: Cell): bigint {
+  a.value = a.value + 1n;
+  return b.value;
+}
+export function heapRoots(
+  a: { id: bigint; value: bigint }, b: { tag: bigint; value: bigint }, c: { value: bigint }, d: Cell,
+): bigint {
+  d.value = 2n;
+  return c.value;
+}
+export function heapFresh(n: bigint): bigint {
+  const value = n + 1n;
+  const c = { value };
+  c.value = c.value + n;
+  return c.value;
+}
+export function heapNames(a: { x$: bigint; x_: boolean }): boolean { return a.x_; }
+export function heapStatements(a: Cell, b: Cell, p: boolean): bigint {
+  let c = p ? a : b;
+  if (a === b && a.value > 0n) { c = { value: b.value }; }
+  a = b;
+  a.value = c.value / 2n;
+  return c !== a || p ? a.value : 0n;
+}
+export function heapNumbers(a: { x: number; on: boolean }, b: { x: number; on: boolean }): number {
+  if (b.on) { a.x = b.x + 1; }
+  return a.x;
+}
 `;
 
 export const EXAMPLES: Example[] = [
@@ -63,4 +92,13 @@ export const EXAMPLES: Example[] = [
   { symbol: 'numberMixed', requires: ['rate >= 0'], ensures: ['n > 0n || result === rate / 2 || result === rate'] },
   { symbol: 'numberLocal', requires: ['x > 0n'], ensures: ['result === x'] },
   { symbol: 'numberClause', requires: ['0.1 < 0.2'], ensures: ['result === x'] },
+  { symbol: 'update', effects: ['w a.value', 'r b.value'],
+    ensures: ['a === b ? result === old(b.value) + 1n : result === old(b.value)'] },
+  { symbol: 'heapRoots', effects: ['w a.value', 'r b.value', 'r c.value'], requires: ['a.value > 0n'],
+    ensures: ['result === old(c.value)', 'a.value === old(a.value) || a === d'] },
+  { symbol: 'heapFresh', ensures: ['result === n + 1n + n'] },
+  { symbol: 'heapNames', effects: ['r a.x$', 'r a.x_'], ensures: ['result === a.x_'] },
+  { symbol: 'heapStatements', effects: ['r a.value', 'w b.value'], ensures: ['b.value === old(b.value) || a !== b'] },
+  { symbol: 'heapNumbers', effects: ['w a.x', 'r b.x', 'r b.on'], requires: ['b.x === 0'],
+    ensures: ['result === a.x || result !== result'] },
 ];

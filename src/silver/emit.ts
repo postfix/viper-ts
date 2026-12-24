@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import type { ViperPosition } from '../evidence/receipt.ts';
 import type { ModelParameter } from '../evidence/model.ts';
-import type { Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
+import type { Effect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
 import { numberBits } from '../values.ts';
@@ -54,26 +54,63 @@ export function numberLiteral(bits: bigint): string {
   return String(bits);
 }
 
-function ruleOf(e: Exclude<Expression, { kind: 'variable' }>): Rule {
-  if (e.kind === 'field' || e.kind === 'allocate') throw new TypeError('records are not built yet');
-  const syntax = e.kind === 'literal' || e.kind === 'conditional' ? null : e.operator;
-  const types = (operandsOf(e).filter((operand) => typeof operand !== 'string') as Expression[]).map(({ type }) => type);
-  const found = ruleFor(syntax, types, e.kind === 'literal' ? e.type : undefined);
+type Field = Extract<Expression, { kind: 'field' }>;
+// Every expression with a rule. An object literal is no operand: it is written by its own statements.
+type Operation = Exclude<Expression, { kind: 'variable' | 'allocate' }>;
+
+function ruleOf(e: Operation): Rule {
+  const syntax = e.kind === 'unary' || e.kind === 'binary' ? e.operator : null;
+  const types: Type[] = e.kind === 'field' ? ['record']
+    : (operandsOf(e, '').filter((operand) => typeof operand !== 'string') as Expression[]).map(({ type }) => type);
+  // The signatures of a literal and of a field read differ only in the result.
+  const found = ruleFor(syntax, types, e.kind === 'literal' || e.kind === 'field' ? e.type : undefined);
   if (!found) throw new TypeError(`no rule for ${syntax ?? e.kind} on ${types.join(' and ')}`);
   return found.rule;
 }
 
-function operandsOf(e: Expression): (Expression | string)[] {
+// `field` is the Viper name of the field of a field read.
+function operandsOf(e: Operation, field: string): (Expression | string)[] {
   switch (e.kind) {
     case 'literal': return [typeof e.value === 'number' ? numberLiteral(numberBits(e.value)) : String(e.value)];
-    case 'variable': return [];
     case 'unary': return [e.operand];
     case 'binary': return [e.left, e.right];
     case 'conditional': return [e.condition, e.whenTrue, e.whenFalse];
-    case 'field':
-    case 'allocate': throw new TypeError('records are not built yet');
+    case 'field': return [{ kind: 'variable', type: 'record', variable: e.object, span: e.span }, field];
   }
 }
+
+const recordParameters = (fn: FunctionIr) => fn.parameters.filter((parameter) => parameter.type === 'record');
+const fieldIndex = (fn: FunctionIr, name: string) => fn.fields.findIndex((field) => field.name === name);
+const fieldName = (fn: FunctionIr, name: string) => `f${fieldIndex(fn, name)}_${plain(name)}`;
+
+// By field, and within one field in the order of the parameters.
+const inOrder = (fn: FunctionIr): Effect[] => [...fn.effects].sort((a, b) =>
+  fieldIndex(fn, a.field) - fieldIndex(fn, b.field) || a.parameter - b.parameter);
+
+// The object of a parameter and one of its fields, as the program names them.
+const cell = (fn: FunctionIr, { parameter, field }: Effect) =>
+  `${viperName(fn.parameters[parameter]!)}.${fieldName(fn, field)}`;
+
+// "the root of `effect` is none of `others`", in front of a line that holds only then.
+function unlessSame(fn: FunctionIr, effect: Effect, others: Effect[]): string {
+  const root = viperName(fn.parameters[effect.parameter]!);
+  return others.length === 0 ? ''
+    : `(${others.map(({ parameter }) => `${root} != ${viperName(fn.parameters[parameter]!)}`).join(' && ')}) ==> `;
+}
+
+// The permission of each effect. Two parameters can be one object, so every root but the first has its
+// permission only when it is none of the earlier ones: one full permission for each real location.
+function permissions(fn: FunctionIr): { effect: Effect; text: string }[] {
+  const effects = inOrder(fn);
+  return effects.map((effect, i) => {
+    const earlier = effects.slice(0, i).filter(({ field }) => field === effect.field);
+    return { effect, text: `${unlessSame(fn, effect, earlier)}acc(${cell(fn, effect)})` };
+  });
+}
+
+// The one place that makes a new object. Every other value of type Ref is a parameter or a copy of one:
+// the check of an access relies on it (design "Permissions and checks").
+const newRef = (fields: string[]) => `new(${fields.join(', ')})`;
 
 // Silver's parser starts these where their left operand starts, without the brackets in front of it.
 // Every other form starts where its own text starts, brackets of its first operand included.
@@ -88,6 +125,13 @@ class Writer {
   helpers = new Set<string>();
   // Set while writing, never found by reading the text: a name can hold any of the prelude's words.
   usesNumber = false;
+  readonly fn: FunctionIr;
+  private readonly fields: string;
+
+  constructor(fn: FunctionIr) {
+    this.fn = fn;
+    this.fields = fn.fields.map(({ name, type }) => `field ${fieldName(fn, name)}: ${this.type(type)}\n`).join('');
+  }
 
   write(text: string): void {
     this.text += text;
@@ -114,9 +158,15 @@ class Writer {
       this.write(viperName(e.variable));
       return start;
     }
+    if (e.kind === 'allocate') throw new TypeError('an object literal is not the whole value of a variable');
+    if (e.kind === 'field') {
+      // In the body a field is read only by its own assignment, behind its check.
+      if (clauseId === undefined) throw new TypeError('a field read without a check');
+      return this.field(e);
+    }
     const rule = ruleOf(e);
     if (rule.helper !== null) this.helpers.add(rule.helper);
-    const operands = operandsOf(e);
+    const operands = operandsOf(e, '');
     // Behind the form's own bracket, which Silicon leaves out.
     const start = this.text.length + (rule.viper!.startsWith('(') ? 1 : 0);
     let leftmost = start;
@@ -142,20 +192,77 @@ class Writer {
     return leftmost;
   }
 
+  // `a.f`, or `old(a.f)` for the value at entry. Returns where it starts.
+  field(e: Field): number {
+    this.usesNumber ||= e.type === 'number';
+    const start = this.text.length;
+    const [object, name] = operandsOf(e, fieldName(this.fn, e.field)) as [Expression, string];
+    const read = ruleOf(e).viper!.split(/\{(\d)\}/);
+    if (e.state === 'entry') this.write('old(');
+    for (const [i, part] of read.entries()) {
+      if (i % 2 === 0) this.write(part);
+      else if (part === '0') this.expression(object);
+      else this.write(name);
+    }
+    if (e.state === 'entry') this.write(')');
+    return start;
+  }
+
+  // The check of an access to `object.field`, directly before it: the object is one of the roots that allow
+  // the access, or it is none of the record parameters, which means that this method made it.
+  check(object: Variable, field: string, access: 'read' | 'write', sourceSpan: Site['sourceSpan'], indent: string): void {
+    const name = viperName(object);
+    const roots = inOrder(this.fn)
+      .filter((effect) => effect.field === field && (access === 'read' || effect.mode === 'write'))
+      .map(({ parameter }) => `${name} == ${viperName(this.fn.parameters[parameter]!)}`);
+    const parameters = recordParameters(this.fn).map((parameter) => `${name} != ${viperName(parameter)}`);
+    const made = parameters.length === 0 ? 'true' : parameters.join(' && ');
+    const condition = [...roots, parameters.length === 0 ? made : `(${made})`].join(' || ');
+    this.write('assert (');
+    const start = this.text.length;
+    this.write(condition);
+    // Silicon leaves out all brackets around the whole condition, which it has when there is no root.
+    const inner = roots.length === 0 && parameters.length > 0 ? 1 : 0;
+    this.marks.push({ kind: `${access}_effect`, sourceSpan, start: start + inner, end: this.text.length - inner });
+    this.write(`)\n${indent}`);
+  }
+
+  allocate(target: Variable, { fields }: Extract<Expression, { kind: 'allocate' }>, indent: string): void {
+    const name = viperName(target);
+    const modeled = this.fn.fields.filter((field) => fields.some((set) => set.name === field.name));
+    this.write(`${name} := ${newRef(modeled.map((field) => fieldName(this.fn, field.name)))}`);
+    // The writes that fill a new object have no check.
+    for (const field of fields) {
+      this.write(`\n${indent}${name}.${fieldName(this.fn, field.name)} := `);
+      this.expression(field.value);
+    }
+  }
+
   // Marks from where Silicon says that `e` starts to the end of the text written last, without the
   // bracket of `e`'s form. The form tells whether there is one: reading the text back would copy it.
   mark(found: Omit<Site, 'silverSpan'>, start: number, e: Expression): void {
-    const inner = e.kind !== 'variable' && ruleOf(e).viper!.endsWith(')') && ruleOf(e).viper!.startsWith('(') ? 1 : 0;
+    const form = e.kind === 'variable' || e.kind === 'allocate' ? '' : ruleOf(e).viper!;
+    const inner = form.startsWith('(') && form.endsWith(')') ? 1 : 0;
     this.marks.push({ ...found, start, end: this.text.length - inner });
   }
 
   statements(list: Statement[], indent: string): void {
     for (const s of list) {
       this.write(indent);
-      if (s.kind === 'write') throw new TypeError('records are not built yet');
-      if (s.kind === 'assign') {
-        this.write(`${viperName(s.variable)} := `);
+      if (s.kind === 'write') {
+        this.check(s.object, s.field, 'write', s.targetSpan, indent);
+        this.write(`${viperName(s.object)}.${fieldName(this.fn, s.field)} := `);
         this.expression(s.value);
+      } else if (s.kind === 'assign') {
+        if (s.value.kind === 'allocate') this.allocate(s.variable, s.value, indent);
+        else if (s.value.kind === 'field') {
+          this.check(s.value.object, s.value.field, 'read', s.value.span, indent);
+          this.write(`${viperName(s.variable)} := `);
+          this.field(s.value);
+        } else {
+          this.write(`${viperName(s.variable)} := `);
+          this.expression(s.value);
+        }
       } else if (s.kind === 'return') {
         this.write('r_result := ');
         this.expression(s.value);
@@ -178,10 +285,22 @@ class Writer {
     }
   }
 
-  // The prelude and the helpers in front of the method, the helpers in the order of their file.
+  // The entry values, which exist only for a counterexample: Silicon lists no contents of fields.
+  entryValues(indent: string): { declarations: string; assignments: string } {
+    const effects = inOrder(this.fn).map((effect) => {
+      const field = fieldIndex(this.fn, effect.field);
+      return { name: entryName(effect.parameter, field), type: this.fn.fields[field]!.type, cell: cell(this.fn, effect) };
+    });
+    return {
+      declarations: effects.map(({ name, type }) => `${indent}var ${name}: ${this.type(type)}\n`).join(''),
+      assignments: effects.map(({ name, cell }) => `${indent}${name} := ${cell}\n`).join(''),
+    };
+  }
+
+  // The prelude, the helpers and the fields in front of the method, the helpers in the order of their file.
   program(method: string): Program & { offset: number } {
     const used = [...HELPERS].filter(([name]) => this.helpers.has(name));
-    const prefix = (this.usesNumber ? `${PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('');
+    const prefix = (this.usesNumber ? `${PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
     const members = [...used.map(([name]) => name), method];
     // Domain functions are not members: Silicon does not report them as checked.
     return { text: prefix + this.text, members, offset: prefix.length };
@@ -208,20 +327,45 @@ function positions(text: string): (start: number, end: number) => ViperPosition 
   };
 }
 
-const header = (out: Writer, fn: FunctionIr) =>
-  `method m_${plain(fn.name)}(${fn.parameters.map((p) => out.declaration(p)).join(', ')})`;
+const header = (out: Writer) =>
+  `method m_${plain(out.fn.name)}(${out.fn.parameters.map((p) => out.declaration(p)).join(', ')})`;
 
-function requires(out: Writer, fn: FunctionIr): void {
-  for (const clause of fn.requires) {
+// What the method assumes: the records, one permission for each location, then the user's preconditions.
+function requires(out: Writer): void {
+  for (const parameter of recordParameters(out.fn)) out.write(`\n  requires ${viperName(parameter)} != null`);
+  for (const { text } of permissions(out.fn)) out.write(`\n  requires ${text}`);
+  for (const clause of out.fn.requires) {
     out.write('\n  requires ');
     out.expression(clause.expression, clause.id);
   }
 }
 
+// An `ensures` line with its obligation. `inner` is the number of brackets that Silicon leaves out.
+function ensures(out: Writer, kind: 'frame' | 'permission_return', effect: Effect, text: string, inner = 0): void {
+  out.write('\n  ensures ');
+  const start = out.text.length;
+  out.write(text);
+  out.marks.push({ kind, clauseId: effect.id, sourceSpan: effect.span, start: start + inner, end: out.text.length - inner });
+}
+
+// The permissions that the caller gets back, and the fields that only readers name, which keep their values.
+function returned(out: Writer): void {
+  const { fn } = out;
+  for (const { effect, text } of permissions(fn)) ensures(out, 'permission_return', effect, text);
+  for (const effect of inOrder(fn).filter(({ mode }) => mode === 'read')) {
+    const writers = inOrder(fn).filter(({ field, mode }) => field === effect.field && mode === 'write');
+    const unless = unlessSame(fn, effect, writers);
+    // Viper's `==` also for numbers: JavaScript's would miss a change from 0 to -0 and refuse a kept NaN.
+    const same = `(${cell(fn, effect)} == old(${cell(fn, effect)}))`;
+    ensures(out, 'frame', effect, unless + same, unless === '' ? 1 : 0);
+  }
+}
+
 export function emitProgram(fn: FunctionIr): Program & { obligations: Listed[] } {
-  const out = new Writer();
-  out.write(`${header(out, fn)} returns (r_result: ${out.type(fn.returnType)})`);
-  requires(out, fn);
+  const out = new Writer(fn);
+  out.write(`${header(out)} returns (r_result: ${out.type(fn.returnType)})`);
+  requires(out);
+  returned(out);
   for (const clause of fn.ensures) {
     out.write('\n  ensures ');
     const start = out.expression(clause.expression, clause.id);
@@ -229,7 +373,10 @@ export function emitProgram(fn: FunctionIr): Program & { obligations: Listed[] }
   }
   out.write('\n{\n');
   const { temporaries, body } = inTemporaries(fn.body);
+  const entry = out.entryValues('  ');
+  out.write(entry.declarations);
   for (const local of [...fn.locals, ...temporaries]) out.write(`  var ${out.declaration(local)}\n`);
+  out.write(entry.assignments);
   out.statements(body, '  ');
   out.write('  label l_end\n}\n');
 
@@ -241,10 +388,11 @@ export function emitProgram(fn: FunctionIr): Program & { obligations: Listed[] }
 
 /** Silicon proves it exactly when no input satisfies the preconditions. */
 export function emitPrecondition(fn: FunctionIr): Program {
-  const out = new Writer();
-  out.write(header(out, fn));
-  requires(out, fn);
-  out.write('\n{\n  assert false\n}\n');
+  const out = new Writer(fn);
+  out.write(header(out));
+  requires(out);
+  const entry = out.entryValues('  ');
+  out.write(`\n{\n${entry.declarations}${entry.assignments}  assert false\n}\n`);
   const { text, members } = out.program(`m_${plain(fn.name)}`);
   return { text, members };
 }
