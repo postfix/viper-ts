@@ -53,6 +53,8 @@ export interface VerifyOptions {
   maxRunProgramBytes?: number;
   /** The bytes that the targets may have in receipt.json together. Only for tests. */
   maxRunReceiptBytes?: number;
+  /** The bytes that one target may have in receipt.json. Only for tests. */
+  maxTargetReceiptBytes?: number;
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
   replay?: typeof replayTarget;
   parse?: typeof parseClauses;

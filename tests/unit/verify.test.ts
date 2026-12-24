@@ -1193,15 +1193,71 @@ test("targets that together would give too long a receipt end one by one, and th
   const names = Array.from({ length: 14 }, (_, i) => `f${i}`);
   const source = `interface C { ${fields.map((f) => `${f}: bigint`).join("; ")} }\n` + names.map((name) =>
     `export function ${name}(a: C): bigint { let n = 0n; ${fields.map((f) => `n = a.${f};`).join("")} return n; }\n`).join("");
-  const s = setup(t, { files: { "src/abs.ts": source }, targets: names.map((symbol) => ({ symbol, ensures: [] })) });
+  const honest = "export function honest(n: bigint): bigint { return n; }\n";
+  const targets = [...names.map((symbol) => ({ symbol, ensures: [] as string[] })), { symbol: "honest", ensures: ["result === n"] }];
+  const s = setup(t, { files: { "src/abs.ts": source + honest }, targets });
   const { receipt } = await run(s.options);
   assert.ok(receipt, "no receipt");
   const reasons = receipt.targets.map((one) => one.reasonCode);
   const kept = reasons.indexOf("UNSUPPORTED_SYNTAX");
-  assert.ok(kept >= 8, `${kept} targets kept`);
-  assert.deepEqual(reasons, names.map((_, i) => (i < kept ? reasons[0] : "UNSUPPORTED_SYNTAX")));
-  assert.match(receipt.targets[kept]!.diagnostics[0]!.message, /receipt of one run would be longer than 50331648 bytes/);
+  assert.ok(kept >= 6, `${kept} targets kept`);
+  assert.deepEqual(reasons, [...names.map((_, i) => (i < kept ? reasons[0] : "UNSUPPORTED_SYNTAX")), null]);
+  assert.match(receipt.targets[kept]!.diagnostics[0]!.message, /more than 50331648 bytes in the receipt together/);
 });
+
+// Each target has its own share of the receipt, so that one large target does not use up that of the run.
+test("a target over its share of the receipt ends, and the one after it keeps its result", LIMIT, async (t) => {
+  const fields = Array.from({ length: 200 }, (_, i) => `f${i}`);
+  const source = `interface C { ${fields.map((f) => `${f}: bigint`).join("; ")} }\n` +
+    `export function large(a: C): bigint { let n = 0n; ${fields.map((f) => `n = a.${f};`).join("")} return n; }\n` +
+    "export function honest(n: bigint): bigint { return n; }\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ symbol: "large", ensures: [] }, { symbol: "honest", ensures: ["result === n"] }] });
+  const { receipt } = await run({ ...s.options, maxTargetReceiptBytes: 800_000 });
+  assert.deepEqual(receipt!.targets.map((one) => one.reasonCode), ["UNSUPPORTED_SYNTAX", null]);
+  assert.match(receipt!.targets[0]!.diagnostics[0]!.message, /more than 800000 bytes in the receipt/);
+  assert.equal(receipt!.targets[0]!.claim, undefined);
+});
+
+// The precondition program is kept too.
+test("the precondition program counts for the programs of one run", LIMIT, async (t) => {
+  // Without a candidate that satisfies the clause, Silicon is asked for an input.
+  const s = setup(t, { targets: [{ requires: ["x * x === 2n"] }] });
+  const runner = standIn((program) => (program.includes("assert false") ? {} : {}));
+  const { bundle } = await run({ ...s.options, runner });
+  const size = (name: string) => bundle!.files.get(`targets/0/${name}.vpr`)!.length;
+  const both = size("program") + size("precondition");
+  const small = await run({ ...s.options, runner, out: s.at("out/small"), maxRunProgramBytes: both - 1 });
+  assert.equal(small.receipt!.targets[0]!.reasonCode, "UNSUPPORTED_SYNTAX");
+});
+
+// Design "Limits of one target": each clause is parsed as a file of its own, which takes memory and time.
+test("a target with more than 1,000 clauses ends before they are parsed, and the others keep their results", LIMIT, async (t) => {
+  const source = "export function many(p: boolean): boolean { return p; }\nexport function honest(n: bigint): bigint { return n; }\n";
+  const targets = [
+    { symbol: "many", requires: Array<string>(600).fill("p"), ensures: Array<string>(401).fill("result === p") },
+    { symbol: "honest", ensures: ["result === n"] },
+  ];
+  const s = setup(t, { files: { "src/abs.ts": source }, targets });
+  let parsed = 0;
+  const { receipt } = await run({ ...s.options, parse: (clauses, compiler, limit) => (parsed += clauses.length, parseClauses(clauses, compiler, limit)) });
+  assert.deepEqual(receipt!.targets.map((one) => one.reasonCode), ["UNSUPPORTED_SYNTAX", null]);
+  assert.match(receipt!.targets[0]!.diagnostics[0]!.message, /more than 1000 clauses/);
+  assert.equal(parsed, 1);
+});
+
+test("the targets of one run have at most 10,000 clauses parsed, and those with the most end", LIMIT, async (t) => {
+  const names = Array.from({ length: 12 }, (_, i) => `f${i}`);
+  const source = [...names, "honest"].map((name) => `export function ${name}(p: boolean): boolean { return p; }\n`).join("");
+  const targets = [...names, "honest"].map((symbol) => ({ symbol, requires: Array<string>(symbol === "honest" ? 1 : 1000).fill("p"), ensures: [] }));
+  const s = setup(t, { files: { "src/abs.ts": source }, targets });
+  let parsed = 0;
+  const { receipt } = await run({ ...s.options, parse: (clauses, compiler, limit) => (parsed += clauses.length, parseClauses(clauses, compiler, limit)) });
+  assert.deepEqual(receipt!.targets.map((one) => one.reasonCode),
+    [...names.map((_, i) => (i < 9 ? null : "UNSUPPORTED_SYNTAX")), null]);
+  assert.match(receipt!.targets[9]!.diagnostics[0]!.message, /more than 10000 clauses/);
+  assert.equal(parsed, 9001);
+});
+
 
 // The estimate before the proof is never below what the target then has in the receipt.
 for (const [what, errors] of [["proved", false], ["rejected", true]] as const) {

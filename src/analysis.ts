@@ -27,11 +27,20 @@ import { bareTarget, json, projectRootOf, type Container, type Gathered, type To
 
 // The design limit for contracts.json and the witness file.
 const MAX_INPUT_BYTES = 1 << 20;
-// The programs of all targets are kept in memory until the bundle is written (M3 design "Limits of one target").
+// M3 design "Limits of one target". The programs of all targets are kept in memory until the bundle is written.
 const MAX_RUN_PROGRAM_BYTES = 256 * 1024 * 1024;
 // What the targets have in receipt.json together. It is a file of a bundle, at most 64 MiB, and the other 16 MiB
 // are for what the run has beside its targets, such as the list of the source files.
 const MAX_RUN_RECEIPT_BYTES = 48 * 1024 * 1024;
+const MAX_TARGET_RECEIPT_BYTES = 16 * 1024 * 1024;
+// Of what one run may hold, the last part is kept for small targets: large ones that stand before a small
+// one must not take its place.
+const SMALL_BYTES = 1024 * 1024;
+const KEPT_BYTES = 8 * 1024 * 1024;
+const fits = (held: number, size: number, limit: number) => held + size <= (size <= SMALL_BYTES ? limit : limit - KEPT_BYTES);
+// Each clause is parsed as a file of its own, which takes memory and time.
+const MAX_TARGET_CLAUSES = 1000;
+const MAX_RUN_CLAUSES = 10_000;
 
 // A replay record is indented as the other files are, unless the file of the bundle would then be too long: what
 // a container prints can grow by a factor of three with the spaces.
@@ -136,7 +145,8 @@ export async function analyse(
   });
   try {
     const compiler = options.compiler ?? join(installedPrograms().typescriptPlatform, "lib", "tsc");
-    const clauses = contracts.flatMap((contract) => [...contract.requires, ...contract.ensures]);
+    const unparsed = overClauseLimits(contracts);
+    const clauses = contracts.flatMap((contract, i) => (unparsed.has(i) ? [] : [...contract.requires, ...contract.ensures]));
     let parsed: Map<Clause, ParsedClause> | undefined;
     const parse = async () => {
       // Asked before analyze(), during which the time that is left does not change.
@@ -145,7 +155,7 @@ export async function analyse(
     };
     for (const [index, contract] of contracts.entries()) {
       const userInputs = witnesses[index]!;
-      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, entry: targets[index]!, userInputs, container, parse, compiler, contractDigest: gathered.contractDigest, held });
+      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, entry: targets[index]!, userInputs, container, parse, compiler, contractDigest: gathered.contractDigest, held, unparsed: unparsed.get(index) });
       held += receiptBytes(explainTarget(targets[index]!));
     }
     // After the last target, so that a change during any of them is seen.
@@ -159,6 +169,20 @@ export async function analyse(
       await project.close();
     }
   }
+}
+
+// The targets whose clauses are not parsed, each with why. Those with the fewest clauses are taken first, so
+// that no target loses its place to a larger one.
+function overClauseLimits(contracts: readonly TargetContract[]): Map<number, string> {
+  const counts = contracts.map(({ requires, ensures }, i) => ({ i, count: requires.length + ensures.length }));
+  const over = new Map<number, string>();
+  let total = 0;
+  for (const { i, count } of counts.sort((a, b) => a.count - b.count || a.i - b.i)) {
+    if (count > MAX_TARGET_CLAUSES) over.set(i, `the target has more than ${MAX_TARGET_CLAUSES} clauses`);
+    else if (total + count > MAX_RUN_CLAUSES) over.set(i, `the targets of one run have more than ${MAX_RUN_CLAUSES} clauses together`);
+    else total += count;
+  }
+  return over;
 }
 
 interface TargetRun {
@@ -180,6 +204,8 @@ interface TargetRun {
   contractDigest: string;
   // The bytes that the targets before this one have in receipt.json.
   held: number;
+  // Why the clauses of this target are not parsed, when they are over a limit.
+  unparsed: string | undefined;
 }
 
 // The reasons of openProject().target() that end only their target.
@@ -231,7 +257,7 @@ export function accessesOf(body: readonly Statement[]): BodyAccess[] {
   return body.flatMap(accessesOfStatement);
 }
 
-async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler, contractDigest, held }: TargetRun): Promise<TargetResult> {
+async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler, contractDigest, held, unparsed }: TargetRun): Promise<TargetResult> {
   const { file, symbol } = contract;
   let found: ProjectTarget;
   try {
@@ -244,6 +270,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const { node, checker } = found;
   const target = spanned(file, symbol, found.sourceSha256, found.span);
   entry.target = target;
+  if (unparsed !== undefined) return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: unparsed, span: null }]);
   const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found));
   if (check.reasonCode !== null) {
     const path = resolve(project.snapshot.root, file);
@@ -289,9 +316,11 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     if (!(error instanceof ProgramLimitError)) throw error;
     return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: error.message, span: null }]);
   }
+  const precondition = emitPrecondition(ir);
   const programs = [...files].reduce((sum, [name, bytes]) => sum + (name.endsWith(".vpr") ? bytes.length : 0), 0);
   const budget = options.maxRunProgramBytes ?? MAX_RUN_PROGRAM_BYTES;
-  if (programs + program.text.length > budget) {
+  // The precondition program is kept when it runs.
+  if (!fits(programs, program.text.length + precondition.text.length, budget)) {
     return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `the Viper programs of one run would be longer than ${budget} bytes together`, span: null }]);
   }
   const method = program.members.at(-1)!;
@@ -316,11 +345,14 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
 
   // What the receipt will hold of the target, with each obligation at its longest. Before the first proof, so
   // that a target that does not fit costs none and the targets before it keep their results.
+  const receiptShare = options.maxTargetReceiptBytes ?? MAX_TARGET_RECEIPT_BYTES;
   const receiptLimit = options.maxRunReceiptBytes ?? MAX_RUN_RECEIPT_BYTES;
   const unjudged = obligations.map((obligation) => explainObligation({ ...obligation, state: "UNSUPPORTED", diagnostic: "x".repeat(256) }));
-  if (held + receiptBytes({ target, claim, obligations: unjudged }) + resultBytes(claim.inputDomain, program.members) > receiptLimit) {
-    return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `the receipt of one run would be longer than ${receiptLimit} bytes`, span: null }]);
-  }
+  const size = receiptBytes({ target, claim, obligations: unjudged }) + resultBytes(claim.inputDomain, program.members);
+  const over = size > receiptShare ? `the target would have more than ${receiptShare} bytes in the receipt`
+    : !fits(held, size, receiptLimit) ? `the targets of one run would have more than ${receiptLimit} bytes in the receipt together, of which ${
+      KEPT_BYTES} are kept for targets of at most ${SMALL_BYTES}` : undefined;
+  if (over !== undefined) return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: over, span: null }]);
 
   const folder = join(work, String(index));
   await mkdir(folder);
@@ -338,7 +370,6 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   };
 
   const model = modelParameters(ir);
-  const precondition = emitPrecondition(ir);
   const recorded = options.recorded?.[index];
   // A recorded value that no longer fits the parameters is left out.
   const usable = (input?: Input) => (input && checkWitnesses([input], check.parameters) === null ? input : undefined);
