@@ -153,10 +153,12 @@ export function id(x) {
 
 export type { Value };
 
-// What the harness also prints for an input with objects.
+// What the harness also prints for an input with objects. "other" is an operation on an object that is neither
+// a read nor a write: the harness saw something that no function of the subset does.
+export type SeenAccess = Access | (Omit<Access, "operation"> & { operation: "other" });
 export interface Effects {
   heap?: InputObject[];
-  accesses?: Access[];
+  accesses?: SeenAccess[];
   agree?: boolean;
 }
 

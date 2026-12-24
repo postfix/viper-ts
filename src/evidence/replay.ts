@@ -12,12 +12,12 @@ import { brokenClause, isDivisionByZero } from "../evaluate.ts";
 import { PADDING } from "../frontend/precheck.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import { sha256 } from "../hash.ts";
-import { canonicalInput, inputText, isTooLarge, toFile, type FileInput, type Input } from "./input.ts";
+import { canonicalInput, heapText, inputText, isTooLarge, toFile, type FileInput, type Input, type Reference } from "./input.ts";
 import { portableMessage } from "../terminal.ts";
 import type { FunctionIr } from "../lower/ir.ts";
-import type { Outcome, ReplayRequest, ReplayResult } from "./container.ts";
+import type { Effects, Outcome, ReplayRequest, ReplayResult } from "./container.ts";
 import { readCounterexample, type ModelParameter } from "./model.ts";
-import type { Replay, Value } from "./receipt.ts";
+import type { Access, Replay, Value } from "./receipt.ts";
 import { candidates, satisfiesInTurns } from "./witness.ts";
 
 type Eligibility = { exportName: string } | { reason: string };
@@ -151,7 +151,7 @@ export interface ReplayOptions extends CheckOptions {
   broken?: boolean;
 }
 
-export interface ReplayRun {
+export interface ReplayRun extends Effects {
   input: FileInput;
   returned?: Value | { type: "other" };
   threw?: { name: string; message: string };
@@ -209,11 +209,51 @@ async function inputsOf(
   return { inputs, notes: [...notes] };
 }
 
-// What one input did. `violates` is undefined when it cannot be judged.
-async function judge(fn: FunctionIr, input: Input, outcome: Outcome): Promise<string | null | undefined> {
+const MAX_HEAP_TEXT = 128 * 1024;
+
+// Whether a line can be judged by what it says about objects (design "Judging"). The harness prints a final heap,
+// accesses and whether both runs agree for an input with objects, and none of them otherwise.
+function completeEffects({ objects }: Input, { heap, accesses, agree }: Outcome): boolean {
+  if (objects.length === 0) return heap === undefined && accesses === undefined && agree === undefined;
+  if (heap === undefined || accesses === undefined || agree !== true) return false;
+  const entry = new Map(objects.map(({ id, fields }) => [id, fields]));
+  const written = new Set<string>();
+  for (const { operation, object, field } of accesses) {
+    const fields = entry.get(object);
+    if (operation === "other" || !fields || !Object.hasOwn(fields, field)) return false;
+    if (operation === "write") written.add(JSON.stringify([object, field]));
+  }
+  // The harness prints the objects in the order of the input.
+  if (heap.length !== objects.length || heapText(heap) > MAX_HEAP_TEXT) return false;
+  return heap.every(({ id, fields }, n) => {
+    const before = objects[n]!;
+    const names = Object.keys(before.fields);
+    return id === before.id && Object.keys(fields).length === names.length && names.every((name) => {
+      if (!Object.hasOwn(fields, name)) return false;
+      const [was, is] = [before.fields[name]!, fields[name]!];
+      // A field that changed without a write that was seen: the accesses are not complete.
+      return is.type === was.type && (is.value === was.value || written.has(JSON.stringify([id, name])));
+    });
+  });
+}
+
+// The first access that no effect allows. Both modes include reading. Arguments that are one object share the
+// effects on it, so a write through an alias of a writer is allowed.
+function undeclared(fn: FunctionIr, input: Input, accesses: NonNullable<Effects["accesses"]>): Access | undefined {
+  return (accesses as Access[]).find(({ operation, object, field }) => !fn.effects.some((effect) =>
+    effect.field === field && (input.arguments[effect.parameter] as Reference).ref === object &&
+    (operation === "read" || effect.mode === "write")));
+}
+
+// `violates` is null when the input broke nothing. `effect` is the access that no effect allows.
+interface Judged { violates: string | null; effect?: Access }
+
+// What one input did, or undefined when it cannot be judged.
+async function judge(fn: FunctionIr, input: Input, outcome: Outcome): Promise<Judged | undefined> {
+  if (!completeEffects(input, outcome)) return undefined;
   if ("threw" in outcome) {
     // Any other error is one that the proof does not model.
-    return isDivisionByZero(outcome.threw) ? "division-by-zero" : undefined;
+    return isDivisionByZero(outcome.threw) ? { violates: "division-by-zero" } : undefined;
   }
   const { returned } = outcome;
   // Design "Limits": a longer value is not written into the receipt.
@@ -222,9 +262,10 @@ async function judge(fn: FunctionIr, input: Input, outcome: Outcome): Promise<st
   for (const clause of fn.ensures) {
     await setImmediate();
     const broken = brokenClause([clause], input, returned as Value, outcome.heap ?? []);
-    if (broken !== null) return broken;
+    if (broken !== null) return { violates: broken };
   }
-  return null;
+  const effect = undeclared(fn, input, outcome.accesses ?? []);
+  return effect ? { violates: "undeclared-access", effect } : { violates: null };
 }
 
 export async function replayTarget(options: ReplayOptions): Promise<ReplayReport> {
@@ -262,24 +303,31 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
 
   let unjudged = 0;
   const runs: ReplayRun[] = [];
+  let first: { run: ReplayRun; effect?: Access } | undefined;
   for (const [i, input] of inputs.entries()) {
     await setImmediate();
     const outcome = ran.outcomes[i];
-    const violates = outcome ? await judge(fn, input, outcome) : undefined;
-    if (violates === undefined) unjudged += 1;
-    runs.push({ input: toFile(input), ...(outcome ?? { noResult: true }), violates: violates ?? null });
+    const judged = outcome ? await judge(fn, input, outcome) : undefined;
+    if (judged === undefined) unjudged += 1;
+    const one: ReplayRun = { input: toFile(input), ...(outcome ?? { noResult: true }), violates: judged?.violates ?? null };
+    runs.push(one);
+    if (one.violates !== null) first ??= { run: one, effect: judged!.effect };
   }
   const record = { schemaVersion: 2 as const, executionIdentity: ran.identity, runs };
 
   // A violation in a complete result counts, whatever happened to the other inputs.
-  const first = runs.find(({ violates }) => violates !== null);
   if (first) {
+    const { run: { input, returned, threw, heap, accesses, violates }, effect } = first;
     const replay: Replay = {
       status: "violation_found",
-      witness: first.input,
-      // Only a value of the result type or a division by zero is judged as a violation.
-      concreteOutcome: first.threw ? { threw: first.threw } : { returned: first.returned as Value },
-      clauseId: first.threw ? null : first.violates,
+      witness: input,
+      // Only a value of the result type or a division by zero is judged as a violation. A result of a target with
+      // records comes with its final heap and accesses, which are complete then.
+      concreteOutcome: threw ? { threw }
+        : { returned: returned as Value, ...(heap && { heap, accesses: accesses as Access[] }) },
+      // A division and an undeclared access break no clause.
+      clauseId: threw || effect ? null : violates,
+      ...(effect && { effect }),
       executionIdentity: ran.identity,
     };
     return noted({ replay, record });
