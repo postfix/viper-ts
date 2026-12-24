@@ -85,7 +85,7 @@ Records as results, records in fields and arrays are left out because the spec d
 | D12 | An input is a list of arguments and a table of objects. Files keep the plain list for targets without a record parameter. | §4.3 and §8.1. Old witness files and receipts stay valid. |
 | D13 | Receipt version 2 and every other `schemaVersion` stay. The profile of new runs is `m3`; `m1` and `m2` can still be read. | No field changes its meaning, as in M2. Nothing has been released. |
 | D14 | `readonly` is not a promise that a field stays the same. | TypeScript lets a `readonly` view and a changeable view refer to one object. |
-| D15 | No limit is set by the time of a proof: everything within "Limits of one target" is tried, and a slow proof ends as `INCONCLUSIVE`. The limits there bound only memory and the size of the evidence, so that a run has a receipt, far above the sizes that are proved. Two sizes have no limit of their own yet and can still leave a run without a receipt: the replay records of a run together, and long names in the messages of refused targets. | A limit at a proof's size would refuse functions that are proved; no limit let a small project end `verify` with no receipt for any target (R-SEC-01). `doc/support.md` names the sizes that worked. |
+| D15 | No limit is set by the time of a proof: everything within "Limits of one target" is tried, and a slow proof ends as `INCONCLUSIVE`. The limits there bound only memory and the size of the evidence, far above the sizes that are proved, so that a run has a receipt. "What a run writes and keeps" names the cases in which it has none. | A limit at a proof's size would refuse functions that are proved; no limit let a small project end `verify` with no receipt for any target (R-SEC-01). `doc/support.md` names the sizes that worked. |
 | D16 | Interfaces with `extends`, and types with an index signature beside fields, are refused in M3. | The first needs the fields of every base type, the second allows dynamic names (§2.1). Both can be added later without changing a proof. |
 | D17 | A field name is one IR node and never a variable. | The M1 scan asks the compiler for the symbol of every identifier. For `{ value }` that symbol is the property, not the variable. See "Shorthand". |
 
@@ -471,7 +471,7 @@ Objects that the function creates are not in the input, so they are never noted.
 
 `checkTargets` in `bundle.ts` compares `claim.effects` with `contracts.json`, as it does for the clauses.
 
-**Sizes of a receipt.** A receipt can come from another person, be 64 MiB long, and is checked without a turn of the event loop, so Ctrl-C does not stop the check. It works between the parts of reading a file, which are `JSON.parse`, the search for duplicate keys, which also gives a turn after each 100,000 keys, and the check. Reading a 40 MiB receipt with an `absent` of 3.5 million keys, which the schema refuses for their number, took about 6 seconds in one trial, 2.5 of them in `JSON.parse`. Each check of `validateReceipt` therefore takes time about linear in the receipt: it makes a set or a map of one list before it walks another one, and `checkInput` refuses an object with fewer fields than its parameter declares before it walks them. A record of `inputDomain` also has each field name once, and `inputDomain` has at most 256 record parameters with at most 4,096 fields together. As a second barrier the schema limits these lists. No limit is below what `verify` can write:
+**Sizes of a receipt.** A receipt can come from another person, be 160 MiB long, and is checked without a turn of the event loop, so Ctrl-C does not stop the check. It works between the parts of reading a file, which are `JSON.parse`, the search for duplicate keys, which also gives a turn after each 100,000 keys, and the check. Reading a 40 MiB receipt with an `absent` of 3.5 million keys, which the schema refuses for their number, took about 6 seconds in one trial, 2.5 of them in `JSON.parse`. Each check of `validateReceipt` therefore takes time about linear in the receipt: it makes a set or a map of one list before it walks another one, and `checkInput` refuses an object with fewer fields than its parameter declares before it walks them. A record of `inputDomain` also has each field name once, and `inputDomain` has at most 256 record parameters with at most 4,096 fields together. As a second barrier the schema limits these lists. No limit is below what `verify` can write:
 
 | List | `maxItems` | Derived from |
 |---|---|---|
@@ -574,20 +574,56 @@ Parameters, fields, effects and accesses multiply each other in the checks, the 
 | Text of the Viper program of one target | 64 MiB, the limit of one file of a bundle, which holds it. The runner has no limit of its own. | Before each part is added to the text |
 | Text of the Viper programs of one run | 256 MiB, half of all files of a bundle. They stay in memory until the bundle is written. | Before a program is kept |
 | Bytes of one target in `receipt.json`, as estimated before its proof | 16 MiB | Before the first proof of the target |
-| Bytes of all targets in `receipt.json` | 48 MiB together, of which the last 8 MiB are for targets of at most 1 MiB; the file may have 64 MiB | Before the first proof of a target |
+| Bytes of all targets in `receipt.json`, without the long values of their results | 80 MiB together, of which the last 8 MiB are for targets of at most 1 MiB; the file may have 160 MiB | Before the first proof of a target |
 | Clauses (`requires` and `ensures`) | 1,000 for a target, 10,000 for a run, the targets with the fewest taken first | Before any clause is parsed |
 
 The arithmetic:
 
 *   The receipt and the assumptions have one entry for each field of each record parameter, with both names. At most 4,096 entries and 262,144 units of names make several MiB for one target: one that reads a record of 4,096 fields has 4.9 MiB. The bound on effects and modeled fields alone would allow 256 × 4,096 entries of up to 1,000 units each.
-*   100 such targets would not fit `receipt.json`, and a run without a receipt loses every result. So before the first proof of a target, `verify` estimates what the target adds: the bytes of its claim and of its obligations, each at its longest, and an upper bound of the rest, which is the members that run, two witnesses, and the heap, accesses and returned value of a replay, all of the shape that `inputDomain` gives. A target over 16 MiB ends, and so does one that does not fit what the finished targets have left of 48 MiB. A target that ends keeps nothing of its program or obligations.
-*   16 MiB: a target of the largest sizes that are proved has less than 1 MiB. A function of 262,144 units can have 40,000 obligations, which are about 30 MiB, far above the sizes that are proved. 48 MiB leaves 16 MiB of the file for what the run has beside its targets; a project with a very long list of source files can still exceed them.
+*   100 such targets would not fit `receipt.json`, and a run without a receipt loses every result. So before the first proof of a target, `verify` estimates what the target adds: the bytes of its claim and of its obligations, each at its longest, and an upper bound of the rest, which is the members that run, two witnesses, and the heap, accesses and returned value of a replay, all of the shape that `inputDomain` and the return type give. A target over 16 MiB ends, and so does one that does not fit what the targets before it have left of 80 MiB. A target that ends keeps nothing of its program or obligations.
+*   What decides about a target depends only on the input: project, contracts and options. The targets before it count with their estimates and not with what their proofs and replays gave, which can differ in `reproduce`. The 80 MiB leave out the long `bigint` values of the results, at most 512 KiB for a target: counted for each target, about 85 small targets would fill a limit that 100 of them pass. For each target that is still to come, 64 KiB are kept, because it can end with its diagnostics alone.
+*   16 MiB: a target of the largest sizes that are proved has less than 1 MiB. A function of 262,144 units can have 40,000 obligations, which are about 30 MiB, far above the sizes that are proved. 80 MiB for the targets and 50 MiB for the long values of 100 targets leave 30 MiB of the 160 for what the run has beside its targets.
 *   The last 8 MiB of the 48 are for targets of at most 1 MiB, and the same holds for the 256 MiB of programs. So large targets that stand before a small one cannot take its place: a small target is lost only when the targets before it have more than 40 MiB and the small ones among them filled the rest.
 *   Each clause is parsed as a file of its own. 50,000 clauses took 26 seconds and 0.9 GB, and 250,000 ended without a receipt at 2.9 GB. A contract of one function has a few clauses.
-*   `replay.json` is written without spaces when it would be longer than 64 MiB with them, so that what a container prints for one target does not end the run. `contracts.json` and `witnesses.json` have 1 MiB at most, and `links.json` depends on the project only.
+*   `replay.json` is written without spaces. `contracts.json` and `witnesses.json` have 1 MiB at most, and `links.json` depends on the project only.
 *   One field list is kept for each record type and not one for each parameter, and each record type is looked at once. The work of the checks then grows with the declarations, not with their number times that of the fields.
 *   The check of an access names every record parameter and every root of its field, at most 256 of each. A function of 262,144 units can hold about 40,000 accesses, so the text can still reach gigabytes, which is why the program is counted while it is written.
 *   The permissions of one field are at most 256 lines of at most 256 comparisons.
+
+## What a run writes and keeps
+
+Every part of the bundle and of the output of `verify`, with who decides how long it is. The programs, logs and results of a run are also what it keeps in memory.
+
+| What | Who controls its size | Bound for one target | Bound for one run | Test (`tests/unit/`) |
+|---|---|---|---|---|
+| `receipt.json`, `targets[].target` | `contracts.json` | The contract file | 1 MiB | `contracts.test.ts` |
+| `targets[].diagnostics` | Names in the project, the contract, the tools | 101 entries, 40 KiB, 500 units each | 4 MiB | `verify.test.ts`: a very long name; the diagnostics of one target have a limit |
+| `targets[].claim`, `obligations` | Source and contract | 16 MiB with the rest of the target | 80 MiB for all targets | `verify.test.ts`: too long a receipt; a target over its share |
+| `targets[].backend` | Members of the program; the runner, which is a trusted tool | In the 16 MiB | In the 80 MiB | `verify.test.ts`: a result does not fit |
+| `nonVacuity.witness`, `replay.witness`, `replay.concreteOutcome` | Contract, witness file, proofs, function | 512 KiB | 50 MiB beside the 80 | `verify.test.ts`: a returned value counts; `bundle.test.ts`: a receipt over 64 MiB |
+| `targets[].nonVacuity` and `replay`, the other fields, and `absent` | Fixed texts | In the 16 MiB | In the 80 MiB | `receipt.test.ts` |
+| `diagnostics` of the run | The compiler, paths of the project | | 303 entries, 1 MiB | `verify.test.ts`: the diagnostics of one target have a limit |
+| `inputs.dependencyDigests`, `artifacts` | The number and names of the source files | 9 files | 100,000 files, paths of 4,096 bytes; `receipt.json` 160 MiB | `bundle.test.ts`: paths |
+| `inputs`, `options`, `toolchain`, `confinement`, the run's `absent` | Host and lock file | | Some KiB | `receipt.test.ts` |
+| Output on standard output | Contract file, and the diagnostics of the run | | 100 targets and the run's diagnostics | `verify.test.ts`: a very long name |
+| `contracts.json`, `witnesses.json` | The user | | 1 MiB each | `verify.test.ts`: a contract file that breaks its size |
+| `source/`, `links.json` | The project | | 64 MiB of source; `links.json` 64 MiB | `snapshot.test.ts`, `bundle.test.ts` |
+| `toolchain.json` | Lock file | | Some KiB | `verify.test.ts` |
+| `program.vpr`, `precondition.vpr` | Source and contract | 64 MiB | 256 MiB together | `verify.test.ts`: the programs of one run |
+| `obligations.json` | Source and contract | Less than the target in the receipt | Less than 80 MiB | `verify.test.ts`: a target over its share |
+| `log.txt`, `precondition-log.txt` | The runner's output | 16 MiB each | 64 KiB each when the total is over | `verify.test.ts`: a long log |
+| `runner-result.json`, `precondition-result.json` | The errors and counterexamples of a proof | 64 MiB each | One error when the proof failed and the total is over | `verify.test.ts`: a long result |
+| `replay.json` | The inputs (8 MiB of text) and what the function printed (16 MiB) | 64 MiB | The run of a violation, or none, when the total is over | `verify.test.ts`, `reproduce.test.ts`: a replay record |
+| All files | | | 512 MiB | `bundle.test.ts`: a total over the limit |
+
+When the files together would be over 512 MiB, `src/evidence/fit.ts` makes them smaller in the order of the last column but one: replay records, then logs, then results. It changes no status or reason, and a line of each changed target says what was left out. A replay without a violation whose runs are left out is `failed`. `reproduce` compares such a line with nothing, and takes the replay as one that did not finish.
+
+A run has no receipt only in these cases:
+
+*   The list of the source files or of the links does not fit: more than the limits of the paths of a bundle, `links.json` over 64 MiB, or `receipt.json` over 160 MiB, which needs more than 30 MiB beside the targets. `EVIDENCE_WRITE_FAILED`.
+*   The files are over 512 MiB also after all that can be left out: programs of 256 MiB, 64 MiB of source, a full receipt and the runs of many violations with values of 128 KiB together. `EVIDENCE_WRITE_FAILED`.
+*   The bundle cannot be written: `--out` exists, the disk is full, or the run is interrupted.
+*   `verify` is ended for want of memory, for example by a source file of many megabytes (`doc/support.md`).
 
 ## Known limits
 
@@ -631,6 +667,7 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 | `src/analysis.ts` | Modify | 1, then 4 | Unit 1: "Signatures". Unit 4: passes effects, fields and names on. Profile, `effects`, `inputDomain`, the accesses of the body. |
 | `src/decision.ts` | Modify | 4 | `EFFECT_VIOLATED`. A rejected `permission_return` makes replay due, like a rejected `frame`. |
 | `src/reproduce.ts` | Modify | 1 | "Signatures". |
+| `src/evidence/fit.ts` | Create | 4 | What is left out of the saved files when all of them are over the limit of a bundle. |
 | `src/evidence/bundle.ts`, `src/reproduce.ts` | Modify | 4 | The comparison of effects and of an undeclared access, and the checks of the recorded `replay.json`. |
 | `src/toolchain.ts`, `schemas/command-output.schema.json` | Modify | 4 | Profile `m3`. |
 | `schemas/corpus.schema.json` | Modify | 5 | The category `heap`. |
