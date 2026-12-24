@@ -227,9 +227,9 @@ In the byte limits of replay inputs, a number counts as 16 characters plus 100.
 
 ### Receipt and `reproduce`
 
-`claim.profile` is `m2`, and `check-env` prints `"profile": "m2"`. `inputDomain` can have the type `number`. The four assumption IDs stay.
+`claim.profile` is `m2`, and `check-env` prints `"profile": "m2"`. `inputDomain` can have the type `number`. M2 adds no assumption of the verifier: its four IDs stay.
 
-`receipt.schema.json` accepts `m1` and `m2` for `claim.profile`. A bundle of M1 therefore passes the checks before a proof. Its Viper-TS version and `semanticsDigest` differ, so `reproduce` gives a `toolchain` difference, `undecided` and exit code 2, not `bundle` and `mismatch`. To repeat such a proof, use the version that made it. `command-output.schema.json` accepts only `m2`, because no saved output is read with it.
+`receipt.schema.json` accepts `m1` and `m2` for `claim.profile`. A bundle of M1 has receipt schema version 1, so `reproduce` answers `UNSUPPORTED` / `UNSUPPORTED_RECEIPT_VERSION` with exit code 2 (see "`reproduce`" in [viper-ts-design.md](viper-ts-design.md)). To repeat such a proof, use the version that made it. `command-output.schema.json` accepts only `m2`, because no saved output is read with it.
 
 `package.json` and `package-lock.json` get the version 0.2.0.
 
