@@ -13,7 +13,7 @@ import type { ValueType } from '../values.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import type { ProjectTarget } from './project.ts';
 import {
-  followType, modeledFields, recordOf, sameRecordType, type Field, type Known, type ReadTypes, type RecordType,
+  followType, modeledFields, recordOf, sameRecordType, type Field, type Known, type Member, type ReadTypes, type RecordType,
 } from './records.ts';
 
 export type { Field, ValueType };
@@ -58,6 +58,8 @@ export function listed<T>(all: T[], last: (more: number) => T): T[] {
 }
 // Design limit "Length of a bigint literal", in UTF-16 units of the source text.
 const MAX_LITERAL_LENGTH = 10_000;
+// Design "Record types": the schemas of a receipt and of an input hold no longer name of a field.
+const MAX_FIELD_NAME = 1000;
 
 const OPERATORS = new Map<SyntaxKind, string>([
   [SyntaxKind.ExclamationToken, '!'], [SyntaxKind.MinusToken, '-'], [SyntaxKind.PlusToken, '+'],
@@ -251,6 +253,14 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
   return undefined;
 }
 
+// Rejects a field that its record type does not declare with a value type.
+function noPlainValue(walk: Walk, node: Node, type: RecordType, text: string, member: Member['kind'] | undefined): void {
+  walk.reported.set(type, (walk.reported.get(type) ?? new Set()).add(text));
+  walk.rejectType(node, !member ? `the type of the record has no field ${text}`
+    : member === 'other' ? `the field ${text} is not a bigint, boolean or number`
+    : member === 'method' ? `${text} is a method` : `the field ${text} is optional`);
+}
+
 // The type of the field in an accepted `a.f` of a function body.
 function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): ValueType | undefined {
   const object = resolve(walk, objectName(node), scope)?.type;
@@ -263,10 +273,7 @@ function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): Valu
   walk.modeled.add(text);
   const member = object.members.get(text);
   if (member?.kind === 'value') return member.type;
-  walk.reported.set(object, (walk.reported.get(object) ?? new Set()).add(text));
-  walk.rejectType(node.name, !member ? `the type of the record has no field ${text}`
-    : member.kind === 'other' ? `the field ${text} is not a bigint, boolean or number`
-    : member.kind === 'method' ? `${text} is a method` : `the field ${text} is optional`);
+  noPlainValue(walk, node.name, object, text, member?.kind);
   return undefined;
 }
 
@@ -348,6 +355,8 @@ function checkLiteral(
     const declared = of.members.get(text);
     if (!declared) walk.rejectType(value, `the type of the variable has no field ${text}`);
     else if (declared.kind === 'value') mismatch(walk, value, type, declared.type);
+    // Otherwise the field would be in the literal and not among the fields of the record.
+    else noPlainValue(walk, value, of, text, declared.kind);
   }
   return complete && members.size > 0 ? { declaration: node, members } : undefined;
 }
@@ -617,6 +626,12 @@ export async function checkFunction(
   }
   const { fields, conflicts } = modeledFields(walk.modeled, walk.declared, walk.reported);
   for (const { at, message } of conflicts) walk.rejectType(at, message);
+  for (const { name } of fields) {
+    if (name.length <= MAX_FIELD_NAME) continue;
+    // At the first record type that declares it: a name that only an effect has stands in no other part.
+    const { at } = walk.declared.find(({ type }) => type.members.get(name)?.kind === 'value')!;
+    walk.reject(at, `a field name longer than ${MAX_FIELD_NAME} UTF-16 units`);
+  }
 
   const sorted = found.sort((a, b) => a.check - b.check || (a.range?.start ?? 0) - (b.range?.start ?? 0))
     .map(({ reasonCode, message, range }) => ({ reasonCode, message, range }));

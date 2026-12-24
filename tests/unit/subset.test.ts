@@ -694,7 +694,7 @@ const RECORD_REFUSALS: Record<string, [body: string, reasonCode: string, span: s
   'numeric name': ['const c = { 1: 1n }; return 0n;', 'UNSUPPORTED_SYNTAX', '1: 1n'],
   'the same name twice': ['const c = { value: 1n, value: 2n }; return 0n;', 'UNSUPPORTED_SYNTAX', 'value: 2n'],
   'the same name twice, one escaped': ['const c = { value: 1n, v\\u0061lue: 2n }; return 0n;', 'UNSUPPORTED_SYNTAX', 'v\\u0061lue: 2n'],
-  '__proto__': ['const c = { __proto__: a, value: 1n }; return 0n;', 'UNSUPPORTED_SYNTAX', '__proto__: a'],
+  'a literal field __proto__': ['const c = { __proto__: a, value: 1n }; return 0n;', 'UNSUPPORTED_SYNTAX', '__proto__: a'],
   'quoted __proto__': ['const c = { "__proto__": a, value: 1n }; return 0n;', 'UNSUPPORTED_SYNTAX', '"__proto__": a'],
   'shorthand __proto__': ['const __proto__ = 1n; const c = { __proto__ }; return 0n;', 'UNSUPPORTED_SYNTAX', '__proto__'],
   'computed __proto__': ['const c = { ["__proto__"]: 1n }; return 0n;', 'UNSUPPORTED_SYNTAX', '["__proto__"]: 1n'],
@@ -754,13 +754,32 @@ test('two record types of a target that disagree about a modeled field are refus
   assert.equal(source.slice(found.rejections[0]!.range!.start, found.rejections[0]!.range!.end), '{ value: true }');
 });
 
+test('a literal field that its written type does not declare as a plain value is refused once', LIMIT, async () => {
+  const local = (type: string, literal: string, result = 'return c.w;') =>
+    `export function f(): bigint { const c: ${type} = ${literal}; ${result} }`;
+  for (const source of [
+    local('{ v: 1n }', '{ v: 1n }', 'return 2n;'),
+    local('{ v?: bigint; w: bigint }', '{ v: 1n, w: 2n }'),
+    local('{ v: bigint | boolean; w: bigint }', '{ v: 1n, w: 2n }'),
+    'export function f(a: { v: true; w: bigint }): bigint { a = { v: true, w: 2n }; return a.w; }',
+    // Another record type has the field as a value: still one rejection.
+    'export function f(b: { v: bigint }): bigint { const c: { v: 1n } = { v: 1n }; return b.v; }',
+  ]) {
+    const found = await rejected(source, 'UNSUPPORTED_TYPE');
+    assert.equal(found.rejections.length, 1, source);
+    const { start, end } = found.rejections[0]!.range!;
+    assert.equal(source.slice(start, end), /v: (1n|true)(?=,| \};)/.exec(source.slice(source.indexOf('= {')))![1], source);
+  }
+});
+
 test('the two sides of ? : need the same record type', LIMIT, async () => {
   const two = (b: string, body = 'const c = p ? a : b; return 0n;') =>
     `type A = { value: bigint; name: string }; export function f(a: A, b: ${b}, p: boolean): bigint { ${body} }`;
   await accepted(two('A'));
   await accepted(two('{ name: string; value: bigint }'));
   await accepted(two('{ readonly value: bigint; name: string }'));
-  for (const other of ['{ value: bigint }', '{ value: number; name: string }', '{ value: bigint; name: boolean }']) {
+  for (const other of ['{ value: bigint }', '{ value: number; name: string }', '{ value: bigint; name: boolean }',
+    '{ value: bigint; name: string; more: string }']) {
     const source = two(other);
     const found = await rejected(source, 'UNSUPPORTED_TYPE');
     assert.equal(source.slice(found.rejections[0]!.range!.start, found.rejections[0]!.range!.end), 'p ? a : b', other);

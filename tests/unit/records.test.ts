@@ -1,6 +1,7 @@
 // The record types that a parameter or a variable can have (M3 design "Record types").
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { ruleFor } from '../../src/lower/lower.ts';
 import { checkSource } from './helpers/check.ts';
 
 const LIMIT = { timeout: 600_000 };
@@ -68,7 +69,7 @@ const REFUSED: Record<string, [source: string, message: RegExp]> = {
   'quoted name': [reading("interface Cell { value: bigint; 'more': bigint }"), /quoted, numeric or computed/],
   'numeric name': [reading('interface Cell { value: bigint; 1: bigint }'), /quoted, numeric or computed/],
   'computed name': [reading("interface Cell { value: bigint; ['more']: bigint }"), /quoted, numeric or computed/],
-  '__proto__': [reading('interface Cell { value: bigint; __proto__: bigint }'), /__proto__/],
+  'a member named __proto__': [reading('interface Cell { value: bigint; __proto__: bigint }'), /__proto__/],
   '101 aliases': [reading(Array.from({ length: 100 }, (_, i) => `type A${i} = A${i + 1};`).join(' ') + ' type A100 = { value: bigint };', 'A0'), /record type/],
 };
 for (const [name, [source, message]] of Object.entries(REFUSED)) {
@@ -125,4 +126,45 @@ test('an effect makes a field modeled, when its root declares it with a value ty
   const found = await checkSource(source, effects);
   assert.deepEqual(found.rejections, []);
   assert.deepEqual(found.fields, [{ name: 'value', type: 'bigint' }]);
+});
+
+test('an effect on a field that its root does not declare as a value models nothing', LIMIT, async () => {
+  const source = 'export function f(a: { value: string; n: bigint }, b: { value: bigint }): bigint { return a.n; }';
+  const found = await checkSource(source, [{ root: 'a', field: 'value' }]);
+  assert.deepEqual(found.rejections, []);
+  assert.deepEqual(found.fields, [{ name: 'n', type: 'bigint' }]);
+});
+
+test('the written type of a local counts among the record types that must agree', LIMIT, async () => {
+  const source = 'export function f(a: { value: bigint }): bigint { const c: { value: number } = { value: 1 }; return a.value; }';
+  const found = await checkSource(source);
+  assert.equal(found.reasonCode, 'UNSUPPORTED_TYPE');
+  assert.equal(found.rejections.length, 1);
+  const { start, end } = found.rejections[0]!.range!;
+  assert.equal(source.slice(start, end), '{ value: number }');
+});
+
+test('a used field name has at most 1,000 UTF-16 units', LIMIT, async () => {
+  const read = (name: string) => `export function f(a: { ${name}: bigint }): bigint { return a.${name}; }`;
+  const unused = (name: string) => `export function f(a: { ${name}: bigint }): bigint { return 0n; }`;
+  assert.deepEqual((await checkSource(read('n'.repeat(1000)))).rejections, []);
+  assert.deepEqual((await checkSource(unused('n'.repeat(1001)))).rejections, []);
+  const long = 'n'.repeat(1001);
+  // Read in the body, and named by an effect only. A character outside the first plane counts twice.
+  const wide = '\u{20000}'.repeat(501);
+  for (const [source, effects] of [[read(long), []], [unused(long), [{ root: 'a', field: long }]], [read(wide), []]] as const) {
+    const found = await checkSource(source, [...effects]);
+    assert.equal(found.reasonCode, 'UNSUPPORTED_SYNTAX');
+    assert.equal(found.rejections.length, 1);
+    assert.match(found.rejections[0]!.message, /longer than 1000 UTF-16 units/);
+    const { start, end } = found.rejections[0]!.range!;
+    assert.equal(source.slice(start, end), /\(a: (.*)\): bigint \{/.exec(source)![1]);
+  }
+});
+
+test('the result type alone does not select the rule of a field read', () => {
+  assert.equal(ruleFor(null, ['record']), undefined);
+  for (const type of ['bigint', 'boolean', 'number'] as const) {
+    assert.equal(ruleFor(null, ['record'], type)?.rule.id, 'read-field');
+  }
 });
