@@ -979,7 +979,7 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | `.github/install-tools.sh` | Create | Installs the proof tools and the built runner JAR for CI, and writes the host configuration. |
 | `.github/workflows/ci.yml` | Create | On Linux x64: downloads the pinned tools and runs the test scripts. Each script is added in the step that creates its first test, because a pattern that matches no file runs no test and still passes. A second job builds the runner from source, runs `sbt test` with the pinned Z3, named by `Z3_EXE` (the tests that need Z3 fail without it), and, while no JAR is published, runs the tests that need the JAR with the one that it built. Checkouts with submodules fetch the full history: Git cannot fetch an older SHA-1 submodule commit by name into this SHA-256 repository. |
 | `.github/workflows/runner-release.yml` | Create | Builds, attests and publishes the runner JAR from a tag, as described under "Runner JAR". |
-| `NOTICE` | Create | Lists adapted Gobra files, their source commit and the MPL-2.0 license. |
+| `NOTICE` | Create | Lists adapted Gobra files, their source commit and the MPL-2.0 license. The runner JAR contains this file, so a change to it changes the hash that `toolchain.lock.json` pins. The notice for the Test262 cases is therefore in `README.md`. |
 
 #### JVM runner (M0)
 

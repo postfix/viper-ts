@@ -142,3 +142,5 @@ An item is checked when it is implemented and qualified. None is yet. M1 impleme
 - [ECMAScript specification](https://tc39.es/ecma262/2026/) and [Test262](https://github.com/tc39/test262) — language semantics and conformance cases.
 
 Viper-TS is a proposed independent frontend, not an official Viper or TypeScript project.
+
+The files `corpus/cases/t262-*/src.ts` and their contracts are adapted from [Test262](https://github.com/tc39/test262), commit `3bdf15a6e251c469fea90cc613486b84272785a7`. They stay under the BSD license of Test262 ([corpus/test262-LICENSE](corpus/test262-LICENSE)), and each `src.ts` keeps the copyright notices of the files that it comes from. [corpus/test262.json](corpus/test262.json) lists those files.
