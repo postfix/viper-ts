@@ -60,7 +60,7 @@ The main risk is in the translator. If it represents JavaScript incorrectly, the
 
 *   **Does the TypeScript 7.1 API cover real projects?** Answered in M0: yes, for version 7.1.2. `tests/backend/typescript-api.test.ts` covers symbols, types, packages, path mappings, project references, a byte order mark, Windows line endings and the JavaScript output. Two results changed this design: options that are not written are not reported, and errors in a referenced project appear only when that project is opened. The [release announcement](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/) does not say whether the API is stable, so a new compiler version must pass this test first.
 *   **Do the Gobra candidates pass our tests?** Answered in M0: [doc/gobra-audit.md](gobra-audit.md) records for a pinned Gobra commit what is reused and what is rejected, and which tests cover the reused parts. The error dispatch is rejected. The shared-array code was read and is not decided; M6 needs its own design.
-*   **Do the pinned tool versions pass all M0 checks together?** The versions are listed under "Fixed choices", with the rule for replacing one that does not work. The early trials used a prebuilt JAR that contains the same Silicon commit. CI and `doc/toolchain.md` now build Silicon from the pinned source. M2 built the `number` mapping: its rules are compared with Node in `number-prelude.test.ts` and `number-values.test.ts`, and `number` is enabled. They are not qualified.
+*   **Do the pinned tool versions pass all M0 checks together?** The versions are listed under "Fixed choices", with the rule for replacing one that does not work. The early trials used a prebuilt JAR that contains the same Silicon commit. CI and `doc/toolchain.md` now build Silicon from the pinned source. M2 built the `number` mapping: its rules are compared with Node in `number-prelude.test.ts` and `number-values.test.ts`. The gate `scalar.number` decides whether `number` is enabled, see "Capability gates and qualification".
 *   **Are the notices for adapted Gobra code complete?** The repository uses the MIT license, and adapted files keep MPL-2.0. The owner reviews the notices before the first public release.
 
 ## Critical User Journeys (CUJs)
@@ -131,7 +131,7 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 | §8: `INCONCLUSIVE` when the solver answers "unknown" | `NOT_PROVED`. Silicon's result does not separate this case from a false assertion. |
 | §8: receipt field names, `witnessDigest`, obligation state `UNSUPPORTED` and field `diagnostic` | Other names, or missing. See "Receipt". |
 | §9: `check-env` reports the confinement mode | Only whether replay can run. |
-| §11: independent review of the source claim and witness of each case | No case of the corpus has a review record, so no rule is qualified and all three capability gates are closed. |
+| §11: independent review of the source claim and witness of each case | 148 of the 157 cases have a review record. Each of the three capabilities has a rule that one of the other 9 uses, so all three capability gates are closed. |
 | §11: at least 5 independently sourced real-world functions in the pilot corpus | None. |
 | §12: machine-readable traceability | Only rules are linked, to their cases, tests and Test262 files, in `semantics/qualification.json`. Requirements are not. |
 
@@ -281,16 +281,27 @@ A backend pass is not enough to enable a rule (spec §2 and §11). `semantics/ru
 
 *   the evidence for (a) to (e) of §11: the true cases, the false cases, the tests that compare with Node, the tests in which a wrong translation could pass, and the rejected neighbor;
 *   the Test262 folders that are about the rule, and their files that a case of the rule uses;
-*   the digest of the definition that the evidence is about;
+*   the digest of the present definition of the rule;
 *   `qualified`, and in `missing` what it lacks.
 
 It also holds what the evidence was obtained with: the commit, the tool versions and hashes, the test runs and the corpus totals with their counts.
 
 A function is read only when every capability that it needs is open: that of each type of its parameters and result, and that of each rule that it or a clause uses. Otherwise its target is `UNSUPPORTED`, with `UNSUPPORTED_TYPE` when a type needs the closed capability and `UNSUPPORTED_SYNTAX` when only a rule does, and the message names the capability. No option, environment variable or project file opens a gate. A test opens one through an internal parameter of `verify` and `reproduce`, or in its own copy of the program, as the corpus harness does: the cases are part of what qualifies a rule.
 
-A rule is qualified when every corpus case that uses it has a review record, every Test262 folder about it has been looked at, and the five required runs are recorded without a failure. `tests/unit/qualification.test.ts` computes this, and fails when the file says otherwise, when a digest does not fit the present definition, when a linked test or case does not exist, when a pinned tool differs from the recorded one, or when a gate is open with a rule that is not qualified. `node tests/qualify.ts` writes the rule entries. A gate is then opened by hand.
+A rule is qualified when all of this holds:
 
-The digest covers the definition of a rule, not the code of the translator: a change to `src/` leaves a gate as it is, and the tests and the corpus have to catch it.
+*   Every corpus case that uses it has a review record. A record holds the role of the reviewer, the claim, the witness and a SHA-256 of what was reviewed: the files of the case folder and `mark`, `allowed`, `group`, `rules`, `expected`, `args` and `compilerVersion` of the manifest. A record with another hash counts as none. `node tests/review.ts <reviews.json>` writes the records.
+*   Every Test262 folder about it has been looked at.
+*   The five required runs are recorded, and they tested the present content. `tests/record.ts` runs them on a clean commit and alone writes `evidence`. It records a hash of `.github/`, `corpus/` without the review records, `runner/`, `schemas/`, `semantics/` without `qualification.json`, `src/`, `tests/`, `package.json`, `package-lock.json`, `toolchain.lock.json` and the `tsconfig` files. The review records have their own hashes, so a new record needs no new runs. The hash of the runner JAR is recorded with the tools.
+*   Each test run has tests, its counts add up, nothing failed, and only the three replay tests that need a certain container engine or system setting may be skipped. The counts come from the reporter `tests/reporter.ts`.
+*   The corpus totals by mark, status and origin are those that the manifest expects. A case with `allowed` may have any status of its set.
+*   Each linked test passed in these runs, and none of the tests behind its link was skipped.
+
+`tests/unit/qualification.test.ts` computes this, and fails when the file says otherwise, when a digest does not fit the present definition, when a linked test or case does not exist, when a pinned tool differs from the recorded one, when a gate is open with a rule that is not qualified, or when a gate is open and any case has no review record. `node tests/qualify.ts` writes the rule entries again, and does not change `evidence`. A gate is then opened by hand.
+
+The `commit` of the evidence is the one that the runs started from. `semantics/qualification.json` changes after it, because it cannot name its own commit.
+
+The digest of a rule covers its definition, not the code of the translator. A change to `src/` or to a test leaves a rule unqualified until the runs are recorded again. The program itself reads only the gates, so the test is what refuses a gate that stays open after such a change.
 
 ### Milestones
 
@@ -1057,7 +1068,7 @@ A project whose `tsconfig.json` names its own folders by absolute paths can be v
 | `tests/unit/reproduce.test.ts` | Create (M1) | `reproduce` and its comparison with stand-in tools. |
 | `tests/unit/cli.test.ts` | Create (M0) | M0: `check-env` and invalid command lines as a program: output, exit codes, an unexpected error, and SIGTERM during a check. M1 adds: Bad arguments, an unreadable contract file, an empty `targets` list, `--timeout-ms` outside its range, an existing `--out` directory, a source file that changes after the first target has finished (with a stand-in runner), printed output and exit codes. SIGTERM to a script that runs `verify` with a hanging stand-in compiler gives exit code 143 and leaves no process or temporary folder. |
 | `tests/unit/subset.test.ts` | Create (M1) | One rejected example for each construct and check listed under "Scope", and accepted examples: one for each supported construct, one for a narrowed variable, and one for `const a = 1n, b = a;`. Includes 201 nested levels, a function without a body, `var`, `using`, unary `+`, a variable used before its declaration (also `const x = x` in an inner block), assignment to a `const`, and the rejected neighbors under "Rule coverage". |
-| `tests/unit/qualification.test.ts` | Create (M2) | Compares `semantics/qualification.json` with the rules, the corpus, the tests and the lock file, and refuses an open gate with a rule that is not qualified. `tests/unit/helpers/qualification.ts` computes the entries and `tests/qualify.ts` writes them. |
+| `tests/unit/qualification.test.ts` | Create (M2) | Compares `semantics/qualification.json` with the rules, the corpus, the tests and the lock file, and refuses an open gate with a rule that is not qualified. `tests/unit/helpers/qualification.ts` computes the entries, `tests/unit/helpers/content.ts` the hashes of what was tested and reviewed. `tests/qualify.ts` writes the entries, `tests/record.ts` runs the five runs and writes their evidence with the reporter `tests/reporter.ts`, which `tests/unit/record.test.ts` tests, and `tests/review.ts` writes review records. |
 | `tests/unit/test262.test.ts` | Create (M2) | Runs the contract of each `t262-` case in the pinned Node: a true one holds for every candidate input, a false one is broken by one. |
 | `tests/unit/emit.test.ts` | Create (M1) | Same input gives the same bytes; reserved words; function names with other characters; `!(a && b)`, `(a \|\| b) && c` and `(a === b) === c`; shadowing; early return; obligation positions as described under "Matching errors to obligations"; an `if` with an empty branch, which gets the statement `r_result := r_result`, because Silicon crashed with `--moreJoins=2` on an empty branch whose condition starts with `!`. No program for any accepted example contains a construct that `emit.ts` must never write. |
 | `tests/unit/evaluate.test.ts` | Create (M1) | Compares the evaluator with Node for each operator and sign combination. Includes a clause that goes over the size limit. |
