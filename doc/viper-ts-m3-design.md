@@ -262,6 +262,10 @@ A target without a record keeps the program and the obligations that it has at t
 
 All need the same position, and all except `permission_return` the reason `assertion.false`. The two division kinds stay as they are. The order of kinds is `postcondition`, `frame`, `permission_return`, `read_effect`, `write_effect`, `source_division`, `contract_division`. IDs and order within a kind stay as in M1.
 
+**Every access has its obligation.** `analysis.ts` collects the accesses from the lowered body, before the temporaries: a `read_effect` for each field read and a `write_effect` for each field write, with the `sourceSpan` of the table. Clauses, the values at entry and the writes that fill a new object have none. The walk names every node of the typed form, so a new node does not compile until it is named there. `decide` gets this list and the effects of the contract, both required, and compares the accesses as a multiset with the `read_effect` and `write_effect` obligations.
+
+No two obligations of one kind have the same `silverSpan`: one error, and one line, would then stand for both. `decide` and `validateReceipt` refuse such a list. A difference in any of these checks is `TOOL_ERROR` / `RESULT_INCONSISTENT`.
+
 **Returned permissions.** `emit.ts` records a `permission_return` obligation while it writes the `ensures` line of step 4 for that effect. Silicon alone cannot show that such a line is missing: in a trial, a program without both lines was proved. So `validateReceipt` asks for exactly one obligation for each effect, `emit.test.ts` compares the text at each `silverSpan`, and `heap-faults.test.ts` calls the method and then writes the fields. A rejected `permission_return` is treated like a rejected `frame`: replay is due, and without a violation the result is `NOT_PROVED` / `OBLIGATION_REJECTED`, as §8 of the spec says for permissions. No statement of M3 gives a permission away, so only a fault of Viper-TS or a condition that Z3 cannot decide is expected to cause it.
 
 **Positions.** `silverSpan` of a check is the asserted text without all of its outer brackets, for example `v1_b == v0_a || (v1_b != v0_a && v1_b != v1_b)`, and `v0_a != v0_a` for a check with one comparison. The span of a frame is the text after `ensures `, without outer brackets when it has no condition. The span of a returned permission is the whole text after `ensures `, `acc(v0_a.f0_value)` or `(v1_b != v0_a) ==> acc(v1_b.f0_value)`; a trial gave both. When two of them are missing, Silicon reports the first. A clause that is only a field read is the whole read, `v0_a.f0_open` or `old(v0_a.f0_open)`. A left operand that is a field read starts at `v0_a` or at `old(`. A trial with 14 clause forms, two frames and the checks above gave exactly these positions, and `+` and `<` on `bigint` fields kept the M1 rule for left operands. `proof.test.ts` must confirm them for the emitted text.
@@ -458,15 +462,20 @@ Objects that the function creates are not in the input, so they are never noted.
 *   There is one `frame` obligation for each effect with mode `read`, and no other.
 *   There is exactly one `permission_return` obligation for each effect. The `clauseId` of these two kinds is the ID of an effect, and that of every other kind is the ID of a clause.
 *   `read_effect` and `write_effect` have no `clauseId`.
-*   The reason `EFFECT_VIOLATED` and the field `replay.effect` are there together or not at all. Two receipts keep `replay.effect` without the reason: scope `run`, where the reason of the run replaces the target's own, and a `TOOL_ERROR` for a replayed violation that contradicts the proof. The object is in the witness, the access is in `accesses`, and no effect of the claim allows it.
+*   There is a `write_effect` exactly when `claim.features` has `write-field`, and a `read_effect` only with `read-field`. The receipt has no body, so this is all that it can say about the accesses; clauses read fields without an obligation.
+*   No two obligations of one kind have the same `silverSpan`.
+*   A target with a record parameter has profile `m3`. One field name has one type in all records of `inputDomain` (D4). No field name is `__proto__` or longer than 1,000 characters.
+*   No witness and no final heap is longer than 128 KiB.
+*   A replayed violation has `heap` and `accesses` exactly for a returned value of a target with a record parameter; a thrown error has neither. The heap has the objects, fields and types of the witness. Each access names a field of one of these objects, and a field that differs from its entry value has a `write` in `accesses`.
+*   The reason `EFFECT_VIOLATED` and the field `replay.effect` are there together or not at all. Two receipts keep `replay.effect` without the reason: scope `run`, where the reason of the run replaces the target's own, and a `TOOL_ERROR` for a replayed violation that contradicts the proof. The object is in the witness, the access is in `accesses`, no effect of the claim allows it, and it is the first such access in `accesses`.
 
 `checkTargets` in `bundle.ts` compares `claim.effects` with `contracts.json`, as it does for the clauses.
 
 ### `reproduce`
 
-Nothing changes in the way it works. A replay witness must cause the same violation: for an undeclared access, the same operation, object and field. The object form is compared like every other witness. A bundle of receipt version 2 with profile `m1` or `m2` gives a `toolchain` difference and `undecided`, with exit code 3 as for every result of `reproduce` but `match` (§9 of the spec).
+Nothing changes in the way it works. A replay witness must cause the same violation: for an undeclared access, the same operation, object and field. The object form is compared like every other witness. In the recorded `replay.json`, each input passes `checkInput` for `claim.inputDomain`, and a `violation_found` has the run of its witness with the same outcome and `violates`; otherwise the target has a `bundle` difference. A bundle of receipt version 2 with profile `m1` or `m2` gives a `toolchain` difference and `undecided`, with exit code 3 as for every result of `reproduce` but `match` (§9 of the spec).
 
-For this, `validateReceipt` must accept an old receipt byte for byte; otherwise `reproduce` answers `bundle`, `mismatch` and exit code 1 before it compares the tools. Two changes would break that, and M3 avoids both: a new text of an assumption, and a new reason in `absent`, for a target without a record parameter. In a trial on 60 stored version 2 receipts, all valid today, the first made 52 invalid and the second 50.
+For this, `validateReceipt` must accept an old receipt byte for byte; otherwise `reproduce` answers `TOOL_ERROR` / `CORRUPT_EVIDENCE` with a `bundle` mismatch and exit code 3 before it compares the tools. Two changes would break that, and M3 avoids both: a new text of an assumption, and a new reason in `absent`, for a target without a record parameter. In a trial on 60 stored version 2 receipts, all valid today, the first made 52 invalid and the second 50.
 
 `package.json` and `package-lock.json` get the version 0.3.0.
 
@@ -557,10 +566,10 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 | `src/evidence/harness.mjs` | Modify | 3 | Objects, two runs, accesses. |
 | `src/evidence/container.ts` | Modify | 1, then 3 | Unit 1: "Signatures". Unit 3: the input form and the new line. |
 | `src/evidence/replay.ts` | Modify | 1, then 3 | Unit 1: "Signatures". Unit 3: the key of an input, judging with the final heap and the accesses. |
-| `src/analysis.ts` | Modify | 1, then 4 | Unit 1: "Signatures". Unit 4: passes effects, fields and names on. Profile, `effects`, `inputDomain`. |
+| `src/analysis.ts` | Modify | 1, then 4 | Unit 1: "Signatures". Unit 4: passes effects, fields and names on. Profile, `effects`, `inputDomain`, the accesses of the body. |
 | `src/decision.ts` | Modify | 4 | `EFFECT_VIOLATED`. A rejected `permission_return` makes replay due, like a rejected `frame`. |
 | `src/reproduce.ts` | Modify | 1 | "Signatures". |
-| `src/evidence/bundle.ts`, `src/reproduce.ts` | Modify | 4 | The comparison of effects, and of an undeclared access. |
+| `src/evidence/bundle.ts`, `src/reproduce.ts` | Modify | 4 | The comparison of effects and of an undeclared access, and the checks of the recorded `replay.json`. |
 | `src/toolchain.ts`, `schemas/command-output.schema.json` | Modify | 4 | Profile `m3`. |
 | `schemas/corpus.schema.json` | Modify | 5 | The category `heap`. |
 | `corpus/manifest.json`, `corpus/cases/<id>/`, `corpus/test262.json` | Modify, create | 5 | The cases below and the four folders of Test262. |
@@ -596,6 +605,7 @@ The runner in Scala, `toolchain.lock.json`, `semantics/bigint.vpr`, `semantics/n
 | `tests/unit/replay.test.ts` | Modify | 3 | Each cause of "no usable result", with a final heap of exactly 128 KiB and one byte more. The three violations and their order. A write through an alias of a writer is allowed. A write of the same value through a reader is a violation. A file with a class, a call at the top level or an import stays refused. |
 | `tests/unit/decision.test.ts`, `tests/unit/receipt.test.ts`, `tests/unit/bundle.test.ts`, `tests/unit/reproduce.test.ts`, `tests/unit/toolchain.test.ts`, `tests/unit/cli.test.ts`, `tests/unit/verify.test.ts` | Modify | 4 | Each new check with one receipt that breaks it. The assumptions of a proof and of a violation are the same. A changed effect and a removed assumption are found. A missing and a second `permission_return` are refused. A rejected one gives `NOT_PROVED` without a violation, and `VIOLATION` when replay finds one for a clause that was rejected in the same run. |
 | `tests/unit/fixtures/m2-bundles/` | Create | 4 | Two whole bundles that `verify` wrote at the start commit, one `PROVED` and one `VIOLATION`, without a change by hand. |
+| `tests/unit/analysis.test.ts` | Create | 4 | The accesses of each node of the typed form. |
 | `tests/unit/receipt.test.ts`, `tests/unit/reproduce.test.ts` | Modify | 4 | `validateReceipt` accepts the receipts of both stored bundles. `reproduce` on each gives the `toolchain` difference and exit code 3. No assumption excludes the witness: the `VIOLATION` of `false-heap-tagged-types` with one shared object is accepted with the text of `typed-callers` for records and refused with the other text. |
 | `tests/unit/value-types.test.ts` | Modify | 6 | `record` has an emitter name, slots, a counterexample text and a way through the harness. |
 | `tests/unit/qualification.test.ts`, `tests/unit/helpers/qualification.ts`, `tests/unit/helpers/gates.ts` | Modify | 1, then 6 | The capability and the folders. Unit 6: the tests that qualify the rules. |
