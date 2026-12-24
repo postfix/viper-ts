@@ -249,7 +249,7 @@
       "properties": {
         "name": { "$ref": "#/definitions/text" },
         "type": { "const": "record" },
-        "fields": { "type": "array", "maxItems": 135168, "items": { "$ref": "#/definitions/field" } }
+        "fields": { "type": "array", "maxItems": 4096, "items": { "$ref": "#/definitions/field" } }
       }
     },
     "effect": {

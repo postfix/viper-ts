@@ -1193,6 +1193,54 @@ test("a record has each field name once, and a target has at most 256 record par
   refused(named([twice, cell("b")]), "a field twice", /twice/);
 });
 
+test("the record parameters of a target have at most 4,096 fields together", () => {
+  // As verify allows. reproduce reads all of them again for each recorded run.
+  const named = (more: number) => ended(as("INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN", update, (t) => {
+    t.nonVacuity = unknownWitness;
+    const fields = Array.from({ length: more }, (_, i) => ({ name: `f${i}`, type: "bigint" }));
+    t.claim.inputDomain[0].fields.push(...fields);
+    t.claim.assumptions = assumptionsOf("src/abs.ts", t.claim.inputDomain, [], EFFECTS);
+  }));
+  accepted(named(4094));
+  refused(named(4095), "4,097 fields", /more than 4096 fields of record parameters/);
+});
+
+// A target of verify has no two parameters of one name. A receipt that has them means the first one.
+test("of two parameters of one name an effect means the first", () => {
+  const domain = [{ name: "a", type: "bigint" as const }, cell("a"), cell("b")];
+  refused(ended(as("INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN", update, (t) => {
+    t.nonVacuity = unknownWitness;
+    Object.assign(t.claim, { inputDomain: domain, assumptions: assumptionsOf("src/abs.ts", domain, [], EFFECTS) });
+  })), "the first is no record", /names no field of a record parameter/);
+
+  // Both write effects are of the first parameter `a`, the object o0.
+  const records = [cell("a"), cell("a")];
+  const effects = [{ ...EFFECTS[0]!, id: "effects[0]" }];
+  refused(endedAfter(undeclared(), (t) => {
+    Object.assign(t.claim, { inputDomain: records, effects, assumptions: assumptionsOf("src/abs.ts", records, [], effects) });
+    t.obligations = t.obligations.filter((o: Obligation) => o.kind !== "frame" && o.id !== "permission_return:1");
+    const writes = [{ ...zeroWrite }, { ...zeroWrite, object: "o1" }];
+    t.replay.concreteOutcome.accesses = writes;
+    t.replay.effect = writes[0];
+  }), "the first writes its object", /an effect of the claim allows replay\.effect/);
+});
+
+// `a` with the field "b.c" and `a.b` with the field "c" are two places, however their names are joined.
+test("a separator inside a name does not join two fields to one", () => {
+  const record = (name: string, field: string) => ({ name, type: "record" as const, fields: [{ name: field, type: "bigint" as const }] });
+  const domain = [record("a", "b.c"), record("a.b", "c")];
+  const first = { id: "effects[0]", root: "a", field: "b.c", mode: "write" as const };
+  const second = { id: "effects[1]", root: "a.b", field: "c", mode: "read" as const };
+  const receipt = (assumed: (typeof first | typeof second)[]) => ended(as("INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN", update, (t) => {
+    t.nonVacuity = unknownWitness;
+    Object.assign(t.claim, {
+      inputDomain: domain, effects: [first, second], assumptions: assumptionsOf("src/abs.ts", domain, [], assumed),
+    });
+  }));
+  accepted(receipt([first, second]));
+  refused(receipt([first, { ...second, mode: "write" }]), "a.b.c writable by the effect of the other", /assumptions/);
+});
+
 // The second barrier: no list is longer than verify can write it (design "Sizes of a receipt").
 test("the schema refuses each list that is longer than verify can write", () => {
   const schema = loadSchema("receipt", "toolchain-used");
@@ -1203,7 +1251,7 @@ test("the schema refuses each list that is longer than verify can write", () => 
   const field = (i: number) => ({ name: `f${i}`, type: "bigint" });
   const limits: [string, number, (t: any, n: number) => void][] = [
     ["inputDomain", 65_536, (t, n) => (t.claim.inputDomain = many(n, field))],
-    ["fields", 135_168, (t, n) => (t.claim.inputDomain[0].fields = many(n, field))],
+    ["fields", 4096, (t, n) => (t.claim.inputDomain[0].fields = many(n, field))],
     ["effects", 4096, (t, n) => (t.claim.effects = many(n, () => EFFECTS[0]))],
     ["witness values", 1310, (t, n) => (t.nonVacuity.witness = many(n, () => value))],
     ["arguments", 1310, (t, n) => (t.nonVacuity.witness = { arguments: many(n, () => reference), objects: [object(0)] })],

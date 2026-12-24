@@ -9,7 +9,7 @@ import {
   type ShorthandPropertyAssignment, type SourceFile, type Statement, type TypeNode, type VariableStatement,
 } from 'typescript/ast';
 import { ruleFor, rules } from '../lower/lower.ts';
-import type { ValueType } from '../values.ts';
+import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ValueType } from '../values.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import type { ProjectTarget } from './project.ts';
 import {
@@ -62,11 +62,9 @@ const MAX_LITERAL_LENGTH = 10_000;
 const MAX_FIELD_NAME = 1000;
 // Design "Limits of one target". Parameters, fields, effects and accesses multiply each other in the checks,
 // the program and the receipt. These bound the products; emit.ts bounds the text of the program.
-const MAX_RECORD_PARAMETERS = 256;
 const MAX_EFFECTS = 4096;
 const MAX_MODELED_FIELDS = 4096;
-// The fields of all record parameters together, each with the name of its parameter and its own.
-const MAX_RECORD_FIELDS = 4096;
+// The names of the fields of all record parameters together, each with the name of its parameter and its own.
 const MAX_FIELD_PATHS_LENGTH = 262_144;
 
 const OPERATORS = new Map<SyntaxKind, string>([

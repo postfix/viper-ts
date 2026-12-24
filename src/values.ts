@@ -1,6 +1,11 @@
 // The types of a value, and the bits of a number. This file imports nothing, so that code which runs
 // before the tools are checked can use it.
 
+// Design "Limits of one target": the record parameters of a target, and their modeled fields together, each shared
+// type counted for each parameter. verify ends a target that has more, and a receipt claims no more.
+export const MAX_RECORD_PARAMETERS = 256;
+export const MAX_RECORD_FIELDS = 4096;
+
 export const VALUE_TYPES = ['bigint', 'boolean', 'number'] as const;
 export type ValueType = (typeof VALUE_TYPES)[number];
 

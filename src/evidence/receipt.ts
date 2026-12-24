@@ -5,7 +5,7 @@ import { fileListDigest, sha256 } from "../hash.ts";
 import type { Parameter, ValueType } from "../frontend/subset.ts";
 import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
-import type { Value } from "../values.ts";
+import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value } from "../values.ts";
 import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type InputObject } from "./input.ts";
 
 export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "UNSUPPORTED" | "INPUT_ERROR" | "TOOL_ERROR";
@@ -500,17 +500,18 @@ function effectsProblem({ effects, inputDomain }: Claim): string | null {
   return null;
 }
 
-// Design "Sizes of a receipt": as many as one target can have.
-const MAX_RECORD_PARAMETERS = 256;
-
 // Design "Inputs": the types and field names of the records, and the profile that has records.
 function domainProblem({ profile, inputDomain }: Claim): string | null {
   const types = new Map<string, ValueType>();
   let records = 0;
+  let count = 0;
   for (const parameter of inputDomain) {
     if (parameter.type !== "record") continue;
     if (profile !== "m3") return "a target with a record parameter has profile m3";
     if (++records > MAX_RECORD_PARAMETERS) return `inputDomain has more than ${MAX_RECORD_PARAMETERS} record parameters`;
+    // reproduce reads all of them again for each recorded run of replay.
+    count += parameter.fields.length;
+    if (count > MAX_RECORD_FIELDS) return `inputDomain has more than ${MAX_RECORD_FIELDS} fields of record parameters`;
     const names = new Set<string>();
     for (const { name, type } of parameter.fields) {
       if (names.has(name)) return `a record of inputDomain has the field ${name} twice`;
