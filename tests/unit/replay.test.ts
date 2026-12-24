@@ -4,9 +4,9 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { decide } from "../../src/decision.ts";
-import type { Outcome, ReplayRequest, ReplayResult } from "../../src/evidence/container.ts";
+import { replayInContainer, type Outcome, type ReplayRequest, type ReplayResult } from "../../src/evidence/container.ts";
 import { eligibility, replayTarget, type ReplayOptions } from "../../src/evidence/replay.ts";
 import { openProject, type ProjectTarget } from "../../src/frontend/project.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -164,7 +164,7 @@ const fn: FunctionIr = {
 };
 
 const big = (value: bigint) => ({ type: "bigint" as const, value: String(value) });
-const identity = { image: `docker.io/library/node@sha256:${"a".repeat(64)}`, moduleSha256: "b".repeat(64) };
+const identity = { image: `docker.io/library/node@sha256:${"a".repeat(64)}`, moduleSha256: "b".repeat(64), harnessSha256: "c".repeat(64) };
 const returned = (value: bigint): Outcome => ({ returned: big(value) });
 const threw = (name: string, message: string): Outcome => ({ threw: { name, message } });
 
@@ -174,7 +174,7 @@ function container(outcome: (value: bigint, index: number) => Outcome | null = r
   const run = (request: ReplayRequest): Promise<ReplayResult> => {
     calls.push(request);
     const outcomes = request.inputs.map((input, i) => outcome(BigInt(input[0]!.value as string), i));
-    return Promise.resolve({ identity, outcomes, failure });
+    return Promise.resolve({ identity, started: true, outcomes, failure });
   };
   return { calls, run };
 }
@@ -231,7 +231,7 @@ test("no violation: every input returned what the contract allows", LIMIT, async
   const stand = container(() => returned(1n));
   const only: FunctionIr = { ...fn, ensures: [fn.ensures[0]!] };
   const got = await replay({ run: stand.run, fn: only });
-  assert.deepEqual(got.replay, { status: "no_violation_found" });
+  assert.deepEqual(got.replay, { status: "no_violation_found", executionIdentity: identity });
   assert.equal(got.problem, undefined);
   assert.equal(valid(got.record), null);
   assert.equal(got.record!.runs.length, stand.calls[0]!.inputs.length);
@@ -266,7 +266,7 @@ test("an input without a usable result counts as failed, never as a violation", 
   ];
   for (const outcome of bad) {
     const got = await replay({ run: container((value, i) => (i === 0 ? outcome : returned(value))).run, fn: { ...fn, ensures: [] } });
-    assert.deepEqual(got.replay, { status: "failed" }, JSON.stringify(outcome));
+    assert.deepEqual(got.replay, { status: "failed", executionIdentity: identity }, JSON.stringify(outcome));
     assert.match(got.problem!, /\S/);
     assert.equal(valid(got.record), null);
   }
@@ -277,7 +277,7 @@ test("a violation wins over a failure, and a failure over no violation", LIMIT, 
   assert.equal((await replay({ run: late.run })).replay.status, "violation_found");
   for (const failure of ["timeout", "output_limit", "exit", "invalid_output", "incomplete"] as const) {
     const got = await replay({ run: container(returned, failure).run, fn: { ...fn, ensures: [] } });
-    assert.deepEqual(got.replay, { status: "failed" });
+    assert.deepEqual(got.replay, { status: "failed", executionIdentity: identity });
     assert.match(got.problem!, new RegExp(failure));
   }
   const broken = await replay({ run: () => Promise.reject(new Error("no such program")) });
@@ -286,16 +286,35 @@ test("a violation wins over a failure, and a failure over no violation", LIMIT, 
   assert.equal(broken.record, undefined);
 });
 
+// R-SEC-04: a container that ran is identified, also when it printed no line.
+test("a program past its limit without a line keeps its identity and replay.json", LIMIT, async (t) => {
+  const state = mkdtempSync(join(tmpdir(), "viper-ts-stand-in-"));
+  t.after(() => rmSync(state, { recursive: true, force: true }));
+  // A removal ends the client, as it does with a real container.
+  writeFileSync(join(state, "rm-kills"), "");
+  const path = fileURLToPath(new URL("../replay/fixtures/engine.sh", import.meta.url));
+  const engine = { name: "podman" as const, version: "stand-in", path, env: { STATE: state } };
+  const got = await replay({
+    folder: mkdtempSync(join(state, "work-")),
+    run: (request) => replayInContainer(engine, identity.image, { ...request, timeoutMs: 500 }),
+  });
+  assert.equal(got.replay.status, "failed");
+  assert.match(got.problem!, /timeout/);
+  assert.equal(valid(got.record), null);
+  assert.deepEqual(got.replay.executionIdentity, got.record!.executionIdentity);
+  assert.ok(got.record!.runs.length > 0 && got.record!.runs.every((one) => one.noResult));
+});
+
 test("decide() accepts the violation", LIMIT, async () => {
   const got = await replay({ run: container(() => returned(500n)).run });
-  const viperSpan = { startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 };
+  const silverSpan = { startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 };
   const run = {
     outcome: "timeout" as const, result: null, resultBytes: null, failure: "stopped", exitCode: null, elapsedMs: 1, budget: 1,
     options: [], log: Buffer.alloc(0),
   };
   const decision = decide({
     method: "m_f", postconditions: ["ensures[0]", "ensures[1]"], rules: [], enabledRules: new Set(),
-    obligations: fn.ensures.map((clause, i) => ({ id: `postcondition:${i}`, kind: "postcondition", clauseId: clause.id, sourceSpan: span, viperSpan })),
+    obligations: fn.ensures.map((clause, i) => ({ id: `postcondition:${i}`, kind: "postcondition", clauseId: clause.id, sourceSpan: span, silverSpan, origin: "contract", sourceSha256: "a".repeat(64) })),
     nonVacuity: { method: "candidate", status: "witness_found", witness: [big(1n)], limitReached: false }, main: { run, members: ["m_f"] }, replay: got.replay,
   });
   assert.equal(decision.status, "VIOLATION");
@@ -333,7 +352,7 @@ test("the event loop gets a turn between inputs and between results", LIMIT, asy
   await replay({
     userInputs, fn: { ...fn, ensures: [] },
     run: (request) => Promise.resolve({
-      identity, failure: null,
+      identity, started: true, failure: null,
       outcomes: request.inputs.map((_, i) =>
         i === 0 ? outcome(() => { if (judged++ === 0) first(); }) : i === 1 ? outcome(() => { if (seen.length === 1) seen.push(handled); }) : returned(1n)),
     }),
@@ -403,7 +422,7 @@ test("950 parameters with small values give a record that can be saved", LIMIT, 
   assert.ok(textOf(stand.calls[0]!.inputs) <= TEXT_LIMIT);
   assert.ok(stand.calls[0]!.inputs.length > 50);
   assert.ok(Buffer.byteLength(JSON.stringify(got.record)) < 64 * 1024 * 1024);
-  assert.deepEqual(got.replay, { status: "no_violation_found" });
+  assert.deepEqual(got.replay, { status: "no_violation_found", executionIdentity: identity });
   assert.match(got.problem!, LEFT_OUT);
 });
 

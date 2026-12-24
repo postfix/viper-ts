@@ -5,7 +5,7 @@
   "additionalProperties": false,
   "required": ["schemaVersion", "requestId", "status", "reasonCode", "diagnostics", "scope", "inputs", "options", "toolchain", "artifacts", "targets"],
   "properties": {
-    "schemaVersion": { "const": 1 },
+    "schemaVersion": { "const": 2 },
     "requestId": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" },
     "status": { "$ref": "#/definitions/status" },
     "reasonCode": { "type": ["string", "null"] },
@@ -20,7 +20,14 @@
     },
     "toolchain": { "$ref": "#/definitions/toolchain" },
     "artifacts": { "type": "array", "items": { "$ref": "#/definitions/artifact" } },
-    "targets": { "type": "array", "maxItems": 100, "items": { "$ref": "#/definitions/target" } }
+    "targets": { "type": "array", "maxItems": 100, "items": { "$ref": "#/definitions/target" } },
+    "confinement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "mechanism"],
+      "properties": { "mode": { "enum": ["confined", "unconfined"] }, "mechanism": { "$ref": "#/definitions/text" } }
+    },
+    "absent": { "$ref": "#/definitions/absent" }
   },
   "allOf": [
     { "$ref": "#/definitions/outcome" },
@@ -49,8 +56,8 @@
       "then": {
         "type": "object",
         "properties": {
-          "inputs": { "type": "object", "required": ["snapshotDigest", "contractDigest", "effectiveConfigDigest", "dependencyDigests", "projectPath", "projectFile"] },
-          "toolchain": { "type": "object", "required": ["viperTs", "typescript", "node", "java", "runner", "z3", "silicon", "silver", "replayImage", "semanticsDigest"] }
+          "inputs": { "type": "object", "required": ["snapshotDigest", "contractDigest", "effectiveConfigDigest", "dependencyDigests", "externalRoots", "projectPath", "projectFile"] },
+          "toolchain": { "type": "object", "required": ["frontend", "parser", "compiler", "node", "jvm", "runner", "z3", "silicon", "silver", "replayImage", "semanticsDigest"] }
         }
       }
     }
@@ -64,12 +71,24 @@
         { "type": "object", "properties": { "status": { "const": "VIOLATION" }, "reasonCode": { "enum": ["RUNTIME_ERROR", "POSTCONDITION_VIOLATED"] } } },
         { "type": "object", "properties": { "status": { "const": "NOT_PROVED" }, "reasonCode": { "enum": ["CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED"] } } },
         { "type": "object", "properties": { "status": { "const": "INCONCLUSIVE" }, "reasonCode": { "enum": ["TIMEOUT", "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN"] } } },
-        { "type": "object", "properties": { "status": { "const": "UNSUPPORTED" }, "reasonCode": { "enum": ["UNSUPPORTED_COMPILER_VERSION", "UNSUPPORTED_COMPILER_OPTIONS", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_TYPE", "MISSING_RETURN"] } } },
+        { "type": "object", "properties": { "status": { "const": "UNSUPPORTED" }, "reasonCode": { "enum": ["UNSUPPORTED_PLATFORM", "UNSUPPORTED_COMPILER_VERSION", "UNSUPPORTED_COMPILER_OPTIONS", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_TYPE", "MISSING_RETURN"] } } },
         { "type": "object", "properties": { "status": { "const": "INPUT_ERROR" }, "reasonCode": { "enum": ["INVALID_ARGUMENTS", "INVALID_PROJECT", "INVALID_CONTRACT", "INVALID_WITNESS_FILE", "TARGET_NOT_FOUND", "TYPE_ERROR", "VACUOUS_CONTRACT", "PATH_NOT_ALLOWED", "SOURCE_CHANGED", "INPUT_TOO_LARGE", "OUTPUT_EXISTS"] } } },
-        { "type": "object", "properties": { "status": { "const": "TOOL_ERROR" }, "reasonCode": { "enum": ["INVALID_HOST_CONFIG", "UNSUPPORTED_PLATFORM", "INVALID_LOCK_FILE", "TOOL_MISSING", "TOOL_HASH_MISMATCH", "COMPILER_FAILED", "INTERNAL_ERROR", "RUNNER_FAILED", "RESULT_INCONSISTENT", "EVIDENCE_WRITE_FAILED"] } } }
+        { "type": "object", "properties": { "status": { "const": "TOOL_ERROR" }, "reasonCode": { "enum": ["INVALID_HOST_CONFIG", "INVALID_LOCK_FILE", "TOOL_MISSING", "TOOL_HASH_MISMATCH", "COMPILER_FAILED", "INTERNAL_ERROR", "RUNNER_FAILED", "RESULT_INCONSISTENT", "EVIDENCE_WRITE_FAILED"] } } }
       ]
     },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "absent": { "type": "object", "additionalProperties": { "$ref": "#/definitions/text" } },
+    "assumption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "text", "source", "origin"],
+      "properties": {
+        "id": { "$ref": "#/definitions/text" },
+        "text": { "$ref": "#/definitions/text" },
+        "source": { "$ref": "#/definitions/text" },
+        "origin": { "enum": ["verifier", "type-annotation", "contract"] }
+      }
+    },
     "image": { "$ref": "toolchain-used.schema.json#/definitions/image" },
     "text": { "type": "string", "minLength": 1 },
     "texts": { "type": "array", "items": { "$ref": "#/definitions/text" } },
@@ -133,6 +152,7 @@
             "properties": { "path": { "$ref": "#/definitions/path" }, "sha256": { "$ref": "#/definitions/sha256" } }
           }
         },
+        "externalRoots": { "$ref": "#/definitions/texts" },
         "projectPath": { "anyOf": [{ "const": "." }, { "$ref": "#/definitions/path" }] },
         "projectFile": { "type": "string", "pattern": "^[^/\\u0000\\n]+\\.json$" }
       }
@@ -190,7 +210,7 @@
     "claim": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "profile", "features", "inputDomain", "assumptions", "preconditions", "postconditions", "effects"],
+      "required": ["kind", "profile", "features", "inputDomain", "assumptions", "conditionalOn", "preconditions", "postconditions", "effects"],
       "properties": {
         "kind": { "enum": ["functional", "safety-only"] },
         "profile": { "enum": ["m1", "m2"] },
@@ -204,7 +224,8 @@
             "properties": { "name": { "$ref": "#/definitions/text" }, "type": { "enum": ["bigint", "boolean", "number"] } }
           }
         },
-        "assumptions": { "const": ["typed-callers", "termination-not-proved", "resource-limits-not-modeled", "trusted-tools"] },
+        "assumptions": { "type": "array", "items": { "$ref": "#/definitions/assumption" } },
+        "conditionalOn": { "const": "external-callers" },
         "preconditions": { "$ref": "#/definitions/clauses" },
         "postconditions": { "$ref": "#/definitions/clauses" },
         "effects": { "type": "array", "maxItems": 0 }
@@ -216,18 +237,32 @@
     "obligation": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "kind", "sourceSpan", "viperSpan", "state"],
+      "required": ["id", "kind", "sourceSpan", "silverSpan", "state", "origin", "sourceSha256"],
       "properties": {
         "id": { "type": "string" },
         "kind": { "enum": ["postcondition", "source_division", "contract_division"] },
         "clauseId": { "type": "string" },
         "sourceSpan": { "$ref": "#/definitions/sourcePosition" },
-        "viperSpan": { "$ref": "#/definitions/viperPosition" },
-        "state": { "enum": ["PROVED", "REJECTED", "UNKNOWN", "NOT_RUN"] }
+        "silverSpan": { "$ref": "#/definitions/viperPosition" },
+        "state": { "enum": ["PROVED", "REJECTED", "UNKNOWN", "NOT_RUN", "UNSUPPORTED"] },
+        "diagnostic": { "type": "string", "minLength": 1 },
+        "origin": { "enum": ["source", "contract"] },
+        "sourceSha256": { "$ref": "#/definitions/sha256" },
+        "nodeId": { "type": "string", "minLength": 1 },
+        "absent": { "$ref": "#/definitions/absent" }
       },
-      "if": { "type": "object", "properties": { "kind": { "const": "source_division" } } },
-      "then": { "type": "object", "not": { "type": "object", "required": ["clauseId"] } },
-      "else": { "type": "object", "required": ["clauseId"] }
+      "allOf": [
+        {
+          "if": { "type": "object", "properties": { "kind": { "const": "source_division" } } },
+          "then": { "type": "object", "properties": { "origin": { "const": "source" } }, "not": { "type": "object", "required": ["clauseId"] } },
+          "else": { "type": "object", "required": ["clauseId"], "properties": { "origin": { "const": "contract" } } }
+        },
+        {
+          "if": { "type": "object", "properties": { "state": { "enum": ["PROVED", "NOT_RUN"] } } },
+          "then": { "type": "object", "not": { "type": "object", "required": ["diagnostic"] } },
+          "else": { "type": "object", "required": ["diagnostic"] }
+        }
+      ]
     },
     "backend": {
       "type": "object",
@@ -252,6 +287,7 @@
         "method": { "enum": ["user", "candidate", "silicon", "none"] },
         "status": { "enum": ["witness_found", "impossible", "unknown"] },
         "witness": { "$ref": "#/definitions/witness" },
+        "witnessDigest": { "$ref": "#/definitions/sha256" },
         "limitReached": { "type": "boolean" }
       },
       "if": { "type": "object", "properties": { "status": { "const": "witness_found" } } },
@@ -265,6 +301,7 @@
       "properties": {
         "status": { "enum": ["not_needed", "violation_found", "no_violation_found", "unavailable", "failed"] },
         "witness": { "$ref": "#/definitions/witness" },
+        "witnessDigest": { "$ref": "#/definitions/sha256" },
         "concreteOutcome": {
           "type": "object",
           "oneOf": [
@@ -293,8 +330,12 @@
         "executionIdentity": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["image", "moduleSha256"],
-          "properties": { "image": { "$ref": "#/definitions/image" }, "moduleSha256": { "$ref": "#/definitions/sha256" } }
+          "required": ["image", "moduleSha256", "harnessSha256"],
+          "properties": {
+            "image": { "$ref": "#/definitions/image" },
+            "moduleSha256": { "$ref": "#/definitions/sha256" },
+            "harnessSha256": { "$ref": "#/definitions/sha256" }
+          }
         }
       },
       "if": { "type": "object", "properties": { "status": { "const": "violation_found" } } },
@@ -305,7 +346,24 @@
         "then": { "type": "object", "properties": { "clauseId": { "type": "null" } } },
         "else": { "type": "object", "properties": { "clauseId": { "type": "string" } } }
       },
-      "else": { "type": "object", "maxProperties": 1 }
+      "else": {
+        "type": "object",
+        "not": {
+          "type": "object",
+          "anyOf": [
+            { "type": "object", "required": ["witness"] },
+            { "type": "object", "required": ["witnessDigest"] },
+            { "type": "object", "required": ["concreteOutcome"] },
+            { "type": "object", "required": ["clauseId"] }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": { "type": "object", "properties": { "status": { "enum": ["not_needed", "unavailable"] } } },
+          "then": { "type": "object", "not": { "type": "object", "required": ["executionIdentity"] } }
+        }
+      ]
     },
     "target": {
       "type": "object",
@@ -336,7 +394,8 @@
         "obligations": { "type": "array", "items": { "$ref": "#/definitions/obligation" } },
         "backend": { "$ref": "#/definitions/backend" },
         "nonVacuity": { "$ref": "#/definitions/nonVacuity" },
-        "replay": { "$ref": "#/definitions/replay" }
+        "replay": { "$ref": "#/definitions/replay" },
+        "absent": { "$ref": "#/definitions/absent" }
       },
       "dependencies": {
         "claim": ["nonVacuity"],
@@ -363,8 +422,8 @@
             "else": {
               "type": "object",
               "if": { "type": "object", "properties": { "backend": { "type": "object", "properties": { "decision": { "const": "verification_failure" } } } } },
-              "then": { "type": "object", "properties": { "obligations": { "type": "array", "items": { "type": "object", "properties": { "state": { "enum": ["REJECTED", "UNKNOWN"] } } } } } },
-              "else": { "type": "object", "properties": { "obligations": { "type": "array", "items": { "type": "object", "properties": { "state": { "const": "UNKNOWN" } } } } } }
+              "then": { "type": "object", "properties": { "obligations": { "type": "array", "items": { "type": "object", "properties": { "state": { "enum": ["REJECTED", "UNKNOWN", "UNSUPPORTED"] } } } } } },
+              "else": { "type": "object", "properties": { "obligations": { "type": "array", "items": { "type": "object", "properties": { "state": { "enum": ["UNKNOWN", "UNSUPPORTED"] } } } } } }
             }
           }
         }
@@ -372,7 +431,7 @@
     },
     "statesNotRun": {
       "type": "object",
-      "properties": { "obligations": { "type": "array", "items": { "type": "object", "properties": { "state": { "const": "NOT_RUN" } } } } }
+      "properties": { "obligations": { "type": "array", "items": { "type": "object", "properties": { "state": { "enum": ["NOT_RUN", "UNSUPPORTED"] } } } } }
     },
     "rejectedDivision": {
       "type": "object",
@@ -390,12 +449,14 @@
             "properties": {
               "target": { "type": "object", "required": ["sourceSha256", "utf16Span", "byteSpan"] },
               "nonVacuity": { "type": "object", "properties": { "status": { "const": "witness_found" } } },
+              "obligations": { "type": "array", "items": { "type": "object", "properties": { "state": { "const": "PROVED" } } } },
               "backend": {
                 "type": "object",
                 "properties": {
                   "decision": { "const": "success" },
                   "exitCode": { "const": 0 },
-                  "selectedMembers": { "type": "array", "minItems": 1 }
+                  "selectedMembers": { "type": "array", "minItems": 1 },
+                  "logDigests": { "type": "array", "minItems": 1 }
                 }
               },
               "replay": { "type": "object", "properties": { "status": { "const": "not_needed" } } }

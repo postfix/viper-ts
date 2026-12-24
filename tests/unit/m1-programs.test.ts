@@ -28,7 +28,8 @@ function hashes(fn: FunctionIr): Hashes {
   return {
     program: sha256(text),
     precondition: sha256(emitPrecondition(fn).text),
-    obligations: sha256(stableStringify(obligations)),
+    // M1 called silverSpan viperSpan; the recorded hashes are of that name, and nothing else may differ.
+    obligations: sha256(stableStringify(obligations.map(({ silverSpan, ...rest }) => ({ ...rest, viperSpan: silverSpan })))),
   };
 }
 

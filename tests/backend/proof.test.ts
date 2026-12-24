@@ -193,8 +193,8 @@ for (const { of, sample, numbers, edit } of SAMPLES) {
       const lines = text.split('\n');
       const stray = got.result!.errors.filter((error) => obligations.filter((o) =>
         (o.kind === 'postcondition' ? 'postcondition.violated' : 'application.precondition') === error.kind &&
-        o.viperSpan.startLine === error.start!.line && o.viperSpan.startColumn === error.start!.column &&
-        o.viperSpan.endLine === error.end!.line && o.viperSpan.endColumn === error.end!.column).length !== 1);
+        o.silverSpan.startLine === error.start!.line && o.silverSpan.startColumn === error.start!.column &&
+        o.silverSpan.endLine === error.end!.line && o.silverSpan.endColumn === error.end!.column).length !== 1);
       assert.deepEqual(stray.map((e) => `${e.kind} ${e.start!.column}-${e.end!.column} ${lines[e.start!.line - 1]}`), []);
       // Nearly every shape can be false; the others are true for every input.
       assert.ok(got.result!.errors.length > sample.length * 0.8, `${got.result!.errors.length} errors`);

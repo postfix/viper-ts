@@ -2,7 +2,7 @@
 // PROVED needs every part to be there and to agree with the others; anything else is a tool failure.
 import type { Outcome, RunnerError, RunnerRun } from "./backend/runner.ts";
 import { isDivisionByZero } from "./evaluate.ts";
-import { exitCode, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type Status } from "./evidence/receipt.ts";
+import { exitCode, explainObligation, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type Status } from "./evidence/receipt.ts";
 import { judgeProof, preconditionErrors } from "./silver/obligations.ts";
 import { withoutFolders } from "./terminal.ts";
 import { VALUE_TYPES } from "./values.ts";
@@ -11,13 +11,13 @@ const STATUSES: Record<ReasonCode, Status> = {
   RUNTIME_ERROR: "VIOLATION", POSTCONDITION_VIOLATED: "VIOLATION",
   CONTRACT_NOT_WELL_DEFINED: "NOT_PROVED", OBLIGATION_REJECTED: "NOT_PROVED",
   TIMEOUT: "INCONCLUSIVE", OUT_OF_MEMORY: "INCONCLUSIVE", PRECONDITION_INHABITATION_UNKNOWN: "INCONCLUSIVE",
-  UNSUPPORTED_COMPILER_VERSION: "UNSUPPORTED", UNSUPPORTED_COMPILER_OPTIONS: "UNSUPPORTED", UNSUPPORTED_SYNTAX: "UNSUPPORTED",
+  UNSUPPORTED_PLATFORM: "UNSUPPORTED", UNSUPPORTED_COMPILER_VERSION: "UNSUPPORTED", UNSUPPORTED_COMPILER_OPTIONS: "UNSUPPORTED", UNSUPPORTED_SYNTAX: "UNSUPPORTED",
   UNSUPPORTED_TYPE: "UNSUPPORTED", MISSING_RETURN: "UNSUPPORTED",
   INVALID_ARGUMENTS: "INPUT_ERROR", INVALID_PROJECT: "INPUT_ERROR", INVALID_CONTRACT: "INPUT_ERROR",
   INVALID_WITNESS_FILE: "INPUT_ERROR", TARGET_NOT_FOUND: "INPUT_ERROR", TYPE_ERROR: "INPUT_ERROR",
   VACUOUS_CONTRACT: "INPUT_ERROR", PATH_NOT_ALLOWED: "INPUT_ERROR", SOURCE_CHANGED: "INPUT_ERROR",
   INPUT_TOO_LARGE: "INPUT_ERROR", OUTPUT_EXISTS: "INPUT_ERROR",
-  INVALID_HOST_CONFIG: "TOOL_ERROR", UNSUPPORTED_PLATFORM: "TOOL_ERROR", INVALID_LOCK_FILE: "TOOL_ERROR",
+  INVALID_HOST_CONFIG: "TOOL_ERROR", INVALID_LOCK_FILE: "TOOL_ERROR",
   TOOL_MISSING: "TOOL_ERROR", TOOL_HASH_MISMATCH: "TOOL_ERROR", COMPILER_FAILED: "TOOL_ERROR", INTERNAL_ERROR: "TOOL_ERROR",
   RUNNER_FAILED: "TOOL_ERROR", RESULT_INCONSISTENT: "TOOL_ERROR", EVIDENCE_WRITE_FAILED: "TOOL_ERROR",
 };
@@ -92,7 +92,7 @@ export function readPrecondition(program: ProgramRun): Precondition {
   return { kind: "not_shown", counterexamples: counterexamplesOf(errors) };
 }
 
-export type UnjudgedObligation = Omit<Obligation, "state">;
+export type UnjudgedObligation = Omit<Obligation, "state" | "diagnostic" | "absent">;
 
 export interface MainProof {
   obligations: Obligation[];
@@ -108,7 +108,7 @@ export function readMainProof(program: ProgramRun, obligations: readonly Unjudge
   const errors = outcome === "verification_failure" ? (result?.errors ?? []) : [];
   // obligations.ts matches by position. An error of a member that the program does not have matches nothing.
   const own = ({ member }: RunnerError) => member === null || program.members.includes(member);
-  const judged = judgeProof(obligations.map((obligation) => ({ ...obligation, state: "NOT_RUN" })),
+  const judged = judgeProof(obligations.map((obligation): Obligation => ({ ...obligation, state: "NOT_RUN" })),
     { outcome, result: result && { ...result, errors: errors.filter(own) } });
   const stray = errors.find((error) => !own(error) || judged.unmatched.includes(error));
   const failure = unfit ?? (stray ? inconsistent(`The error ${stray.kind} belongs to no obligation`) : null);
@@ -145,7 +145,8 @@ export function decide(facts: Facts): Decision {
   const { nonVacuity, replay } = facts;
   const precondition = facts.precondition && readPrecondition(facts.precondition);
   const main = facts.main && readMainProof(facts.main, facts.obligations);
-  const obligations = main?.obligations ?? facts.obligations.map((obligation) => ({ ...obligation, state: "NOT_RUN" as const }));
+  const obligations = (main?.obligations ?? facts.obligations.map((obligation): Obligation => ({ ...obligation, state: "NOT_RUN" })))
+    .map(explainObligation);
   const end = (reasonCode: ReasonCode | null): Decision => ({ ...because(reasonCode), obligations, diagnostics: [] });
   // The message says that the tool failed, so that it does not read as a statement about the code.
   const broken = ({ reasonCode, message }: ToolFailure): Decision => ({

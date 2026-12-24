@@ -7,14 +7,17 @@ export interface Site {
   kind: Obligation['kind'];
   clauseId?: string;
   sourceSpan: SourcePosition;
-  viperSpan: ViperPosition;
+  silverSpan: ViperPosition;
 }
+
+// An obligation as the emitter and the judgement of a run know it, without what only the receipt says.
+export type Listed = Site & Pick<Obligation, 'id' | 'state' | 'diagnostic'>;
 
 const KINDS: Obligation['kind'][] = ['postcondition', 'source_division', 'contract_division'];
 
 /** The list of a program, all NOT_RUN: by kind, then by start, the outer expression first. */
-export function listObligations(sites: Site[]): Obligation[] {
-  const sorted = [...sites].sort(({ kind: a, viperSpan: x }, { kind: b, viperSpan: y }) =>
+export function listObligations(sites: Site[]): Listed[] {
+  const sorted = [...sites].sort(({ kind: a, silverSpan: x }, { kind: b, silverSpan: y }) =>
     KINDS.indexOf(a) - KINDS.indexOf(b) || x.startLine - y.startLine || x.startColumn - y.startColumn ||
     y.endLine - x.endLine || y.endColumn - x.endColumn);
   const counts = new Map<Obligation['kind'], number>();
@@ -38,19 +41,30 @@ function atPosition({ start, end }: RunnerError, span: ViperPosition): boolean {
  * The obligations after the main proof ran. An error in `unmatched` cannot be assigned, which makes
  * the target's result inconsistent.
  */
-export function judgeProof(obligations: Obligation[], run: Pick<RunnerRun, 'outcome' | 'result'>):
-  { obligations: Obligation[]; unmatched: RunnerError[] } {
+export function judgeProof<T extends Listed>(obligations: T[], run: Pick<RunnerRun, 'outcome' | 'result'>):
+  { obligations: T[]; unmatched: RunnerError[] } {
   const { outcome, result } = run;
   const failed = outcome === 'verification_failure' && result ? result.errors : [];
-  const rejected = new Set<Obligation>();
+  // The kinds and reasons of the errors at each rejected obligation. No message text, which can differ between runs.
+  const rejected = new Map<T, Set<string>>();
   const unmatched = failed.filter((error) => {
-    const found = obligations.filter((o) => rejects(error.kind, o.kind) && atPosition(error, o.viperSpan));
-    for (const obligation of found) rejected.add(obligation);
+    const found = obligations.filter((o) => rejects(error.kind, o.kind) && atPosition(error, o.silverSpan));
+    for (const obligation of found) {
+      rejected.set(obligation, (rejected.get(obligation) ?? new Set()).add(`${error.kind} (${error.reason})`));
+    }
     return found.length === 0;
   });
-  const state = (o: Obligation): Obligation['state'] =>
-    outcome === 'success' && result ? 'PROVED' : rejected.has(o) ? 'REJECTED' : 'UNKNOWN';
-  return { obligations: obligations.map((o) => ({ ...o, state: state(o) })), unmatched };
+  const unknown = outcome === 'verification_failure'
+    ? 'Silicon gave no verdict on it: the proof failed at another place'
+    : `Silicon gave no verdict on it: the run ended with ${outcome}`;
+  const judged = (o: T): T => {
+    if (outcome === 'success' && result) return { ...o, state: 'PROVED' };
+    const errors = rejected.get(o);
+    return errors
+      ? { ...o, state: 'REJECTED', diagnostic: `Silicon: ${[...errors].sort().join('; ')}` }
+      : { ...o, state: 'UNKNOWN', diagnostic: unknown };
+  };
+  return { obligations: obligations.map(judged), unmatched };
 }
 
 /** The errors of the precondition program that do not only mean "not shown to be impossible". */

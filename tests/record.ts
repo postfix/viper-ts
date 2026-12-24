@@ -29,7 +29,7 @@ const tools = await checkTools(lock, config);
 requireTools(tools);
 const found = await checkContainerEngine(config, host);
 if ("reason" in found) throw new Error(`no container engine: ${found.reason}`);
-const { schemaVersion: _, viperTs: __, ...toolchain } = toolchainUsed({ lock, tools, engine: found.engine });
+const { schemaVersion: _, frontend: __, ...toolchain } = toolchainUsed({ lock, tools, engine: found.engine });
 
 const totals = join(logs, "corpus-totals.json");
 const runs: Run[] = [];

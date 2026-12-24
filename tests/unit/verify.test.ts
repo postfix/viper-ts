@@ -8,6 +8,7 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { readBundle } from "../../src/evidence/bundle.ts";
+import { assumptionsOf, explained, obligationsFile, validateReceipt, type Diagnostic } from "../../src/evidence/receipt.ts";
 import { parseClauses } from "../../src/frontend/contracts.ts";
 import { SourceSnapshot } from "../../src/frontend/snapshot.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -126,10 +127,12 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   assert.equal(receipt!.scope, "targets");
   assert.equal(receipt!.inputs.contractDigest, h(readFileSync(s.options.contracts, "utf8")));
   assert.deepEqual(receipt!.options, { timeoutMs: 60_000 });
+  assert.deepEqual(receipt!.inputs.externalRoots, []);
+  assert.equal(receipt!.schemaVersion, 2);
   assert.deepEqual(Object.keys(receipt!.toolchain).sort(), [
-    "java", "node", "replayImage", "runner", "semanticsDigest", "silicon", "silver", "typescript", "viperTs", "z3",
+    "compiler", "frontend", "jvm", "node", "parser", "replayImage", "runner", "semanticsDigest", "silicon", "silver", "z3",
   ]);
-  assert.deepEqual(JSON.parse(bundle!.files.get("toolchain.json")!.toString()), { schemaVersion: 1, ...receipt!.toolchain });
+  assert.deepEqual(JSON.parse(bundle!.files.get("toolchain.json")!.toString()), { schemaVersion: 2, ...receipt!.toolchain });
   const [target] = receipt!.targets;
   assert.deepEqual(target!.target.utf16Span, { start: 0, end: ABS.length - 1 });
   assert.deepEqual(target!.claim!.features, [
@@ -146,25 +149,31 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
 
 // Each target needs the one closed capability, by a type of its signature or by a rule.
 const GATED = [
-  { closed: "scalar.bool", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: ["result === !x"],
+  { closed: "scalar.bool", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: ["result === !x"], at: "boolean",
     source: "export function abs(x: boolean): boolean {\n  return !x;\n}\n" },
-  { closed: "scalar.bool", by: "a statement rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [],
+  { closed: "scalar.bool", by: "a statement rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "return x;",
     source: "export function abs(x: number): number {\n  return x;\n}\n" },
-  { closed: "scalar.bigint", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: ["result >= 0n"], source: ABS },
-  { closed: "scalar.number", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: [],
+  { closed: "scalar.bigint", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: ["result >= 0n"], at: "bigint", source: ABS },
+  { closed: "scalar.number", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: [], at: "number",
     source: "export function abs(x: number): number {\n  return x;\n}\n" },
-  { closed: "scalar.number", by: "a rule in a clause", reasonCode: "UNSUPPORTED_SYNTAX", ensures: ["1 === 1"], source: ABS },
+  { closed: "scalar.number", by: "a rule in a clause", reasonCode: "UNSUPPORTED_SYNTAX", ensures: ["1 === 1"], at: "1 === 1", source: ABS },
 ] as const;
 
-for (const { closed, by, reasonCode, ensures, source } of GATED) {
+for (const { closed, by, reasonCode, ensures, at, source } of GATED) {
   test(`a function that needs the closed capability ${closed} by ${by} is UNSUPPORTED`, LIMIT, async (t) => {
     const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: [...ensures] }] });
     const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== closed));
     const { exitCode, output, receipt } = await run({ ...s.options, openCapabilities });
     assert.deepEqual([exitCode, output.status, output.reasonCode], [2, "UNSUPPORTED", reasonCode], JSON.stringify(output));
-    assert.deepEqual(receipt!.targets[0]!.diagnostics, [{
-      message: `the capability ${closed} is closed: its rules are not qualified, see semantics/qualification.json`, span: null,
-    }]);
+    // §8: UNSUPPORTED lists exact diagnostic spans: the first type, statement or clause that needs the capability.
+    const [{ message, span }, ...more] = receipt!.targets[0]!.diagnostics as [Diagnostic];
+    assert.deepEqual([message, more], [
+      `the capability ${closed} is closed: its rules are not qualified, see semantics/qualification.json`, [],
+    ]);
+    const inClause = span!.file === "contracts.json";
+    assert.equal(span!.file, by === "a rule in a clause" ? "contracts.json" : "src/abs.ts");
+    const text = inClause ? readFileSync(s.options.contracts, "utf8") : source;
+    assert.equal(text.slice(span!.startUtf16, span!.endUtf16), inClause ? JSON.stringify(at) : at);
     // No program is written for it.
     assert.equal(receipt!.targets[0]!.claim, undefined);
   });
@@ -198,17 +207,20 @@ test("a wrong or missing tool ends the run before the contracts are read", LIMIT
   const result = await run(s.options);
   const receipt = ended(result, "TOOL_ERROR", "TOOL_HASH_MISMATCH", 0);
   assert.equal(receipt.toolchain.z3, undefined);
-  assert.ok(receipt.toolchain.java);
+  assert.ok(receipt.toolchain.jvm);
+  // z3 was reached and hashed, and is left out because its hash is wrong.
+  assert.equal(receipt.absent!["toolchain.z3"],
+    "not recorded: it is missing, does not match the lock file, or was not reached before the run ended with TOOL_HASH_MISMATCH");
   assert.deepEqual([...result.bundle!.files.keys()], ["toolchain.json"]);
 });
 
 test("a broken lock file or host configuration still gives a receipt", LIMIT, async (t) => {
   const s = setup(t);
   writeFileSync(s.options.lockPath, "{}");
-  const lock = ended(await run(s.options), "TOOL_ERROR", "INVALID_LOCK_FILE", 0);
-  assert.deepEqual(Object.keys(lock.toolchain).sort(), ["semanticsDigest", "viperTs"]);
+  const lock = ended(await run(s.options), "TOOL_ERROR", "INVALID_LOCK_FILE", 1);
+  assert.deepEqual(Object.keys(lock.toolchain).sort(), ["frontend", "semanticsDigest"]);
   const other = setup(t, { config: { extra: 1 } });
-  ended(await run(other.options), "TOOL_ERROR", "INVALID_HOST_CONFIG", 0);
+  ended(await run(other.options), "TOOL_ERROR", "INVALID_HOST_CONFIG", 1);
 });
 
 test("an existing --out directory gives OUTPUT_EXISTS and nothing is written", LIMIT, async (t) => {
@@ -305,7 +317,8 @@ test("a witness file that is missing or wrong ends the run, after the contracts"
   result = await run({ ...s.options, witnesses: bad, out: s.at("out/bad") });
   ended(result, "INPUT_ERROR", "INVALID_WITNESS_FILE");
   assert.equal(result.bundle!.files.get("witnesses.json")!.toString(), "{}");
-  assert.deepEqual(result.receipt!.targets, [{
+  // The reasons for what is absent follow from the other fields, and validateReceipt has checked them.
+  assert.deepEqual(result.receipt!.targets.map(({ absent: _, ...target }) => target), [{
     target: { relativePath: "src/abs.ts", symbol: "abs" }, status: "INPUT_ERROR", reasonCode: "INVALID_WITNESS_FILE", diagnostics: [], obligations: [],
   }]);
 });
@@ -341,7 +354,8 @@ test("an unexpected exception gives INTERNAL_ERROR and keeps the targets that ha
   assert.deepEqual(first!.obligations.map((o) => o.state), ["PROVED"]);
   assert.ok(first!.backend);
   // An unfinished target keeps only its `target`, and that with what was found: its position and hash.
-  const { target, ...rest } = second!;
+  const { target, absent, ...rest } = second!;
+  assert.equal(absent!.claim, "not recorded: the run ended with INTERNAL_ERROR, which replaces the target's own result");
   assert.deepEqual(rest, { status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
   const text = TWO["src/abs.ts"];
   const span = { start: text.indexOf("export function other"), end: text.length - 1 };
@@ -406,7 +420,10 @@ test("witness values are judged for each target, after its clauses", LIMIT, asyn
   }));
   const { output, receipt, bundle } = await run({ ...s.options, witnesses });
   assert.deepEqual(output.targets.map((one) => one.reasonCode), [null, "INVALID_WITNESS_FILE"]);
-  assert.deepEqual(receipt!.targets[0]!.nonVacuity, { method: "user", status: "witness_found", witness: [{ type: "bigint", value: "-7" }], limitReached: false });
+  assert.deepEqual(receipt!.targets[0]!.nonVacuity, {
+    method: "user", status: "witness_found", witness: [{ type: "bigint", value: "-7" }], limitReached: false,
+    witnessDigest: h('[{"type":"bigint","value":"-7"}]'),
+  });
   assert.match(receipt!.targets[1]!.diagnostics[0]!.message, /needs a bigint for x/);
   assert.ok(bundle!.files.has("witnesses.json"));
 });
@@ -533,7 +550,10 @@ test("a main proof that runs out of time replays, and is INCONCLUSIVE without a 
   const { output, exitCode, receipt } = await run({ ...s.options, runner: standIn(() => ({ outcome: "timeout" })) });
   assert.deepEqual([exitCode, output.status, output.reasonCode], [2, "INCONCLUSIVE", "TIMEOUT"]);
   const [target] = receipt!.targets;
-  assert.deepEqual(target!.replay, { status: "no_violation_found" });
+  // The container ran, so the receipt says which image, module and harness it ran (R-SEC-04).
+  const { executionIdentity, ...replay } = target!.replay!;
+  assert.deepEqual(replay, { status: "no_violation_found" });
+  assert.equal(executionIdentity!.harnessSha256, h(readFileSync(join(REPOSITORY, "src/evidence/harness.mjs"), "utf8")));
   assert.deepEqual([target!.backend!.exitCode, target!.backend!.observedMembers], [null, []]);
 });
 
@@ -829,4 +849,173 @@ test("the home folder is written as ~ also behind a link, and not at all when it
   assert.equal(withoutHome(`${s.at("real")}/a`, s.at("linked")), "~/a");
   assert.equal(withoutHome(`${s.at("linked")}/a`, s.at("linked")), "~/a");
   assert.equal(withoutHome("/etc/a", "/"), "/etc/a");
+});
+
+// The process says that it is another computer, for as long as `work` runs.
+async function onAnotherPlatform<T>(work: () => Promise<T>): Promise<T> {
+  const real = Object.getOwnPropertyDescriptor(process, "arch")!;
+  Object.defineProperty(process, "arch", { ...real, value: "arm64" });
+  try {
+    return await work();
+  } finally {
+    Object.defineProperty(process, "arch", real);
+  }
+}
+
+test("an unsupported platform is UNSUPPORTED with exit code 2, and no tool failure", LIMIT, async (t) => {
+  const s = setup(t);
+  const result = await onAnotherPlatform(() => run(s.options));
+  assert.deepEqual([result.exitCode, result.output.status, result.output.reasonCode], [2, "UNSUPPORTED", "UNSUPPORTED_PLATFORM"]);
+  assert.equal(result.receipt!.scope, "run");
+});
+
+// §8 of the spec: all targets have a result, so none can be left out of a receipt to make the rest a proof.
+test("a bundle whose receipt lacks a requested target is refused", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const { receipt } = await run(s.options);
+  const kept = { ...receipt!, targets: receipt!.targets.slice(0, 1), artifacts: receipt!.artifacts.filter((a) => !a.relativePath.startsWith("targets/1/")) };
+  writeFileSync(join(s.options.out, "receipt.json"), JSON.stringify(kept));
+  rmSync(join(s.options.out, "targets/1"), { recursive: true });
+  await assert.rejects(readBundle(s.options.out), /the targets are not those of contracts\.json/);
+});
+
+// A sender can edit the receipt and the files together. These edits keep every hash and derived field right, so
+// only a comparison with contracts.json or with the runner's result shows them.
+test("a PROVED bundle that its own files contradict is refused", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ requires: ["x > -100n"], ensures: ["result >= 0n", "result === x || result === -x"] }] });
+  const { receipt, bundle } = await run(s.options);
+  assert.equal(receipt!.status, "PROVED");
+  const file = (path: string) => join(s.options.out, path);
+  const forge = async (edit: (target: any, result: any) => void) => {
+    const forged: any = structuredClone(receipt);
+    const result = JSON.parse(bundle!.files.get("targets/0/runner-result.json")!.toString());
+    edit(forged.targets[0], result);
+    const claim = forged.targets[0].claim;
+    claim.assumptions = assumptionsOf("src/abs.ts", claim.inputDomain, claim.preconditions);
+    const written = {
+      "targets/0/obligations.json": obligationsFile(explained(forged).targets[0]!.obligations),
+      "targets/0/runner-result.json": Buffer.from(JSON.stringify(result)),
+    };
+    for (const [path, bytes] of Object.entries(written)) {
+      writeFileSync(file(path), bytes);
+      Object.assign(forged.artifacts.find((one: any) => one.relativePath === path), { sha256: h(bytes.toString()), sizeBytes: bytes.length });
+    }
+    const sealed = explained(forged);
+    // The receipt itself is in order.
+    assert.equal(validateReceipt(sealed), null);
+    writeFileSync(file("receipt.json"), JSON.stringify(sealed));
+    return readBundle(s.options.out);
+  };
+  await forge(() => {});
+  const clauses = /the clauses of targets\/0 are not those of contracts\.json/;
+  await assert.rejects(forge((target) => {
+    target.claim.postconditions.pop();
+    target.obligations.pop();
+  }), clauses, "a postcondition left out");
+  await assert.rejects(forge((target) => (target.claim.preconditions = [])), clauses, "a precondition left out");
+  await assert.rejects(forge((target) => (target.claim.postconditions[0].text = "result >= -1n")), clauses, "another text");
+  await assert.rejects(forge((_, result) => (result.outcome = "verification_failure")), /runner-result\.json of targets\/0/, "no success");
+  await assert.rejects(forge((_, result) => (result.checkedMembers = [])), /runner-result\.json of targets\/0/, "other members");
+});
+
+// A run failure replaces each target's reason, so no reason under `absent` may be built from it as the target's own.
+const hidden = (reasonCode: string) => `not recorded: the run ended with ${reasonCode}, which replaces the target's own result`;
+
+test("after a run failure, the reasons of a refused and a vacuous target claim nothing about how they ended", LIMIT, async (t) => {
+  const source = `${TWO["src/abs.ts"]}export function loop(x: bigint): bigint { while (x > 0n) { x = x - 1n; } return x; }\n`;
+  const s = setup(t, {
+    files: { "src/abs.ts": source },
+    targets: [{ symbol: "loop" }, { requires: ["x > 0n", "x < 0n"] }, { symbol: "other" }],
+  });
+  // Nothing fails in the precondition program of abs, so its preconditions are impossible.
+  const runner = standIn((program) => (program.includes("m_abs") && program.includes("assert false") ? { errors: [] } : {}));
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      if (readFileSync(input.programPath, "utf8").includes("m_other")) writeFileSync(s.at("app/src/abs.ts"), ABS);
+      return runner(input);
+    },
+  });
+  const [refused, vacuous] = ended(result, "INPUT_ERROR", "SOURCE_CHANGED", 3).targets;
+  for (const field of ["claim", "obligations", "nonVacuity", "backend", "replay"]) {
+    assert.equal(refused!.absent![field], hidden("SOURCE_CHANGED"), field);
+  }
+  assert.ok(vacuous!.claim);
+  assert.equal(vacuous!.absent!.backend, hidden("SOURCE_CHANGED"));
+});
+
+test("when replay throws, the receipt does not deny the program and the proof that the bundle holds", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ ensures: ["result > 0n"] }] });
+  t.mock.method(process.stderr, "write", () => true);
+  const result = await run({ ...s.options, runner: refusing, replay: () => Promise.reject(new Error("broken")) });
+  const [target] = ended(result, "TOOL_ERROR", "INTERNAL_ERROR").targets;
+  assert.ok(result.bundle!.files.has("targets/0/program.vpr"));
+  assert.ok(result.bundle!.files.has("targets/0/log.txt"));
+  assert.equal(target!.absent!.claim, hidden("INTERNAL_ERROR"));
+  assert.equal(target!.absent!.backend, hidden("INTERNAL_ERROR"));
+});
+
+// §8 "All targets have a result": also those of a run that ends before contracts.json is accepted.
+for (const [reasonCode, broken] of [
+  ["TOOL_HASH_MISMATCH", (s: ReturnType<typeof setup>) => writeFileSync(s.at("z3"), "other")],
+  ["TOOL_MISSING", (s: ReturnType<typeof setup>) => rmSync(s.at("z3"))],
+  ["INVALID_HOST_CONFIG", (s: ReturnType<typeof setup>) => writeFileSync(s.options.configPath!, "{}")],
+] as const) {
+  test(`${reasonCode}: every requested target has a result`, LIMIT, async (t) => {
+    const s = setup(t, { files: TWO, targets: two });
+    broken(s);
+    const receipt = ended(await run(s.options), "TOOL_ERROR", reasonCode, 2);
+    assert.deepEqual(receipt.targets.map((one) => one.target), [
+      { relativePath: "src/abs.ts", symbol: "abs" }, { relativePath: "src/abs.ts", symbol: "other" },
+    ]);
+    assert.equal(receipt.absent!.targets, undefined);
+  });
+}
+
+test("targets that cannot be read safely are not named, and the receipt says why it has none", LIMIT, async (t) => {
+  const s = setup(t);
+  writeFileSync(s.at("z3"), "other");
+  const good = readFileSync(s.options.contracts, "utf8");
+  s.write("elsewhere.json", good);
+  symlinkSync(s.at("elsewhere.json"), s.at("app/link.json"));
+  const cases = {
+    // The last of two equal keys would win.
+    "duplicate key": s.write("app/twice.json", good.replace('"symbol":"abs"', '"symbol":"x","symbol":"abs"')),
+    "a target twice": s.write("app/same.json", JSON.stringify({ schemaVersion: 1, targets: [contractOf({}), contractOf({})] })),
+    "not the format": s.write("app/other.json", "{}"),
+    "a link": s.at("app/link.json"),
+    "no file": s.at("app/none.json"),
+  };
+  for (const [why, contracts] of Object.entries(cases)) {
+    const receipt = ended(await run({ ...s.options, contracts, out: s.at(`out/${why}`) }), "TOOL_ERROR", "TOOL_HASH_MISMATCH", 0);
+    assert.equal(receipt.absent!.targets, "contracts.json gave no list of targets before the run ended with TOOL_HASH_MISMATCH", why);
+  }
+});
+
+test("an unaccepted contract file leaves a reason for the targets that the receipt lacks", LIMIT, async (t) => {
+  const s = setup(t);
+  writeFileSync(s.options.contracts, "{}");
+  const receipt = ended(await run(s.options), "INPUT_ERROR", "INVALID_CONTRACT", 0);
+  assert.equal(receipt.absent!.targets, "contracts.json gave no list of targets before the run ended with INVALID_CONTRACT");
+});
+
+// Passes the test run of replay, whose module is `id`, and answers the run of the target as an engine that
+// could not create the container.
+const FULL_DISK = ENGINE.replace("  import(folder", `  if (request.export !== "id") {
+    console.error("Error: no space left on device");
+    process.exit(125);
+  }
+  import(folder`);
+
+test("a replay whose container was never created names no execution", LIMIT, async (t) => {
+  const s = withEngine(t);
+  writeFileSync(s.at("engine"), FULL_DISK);
+  const { receipt, bundle } = await run({ ...s.options, runner: refusing });
+  const [target] = receipt!.targets;
+  assert.equal(target!.replay!.status, "failed");
+  assert.equal(target!.replay!.executionIdentity, undefined);
+  assert.equal(target!.absent!["replay.executionIdentity"],
+    "no execution to identify: replay is failed, and it is not confirmed that a container started");
+  assert.ok(!bundle!.files.has("targets/0/replay.json"));
+  assert.match(target!.diagnostics.at(-1)!.message, /it is not confirmed that the container started/);
 });

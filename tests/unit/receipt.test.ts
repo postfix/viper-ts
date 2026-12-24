@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { exitCode, validateReceipt, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
+import { exitCode, explained, obligationsFile, validateReceipt, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
 import { fileListDigest } from "../../src/hash.ts";
 import { loadSchema } from "../../src/json.ts";
 import { LOCK_PATH, loadLockFile, toolchainUsed } from "../../src/toolchain.ts";
@@ -10,8 +11,19 @@ const commit = "b".repeat(40);
 const image = `docker.io/library/node@sha256:${hash}`;
 const tool = { version: "1.0", sha256: hash };
 const span = { file: "contracts.json", startByte: 1, endByte: 14, startUtf16: 1, endUtf16: 14 };
-const viperSpan = { startLine: 2, startColumn: 12, endLine: 2, endColumn: 25 };
+const silverSpan = { startLine: 2, startColumn: 12, endLine: 2, endColumn: 25 };
 const zero = [{ type: "bigint", value: "0" }] as const;
+const identity = { image, moduleSha256: hash, harnessSha256: hash };
+const sha = (text: string | Uint8Array) => createHash("sha256").update(text).digest("hex");
+
+const fixed = (id: string, text: string) => ({ id, text, source: "viper-ts", origin: "verifier" as const });
+const ASSUMPTIONS = [
+  fixed("typed-callers", "every caller passes values of the declared parameter types"),
+  fixed("termination-not-proved", "the function is not proved to end"),
+  fixed("resource-limits-not-modeled", "running out of memory and the size limit of bigint in Node are not modeled"),
+  fixed("trusted-tools", "the Viper-TS translator and rules, with the conversion of number literals and the meaning of semantics/number.vpr, Z3's floating-point theory, Node's number arithmetic, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and, for replay, the container program are correct"),
+  { id: "domain[0]", text: "x is a value of type bigint", source: "src/abs.ts", origin: "type-annotation" as const },
+];
 
 // The abs example from the design.
 function abs(): TargetResult {
@@ -20,10 +32,10 @@ function abs(): TargetResult {
     status: "PROVED", reasonCode: null, diagnostics: [],
     claim: {
       kind: "functional", profile: "m2", features: ["negate", "return"], inputDomain: [{ name: "x", type: "bigint" }],
-      assumptions: ["typed-callers", "termination-not-proved", "resource-limits-not-modeled", "trusted-tools"],
+      assumptions: [...ASSUMPTIONS], conditionalOn: "external-callers",
       preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: [],
     },
-    obligations: [{ id: "postcondition:0", kind: "postcondition", clauseId: "ensures[0]", sourceSpan: span, viperSpan, state: "PROVED" }],
+    obligations: [{ id: "postcondition:0", kind: "postcondition", clauseId: "ensures[0]", sourceSpan: span, silverSpan, state: "PROVED", origin: "contract", sourceSha256: hash }],
     backend: {
       selectedMembers: ["m_abs"], observedMembers: ["m_abs"], decision: "success", exitCode: 0, elapsedMs: 1450,
       budget: 60, logDigests: [hash], options: ["--exhaleMode=1"],
@@ -36,17 +48,31 @@ function abs(): TargetResult {
 const artifact = (relativePath: string): Receipt["artifacts"][number] =>
   ({ relativePath, sha256: hash, sizeBytes: 1, mediaType: relativePath.endsWith(".json") ? "application/json" : "text/plain" });
 
+// What a producer adds: the reasons for what is absent, the witness digests, and the hashes of the obligation lists.
+function seal<T>(value: T): T {
+  const receipt = explained(value as never) as any;
+  for (const [i, target] of (receipt.targets ?? []).entries()) {
+    const listed = receipt.artifacts.find((a: any) => a.relativePath === `targets/${i}/obligations.json`);
+    if (listed && target.claim) listed.sha256 = sha(obligationsFile(target.obligations));
+  }
+  return receipt;
+}
+
 function proved(): Receipt {
+  return seal(unsealed());
+}
+
+function unsealed(): Receipt {
   return {
-    schemaVersion: 1, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+    schemaVersion: 2, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
     status: "PROVED", reasonCode: null, diagnostics: [], scope: "targets",
     inputs: {
       snapshotDigest: fileListDigest([{ path: "src/abs.ts", sha256: hash }, { path: "tsconfig.json", sha256: hash }]), contractDigest: hash, effectiveConfigDigest: hash, dependencyDigests: [],
-      projectPath: ".", projectFile: "tsconfig.json",
+      projectPath: ".", projectFile: "tsconfig.json", externalRoots: [],
     },
     options: { timeoutMs: 60000 },
     toolchain: {
-      viperTs: "0.1.0", typescript: tool, node: tool, java: tool, runner: tool, z3: tool,
+      frontend: "0.1.0", parser: tool, compiler: tool, node: tool, jvm: tool, runner: tool, z3: tool,
       silicon: commit, silver: commit, replayImage: image, semanticsDigest: hash,
     },
     artifacts: [
@@ -59,7 +85,7 @@ function proved(): Receipt {
 
 // A receipt with one target that ended in the given way.
 function ended(target: TargetResult): Receipt {
-  return { ...proved(), status: target.status, reasonCode: target.reasonCode, targets: [target] };
+  return seal({ ...proved(), status: target.status, reasonCode: target.reasonCode, targets: [structuredClone(target)] });
 }
 
 function early(status: TargetResult["status"], reasonCode: TargetResult["reasonCode"]): TargetResult {
@@ -79,11 +105,11 @@ function violation(): TargetResult {
   const target = abs();
   return {
     ...target, status: "VIOLATION", reasonCode: "POSTCONDITION_VIOLATED",
-    obligations: [{ ...target.obligations[0]!, state: "REJECTED" }],
+    obligations: [{ ...target.obligations[0]!, state: "REJECTED", diagnostic: "d" }],
     backend: { ...target.backend!, decision: "verification_failure" },
     replay: {
       status: "violation_found", witness: [...zero], concreteOutcome: { returned: zero[0] },
-      clauseId: "ensures[0]", executionIdentity: { image, moduleSha256: hash },
+      clauseId: "ensures[0]", executionIdentity: identity,
     },
   };
 }
@@ -96,7 +122,7 @@ function timeout(): TargetResult {
   const target = notProved();
   return {
     ...target, status: "INCONCLUSIVE", reasonCode: "TIMEOUT",
-    obligations: [{ ...target.obligations[0]!, state: "UNKNOWN" }],
+    obligations: [{ ...target.obligations[0]!, state: "UNKNOWN", diagnostic: "d" }],
     backend: { ...target.backend!, decision: "timeout", exitCode: null, observedMembers: [] },
   };
 }
@@ -117,9 +143,10 @@ function endedAfter(target: TargetResult, edit: (target: any) => void): Receipt 
 
 // Applies one change to a copy of a good receipt.
 function change(make: () => Receipt, edit: (receipt: any) => void): unknown {
-  const receipt = structuredClone(make());
+  const receipt: any = structuredClone(make());
   edit(receipt);
-  return receipt;
+  // Sealed again, so that only the rule that the change breaks can refuse it.
+  return seal(receipt);
 }
 
 test("exit code of each status", () => {
@@ -154,11 +181,11 @@ test("PROVED is refused when a required part is missing", () => {
 
 test("PROVED is refused when a part is unknown", () => {
   refused(change(proved, (r) => (r.extra = 1)), "root");
-  refused(change(proved, (r) => (r.targets[0].silverSpan = {})), "target");
+  refused(change(proved, (r) => (r.targets[0].silverSpan = {})), "target", /additional properties/);
   refused(change(proved, (r) => (r.targets[0].backend.extra = 1)), "backend");
-  refused(change(proved, (r) => (r.targets[0].obligations[0].diagnostic = "")), "obligation");
+  refused(change(proved, (r) => (r.targets[0].obligations[0].diagnostic = "x")), "obligation", /diagnostic|must NOT be valid/);
   refused(change(proved, (r) => (r.status = "PASSED")), "status");
-  refused(change(proved, (r) => (r.targets[0].obligations[0].state = "UNSUPPORTED")), "state");
+  refused(change(proved, (r) => Object.assign(r.targets[0].obligations[0], { state: "UNSUPPORTED", diagnostic: "d" })), "state");
 });
 
 test("PROVED is refused when the parts do not agree", () => {
@@ -198,20 +225,20 @@ test("the run's status follows from its scope and targets", () => {
     artifacts: [...proved().artifacts],
   });
   const unsupported = early("UNSUPPORTED", "UNSUPPORTED_SYNTAX");
-  accepted(two(abs(), unsupported, "UNSUPPORTED", "UNSUPPORTED_SYNTAX"));
+  accepted(seal(two(abs(), unsupported, "UNSUPPORTED", "UNSUPPORTED_SYNTAX")));
   refused(two(abs(), unsupported, "PROVED", null), "run proved with an unsupported target");
   // Exit code 2 wins over 1, and the first target with it gives the status.
-  accepted(two(notProved(), unsupported, "UNSUPPORTED", "UNSUPPORTED_SYNTAX"));
+  accepted(seal(two(notProved(), unsupported, "UNSUPPORTED", "UNSUPPORTED_SYNTAX")));
   refused(two(notProved(), unsupported, "NOT_PROVED", "OBLIGATION_REJECTED"), "lower exit code");
 
   const changed = { ...abs(), status: "INPUT_ERROR", reasonCode: "SOURCE_CHANGED" } as TargetResult;
-  const run = { ...ended(changed), scope: "run" } as Receipt;
+  const run = seal({ ...ended(changed), scope: "run" } as Receipt);
   accepted(run);
   refused({ ...run, scope: "targets" }, "a run reason with scope targets");
-  refused({ ...run, targets: [changed, unsupported] }, "a target with another status in a run failure");
-  refused({ ...ended(unsupported), scope: "run" }, "a target reason with scope run");
-  accepted({ ...run, targets: [], inputs: {}, toolchain: { viperTs: "0.1.0" }, artifacts: [] });
-  refused({ ...ended(unsupported), targets: [] }, "scope targets without targets");
+  refused(seal({ ...run, targets: [changed, unsupported] }), "a target with another status in a run failure");
+  refused(seal({ ...ended(unsupported), scope: "run" as const }), "a target reason with scope run");
+  accepted(seal({ ...run, targets: [], inputs: {}, toolchain: { frontend: "0.1.0" }, artifacts: [] }));
+  refused(seal({ ...ended(unsupported), targets: [] }), "scope targets without targets");
 });
 
 test("each way a target ends has its own parts", () => {
@@ -266,8 +293,8 @@ test("the schema compiles without warnings", () => {
 
 const sourceSpan = { ...span, file: "src/abs.ts" };
 const division = (kind: "source_division" | "contract_division", state: "PROVED" | "REJECTED" | "UNKNOWN") => ({
-  id: `${kind}:0`, kind, viperSpan, state,
-  ...(kind === "source_division" ? { sourceSpan } : { sourceSpan: span, clauseId: "ensures[0]" }),
+  id: `${kind}:0`, kind, silverSpan, state, sourceSha256: hash, ...(state !== "PROVED" && { diagnostic: "d" }),
+  ...(kind === "source_division" ? { sourceSpan, origin: "source" as const } : { sourceSpan: span, clauseId: "ensures[0]", origin: "contract" as const }),
 });
 
 // The abs target with another end.
@@ -331,11 +358,11 @@ const targetRows: Record<string, TargetResult> = {
 
 // The reasons with scope "run". INVALID_ARGUMENTS has no bundle, and so no receipt.
 const runRows: [Status, ReasonCode][] = [
-  ["UNSUPPORTED", "UNSUPPORTED_COMPILER_VERSION"], ["UNSUPPORTED", "UNSUPPORTED_COMPILER_OPTIONS"],
+  ["UNSUPPORTED", "UNSUPPORTED_PLATFORM"], ["UNSUPPORTED", "UNSUPPORTED_COMPILER_VERSION"], ["UNSUPPORTED", "UNSUPPORTED_COMPILER_OPTIONS"],
   ["INPUT_ERROR", "INVALID_PROJECT"], ["INPUT_ERROR", "INVALID_CONTRACT"], ["INPUT_ERROR", "INVALID_WITNESS_FILE"],
   ["INPUT_ERROR", "TYPE_ERROR"], ["INPUT_ERROR", "PATH_NOT_ALLOWED"], ["INPUT_ERROR", "SOURCE_CHANGED"],
   ["INPUT_ERROR", "INPUT_TOO_LARGE"], ["INPUT_ERROR", "OUTPUT_EXISTS"],
-  ["TOOL_ERROR", "INVALID_HOST_CONFIG"], ["TOOL_ERROR", "UNSUPPORTED_PLATFORM"], ["TOOL_ERROR", "INVALID_LOCK_FILE"],
+  ["TOOL_ERROR", "INVALID_HOST_CONFIG"], ["TOOL_ERROR", "INVALID_LOCK_FILE"],
   ["TOOL_ERROR", "TOOL_MISSING"], ["TOOL_ERROR", "TOOL_HASH_MISMATCH"], ["TOOL_ERROR", "COMPILER_FAILED"],
   ["TOOL_ERROR", "INTERNAL_ERROR"], ["TOOL_ERROR", "EVIDENCE_WRITE_FAILED"],
 ];
@@ -348,21 +375,21 @@ test("each reason code of a run is accepted, with targets that never started and
   for (const [status, reasonCode] of runRows) {
     const run = { ...proved(), status, reasonCode, scope: "run" as const };
     for (const targets of [[], [early(status, reasonCode)], [abs(), ...Object.values(targetRows)]]) {
-      const all = targets.map((target) => ({ ...target, status, reasonCode }));
+      const all = targets.map((target) => structuredClone({ ...target, status, reasonCode }));
       // Without a target there is no folder of one.
       const artifacts = run.artifacts.filter((a) => all.length > 0 || !a.relativePath.startsWith("targets/"));
-      assert.equal(validateReceipt({ ...run, artifacts, targets: all }), null, `${reasonCode} with ${all.length} targets`);
+      assert.equal(validateReceipt(seal({ ...run, artifacts, targets: all })), null, `${reasonCode} with ${all.length} targets`);
     }
   }
   const bare = { ...proved(), status: "INPUT_ERROR", scope: "run", targets: [], inputs: {}, artifacts: [] };
-  accepted({ ...bare, reasonCode: "INVALID_PROJECT" });
-  refused({ ...bare, reasonCode: "INVALID_ARGUMENTS" }, "arguments", /INVALID_ARGUMENTS has no receipt/);
+  accepted(seal({ ...bare, reasonCode: "INVALID_PROJECT" }));
+  refused(seal({ ...bare, reasonCode: "INVALID_ARGUMENTS" }), "arguments", /INVALID_ARGUMENTS has no receipt/);
 });
 
 test("the first target with the deciding exit code gives the run its status", () => {
   const targets = [targetRows.syntax!, targetRows.type!];
-  accepted({ ...ended(targets[0]!), targets });
-  refused({ ...ended(targets[1]!), targets }, "the last one");
+  accepted(seal({ ...ended(targets[0]!), targets }));
+  refused(seal({ ...ended(targets[1]!), targets }), "the last one");
 });
 
 // Two proved targets, each with its files.
@@ -370,7 +397,7 @@ function two(): Receipt {
   const receipt = proved();
   const second = { ...abs(), target: { ...abs().target, symbol: "abs2" } };
   const files = ["program.vpr", "obligations.json", "log.txt", "runner-result.json"].map((f) => artifact(`targets/1/${f}`));
-  return { ...receipt, targets: [abs(), second], artifacts: [...receipt.artifacts, ...files] };
+  return seal({ ...receipt, targets: [abs(), second], artifacts: [...receipt.artifacts, ...files] });
 }
 
 test("PROVED needs the files of every target, and the receipt must match them", () => {
@@ -443,8 +470,8 @@ test("each way a target can end wrongly is refused", () => {
     ["UTF-16 span backwards", targetRows.rejected!, (t) => (t.obligations[0].sourceSpan.endUtf16 = 0)],
     ["diagnostic span backwards", targetRows.syntax!, (t) => (t.diagnostics = [{ message: "m", span: { ...span, endByte: 0 } }])],
     ["byte span backwards", targetRows.rejected!, (t) => (t.target.byteSpan = { start: 2, end: 1 })],
-    ["Viper lines backwards", targetRows.rejected!, (t) => (t.obligations[0].viperSpan.endLine = 1)],
-    ["Viper columns backwards", targetRows.rejected!, (t) => (t.obligations[0].viperSpan.endColumn = 1)],
+    ["Viper lines backwards", targetRows.rejected!, (t) => (t.obligations[0].silverSpan.endLine = 1)],
+    ["Viper columns backwards", targetRows.rejected!, (t) => (t.obligations[0].silverSpan.endColumn = 1)],
     ["budget", targetRows.rejected!, (t) => (t.backend.budget = 1)],
     ["exhale mode", targetRows.rejected!, (t) => (t.backend.options = [])],
     ["no features", targetRows.rejected!, (t) => (t.claim.features = [])],
@@ -482,9 +509,10 @@ test("members and features are each read a few times, however many there are", (
 
 test("the artifacts are read a few times, however many targets there are", () => {
   const receipt = proved();
-  receipt.targets = Array.from({ length: 100 }, () => abs());
+  receipt.targets = seal({ targets: Array.from({ length: 100 }, () => abs()), artifacts: [], inputs: {}, toolchain: {} }).targets;
   receipt.artifacts.push(...receipt.targets.flatMap((_, i) =>
     i === 0 ? [] : ["program.vpr", "obligations.json", "log.txt", "runner-result.json"].map((f) => artifact(`targets/${i}/${f}`))));
+  for (const listed of receipt.artifacts) if (listed.relativePath.endsWith("obligations.json")) listed.sha256 = sha(obligationsFile(receipt.targets[0]!.obligations));
   const { list, count } = counted(receipt.artifacts);
   receipt.artifacts = list;
   accepted(receipt);
@@ -494,10 +522,10 @@ test("the artifacts are read a few times, however many targets there are", () =>
 test("a run has at most 100 targets", () => {
   const run = { ...proved(), status: "INPUT_ERROR", reasonCode: "SOURCE_CHANGED", scope: "run", artifacts: [], inputs: {} };
   const targets = (length: number) => Array.from({ length }, () => early("INPUT_ERROR", "SOURCE_CHANGED"));
-  accepted({ ...run, targets: targets(100) });
+  accepted(seal({ ...run, targets: targets(100) }));
   // A contract file with more targets than allowed is recorded without any.
-  accepted({ ...run, reasonCode: "INPUT_TOO_LARGE", targets: [] });
-  refused({ ...run, targets: targets(101) }, "101", /targets must NOT have more than 100 items/);
+  accepted(seal({ ...run, reasonCode: "INPUT_TOO_LARGE", targets: [] }));
+  refused(seal({ ...run, targets: targets(101) }), "101", /targets must NOT have more than 100 items/);
 });
 
 test("PROVED needs the saved project file", () => {
@@ -510,7 +538,7 @@ test("PROVED needs the saved project file", () => {
 
 test("a type error outside the project is recorded without a span", () => {
   const diagnostics = [{ message: "../node_modules/p/index.d.ts: error 2304", span: null }];
-  const run = { ...proved(), status: "INPUT_ERROR", reasonCode: "TYPE_ERROR", scope: "run", diagnostics, targets: [], artifacts: [], inputs: {} };
+  const run = seal({ ...proved(), status: "INPUT_ERROR" as const, reasonCode: "TYPE_ERROR" as const, scope: "run" as const, diagnostics, targets: [], artifacts: [], inputs: {} });
   accepted(run);
   refused({ ...run, diagnostics: [{ message: "m", span: { ...span, file: "../node_modules/p/index.d.ts" } }] }, "span outside", /file/);
 });
@@ -519,7 +547,7 @@ test("a target that had not finished keeps none of its parts, and the refusal sa
   const unfinished = (edit: (t: any) => void) => {
     const target: any = { ...abs(), status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR" };
     edit(target);
-    return { ...ended(target), scope: "run", artifacts: [], inputs: {} };
+    return seal({ ...ended(target), scope: "run" as const, artifacts: [], inputs: {} });
   };
   refused(unfinished((t) => {
     delete t.backend;
@@ -577,7 +605,7 @@ test("a result of toolchainUsed is toolchain.json, and without schemaVersion the
   });
   assert.equal(loadSchema("toolchain-used")(used), null);
   const { schemaVersion, ...toolchain } = used;
-  const receipt: Receipt = { ...proved(), toolchain };
+  const receipt: Receipt = seal({ ...proved(), toolchain });
   accepted(receipt);
   refused({ ...receipt, toolchain: used }, "schemaVersion in the receipt", /toolchain/);
   refused({ ...receipt, toolchain: { ...toolchain, extra: 1 } }, "unknown field", /extra/);
@@ -592,8 +620,140 @@ test("a number can be a parameter, a witness and a returned value", () => {
   const nan = { type: "number", value: "7ff8000000000000" } as const;
   const target = violation();
   target.claim!.inputDomain = [{ name: "x", type: "number" }];
+  target.claim!.assumptions = [...ASSUMPTIONS.slice(0, 4), { ...ASSUMPTIONS[4]!, text: "x is a value of type number" }];
   target.nonVacuity!.witness = [nan];
   target.replay = { ...target.replay!, witness: [nan], concreteOutcome: { returned: nan } };
   accepted(ended(target));
   refused(endedAfter(target, (t) => (t.replay.concreteOutcome.returned = { type: "number", value: "7ff8000000000001" })), "another NaN");
+});
+
+// §8 of the spec: the cross-field rules.
+test("PROVED cannot hide an obligation that is not proved", () => {
+  for (const state of ["REJECTED", "UNKNOWN", "NOT_RUN", "UNSUPPORTED"]) {
+    const two = change(proved, (r) => r.targets[0].obligations.push({
+      ...division("source_division", "PROVED"), state, ...(state !== "NOT_RUN" && { diagnostic: "d" }),
+    }));
+    refused(two, state, /state|PROVED/);
+  }
+});
+
+test("an obligation that the saved list has cannot be left out of the receipt", () => {
+  const both = endedAfter(abs(), (t) => t.obligations.push(division("source_division", "PROVED")));
+  accepted(both);
+  const dropped: any = structuredClone(both);
+  dropped.targets[0].obligations.pop();
+  refused(dropped, "left out", /obligations\.json/);
+});
+
+test("the obligation state UNSUPPORTED can be written where nothing is proved", () => {
+  const unsupported = { ...division("source_division", "UNKNOWN"), state: "UNSUPPORTED" as const };
+  accepted(endedAfter(notProved(), (t) => t.obligations.push(unsupported)));
+});
+
+test("every field of the spec that a receipt lacks has its reason, and no other field has one", () => {
+  const rejected = ended(early("UNSUPPORTED", "UNSUPPORTED_SYNTAX"));
+  const lacks = "the target ended with UNSUPPORTED_SYNTAX before";
+  assert.deepEqual(rejected.targets[0]!.absent, {
+    "target.sourceSha256": "the function was not located: UNSUPPORTED_SYNTAX",
+    "target.utf16Span": "the function was not located: UNSUPPORTED_SYNTAX",
+    "target.byteSpan": "the function was not located: UNSUPPORTED_SYNTAX",
+    claim: `no Viper program was written: ${lacks} one`,
+    obligations: `no Viper program was written: ${lacks} one`,
+    nonVacuity: `no Viper program was written: ${lacks} one`,
+    backend: `no main proof ran: ${lacks} it`,
+    replay: `no main proof ran: ${lacks} it`,
+  });
+  assert.deepEqual(proved().absent, {
+    confinement: "no confinement report is made yet, and no confinement is claimed",
+    "toolchain.containerEngine": "no container engine was recorded: none is configured, it did not answer, or the run ended first",
+  });
+  assert.deepEqual(proved().targets[0]!.absent, {
+    "replay.witness": "no violation to report: replay is not_needed",
+    "replay.clauseId": "no violation to report: replay is not_needed",
+    "replay.witnessDigest": "no violation to report: replay is not_needed",
+    "replay.concreteOutcome": "no violation to report: replay is not_needed",
+    "replay.executionIdentity": "no execution to identify: replay is not_needed",
+  });
+  assert.deepEqual(proved().targets[0]!.obligations[0]!.absent, {
+    diagnostic: "nothing to report: the obligation is PROVED",
+    nodeId: "the Viper program carries no node IDs yet",
+  });
+  assert.equal(ended(early("UNSUPPORTED", "UNSUPPORTED_SYNTAX")).absent!.targets, undefined);
+  const unreached = ended(targetRows.inhabitation!).targets[0]!;
+  assert.equal(unreached.absent!["nonVacuity.witness"], "no input is known: nonVacuity is unknown");
+  const none = seal({
+    ...unsealed(), status: "TOOL_ERROR", reasonCode: "TOOL_MISSING", scope: "run", inputs: {}, targets: [], artifacts: [],
+  } as Receipt);
+  accepted(none);
+  assert.equal(none.absent!.targets, "contracts.json gave no list of targets before the run ended with TOOL_MISSING");
+  for (const field of ["inputs.projectPath", "inputs.projectFile"]) {
+    assert.equal(none.absent![field], "not recorded: the run ended with TOOL_MISSING first", field);
+  }
+  const unsealedChange = (edit: (r: any) => void) => {
+    const receipt: any = proved();
+    edit(receipt);
+    return receipt;
+  };
+  for (const [why, edit] of Object.entries<(r: any) => void>({
+    "no reason for the run": (r) => delete r.absent.confinement,
+    "no reason at all": (r) => delete r.absent,
+    "no reason for a target": (r) => delete r.targets[0].absent["replay.witnessDigest"],
+    "no reason for an obligation": (r) => delete r.targets[0].obligations[0].absent.nodeId,
+    "a reason for a field that is there": (r) => (r.targets[0].absent.claim = "x"),
+    "another reason": (r) => (r.absent.confinement = "all is confined"),
+  })) refused(unsealedChange(edit), why, /absent|obligations\.json/);
+});
+
+test("a witness has the digest of its canonical form, and the two agree", () => {
+  const digest = sha('[{"type":"bigint","value":"0"}]');
+  assert.equal(proved().targets[0]!.nonVacuity!.witnessDigest, digest);
+  assert.equal(violation().replay!.witnessDigest, undefined);
+  assert.equal(ended(violation()).targets[0]!.replay!.witnessDigest, digest);
+  for (const [make, part] of [[proved, "nonVacuity"], [() => ended(violation()), "replay"]] as const) {
+    for (const forged of ["c".repeat(64), undefined]) {
+      const receipt: any = make();
+      receipt.targets[0][part].witnessDigest = forged;
+      refused(receipt, `${part} ${forged}`, /witnessDigest|absent/);
+    }
+  }
+});
+
+test("each assumption has its source and origin, and the claim is conditional on external callers", () => {
+  const withRequires = (edit: (claim: any) => void = () => {}) => endedAfter(abs(), (t) => {
+    t.claim.preconditions = [{ id: "requires[0]", text: "x > 0n" }];
+    t.claim.assumptions.push({ id: "requires[0]", text: "every caller satisfies: x > 0n", source: "contracts.json", origin: "contract" });
+    edit(t.claim);
+  });
+  accepted(withRequires());
+  for (const [why, edit] of Object.entries<(claim: any) => void>({
+    "no precondition": (c) => c.assumptions.pop(),
+    "no parameter domain": (c) => c.assumptions.splice(4, 1),
+    "other source": (c) => (c.assumptions[4].source = "contracts.json"),
+    "other origin": (c) => (c.assumptions[5].origin = "verifier"),
+    "no origin": (c) => delete c.assumptions[0].origin,
+    "one more": (c) => c.assumptions.push(fixed("trust-me", "all is well")),
+    "not conditional": (c) => delete c.conditionalOn,
+  })) refused(withRequires(edit), why, /assumptions|conditionalOn/);
+});
+
+test("an obligation that failed says why, and each names its origin and source", () => {
+  const refuse = (why: string, edit: (o: any) => void, message: RegExp) =>
+    refused(endedAfter(notProved(), (t) => edit(t.obligations[0])), why, message);
+  refuse("rejected without diagnostic", (o) => delete o.diagnostic, /diagnostic/);
+  refuse("no origin", (o) => delete o.origin, /origin/);
+  refuse("a clause from the source", (o) => (o.origin = "source"), /origin/);
+  refuse("no source hash", (o) => delete o.sourceSha256, /sourceSha256/);
+  refuse("another source hash", (o) => (o.sourceSha256 = "c".repeat(64)), /sourceSha256/);
+});
+
+test("a container run is identified by its image, module and harness", () => {
+  accepted(endedAfter(notProved(), (t) => (t.replay.executionIdentity = identity)));
+  refused(endedAfter(violation(), (t) => delete t.replay.executionIdentity.harnessSha256), "no harness", /harnessSha256/);
+  refused(endedAfter(notProved(), (t) => (t.replay = { status: "unavailable", executionIdentity: identity })), "nothing ran", /replay/);
+});
+
+test("the approved external roots and the confinement report have their places", () => {
+  accepted(change(proved, (r) => (r.confinement = { mode: "unconfined", mechanism: "none" })));
+  refused(change(proved, (r) => delete r.inputs.externalRoots), "roots", /externalRoots/);
+  refused(change(proved, (r) => (r.confinement = { mode: "safe" })), "mode", /confinement/);
 });

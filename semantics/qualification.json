@@ -17,10 +17,14 @@
   }
  ],
  "evidence": {
-  "commit": "5ed5451c91790c379950e36b835a70dd539525d94ba284b820a30640a96dcf0c",
-  "tested": "9b38041a03852ee6347ab33da70071a573f1e65115d32d11dded87093242eba3",
+  "commit": "8ac52753f50daf7e2fd38a021561e429ca53a34323cf02d64ed00ce7c9d9af1c",
+  "tested": "595f555c988aa2bfeb0eab91dec2b40b0d6aa35f3a00b7146f21c4a1ebf48422",
   "toolchain": {
-   "typescript": {
+   "parser": {
+    "version": "7.1.2",
+    "sha256": "4a0494bd947d6e2c87d564f6f05697009e61a824eaef29b5150665264139a854"
+   },
+   "compiler": {
     "version": "7.1.2",
     "sha256": "4a0494bd947d6e2c87d564f6f05697009e61a824eaef29b5150665264139a854"
    },
@@ -28,7 +32,7 @@
     "version": "24.24.0",
     "sha256": "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f"
    },
-   "java": {
+   "jvm": {
     "version": "21.0.13.1+2",
     "sha256": "63ef2b703cf0773f72621921ca3c6a1f3d8744a1d072558235adcfaa66f61fa8"
    },
@@ -59,8 +63,8 @@
    },
    {
     "command": "npm run test:unit",
-    "tests": 1022,
-    "passed": 1022,
+    "tests": 1049,
+    "passed": 1049,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
@@ -83,8 +87,8 @@
    },
    {
     "command": "npm run test:replay",
-    "tests": 87,
-    "passed": 86,
+    "tests": 88,
+    "passed": 87,
     "failed": 0,
     "skipped": 1,
     "skippedTests": [

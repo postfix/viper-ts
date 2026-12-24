@@ -159,7 +159,7 @@ export interface ReplayRun {
 export interface ReplayReport {
   replay: Replay;
   // The content of replay.json, when a container ran.
-  record?: { schemaVersion: 1; executionIdentity: ReplayResult["identity"]; runs: ReplayRun[] };
+  record?: { schemaVersion: 2; executionIdentity: ReplayResult["identity"]; runs: ReplayRun[] };
   // Why replay is unavailable or failed, for the target's diagnostics.
   problem?: string;
 }
@@ -247,6 +247,11 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
     return noted(failed(`Replay could not run: ${what}${portableMessage(error)}`));
   }
 
+  // Nothing is known to have run, so there is no execution to identify and nothing to record.
+  if (!ran.started) {
+    return noted(failed(`Replay did not finish: ${ran.failure}, and it is not confirmed that the container started`));
+  }
+
   let unjudged = 0;
   const runs: ReplayRun[] = [];
   for (const [i, input] of inputs.entries()) {
@@ -256,7 +261,7 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
     if (violates === undefined) unjudged += 1;
     runs.push({ input, ...(outcome ?? { noResult: true }), violates: violates ?? null });
   }
-  const record = { schemaVersion: 1 as const, executionIdentity: ran.identity, runs };
+  const record = { schemaVersion: 2 as const, executionIdentity: ran.identity, runs };
 
   // A violation in a complete result counts, whatever happened to the other inputs.
   const first = runs.find(({ violates }) => violates !== null);
@@ -273,7 +278,8 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   }
   if (ran.failure !== null || unjudged > 0) {
     const why = ran.failure ?? "a result that cannot be judged";
-    return noted({ ...failed(`Replay did not finish: ${why} (${unjudged} of ${inputs.length} inputs without a usable result)`), record });
+    const { problem } = failed(`Replay did not finish: ${why} (${unjudged} of ${inputs.length} inputs without a usable result)`);
+    return noted({ replay: { status: "failed", executionIdentity: ran.identity }, problem, record });
   }
-  return noted({ replay: { status: "no_violation_found" }, record });
+  return noted({ replay: { status: "no_violation_found", executionIdentity: ran.identity }, record });
 }

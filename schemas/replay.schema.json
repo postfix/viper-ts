@@ -5,14 +5,15 @@
   "additionalProperties": false,
   "required": ["schemaVersion", "executionIdentity", "runs"],
   "properties": {
-    "schemaVersion": { "const": 1 },
+    "schemaVersion": { "const": 2 },
     "executionIdentity": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["image", "moduleSha256"],
+      "required": ["image", "moduleSha256", "harnessSha256"],
       "properties": {
         "image": { "type": "string", "minLength": 1 },
-        "moduleSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        "moduleSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "harnessSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
       }
     },
     "runs": {

@@ -4,11 +4,11 @@
 // without a body, or a call to the method that is checked: with any of these, Silicon can report success
 // for a false contract.
 import { readFileSync } from 'node:fs';
-import type { Obligation, ViperPosition } from '../evidence/receipt.ts';
+import type { ViperPosition } from '../evidence/receipt.ts';
 import type { Expression, FunctionIr, Statement, ValueType, Variable } from '../lower/ir.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { numberBits } from '../values.ts';
-import { listObligations, type Site } from './obligations.ts';
+import { listObligations, type Listed, type Site } from './obligations.ts';
 
 export interface Program {
   text: string;
@@ -57,7 +57,7 @@ function operandsOf(e: Expression): (Expression | string)[] {
 const STARTS_AT_LEFT_OPERAND = new Set(['<', '<=', '>', '>=', '+', '-', '*']);
 
 // A part of the text that an obligation points at, in UTF-16 units from the start of the method.
-type Mark = Omit<Site, 'viperSpan'> & { start: number; end: number };
+type Mark = Omit<Site, 'silverSpan'> & { start: number; end: number };
 
 class Writer {
   text = '';
@@ -122,7 +122,7 @@ class Writer {
 
   // Marks from where Silicon says that `e` starts to the end of the text written last, without the
   // bracket of `e`'s form. The form tells whether there is one: reading the text back would copy it.
-  mark(found: Omit<Site, 'viperSpan'>, start: number, e: Expression): void {
+  mark(found: Omit<Site, 'silverSpan'>, start: number, e: Expression): void {
     const inner = e.kind !== 'variable' && ruleOf(e).viper!.endsWith(')') && ruleOf(e).viper!.startsWith('(') ? 1 : 0;
     this.marks.push({ ...found, start, end: this.text.length - inner });
   }
@@ -195,7 +195,7 @@ function requires(out: Writer, fn: FunctionIr): void {
   }
 }
 
-export function emitProgram(fn: FunctionIr): Program & { obligations: Obligation[] } {
+export function emitProgram(fn: FunctionIr): Program & { obligations: Listed[] } {
   const out = new Writer();
   out.write(`${header(out, fn)} returns (r_result: ${out.type(fn.returnType)})`);
   requires(out, fn);
@@ -211,7 +211,7 @@ export function emitProgram(fn: FunctionIr): Program & { obligations: Obligation
 
   const { text, members, offset } = out.program(`m_${plain(fn.name)}`);
   const position = positions(text);
-  const sites = out.marks.map(({ start, end, ...site }) => ({ ...site, viperSpan: position(offset + start, offset + end) }));
+  const sites = out.marks.map(({ start, end, ...site }) => ({ ...site, silverSpan: position(offset + start, offset + end) }));
   return { text, members, obligations: listObligations(sites) };
 }
 
