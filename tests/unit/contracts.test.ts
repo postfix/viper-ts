@@ -42,7 +42,26 @@ test('the file format allows effects and invariants', async () => {
   const effects = [{ root: 'a', field: 'value', mode: 'write' }];
   const invariants = [{ loop: { startByte: 0, endByte: 5 }, clauses: ['true'] }];
   const [contract] = await read([target({ effects, invariants })]);
-  assert.deepEqual([contract!.effects, contract!.invariants], [effects, invariants]);
+  assert.deepEqual(contract!.effects, effects);
+  assert.deepEqual(contract!.invariants.map(({ loop, clauses }) => ({ loop, clauses: clauses.map(({ text }) => text) })), invariants);
+});
+
+test('each invariant and its clauses have an ID, and each clause the span of its string', async () => {
+  const loop = (startByte: number) => ({ startByte, endByte: startByte + 5 });
+  const invariants = [{ loop: loop(0), clauses: ['é <= n', 'true'] }, { loop: loop(7), clauses: [] }, { loop: loop(9), clauses: ['false'] }];
+  const text = JSON.stringify({ schemaVersion: 1, targets: [target({ invariants })] });
+  const [contract] = await readContracts(Buffer.from(text));
+  assert.deepEqual(contract!.invariants.map((one) => [one.id, one.loop, one.clauses.map((clause) => clause.id)]), [
+    ['invariants[0]', loop(0), ['invariants[0].clauses[0]', 'invariants[0].clauses[1]']],
+    ['invariants[1]', loop(7), []],
+    ['invariants[2]', loop(9), ['invariants[2].clauses[0]']],
+  ]);
+  for (const clause of contract!.invariants.flatMap((one) => one.clauses)) {
+    const { file, startByte, endByte, startUtf16, endUtf16 } = clause.span;
+    assert.equal(file, 'contracts.json');
+    assert.equal(JSON.parse(text.slice(startUtf16, endUtf16)), clause.text);
+    assert.equal(JSON.parse(Buffer.from(text).subarray(startByte, endByte).toString()), clause.text);
+  }
 });
 
 // Node quotes the text around a syntax error, also from the middle of a path.

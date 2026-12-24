@@ -20,6 +20,7 @@ function expression(e: Expression): string {
       return `(? ${expression(e.condition)} ${expression(e.whenTrue)} ${expression(e.whenFalse)}):${e.type}`;
     case 'field': return `${object(e.object)}.${e.field}:${e.state}:${e.type}`;
     case 'allocate': return `{${e.fields.map(({ name, value }) => `${name}: ${expression(value)}`).join(', ')}}`;
+    case 'call': throw new TypeError('no test of calls yet');
   }
 }
 const object = (v: Variable) => `${v.kind[0]}${v.index}_${v.name}`;
@@ -27,7 +28,8 @@ const statements = (list: Statement[]): unknown[] => list.map((s) =>
   s.kind === 'assign' ? `${expression({ kind: 'variable', variable: s.variable, type: s.variable.type, span: s.span })} = ${expression(s.value)}`
     : s.kind === 'return' ? `return ${expression(s.value)}`
     : s.kind === 'write' ? `${object(s.object)}.${s.field} = ${expression(s.value)}`
-      : { if: expression(s.condition), then: statements(s.thenBody), else: statements(s.elseBody) });
+      : s.kind === 'if' ? { if: expression(s.condition), then: statements(s.thenBody), else: statements(s.elseBody) }
+      : s.kind);
 const summary = (fn: FunctionIr) => ({
   parameters: fn.parameters.map(name),
   locals: fn.locals.map(name),

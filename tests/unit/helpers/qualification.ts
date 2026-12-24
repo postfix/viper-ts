@@ -67,6 +67,8 @@ const FOLDERS: Record<string, string[]> = {
   block: ["statements/block", "block-scope"], if: ["statements/if"], return: ["statements/return", "block-scope/return-from"],
   "read-field": ["expressions/property-accessors", "types/reference"], "write-field": ["expressions/assignment"],
   "allocate-record": ["expressions/object", "types/object"],
+  while: ["statements/while"], for: ["statements/for"], call: ["expressions/call", "statements/function"],
+  "import-function": ["module-code"],
 };
 
 export function references(rule: Rule) {

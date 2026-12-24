@@ -46,7 +46,7 @@ function func(types: ValueType[], extra: { requires?: Expression[]; ensures?: Ex
     expressions.map((expression, i) => ({ id: `${list}[${i}]`, expression, span }));
   return {
     name: "f", span, parameters: types.map((type, i) => parameter(i, type)), locals: [], returnType: "bigint",
-    requires: clauses("requires", extra.requires), ensures: clauses("ensures", extra.ensures), body: extra.body ?? [], fields: [], effects: [],
+    requires: clauses("requires", extra.requires), ensures: clauses("ensures", extra.ensures), body: extra.body ?? [], fields: [], effects: [], callees: [],
   };
 }
 

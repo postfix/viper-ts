@@ -81,11 +81,14 @@ function literals(expression: Expression, found: (bigint | number)[]): void {
     case "allocate":
       for (const { value } of expression.fields) literals(value, found);
       return;
+    case "call":
+      throw new TypeError("loops and calls are not built yet");
   }
 }
 
 function bodyLiterals(statements: readonly Statement[], found: (bigint | number)[]): void {
   for (const statement of statements) {
+    if (statement.kind === "loop" || statement.kind === "evaluate") throw new TypeError("loops and calls are not built yet");
     if (statement.kind === "if") {
       literals(statement.condition, found);
       bodyLiterals(statement.thenBody, found);

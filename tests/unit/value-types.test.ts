@@ -8,7 +8,7 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { brokenClause, evaluate, satisfies, type Concrete } from '../../src/evaluate.ts';
+import { brokenClause, evaluate, clauseEnvironment, satisfies, type Concrete } from '../../src/evaluate.ts';
 import { readCounterexample } from '../../src/evidence/model.ts';
 import { candidates } from '../../src/evidence/witness.ts';
 import type { Clause, Expression, FunctionIr, Variable } from '../../src/lower/ir.ts';
@@ -37,7 +37,7 @@ function identity(type: ValueType) {
   const read: Expression = { kind: 'variable', type, variable, span };
   const fn: FunctionIr = {
     name: 'f', span, parameters: [variable], locals: [], returnType: type, requires: [], ensures: [],
-    body: [{ kind: 'return', value: read, span }], fields: [], effects: [],
+    callees: [], body: [{ kind: 'return', value: read, span }], fields: [], effects: [],
   };
   return { fn, read };
 }
@@ -50,8 +50,8 @@ for (const type of VALUE_TYPES) {
     const { fn, read } = identity(type);
     assert.match(emitProgram(fn).text, new RegExp(String.raw`^method m_f\(v0_x: [A-Z]\w*\) returns \(r_result: [A-Z]\w*\)`, 'm'));
     const literal = { kind: 'literal', type, value: concrete, span } as Expression;
-    assert.ok(Object.is(evaluate(literal, []), concrete), 'literal');
-    assert.ok(Object.is(evaluate(read, [concrete]), concrete), 'variable');
+    assert.ok(Object.is(evaluate(literal, clauseEnvironment([])), concrete), 'literal');
+    assert.ok(Object.is(evaluate(read, clauseEnvironment([concrete])), concrete), 'variable');
     // Replay and the search read an input and a returned value in the file form.
     const input = { arguments: [value], objects: [] };
     const result: Expression = { kind: 'variable', type, variable: { kind: 'result', index: 0, name: 'result', type }, span };
@@ -84,7 +84,7 @@ test('record has a name in the program, a slot for each field, a counterexample 
   const read: Expression = { kind: 'field', object, field: 'value', type: 'bigint', state: 'current', span };
   const fn: FunctionIr = {
     name: 'f', span, parameters: [object], locals: [], returnType: 'bigint', requires: [], ensures: [],
-    body: [{ kind: 'return', value: read, span }], fields: [{ name: 'value', type: 'bigint' }],
+    callees: [], body: [{ kind: 'return', value: read, span }], fields: [{ name: 'value', type: 'bigint' }],
     effects: [{ id: 'effects[0]', parameter: 0, field: 'value', mode: 'read', span }],
   };
   assert.match(emitProgram(fn).text, /^method m_f\(v0_a: Ref\) returns \(r_result: Int\)$/m);

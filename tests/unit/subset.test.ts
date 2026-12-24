@@ -54,8 +54,12 @@ const COVERAGE: [string, string | null, string, string][] = [
   ['conditional-record', null, 'true-heap-conditional', 'false-heap-conditional'],
   ['write-field', null, 'true-heap-swap', 'false-heap-write-reader'],
   ['allocate-record', null, 'true-heap-allocate', 'false-heap-allocate-same'],
+  ['while', null, 'true-loop-while', 'false-loop-off-by-one'],
+  ['for', null, 'true-loop-for', 'false-loop-sum'],
+  ['call', null, 'true-call-alias', 'false-call-alias'],
+  ['import-function', null, 'true-call-import', 'false-call-import'],
 ];
-const STATEMENT_RULES = ['declare', 'assign', 'block', 'if', 'return', 'write-field', 'allocate-record'];
+const STATEMENT_RULES = ['declare', 'assign', 'block', 'if', 'return', 'write-field', 'allocate-record', 'while', 'for', 'call', 'import-function'];
 
 interface Rule {
   id: string; syntax: string | null; ecmascript: string; viper: string | null; helper: string | null;
@@ -313,6 +317,11 @@ const NEIGHBORS: Record<string, string> = {
   'equal-record': cell('return a == b;', 'boolean'),
   'not-equal-record': cell('return a != b;', 'boolean'),
   'conditional-record': cell('const c = a ? a : b; return 0n;'),
+  while: fn('do { x = x - 1n; } while (x > 0n); return x;'),
+  for: fn('for (let i = 0n; ; i = i + 1n) { } return 0n;'),
+  // Refused as syntax as long as no call is accepted; a function that calls itself then has UNSUPPORTED_CALL.
+  call: fn('return f(x);'),
+  'import-function': `import * as m from './m.js';\n${fn('return m.count(x);')}`,
 };
 const TYPE_NEIGHBORS = ['not', 'and', 'or', 'conditional', 'literal-bigint', 'less', 'less-equal', 'greater', 'greater-equal',
   'conditional-record', 'conditional-number', 'add-number', 'divide-number', 'less-number', 'less-equal-number', 'greater-number', 'greater-equal-number'];

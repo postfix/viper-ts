@@ -6,8 +6,11 @@ import { isDivisionByZero } from "./evaluate.ts";
 import type { FileInput } from "./evidence/input.ts";
 import {
   effectObligationsFit, exitCode, explainObligation, sharedPosition,
-  type Claim, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type Status,
+  type Claim, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type SourcePosition,
+  type Status,
 } from "./evidence/receipt.ts";
+import type { TraceReport } from "./evidence/trace.ts";
+import type { LoopCheck } from "./frontend/subset.ts";
 import { judgeProof, preconditionErrors } from "./silver/obligations.ts";
 import { withoutFolders } from "./terminal.ts";
 import { stableStringify } from "./json.ts";
@@ -27,6 +30,9 @@ const STATUSES: Record<ReasonCode, Status> = {
   TOOL_MISSING: "TOOL_ERROR", TOOL_HASH_MISMATCH: "TOOL_ERROR", COMPILER_FAILED: "TOOL_ERROR", INTERNAL_ERROR: "TOOL_ERROR",
   RUNNER_FAILED: "TOOL_ERROR", RESULT_INCONSISTENT: "TOOL_ERROR", EVIDENCE_WRITE_FAILED: "TOOL_ERROR",
   CONFINEMENT_FAILED: "TOOL_ERROR",
+  MISSING_INVARIANT: "INPUT_ERROR", UNSUPPORTED_CALL: "UNSUPPORTED", INVALID_CALLEE: "INPUT_ERROR", CALLEE_FAILED: "TOOL_ERROR",
+  CALLEE_NOT_PROVED: "NOT_PROVED", CALLEE_INCONCLUSIVE: "INCONCLUSIVE", INVARIANT_FALSE: "NOT_PROVED",
+  CALL_PRECONDITION_FALSE: "NOT_PROVED",
 };
 
 // One of the two forms that a file holds an input in. What is in it is checked by validateReceipt.
@@ -135,12 +141,13 @@ export function readMainProof(program: ProgramRun, obligations: readonly Unjudge
   };
 }
 
-// A field read or write of the body. It has one obligation of this kind, at this place in the source.
-export type BodyAccess = Pick<Obligation, "kind" | "sourceSpan">;
+// An obligation that the lowered body needs, found apart from the program that makes the obligations: one for
+// each field read and field write, for each clause of a loop, and for each check of a call.
+export type Needed = Pick<Obligation, "kind" | "sourceSpan" | "clauseId" | "callee">;
 // A division or remainder that JavaScript can throw on. In a clause it also has the clause's ID.
 export type Division = Pick<Obligation, "kind" | "clauseId" | "sourceSpan">;
-const sorted = (needed: readonly Division[]) =>
-  needed.map(({ kind, clauseId, sourceSpan }) => stableStringify([kind, clauseId ?? null, sourceSpan])).sort();
+const sorted = (needed: readonly Needed[]) =>
+  needed.map(({ kind, clauseId, sourceSpan, callee }) => stableStringify([kind, clauseId ?? null, sourceSpan, callee ?? null])).sort();
 
 export interface Facts {
   // The Viper method of the target.
@@ -150,8 +157,16 @@ export interface Facts {
   postconditions: string[];
   // Of the contract.
   effects: Claim["effects"];
-  // Of the body, found apart from the program that makes the obligations.
-  accesses: readonly BodyAccess[];
+  // What the lowered body needs, see neededOf in analysis.ts.
+  needed: readonly Needed[];
+  // The calls of the source, from callsOf, and its loops.
+  calls: readonly SourcePosition[];
+  loops: readonly LoopCheck[];
+  // What textProblem found in the program.
+  text?: string;
+  // Each callee of the target, with the status that it has in this run.
+  callees: readonly { symbol: string; status: Status }[];
+  trace?: TraceReport;
   // Of the body and the clauses, found in the same way.
   divisions: readonly Division[];
   // The rules that the function and its clauses use, and the rules in semantics/rules.json.
@@ -172,6 +187,10 @@ export interface Decision extends Outcomes {
 
 export function decide(facts: Facts): Decision {
   const { nonVacuity, replay } = facts;
+  // Nothing checks these yet, so no result is given: a guard that ignored them could prove too much.
+  if (facts.calls.length > 0 || facts.loops.length > 0 || facts.callees.length > 0 || facts.text !== undefined || facts.trace) {
+    throw new TypeError("loops and calls are not built yet");
+  }
   const precondition = facts.precondition && readPrecondition(facts.precondition);
   const main = facts.main && readMainProof(facts.main, facts.obligations);
   const obligations = (main?.obligations ?? facts.obligations.map((obligation): Obligation => ({ ...obligation, state: "NOT_RUN" })))
@@ -238,7 +257,7 @@ export function decide(facts: Facts): Decision {
   }
   if (!effectObligationsFit(obligations, facts.effects)) return disagree("The obligations are not those of the effects");
   const found = obligations.filter(({ kind }) => kind === "read_effect" || kind === "write_effect");
-  if (!isDeepStrictEqual(sorted(found), sorted(facts.accesses))) {
+  if (!isDeepStrictEqual(sorted(found), sorted(facts.needed))) {
     return disagree("The obligations are not one for each field read and field write of the body");
   }
   const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division");

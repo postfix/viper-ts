@@ -12,7 +12,9 @@ import { PADDING } from './precheck.ts';
 import { watched } from './project.ts';
 import type { SourcePosition } from './snapshot.ts';
 import type { RecordType } from './records.ts';
-import { checkExpression, listed, objectName, only, type ExpressionContext, type ExpressionType, type Parameter } from './subset.ts';
+import {
+  checkExpression, listed, objectName, only, type ExpressionContext, type ExpressionType, type LoopCheck, type Parameter,
+} from './subset.ts';
 
 export type ContractReasonCode = 'INVALID_CONTRACT' | 'INPUT_TOO_LARGE';
 
@@ -27,6 +29,8 @@ export class ContractError extends Error {
 
 /** `span` covers the clause's JSON string in contracts.json, with its quotes. */
 export interface Clause { id: string; text: string; span: SourcePosition }
+/** The clauses of one loop, which `loop` names by its bytes in the file of the target. */
+export interface InvariantEntry { id: string; loop: { startByte: number; endByte: number }; clauses: Clause[] }
 export interface TargetContract {
   file: string;
   symbol: string;
@@ -35,14 +39,15 @@ export interface TargetContract {
   effects: { root: string; field: string; mode: 'read' | 'write' }[];
   /** Where the two strings of each effect stand in contracts.json. readContracts always sets it. */
   effectSpans?: { root: SourcePosition; field: SourcePosition }[];
-  invariants: { loop: { startByte: number; endByte: number }; clauses: string[] }[];
+  invariants: InvariantEntry[];
 }
 
 const MAX_BYTES = 1 << 20;
 const MAX_TARGETS = 100;
 const validate = loadSchema('contracts');
 
-type FileTarget = Omit<TargetContract, 'requires' | 'ensures'> & { requires: string[]; ensures: string[] };
+type FileTarget = Omit<TargetContract, 'requires' | 'ensures' | 'invariants'> &
+  { requires: string[]; ensures: string[]; invariants: { loop: InvariantEntry['loop']; clauses: string[] }[] };
 
 export async function readContracts(bytes: Uint8Array): Promise<TargetContract[]> {
   let targets: FileTarget[];
@@ -59,11 +64,15 @@ export async function readContracts(bytes: Uint8Array): Promise<TargetContract[]
     const key = JSON.stringify([target.file, target.symbol]);
     if (seen.has(key)) throw new ContractError('INVALID_CONTRACT', `contracts.json: target ${key} is listed twice`);
     seen.add(key);
-    const clauses = (list: 'requires' | 'ensures'): Clause[] =>
-      target[list].map((text, n) => ({ id: `${list}[${n}]`, text, span: spans.get(`targets.${i}.${list}.${n}`)! }));
+    // `path` is where the list stands among the values of the target.
+    const clausesAt = (texts: string[], id: string, path: string): Clause[] =>
+      texts.map((text, n) => ({ id: `${id}[${n}]`, text, span: spans.get(`targets.${i}.${path}.${n}`)! }));
+    const clauses = (list: 'requires' | 'ensures') => clausesAt(target[list], list, list);
+    const invariants = target.invariants.map(({ loop, clauses: texts }, n): InvariantEntry =>
+      ({ id: `invariants[${n}]`, loop, clauses: clausesAt(texts, `invariants[${n}].clauses`, `invariants.${n}.clauses`) }));
     const effectSpans = target.effects.map((_, n) =>
       ({ root: spans.get(`targets.${i}.effects.${n}.root`)!, field: spans.get(`targets.${i}.effects.${n}.field`)! }));
-    return { ...target, requires: clauses('requires'), ensures: clauses('ensures'), effectSpans };
+    return { ...target, requires: clauses('requires'), ensures: clauses('ensures'), invariants, effectSpans };
   });
 }
 
@@ -178,7 +187,10 @@ export function checkClauses(
   contract: TargetContract,
   { parameters, returnType }: { parameters: Parameter[]; returnType: ValueType },
   parsed: Map<Clause, ParsedClause>,
+  loops: readonly LoopCheck[] = [],
 ): { rejections: ClauseRejection[]; rules: string[]; places: ReadonlyMap<string, SourcePosition> } {
+  // The clauses of invariants are not checked here yet.
+  if (loops.length > 0) throw new TypeError('loops and calls are not built yet');
   const rejections: ClauseRejection[] = [];
   const used = new Set<string>();
   // The first clause that uses each rule.

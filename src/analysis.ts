@@ -3,7 +3,9 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
 import { runRunner } from "./backend/runner.ts";
-import { decide, readMainProof, statusOf, type BodyAccess, type Division, type Decision, type ProgramRun } from "./decision.ts";
+import {
+  decide, readMainProof, statusOf, type Decision, type Division, type Needed, type ProgramRun, type UnjudgedObligation,
+} from "./decision.ts";
 import {
   assumptionsOf, explainObligation, explainTarget, obligationsFile, searchNote,
   type Claim, type Diagnostic, type ReasonCode, type Replay, type SourcePosition, type TargetResult,
@@ -18,7 +20,7 @@ import { checkClauses, parseClauses, readContracts, type ParsedClause, type Targ
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
 import { checkEffects } from "./frontend/effects.ts";
-import { checkFunction } from "./frontend/subset.ts";
+import { checkFunction, type FunctionCheck } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
 import { structureOf } from "./json.ts";
 import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
@@ -157,7 +159,7 @@ export async function analyse(
   try {
     const compiler = options.compiler ?? join(installedPrograms().typescriptPlatform, "lib", "tsc");
     const unparsed = overClauseLimits(contracts);
-    const clauses = contracts.flatMap((contract, i) => (unparsed.has(i) ? [] : [...contract.requires, ...contract.ensures]));
+    const clauses = contracts.flatMap((contract, i) => (unparsed.has(i) ? [] : clausesOf(contract)));
     let parsed: Map<Clause, ParsedClause> | undefined;
     const parse = async () => {
       // Asked before analyze(), during which the time that is left does not change.
@@ -190,10 +192,14 @@ export async function analyse(
   }
 }
 
+// Every clause of a contract, which is what gets parsed and counted.
+const clausesOf = ({ requires, ensures, invariants }: TargetContract) =>
+  [...requires, ...ensures, ...invariants.flatMap(({ clauses }) => clauses)];
+
 // The targets whose clauses are not parsed, each with why. Those with the fewest clauses are taken first, so
 // that no target loses its place to a larger one.
 function overClauseLimits(contracts: readonly TargetContract[]): Map<number, string> {
-  const counts = contracts.map(({ requires, ensures }, i) => ({ i, count: requires.length + ensures.length }));
+  const counts = contracts.map((contract, i) => ({ i, count: clausesOf(contract).length }));
   const over = new Map<number, string>();
   let total = 0;
   for (const { i, count } of counts.sort((a, b) => a.count - b.count || a.i - b.i)) {
@@ -253,7 +259,7 @@ const BROKEN: ReadonlySet<ReplayReason> = new Set(["wrong_engine", "engine_not_s
 // The reads of an expression and the reads and writes of a body, each with the span that its obligation has.
 // Clauses, the copies of the entry state and the writes that fill a new object have none. Both switches name
 // every node and return a value, so a new node of the IR does not compile until it is named here.
-function readsOf(e: Expression): BodyAccess[] {
+function readsOf(e: Expression): Needed[] {
   switch (e.kind) {
     case "literal":
     case "variable": return [];
@@ -262,20 +268,24 @@ function readsOf(e: Expression): BodyAccess[] {
     case "conditional": return [e.condition, e.whenTrue, e.whenFalse].flatMap(readsOf);
     case "field": return [{ kind: "read_effect", sourceSpan: e.span }];
     case "allocate": return e.fields.flatMap(({ value }) => readsOf(value));
+    case "call": throw new TypeError("loops and calls are not built yet");
   }
 }
 
-function accessesOfStatement(s: Statement): BodyAccess[] {
+function neededByStatement(s: Statement): Needed[] {
   switch (s.kind) {
     case "assign":
     case "return": return readsOf(s.value);
-    case "if": return [...readsOf(s.condition), ...accessesOf(s.thenBody), ...accessesOf(s.elseBody)];
+    case "if": return [...readsOf(s.condition), ...s.thenBody.flatMap(neededByStatement), ...s.elseBody.flatMap(neededByStatement)];
     case "write": return [...readsOf(s.value), { kind: "write_effect", sourceSpan: s.targetSpan }];
+    case "loop":
+    case "evaluate": throw new TypeError("loops and calls are not built yet");
   }
 }
 
-export function accessesOf(body: readonly Statement[]): BodyAccess[] {
-  return body.flatMap(accessesOfStatement);
+/** The obligations that the lowered body needs, see Needed in decision.ts. */
+export function neededOf({ body }: FunctionIr): Needed[] {
+  return body.flatMap(neededByStatement);
 }
 
 // The bigint divisions and remainders, which throw on a zero divisor; dividing numbers never does. Not by the
@@ -295,6 +305,7 @@ function dividing(e: Expression, clauseId?: string): Division[] {
     }
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
     case "allocate": return all(...e.fields.map(({ value }) => value));
+    case "call": return all(...e.arguments);
   }
 }
 
@@ -304,6 +315,8 @@ function divisionsOfStatement(s: Statement): Division[] {
     case "return":
     case "write": return dividing(s.value);
     case "if": return [...dividing(s.condition), ...[...s.thenBody, ...s.elseBody].flatMap(divisionsOfStatement)];
+    case "loop":
+    case "evaluate": throw new TypeError("loops and calls are not built yet");
   }
 }
 
@@ -311,7 +324,22 @@ export function divisionsOf({ requires, ensures, body }: Pick<FunctionIr, "requi
   return [...[...requires, ...ensures].flatMap(({ id, expression }) => dividing(expression, id)), ...body.flatMap(divisionsOfStatement)];
 }
 
-async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler, contractDigest, held, later, unparsed }: TargetRun): Promise<TargetResult> {
+// A target that has passed every check of its source and its contract.
+interface Checked {
+  found: ProjectTarget;
+  target: TargetResult["target"];
+  check: FunctionCheck;
+  parsed: Map<Clause, ParsedClause>;
+  // The rules that the body and the clauses use, and their capabilities.
+  used: string[];
+  needs: ReturnType<typeof capabilitiesOf>;
+}
+
+// A step of verifyTarget goes on with what it found, or has ended the target.
+type Ended = { ended: TargetResult };
+
+// Finds the target and checks it and its contract (design "Order of checks").
+async function checkTargetSource({ options, project, contract, entry, userInputs, parse, unparsed }: TargetRun): Promise<Ended | Checked> {
   const { file, symbol } = contract;
   let found: ProjectTarget;
   try {
@@ -319,27 +347,27 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   } catch (error) {
     if (!(error instanceof ProjectError && TARGET_REASONS.includes(error.reasonCode))) throw error;
     const target = error.found ? spanned(file, symbol, error.found.sourceSha256, error.found.span) : { relativePath: file, symbol };
-    return rejected(target, error.reasonCode, error.diagnostics);
+    return { ended: rejected(target, error.reasonCode, error.diagnostics) };
   }
   const { node, checker } = found;
   const target = spanned(file, symbol, found.sourceSha256, found.span);
   entry.target = target;
-  if (unparsed !== undefined) return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: unparsed, span: null }]);
+  if (unparsed !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: unparsed, span: null }]) };
   const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found));
   if (check.reasonCode !== null) {
     const path = resolve(project.snapshot.root, file);
-    return rejected(target, check.reasonCode, check.rejections.map(({ message, range }) =>
-      ({ message, span: range && project.snapshot.position(path, range.start, range.end) })));
+    return { ended: rejected(target, check.reasonCode, check.rejections.map(({ message, range }) =>
+      ({ message, span: range && project.snapshot.position(path, range.start, range.end) }))) };
   }
   const effects = checkEffects(contract, check.parameters, check.records);
   if (effects.length > 0) {
-    return rejected(target, "INVALID_CONTRACT", effects.map(({ span, message }) => ({ message, span })));
+    return { ended: rejected(target, "INVALID_CONTRACT", effects.map(({ span, message }) => ({ message, span }))) };
   }
   const parsed = await parse();
   const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType! }, parsed);
   if (clauseCheck.rejections.length > 0) {
-    return rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
-      ({ message, span: clause?.span ?? null })));
+    return { ended: rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
+      ({ message, span: clause?.span ?? null }))) };
   }
   const used = [...new Set([...check.rules, ...clauseCheck.rules])];
   const needs = capabilitiesOf(used, [...check.parameters.map(({ type }) => type), check.returnType!]);
@@ -356,11 +384,28 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
         ? project.snapshot.position(path, own.start, own.end)
         : [...clauseCheck.places].find(([rule]) => capabilityOf(rule) === id)![1];
     };
-    return rejected(target, reason, closed.map((id) =>
-      ({ message: `the capability ${id} is closed: its rules are not qualified, see semantics/qualification.json`, span: spanOf(id) })));
+    return { ended: rejected(target, reason, closed.map((id) =>
+      ({ message: `the capability ${id} is closed: its rules are not qualified, see semantics/qualification.json`, span: spanOf(id) }))) };
   }
   const problem = checkWitnesses(userInputs, check.parameters);
-  if (problem !== null) return rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]);
+  if (problem !== null) return { ended: rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]) };
+  return { found, target, check, parsed, used, needs };
+}
+
+// What the proofs of a target work on.
+interface Lowered {
+  ir: FunctionIr;
+  program: ReturnType<typeof emitProgram>;
+  precondition: ReturnType<typeof emitPrecondition>;
+  obligations: UnjudgedObligation[];
+  claim: Claim;
+}
+
+// The typed form, the two programs and the claim of a checked target, if the limits of the run have room for it.
+async function lowerTarget(
+  { options, project, contract, contractDigest, held, later }: TargetRun, { found, target, check, parsed, used, needs }: Checked,
+): Promise<Ended | Lowered> {
+  const { file } = contract;
   const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
   const ir = await project.analyze(() => lowerFunction(found, contract, signature, parsed));
   let program: ReturnType<typeof emitProgram>;
@@ -368,16 +413,15 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     program = emitProgram(ir);
   } catch (error) {
     if (!(error instanceof ProgramLimitError)) throw error;
-    return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: error.message, span: null }]);
+    return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: error.message, span: null }]) };
   }
   const precondition = emitPrecondition(ir);
   // The precondition program is counted also when it does not run, which depends on the search.
   const programs = program.text.length + precondition.text.length;
   const budget = options.maxRunProgramBytes ?? MAX_RUN_PROGRAM_BYTES;
   if (!fits(held.programs, programs, budget)) {
-    return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `the Viper programs of one run would be longer than ${budget} bytes together`, span: null }]);
+    return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `the Viper programs of one run would be longer than ${budget} bytes together`, span: null }]) };
   }
-  const method = program.members.at(-1)!;
   const obligations = program.obligations.map(({ state: _, ...obligation }) => (obligation.clauseId === undefined
     ? { ...obligation, origin: "source" as const, sourceSha256: found.sourceSha256 }
     : { ...obligation, origin: "contract" as const, sourceSha256: contractDigest }));
@@ -413,11 +457,20 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     : !fits(held.receipt + reserved, size, receiptLimit) ? `the targets of one run would have more than ${receiptLimit} bytes in the receipt together, of which ${
       KEPT_BYTES} are kept for targets of at most ${SMALL_BYTES}`
     : held.marks + marks > marksLimit ? `the targets of one run would have more than ${marksLimit} values in the receipt together` : undefined;
-  if (over !== undefined) return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: over, span: null }]);
+  if (over !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: over, span: null }]) };
   held.receipt += size;
   held.marks += marks;
   held.programs += programs;
 
+  return { ir, program, precondition, obligations, claim };
+}
+
+async function proveTarget(
+  { options, project, tools, work, files, index, contract, userInputs, container, compiler }: TargetRun,
+  { found, target, check, used }: Checked, { ir, program, precondition, obligations, claim }: Lowered,
+): Promise<TargetResult> {
+  const method = program.members.at(-1)!;
+  const claimEffects = claim.effects;
   const folder = join(work, String(index));
   await mkdir(folder);
   const save = (name: string, bytes: Uint8Array) => files.set(`targets/${index}/${name}`, bytes);
@@ -448,7 +501,11 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     method,
     obligations,
     // From the lowered body itself, before the temporaries and the program that makes the obligations.
-    accesses: accessesOf(ir.body),
+    needed: neededOf(ir),
+    // No call is accepted yet, so a target has none.
+    calls: [],
+    loops: check.loops,
+    callees: [],
     divisions: divisionsOf(ir),
     postconditions: contract.ensures.map(({ id }) => id),
     effects: claimEffects,
@@ -485,6 +542,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
       model,
       witness: search.input,
       userInputs,
+      modules: () => project.modulesOf(found),
       ...(replayWitness && { recorded: replayWitness }),
       folder: replayFolder,
       analysisLimitMs: project.analysisLeftMs(),
@@ -520,4 +578,11 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     },
     replay,
   };
+}
+
+async function verifyTarget(run: TargetRun): Promise<TargetResult> {
+  const checked = await checkTargetSource(run);
+  if ("ended" in checked) return checked.ended;
+  const lowered = await lowerTarget(run, checked);
+  return "ended" in lowered ? lowered.ended : proveTarget(run, checked, lowered);
 }

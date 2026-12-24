@@ -614,7 +614,7 @@ test("a result of toolchainUsed is toolchain.json, and without schemaVersion the
 
 test("a receipt with the profile m1 is still accepted, another profile is not", () => {
   accepted(change(proved, (r) => (r.targets[0].claim.profile = "m1")));
-  refused(change(proved, (r) => (r.targets[0].claim.profile = "m4")), "an unknown profile", /profile/);
+  refused(change(proved, (r) => (r.targets[0].claim.profile = "m5")), "an unknown profile", /profile/);
 });
 
 test("a number can be a parameter, a witness and a returned value", () => {
@@ -1280,4 +1280,99 @@ test("the schema refuses each list that is longer than verify can write", () => 
     assert.doesNotMatch(problem(most) ?? "", /more than/, name);
     assert.match(problem(most + 1) ?? "", /more than/, name);
   }
+});
+
+// Written by verify at the start commit of M4, without a change by hand.
+test("the receipts of the stored m3 bundles are still accepted", () => {
+  for (const name of ["proved", "violation"]) {
+    const receipt = JSON.parse(readFileSync(new URL(`fixtures/m3-bundles/${name}/receipt.json`, import.meta.url), "utf8"));
+    assert.equal(receipt.targets[0].claim.profile, "m3");
+    assert.equal(validateReceipt(receipt), null, name);
+  }
+});
+
+// M4 design "Receipt": what the schema allows. validateReceipt checks more, which unit 5 adds.
+const receiptSchema = loadSchema("receipt", "toolchain-used");
+const fits = (receipt: unknown) => assert.equal(receiptSchema(receipt), null);
+const loopSpan = { startByte: 10, endByte: 30, startLine: 2 };
+const loopSource = { file: "src/abs.ts", startByte: 1, endByte: 2, startUtf16: 1, endUtf16: 2 };
+const falseClause = {
+  kind: "invariant", clauseId: "invariants[0].clauses[0]", span: loopSource, iteration: 1,
+  state: [{ name: "i", value: zero[0] }],
+};
+
+// A target of profile m4 with a loop and a call, as the schema sees it.
+function looping(): any {
+  const target: any = structuredClone(notProved());
+  target.claim.profile = "m4";
+  target.claim.invariants = [{ id: "invariants[0]", loop: loopSpan, sourceSha256: hash, clauses: [{ id: "invariants[0].clauses[0]", text: "i <= n" }] }];
+  target.claim.callees = [{ file: "src/abs.ts", symbol: "g", target: 1, contractSha256: hash }];
+  return target;
+}
+const loopObligation = (kind: string, more: object = {}) => ({
+  id: `${kind}:0`, kind, sourceSpan: loopSource, silverSpan, state: "REJECTED", diagnostic: "d", origin: "source", sourceSha256: hash, ...more,
+});
+const clauseObligation = (kind: string) => loopObligation(kind, { origin: "contract", clauseId: "invariants[0].clauses[0]" });
+const SOURCE_KINDS = ["loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept"];
+const called = (kind: string) => loopObligation(kind, { callee: kind === "call_transfer" ? { index: 0 } : { index: 0, id: "requires[0]" } });
+
+test("the schema accepts the claim, the obligations, the trace and the identity of profile m4", () => {
+  const target = looping();
+  target.obligations = [
+    clauseObligation("invariant_entry"), clauseObligation("invariant_kept"), ...SOURCE_KINDS.map((kind) => loopObligation(kind)),
+    called("call_effect"), called("call_requires"), called("call_transfer"),
+  ];
+  target.replay.executionIdentity = { ...identity, files: [{ name: "a.mjs", sha256: hash }, { name: "b.mjs", sha256: hash, path: "src/b.ts" }] };
+  fits(ended(target));
+  for (const obligation of target.obligations) assert.equal(loadSchema("obligations")({ schemaVersion: 2, obligations: [obligation] }), null, obligation.kind);
+  for (const trace of [
+    { status: "nothing_found" }, { status: "not_finished" },
+    { status: "clause_false", input: [zero[0]], first: falseClause },
+    { status: "clause_false", input: [zero[0]], first: { kind: "call_requires", clauseId: "requires[0]", callee: 0, span: loopSource, iteration: null } },
+  ]) fits(ended({ ...looping(), trace } as never));
+});
+
+test("an obligation of a loop or a call has exactly the fields of its kind", () => {
+  const bad = [
+    loopObligation("invariant_entry"), { ...clauseObligation("invariant_kept"), origin: "source" },
+    { ...clauseObligation("invariant_kept"), callee: { index: 0 } },
+    loopObligation("loop_frame_kept", { clauseId: "effects[0]" }), loopObligation("loop_permission_entry", { callee: { index: 0 } }),
+    loopObligation("call_effect"), loopObligation("call_requires", { callee: { index: 0 } }),
+    loopObligation("call_transfer", { callee: { index: 0, id: "requires[0]" } }),
+    loopObligation("call_transfer", { callee: { index: -1 } }),
+    loopObligation("call_transfer", { callee: { index: 0, name: "g" } }),
+  ];
+  for (const obligation of bad) {
+    assert.notEqual(loadSchema("obligations")({ schemaVersion: 2, obligations: [obligation] }), null, JSON.stringify(obligation));
+    assert.notEqual(receiptSchema(ended({ ...looping(), obligations: [obligation] })), null, JSON.stringify(obligation));
+  }
+});
+
+test("each new reason code ends a target with its status, and a caller that rests on a callee has no claim", () => {
+  const reasons: [TargetResult["status"], string][] = [
+    ["INPUT_ERROR", "MISSING_INVARIANT"], ["UNSUPPORTED", "UNSUPPORTED_CALL"], ["INPUT_ERROR", "INVALID_CALLEE"],
+    ["TOOL_ERROR", "CALLEE_FAILED"], ["NOT_PROVED", "CALLEE_NOT_PROVED"], ["INCONCLUSIVE", "CALLEE_INCONCLUSIVE"],
+  ];
+  for (const [status, reasonCode] of reasons) {
+    fits(ended(early(status, reasonCode as ReasonCode)));
+    if (reasonCode === "MISSING_INVARIANT") continue;
+    const claimed = { ...timeout(), status, reasonCode };
+    assert.notEqual(receiptSchema({ ...proved(), status, reasonCode, targets: [claimed] }), null, `${reasonCode} with a claim`);
+  }
+});
+
+test("a false clause ends a target NOT_PROVED after a rejected proof or one without a result", () => {
+  const trace = { status: "clause_false", input: [zero[0]], first: falseClause };
+  for (const reasonCode of ["INVARIANT_FALSE", "CALL_PRECONDITION_FALSE"]) {
+    fits(ended({ ...looping(), reasonCode, trace } as never));
+    fits(ended({ ...timeout(), status: "NOT_PROVED", reasonCode, trace, claim: looping().claim } as never));
+    assert.notEqual(receiptSchema(ended(early("NOT_PROVED", reasonCode as ReasonCode))), null, `${reasonCode} without a proof`);
+    const success = { ...looping(), reasonCode, backend: { ...looping().backend, decision: "success" }, obligations: [] };
+    assert.notEqual(receiptSchema(ended(success)), null, `${reasonCode} after a success`);
+  }
+  assert.notEqual(receiptSchema(ended(early("NOT_PROVED", "OBLIGATION_REJECTED"))), null);
+  assert.notEqual(receiptSchema(ended(early("TOOL_ERROR", "RUNNER_FAILED"))), null);
+  // A trace comes after a proof.
+  assert.notEqual(receiptSchema(ended({ ...early("INPUT_ERROR", "MISSING_INVARIANT"), trace: { status: "nothing_found" } } as never)), null);
+  assert.notEqual(receiptSchema(ended({ ...looping(), trace: { status: "clause_false" } })), null, "a false clause without it");
 });

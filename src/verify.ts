@@ -32,6 +32,8 @@ export interface Recorded {
   // Tried before every other input.
   witness?: Input;
   replayWitness?: Input;
+  // The input of a recorded trace, which is tried first.
+  traceInput?: Input;
   // The precondition program is saved also when the witness makes its run needless.
   precondition?: boolean;
 }

@@ -1,0 +1,30 @@
+field f0_value: Int
+method m_swap(v0_a: Ref, v1_b: Ref) returns (r_result: Int)
+  requires v0_a != null
+  requires v1_b != null
+  requires acc(v0_a.f0_value)
+  requires (v1_b != v0_a) ==> acc(v1_b.f0_value)
+  ensures acc(v0_a.f0_value)
+  ensures (v1_b != v0_a) ==> acc(v1_b.f0_value)
+  ensures (v0_a.f0_value == old(v1_b.f0_value))
+  ensures (r_result == old(v0_a.f0_value))
+{
+  var s0_0: Int
+  var s1_0: Int
+  var v2_t: Int
+  var t0: Int
+  s0_0 := v0_a.f0_value
+  s1_0 := v1_b.f0_value
+  assert (v0_a == v0_a || v0_a == v1_b || (v0_a != v0_a && v0_a != v1_b))
+  t0 := v0_a.f0_value
+  v2_t := t0
+  assert (v1_b == v0_a || v1_b == v1_b || (v1_b != v0_a && v1_b != v1_b))
+  t0 := v1_b.f0_value
+  assert (v0_a == v0_a || v0_a == v1_b || (v0_a != v0_a && v0_a != v1_b))
+  v0_a.f0_value := t0
+  assert (v1_b == v0_a || v1_b == v1_b || (v1_b != v0_a && v1_b != v1_b))
+  v1_b.f0_value := v2_t
+  r_result := v2_t
+  goto l_end
+  label l_end
+}

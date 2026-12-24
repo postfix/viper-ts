@@ -1,0 +1,205 @@
+{
+  "schemaVersion": 2,
+  "obligations": [
+    {
+      "id": "postcondition:0",
+      "kind": "postcondition",
+      "clauseId": "ensures[0]",
+      "sourceSpan": {
+        "file": "contracts.json",
+        "startUtf16": 100,
+        "startByte": 100,
+        "endUtf16": 126,
+        "endByte": 126
+      },
+      "silverSpan": {
+        "startLine": 9,
+        "startColumn": 12,
+        "endLine": 9,
+        "endColumn": 47
+      },
+      "origin": "contract",
+      "sourceSha256": "18345410c37f431da5cb1392a7a97491ab684b943e972ffbdd764a344a915ad9",
+      "state": "PROVED",
+      "absent": {
+        "diagnostic": "nothing to report: the obligation is PROVED",
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    },
+    {
+      "id": "postcondition:1",
+      "kind": "postcondition",
+      "clauseId": "ensures[1]",
+      "sourceSpan": {
+        "file": "contracts.json",
+        "startUtf16": 128,
+        "startByte": 128,
+        "endUtf16": 153,
+        "endByte": 153
+      },
+      "silverSpan": {
+        "startLine": 10,
+        "startColumn": 12,
+        "endLine": 10,
+        "endColumn": 42
+      },
+      "origin": "contract",
+      "sourceSha256": "18345410c37f431da5cb1392a7a97491ab684b943e972ffbdd764a344a915ad9",
+      "state": "PROVED",
+      "absent": {
+        "diagnostic": "nothing to report: the obligation is PROVED",
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    },
+    {
+      "id": "permission_return:0",
+      "kind": "permission_return",
+      "clauseId": "effects[0]",
+      "sourceSpan": {
+        "file": "contracts.json",
+        "startUtf16": 192,
+        "startByte": 192,
+        "endUtf16": 199,
+        "endByte": 199
+      },
+      "silverSpan": {
+        "startLine": 7,
+        "startColumn": 11,
+        "endLine": 7,
+        "endColumn": 29
+      },
+      "origin": "contract",
+      "sourceSha256": "18345410c37f431da5cb1392a7a97491ab684b943e972ffbdd764a344a915ad9",
+      "state": "PROVED",
+      "absent": {
+        "diagnostic": "nothing to report: the obligation is PROVED",
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    },
+    {
+      "id": "permission_return:1",
+      "kind": "permission_return",
+      "clauseId": "effects[1]",
+      "sourceSpan": {
+        "file": "contracts.json",
+        "startUtf16": 244,
+        "startByte": 244,
+        "endUtf16": 251,
+        "endByte": 251
+      },
+      "silverSpan": {
+        "startLine": 8,
+        "startColumn": 11,
+        "endLine": 8,
+        "endColumn": 48
+      },
+      "origin": "contract",
+      "sourceSha256": "18345410c37f431da5cb1392a7a97491ab684b943e972ffbdd764a344a915ad9",
+      "state": "PROVED",
+      "absent": {
+        "diagnostic": "nothing to report: the obligation is PROVED",
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    },
+    {
+      "id": "read_effect:0",
+      "kind": "read_effect",
+      "sourceSpan": {
+        "file": "src.ts",
+        "startByte": 101,
+        "endByte": 108,
+        "startUtf16": 101,
+        "endUtf16": 108
+      },
+      "silverSpan": {
+        "startLine": 18,
+        "startColumn": 11,
+        "endLine": 18,
+        "endColumn": 73
+      },
+      "origin": "source",
+      "sourceSha256": "548fea3fe8a16a8e8b65e03ce526b56798906588276a2e32d43cba335595429d",
+      "state": "PROVED",
+      "absent": {
+        "clauseId": "not from a contract clause",
+        "diagnostic": "nothing to report: the obligation is PROVED",
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    },
+    {
+      "id": "read_effect:1",
+      "kind": "read_effect",
+      "sourceSpan": {
+        "file": "src.ts",
+        "startByte": 122,
+        "endByte": 129,
+        "startUtf16": 122,
+        "endUtf16": 129
+      },
+      "silverSpan": {
+        "startLine": 21,
+        "startColumn": 11,
+        "endLine": 21,
+        "endColumn": 73
+      },
+      "origin": "source",
+      "sourceSha256": "548fea3fe8a16a8e8b65e03ce526b56798906588276a2e32d43cba335595429d",
+      "state": "PROVED",
+      "absent": {
+        "clauseId": "not from a contract clause",
+        "diagnostic": "nothing to report: the obligation is PROVED",
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    },
+    {
+      "id": "write_effect:0",
+      "kind": "write_effect",
+      "sourceSpan": {
+        "file": "src.ts",
+        "startByte": 112,
+        "endByte": 119,
+        "startUtf16": 112,
+        "endUtf16": 119
+      },
+      "silverSpan": {
+        "startLine": 23,
+        "startColumn": 11,
+        "endLine": 23,
+        "endColumn": 73
+      },
+      "origin": "source",
+      "sourceSha256": "548fea3fe8a16a8e8b65e03ce526b56798906588276a2e32d43cba335595429d",
+      "state": "PROVED",
+      "absent": {
+        "clauseId": "not from a contract clause",
+        "diagnostic": "nothing to report: the obligation is PROVED",
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    },
+    {
+      "id": "write_effect:1",
+      "kind": "write_effect",
+      "sourceSpan": {
+        "file": "src.ts",
+        "startByte": 133,
+        "endByte": 140,
+        "startUtf16": 133,
+        "endUtf16": 140
+      },
+      "silverSpan": {
+        "startLine": 25,
+        "startColumn": 11,
+        "endLine": 25,
+        "endColumn": 73
+      },
+      "origin": "source",
+      "sourceSha256": "548fea3fe8a16a8e8b65e03ce526b56798906588276a2e32d43cba335595429d",
+      "state": "PROVED",
+      "absent": {
+        "clauseId": "not from a contract clause",
+        "diagnostic": "nothing to report: the obligation is PROVED",
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    }
+  ]
+}

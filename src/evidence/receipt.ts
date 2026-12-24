@@ -7,6 +7,7 @@ import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
 import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value } from "../values.ts";
 import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type InputObject } from "./input.ts";
+import type { FalseClause, TraceReport } from "./trace.ts";
 
 export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "UNSUPPORTED" | "INPUT_ERROR" | "TOOL_ERROR";
 
@@ -18,7 +19,10 @@ export type ReasonCode =
   | "CONTRACT_NOT_WELL_DEFINED" | "OBLIGATION_REJECTED" | "EFFECT_VIOLATED" | "TIMEOUT" | "OUT_OF_MEMORY"
   | "PRECONDITION_INHABITATION_UNKNOWN" | "INVALID_HOST_CONFIG" | "UNSUPPORTED_PLATFORM" | "INVALID_LOCK_FILE"
   | "TOOL_MISSING" | "TOOL_HASH_MISMATCH" | "COMPILER_FAILED" | "INTERNAL_ERROR" | "RUNNER_FAILED"
-  | "RESULT_INCONSISTENT" | "EVIDENCE_WRITE_FAILED" | "CONFINEMENT_FAILED";
+  | "RESULT_INCONSISTENT" | "EVIDENCE_WRITE_FAILED" | "CONFINEMENT_FAILED"
+  // M4: loops and calls.
+  | "MISSING_INVARIANT" | "UNSUPPORTED_CALL" | "INVALID_CALLEE" | "CALLEE_FAILED" | "CALLEE_NOT_PROVED"
+  | "CALLEE_INCONCLUSIVE" | "INVARIANT_FALSE" | "CALL_PRECONDITION_FALSE";
 
 export type { Value };
 
@@ -37,7 +41,7 @@ export interface Assumption { id: string; text: string; source: string; origin: 
 
 export interface Claim {
   kind: "functional" | "safety-only";
-  profile: "m1" | "m2" | "m3";
+  profile: "m1" | "m2" | "m3" | "m4";
   features: string[];
   inputDomain: Parameter[];
   assumptions: Assumption[];
@@ -47,10 +51,32 @@ export interface Claim {
   postconditions: Clause[];
   // Empty for m1 and m2.
   effects: { id: string; root: string; field: string; mode: "read" | "write" }[];
+  // Only for a target with a loop.
+  invariants?: ClaimInvariant[];
+  // Only for a target with a call, in the order of the first call.
+  callees?: ClaimCallee[];
+}
+
+export interface ClaimInvariant {
+  id: string;
+  loop: { startByte: number; endByte: number; startLine: number };
+  sourceSha256: string;
+  clauses: Clause[];
+}
+
+export interface ClaimCallee {
+  file: string;
+  symbol: string;
+  // Its index in `targets`.
+  target: number;
+  // Of the canonical JSON of its inputDomain, preconditions, postconditions and effects.
+  contractSha256: string;
 }
 
 export type ObligationKind =
-  | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division";
+  | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division"
+  | "invariant_entry" | "invariant_kept" | "loop_permission_entry" | "loop_permission_kept" | "loop_frame_entry"
+  | "loop_frame_kept" | "call_effect" | "call_requires" | "call_transfer";
 
 export interface Access { operation: "read" | "write"; object: string; field: string }
 
@@ -58,6 +84,9 @@ export interface Obligation {
   id: string;
   kind: ObligationKind;
   clauseId?: string;
+  // Of a `call_` kind: the index in claim.callees, and the ID of the callee's clause or effect. call_transfer
+  // has no ID.
+  callee?: { index: number; id?: string };
   sourceSpan: SourcePosition;
   silverSpan: ViperPosition;
   state: "PROVED" | "REJECTED" | "UNKNOWN" | "NOT_RUN" | "UNSUPPORTED";
@@ -102,8 +131,15 @@ export interface Replay {
   clauseId?: string | null;
   // The access that no effect allows. clauseId is then null.
   effect?: Access;
-  executionIdentity?: { image: string; moduleSha256: string; harnessSha256: string };
+  // `files` has every other file of the work folder, from profile m4 on.
+  executionIdentity?: { image: string; moduleSha256: string; harnessSha256: string; files?: WorkFile[] };
 }
+
+// `path` is the source file of an imported module.
+export interface WorkFile { name: string; sha256: string; path?: string }
+
+// What trace.ts found for a rejected proof. `state` is left out when its text is longer than 128 KiB.
+export type ReceiptTrace = Omit<TraceReport, "first"> & { first?: Omit<FalseClause, "state"> & { state?: FalseClause["state"] } };
 
 export interface TargetResult {
   target: {
@@ -121,6 +157,8 @@ export interface TargetResult {
   backend?: Backend;
   nonVacuity?: NonVacuity;
   replay?: Replay;
+  // Only for a target with a loop or a call whose trace ran.
+  trace?: ReceiptTrace;
   absent?: Absent;
 }
 
@@ -446,8 +484,11 @@ function checkEvidence(
   return missing === undefined ? null : `PROVED without the artifact ${missing}`;
 }
 
-const KINDS: readonly ObligationKind[] =
-  ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division"];
+const KINDS: readonly ObligationKind[] = [
+  "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division",
+  "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry",
+  "loop_frame_kept", "call_effect", "call_requires", "call_transfer",
+];
 
 /**
  * Whether there is one frame obligation for each effect with mode read, and one permission_return for each
@@ -520,7 +561,7 @@ function domainProblem({ profile, inputDomain }: Claim): string | null {
   let count = 0;
   for (const parameter of inputDomain) {
     if (parameter.type !== "record") continue;
-    if (profile !== "m3") return "a target with a record parameter has profile m3";
+    if (profile !== "m3" && profile !== "m4") return "a target with a record parameter has profile m3 or m4";
     if (++records > MAX_RECORD_PARAMETERS) return `inputDomain has more than ${MAX_RECORD_PARAMETERS} record parameters`;
     // reproduce reads all of them again for each recorded run of replay.
     count += parameter.fields.length;

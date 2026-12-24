@@ -7,11 +7,14 @@ import {
   type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ObjectLiteralExpression, type ParenthesizedExpression,
   type PrefixUnaryExpression, type PropertyAccessExpression, type PropertyAssignment, type ReturnStatement,
   type ShorthandPropertyAssignment, type SourceFile, type Statement, type TypeNode, type VariableStatement,
+  type ForStatement, type WhileStatement,
 } from 'typescript/ast';
+import type { SourcePosition } from '../evidence/receipt.ts';
 import { ruleFor, rules } from '../lower/lower.ts';
 import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ValueType } from '../values.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import type { ProjectTarget } from './project.ts';
+import type { TargetContract } from './contracts.ts';
 import {
   followType, modeledFields, recordOf, sameRecordType, type Field, type Known, type Member, type ReadTypes, type RecordType,
 } from './records.ts';
@@ -44,6 +47,23 @@ export interface FunctionCheck {
   records: ReadonlyMap<string, RecordType>;
   /** Where the function first uses each rule, by its ID, and each type of its signature: what a closed capability points at. */
   places: ReadonlyMap<string, { start: number; end: number }>;
+  /** The loops of the body. */
+  loops: LoopCheck[];
+}
+
+/** What the check of a caller needs of a callee that has passed its own checks. `target` is its index. */
+export interface CalleeSignature { target: number; check: FunctionCheck; effects: TargetContract['effects'] }
+/** `refused` has the index of a target that has no signature. */
+export type CalleeEntry = { signature: CalleeSignature } | { problem: string } | { refused: number };
+
+export interface LoopName { name: string; type: ExpressionType; parameter: boolean; assigned: boolean }
+/** `condition` and `update` are without their outer brackets. */
+export interface LoopCheck {
+  node: WhileStatement | ForStatement;
+  span: SourcePosition;
+  scope: LoopName[];
+  condition: SourcePosition;
+  update: SourcePosition | null;
 }
 
 // Design limit "Nesting of expressions and statements": operators, conditional expressions, blocks and `if`s.
@@ -521,7 +541,9 @@ export async function checkFunction(
   file: SourceFile, fn: FunctionDeclaration, checker: Checker,
   contract: { effects: readonly { root: string; field: string }[]; invariants: unknown[] },
   target: Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals' | 'runsAsScript' | 'runsAsCommonJs' | 'packageOf'>,
+  callees: ReadonlyMap<CallExpression, CalleeEntry> = new Map(),
 ): Promise<FunctionCheck> {
+  if (callees.size > 0) throw new TypeError('loops and calls are not built yet');
   const { readable, printsSeparatedLiterals } = target;
   // `check` is the position in the design's order of checks: the first that fails gives the reason.
   const found: (Rejection & { check: number })[] = [];
@@ -532,7 +554,7 @@ export async function checkFunction(
   // A target over a limit: nothing else is said about it, and no further work is done on it.
   const overLimit = (message: string): FunctionCheck => ({
     reasonCode: 'UNSUPPORTED_SYNTAX', rejections: [{ reasonCode: 'UNSUPPORTED_SYNTAX', message, range: { start, end: fn.end } }],
-    rules: [], parameters: [], returnType: null, fields: [], records: new Map(), places: new Map(),
+    rules: [], parameters: [], returnType: null, fields: [], records: new Map(), places: new Map(), loops: [],
   });
   if (fn.end - start > MAX_FUNCTION_LENGTH) return overLimit(`the function is longer than ${MAX_FUNCTION_LENGTH} UTF-16 units`);
   if (contract.effects.length > MAX_EFFECTS) return overLimit(`the contract has more than ${MAX_EFFECTS} effects`);
@@ -691,5 +713,6 @@ export async function checkFunction(
     fields,
     records,
     places,
+    loops: [],
   };
 }

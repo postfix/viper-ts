@@ -510,7 +510,7 @@ test("replay gets only the analysis time that the run has left", LIMIT, async (t
     replay: async ({ analysisLimitMs, compiler }) => {
       given.push(analysisLimitMs);
       compilers.push(compiler);
-      return { replay: { status: "unavailable" } };
+      return { replay: { status: "unavailable" }, inputs: [], outcomes: [] };
     },
   });
   const [left] = given;
@@ -1309,7 +1309,7 @@ test("a replay record whose indented text is over the file limit is written with
   const s = setup(t);
   const runner = standIn((program) => (program.includes("assert false") ? {} : { outcome: "timeout" }));
   const replay = async () => ({
-    replay: { status: "unavailable" as const },
+    replay: { status: "unavailable" as const }, inputs: [], outcomes: [],
     record: { runs: Array<number>(10_000_000).fill(1) } as never,
   });
   const { receipt, bundle } = await run({ ...s.options, runner, replay });
@@ -1376,7 +1376,7 @@ const recorded = (count: number, violation: boolean, returned = "-1") => async (
   const replay = violation
     ? { status: "violation_found" as const, witness: runs[1]!.input, concreteOutcome: { returned: runs[1]!.returned }, clauseId: "ensures[0]", executionIdentity: IDENTITY }
     : { status: "no_violation_found" as const, executionIdentity: IDENTITY };
-  return { replay, record: { schemaVersion: 2 as const, executionIdentity: IDENTITY, runs } };
+  return { replay, inputs: [], outcomes: [], record: { schemaVersion: 2 as const, executionIdentity: IDENTITY, runs } };
 };
 const timingOut = standIn((program) => (program.includes("assert false") ? {} : { outcome: "timeout" }));
 const replayFile = (bundle: { files: Map<string, Buffer> }, target = 0) =>

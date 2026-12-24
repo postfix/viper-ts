@@ -5,11 +5,13 @@ import type { ChildProcess } from "node:child_process";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { API, DiagnosticCategory, ModuleKind, ScriptTarget, type Checker, type CompilerOptions, type Project } from "typescript/async";
 import {
-  SyntaxKind, type ArrayLiteralExpression, type ExpressionStatement, type FunctionDeclaration, type Node,
+  SyntaxKind, type ArrayLiteralExpression, type ExpressionStatement, type FunctionDeclaration, type Identifier, type Node,
   type ObjectLiteralExpression, type PropertyAssignment, type SourceFile, type StringLiteral,
 } from "typescript/ast";
 import type { Diagnostic, Receipt, SourcePosition } from "../evidence/receipt.ts";
 import type { SnapshotContents } from "../evidence/bundle.ts";
+import type { ReplayModules } from "../evidence/container.ts";
+import type { CalleeName } from "./calls.ts";
 import { fileListDigest, sha256 } from "../hash.ts";
 import { stableStringify } from "../json.ts";
 import { isInterrupted, onInterrupt } from "../process.ts";
@@ -82,6 +84,11 @@ export interface OpenProject {
   // One for each path that the compiler was refused.
   diagnostics(): Diagnostic[];
   target(file: string, symbol: string): Promise<ProjectTarget>;
+  // The one declaration that `name`, the callee of a call in the file of `from`, runs, or why there is none
+  // (M4 design "Which function a name means", rules 3 to 7). Like target(), not inside analyze().
+  callee(from: ProjectTarget, name: Identifier): Promise<CalleeName | { problem: string }>;
+  // The files that replay of the target loads and how they import each other. Not inside analyze().
+  modulesOf(target: ProjectTarget): Promise<ReplayModules | { reason: string }>;
   // Runs work that asks the compiler, within the analysis time limit and while the compiler lives.
   // A failure of the compiler is a ProjectError with COMPILER_FAILED.
   analyze<T>(work: () => Promise<T>): Promise<T>;
@@ -795,6 +802,12 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   return {
     snapshot,
     target: (file, symbol) => run(() => find(file, symbol)),
+    callee: async () => {
+      throw new TypeError("loops and calls are not built yet");
+    },
+    modulesOf: async () => {
+      throw new TypeError("loops and calls are not built yet");
+    },
     diagnostics: refused,
     analyze: run,
     analysisLeftMs: compiler.left,

@@ -605,7 +605,7 @@ test("a recorded witness with another number of values or another type is not pa
     let passed: unknown = "replay did not run";
     const replay: VerifyOptions["replay"] = async (given) => {
       passed = given.recorded;
-      return { replay: { status: "no_violation_found" } };
+      return { replay: { status: "no_violation_found" }, inputs: [], outcomes: [] };
     };
     await verify({ ...options, out: `${options.out}-${i}`, runner: rejecting, replay, recorded: [{ replayWitness: { arguments: [...recorded], objects: [] } }] });
     assert.deepEqual(passed, expected, JSON.stringify(recorded));
@@ -856,7 +856,7 @@ test("the recorded replay witness is tried in the repeat", { timeout: 600_000 },
       status: "violation_found", witness: recorded ? toFile(recorded) : value(first), clauseId: "ensures[0]",
       concreteOutcome: { returned: { type: "bigint", value: "0" } }, executionIdentity: IDENTITY,
     };
-    return { replay: found, record: recordOf(IDENTITY, found) as never };
+    return { replay: found, inputs: [], outcomes: [], record: recordOf(IDENTITY, found) as never };
   };
   const rejecting = standIn((program) => (/^method /m.test(program) && !program.includes("assert false") ? { outcome: "timeout" } : {}));
   const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result > x"])]);
@@ -1276,15 +1276,24 @@ test("a project below a folder with a line feed in its name repeats", { timeout:
 
 // A receipt of an older profile stays readable byte for byte: otherwise reproduce would call the bundle
 // corrupt before it compares the tools. `undecided` has exit code 3 (§9 of the spec).
-test("a stored m2 bundle gives the toolchain difference and nothing else", async () => {
+async function storedBundles(folder: string) {
   const { options } = setup({ "tsconfig.json": "{}" }, []);
   for (const name of ["proved", "violation"]) {
-    const bundle = fileURLToPath(new URL(`fixtures/m2-bundles/${name}`, import.meta.url));
+    const bundle = fileURLToPath(new URL(`fixtures/${folder}/${name}`, import.meta.url));
     await readBundle(bundle);
     const { output, exitCode } = await reproduce({ ...options, bundle });
     assert.deepEqual([output, exitCode], [{ result: "undecided", differences: [item(null, "toolchain")] }, 3], name);
   }
+}
+
+test("a stored m2 bundle gives the toolchain difference and nothing else", async () => {
+  await storedBundles("m2-bundles");
 });
+
+test("a stored m3 bundle gives the toolchain difference and nothing else", async () => {
+  await storedBundles("m3-bundles");
+});
+
 
 test("a changed effect of a claim and a removed assumption are differences", async () => {
   const effect = (bundle: Bundle) => {
@@ -1445,7 +1454,7 @@ test("a bundle whose results are past the limit of work is matched by the repeat
   writeFileSync(at("app/witnesses.json"), JSON.stringify({ schemaVersion: 1, targets: [{ file: "src/abs.ts", symbol: "f", inputs }] }));
   // Stands for the container: what the function above does.
   const run = async ({ inputs }: ReplayRequest): Promise<ReplayResult> => ({
-    identity: IDENTITY, started: true, failure: null,
+    identity: { ...IDENTITY, files: [] }, started: true, failure: null,
     outcomes: (inputs as { arguments: Value[]; objects: typeof objects }[]).map(({ arguments: [, x, p], objects }): ReplayResult["outcomes"][number] =>
       (p!.value
         ? { returned: { type: "bigint", value: "7" }, heap: [{ id: "o0", fields: { v: { type: "bigint" as const, value: "5" } } }], accesses: [{ operation: "write", object: "o0", field: "v" }], agree: true }

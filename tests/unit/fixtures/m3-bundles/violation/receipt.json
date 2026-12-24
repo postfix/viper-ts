@@ -1,0 +1,487 @@
+{
+  "schemaVersion": 2,
+  "requestId": "6e4dd36c-149e-45b4-a045-801d79315cc9",
+  "status": "VIOLATION",
+  "reasonCode": "POSTCONDITION_VIOLATED",
+  "diagnostics": [],
+  "scope": "targets",
+  "inputs": {
+    "snapshotDigest": "176ee75954407b56abb01ff772752f10d3bc5ae772eaeecba161849b03caf414",
+    "effectiveConfigDigest": "30ecc8faa1705632623c7d99d34f27019f2185fd1eb3c6c1311edbd741d02938",
+    "dependencyDigests": [],
+    "projectPath": ".",
+    "projectFile": "tsconfig.json",
+    "externalRoots": [],
+    "contractDigest": "170e9350aa3b441fa28d12ab79dde49d9cd95ec47f8e67a4c5ac34896abde6b1"
+  },
+  "options": {
+    "timeoutMs": 120000
+  },
+  "toolchain": {
+    "frontend": "0.3.0",
+    "parser": {
+      "version": "7.1.2",
+      "sha256": "4a0494bd947d6e2c87d564f6f05697009e61a824eaef29b5150665264139a854"
+    },
+    "compiler": {
+      "version": "7.1.2",
+      "sha256": "4a0494bd947d6e2c87d564f6f05697009e61a824eaef29b5150665264139a854"
+    },
+    "node": {
+      "version": "24.24.0",
+      "sha256": "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f"
+    },
+    "jvm": {
+      "version": "21.0.13.1+2",
+      "sha256": "63ef2b703cf0773f72621921ca3c6a1f3d8744a1d072558235adcfaa66f61fa8"
+    },
+    "runner": {
+      "version": "0.1.0",
+      "sha256": "523573dd6df06f59a590700213f39e2db82324b733651c10ad9ed86551378081"
+    },
+    "z3": {
+      "version": "4.13.3",
+      "sha256": "4c13bd5b2526453ba7f88ffd852bbaec80a8132638cbe60ed3463dbc98952711"
+    },
+    "silicon": "0ca1f3f262b8501cd31179cf82f9a72108b75fc9",
+    "silver": "85bd3157864706c98dea91cb28e2d7aa566df47b",
+    "replayImage": "docker.io/library/node@sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0",
+    "containerEngine": {
+      "name": "podman",
+      "version": "5.4.2"
+    },
+    "semanticsDigest": "5d309e259f748842817f194347785f6817fe84c312ef3e9798971bb3adcd5492"
+  },
+  "targets": [
+    {
+      "target": {
+        "relativePath": "src.ts",
+        "symbol": "bump",
+        "sourceSha256": "76863de4e0444a00b4420e64e04d675c492e13e852c3f2eed159f6717b55cff0",
+        "utf16Span": {
+          "start": 40,
+          "end": 125
+        },
+        "byteSpan": {
+          "start": 40,
+          "end": 125
+        }
+      },
+      "status": "VIOLATION",
+      "reasonCode": "POSTCONDITION_VIOLATED",
+      "diagnostics": [],
+      "claim": {
+        "kind": "functional",
+        "profile": "m3",
+        "features": [
+          "add",
+          "equal",
+          "greater-equal",
+          "heap.record",
+          "literal-bigint",
+          "read-field",
+          "return",
+          "scalar.bigint",
+          "scalar.bool",
+          "write-field"
+        ],
+        "inputDomain": [
+          {
+            "name": "a",
+            "type": "record",
+            "fields": [
+              {
+                "name": "value",
+                "type": "bigint"
+              }
+            ]
+          }
+        ],
+        "assumptions": [
+          {
+            "id": "typed-callers",
+            "text": "for each parameter, every caller passes a value that inputDomain describes: a value of the listed type, or an object with the listed fields. Other fields of a declared record type are neither checked nor assumed, so two parameters count as possibly one object also when their types exclude it. The compiler does not check this for all callers",
+            "source": "viper-ts",
+            "origin": "verifier"
+          },
+          {
+            "id": "termination-not-proved",
+            "text": "the function is not proved to end",
+            "source": "viper-ts",
+            "origin": "verifier"
+          },
+          {
+            "id": "resource-limits-not-modeled",
+            "text": "running out of memory and the size limit of bigint in Node are not modeled",
+            "source": "viper-ts",
+            "origin": "verifier"
+          },
+          {
+            "id": "trusted-tools",
+            "text": "the Viper-TS translator and rules, with the conversion of number literals and the meaning of semantics/number.vpr, Z3's floating-point theory, Node's number arithmetic, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and, for replay, the container program are correct",
+            "source": "viper-ts",
+            "origin": "verifier"
+          },
+          {
+            "id": "domain[0]",
+            "text": "a is an ordinary object: not null, an array, a function, a proxy or another exotic object. It may be the same object as another parameter",
+            "source": "src.ts",
+            "origin": "type-annotation"
+          },
+          {
+            "id": "domain[0].value",
+            "text": "a.value is an own data property that holds a value of type bigint, not a getter and not inherited",
+            "source": "src.ts",
+            "origin": "type-annotation"
+          },
+          {
+            "id": "domain[0].value.writable",
+            "text": "a.value is writable",
+            "source": "contracts.json",
+            "origin": "contract"
+          },
+          {
+            "id": "requires[0]",
+            "text": "every caller satisfies: a.value >= 0n",
+            "source": "contracts.json",
+            "origin": "contract"
+          },
+          {
+            "id": "no-interference",
+            "text": "no other code changes the records, their property descriptors or their prototypes during the call",
+            "source": "viper-ts",
+            "origin": "verifier"
+          }
+        ],
+        "conditionalOn": "external-callers",
+        "preconditions": [
+          {
+            "id": "requires[0]",
+            "text": "a.value >= 0n"
+          }
+        ],
+        "postconditions": [
+          {
+            "id": "ensures[0]",
+            "text": "result === old(a.value)"
+          }
+        ],
+        "effects": [
+          {
+            "id": "effects[0]",
+            "root": "a",
+            "field": "value",
+            "mode": "write"
+          }
+        ]
+      },
+      "obligations": [
+        {
+          "id": "postcondition:0",
+          "kind": "postcondition",
+          "clauseId": "ensures[0]",
+          "sourceSpan": {
+            "file": "contracts.json",
+            "startUtf16": 115,
+            "startByte": 115,
+            "endUtf16": 140,
+            "endByte": 140
+          },
+          "silverSpan": {
+            "startLine": 7,
+            "startColumn": 12,
+            "endLine": 7,
+            "endColumn": 42
+          },
+          "origin": "contract",
+          "sourceSha256": "170e9350aa3b441fa28d12ab79dde49d9cd95ec47f8e67a4c5ac34896abde6b1",
+          "state": "REJECTED",
+          "diagnostic": "Silicon: postcondition.violated (assertion.false)",
+          "absent": {
+            "nodeId": "the Viper program carries no node IDs yet"
+          }
+        },
+        {
+          "id": "permission_return:0",
+          "kind": "permission_return",
+          "clauseId": "effects[0]",
+          "sourceSpan": {
+            "file": "contracts.json",
+            "startUtf16": 179,
+            "startByte": 179,
+            "endUtf16": 186,
+            "endByte": 186
+          },
+          "silverSpan": {
+            "startLine": 6,
+            "startColumn": 11,
+            "endLine": 6,
+            "endColumn": 29
+          },
+          "origin": "contract",
+          "sourceSha256": "170e9350aa3b441fa28d12ab79dde49d9cd95ec47f8e67a4c5ac34896abde6b1",
+          "state": "UNKNOWN",
+          "diagnostic": "Silicon gave no verdict on it: the proof failed at another place",
+          "absent": {
+            "nodeId": "the Viper program carries no node IDs yet"
+          }
+        },
+        {
+          "id": "read_effect:0",
+          "kind": "read_effect",
+          "sourceSpan": {
+            "file": "src.ts",
+            "startByte": 92,
+            "endByte": 99,
+            "startUtf16": 92,
+            "endUtf16": 99
+          },
+          "silverSpan": {
+            "startLine": 13,
+            "startColumn": 11,
+            "endLine": 13,
+            "endColumn": 41
+          },
+          "origin": "source",
+          "sourceSha256": "76863de4e0444a00b4420e64e04d675c492e13e852c3f2eed159f6717b55cff0",
+          "state": "UNKNOWN",
+          "diagnostic": "Silicon gave no verdict on it: the proof failed at another place",
+          "absent": {
+            "clauseId": "not from a contract clause",
+            "nodeId": "the Viper program carries no node IDs yet"
+          }
+        },
+        {
+          "id": "read_effect:1",
+          "kind": "read_effect",
+          "sourceSpan": {
+            "file": "src.ts",
+            "startByte": 115,
+            "endByte": 122,
+            "startUtf16": 115,
+            "endUtf16": 122
+          },
+          "silverSpan": {
+            "startLine": 18,
+            "startColumn": 11,
+            "endLine": 18,
+            "endColumn": 41
+          },
+          "origin": "source",
+          "sourceSha256": "76863de4e0444a00b4420e64e04d675c492e13e852c3f2eed159f6717b55cff0",
+          "state": "UNKNOWN",
+          "diagnostic": "Silicon gave no verdict on it: the proof failed at another place",
+          "absent": {
+            "clauseId": "not from a contract clause",
+            "nodeId": "the Viper program carries no node IDs yet"
+          }
+        },
+        {
+          "id": "write_effect:0",
+          "kind": "write_effect",
+          "sourceSpan": {
+            "file": "src.ts",
+            "startByte": 82,
+            "endByte": 89,
+            "startUtf16": 82,
+            "endUtf16": 89
+          },
+          "silverSpan": {
+            "startLine": 16,
+            "startColumn": 11,
+            "endLine": 16,
+            "endColumn": 41
+          },
+          "origin": "source",
+          "sourceSha256": "76863de4e0444a00b4420e64e04d675c492e13e852c3f2eed159f6717b55cff0",
+          "state": "UNKNOWN",
+          "diagnostic": "Silicon gave no verdict on it: the proof failed at another place",
+          "absent": {
+            "clauseId": "not from a contract clause",
+            "nodeId": "the Viper program carries no node IDs yet"
+          }
+        }
+      ],
+      "nonVacuity": {
+        "method": "candidate",
+        "status": "witness_found",
+        "witness": {
+          "arguments": [
+            {
+              "type": "record",
+              "ref": "o0"
+            }
+          ],
+          "objects": [
+            {
+              "id": "o0",
+              "fields": {
+                "value": {
+                  "type": "bigint",
+                  "value": "0"
+                }
+              }
+            }
+          ]
+        },
+        "limitReached": false,
+        "witnessDigest": "0db2276a0cc0d8d552358f8f6bd7abb2df8ab2089691cffd0505d8b6bb4831ac"
+      },
+      "backend": {
+        "selectedMembers": [
+          "m_bump"
+        ],
+        "observedMembers": [
+          "m_bump"
+        ],
+        "decision": "verification_failure",
+        "exitCode": 0,
+        "elapsedMs": 3170,
+        "budget": 120,
+        "logDigests": [
+          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        ],
+        "options": [
+          "--exhaleMode=1",
+          "--moreJoins=2",
+          "--numberOfParallelVerifiers=1",
+          "--numberOfErrorsToReport=0",
+          "--counterexample=variables",
+          "--z3Exe=<z3Path>",
+          "--timeout=120",
+          "--tempDirectory=<temporary folder>",
+          "--proverArgs=-memory:4096",
+          "--disableDefaultPlugins",
+          "--reportReasonUnknown",
+          "--proverConfigArgs=smt.relevancy=0"
+        ]
+      },
+      "replay": {
+        "status": "violation_found",
+        "witness": {
+          "arguments": [
+            {
+              "type": "record",
+              "ref": "o0"
+            }
+          ],
+          "objects": [
+            {
+              "id": "o0",
+              "fields": {
+                "value": {
+                  "type": "bigint",
+                  "value": "0"
+                }
+              }
+            }
+          ]
+        },
+        "concreteOutcome": {
+          "returned": {
+            "type": "bigint",
+            "value": "1"
+          },
+          "heap": [
+            {
+              "id": "o0",
+              "fields": {
+                "value": {
+                  "type": "bigint",
+                  "value": "1"
+                }
+              }
+            }
+          ],
+          "accesses": [
+            {
+              "operation": "read",
+              "object": "o0",
+              "field": "value"
+            },
+            {
+              "operation": "write",
+              "object": "o0",
+              "field": "value"
+            }
+          ]
+        },
+        "clauseId": "ensures[0]",
+        "executionIdentity": {
+          "image": "docker.io/library/node@sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0",
+          "moduleSha256": "fdd8bfc60b3d9af3d91a7170b7c6f6dfa32acafe83cb8f9e836f2f67ec0244f5",
+          "harnessSha256": "cc5f1ab1c0b40c474191bc057efc689dee240d4c21f43f247e00138e01d4d072"
+        },
+        "witnessDigest": "0db2276a0cc0d8d552358f8f6bd7abb2df8ab2089691cffd0505d8b6bb4831ac"
+      },
+      "absent": {
+        "replay.effect": "no undeclared access"
+      }
+    }
+  ],
+  "absent": {
+    "confinement": "no confinement report is made yet, and no confinement is claimed"
+  },
+  "artifacts": [
+    {
+      "relativePath": "contracts.json",
+      "sha256": "170e9350aa3b441fa28d12ab79dde49d9cd95ec47f8e67a4c5ac34896abde6b1",
+      "sizeBytes": 230,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "links.json",
+      "sha256": "c2c25833e6a35f943d9542b606d3d7bdd9be7e0053030f26c5ba456188106a51",
+      "sizeBytes": 141,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "source/src.ts.saved",
+      "sha256": "76863de4e0444a00b4420e64e04d675c492e13e852c3f2eed159f6717b55cff0",
+      "sizeBytes": 126,
+      "mediaType": "text/plain"
+    },
+    {
+      "relativePath": "source/tsconfig.json.saved",
+      "sha256": "d26cd5fffd31c568a75cf7f07ba8a9fd412ef703576dfe76cc49deffbec6050e",
+      "sizeBytes": 129,
+      "mediaType": "text/plain"
+    },
+    {
+      "relativePath": "targets/0/log.txt",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sizeBytes": 0,
+      "mediaType": "text/plain"
+    },
+    {
+      "relativePath": "targets/0/obligations.json",
+      "sha256": "b01527fc37535674c2ac6a764b07eb78600d33164032fbe64335e7de1a2be9ff",
+      "sizeBytes": 3659,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "targets/0/program.vpr",
+      "sha256": "9570dd7f4d2a3e3476dd0f1f830b11ca6503fa56c0afdd50c20b8f2d07e72a84",
+      "sizeBytes": 552,
+      "mediaType": "text/plain"
+    },
+    {
+      "relativePath": "targets/0/replay.json",
+      "sha256": "b7080a57034c668f2f39e1797e7583ec728d4be8c168fe6cbfed66f4f761e28b",
+      "sizeBytes": 2802,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "targets/0/runner-result.json",
+      "sha256": "9f16bd1d5c7210d68f0b6b8c9829c8ed4366a81ad36afea7ae1f8d5dc0233cf8",
+      "sizeBytes": 939,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "toolchain.json",
+      "sha256": "060267bab540609e47d0ddee675cd95949fd8d656cf0348ba6186a4a3130c763",
+      "sizeBytes": 1184,
+      "mediaType": "application/json"
+    }
+  ]
+}

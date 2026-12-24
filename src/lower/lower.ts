@@ -15,12 +15,15 @@ import type { CapabilityId } from '../frontend/capabilities.ts';
 import type { Clause as ContractClause, ParsedClause, TargetContract } from '../frontend/contracts.ts';
 import { numberLiteralValue } from '../frontend/number-literal.ts';
 import type { ProjectTarget } from '../frontend/project.ts';
-import type { Field, Parameter } from '../frontend/subset.ts';
+import type { Field, LoopCheck, Parameter } from '../frontend/subset.ts';
 import { loadSchema, parseJson } from '../json.ts';
 import { numberBits } from '../values.ts';
 import type { Clause, Effect, Expression, FunctionIr, State, Statement, Type, ValueType, Variable } from './ir.ts';
 
 export interface Signature { operands: Type[]; result: Type }
+
+/** A function that a target calls: where it is, its index among the targets, and its typed form. */
+export interface Callee { file: string; symbol: string; target: number; fn: FunctionIr }
 
 export interface Rule {
   id: string;
@@ -186,7 +189,10 @@ export async function lowerFunction(
   contract: Pick<TargetContract, 'requires' | 'ensures'> & Partial<Pick<TargetContract, 'effects' | 'effectSpans'>>,
   signature: { parameters: Parameter[]; returnType: ValueType; fields?: Field[] },
   parsed: Map<ContractClause, ParsedClause>,
+  loops: readonly LoopCheck[] = [],
+  callees: ReadonlyMap<CallExpression, Callee> = new Map(),
 ): Promise<FunctionIr> {
+  if (loops.length > 0 || callees.size > 0) throw new TypeError('loops and calls are not built yet');
   const { node: fn, checker, position } = target;
   const fields = signature.fields ?? [];
   const parameters: Variable[] = signature.parameters.map((parameter, index) => ({
@@ -336,6 +342,9 @@ export async function lowerFunction(
         return;
       }
     }
+    if (node.kind === SyntaxKind.WhileStatement || node.kind === SyntaxKind.ForStatement) {
+      throw new TypeError('loops and calls are not built yet');
+    }
     throw new TypeError(`cannot lower ${SyntaxKind[node.kind]}`);
   }
 
@@ -371,6 +380,7 @@ export async function lowerFunction(
     ensures: clauses(contract.ensures, true),
     fields: fields.map(({ name, type }) => ({ name, type })),
     effects,
+    callees: [],
     body,
   };
 }

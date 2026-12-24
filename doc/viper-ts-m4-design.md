@@ -11,7 +11,7 @@ The branch `fix/run-limits` (read at d8bf31a) is merged before M4 is built. "The
 
 The branch `fix/replaced-function` is merged before M4 is built too. It adds the check that a function is not the target of an assignment in its file, for every target. This document calls it **the check for replaced functions**.
 
-**One place is open until that branch is finished:** rule 6 under "Which function a name means" gets the name and the file of the check here. Unit 1 fills it in from the merged branch. It also compares the reasons of `reject-call-replaced`, `reject-call-eval` and `reject-call-script` with what the merged check gives for the file of `f` and of `g`.
+**The check for replaced functions** is `replacements(fn, checker, target)` in `src/frontend/replaced.ts`, merged at 166fd85. `target` needs the fields `runsAsScript`, `readable`, `runsAsCommonJs` and `packageOf` of `ProjectTarget`, and the call belongs inside `analyze()`. It returns the places that can replace the function of the declaration, and nothing when there are none. For a file that runs as a script it returns that one reason. A target that it refuses ends `UNSUPPORTED_SYNTAX`.
 
 The **start commit** is 52fd249. Every comparison with an earlier program, text or hash in this document means that commit.
 
@@ -199,7 +199,7 @@ The user's clauses follow in their order.
 3.  **By the compiler.** `getSymbolAtLocation(name)`. When its flags have `Alias`, `getAliasedSymbol`. The result has exactly one declaration, a `FunctionDeclaration` with a body. Ask for an aliased symbol only when the flag is set: in a trial the pinned compiler ended with an internal error for a symbol without it (`out-tsprobe.txt`).
 4.  **By Viper-TS.** Either the file of the caller has one function declaration of this name at its top level, or it has one named import that brings in the name. An import must have a path that starts with `./` or `../`. The path is resolved by `getResolvedModuleFromModuleSpecifier`, and the resolved file must be the one that the path names when `.js` stands for `.ts`, `.mjs` for `.mts`, and a missing extension for `.ts` or `/index.ts`. A path that ends in `.ts` or `.mts` names that file itself. So `paths`, `rootDirs`, `moduleSuffixes` and the `package.json` of a folder cannot redirect it. In that file, follow the one export of that name: a function declaration with `export`, an export list, or `export { a as b } from "./c.js"`. Two exports of the name are refused. At most 100 steps.
 5.  Both give the same file and position.
-6.  **Nothing replaces the function in its own file.** The file of the declaration passes the check for replaced functions for this name, and contains no identifier `eval`. An assignment to a function is not always an error of the compiler: it reports TS2630 for `g = evil`, but not for `(g as any) = evil`, `(<any>g) = evil`, `(g satisfies unknown) = evil`, `(g as typeof g) = evil`, `[(g as any)] = [evil]`, `for ((g as any) of [evil]) { }` and `(g as any)++`, and each of these replaced `g` at run time. The check removes brackets, `as`, `satisfies`, `<T>` and `!` before it looks at the name, so it does not depend on TS2630. A declaration that the compiler does not write into the JavaScript hides nothing: `namespace N { declare let g: any; g = evil; }` has no error of the compiler, the symbol of the assigned `g` is another one, and Node replaced the function (`m4-trials/binding/out-replaced.txt`). The check must refuse this too, and does not when it compares only symbols. It is one function for targets and callees, and it runs for every callee, in whatever file it stands. A direct `eval` replaced a declared function too (`node/reassign.mjs`).
+6.  **Nothing replaces the function in its own file.** For the declaration, `replacements` returns nothing, and its file contains no identifier `eval`. `replacements` refuses a direct `eval` only, so `callee` looks for the identifier itself. An assignment to a function is not always an error of the compiler: it reports TS2630 for `g = evil`, but not for `(g as any) = evil`, `(<any>g) = evil`, `(g satisfies unknown) = evil`, `(g as typeof g) = evil`, `[(g as any)] = [evil]`, `for ((g as any) of [evil]) { }` and `(g as any)++`, and each of these replaced `g` at run time. The check removes brackets, `as`, `satisfies`, `<T>` and `!` before it looks at the name, so it does not depend on TS2630. A declaration that the compiler does not write into the JavaScript hides nothing: `namespace N { declare let g: any; g = evil; }` has no error of the compiler, the symbol of the assigned `g` is another one, and Node replaced the function (`m4-trials/binding/out-replaced.txt`). The check must refuse this too, and does not when it compares only symbols. It is one function for targets and callees, and it runs for every callee, in whatever file it stands. A direct `eval` replaced a declared function too (`node/reassign.mjs`).
 7.  **Every file on the way is read by Node as it is by the compiler.** The files on the way are that of the caller, each file that re-exports or passes on the name, and that of the declaration. The rules are below. When caller and callee stand in one file, only the rule "Module" of these applies; rule 6 always does.
 8.  The declaration is a target of this `contracts.json`: the same file and symbol.
 
@@ -771,6 +771,7 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 | `src/decision.ts` | Modify | 1, then 5 | Unit 1: `STATUSES`. Unit 5: the comparison with `neededOf`, the callees, the trace. |
 | `semantics/rules.json`, `semantics/qualification.json`, `src/frontend/capabilities.ts` | Modify | 1 | Four rules, two closed gates |
 | `schemas/rules.schema.json`, `schemas/qualification.schema.json`, `schemas/receipt.schema.json`, `schemas/obligations.schema.json`, `schemas/replay.schema.json` | Modify | 1 | The values under "Receipt", "Replay" and "Capability" |
+| `schemas/command-output.schema.json` | Modify | 1, then 5 | Unit 1: `check-env` lists the two new capabilities. Unit 5: the profile. |
 | `src/verify.ts` | Modify | 1 | `Recorded` gets `traceInput?: Input` |
 | `src/frontend/calls.ts` | Create | 1, then 2 | Unit 1: the types and `runOrder`. Unit 2: `callsOf`. |
 | `src/frontend/project.ts` | Modify | 1, then 2 | Unit 1: the two signatures, which throw. Unit 2: `callee` with the rules for the files on the way, `formatProblem` taken out of `target()` without a change of a result, `modulesOf`. |
@@ -788,7 +789,7 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 | `src/evaluate.ts` | Modify | 1, then 4 | Unit 1: `Environment` and `clauseEnvironment`, with the results of today; `call` throws. Unit 4: `call`, `allocate`, `noValue`. |
 | `src/analysis.ts` | Modify | 1, then 5 | Unit 1: split `verifyTarget` into check, lowering and proof, with no change of a result. Unit 5: `neededOf`, the order, the callees, the trace, the count of a trace in the estimate. |
 | `src/evidence/fit.ts` | Unchanged | | No new file for a target (D25). `bundle.test.ts` checks that a bundle with traces fits. |
-| `src/evidence/bundle.ts`, `src/reproduce.ts`, `src/toolchain.ts`, `schemas/command-output.schema.json` | Modify | 5 | See "Receipt". `MAX_RECEIPT_BYTES`. `traceInput` from the recorded receipt. Profile `m4`. |
+| `src/evidence/bundle.ts`, `src/reproduce.ts`, `src/toolchain.ts` | Modify | 5 | See "Receipt". `MAX_RECEIPT_BYTES`. `traceInput` from the recorded receipt. Profile `m4`. |
 | `schemas/corpus.schema.json`, `corpus/manifest.json`, `corpus/cases/<id>/`, `corpus/test262.json` | Modify, create | 6 | The categories `control`, `call` and `real-world`, `file` for an expected target that is not in `src.ts`, and the cases |
 | `tests/corpus/harness.ts`, `tests/corpus/corpus.test.ts` | Modify | 6 | The harness: the two capabilities among the features, `file`, the counts of the floors, and that a `true` case has no `allowed`. The test: each of these with a manifest that breaks it, and the comparison of Node with the trace. |
 | `corpus/licenses/vscode-LICENSE.txt`, `corpus/licenses/noble-curves-LICENSE`, `corpus/real-world.md` | Create | 6 | See "Functions from other projects" |
@@ -797,6 +798,7 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 | `schemas/report.schema.json` | Create | 7 | The fields of `corpus/report.json`, all required |
 | `tests/record.ts`, `tests/unit/helpers/content.ts` | Modify | 7 | `record.ts` stops when a test that `traceability.json` names did not pass. `content.ts` leaves `corpus/report.json` out of the tested hash, like `semantics/qualification.json`: it is written after the recorded runs, and its own commit would otherwise make them runs of other content. |
 | `tests/report.ts`, `corpus/report.json`, `doc/m4-report.md`, `doc/m4-review.md` | Create | 7 | See "The conditions of a v1 release" |
+| `tests/backend/statement-values.test.ts` | Modify | 1 | Its cases cover the statement rules of M1 to M3. Those of the four new rules are in `control-values.test.ts`. |
 | `tests/unit/helpers/gates.ts`, `tests/unit/helpers/qualification.ts` | Modify | 1, then 7 | Unit 1: the two capabilities, `FOLDERS`. Unit 7: `references` of the four rules, see "Rule coverage". |
 | `package.json`, `package-lock.json` | Modify | 1, then 7 | Unit 1: the `build` script copies `src/evidence/*.mjs`, not only `harness.mjs`. Unit 7: version 0.4.0, and a test that `npm pack` lists all three `.mjs` files. |
 | `doc/*.md` (those under "Changes to other documents"), `README.md` | Modify | 7 | "Changes to other documents" |
@@ -862,7 +864,15 @@ interface ReplayModules { files: { name: string; path: string; javascript: strin
 // ReplayRequest gets: modules?: ReplayModules. Outcome does not change: a stopped input is null, as today.
 // ReplayResult.identity gets: files: { name: string; sha256: string; path?: string }[]
 // ReplayReport gets: inputs: Input[] and outcomes: (Outcome | null)[], also when no container ran.
+
+// src/evidence/replay.ts
+// ReplayOptions gets: modules?: () => Promise<ReplayModules | { reason: string }>, which analysis.ts fills with modulesOf
 ```
+
+*   The new parameters of `checkFunction`, `checkClauses` and `lowerFunction` default to none, so a caller of a target without loops and calls does not change.
+*   `callee` and `modulesOf` ask the compiler inside their own `analyze()`, like `target()`, so they are not called inside `analyze()`.
+*   `ReplayResult.identity.files` is empty until unit 4 writes more files, and an empty list is left out of the receipt and of `replay.json`.
+*   Unit 1 leaves `inputs` and `outcomes` empty when replay ends before it chooses the inputs, for example for a file that it does not run. Unit 4 chooses them there too, for the trace.
 
 `runOrder` gives the order of step 2 under "Order of a run". `cycles` has the members of each cycle in rising order, and the cycles by their first member. It works without recursion.
 
@@ -1014,13 +1024,13 @@ M4 adds the cases below to the 227. The form is that of M3: functions are named 
 | `reject-call-declare`, `reject-call-overload` | `declare function p(x: bigint): bigint;`; a function with two signatures before its body | `UNSUPPORTED_CALL` |
 | `reject-call-default-import`, `reject-call-export-star` | `import g from "./g.js";`; `import { g } from "./all.js";` where `all.ts` has `export * from "./g.js";` | `UNSUPPORTED_CALL` |
 | `reject-call-paths`, `reject-call-root-dirs` | An import that only `paths` or `rootDirs` of `tsconfig.json` resolves | `UNSUPPORTED_CALL` |
-| `reject-call-replaced` | `(g as any) = evil;` in the file of `g`, which `f` imports. `g`: the reason that the check for replaced functions gives | `UNSUPPORTED_CALL` |
+| `reject-call-replaced` | `(g as any) = evil;` in the file of `g`, which `f` imports. `g`: `UNSUPPORTED_SYNTAX`, "g is assigned at ..." | `UNSUPPORTED_CALL` |
 | `reject-call-commonjs-barrel` | `module` `nodenext`; `f` imports `count` from `./sub/barrel.js`; `sub/package.json` has `"type": "commonjs"`, and `sub/barrel.ts` has `export { count } from "../count.js";` and `module.exports = { count: ... }`. The project of the review, `cjs/`. | `UNSUPPORTED_CALL` |
 | `reject-call-url-path` | `import { g } from "./a%62.js";` with `a%62.ts` and `ab.ts` | `UNSUPPORTED_CALL` |
-| `reject-call-script` | `g` and `f` in a file without `import` and `export`, and a second file with `(globalThis as any).g = evil;` | `UNSUPPORTED_CALL` |
+| `reject-call-script` | `g` and `f` in a file without `import` and `export`, and a second file with `(globalThis as any).g = evil;`. Both are refused by the check for replaced functions, because the file runs as a script, and the own check of `f` comes before its calls | `UNSUPPORTED_SYNTAX` |
 | `reject-call-other-js` | `g.ts`, and beside it a `g.js` that returns something else | `UNSUPPORTED_CALL` |
 | `reject-call-attributes` | `import { g } from "./g.js" with { type: "json" };` | `UNSUPPORTED_CALL` |
-| `reject-call-eval` | The file of `g` has another function that calls `eval("0")` | `UNSUPPORTED_CALL` |
+| `reject-call-eval` | The file of `g`, which `f` imports, has another function that calls `eval("0")`. `g`: `UNSUPPORTED_SYNTAX`, "a direct eval at ..." | `UNSUPPORTED_CALL` |
 | `reject-call-unsupported-callee` | `g` has a `break` in a loop. `g`: `UNSUPPORTED_SYNTAX` | `UNSUPPORTED_CALL` |
 | `reject-call-callee-invariant` | `g` has a loop without an entry. `g`: `MISSING_INVARIANT` | `INVALID_CALLEE` |
 | `reject-call-method` | `a.m()` with `a: { value: bigint; m(): bigint }` | `UNSUPPORTED_SYNTAX` |

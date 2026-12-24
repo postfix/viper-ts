@@ -20,6 +20,7 @@ function mustBeSkipped(e: Expression): boolean {
     case 'field': return true;
     // A literal is only the whole value of a variable, never an operand.
     case 'allocate': throw new TypeError('an object literal inside an expression');
+    case 'call': throw new TypeError('loops and calls are not built yet');
   }
 }
 
@@ -78,6 +79,8 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
       case 'allocate':
         operation = { ...e, fields: e.fields.map((field) => ({ name: field.name, value: value(field.value, out) })) };
         break;
+      case 'call':
+        throw new TypeError('loops and calls are not built yet');
     }
     const { variable, read } = temporary(operation);
     out.push(assign(variable, operation));
@@ -101,6 +104,7 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
     for (const s of statements) {
       // The condition of an `if` is read before the statements of its branches, which may take it again.
       taken.boolean = taken.bigint = taken.number = taken.record = 0;
+      if (s.kind === 'loop' || s.kind === 'evaluate') throw new TypeError('loops and calls are not built yet');
       if (s.kind === 'if') {
         const condition = value(s.condition, out);
         out.push({ ...s, condition, thenBody: list(s.thenBody), elseBody: list(s.elseBody) });

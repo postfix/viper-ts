@@ -738,7 +738,9 @@
       "id": "R-SEM-06",
       "rules": [
         "if",
-        "block"
+        "block",
+        "while",
+        "for"
       ],
       "cases": [
         "reject-loop"
@@ -773,7 +775,10 @@
     },
     {
       "id": "R-SEM-07",
-      "rules": [],
+      "rules": [
+        "call",
+        "import-function"
+      ],
       "cases": [
         "reject-call"
       ],

@@ -70,8 +70,9 @@ export function numberLiteral(bits: bigint): string {
 }
 
 type Field = Extract<Expression, { kind: 'field' }>;
-// Every expression with a rule. An object literal is no operand: it is written by its own statements.
-type Operation = Exclude<Expression, { kind: 'variable' | 'allocate' }>;
+// Every expression with a rule. An object literal and a call are no operands: they are written by their own
+// statements.
+type Operation = Exclude<Expression, { kind: 'variable' | 'allocate' | 'call' }>;
 
 function ruleOf(e: Operation): Rule {
   const syntax = e.kind === 'unary' || e.kind === 'binary' ? e.operator : null;
@@ -201,6 +202,7 @@ class Writer {
       return start;
     }
     if (e.kind === 'allocate') throw new TypeError('an object literal is not the whole value of a variable');
+    if (e.kind === 'call') throw new TypeError('loops and calls are not built yet');
     if (e.kind === 'field') {
       // In the body a field is read only by its own assignment, behind its check.
       if (clauseId === undefined) throw new TypeError('a field read without a check');
@@ -284,7 +286,7 @@ class Writer {
   // Marks from where Silicon says that `e` starts to the end of the text written last, without the
   // bracket of `e`'s form. The form tells whether there is one: reading the text back would copy it.
   mark(found: Omit<Site, 'silverSpan'>, start: number, e: Expression): void {
-    const form = e.kind === 'variable' || e.kind === 'allocate' ? '' : ruleOf(e).viper!;
+    const form = e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'call' ? '' : ruleOf(e).viper!;
     const inner = form.startsWith('(') && form.endsWith(')') ? 1 : 0;
     this.marks.push({ ...found, start, end: this.text.length - inner });
   }
@@ -310,6 +312,8 @@ class Writer {
         this.write('r_result := ');
         this.expression(s.value);
         this.write(`\n${indent}goto l_end`);
+      } else if (s.kind === 'loop' || s.kind === 'evaluate') {
+        throw new TypeError('loops and calls are not built yet');
       } else {
         this.write('if (');
         this.expression(s.condition);

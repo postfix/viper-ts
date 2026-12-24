@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accessesOf } from "../../src/analysis.ts";
-import type { Expression, Statement, Variable } from "../../src/lower/ir.ts";
+import { neededOf } from "../../src/analysis.ts";
+import type { Expression, FunctionIr, Statement, Variable } from "../../src/lower/ir.ts";
 
 const at = (startByte: number) => ({ file: "src/f.ts", startByte, endByte: startByte + 1, startUtf16: startByte, endUtf16: startByte + 1 });
 const object: Variable = { kind: "parameter", index: 0, name: "a", type: "record", fields: ["value"] };
@@ -9,6 +9,11 @@ const local: Variable = { kind: "local", index: 1, name: "n", type: "bigint" };
 const read = (n: number): Expression => ({ kind: "field", object, field: "value", type: "bigint", state: "current", span: at(n) });
 const variable: Expression = { kind: "variable", variable: local, type: "bigint", span: at(0) };
 const literal: Expression = { kind: "literal", type: "bigint", value: 1n, span: at(0) };
+// Only the body counts here.
+const fn = (body: Statement[]): FunctionIr => ({
+  name: "f", span: at(0), parameters: [object], locals: [local], returnType: "bigint", requires: [], ensures: [], fields: [], effects: [],
+  callees: [], body,
+});
 
 test("the accesses of a body are its field reads and field writes, each with the span of its obligation", () => {
   const body: Statement[] = [
@@ -30,6 +35,6 @@ test("the accesses of a body are its field reads and field writes, each with the
     { kind: "return", value: read(10), span: at(0) },
   ];
   const reads = (...starts: number[]) => starts.map((n) => ({ kind: "read_effect", sourceSpan: at(n) }));
-  assert.deepEqual(accessesOf(body), [...reads(1, 2, 3, 4), { kind: "write_effect", sourceSpan: at(5) }, ...reads(6, 7, 8, 9, 10)]);
-  assert.deepEqual(accessesOf([]), []);
+  assert.deepEqual(neededOf(fn(body)), [...reads(1, 2, 3, 4), { kind: "write_effect", sourceSpan: at(5) }, ...reads(6, 7, 8, 9, 10)]);
+  assert.deepEqual(neededOf(fn([])), []);
 });

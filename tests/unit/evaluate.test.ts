@@ -4,7 +4,7 @@ import { GCProfiler } from "node:v8";
 import type { Value } from "../../src/values.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "../../src/lower/ir.ts";
 import {
-  brokenClause as brokenOfInput, CLAUSE_WORK, evaluate, isDivisionByZero, OutOfWork, satisfies as satisfiesInput, Work, type Concrete,
+  brokenClause as brokenOfInput, CLAUSE_WORK, evaluate, isDivisionByZero, OutOfWork, satisfies as satisfiesInput, Work, clauseEnvironment, type Concrete, type Environment,
 } from "../../src/evaluate.ts";
 import { numberText } from "../../src/values.ts";
 
@@ -34,6 +34,8 @@ const choose = (condition: Expression, whenTrue: Expression, whenFalse: Expressi
 
 const NUMBERS = [-(2n ** 70n) - 3n, -7n, -3n, -2n, -1n, 0n, 1n, 2n, 3n, 7n, 2n ** 64n + 5n];
 const BOOLEANS = [true, false];
+// Without parameters and without a result.
+const NONE = clauseEnvironment([]);
 
 // The expected values are what Node itself computes.
 const bigintOperators: [BinaryOperator, (a: bigint, b: bigint) => Concrete][] = [
@@ -55,39 +57,39 @@ test("each bigint operator gives what Node gives, for every sign combination", (
         } catch (error) {
           assert.ok(error instanceof RangeError);
         }
-        assert.equal(evaluate(bin(operator, X, Y), [a, b]), expected, `${a} ${operator} ${b}`);
+        assert.equal(evaluate(bin(operator, X, Y), clauseEnvironment([a, b])), expected, `${a} ${operator} ${b}`);
       }
     }
   }
-  for (const a of NUMBERS) assert.equal(evaluate(minus(X), [a]), -a);
-  assert.equal(evaluate(lit(5n), []), 5n);
+  for (const a of NUMBERS) assert.equal(evaluate(minus(X), clauseEnvironment([a])), -a);
+  assert.equal(evaluate(lit(5n), NONE), 5n);
 });
 
 test("each boolean operator gives what Node gives", () => {
   for (const [operator, node] of booleanOperators) {
     for (const a of BOOLEANS) {
-      for (const b of BOOLEANS) assert.equal(evaluate(bin(operator, lit(a), lit(b)), []), node(a, b), `${a} ${operator} ${b}`);
+      for (const b of BOOLEANS) assert.equal(evaluate(bin(operator, lit(a), lit(b)), NONE), node(a, b), `${a} ${operator} ${b}`);
     }
   }
   for (const a of BOOLEANS) {
-    assert.equal(evaluate(not(lit(a)), []), !a);
-    assert.equal(evaluate(choose(lit(a), lit(1n), lit(2n)), []), a ? 1n : 2n);
+    assert.equal(evaluate(not(lit(a)), NONE), !a);
+    assert.equal(evaluate(choose(lit(a), lit(1n), lit(2n)), NONE), a ? 1n : 2n);
   }
 });
 
 test("division by zero is undefined, and only where JavaScript would evaluate it", () => {
   const bad = bin("===", bin("/", lit(1n), lit(0n)), lit(1n));
-  assert.equal(evaluate(bad, []), undefined);
-  assert.equal(evaluate(bin("%", lit(1n), lit(0n)), []), undefined);
-  assert.equal(evaluate(bin("&&", lit(false), bad), []), false);
-  assert.equal(evaluate(bin("||", lit(true), bad), []), true);
-  assert.equal(evaluate(choose(lit(true), lit(1n), bin("/", lit(1n), lit(0n))), []), 1n);
-  assert.equal(evaluate(choose(lit(false), bin("/", lit(1n), lit(0n)), lit(2n)), []), 2n);
+  assert.equal(evaluate(bad, NONE), undefined);
+  assert.equal(evaluate(bin("%", lit(1n), lit(0n)), NONE), undefined);
+  assert.equal(evaluate(bin("&&", lit(false), bad), NONE), false);
+  assert.equal(evaluate(bin("||", lit(true), bad), NONE), true);
+  assert.equal(evaluate(choose(lit(true), lit(1n), bin("/", lit(1n), lit(0n))), NONE), 1n);
+  assert.equal(evaluate(choose(lit(false), bin("/", lit(1n), lit(0n)), lit(2n)), NONE), 2n);
   for (const clause of [
     bin("&&", bad, lit(false)), bin("||", bad, lit(true)), bin("&&", lit(true), bad), bin("||", lit(false), bad),
     not(bad), choose(bad, lit(1n), lit(2n)), minus(bin("/", lit(1n), lit(0n))), bin("+", lit(1n), bin("%", lit(1n), lit(0n))),
   ]) {
-    assert.equal(evaluate(clause, []), undefined);
+    assert.equal(evaluate(clause, NONE), undefined);
   }
 });
 
@@ -95,31 +97,31 @@ const LIMIT = 1_048_576n;
 
 test("a value of more than 1,048,576 bits is undefined", () => {
   const largest = (1n << LIMIT) - 1n;
-  assert.equal(evaluate(X, [largest]), largest);
-  assert.equal(evaluate(X, [-largest]), -largest);
-  assert.equal(evaluate(X, [largest + 1n]), undefined);
-  assert.equal(evaluate(bin("-", X, lit(0n)), [-largest - 1n]), undefined);
-  assert.equal(evaluate(bin("+", X, lit(1n)), [largest]), undefined);
-  assert.equal(evaluate(bin("-", minus(X), lit(1n)), [largest]), undefined);
-  assert.equal(evaluate(bin("<", bin("+", X, lit(1n)), lit(0n)), [largest]), undefined);
+  assert.equal(evaluate(X, clauseEnvironment([largest])), largest);
+  assert.equal(evaluate(X, clauseEnvironment([-largest])), -largest);
+  assert.equal(evaluate(X, clauseEnvironment([largest + 1n])), undefined);
+  assert.equal(evaluate(bin("-", X, lit(0n)), clauseEnvironment([-largest - 1n])), undefined);
+  assert.equal(evaluate(bin("+", X, lit(1n)), clauseEnvironment([largest])), undefined);
+  assert.equal(evaluate(bin("-", minus(X), lit(1n)), clauseEnvironment([largest])), undefined);
+  assert.equal(evaluate(bin("<", bin("+", X, lit(1n)), lit(0n)), clauseEnvironment([largest])), undefined);
   const half = 1n << (LIMIT / 2n);
-  assert.equal(evaluate(bin("*", X, Y), [half - 1n, half - 1n]), (half - 1n) * (half - 1n));
-  assert.equal(evaluate(bin("*", X, Y), [-half, half]), undefined);
-  assert.equal(evaluate(bin("*", X, Y), [0n, largest]), 0n);
-  assert.equal(evaluate(bin("*", X, Y), [1n, -largest]), -largest);
+  assert.equal(evaluate(bin("*", X, Y), clauseEnvironment([half - 1n, half - 1n])), (half - 1n) * (half - 1n));
+  assert.equal(evaluate(bin("*", X, Y), clauseEnvironment([-half, half])), undefined);
+  assert.equal(evaluate(bin("*", X, Y), clauseEnvironment([0n, largest])), 0n);
+  assert.equal(evaluate(bin("*", X, Y), clauseEnvironment([1n, -largest])), -largest);
 });
 
 // Each squaring doubles the length, so computing all of them would need more bits than any machine has.
 test("a value over the limit is not computed", { timeout: 600_000 }, () => {
   let power: Expression = lit(2n ** 1000n);
   for (let level = 0; level < 60; level += 1) power = choose(lit(true), bin("*", power, power), lit(0n));
-  assert.equal(evaluate(power, []), undefined);
+  assert.equal(evaluate(power, NONE), undefined);
 });
 
 test("200 nested levels do not overflow the stack", () => {
   let sum: Expression = lit(1n);
   for (let level = 0; level < 200; level += 1) sum = bin("+", sum, lit(1n));
-  assert.equal(evaluate(sum, []), 201n);
+  assert.equal(evaluate(sum, NONE), 201n);
 });
 
 const big = (value: bigint): Value => ({ type: "bigint", value: String(value) });
@@ -147,15 +149,15 @@ test("the first false postcondition is named, and an undefined one is not false"
 });
 
 test("an input that does not fit the clause is a defect of the caller, not a value", () => {
-  assert.throws(() => evaluate(X, []));
-  assert.throws(() => evaluate(R, []));
-  assert.throws(() => evaluate(read(variable("local", 1)), [1n, 1n]));
-  assert.throws(() => evaluate(X, [true]));
-  assert.throws(() => evaluate(read(variable("local", 1)), [1n, 1n], 1n));
+  assert.throws(() => evaluate(X, NONE));
+  assert.throws(() => evaluate(R, NONE));
+  assert.throws(() => evaluate(read(variable("local", 1)), clauseEnvironment([1n, 1n])));
+  assert.throws(() => evaluate(X, clauseEnvironment([true])));
+  assert.throws(() => evaluate(read(variable("local", 1)), clauseEnvironment([1n, 1n], 1n)));
 });
 
 test("a literal over the limit is undefined", () => {
-  assert.equal(evaluate(lit(1n << LIMIT), []), undefined);
+  assert.equal(evaluate(lit(1n << LIMIT), NONE), undefined);
 });
 
 // The bound has 128 KiB. Made again for each value, these evaluations would allocate 2 GiB, which
@@ -165,7 +167,7 @@ test("evaluating small values allocates no large ones", () => {
   for (let level = 0; level < 3; level += 1) sum = bin("&&", sum, sum);
   const profiler = new GCProfiler();
   profiler.start();
-  for (let i = 0n; i < 1_000n; i += 1n) assert.equal(evaluate(sum, [i]), true);
+  for (let i = 0n; i < 1_000n; i += 1n) assert.equal(evaluate(sum, clauseEnvironment([i])), true);
   const collections = profiler.stop().statistics.length;
   assert.ok(collections < 50, `${collections} garbage collections`);
 });
@@ -231,14 +233,14 @@ test("each number operator gives what Node gives, on all pairs of the 19 values"
   for (const a of DOUBLES) {
     for (const b of DOUBLES) {
       for (const [operator, node] of numberOperators) {
-        same(evaluate(op(operator, P, Q), [a, b]), node(a, b), `${a} ${operator} ${b}`);
+        same(evaluate(op(operator, P, Q), clauseEnvironment([a, b])), node(a, b), `${a} ${operator} ${b}`);
       }
-      same(evaluate(choose(lit(true), P, Q), [a, b]), a, "the first branch");
-      same(evaluate(choose(lit(false), P, Q), [a, b]), b, "the second branch");
+      same(evaluate(choose(lit(true), P, Q), clauseEnvironment([a, b])), a, "the first branch");
+      same(evaluate(choose(lit(false), P, Q), clauseEnvironment([a, b])), b, "the second branch");
     }
-    same(evaluate(negate(P), [a]), -a, `-${a}`);
-    same(evaluate(lit(a), []), a, `literal ${a}`);
-    same(evaluate(read(variable("result", -1, "number")), [], a), a, `result ${a}`);
+    same(evaluate(negate(P), clauseEnvironment([a])), -a, `-${a}`);
+    same(evaluate(lit(a), NONE), a, `literal ${a}`);
+    same(evaluate(read(variable("result", -1, "number")), clauseEnvironment([], a)), a, `result ${a}`);
   }
 });
 
@@ -257,10 +259,10 @@ test("a number is decoded from its bits, so -0, NaN and the infinities keep thei
 });
 
 test("a number has no size limit, and a value of another type is a defect", () => {
-  assert.equal(evaluate(op("*", P, P), [1e308]), Infinity);
-  assert.throws(() => evaluate(P, [1n]), /No number value/);
-  assert.throws(() => evaluate(X, [1]), /No bigint value/);
-  assert.throws(() => evaluate(read(variable("parameter", 0, "boolean")), [1]), /No boolean value/);
+  assert.equal(evaluate(op("*", P, P), clauseEnvironment([1e308])), Infinity);
+  assert.throws(() => evaluate(P, clauseEnvironment([1n])), /No number value/);
+  assert.throws(() => evaluate(X, clauseEnvironment([1])), /No bigint value/);
+  assert.throws(() => evaluate(read(variable("parameter", 0, "boolean")), clauseEnvironment([1])), /No boolean value/);
 });
 
 // Records (M3 design "Evaluation").
@@ -384,4 +386,18 @@ test("a product near the size limit costs also the reading of its exact lengths"
   satisfiesInput(clauses(bin("===", bin("*", x, lit(3n)), lit(0n))), input([limbs(16384 - 1)]), work);
   // The product: 16384 / 8 for the operation and 16384 + 1 for the lengths. Its comparison: 16384 / 8.
   assert.equal(work.used, 1 + CLAUSE_WORK + 5 + 16384 / 8 + 16385 + 16384 / 8);
+});
+
+test("a clause environment has the parameters and the result, and a bigint over the limit is no value", () => {
+  const result: Expression = { kind: "variable", type: "bigint", variable: { kind: "result", index: -1, name: "result", type: "bigint" }, span };
+  assert.equal(evaluate(result, clauseEnvironment([], 7n)), 7n);
+  assert.equal(evaluate(X, clauseEnvironment([1n << 1_048_576n])), undefined);
+  assert.throws(() => evaluate(result, clauseEnvironment([])), /No bigint value for a result/);
+});
+
+test("evaluate asks its environment for each variable", () => {
+  const asked: string[] = [];
+  const environment: Environment = { variable: (variable) => (asked.push(variable.name), 3n) };
+  assert.equal(evaluate(bin("+", X, Y), environment), 6n);
+  assert.deepEqual(asked, [(X as Extract<Expression, { kind: "variable" }>).variable.name, (Y as Extract<Expression, { kind: "variable" }>).variable.name]);
 });

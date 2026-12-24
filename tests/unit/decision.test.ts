@@ -61,7 +61,7 @@ const needed = ({ kind, clauseId, sourceSpan }: UnjudgedObligation) => ({ kind, 
 function facts(extra: Partial<Facts> = {}): Facts {
   return {
     method: "m_f", obligations: [POST, SRC], postconditions: ["ensures[0]"], rules: ["return"],
-    enabledRules: new Set(["return", "add"]), nonVacuity: known, main: main("success"), effects: [], accesses: [],
+    enabledRules: new Set(["return", "add"]), nonVacuity: known, main: main("success"), effects: [], needed: [], calls: [], loops: [], callees: [],
     // Those of the obligations: the test of the divisions gives its own list.
     divisions: (extra.obligations ?? [POST, SRC]).filter(({ kind }) => kind.endsWith("_division")).map(needed), ...extra,
   };
@@ -315,7 +315,7 @@ test("every reason code has the status that the receipt schema gives it", () => 
       count += 1;
     }
   }
-  assert.equal(count, 36);
+  assert.equal(count, 44);
 });
 
 test("the run's status comes from the first target with the highest exit code", () => {
@@ -364,7 +364,7 @@ test("every decision can be written to a receipt", () => {
   const domain = ["a", "b"].map((name) => ({ name, type: "record" as const, fields: [{ name: "value", type: "bigint" as const }] }));
   const toSecond = { ...write, object: "o1" };
   const record: Partial<Facts> = {
-    nonVacuity: { ...known, witness: apart }, obligations: Object.values(OWN), effects: [...EFFECTS], accesses: ACCESSES,
+    nonVacuity: { ...known, witness: apart }, obligations: Object.values(OWN), effects: [...EFFECTS], needed: ACCESSES,
   };
   const unwritten = main("verification_failure", [rejecting(OWN.write)]);
   cases.push(record, { ...record, main: unwritten, replay: due }, {
@@ -509,7 +509,7 @@ test("row 3: an access that no effect allows is EFFECT_VIOLATED", () => {
     { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" } } },
     { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, accesses: [write] } },
     { ...undeclared, concreteOutcome: { returned: { type: "other" } as never, heap: shared.objects, accesses: [write] } },
-    { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, heap: shared.objects, accesses: [] } },
+    { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, heap: shared.objects, needed: [] } },
     { ...undeclared, effect: { ...write, operation: "read" as const } },
   ]) {
     is(recordFailed(replay), "TOOL_ERROR", "RESULT_INCONSISTENT");
@@ -538,7 +538,7 @@ const OWN = {
 const accessOf = ({ kind, sourceSpan }: UnjudgedObligation) => ({ kind, sourceSpan });
 const ACCESSES = [accessOf(OWN.read), accessOf(OWN.write)];
 const ofRecord = (extra: Partial<Facts> = {}) =>
-  facts({ nonVacuity: sharedKnown, obligations: Object.values(OWN), effects: [...EFFECTS], accesses: ACCESSES, ...extra });
+  facts({ nonVacuity: sharedKnown, obligations: Object.values(OWN), effects: [...EFFECTS], needed: ACCESSES, ...extra });
 // An error of Silicon that rejects this obligation.
 function rejecting(one: UnjudgedObligation): RunnerError {
   const line = one.silverSpan.startLine;
@@ -564,9 +564,9 @@ test("PROVED needs one permission_return for each effect and one frame for each 
   is(decide(ofRecord({ effects: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
 });
 
-test("Facts cannot be made without the effects and the accesses of the body", () => {
+test("Facts cannot be made without the effects and the obligations that the body needs", () => {
   const { effects: _, ...noEffects } = facts();
-  const { accesses: __, ...noAccesses } = facts();
+  const { needed: __, ...noAccesses } = facts();
   // @ts-expect-error: the effects are required, so that no caller leaves their obligations unchecked.
   const first: Facts = noEffects;
   // @ts-expect-error: so are the accesses.
@@ -588,11 +588,11 @@ test("PROVED needs one read_effect or write_effect for each access of the body",
   }
   // As often as the body has them, and each at its place.
   const twice = [...Object.values(OWN), { ...again(OWN.read), sourceSpan: elsewhere }];
-  is(decide(ofRecord({ obligations: twice, accesses: [...ACCESSES, { kind: "read_effect", sourceSpan: elsewhere }] })), "PROVED", null);
-  is(decide(ofRecord({ accesses: [...ACCESSES, ACCESSES[0]!] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
-  is(decide(ofRecord({ accesses: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(ofRecord({ obligations: twice, needed: [...ACCESSES, { kind: "read_effect", sourceSpan: elsewhere }] })), "PROVED", null);
+  is(decide(ofRecord({ needed: [...ACCESSES, ACCESSES[0]!] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(ofRecord({ needed: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
   // A target without a record has neither.
-  is(decide(facts({ accesses: ACCESSES })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(facts({ needed: ACCESSES })), "TOOL_ERROR", "RESULT_INCONSISTENT");
 });
 
 test("two obligations of one kind at one place in the Viper program are never PROVED", () => {
@@ -601,7 +601,7 @@ test("two obligations of one kind at one place in the Viper program are never PR
   is(decide(ofRecord({ obligations: shared })), "TOOL_ERROR", "RESULT_INCONSISTENT");
   const other = { ...SPAN, startByte: 7, endByte: 9 };
   const twice = [...list, { ...OWN.read, id: "read_effect:1", sourceSpan: other }];
-  is(decide(ofRecord({ obligations: twice, accesses: [...ACCESSES, { kind: "read_effect", sourceSpan: other }] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(ofRecord({ obligations: twice, needed: [...ACCESSES, { kind: "read_effect", sourceSpan: other }] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
   // Two kinds can share a place.
   is(decide(ofRecord({ obligations: list.map((one) => (one === OWN.write ? { ...one, silverSpan: OWN.read.silverSpan } : one)) })), "PROVED", null);
 });
@@ -640,5 +640,14 @@ test("PROVED needs one source_division or contract_division for each division an
     const got = decide(facts({ obligations: [...obligations], divisions: [...divisions] }));
     is(got, "TOOL_ERROR", "RESULT_INCONSISTENT");
     assert.match(got.diagnostics[0]!.message, /one for each division and remainder/);
+  }
+});
+
+// Unit 5 of M4 builds the checks of loops and calls. Until then no result is given for a target with them.
+test("decide judges no target with a loop or a call yet", () => {
+  const call = { file: "src/f.ts", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
+  const loop = { node: undefined as never, span: call, scope: [], condition: call, update: null };
+  for (const part of [{ calls: [call] }, { loops: [loop] }, { callees: [{ symbol: "g", status: "PROVED" as const }] }, { trace: { status: "nothing_found" as const } }]) {
+    assert.throws(() => decide(facts(part)), /not built yet/, JSON.stringify(Object.keys(part)));
   }
 });

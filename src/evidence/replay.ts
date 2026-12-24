@@ -15,7 +15,7 @@ import { sha256 } from "../hash.ts";
 import { canonicalInput, heapText, inputText, isTooLarge, toFile, type FileInput, type Input, type Reference } from "./input.ts";
 import { portableMessage } from "../terminal.ts";
 import type { FunctionIr } from "../lower/ir.ts";
-import type { Effects, Outcome, ReplayRequest, ReplayResult } from "./container.ts";
+import type { Effects, Outcome, ReplayModules, ReplayRequest, ReplayResult } from "./container.ts";
 import { readCounterexample, type ModelParameter } from "./model.ts";
 import type { Access, Replay, Value } from "./receipt.ts";
 import { candidates, satisfiesInTurns } from "./witness.ts";
@@ -147,6 +147,8 @@ export interface ReplayOptions extends CheckOptions {
   recorded?: Input;
   // replayInContainer with its engine and image. Left out when there is no container program or image.
   run?: (request: ReplayRequest) => Promise<ReplayResult>;
+  // The files to load, for a target whose callees are in other files. Asked for only when replay needs them.
+  modules?: () => Promise<ReplayModules | { reason: string }>;
   // There is a container program, and it cannot start a container or cannot confine one.
   broken?: boolean;
   // The work that each source of inputs has, and that the judging of each result has. Only tests pass them.
@@ -164,10 +166,16 @@ export interface ReplayRun extends Effects {
   pastLimit?: true;
 }
 
+type ExecutionIdentity = NonNullable<Replay["executionIdentity"]>;
+
 export interface ReplayReport {
   replay: Replay;
+  // The inputs that replay chose, and what each did: null where nothing usable came back. Empty when replay
+  // ended before it chose them.
+  inputs: Input[];
+  outcomes: (Outcome | null)[];
   // The content of replay.json, when a container ran.
-  record?: { schemaVersion: 2; executionIdentity: ReplayResult["identity"]; runs: ReplayRun[] };
+  record?: { schemaVersion: 2; executionIdentity: ExecutionIdentity; runs: ReplayRun[] };
   // Why replay is unavailable or failed, for the target's diagnostics.
   problem?: string;
   // Set when the replay was due and the container program failed, not the project's code.
@@ -313,19 +321,24 @@ async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work)
 
 export async function replayTarget(options: ReplayOptions): Promise<ReplayReport> {
   const { fn, run, folder } = options;
-  const unavailable = (problem: string): ReplayReport => ({ replay: { status: "unavailable" }, problem });
-  const failed = (problem: string) => ({ replay: { status: "failed" as const }, problem });
+  const unavailable = (problem: string): ReplayReport => ({ replay: { status: "unavailable" }, inputs: [], outcomes: [], problem });
+  let inputs: Input[] = [];
+  let outcomes: (Outcome | null)[] = [];
+  const failed = (problem: string): ReplayReport => ({ replay: { status: "failed" }, inputs, outcomes, problem });
   const unconfined = (problem: string) => ({ ...failed(problem), confinementFailure: problem });
   if (!run && !options.broken) return unavailable("Replay needs a container program and its image");
   const eligible = await eligibility(options.target, options);
   if ("reason" in eligible) return unavailable(`Replay does not run this file: ${eligible.reason}`);
-  const { inputs, notes, unchecked } = await inputsOf(options);
+  const chosen = await inputsOf(options);
+  const { notes, unchecked } = chosen;
+  inputs = chosen.inputs;
+  outcomes = inputs.map(() => null);
   const noted = (report: ReplayReport): ReplayReport => {
     const problem = [report.problem, ...notes].filter(Boolean).join(". ");
     return problem ? { ...report, problem } : report;
   };
   // Inputs that were not checked can hold a violation, so replay has then not finished.
-  if (inputs.length === 0) return noted({ replay: { status: unchecked ? "failed" : "no_violation_found" } });
+  if (inputs.length === 0) return noted({ replay: { status: unchecked ? "failed" : "no_violation_found" }, inputs, outcomes });
   if (!run) return noted(unconfined("The container program cannot run a confined container"));
 
   let ran: ReplayResult;
@@ -345,6 +358,11 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
     return noted(report(`Replay did not finish: ${ran.failure}, and it is not confirmed that the container started`));
   }
 
+  outcomes = inputs.map((_, i) => ran.outcomes[i] ?? null);
+  // Without other files the identity is what it was before there could be any.
+  const { files, ...plain } = ran.identity;
+  const identity: ExecutionIdentity = files.length > 0 ? ran.identity : plain;
+
   let unjudged = 0;
   const runs: ReplayRun[] = [];
   let first: { run: ReplayRun; effect?: Access } | undefined;
@@ -361,7 +379,7 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
     runs.push(one);
     if (one.violates !== null) first ??= { run: one, effect: judged!.effect };
   }
-  const record = { schemaVersion: 2 as const, executionIdentity: ran.identity, runs };
+  const record = { schemaVersion: 2 as const, executionIdentity: identity, runs };
 
   // A violation in a complete result counts, whatever happened to the other inputs.
   if (first) {
@@ -376,16 +394,16 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
       // A division and an undeclared access break no clause.
       clauseId: threw || effect ? null : violates,
       ...(effect && { effect }),
-      executionIdentity: ran.identity,
+      executionIdentity: identity,
     };
-    return noted({ replay, record });
+    return noted({ replay, inputs, outcomes, record });
   }
   if (ran.failure !== null || unjudged > 0 || unchecked) {
     const why = ran.failure ?? (unjudged > 0 ? "a result that cannot be judged" : "inputs that were not checked");
     // Inputs that were not checked were not run, so no count of results says anything about them.
     const count = ran.failure !== null || unjudged > 0 ? ` (${unjudged} of ${inputs.length} inputs without a usable result)` : "";
-    const { problem } = failed(`Replay did not finish: ${why}${count}`);
-    return noted({ replay: { status: "failed", executionIdentity: ran.identity }, problem, record });
+    const report = failed(`Replay did not finish: ${why}${count}`);
+    return noted({ ...report, replay: { status: "failed", executionIdentity: identity }, record });
   }
-  return noted({ replay: { status: "no_violation_found", executionIdentity: ran.identity }, record });
+  return noted({ replay: { status: "no_violation_found", executionIdentity: identity }, inputs, outcomes, record });
 }

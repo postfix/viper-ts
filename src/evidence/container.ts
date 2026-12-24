@@ -9,7 +9,7 @@ import { onInterrupt, run, type RunOptions, type RunResult } from "../process.ts
 import type { ContainerEngine, ReplayReason } from "../toolchain.ts";
 import type { Value } from "../values.ts";
 import type { FileInput, InputObject } from "./input.ts";
-import type { Access } from "./receipt.ts";
+import type { Access, WorkFile } from "./receipt.ts";
 
 // The limits of the design. Only tests pass other ones.
 // For the program, from the moment its container runs.
@@ -184,6 +184,12 @@ export type Outcome = Effects & (
   | { threw: { name: string; message: string } }
 );
 
+// The files of a target whose callees are in other files. `links` says which file a specifier in another means.
+export interface ReplayModules {
+  files: { name: string; path: string; javascript: string }[];
+  links: [from: string, specifier: string, to: string][];
+}
+
 export interface ReplayRequest {
   // An empty folder for this run. The caller deletes it.
   folder: string;
@@ -191,12 +197,14 @@ export interface ReplayRequest {
   module: Uint8Array;
   export: string;
   inputs: FileInput[];
+  modules?: ReplayModules;
   timeoutMs?: number;
   engineTimeoutMs?: number;
 }
 
 export interface ReplayResult {
-  identity: { image: string; moduleSha256: string; harnessSha256: string };
+  // `files` has every other file of the work folder.
+  identity: { image: string; moduleSha256: string; harnessSha256: string; files: WorkFile[] };
   // The container is known to have run: a line of its harness came, the engine said that it runs, its program
   // ran out of time, or the run ended well. The engine can also fail before it creates a container.
   started: boolean;
@@ -319,6 +327,7 @@ function readLines(stdout: Buffer, count: number): { outcomes: (Outcome | null)[
 
 export async function replayInContainer(engine: ContainerEngine, image: string, request: ReplayRequest): Promise<ReplayResult> {
   const { folder, module, inputs, timeoutMs = TIME_LIMIT_MS, engineTimeoutMs = ENGINE_LIMIT_MS } = request;
+  if (request.modules) throw new TypeError("loops and calls are not built yet");
   const harnessSha256 = writeWorkFolder(folder, module);
   const name = `viper-ts-${randomUUID()}`;
   const stdin = Buffer.from(JSON.stringify({ schemaVersion: 1, export: request.export, inputs }));
@@ -358,7 +367,7 @@ export async function replayInContainer(engine: ContainerEngine, image: string, 
   // a program that ran and ended before it was seen to run.
   const engineFailed = !started && result.ended !== "output_limit" &&
     (result.exitCode === null || (result.exitCode >= 125 && result.exitCode <= 127));
-  return { identity: { image, moduleSha256: sha256(module), harnessSha256 }, started, engineFailed, outcomes, failure };
+  return { identity: { image, moduleSha256: sha256(module), harnessSha256, files: [] }, started, engineFailed, outcomes, failure };
 }
 
 // The image and harness checks, as checkEnv() in toolchain.ts calls them.
