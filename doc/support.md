@@ -92,7 +92,7 @@ A **target** is a function declaration at the top level of a `.ts` or `.mts` fil
 
 It can use only its own parameters and local variables, each after its declaration.
 
-A caller must get the body that is proved under the name of the target. So a target is `UNSUPPORTED_SYNTAX` when its file assigns the function's name (also inside another function, or through a cast such as `(g as any) = h`, unless a variable, parameter or other declaration around the assignment that stays in the JavaScript has the name), calls `eval` directly, has an export (also `export * from`) that gives another value the function's name, or exports `then` or `"module.exports"`, and when the compiled file has no `import` and no `export`, unless its `package.json` says `"type": "module"` or it is a `.mts` file.
+A caller must get the body that is proved under the name of the target. So a target is `UNSUPPORTED_SYNTAX` when its file assigns the function's name (also inside another function, or through a cast such as `(g as any) = h`, unless a variable, parameter or other declaration around the assignment that stays in the JavaScript has the name), calls `eval` directly, has an export (also `export * from`) that gives another value the function's name, or exports `then` or `"module.exports"`, and when the compiled file has no `import` and no `export`, unless its `package.json` says `"type": "module"` or it is a `.mts` file. An `export *` further on the way is judged by what the compiler sees: a `// @ts-ignore` in that other file can hide from it a `then` that a JavaScript file exports.
 
 A type alias of `number`, `bigint` or `boolean` works, also an imported one and an alias of an alias.
 

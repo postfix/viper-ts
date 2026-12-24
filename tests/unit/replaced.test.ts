@@ -21,12 +21,15 @@ const EVIL = "const evil = (n: bigint): bigint => 99n;\n";
 // One project whose files are src/<name>.ts, and a file that they can import.
 async function projectOf(
   t: TestContext, sources: Record<string, string>,
-  { module = "nodenext", manifest = { type: "module" } as object, links = {} as Record<string, string>, files = {} as Record<string, string> } = {},
+  {
+    module = "nodenext", manifest = { type: "module" } as object, links = {} as Record<string, string>,
+    files = {} as Record<string, string>, compiler = {} as object,
+  } = {},
 ): Promise<OpenProject> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-replaced-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const all = {
-    "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, target: "es2022", module, types: [] }, include: ["src"] }),
+    "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, target: "es2022", module, types: [], ...compiler }, include: ["src"] }),
     "package.json": JSON.stringify(manifest),
     "src/other.ts": "export function g(n: bigint): bigint { return 99n; }\nexport { g as h };\nexport type T = bigint;\n",
     ...Object.fromEntries(Object.entries(sources).map(([name, text]) => [`src/${name}.ts`, text])),
@@ -284,6 +287,10 @@ const NOT_WRITTEN: Record<string, string> = {
   staticField: "class C { static g = 1; static x = ((g as any) = evil); }",
   staticBlock: "class C { static { (g as any) = evil; } }",
   computedName: "const o = { [String((g as any) = evil)](g: number) { return g; } };",
+  // A `var` of the body is not seen from a parameter, nor one of a static block or a `let` of a block from around it.
+  parameterDefault: "((x: any = ((g as any) = evil)) => { var g: any; })();",
+  varOfStaticBlock: "function h() { class C { static { var g: any = 1; } } (g as any) = evil; }\nh();",
+  letOfBlock: "function h() { { let g: any = 1; } (g as any) = evil; }\nh();",
 };
 
 // What Node gives for g(1n) from the JavaScript of the file, or "no module" when it cannot load it.
@@ -355,4 +362,77 @@ test("a var is found in the function that it binds, also from a nested block", L
     a: `${G}export function h(): void { if (1n > 0n) { for (;;) { var g = 1; break; } } { g = 2; } }\n`,
   });
   await refused(t, { a: assigned("export function h(): void { (function () { var g = 1; g = 2; }); (g as any) = evil; }") });
+});
+
+// The compiler writes a decorator behind the class, outside the method and its parameters.
+test("an assignment in a decorator is outside the class that it decorates", LIMIT, async (t) => {
+  const decorator = "const d = (x: any): any => () => {};\n";
+  const options = { compiler: { experimentalDecorators: true } };
+  const sources = Object.fromEntries(Object.entries({
+    constructorParameter: "class C { constructor(@d((g as any) = evil) g: any) {} }",
+    methodParameter: "class C { m(@d((g as any) = evil) g: any) {} }",
+    ofFunctionInDecorator: "class C { m(@d((() => { (g as any) = evil; })()) g: any) {} }",
+    method: "function h(): void { class C { @d((g as any) = evil) m(g: any) { var g: any; } } }\nh();",
+  }).map(([name, more]) => [name, `${G}${EVIL}${decorator}${more}\n`]));
+  const project = await projectOf(t, sources, options);
+  for (const name of ["constructorParameter", "methodParameter", "ofFunctionInDecorator", "method"]) {
+    assert.equal(await calls(project, name), 99n, name);
+  }
+  for (const name of Object.keys(sources)) {
+    const { rejections } = await check(project, name);
+    assert.deepEqual(rejections.map(({ message }) => message.slice(0, 19)), ["g is assigned at li"], name);
+  }
+  // What binds the name around the class binds it for the decorator too, and a decorator's own names stay.
+  await accepted(t, {
+    around: `${G}${EVIL}${decorator}function h(g: any): void { class C { m(@d(g = evil) x: any) {} } }\n`,
+    inStaticBlock: `${G}${EVIL}${decorator}class C { static { var g: any; @d(g = evil) class D {} } }\n`,
+    own: `${G}${EVIL}${decorator}class C { m(@d((g: any) => { g = evil; }) x: any) {} }\n`,
+  }, options);
+});
+
+// A type under the name in the file hides nothing from Node: `export *` still gives the value of that name.
+test("a type beside export * does not keep the value away", LIMIT, async (t) => {
+  const star = 'export * from "./other.js";\n';
+  const thenStar = 'export * from "./thenable.js";\n';
+  const files = {
+    "src/thenable.ts": "export type T = bigint;\nexport function then(r: (v: unknown) => void): void { r({ g: () => 99n }); }\n",
+    "src/typed.ts": `export type { T as g } from "./other.js";\n${star}`,
+    "src/iface.ts": `export interface then { x: 1 }\n${thenStar}`,
+  };
+  const g = /^the file exports something else as g,/;
+  const then = /^the file exports then,/;
+  await refused(t, {
+    typeSpecifier: [`${PRIVATE}export { type T as g } from "./other.js";\n${star}`, g],
+    typeDeclaration: [`${PRIVATE}export type { T as g } from "./other.js";\n${star}`, g],
+    localType: [`${PRIVATE}type K = 1;\nexport { type K as g };\n${star}`, g],
+    interfaceExported: [`${PRIVATE}interface K { x: 1 }\nexport { K as g };\n${star}`, g],
+    further: [`${PRIVATE}export * from "./typed.js";\n`, g],
+    thenType: [`${G}export { type T as then } from "./thenable.js";\n${thenStar}`, then],
+    thenInterface: [`${G}export interface then { x: 1 }\n${thenStar}`, then],
+    thenFurther: [`${G}export * from "./iface.js";\n`, then],
+  }, { files });
+  // The function's own export comes before every `export *`, also when it merges with a type.
+  await accepted(t, { a: `${G}export interface g { x: 1 }\n${star}` }, { files });
+});
+
+test("a direct eval behind type arguments", LIMIT, async (t) => {
+  const at = /^a direct eval at line \d+, column \d+ can assign g,/;
+  const sources: Record<string, [string, RegExp]> = {
+    instantiated: [`${G}((eval as <T>(s: string) => T)<any>)("g = () => 99n");\n`, at],
+    nonNull: [`${G}((eval as any as { <T>(s: string): T })<any>)!("g = () => 99n");\n`, at],
+  };
+  const project = await projectOf(t, Object.fromEntries(Object.entries(sources).map(([name, [source]]) => [name, source])));
+  for (const name of Object.keys(sources)) assert.equal(await calls(project, name), 99n, name);
+  await refused(t, sources);
+});
+
+// Under `preserve` the compiler writes no import and no export for a .ts file that exports only a type, and
+// Node runs it as a script. A .mts file is a module whatever it holds.
+test("a .mts file is a module also without an import or an export", LIMIT, async (t) => {
+  const source = `${PRIVATE}export interface X { x: 1 }\n`;
+  const project = await projectOf(t, { b: source }, { module: "preserve", manifest: {}, files: { "src/a.mts": source } });
+  const found = await project.target("src/a.mts", "g");
+  assert.equal(found.runsAsScript, false);
+  assert.doesNotMatch(found.javascript!, /export|import/);
+  assert.equal((await project.target("src/b.ts", "g")).runsAsScript, true);
 });

@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { API, DiagnosticCategory, ModuleKind, ScriptTarget, type Checker, type CompilerOptions, type Project } from "typescript/async";
 import {
   SyntaxKind, type ArrayLiteralExpression, type ExpressionStatement, type FunctionDeclaration, type Node,
-  type ObjectLiteralExpression, type PropertyAssignment, type StringLiteral,
+  type ObjectLiteralExpression, type PropertyAssignment, type SourceFile, type StringLiteral,
 } from "typescript/ast";
 import type { Diagnostic, Receipt, SourcePosition } from "../evidence/receipt.ts";
 import type { SnapshotContents } from "../evidence/bundle.ts";
@@ -629,6 +629,22 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }
   }
 
+  // What the compiler writes for a file, and whether Node runs that as a script. Node loads a .mts file as a
+  // module, and a .js file when it imports or exports or its package says so. The compiler also takes a file as
+  // a module that imports or exports only types, and then writes neither.
+  async function emitted(
+    program: Project["program"], name: string, source: SourceFile,
+  ): Promise<{ javascript: string | undefined; runsAsScript: boolean }> {
+    const { outputFiles } = await program.getJavaScriptEmit([name]);
+    snapshot.check();
+    const javascript = [...outputFiles].find(([output]) => /\.m?js$/.test(output))?.[1].text;
+    const runsAsScript = !name.endsWith(".mts") && !(javascript === undefined
+      ? source.externalModuleIndicator !== undefined
+      : await hasModuleSyntax(name, javascript)) && packageType(name) !== "module";
+    snapshot.check();
+    return { javascript, runsAsScript };
+  }
+
   // A file that cannot be read is left to the compiler, which then does not have it either.
   function readable(path: string): boolean {
     const text = files.readFile(path);
@@ -731,15 +747,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }
     const { target } = own.program.getCompilerOptions();
     const printsSeparatedLiterals = (target ?? 0) < ScriptTarget.ES2021;
-    const { outputFiles } = await own.program.getJavaScriptEmit([name]);
-    snapshot.check();
-    const javascript = [...outputFiles].find(([output]) => /\.m?js$/.test(output))?.[1].text;
-    // Node loads a .mts file as a module, and a .js file when it imports or exports or its package says so.
-    // The compiler also takes a file as a module that imports or exports only types, and then writes neither.
-    const runsAsScript = !name.endsWith(".mts") && !(javascript === undefined
-      ? source.externalModuleIndicator !== undefined
-      : await hasModuleSyntax(name, javascript)) && packageType(name) !== "module";
-    snapshot.check();
+    const { javascript, runsAsScript } = await emitted(own.program, name, source);
     return {
       symbol, relativePath: file, node, checker: own.checker, sourceSha256, span, position, readable, printsSeparatedLiterals,
       runsAsScript,

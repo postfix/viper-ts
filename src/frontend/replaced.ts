@@ -30,7 +30,8 @@ interface FileFacts {
   star: Node | undefined;
 }
 
-// What is around an expression and leaves the value, or the variable that is written, as it is.
+// What is around an expression and leaves the value, or the variable that is written, as it is: all that the
+// compiler removes when it writes JavaScript, and brackets.
 function bare(node: Node): Node {
   for (;;) {
     switch (node.kind) {
@@ -39,6 +40,8 @@ function bare(node: Node): Node {
       case SyntaxKind.SatisfiesExpression:
       case SyntaxKind.TypeAssertionExpression:
       case SyntaxKind.NonNullExpression:
+      // `f<T>` without a call.
+      case SyntaxKind.ExpressionWithTypeArguments:
         node = (node as AsExpression).expression;
         break;
       default:
@@ -180,6 +183,11 @@ const bound = new WeakMap<Node, Set<string>>();
 function reachesTopLevel(name: Identifier): boolean {
   // Below the file itself the name is the function: a second declaration of it there is a type error.
   for (let from: Node = name, scope = name.parent; scope.kind !== SyntaxKind.SourceFile; from = scope, scope = scope.parent) {
+    // The compiler writes a decorator behind its class: nothing of the class and of its members is around it.
+    if (scope.kind === SyntaxKind.Decorator) {
+      while (scope.kind !== SyntaxKind.ClassDeclaration && scope.kind !== SyntaxKind.ClassExpression) scope = scope.parent;
+      continue;
+    }
     // A function binds its parameters for them and for its body only, so its answer depends on the child.
     let names = FUNCTIONS.has(scope.kind) ? undefined : bound.get(scope);
     if (!names) bound.set(scope, names = boundBy(scope, from));
@@ -310,15 +318,17 @@ export async function replacements(
 
   // Under its own name a caller has to get the function. `await import()` calls an export named `then` and
   // hands out what it resolves to, and `require` gives an export named "module.exports" in place of all.
+  // With `export *`, a type under one of these names hides from the compiler a value that Node still gives, so
+  // every symbol there that is not the function counts.
   for (const exported of new Set([name, 'then', 'module.exports'])) {
     const node = facts.exported.get(exported) ?? facts.star;
     // The function's own `export` is the function.
     if (!node || node.pos === fn.pos) continue;
-    if (node.kind === SyntaxKind.ExportSpecifier && (node as ExportSpecifier).isTypeOnly) continue;
+    if (!facts.star && node.kind === SyntaxKind.ExportSpecifier && (node as ExportSpecifier).isTypeOnly) continue;
     let symbol = (await exportsOf(file, checker)).get(exported);
     if (!symbol) continue;
     if (symbol.flags & SymbolFlags.Alias) symbol = await checker.getAliasedSymbol(symbol);
-    if (symbol.id === await own() || !(symbol.flags & SymbolFlags.Value)) continue;
+    if (symbol.id === await own() || (!facts.star && !(symbol.flags & SymbolFlags.Value))) continue;
     refuse(node, (where) => exported === name
       ? `the file exports something else as ${name}, at ${where}, so a caller can get another function`
       : `the file exports ${exported === 'then' ? exported : `"${exported}"`}, at ${where}, through which a caller can get another function`);
