@@ -14,10 +14,10 @@ export function f(): boolean {
   const x = true;
   const first = { prop: x };
   ok = ok && first.prop === x;
-  // CHECK#3
+  // CHECK#3, with another name for the field, because one name has one type in a function
   const y = 1;
-  const third = { prop: y };
-  ok = ok && third.prop === y;
+  const third = { count: y };
+  ok = ok && third.count === y;
   // object/11.1.5_5-4-1.js
   const o = { foo: 1 };
   ok = ok && o.foo === 1;

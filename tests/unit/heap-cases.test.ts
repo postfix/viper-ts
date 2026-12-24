@@ -28,12 +28,6 @@ test('19 refused heap cases end in these checks', () => {
   assert.equal(refused.length, 19);
 });
 
-// Cases that contradict the design. Each needs a change of the case before it can run.
-const BROKEN: Record<string, string> = {
-  // Its two objects give the field `prop` the types boolean and number, which D4 refuses.
-  't262-true-heap-literal': 'the case gives one field name two types (D4)',
-};
-
 // The reason that the three checks give in the order of verify, or null, and the rules that they used.
 async function checks(id: string): Promise<{ reasonCode: string | null; rules: string[] }> {
   const folder = new URL(`cases/${id}/`, corpus);
@@ -63,8 +57,7 @@ for (const { id, expected } of refused) {
 
 for (const { id, rules, expected } of heap) {
   if (HERE.includes(expected.status) && expected.reasonCode !== 'VACUOUS_CONTRACT') continue;
-  const todo = BROKEN[id];
-  test(`${id} passes the checks with the rules of the manifest`, { timeout: 600_000, ...(todo && { todo }) }, async () => {
+  test(`${id} passes the checks with the rules of the manifest`, { timeout: 600_000 }, async () => {
     const found = await checks(id);
     assert.equal(found.reasonCode, null);
     // A case that ends before its program lists no rules.

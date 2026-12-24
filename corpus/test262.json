@@ -1140,7 +1140,7 @@
     {"file": "test/language/expressions/object/S11.1.5_A1.2.js", "reason": "needs typeof and a numeric or quoted property name"},
     {"file": "test/language/expressions/object/S11.1.5_A1.3.js", "reason": "needs typeof and a numeric or quoted property name"},
     {"file": "test/language/expressions/object/S11.1.5_A1.4.js", "cases": ["t262-true-heap-literal"], "used": "CHECK#5; the others need typeof, instanceof, a prototype and element access"},
-    {"file": "test/language/expressions/object/S11.1.5_A2.js", "cases": ["t262-true-heap-literal"], "used": "CHECK#1 and CHECK#3; the others store wrapper objects, strings, undefined, null, objects, arrays and functions"},
+    {"file": "test/language/expressions/object/S11.1.5_A2.js", "cases": ["t262-true-heap-literal"], "used": "CHECK#1 and CHECK#3, the field of CHECK#3 with another name, because one name has one type in a function; the others store wrapper objects, strings, undefined, null, objects, arrays and functions"},
     {"file": "test/language/expressions/object/S11.1.5_A3.js", "reason": "needs numeric and quoted property names, element access, strings and nested objects"},
     {"file": "test/language/expressions/object/S11.1.5_A4.1.js", "reason": "has no assertion about a value"},
     {"file": "test/language/expressions/object/S11.1.5_A4.2.js", "reason": "has no assertion about a value"},
