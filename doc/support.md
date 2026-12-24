@@ -4,7 +4,7 @@ Viper-TS checks that a TypeScript function meets a contract that you write. It p
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
 
-**This version proves nothing yet.** The three capabilities, `scalar.bool`, `scalar.bigint` and `scalar.number`, are closed, because the independent review of their test cases is not complete. A target that needs one of them ends with `UNSUPPORTED` and the message `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability. The rest of this page says what Viper-TS does with an open one.
+The three capabilities, `scalar.bool`, `scalar.bigint` and `scalar.number`, are open: each of their rules is qualified, as `semantics/qualification.json` records. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
 
 ## Example
 

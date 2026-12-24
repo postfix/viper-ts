@@ -129,7 +129,6 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 | §8: `INCONCLUSIVE` when the solver answers "unknown" | `NOT_PROVED`. Silicon's result does not separate this case from a false assertion. |
 | §8: receipt field names, `witnessDigest`, obligation state `UNSUPPORTED` and field `diagnostic` | Other names, or missing. See "Receipt". |
 | §9: `check-env` reports the confinement mode | Only whether replay can run. |
-| §11: independent review of the source claim and witness of each case | 148 of the 157 cases have a review record. Each of the three capabilities has a rule that one of the other 9 uses, so all three capability gates are closed. |
 | §11: at least 5 independently sourced real-world functions in the pilot corpus | None. |
 | §12: machine-readable traceability | Only rules are linked, to their cases, tests and Test262 files, in `semantics/qualification.json`. Requirements are not. |
 
@@ -296,6 +295,8 @@ A rule is qualified when all of this holds:
 *   Each linked test passed in these runs, and none of the tests behind its link was skipped.
 
 `tests/unit/qualification.test.ts` computes this, and fails when the file says otherwise, when a digest does not fit the present definition, when a linked test or case does not exist, when a pinned tool differs from the recorded one, when a gate is open with a rule that is not qualified, or when a gate is open and any case has no review record. `node tests/qualify.ts` writes the rule entries again, and does not change `evidence`. A gate is then opened by hand.
+
+After a change to the hashed content, run `node tests/qualify.ts` and commit before `tests/record.ts`. The entries must fit the present content, or the unit run fails.
 
 The `commit` of the evidence is the one that the runs started from. `semantics/qualification.json` changes after it, because it cannot name its own commit.
 
