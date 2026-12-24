@@ -5,7 +5,7 @@ Viper-ts is a prototype verifier for TypeScript programs, based on the Viper ver
 
 Viper-TS is designed to make formal verification practical for ordinary TypeScript functions. It translates a supported subset of TypeScript into the [Viper](https://www.pm.inf.ethz.ch/research/viper.html) intermediate verification language, then uses [Silicon](https://github.com/viperproject/silicon) and Z3 to check preconditions, postconditions, loop invariants, and heap effects against the actual source implementation.
 
-> **Project status: M0, M1 and M2 are implemented. There is no release and no published runner.** Apart from "Setup and use", the capabilities shown below describe the intended design; [doc/support.md](doc/support.md) says what M3 supports: functions on `boolean`, `bigint` and `number` values and on records of them. The rules for all of them are qualified, so their capability gates are open. Loops and calls are not supported yet. Native TypeScript 7.1 and selected Gobra components are the implementation foundations; no working release or qualified proof backend is claimed yet. See [doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) for the requirements and release gates, and [doc/viper-ts-design.md](doc/viper-ts-design.md), which replaces parts of the spec and describes what is built.
+> **Project status: M0, M1, M2 and M3 are implemented. There is no release and no published runner.** Apart from "Setup and use", the capabilities shown below describe the intended design; [doc/support.md](doc/support.md) says what M3 supports: functions on `boolean`, `bigint` and `number` values and on records of them. The rules for all of them are qualified, so their capability gates are open. Loops and calls are not supported yet. Native TypeScript 7.1 and selected Gobra components are the implementation foundations; no working release or qualified proof backend is claimed yet. See [doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) for the requirements and release gates, and [doc/viper-ts-design.md](doc/viper-ts-design.md), which replaces parts of the spec and describes what is built.
 
 ## Why Viper-TS?
 
@@ -55,7 +55,7 @@ The verifier should establish that for every admitted BigInt input, if the funct
 
 ## Setup and use
 
-The commands came with milestone M1. Milestone M2 added `number`. What they support is described in [doc/support.md](doc/support.md).
+The commands came with milestone M1. Milestone M2 added `number`, and milestone M3 records. What they support is described in [doc/support.md](doc/support.md).
 
 1. Install the pinned tools, build Viper-TS and the runner JAR, pull the replay image and write the host configuration, as [doc/toolchain.md](doc/toolchain.md) describes.
 2. The runner JAR is not published, so you build it yourself. It must have the SHA-256 in `toolchain.lock.json`. A mismatch is an error, not a reason to edit the lock file.

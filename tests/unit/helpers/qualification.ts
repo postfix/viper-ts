@@ -90,9 +90,14 @@ export function references(rule: Rule) {
       unsupportedNeighbor: neighbor,
     };
   }
+  const adversarial = [at("backend/rule-values.test.ts", "Silicon rejects a wrong rule in the place of each rule")];
+  // A number field has its wrong rule with the other tests of number.
+  if (rule.id === "read-field") {
+    adversarial.push(at("backend/number-values.test.ts", "read-field has the value of its number field, and not that of another"));
+  }
   return {
     differential: [at("backend/rule-values.test.ts", "Silicon proves what Node computes, for every rule")],
-    adversarial: [at("backend/rule-values.test.ts", "Silicon rejects a wrong rule in the place of each rule")],
+    adversarial,
     unsupportedNeighbor: neighbor,
   };
 }

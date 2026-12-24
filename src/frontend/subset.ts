@@ -248,8 +248,10 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     case SyntaxKind.CallExpression:
       if (context.call) return context.call(node as CallExpression, depth);
   }
-  // A function has no calls.
-  context.reject(node, `${SyntaxKind[node.kind]} is not supported`);
+  // A function has no calls. A literal that stands where it is allowed never reaches this.
+  context.reject(node, node.kind === SyntaxKind.ObjectLiteralExpression
+    ? 'an object literal may only be the whole value of a variable or of an assignment to a variable'
+    : `${SyntaxKind[node.kind]} is not supported`);
   return undefined;
 }
 
@@ -473,7 +475,7 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
       const { left, operatorToken, right } = expression as BinaryExpression;
       if (expression.kind !== SyntaxKind.BinaryExpression || operatorToken.kind !== SyntaxKind.EqualsToken ||
         (left.kind !== SyntaxKind.Identifier && left.kind !== SyntaxKind.PropertyAccessExpression)) {
-        return walk.reject(node, 'the only supported expression statements assign to a variable or a field');
+        return walk.reject(node, 'the only supported expression statements assign with = to a variable or a field');
       }
       only(walk, expression, [left, operatorToken, right]);
       if (left.kind === SyntaxKind.PropertyAccessExpression) {

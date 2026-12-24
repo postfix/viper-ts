@@ -726,6 +726,19 @@ for (const [name, [body, reasonCode, span, result]] of Object.entries(RECORD_REF
   });
 }
 
+// What the user has to write instead is in the message.
+test('a refused compound write or a misplaced literal says what is supported', LIMIT, async () => {
+  const statement = 'the only supported expression statements assign with = to a variable or a field';
+  const literal = 'an object literal may only be the whole value of a variable or of an assignment to a variable';
+  for (const [body, message] of [
+    ['a.value += 1n; return 0n;', statement], ['a.value++; return 0n;', statement],
+    ['return { value: 1n };', literal], ['a.value = { value: 1n }; return 0n;', literal],
+  ] as const) {
+    const found = await rejected(cell(body), 'UNSUPPORTED_SYNTAX');
+    assert.equal(found.rejections[0]!.message, message, body);
+  }
+});
+
 test('a write to a const record is a write, not an assignment of the const', LIMIT, async () => {
   await accepted(cell('const c = a; c.value = 1n; return 0n;'));
 });

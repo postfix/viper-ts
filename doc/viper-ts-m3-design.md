@@ -487,7 +487,7 @@ For this, `validateReceipt` must accept an old receipt byte for byte; otherwise 
 
 ## Measurements
 
-All programs were written by hand after the rules above and run through the pinned runner with the present options, one at a time, on a shared 32-core computer. Times are wall times of single runs and include the start of Java. No run went from TypeScript to a receipt.
+All programs were written by hand after the rules above and run through the pinned runner with the present options, one at a time, on a shared 32-core computer. Times are wall times of single runs and include the start of Java. None of these runs went from TypeScript to a receipt.
 
 **The final form of this document**, on 2026-12-24 at a load average of 27 to 40, with checks of reads and writes, frame and entry values together: 28 programs, all as expected, 1.7 to 3.9 s. They cover `update` (true, false, `a !== b` required), its precondition program, an impossible precondition, a write through a reader (also undone later, and with a known alias), an undeclared read (also with a known alias), a new object on one branch, two fields, a number field, and the first alias benchmark. In it, the first of `n` roots writes and the last one reads:
 
@@ -515,7 +515,7 @@ Each false contract gave a usable model in which the first and the last root wer
 
 Ten such `if` statements took 2.0 s when `requires` said that the two records differ. The cause of the slow cases is not known.
 
-**Not measured:** the limits above with the checks of reads, times over 60 s except where stated, 5 or more roots with every alias case shown possible one by one, and a complete run of `verify`.
+**Not measured:** the limits above with the checks of reads, times over 60 s except where stated, and 5 or more roots with every alias case shown possible one by one. `tests/replay/` runs `verify` on records from TypeScript to a receipt; its times are not recorded here.
 
 **The alias benchmark with the emitted programs** (`tests/backend/aliases.test.ts`, which prints these times), on 2026-12-24 at commit d2a850f, one run, on the same computer at a load average of 23 to 33. Times are wall times of single runs and include the start of Java:
 
@@ -901,7 +901,9 @@ After the section “Numbers” comes this new section:
 | Proofs with several written records are slow | `INCONCLUSIVE`, the limits in `doc/support.md`, and `requires` that say more. |
 | The three merges change the base | They come first. "Base" says which names count. |
 
-**Not established:** a complete run from TypeScript to a receipt, the `Proxy` run inside the real container, how Silicon prints a reference that does not matter, declarations merged through `declare global` or module augmentation, and other TypeScript versions.
+**Since established:** complete runs from TypeScript to a receipt (`tests/replay/replay.test.ts` and `reproduce.test.ts`) and the `Proxy` run inside the real container (`tests/replay/container.test.ts`).
+
+**Not established:** how Silicon prints a reference that does not matter, declarations merged through `declare global` or module augmentation, and other TypeScript versions.
 
 ## What would stop M3
 

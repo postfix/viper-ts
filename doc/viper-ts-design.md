@@ -13,7 +13,7 @@ Viper-TS is a command-line tool that tries to prove that a TypeScript function m
 
 A run writes a JSON receipt, unless its command line is wrong, it is interrupted or it cannot write the bundle. The receipt states what was proved, for which inputs, under which assumptions and with which tool versions. If the tool cannot support a language construct or finish a proof, the receipt says so and the run does not count as a proof.
 
-The tool runs offline and on its own. It needs no hosted service and no LLM. M0, M1 and M2 are implemented: `check-env`, `verify` and `reproduce`, for functions on `boolean`, `bigint` and `number` values. Later milestones are not. There is no release and no published runner JAR.
+The tool runs offline and on its own. It needs no hosted service and no LLM. M0, M1, M2 and M3 are implemented: `check-env`, `verify` and `reproduce`, for functions on `boolean`, `bigint` and `number` values and on records of them. Later milestones are not. There is no release and no published runner JAR.
 
 ## The Problem
 
@@ -118,9 +118,9 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 |---|---|
 | R-SEC-03: confinement of the compiler, harness and emitted code, with a report of it | Only the replay container confines code, and `check-env` reports what it observed there. The receipt has the field `confinement`, which no run fills; `absent` says so. |
 | R-SEM-05, R-VIP-02: origin for every statement, obligations for contract checks and completeness | Only the obligations of the proof are mapped, each with its origin and source hash. The program has no node IDs, so `nodeId` is absent. |
-| §5: separate capability IDs for token, operand representation, typing and effect combinations | Each rule is one token with its operand types. The capabilities are the three of §2. |
+| §5: separate capability IDs for token, operand representation, typing and effect combinations | Each rule is one token with its operand types. The capabilities are the four of §2: `scalar.bool`, `scalar.bigint`, `scalar.number` and `heap.record`. |
 | R-EVD-01: resolved contract and invocation manifest in the bundle | The bundle has the original contracts and the options. The assumptions are in the receipt. |
-| §8: `UNSUPPORTED` lists exact diagnostic spans | A refused option and a closed capability have one. A refused option has it only when the search finds the place for certain: in the configuration file, or in a base that `extends` reaches by relative or absolute paths. `span` is `null` when `effects` or `invariants` are not empty, when a referenced project, the kind of the target's file or a `package.json` refuses a target, and for the compiler's version and the platform. It is also `null` for a refused option when the search reaches an `extends` entry that is a package name, has a backslash or is not a string, when a file that it reads is not one JSON object (such as an array at its root, or JSON text with a `.ts` name, which the search parses as TypeScript) or writes `compilerOptions` or `extends` twice, when the value at the place is not the refused one, and when the search fails, such as on a number on which the compiler crashes. The message states the cause. |
+| §8: `UNSUPPORTED` lists exact diagnostic spans | A refused option and a closed capability have one. A refused option has it only when the search finds the place for certain: in the configuration file, or in a base that `extends` reaches by relative or absolute paths. `span` is `null` when `invariants` are not empty, when a referenced project, the kind of the target's file or a `package.json` refuses a target, and for the compiler's version and the platform. It is also `null` for a refused option when the search reaches an `extends` entry that is a package name, has a backslash or is not a string, when a file that it reads is not one JSON object (such as an array at its root, or JSON text with a `.ts` name, which the search parses as TypeScript) or writes `compilerOptions` or `extends` twice, when the value at the place is not the refused one, and when the search fails, such as on a number on which the compiler crashes. The message states the cause. |
 | §8: `INCONCLUSIVE` when the solver answers "unknown" | `NOT_PROVED`. Silicon's result does not separate this case from a false assertion. |
 | §11: at least 5 independently sourced real-world functions in the pilot corpus | None. |
 | §12: machine-readable traceability | Only rules are linked, to their cases, tests and Test262 files, in `semantics/qualification.json`. Requirements are not. |
@@ -276,7 +276,7 @@ A container program that is configured and there, and cannot start a container o
 
 ### Capability gates and qualification
 
-A backend pass is not enough to enable a rule (spec §2 and §11). `semantics/rules.json` gives each rule one capability, `scalar.bool`, `scalar.bigint` or `scalar.number`, and a digest of its definition: the rule without its links to cases, and the hash of the Viper file that its forms call, if any. A rule that works on more than one type belongs to `scalar.bool`; the types of its operands ask for their own capability.
+A backend pass is not enough to enable a rule (spec §2 and §11). `semantics/rules.json` gives each rule one capability, `scalar.bool`, `scalar.bigint`, `scalar.number` or `heap.record`, and a digest of its definition: the rule without its links to cases, and the hash of the Viper file that its forms call, if any. A rule that works on more than one type belongs to `scalar.bool`; the types of its operands ask for their own capability.
 
 `semantics/qualification.json` holds, for each capability, a gate, `open` or `closed`, and for each rule:
 

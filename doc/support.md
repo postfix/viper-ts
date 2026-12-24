@@ -88,6 +88,7 @@ A **target** is a function declaration at the top level of a `.ts` or `.mts` fil
 - `!`, `&&`, `||`, the conditional operator, parentheses, unary `-`.
 - `+ - * /` and `< <= > >= === !==` on two `number` or two `bigint` values, `%` on two `bigint` values, and `=== !==` on two `boolean` values.
 - `number`, `bigint` and `boolean` literals.
+- Records: record parameters and variables, field reads and writes, object literals, and `===`, `!==` and `?:` on records. See "Records".
 
 It can use only its own parameters and local variables, each after its declaration.
 
