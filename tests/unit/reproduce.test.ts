@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -1105,6 +1105,24 @@ test("a project that names its own folders by absolute paths repeats, also once 
   const { lockPath, host, workDir, configPath, out } = options;
   const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
   assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+});
+
+// During a repeat no project is on disk, so a folder of the reproducer with the sender's project path says
+// nothing about where a tool may be.
+test("tools below a folder of the same name as the sender's project do not stop the repeat", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [contract("abs", ["result === x"])]);
+  await verify(options);
+  rmSync(at("app"), { recursive: true });
+  mkdirSync(at("app/tools"), { recursive: true });
+  renameSync(at("jdk"), at("app/tools/jdk"));
+  renameSync(at("runner.jar"), at("app/tools/runner.jar"));
+  renameSync(at("z3"), at("app/tools/z3"));
+  const host = { schemaVersion: 1, javaPath: at("app/tools/jdk/bin/java"), runnerJarPath: at("app/tools/runner.jar"), z3Path: at("app/tools/z3") };
+  writeFileSync(at("config.json"), JSON.stringify(host));
+  const { lockPath, workDir, configPath, out } = options;
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host: {}, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  assert.deepEqual(await reproduce(repeat), { output: { result: "match", differences: [] }, exitCode: 0 });
 });
 
 test("a contract that names a link leading outside the project repeats", { timeout: 600_000 }, async () => {

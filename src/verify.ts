@@ -197,7 +197,10 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
   gathered.toolchain = toolchainUsed({ semanticsDigest });
   const lock = loadLockFile(options.lockPath);
   gathered.toolchain = toolchainUsed({ lock, semanticsDigest });
-  const config = loadHostConfig(options.configPath ?? hostConfigPath(options.host), projectRootOf(options.projectFile));
+  // A repeat has no project on disk: what this computer has at the sender's project path says nothing about where
+  // a tool may be, and the approved roots are those of the receipt. So the checks against a project are of verify only.
+  const projectRoot = options.saved ? undefined : projectRootOf(options.projectFile);
+  const config = loadHostConfig(options.configPath ?? hostConfigPath(options.host), projectRoot);
   const found = await checkTools(lock, config);
   gathered.toolchain = toolchainUsed({ lock, tools: found, semanticsDigest });
   requireTools(found);
