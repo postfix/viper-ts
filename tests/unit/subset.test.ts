@@ -86,6 +86,8 @@ test('rules.json has the rules of the coverage table, with their cases and forms
 const api = new API({ cwd: tmpdir(), runExternalCode: false });
 after(() => api.close());
 
+const SYMBOL_QUESTIONS = ['getSymbolAtLocation', 'getAliasedSymbol', 'getShorthandAssignmentValueSymbol', 'getExportsOfModule'];
+
 // Type errors are left in: project.ts stops on them, and the check must not rely on that.
 async function check(
   source: string,
@@ -118,8 +120,8 @@ async function check(
       },
     });
     const readable = (path: string) => !crashesCompiler(readFileSync(path, 'utf8'));
-    const found = await checkFunction(file, wrap(fn), spy, contract, { readable, printsSeparatedLiterals });
-    assert.deepEqual(asked.filter((name) => name !== 'getSymbolAtLocation' && name !== 'getAliasedSymbol'), [], source.slice(0, 200));
+    const found = await checkFunction(file, wrap(fn), spy, contract, { readable, printsSeparatedLiterals, runsAsScript: false });
+    assert.deepEqual(asked.filter((name) => !SYMBOL_QUESTIONS.includes(name)), [], source.slice(0, 200));
     return found;
   } finally {
     rmSync(dir, { recursive: true, force: true });

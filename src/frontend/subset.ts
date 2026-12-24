@@ -15,6 +15,7 @@ import type { ProjectTarget } from './project.ts';
 import {
   followType, modeledFields, recordOf, sameRecordType, type Field, type Known, type Member, type ReadTypes, type RecordType,
 } from './records.ts';
+import { replacements } from './replaced.ts';
 
 export type { Field, ValueType };
 /** The type of an expression: of a value, or of a record. */
@@ -519,8 +520,9 @@ function returns(statements: Iterable<Statement>, depth = 0): boolean {
 export async function checkFunction(
   file: SourceFile, fn: FunctionDeclaration, checker: Checker,
   contract: { effects: readonly { root: string; field: string }[]; invariants: unknown[] },
-  { readable, printsSeparatedLiterals }: Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals'>,
+  target: Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals' | 'runsAsScript'>,
 ): Promise<FunctionCheck> {
+  const { readable, printsSeparatedLiterals } = target;
   // `check` is the position in the design's order of checks: the first that fails gives the reason.
   const found: (Rejection & { check: number })[] = [];
   const reject = (check: number, reasonCode: ReasonCode): Reject => (node, message) => {
@@ -584,6 +586,12 @@ export async function checkFunction(
   }
   if (contract.invariants.length > 0) {
     found.push({ check: 1, reasonCode: 'UNSUPPORTED_SYNTAX', message: 'invariants are not supported', range: null });
+  }
+
+  for (const { message, range } of await replacements(fn, checker, target)) {
+    // What stands inside the function is refused below: the body has no such statement or name.
+    if (fn.body && range.start >= fn.body.pos && range.end <= fn.end) continue;
+    found.push({ check: 1, reasonCode: 'UNSUPPORTED_SYNTAX', message, range });
   }
 
   const { modifiers, name, parameters, type, body } = fn;
