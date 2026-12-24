@@ -324,7 +324,7 @@ test("decide() accepts the violation", LIMIT, async () => {
     options: [], log: Buffer.alloc(0),
   };
   const decision = decide({
-    method: "m_f", postconditions: ["ensures[0]", "ensures[1]"], effects: [], accesses: [], rules: [], enabledRules: new Set(),
+    method: "m_f", postconditions: ["ensures[0]", "ensures[1]"], effects: [], accesses: [], divisions: [], rules: [], enabledRules: new Set(),
     obligations: fn.ensures.map((clause, i) => ({ id: `postcondition:${i}`, kind: "postcondition", clauseId: clause.id, sourceSpan: span, silverSpan, origin: "contract", sourceSha256: "a".repeat(64) })),
     nonVacuity: { method: "candidate", status: "witness_found", witness: [big(1n)], limitReached: false }, main: { run, members: ["m_f"] }, replay: got.replay,
   });

@@ -1148,6 +1148,30 @@ test("an access whose obligation is missing from the emitted ones ends as TOOL_E
   assert.match(receipt.targets[0]!.diagnostics[0]!.message, /one for each field read and field write of the body/);
 });
 
+// A copy of the program that loses the obligations of one kind of division: what the body and the clauses
+// need is counted apart from the program that makes the obligations.
+for (const kind of ["source_division", "contract_division"]) {
+  test(`a ${kind} missing from the emitted obligations ends as TOOL_ERROR`, LIMIT, async (t) => {
+    const source = "export function abs(x: bigint): bigint {\n  const half = x / 2n;\n  return x % 2n === 0n ? half : half;\n}\n";
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ requires: ["x / 2n >= 0n"], ensures: ["result === x / 2n"] }] });
+    const program = s.at("program");
+    for (const path of ["src", "schemas", "semantics", "toolchain.lock.json", "package.json"]) {
+      cpSync(join(REPOSITORY, path), join(program, path), { recursive: true });
+    }
+    symlinkSync(join(REPOSITORY, "node_modules"), join(program, "node_modules"));
+    const analysis = join(program, "src/analysis.ts");
+    const emitted = "program.obligations.map(";
+    const text = readFileSync(analysis, "utf8");
+    assert.ok(text.includes(emitted));
+    writeFileSync(analysis, text.replace(emitted, `program.obligations.filter((one) => one.kind !== "${kind}").map(`));
+    const copy: { verify: typeof verify } = await import(join(program, "src/verify.ts"));
+    const { output, exitCode } = await copy.verify(s.options);
+    assert.deepEqual([exitCode, output.status, output.reasonCode], [3, "TOOL_ERROR", "RESULT_INCONSISTENT"], JSON.stringify(output));
+    const { receipt } = await readBundle(s.options.out);
+    assert.match(receipt.targets[0]!.diagnostics[0]!.message, /one for each division and remainder/);
+  });
+}
+
 // A small project that would make `verify` run out of memory ends its target, and the next one is still judged.
 const HONEST: Target = { symbol: "honest", ensures: ["result === n"] };
 const honest = "export function honest(n: bigint): bigint { return n; }\n";

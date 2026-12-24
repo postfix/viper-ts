@@ -137,8 +137,10 @@ export function readMainProof(program: ProgramRun, obligations: readonly Unjudge
 
 // A field read or write of the body. It has one obligation of this kind, at this place in the source.
 export type BodyAccess = Pick<Obligation, "kind" | "sourceSpan">;
-const sorted = (accesses: readonly BodyAccess[]) =>
-  accesses.map(({ kind, sourceSpan }) => stableStringify([kind, sourceSpan])).sort();
+// A division or remainder that JavaScript can throw on. In a clause it also has the clause's ID.
+export type Division = Pick<Obligation, "kind" | "clauseId" | "sourceSpan">;
+const sorted = (needed: readonly Division[]) =>
+  needed.map(({ kind, clauseId, sourceSpan }) => stableStringify([kind, clauseId ?? null, sourceSpan])).sort();
 
 export interface Facts {
   // The Viper method of the target.
@@ -150,6 +152,8 @@ export interface Facts {
   effects: Claim["effects"];
   // Of the body, found apart from the program that makes the obligations.
   accesses: readonly BodyAccess[];
+  // Of the body and the clauses, found in the same way.
+  divisions: readonly Division[];
   // The rules that the function and its clauses use, and the rules in semantics/rules.json.
   rules: string[];
   enabledRules: ReadonlySet<string>;
@@ -236,6 +240,10 @@ export function decide(facts: Facts): Decision {
   const found = obligations.filter(({ kind }) => kind === "read_effect" || kind === "write_effect");
   if (!isDeepStrictEqual(sorted(found), sorted(facts.accesses))) {
     return disagree("The obligations are not one for each field read and field write of the body");
+  }
+  const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division");
+  if (!isDeepStrictEqual(sorted(divided), sorted(facts.divisions))) {
+    return disagree("The obligations are not one for each division and remainder of the body and the clauses");
   }
   if (sharedPosition(obligations)) return disagree("Two obligations of one kind are at one place in the Viper program");
   // Every function has at least a `return`, so an empty list is a missing one.

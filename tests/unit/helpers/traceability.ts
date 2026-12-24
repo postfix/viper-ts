@@ -98,12 +98,13 @@ export function problems({ traceability, spec, design, rules, cases }: Inputs): 
 }
 
 /**
- * The links whose test did not run and pass, or was skipped. A link is the whole name of a test; the runner
+ * The links whose test did not run and pass, was skipped, or failed. A link is the whole name of a test; the runner
  * puts the names of its groups in front of it.
  */
-export function unpassed(links: Reference[], passed: Reference[], skipped: string[]): Reference[] {
+export function unpassed(links: Reference[], passed: Reference[], skipped: string[], failed: Reference[] = []): Reference[] {
   return links.filter(({ file, test }) => {
     const is = (name: string) => name === test || name.endsWith(` ${test}`);
-    return skipped.some(is) || !passed.some((one) => one.file === file && is(one.test));
+    const ran = (runs: Reference[]) => runs.some((one) => one.file === file && is(one.test));
+    return skipped.some(is) || ran(failed) || !ran(passed);
   });
 }
