@@ -3,6 +3,7 @@ import { lstatSync, renameSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, opendir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { setImmediate as turn } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { linked } from "../frontend/links.ts";
 import { sha256 } from "../hash.ts";
 import { loadSchema, parseProjectJson } from "../json.ts";
@@ -255,18 +256,40 @@ async function checkRealPaths(links: Links["links"], files: Map<string, Buffer>)
   }
 }
 
-// A receipt that judges targets judges each one that contracts.json asks for, so that no obligation of a
-// request is left out with its target.
-async function checkTargets({ scope, targets }: Receipt, contracts: Buffer | undefined): Promise<void> {
-  if (scope !== "targets") return;
-  const asked = contracts && await parseProjectJson<{ targets?: { file?: unknown; symbol?: unknown }[] } | null>(contracts, {
-    maxBytes: MAX_FILE_BYTES,
-    validate: () => null,
-  });
-  const listed = asked?.targets;
-  if (!Array.isArray(listed) || listed.length !== targets.length ||
-    !targets.every(({ target }, i) => listed[i]?.file === target.relativePath && listed[i]?.symbol === target.symbol)) {
+const checkResult = loadSchema("runner-result");
+
+interface Asked { file?: unknown; symbol?: unknown; requires?: unknown; ensures?: unknown }
+
+// What the receipt says of a target must not contradict the other files. A receipt that judges targets judges
+// each one that contracts.json asks for, so that no obligation of a request is left out with its target. A
+// claim has the clauses of the request, and PROVED the success that the runner reported.
+async function checkTargets({ scope, targets }: Receipt, files: Map<string, Buffer>): Promise<void> {
+  const parse = <T>(bytes: Buffer, validate: (value: unknown) => string | null) =>
+    parseProjectJson<T>(bytes, { maxBytes: MAX_FILE_BYTES, validate });
+  // A run that ended early can have saved a file that is not JSON. Nothing is compared with it then.
+  if (scope !== "targets" && targets.every(({ claim }) => claim === undefined)) return;
+  const contracts = files.get("contracts.json");
+  const listed = contracts && (await parse<{ targets?: Asked[] } | null>(contracts, () => null))?.targets;
+  const asked: Asked[] = Array.isArray(listed) ? listed : [];
+  const names = ({ target }: Receipt["targets"][number], i: number) =>
+    asked[i]?.file === target.relativePath && asked[i]?.symbol === target.symbol;
+  if (scope === "targets" && !(asked.length === targets.length && targets.every(names))) {
     throw new BundleError("bundle", "the targets are not those of contracts.json");
+  }
+  for (const [i, result] of targets.entries()) {
+    const { status, claim, backend } = result;
+    if (claim === undefined) continue;
+    const texts = (clauses: { text: string }[]) => clauses.map(({ text }) => text);
+    if (!names(result, i) || !isDeepStrictEqual(asked[i]!.requires, texts(claim.preconditions)) ||
+      !isDeepStrictEqual(asked[i]!.ensures, texts(claim.postconditions))) {
+      throw new BundleError("bundle", `the clauses of targets/${i} are not those of contracts.json`);
+    }
+    if (status !== "PROVED") continue;
+    // The receipt check has shown that a PROVED target has this file.
+    const ran = await parse<{ outcome: string; checkedMembers: string[] }>(files.get(`targets/${i}/runner-result.json`)!, checkResult);
+    if (ran.outcome !== "success" || !isDeepStrictEqual(ran.checkedMembers, backend!.observedMembers)) {
+      throw new BundleError("bundle", `the runner-result.json of targets/${i} does not show the success that PROVED claims`);
+    }
   }
 }
 
@@ -309,7 +332,7 @@ export async function readBundle(folder: string): Promise<Bundle> {
       bundle.links ?? { schemaVersion: 1, links: [], unreadFiles: [], unreadFolders: [] });
     if (over !== undefined) throw new BundleError("bundle", over);
     if (bundle.links) await checkRealPaths(bundle.links.links, bundle.source);
-    await checkTargets(receipt, bundle.files.get("contracts.json"));
+    await checkTargets(receipt, bundle.files);
     return bundle;
   } catch (error) {
     if (error instanceof BundleError) throw error;

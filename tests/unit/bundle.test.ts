@@ -559,6 +559,8 @@ function withPaths(paths: Partial<Omit<SnapshotContents, "projectPath">>, projec
   const input = contents();
   input.source = { projectPath, files: [], links: [], unreadFiles: [], unreadFolders: [], ...paths };
   input.receipt.inputs.projectPath = projectPath;
+  // The reasons under `absent` follow from the fields.
+  input.receipt = explained(input.receipt);
   return input;
 }
 
@@ -607,6 +609,7 @@ test("writeBundle and readBundle accept paths exactly at the limits and refuse o
     const { links, unreadFiles, unreadFolders, projectPath } = input.source!;
     const out = await forged((receipt, saved) => {
       receipt.inputs.projectPath = projectPath;
+      delete receipt.absent["inputs.projectPath"];
       Object.assign(saved, { links, unreadFiles, unreadFolders });
     });
     await assert.rejects(readBundle(out), (error) => code("bundle")(error) && /limit/.test((error as Error).message), name);

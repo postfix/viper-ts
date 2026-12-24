@@ -8,6 +8,7 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { readBundle } from "../../src/evidence/bundle.ts";
+import { assumptionsOf, explained, obligationsFile, validateReceipt } from "../../src/evidence/receipt.ts";
 import { parseClauses } from "../../src/frontend/contracts.ts";
 import { SourceSnapshot } from "../../src/frontend/snapshot.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -870,6 +871,45 @@ test("a bundle whose receipt lacks a requested target is refused", LIMIT, async 
   writeFileSync(join(s.options.out, "receipt.json"), JSON.stringify(kept));
   rmSync(join(s.options.out, "targets/1"), { recursive: true });
   await assert.rejects(readBundle(s.options.out), /the targets are not those of contracts\.json/);
+});
+
+// A sender can edit the receipt and the files together. These edits keep every hash and derived field right, so
+// only a comparison with contracts.json or with the runner's result shows them.
+test("a PROVED bundle that its own files contradict is refused", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ requires: ["x > -100n"], ensures: ["result >= 0n", "result === x || result === -x"] }] });
+  const { receipt, bundle } = await run(s.options);
+  assert.equal(receipt!.status, "PROVED");
+  const file = (path: string) => join(s.options.out, path);
+  const forge = async (edit: (target: any, result: any) => void) => {
+    const forged: any = structuredClone(receipt);
+    const result = JSON.parse(bundle!.files.get("targets/0/runner-result.json")!.toString());
+    edit(forged.targets[0], result);
+    const claim = forged.targets[0].claim;
+    claim.assumptions = assumptionsOf("src/abs.ts", claim.inputDomain, claim.preconditions);
+    const written = {
+      "targets/0/obligations.json": obligationsFile(explained(forged).targets[0]!.obligations),
+      "targets/0/runner-result.json": Buffer.from(JSON.stringify(result)),
+    };
+    for (const [path, bytes] of Object.entries(written)) {
+      writeFileSync(file(path), bytes);
+      Object.assign(forged.artifacts.find((one: any) => one.relativePath === path), { sha256: h(bytes.toString()), sizeBytes: bytes.length });
+    }
+    const sealed = explained(forged);
+    // The receipt itself is in order.
+    assert.equal(validateReceipt(sealed), null);
+    writeFileSync(file("receipt.json"), JSON.stringify(sealed));
+    return readBundle(s.options.out);
+  };
+  await forge(() => {});
+  const clauses = /the clauses of targets\/0 are not those of contracts\.json/;
+  await assert.rejects(forge((target) => {
+    target.claim.postconditions.pop();
+    target.obligations.pop();
+  }), clauses, "a postcondition left out");
+  await assert.rejects(forge((target) => (target.claim.preconditions = [])), clauses, "a precondition left out");
+  await assert.rejects(forge((target) => (target.claim.postconditions[0].text = "result >= -1n")), clauses, "another text");
+  await assert.rejects(forge((_, result) => (result.outcome = "verification_failure")), /runner-result\.json of targets\/0/, "no success");
+  await assert.rejects(forge((_, result) => (result.checkedMembers = [])), /runner-result\.json of targets\/0/, "other members");
 });
 
 // A run failure replaces each target's reason, so no reason under `absent` may be built from it as the target's own.
