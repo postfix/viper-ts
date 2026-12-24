@@ -1226,3 +1226,10 @@ test('a saved source misses a saved file that is not there, not a link to a file
   assert.equal(files.readFile(p.at('app/a.ts')), undefined);
   assert.deepEqual(snapshot.missingReads(), [p.at('app/a.ts')]);
 });
+
+// R-SEC-02 of the spec: an approved root, like the project, can only be read.
+test('the compiler can neither write nor remove a file through the callbacks', (t) => {
+  const { callbacks } = project(t, {}).snapshot;
+  // "noop" makes the compiler drop what it would write or remove.
+  assert.deepEqual([callbacks.writeFile, callbacks.removeFile], [serverFS.noop, serverFS.noop]);
+});

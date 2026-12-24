@@ -743,3 +743,30 @@ if (kept.includes("/reproduce-")) {
     }
   }
 });
+
+// R-SRC-01 and R-SRC-03 of the spec: no source rewrite, no emit into the project and no import that runs.
+test("verify leaves every file of the project as it was, runs none of it, and takes the inputs of --witnesses", LIMIT, async (t) => {
+  const s = setup(t, {}, JAVA);
+  const root = program(s, {}, JAVA);
+  project(s);
+  s.write("app/tsconfig.json", '{"compilerOptions":{"rootDir":".","outDir":"built"},"include":["src"]}');
+  s.write("app/src/abs.ts", 'import "dep";\nexport function abs(x: bigint): bigint {\n  return x < 0n ? -x : x;\n}\n');
+  s.write("app/built/src/abs.js", "export function abs(x) { return 0n; }\n");
+  s.write("app/node_modules/dep/package.json", '{"name":"dep","type":"module","main":"index.js","types":"index.d.ts"}');
+  s.write("app/node_modules/dep/index.d.ts", "export {};\n");
+  s.write("app/node_modules/dep/index.js", `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(s.at("ran"))}, "");\n`);
+  const inputs = [[{ type: "bigint", value: "-7" }]];
+  s.write("witnesses.json", JSON.stringify({ schemaVersion: 1, targets: [{ file: "src/abs.ts", symbol: "abs", inputs }] }));
+  const files = () => readdirSync(s.at("app"), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .sort()
+    .map((path) => `${path}\n${readFileSync(path, "utf8")}`);
+  const before = files();
+  const { exitCode, value } = await output([...VERIFY, "--witnesses", "witnesses.json"], s.env, root, s.dir);
+  assert.deepEqual([exitCode, value.status], [0, "PROVED"], JSON.stringify(value));
+  assert.deepEqual(files(), before);
+  assert.ok(!existsSync(s.at("ran")), "the imported package ran");
+  const [{ nonVacuity }] = JSON.parse(readFileSync(s.at("out/receipt.json"), "utf8")).targets;
+  assert.deepEqual([nonVacuity.method, nonVacuity.witness], ["user", inputs[0]]);
+});

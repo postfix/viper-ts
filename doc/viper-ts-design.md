@@ -123,7 +123,6 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 | §8: `UNSUPPORTED` lists exact diagnostic spans | A refused option and a closed capability have one. A refused option has it only when the search finds the place for certain: in the configuration file, or in a base that `extends` reaches by relative or absolute paths. `span` is `null` when `invariants` are not empty, when a referenced project, the kind of the target's file or a `package.json` refuses a target, and for the compiler's version and the platform. It is also `null` for a refused option when the search reaches an `extends` entry that is a package name, has a backslash or is not a string, when a file that it reads is not one JSON object (such as an array at its root, or JSON text with a `.ts` name, which the search parses as TypeScript) or writes `compilerOptions` or `extends` twice, when the value at the place is not the refused one, and when the search fails, such as on a number on which the compiler crashes. The message states the cause. |
 | §8: `INCONCLUSIVE` when the solver answers "unknown" | `NOT_PROVED`. Silicon's result does not separate this case from a false assertion. |
 | §11: at least 5 independently sourced real-world functions in the pilot corpus | None. |
-| §12: machine-readable traceability | Only rules are linked, to their cases, tests and Test262 files, in `semantics/qualification.json`. Requirements are not. |
 
 ### Components and data flow
 
