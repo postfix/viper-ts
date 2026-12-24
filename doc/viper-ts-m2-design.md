@@ -117,7 +117,13 @@ Two comparisons are false when an operand is NaN, so `x <= y` is not `!(x > y)`.
 method m_abs(v0_x: JSNumber) returns (r_result: JSNumber)
   ensures ((!js_num_eq(v0_x, v0_x)) || js_num_geq(r_result, js_num(js_bits64(0))))
 {
-  r_result := (js_num_lt(v0_x, js_num(js_bits64(0))) ? js_num_neg(v0_x) : v0_x)
+  var t0: Bool
+  var t1: JSNumber
+  var t2: JSNumber
+  t0 := js_num_lt(v0_x, js_num(js_bits64(0)))
+  t1 := js_num_neg(v0_x)
+  t2 := (t0 ? t1 : v0_x)
+  r_result := t2
   goto l_end
   label l_end
 }
@@ -436,7 +442,7 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 
 | File | Action | Unit | What |
 |---|---|---|---|
-| `tests/unit/m1-programs.test.ts`, `tests/unit/fixtures/m1-programs.json` | Create | 1 | The SHA-256 of the main program, the precondition program and the obligation list of each function in `examples.ts` and of each M1 corpus target that reaches the emitter. The hashes are made with the code of commit 35ccd50, before any other change. The key is the symbol of the example, or the corpus case ID and the symbol of the target. The test goes through the entries of `m1-programs.json` only, and fails when an example, a case or a target of an entry is missing. Examples and cases without an entry are ignored, so units 2 and 5 can add some. The test never writes the file. |
+| `tests/unit/m1-programs.test.ts`, `tests/unit/fixtures/m1-programs.json` | Create | 1 | The SHA-256 of the main program, the precondition program and the obligation list of each function in `examples.ts` and of each M1 corpus target that reaches the emitter. The hashes are made with the code of commit 35ccd50, before any other change. The program and obligation hashes were later renewed for the typed temporaries of R-SEM-04; the precondition hashes are still the first ones. The key is the symbol of the example, or the corpus case ID and the symbol of the target. The test goes through the entries of `m1-programs.json` only, and fails when an example, a case or a target of an entry is missing. Examples and cases without an entry are ignored, so units 2 and 5 can add some. The test never writes the file. |
 | `tests/unit/values.test.ts` | Create | 1 | Bits and text of each special value, one NaN, neighbors at 0, `-0`, the greatest finite number, both infinities and the border of the subnormals. The schema pattern accepts the values in "Values" and refuses `7ff8000000000001`, `7ff0000000000001`, `fff8000000000000`, uppercase and 15 digits. |
 | `tests/unit/number-literal.test.ts` | Create | 1 | The table under "Literals"; decimal, hexadecimal, octal, binary, exponent and separator forms against `eval` in Node; 10,000 and 10,001 units; check 3 with `1_0e400` and with `0xF_F` followed by 300 times `f`: refused with a missing target and ES2020, accepted with ES2021 and ES2022. Without the `_`, both are accepted with each target. |
 | `tests/unit/number-prelude.test.ts` | Create | 1 | `number.vpr` has two domains, each with an interpretation; twelve functions, each with an interpretation; and no `axiom` or other line. The functions named in `rules.json` and the two of the literal form are exactly these twelve. |
@@ -624,7 +630,7 @@ All units go to the branch `m2/number`. It goes to `main` only after unit 6. Uni
 
 Between units 1 and 6, `test:backend` fails in worktrees without unit 2, and `test:corpus` fails everywhere, because `rules.json` names cases and forms that come later. Only the checks in the table count for a unit.
 
-**M2 is finished when** all tests above pass, no false or refused case returned `PROVED`, the independent check of the 42 corpus cases is recorded, `m1-programs.test.ts` still has its first hashes, and every changed sentence above is in the documents.
+**M2 is finished when** all tests above pass, no false or refused case returned `PROVED`, the independent check of the 42 corpus cases is recorded, `m1-programs.test.ts` still has its first precondition hashes (the program and obligation hashes were renewed for the typed temporaries of R-SEM-04), and every changed sentence above is in the documents.
 
 ## Known limits
 

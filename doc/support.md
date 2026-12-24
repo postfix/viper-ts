@@ -287,6 +287,7 @@ Removing files from a bundle makes `reproduce` refuse it.
 ## Known problems
 
 - **More than about 300 `if` statements in a row**, or about 15 that each calculate with a `number`, can run out of time. A longer `--timeout-ms` or splitting the function can help.
+- **A long chain of `&&`, `||` or `?:` with a `bigint` division on a side that may not be read** can run out of time, because each is an `if` in the proof. In a trial with the precondition `x >= 0n`, statements `r = r && (x + 1n) / (x + 1n) === 1n;`, `r = r && (x + 2n) / (x + 2n) === 1n;` and so on, each with the next number, stood in a row: 400 of them were proved in the default time and 900 were not. A longer `--timeout-ms` proved the 900, in 104 seconds in one run on a shared computer.
 - **Multiplication or division of two `bigint` variables** can run out of time even for a true contract. One contract with `x / result` did.
 - **Monorepo packages** that link to a sibling package cannot be checked from their own folder: the run ends with `TYPE_ERROR` or `INVALID_PROJECT`. Give `--project` a `tsconfig.json` in the root folder of the monorepo, whose own `include` contains the target, for example `"include": ["packages/*/src"]`; the paths in the contract file are then relative to the root. A root file with `"files": []` and only `references` does not work: the result is `TARGET_NOT_FOUND`.
 - **A very large contract file with extreme targets** can end with `EVIDENCE_WRITE_FAILED` and no receipt. Use smaller contract files.
