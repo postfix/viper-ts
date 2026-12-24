@@ -104,8 +104,9 @@ test("replay confirms a false contract on the compiled function, or says why it 
     },
     both: { source: "export function f(x: bigint): bigint { return x; }", ensures: ["result > x", "result < x"] },
     renamed: { source: ABS.replace("export ", "") + "\nexport { f as positive };", ensures: ["result > 0n"] },
-    // A dynamic import would call an export named `then` while it loads the module.
-    then: { source: `${ABS}\nexport function then(x: bigint): bigint { return -1n; }`, ensures: ["result > 0n"] },
+    // A dynamic import would call an export named `then` while it loads the module. Beside another target such an
+    // export is refused before any proof: see replaced.test.ts.
+    then: { symbol: "then", source: ABS.replace("function f(", "function then("), ensures: ["result > 0n"] },
     division: { source: "export function f(x: bigint): bigint { return 1n / x; }", ensures: ["result === result"] },
     vacuous: { source: ABS, requires: ["x > 0n", "x < 0n"], ensures: ["result > 0n"] },
     variable: { source: `const one = 1n;\n${ABS}`, ensures: ["result > 0n"] },
