@@ -1172,7 +1172,7 @@
         },
         {
           "file": "tests/unit/host-code.test.ts",
-          "test": "each way to run a text as code, to load another module or to start a program is found"
+          "test": "the listed ways to run a text as code, to load another module or to start a program are found"
         }
       ],
       "open": "Not built: the resolved contract and the invocation manifest in the bundle. Not built: a redacted report. Viper-TS makes none, so nothing labels one as not independently reproducible."
@@ -1329,7 +1329,7 @@
         },
         {
           "file": "tests/unit/host-code.test.ts",
-          "test": "each way to run a text as code, to load another module or to start a program is found"
+          "test": "the listed ways to run a text as code, to load another module or to start a program are found"
         },
         {
           "file": "tests/unit/cli.test.ts",

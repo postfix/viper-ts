@@ -10,6 +10,8 @@ import {
 import { API } from "typescript/async";
 
 // The modules that src may import beside its own files.
+// `ajv` makes functions out of schemas with `new Function`: only the schemas of Viper-TS itself are given to it.
+// The list of forms below is not complete; it is a guard against mistakes, not against a hostile author of src.
 const MODULES = new Set([
   "ajv", "typescript/ast", "typescript/ast/scanner", "typescript/async", "typescript/fs",
   ...["crypto", "events", "fs", "fs/promises", "os", "path", "stream/consumers", "timers/promises", "url", "util"]

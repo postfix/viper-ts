@@ -17,7 +17,7 @@ test("no file of src evaluates text as code, loads a module by a computed name, 
   assert.deepEqual(await forbidden(SOURCES, files), []);
 });
 
-test("each way to run a text as code, to load another module or to start a program is found", async (t: TestContext) => {
+test("the listed ways to run a text as code, to load another module or to start a program are found", async (t: TestContext) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-host-code-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const lines: [name: string, text: string][] = [
