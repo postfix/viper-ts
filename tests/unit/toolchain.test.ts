@@ -353,7 +353,21 @@ test("checkEnv reports ready with exit code 0 and probes replay with the engine 
       tools: (["typescript", "node", "java", "runner", "z3"] as const).map((name) => entry(s, name)),
     },
   });
-  assert.deepEqual(probed, [[{ name: "podman", version: "5.4.2", path: s.config.containerPath, env: {} }, s.lock.replayImage]]);
+  // The third argument takes what the test run did not expect.
+  assert.equal(probed.length, 1);
+  assert.deepEqual((probed[0] as unknown[]).slice(0, 2), [{ name: "podman", version: "5.4.2", path: s.config.containerPath, env: {} }, s.lock.replayImage]);
+});
+
+test("checkEnv names what the test run of replay did not expect", async (t) => {
+  const s = environment(t);
+  const probeReplay: CheckEnvOptions["probeReplay"] = async (_engine, _image, found) => {
+    found('mount point "/host"');
+    return "not_confined";
+  };
+  const { report } = await checkEnv(s.options({ probeReplay }));
+  assert.ok("tools" in report);
+  assert.deepEqual([report.replayReason, report.replayDetail], ["not_confined", 'mount point "/host"']);
+  assert.equal(loadSchema("command-output")(report), null);
 });
 
 test("checkEnv is not ready with exit code 3 when a proof tool is missing", async (t) => {

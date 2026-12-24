@@ -327,6 +327,24 @@ process.exit(spawnSync(${JSON.stringify(engine.path)}, args, { stdio: "inherit" 
     }
   });
 
+  slow("the probe names a variable and a mount at an expected point that the engine's configuration added", async () => {
+    const host = newFolder();
+    const cases: [string, string][] = [
+      ["--env=SECRET_TOKEN=s3cret", 'environment variable "SECRET_TOKEN"'],
+      // An expected name, but Viper-TS gives a proxy variable only without a value.
+      ["--env=http_proxy=s3cret", 'environment variable "http_proxy"'],
+      [`--volume=${host}:/sys/firmware:ro`, 'mount point "/sys/firmware"'],
+      [`--volume=${host}:/dev/mqueue:ro`, 'mount point "/dev/mqueue"'],
+    ];
+    for (const [flag, named] of cases) {
+      // The last one counts: this comes behind the empty proxy variables of Docker.
+      const edit = `[...args.slice(0, args.indexOf("--entrypoint=timeout")), ${JSON.stringify(flag)}, ...args.slice(args.indexOf("--entrypoint=timeout"))]`;
+      const found: string[] = [];
+      assert.equal(await probeReplay(altered(edit), image, LIMIT, undefined, (what) => found.push(what)), "not_confined", flag);
+      assert.deepEqual(found, [named], flag);
+    }
+  });
+
   slow("a missing image and a failed test run are reported", async () => {
     const started = performance.now();
     const reason = await probeReplay(engine, noImage, LIMIT);

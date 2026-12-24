@@ -25,7 +25,8 @@ const MAX_REFUSED_LINES = 100;
 // Docker fills these from ~/.docker/config.json into every new container, and an
 // address there can hold a password. A value that is given wins.
 const PROXY_VARIABLES = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"];
-const EMPTY_PROXIES = PROXY_VARIABLES.flatMap((name) => [`--env=${name}=`, `--env=${name.toLowerCase()}=`]);
+const PROXY_NAMES = PROXY_VARIABLES.flatMap((name) => [name, name.toLowerCase()]);
+const EMPTY_PROXIES = PROXY_NAMES.map((name) => `--env=${name}=`);
 // The memory and process limits of a replay container. The engine gets the memory limit as "512m".
 const MEMORY_BYTES = 512 * 1024 * 1024;
 const MAX_PROCESSES = 64;
@@ -43,12 +44,25 @@ const MOUNTS = new RegExp(`^(${[
   "/sys", "/sys/firmware", "/sys/dev(/block)?", "/sys/fs/selinux", "/sys/fs/cgroup(/[^/]+)?", "/sys/devices/virtual/powercap",
   "/sys/devices/system/cpu/cpu[0-9]+/thermal_throttle",
 ].join("|")})$`);
+// A listed point under these folders is the kernel's own. A folder of the host that was mounted over it shows by the
+// type of its file system. One of a type on this list, such as a tmpfs, does not.
+const KERNEL_POINTS = /^\/(proc|sys|dev)(\/|$)/;
+const KERNEL_TYPES = ["tmpfs", "proc", "sysfs", "devtmpfs", "devpts", "mqueue", "cgroup", "cgroup2", "selinuxfs"];
+
+// The environment variables that a replay container may have, because it must hold no secret (R-SEC-03): those of
+// the pinned image, those that Podman ("container") and Docker set for a container without a terminal, and the
+// proxy variables, which must be empty. Another image or engine version can add one, which then has to be added here.
+const VARIABLES = ["PATH", "NODE_VERSION", "YARN_VERSION", "HOSTNAME", "HOME", "container"];
+
+// The error by which the module of the test run names what it did not expect.
+const NOT_EXPECTED = "NotConfined";
 
 // The module of the test run, which shows that replay works and observes its confinement from inside (R-SEC-03),
 // because a flag that was passed shows nothing. It returns its input only when the process has the expected user,
-// no capability that it has or can get and no way to new privileges, and a system call filter, sees no network,
-// no mount beside the expected ones and no file of the host, can write neither to the root nor to the work folder,
-// and runs under the memory and process limits. `hostFile` is a file that the host made outside the work folder.
+// no capability that it has or can get and no way to new privileges, and a system call filter, sees no network
+// and no file of the host, can write neither to the root nor to the work folder, and runs under the memory and
+// process limits. A variable or mount that is not expected it names in an error, never with a value. `hostFile`
+// is a file that the host made outside the work folder.
 const probeModule = (hostFile: string) => `import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 const read = (...paths) => readFileSync(paths.find((path) => existsSync(path)), "utf8").trim();
@@ -61,13 +75,23 @@ const readOnly = (path) => {
   }
 };
 const status = (name) => new RegExp("^" + name + ":\\\\s*(\\\\S+)$", "m").exec(readFileSync("/proc/self/status", "utf8"))?.[1];
-// The fifth field of a line is the mount point.
-const mounts = () => readFileSync("/proc/self/mountinfo", "utf8").trim().split("\\n").map((line) => line.split(" ")[4]);
+// The fifth field of a line is the mount point, and the first one after " - " the type of its file system.
+const mounts = () => readFileSync("/proc/self/mountinfo", "utf8").trim().split("\\n")
+  .map((line) => [line.split(" ")[4], line.split(" - ")[1].split(" ")[0]]);
+// Shortened, so that the text stays short whatever the configuration holds.
+const named = (what, name) => what + " " + JSON.stringify(name.slice(0, 100));
+const unexpected = () => [...new Set([
+  ...Object.entries(process.env)
+    .filter(([name, value]) => !${JSON.stringify(VARIABLES)}.includes(name) && !(value === "" && ${JSON.stringify(PROXY_NAMES)}.includes(name)))
+    .map(([name]) => named("environment variable", name)),
+  ...mounts()
+    .filter(([point, type]) => !${MOUNTS}.test(point) || (${KERNEL_POINTS}.test(point) && !${JSON.stringify(KERNEL_TYPES)}.includes(type)))
+    .map(([point]) => named("mount point", point)),
+])];
 const confined = () =>
   process.getuid() === ${USER} && process.getgid() === ${USER} &&
   ["CapPrm", "CapEff", "CapBnd"].every((name) => /^0+$/.test(status(name))) &&
   status("NoNewPrivs") === "1" && status("Seccomp") === "2" &&
-  mounts().every((point) => ${MOUNTS}.test(point)) &&
   Object.values(networkInterfaces()).flat().every((one) => one.internal) &&
   read("/proc/net/route").split("\\n").length === 1 &&
   readOnly("/tmp/probe") && readOnly("/work/probe") &&
@@ -75,11 +99,17 @@ const confined = () =>
   read("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes") === "${MEMORY_BYTES}" &&
   read("/sys/fs/cgroup/pids.max", "/sys/fs/cgroup/pids/pids.max") === "${MAX_PROCESSES}";
 export function id(x) {
+  let found;
   try {
-    return confined() ? x : -1n;
+    found = unexpected();
+    if (found.length === 0) return confined() ? x : -1n;
   } catch {
     return -1n;
   }
+  const more = found.length > 5 ? " and " + (found.length - 5) + " more" : "";
+  const error = new Error(found.slice(0, 5).join(", ") + more);
+  error.name = "${NOT_EXPECTED}";
+  throw error;
 }
 `;
 
@@ -267,12 +297,14 @@ export async function replayInContainer(engine: ContainerEngine, image: string, 
 }
 
 // The image and harness checks, as checkEnv() in toolchain.ts calls them.
-// Returns undefined when replay can run. The limits are for the test run.
+// Returns undefined when replay can run. The limits are for the test run. `found` gets the names of the variables
+// and mount points that were not expected.
 export async function probeReplay(
   engine: ContainerEngine,
   image: string,
   timeoutMs?: number,
   engineTimeoutMs?: number,
+  found?: (what: string) => void,
 ): Promise<ReplayReason | undefined> {
   const folder = mkdtempSync(join(tmpdir(), "viper-ts-probe-"));
   const deleteFolder = () => {
@@ -299,7 +331,9 @@ export async function probeReplay(
     const [outcome] = outcomes;
     const same = outcome !== null && "returned" in outcome && JSON.stringify(outcome.returned) === JSON.stringify(seven);
     const open = outcome !== null && "returned" in outcome && JSON.stringify(outcome.returned) === JSON.stringify({ type: "bigint", value: "-1" });
-    if (failure === null && open) return "not_confined";
+    const extra = outcome !== null && "threw" in outcome && outcome.threw.name === NOT_EXPECTED ? outcome.threw.message : undefined;
+    if (failure === null && extra !== undefined) found?.(extra);
+    if (failure === null && (open || extra !== undefined)) return "not_confined";
     return failure === null && same ? undefined : "test_run_failed";
   } finally {
     deleteFolder();

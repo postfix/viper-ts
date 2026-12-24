@@ -555,8 +555,12 @@ if (args[0] === "run") {
   const folder = args.find((one) => one.startsWith("--mount=")).match(/src=([^,]+)/)[1];
   const request = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
   import(folder + "/module.mjs").then((module) => request.inputs.forEach((input, index) => {
-    const value = module[request.export](...input.map((one) => BigInt(one.value)));
-    console.log(JSON.stringify({ index, returned: { type: "bigint", value: String(value) } }));
+    try {
+      const value = module[request.export](...input.map((one) => BigInt(one.value)));
+      console.log(JSON.stringify({ index, returned: { type: "bigint", value: String(value) } }));
+    } catch ({ name, message }) {
+      console.log(JSON.stringify({ index, threw: { name, message } }));
+    }
   }));
 }
 `;
@@ -566,6 +570,10 @@ test("the test run of replay sees from inside that nothing confines it", LIMIT, 
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const path = join(folder, "engine");
   writeFileSync(path, UNCONFINED, { mode: 0o755 });
-  const engine = { name: "podman" as const, version: "1", path, env: {} };
-  assert.equal(await probeReplay(engine, "image"), "not_confined");
+  const engine = { name: "podman" as const, version: "1", path, env: { SECRET_TOKEN: "s3cret-value", http_proxy: "user:pw@host" } };
+  const found: string[] = [];
+  assert.equal(await probeReplay(engine, "image", undefined, undefined, (what) => found.push(what)), "not_confined");
+  // Names only: the value of a variable may be the secret.
+  assert.match(found.join(), /environment variable "SECRET_TOKEN"/);
+  assert.doesNotMatch(found.join(), /s3cret|user:pw/);
 });

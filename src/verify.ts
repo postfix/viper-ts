@@ -212,18 +212,22 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
   return { lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [] };
 }
 
-export type Container = () => Promise<{ run: (request: ReplayRequest) => Promise<ReplayResult> } | { reason: ReplayReason }>;
+export type Container = () => Promise<
+  { run: (request: ReplayRequest) => Promise<ReplayResult> } | { reason: ReplayReason; detail?: string }
+>;
 
 // Looks at the image and tries it only when the first replay needs it.
 function containerFor(answer: Awaited<ReturnType<typeof checkContainerEngine>>, image: string): Container {
   let probed: Promise<ReplayReason | undefined> | undefined;
+  let detail: string | undefined;
   return async () => {
     if ("reason" in answer) return answer;
     const { engine } = answer;
     // Replay never decides whether proofs can run.
-    probed ??= probeReplay(engine, image).catch((): ReplayReason => "test_run_failed");
+    probed ??= probeReplay(engine, image, undefined, undefined, (what) => (detail = what))
+      .catch((): ReplayReason => "test_run_failed");
     const reason = await probed;
-    return reason === undefined ? { run: (request) => replayInContainer(engine, image, request) } : { reason };
+    return reason === undefined ? { run: (request) => replayInContainer(engine, image, request) } : { reason, detail };
   };
 }
 

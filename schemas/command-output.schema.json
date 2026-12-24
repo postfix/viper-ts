@@ -35,6 +35,7 @@
         "replayReason": {
           "enum": ["not_configured", "program_missing", "wrong_engine", "engine_not_supported", "image_missing", "test_run_failed", "not_confined"]
         },
+        "replayDetail": { "type": "string", "minLength": 1 },
         "tools": {
           "type": "array",
           "minItems": 5,

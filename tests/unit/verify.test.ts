@@ -1028,6 +1028,7 @@ const BROKEN_ENGINES: [string, (engine: string) => string][] = [
   ["another program", (engine) => engine.replace("podman version 5.0.0", "hello")],
   ["a failed test run", (engine) => engine.replace("returned: request.inputs[0][0]", 'returned: { type: "bigint", value: "8" }')],
   ["a test run that sees no confinement", (engine) => engine.replace("returned: request.inputs[0][0]", 'returned: { type: "bigint", value: "-1" }')],
+  ["a test run that names what it did not expect", (engine) => engine.replace("returned: request.inputs[0][0]", 'threw: { name: "NotConfined", message: "environment variable \\"TOKEN\\"" }')],
   ["an image inspection and a listing that both fail", (engine) => engine.replace("const args = process.argv.slice(2);", "const args = process.argv.slice(2);\nif (args[0] === \"image\" || args[0] === \"ps\") process.exit(125);")],
 ];
 
@@ -1040,6 +1041,7 @@ test("a configured container program that cannot start or confine is a TOOL_ERRO
     const [target] = receipt!.targets;
     assert.equal(target!.replay!.status, "failed", name);
     assert.match(target!.diagnostics.at(-1)!.message, /says nothing about the code/, name);
+    if (name.includes("names")) assert.match(target!.diagnostics.at(-1)!.message, /not_confined: environment variable "TOKEN"/);
   }
 });
 

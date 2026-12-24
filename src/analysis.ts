@@ -281,7 +281,7 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     replay = report.replay;
     if (report.record) save("replay.json", json(report.record));
     if (report.problem !== undefined) {
-      const why = "reason" in available ? ` (${available.reason})` : "";
+      const why = "reason" in available ? ` (${[available.reason, available.detail].filter(Boolean).join(": ")})` : "";
       // A failed container program is the reason of the target, so its text is that of the decision.
       if (report.confinementFailure !== undefined) confinementFailure = report.problem + why;
       else problems.push({ message: report.problem + why, span: null });

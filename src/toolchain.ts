@@ -424,7 +424,7 @@ export interface CheckEnvOptions {
   lockPath: string;
   host: HostEnvironment;
   // Runs the image and harness checks of the replay container. Returns undefined when replay can run.
-  probeReplay: (engine: ContainerEngine, image: string) => Promise<ReplayReason | undefined>;
+  probeReplay: (engine: ContainerEngine, image: string, found: (what: string) => void) => Promise<ReplayReason | undefined>;
   configPath?: string;
   installed?: Installed;
   platform?: string;
@@ -449,6 +449,8 @@ export type CheckEnvReport =
       capabilities: string[];
       replay: "available" | "unavailable";
       replayReason?: ReplayReason;
+      // The variables and mount points that the test run did not expect, by name.
+      replayDetail?: string;
       tools: Omit<ToolState, "path">[];
     }
   | { ready: false; reasonCode: ToolReasonCode | "INTERNAL_ERROR" };
@@ -461,8 +463,10 @@ async function checkReplay(config: HostConfig, image: string, options: CheckEnvO
   const found = await checkContainerEngine(config, options.host);
   if ("reason" in found) return { reason: found.reason };
   const { engine } = found;
+  let detail: string | undefined;
   try {
-    return { engine, reason: await options.probeReplay(engine, image) };
+    const reason = await options.probeReplay(engine, image, (what) => (detail = what));
+    return { engine, reason, detail };
   } catch {
     // Replay never decides whether proofs can run.
     return { engine, reason: "test_run_failed" as const };
@@ -481,7 +485,7 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
     const lock = loadLockFile(options.lockPath);
     const config = loadHostConfig(options.configPath ?? hostConfigPath(options.host));
     const tools = await checkTools(lock, config, options.installed);
-    const { engine, reason } = await checkReplay(config, lock.replayImage, options);
+    const { engine, reason, detail } = await checkReplay(config, lock.replayImage, options);
     const ready = tools.every((tool) => tool.state === "ok");
     return {
       exitCode: ready ? 0 : 3,
@@ -497,6 +501,7 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
         toolTrust: "pinned_hash",
         capabilities: openCapabilityIds(),
         ...(reason === undefined ? { replay: "available" } : { replay: "unavailable", replayReason: reason }),
+        ...(detail !== undefined && { replayDetail: detail }),
         tools: tools.map(({ path: _, ...tool }) => tool),
       },
     };
