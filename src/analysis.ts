@@ -398,12 +398,16 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     const { status, reasonCode, diagnostics } = decision;
     return { target, status, reasonCode, diagnostics, claim, obligations: decision.obligations, nonVacuity: search.nonVacuity };
   };
-  if (!search.proveMain) return ended(decide(facts));
+  // What the search left untried is said, also when no main proof runs.
+  const problems: Diagnostic[] = search.problem ? [{ message: search.problem, span: null }] : [];
+  if (!search.proveMain) {
+    const rejected = decide(facts);
+    return { ...ended(rejected), diagnostics: [...rejected.diagnostics, ...problems] };
+  }
 
   const main = await prove("program.vpr", "runner-result.json", "log.txt", program);
   const proof = readMainProof(main, obligations);
   let replay: Replay = { status: "not_needed" };
-  const problems: Diagnostic[] = [];
   let confinementFailure: string | undefined;
   if (proof.replayDue) {
     const available = await container();

@@ -1291,3 +1291,27 @@ test("a replay record whose indented text is over the file limit is written with
   assert.equal(receipt.targets[0]!.reasonCode, "TIMEOUT");
   assert.equal(bundle!.files.get("targets/0/replay.json")!.length, 20_000_011);
 });
+
+// The evaluation of clauses has a limit of work. What it left untried is said, also when no main proof runs.
+const COSTLY = Array<string>(400).fill(`${Array<string>(30).fill("x").join(" * ")} > 0n`);
+
+test("a witness that needs too much work is named, also when the contract is vacuous", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ requires: [...COSTLY, "x === x + 1n"] }] });
+  const input = [{ type: "bigint", value: "9".repeat(9999) }];
+  const witnesses = s.write("app/witnesses.json", JSON.stringify({ schemaVersion: 1, targets: [{ file: "src/abs.ts", symbol: "abs", inputs: [input] }] }));
+  // Silicon proves that no input exists.
+  const runner = standIn(() => ({ errors: [] }));
+  const { receipt } = await run({ ...s.options, witnesses, runner });
+  const [target] = receipt!.targets;
+  assert.equal(target!.reasonCode, "VACUOUS_CONTRACT");
+  assert.match(target!.diagnostics.map(({ message }) => message).join("\n"), /witness file: inputs\[0\] needs more evaluation work than the limit/);
+});
+
+test("a precondition that uses up the limit of work is named", LIMIT, async (t) => {
+  // The first clause lets a long candidate through to the products.
+  const s = setup(t, { targets: [{ requires: [`x > ${"9".repeat(9000)}n`, ...COSTLY, "x === x + 1n"] }] });
+  const { receipt } = await run(s.options);
+  const [target] = receipt!.targets;
+  assert.equal(target!.reasonCode, "PRECONDITION_INHABITATION_UNKNOWN");
+  assert.match(target!.diagnostics.map(({ message }) => message).join("\n"), /witness search stopped at its limit of evaluation work/);
+});
