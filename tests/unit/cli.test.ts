@@ -259,6 +259,14 @@ test("check-env reports what the image and harness checks of the engine give", L
   }
 });
 
+test("check-env prints what the test run of replay did not expect", LIMIT, async (t) => {
+  const f = folder(t);
+  const threw = { index: 0, threw: { name: "NotConfined", message: 'mount point "/host"' } };
+  const s = setup(t, replayEngine(f, { run: `printf '%s\\n' '${JSON.stringify(threw)}'` }));
+  const { value } = await output(["check-env"], s.env, program(s));
+  assert.deepEqual([value.replayReason, value.replayDetail], ["not_confined", 'mount point "/host"']);
+});
+
 test("SIGTERM during the test run removes the container and every folder", LIMIT, async (t) => {
   let started = "";
   t.after(() => {
@@ -389,7 +397,8 @@ test("an unexpected exception gives INTERNAL_ERROR and exit code 3", LIMIT, asyn
 test("the output schema refuses what check-env never prints", () => {
   const names = ["typescript", "node", "java", "runner", "z3"];
   const tools = names.map((name) => ({ name, state: "ok", version: "1", sha256: "0".repeat(64) }));
-  const report = { ready: true, profile: "m2", replay: "available", tools };
+  const confinement = { mode: "confined", compiler: "unconfined", engine: "podman", version: "1", imageDigest: `sha256:${"0".repeat(64)}` };
+  const report = { ready: true, profile: "m2", confinement, toolTrust: "pinned_hash", capabilities: [], replay: "available", tools };
   const but = (index: number, tool: object) => tools.map((original, i) => (i === index ? tool : original));
   const unpinned = { name: "runner", state: "missing" };
   assert.equal(validate(report), null);
@@ -614,7 +623,10 @@ test("reproduce repeats the bundle of verify and prints a match, or the differen
   assert.deepEqual(await output(["reproduce", "--bundle", "out"], s.env, root, s.dir),
     { exitCode: 0, value: { result: "match", differences: [] } });
   assert.deepEqual(await output(["reproduce", "--bundle", "app", "--timeout-ms", "1000"], s.env, root, s.dir),
-    { exitCode: 1, value: { result: "mismatch", differences: [{ target: null, item: "bundle" }] } });
+    {
+      exitCode: 3,
+      value: { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }] },
+    });
   assert.deepEqual(readdirSync(s.at("tmp")), []);
 });
 
@@ -696,7 +708,7 @@ test("reproduce loads nothing of an altered TypeScript package", { timeout: 600_
   const { exitCode, stdout, stderr } = await start(["reproduce", "--bundle", "out"], s.env, root, s.dir, ["--import", hook]).ended;
   assert.doesNotMatch(stderr, /LOADED/);
   assert.deepEqual([exitCode, JSON.parse(stdout)],
-    [2, { result: "undecided", differences: [{ target: null, item: "toolchain" }] }], stderr);
+    [3, { result: "undecided", differences: [{ target: null, item: "toolchain" }] }], stderr);
 });
 
 test("reproduce keeps its result when a temporary folder cannot be removed", { timeout: 600_000 }, async (t) => {

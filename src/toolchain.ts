@@ -122,6 +122,25 @@ function* lookups(path: string, name: keyof HostConfig): Generator<string> {
   }
 }
 
+// The real folder of an approved root. As for a tool, not one that the project decides where it leads.
+function externalRoot(path: string, projectRoot: string): string {
+  const name = "externalRoots";
+  if ([...lookups(path, name)].some((found) => found === projectRoot || found.startsWith(join(projectRoot, sep)))) {
+    throw new ToolError("INVALID_HOST_CONFIG", `${setting(name)} names a folder inside the project`);
+  }
+  let real;
+  try {
+    real = realpathSync.native(path);
+    if (!statSync(real).isDirectory()) real = undefined;
+  } catch {
+    real = undefined;
+  }
+  if (real === undefined || real === sep) {
+    throw new ToolError("INVALID_HOST_CONFIG", `${setting(name)} names something that is not a folder`);
+  }
+  return real;
+}
+
 export function loadHostConfig(path: string, projectRoot?: string): HostConfig {
   const config = load<HostConfig>(path, "host-config", "INVALID_HOST_CONFIG", "The host configuration viper-ts/config.json");
   if (projectRoot === undefined) return config;
@@ -134,7 +153,8 @@ export function loadHostConfig(path: string, projectRoot?: string): HostConfig {
       throw new ToolError("INVALID_HOST_CONFIG", `${setting(name)} is inside the project`);
     }
   }
-  return config;
+  if (config.externalRoots === undefined) return config;
+  return { ...config, externalRoots: config.externalRoots.map((path) => externalRoot(path, root)) };
 }
 
 export type ToolName = "typescript" | "node" | "java" | "runner" | "z3";
@@ -360,7 +380,9 @@ export type ReplayReason =
   | "wrong_engine"
   | "engine_not_supported"
   | "image_missing"
-  | "test_run_failed";
+  | "test_run_failed"
+  // The test run saw from inside that the container does not confine it.
+  | "not_confined";
 
 // What Podman and Docker get in addition to the environment of every program.
 export function containerEnvironment(engine: ContainerEngine["name"], host: HostEnvironment): Record<string, string> {
@@ -402,7 +424,7 @@ export interface CheckEnvOptions {
   lockPath: string;
   host: HostEnvironment;
   // Runs the image and harness checks of the replay container. Returns undefined when replay can run.
-  probeReplay: (engine: ContainerEngine, image: string) => Promise<ReplayReason | undefined>;
+  probeReplay: (engine: ContainerEngine, image: string, found: (what: string) => void) => Promise<ReplayReason | undefined>;
   configPath?: string;
   installed?: Installed;
   platform?: string;
@@ -412,8 +434,23 @@ export type CheckEnvReport =
   | {
       ready: boolean;
       profile: "m2";
+      // R-SEC-03: replay is "confined" only when the test run saw it from inside. The TypeScript compiler runs on
+      // the host without confinement. `engine` and `version` are there when the program named itself.
+      confinement: {
+        mode: "confined" | "unavailable";
+        compiler: "unconfined";
+        engine?: ContainerEngine["name"];
+        version?: string;
+        imageDigest: string;
+      };
+      // Every tool is accepted only with the hash that the lock file pins.
+      toolTrust: "pinned_hash";
+      // The capability IDs whose gates are open.
+      capabilities: string[];
       replay: "available" | "unavailable";
       replayReason?: ReplayReason;
+      // The variables, mount points and folders that the test run did not expect, by name.
+      replayDetail?: string;
       tools: Omit<ToolState, "path">[];
     }
   | { ready: false; reasonCode: ToolReasonCode | "INTERNAL_ERROR" };
@@ -422,15 +459,24 @@ export function checkPlatform(platform = `${process.platform}-${process.arch}`):
   if (platform !== "linux-x64") throw new ToolError("UNSUPPORTED_PLATFORM", `${platform} is not linux-x64`);
 }
 
-async function replayReason(config: HostConfig, image: string, options: CheckEnvOptions): Promise<ReplayReason | undefined> {
+async function checkReplay(config: HostConfig, image: string, options: CheckEnvOptions) {
   const found = await checkContainerEngine(config, options.host);
-  if ("reason" in found) return found.reason;
+  if ("reason" in found) return { reason: found.reason };
+  const { engine } = found;
+  let detail: string | undefined;
   try {
-    return await options.probeReplay(found.engine, image);
+    const reason = await options.probeReplay(engine, image, (what) => (detail = what));
+    return { engine, reason, detail };
   } catch {
     // Replay never decides whether proofs can run.
-    return "test_run_failed";
+    return { engine, reason: "test_run_failed" as const };
   }
+}
+
+// Read here and not through capabilities.ts, which needs a package of the analysis.
+function openCapabilityIds(): string[] {
+  const { capabilities } = JSON.parse(readFileSync(new URL("../semantics/qualification.json", import.meta.url), "utf8"));
+  return (capabilities as { id: string; gate: string }[]).filter(({ gate }) => gate === "open").map(({ id }) => id).sort();
 }
 
 export async function checkEnv(options: CheckEnvOptions): Promise<{ report: CheckEnvReport; exitCode: 0 | 2 | 3 }> {
@@ -439,14 +485,23 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
     const lock = loadLockFile(options.lockPath);
     const config = loadHostConfig(options.configPath ?? hostConfigPath(options.host));
     const tools = await checkTools(lock, config, options.installed);
-    const reason = await replayReason(config, lock.replayImage, options);
+    const { engine, reason, detail } = await checkReplay(config, lock.replayImage, options);
     const ready = tools.every((tool) => tool.state === "ok");
     return {
       exitCode: ready ? 0 : 3,
       report: {
         ready,
         profile: "m2",
+        confinement: {
+          mode: reason === undefined ? "confined" : "unavailable",
+          compiler: "unconfined",
+          ...(engine && { engine: engine.name, version: engine.version }),
+          imageDigest: lock.replayImage.slice(lock.replayImage.indexOf("@") + 1),
+        },
+        toolTrust: "pinned_hash",
+        capabilities: openCapabilityIds(),
         ...(reason === undefined ? { replay: "available" } : { replay: "unavailable", replayReason: reason }),
+        ...(detail !== undefined && { replayDetail: detail }),
         tools: tools.map(({ path: _, ...tool }) => tool),
       },
     };

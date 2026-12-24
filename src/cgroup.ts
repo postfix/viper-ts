@@ -30,6 +30,9 @@ export interface Tree {
   // Calls start(), which starts the program before it returns, with the variables that
   // the program must get.
   spawn<T extends { pid?: number }>(start: (env: Record<string, string>) => T): T;
+  // Takes a program that was started without spawn(), such as one that a library starts, and puts the memory
+  // limit on it. What it used before stays outside the limit. Only the "cgroup" way has a limit.
+  adopt(pid: number): void;
   // The program has ended, as its "exit" event says.
   ended(): void;
   // Kills the processes of the tree.
@@ -198,8 +201,27 @@ function cgroupTree(root: string, memoryLimitBytes: number | undefined): Tree {
     });
     base = null;
   }
+  // Set only once Viper-TS is not in the group, where the limit would count for it.
+  function setLimit(): void {
+    if (!limited) return;
+    writeFileSync(join(group, "memory.max"), String(memoryLimitBytes));
+    // No swap, and at the limit the whole tree is stopped, not one process of it.
+    for (const [file, value] of [["memory.swap.max", "0"], ["memory.oom.group", "1"]] as const) {
+      try {
+        writeFileSync(join(group, file), value);
+      } catch {
+        // A kernel without swap has no such file.
+      }
+    }
+  }
   return {
     way: "cgroup",
+    adopt(pid) {
+      setLimit();
+      writeFileSync(join(group, "cgroup.procs"), String(pid));
+      filled = true;
+      search.began(pid);
+    },
     spawn(start) {
       // A child process starts in the group of its parent. So Viper-TS enters the group,
       // starts the program and leaves again, all before anything else of it can run.
@@ -218,18 +240,7 @@ function cgroupTree(root: string, memoryLimitBytes: number | undefined): Tree {
         }
       }
       search.began(child.pid);
-      // Set only now: while Viper-TS was in the group, the limit would have counted for it.
-      if (limited) {
-        writeFileSync(join(group, "memory.max"), String(memoryLimitBytes));
-        // No swap, and at the limit the whole tree is stopped, not one process of it.
-        for (const [file, value] of [["memory.swap.max", "0"], ["memory.oom.group", "1"]] as const) {
-          try {
-            writeFileSync(join(group, file), value);
-          } catch {
-            // A kernel without swap has no such file.
-          }
-        }
-      }
+      setLimit();
       return child;
     },
     ended: search.ended,
@@ -439,6 +450,7 @@ function procTree(): Tree {
       search.began(child.pid);
       return child;
     },
+    adopt: search.began,
     ended: search.ended,
     kill: () => void search.kill(),
     close() {

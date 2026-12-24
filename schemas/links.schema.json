@@ -18,7 +18,9 @@
       }
     },
     "unreadFiles": { "type": "array", "items": { "$ref": "#/definitions/path" } },
-    "unreadFolders": { "type": "array", "items": { "$ref": "#/definitions/pathOrBase" } }
+    "unreadFolders": { "type": "array", "items": { "$ref": "#/definitions/pathOrBase" } },
+    "outside": { "type": "array", "items": { "$ref": "#/definitions/path" } },
+    "absoluteBase": { "type": "string", "pattern": "^/[^\\u0000]*$", "maxLength": 4096 }
   },
   "definitions": {
     "path": { "type": "string", "pattern": "^(?![\\s\\S]*(^|/)\\.{0,2}(/|$))[^\\u0000\\n]*$" },

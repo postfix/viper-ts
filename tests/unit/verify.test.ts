@@ -444,6 +444,8 @@ if (args[0] === "--version") console.log("podman version 5.0.0");
 if (args[0] === "run") {
   const folder = args.find((one) => one.startsWith("--mount=")).match(/src=([^,]+)/)[1];
   const request = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  // The test run of replay: this stand-in runs on the host and answers it as a confined container would.
+  if (request.export === "id") return console.log(JSON.stringify({ index: 0, returned: request.inputs[0][0] }));
   import(folder + "/module.mjs").then((module) => request.inputs.forEach((input, index) => {
     const value = module[request.export](...input.map((one) => (one.type === "bigint" ? BigInt(one.value) : one.value)));
     console.log(JSON.stringify({ index, returned: { type: typeof value, value: typeof value === "bigint" ? String(value) : value } }));
@@ -1012,10 +1014,42 @@ test("a replay whose container was never created names no execution", LIMIT, asy
   writeFileSync(s.at("engine"), FULL_DISK);
   const { receipt, bundle } = await run({ ...s.options, runner: refusing });
   const [target] = receipt!.targets;
+  assert.deepEqual([target!.status, target!.reasonCode], ["TOOL_ERROR", "CONFINEMENT_FAILED"]);
   assert.equal(target!.replay!.status, "failed");
   assert.equal(target!.replay!.executionIdentity, undefined);
   assert.equal(target!.absent!["replay.executionIdentity"],
     "no execution to identify: replay is failed, and it is not confirmed that a container started");
   assert.ok(!bundle!.files.has("targets/0/replay.json"));
   assert.match(target!.diagnostics.at(-1)!.message, /it is not confirmed that the container started/);
+});
+
+// Each engine is configured and there, and cannot start a container or cannot confine one.
+const BROKEN_ENGINES: [string, (engine: string) => string][] = [
+  ["another program", (engine) => engine.replace("podman version 5.0.0", "hello")],
+  ["a failed test run", (engine) => engine.replace("returned: request.inputs[0][0]", 'returned: { type: "bigint", value: "8" }')],
+  ["a test run that sees no confinement", (engine) => engine.replace("returned: request.inputs[0][0]", 'returned: { type: "bigint", value: "-1" }')],
+  ["a test run that names what it did not expect", (engine) => engine.replace("returned: request.inputs[0][0]", 'threw: { name: "NotConfined", message: "environment variable \\"TOKEN\\"" }')],
+  ["an image inspection and a listing that both fail", (engine) => engine.replace("const args = process.argv.slice(2);", "const args = process.argv.slice(2);\nif (args[0] === \"image\" || args[0] === \"ps\") process.exit(125);")],
+];
+
+test("a configured container program that cannot start or confine is a TOOL_ERROR of the target", LIMIT, async (t) => {
+  for (const [name, broken] of BROKEN_ENGINES) {
+    const s = withEngine(t);
+    writeFileSync(s.at("engine"), broken(ENGINE));
+    const { output, exitCode, receipt } = await run({ ...s.options, runner: refusing });
+    assert.deepEqual([exitCode, output.status, output.reasonCode], [3, "TOOL_ERROR", "CONFINEMENT_FAILED"], name);
+    const [target] = receipt!.targets;
+    assert.equal(target!.replay!.status, "failed", name);
+    assert.match(target!.diagnostics.at(-1)!.message, /says nothing about the code/, name);
+    if (name.includes("names")) assert.match(target!.diagnostics.at(-1)!.message, /not_confined: environment variable "TOKEN"/);
+  }
+});
+
+test("a missing image leaves replay unavailable and the target NOT_PROVED", LIMIT, async (t) => {
+  const s = withEngine(t);
+  writeFileSync(s.at("engine"), ENGINE.replace("const args = process.argv.slice(2);",
+    'const args = process.argv.slice(2);\nif (args[0] === "image" && args[1] === "inspect") process.exit(1);'));
+  const { output, receipt } = await run({ ...s.options, runner: refusing });
+  assert.deepEqual([output.status, output.reasonCode], ["NOT_PROVED", "OBLIGATION_REJECTED"]);
+  assert.equal(receipt!.targets[0]!.replay!.status, "unavailable");
 });

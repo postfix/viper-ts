@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -1694,6 +1694,13 @@ test("a refused option has no span where the place is not certain", LIMIT, async
     ["a number in a base", { "tsconfig.json": '{"extends":"./b.json"}', "b.json": '{"a":1e20,"compilerOptions":{"strict":false}}' }],
     // The compiler reads a backslash as a slash. A file can have the name with the backslash.
     ["a backslash", { "tsconfig.json": '{"extends":"./x\\\\b.json"}', "x/b.json": off, "x\\b.json": off }],
+    // The compiler takes the options from an object inside an array, and from a file that it reads as JSON
+    // whatever its name is.
+    ["a base that is an array", { "tsconfig.json": '{"extends":["./b.json","./c.json"]}', "b.json": off, "c.json": `[${off}]` }],
+    ["a base in an array that extends", {
+      "tsconfig.json": '{"extends":["./b.json","./c.json"]}', "b.json": off, "c.json": '[{"extends":"./d.json"}]', "d.json": off,
+    }],
+    ["a base that is not named .json", { "tsconfig.json": '{"extends":["./b.json","./c.ts"],"files":["a.ts"]}', "b.json": off, "c.ts": off }],
   ];
   for (const [name, files] of cases) {
     const p = folder(t, { ...OK, ...files });
@@ -1703,4 +1710,32 @@ test("a refused option has no span where the place is not certain", LIMIT, async
       return true;
     }, name);
   }
+});
+
+// The compiler lives on after such a refusal, so nothing waits for it to end. A wait would leave its
+// listeners on the compiler's process, and Node warns about the eleventh.
+test("many refused targets leave no listeners on the compiler's process", LIMIT, async (t) => {
+  const warnings: string[] = [];
+  const note = (warning: Error) => void warnings.push(warning.name);
+  process.on("warning", note);
+  t.after(() => process.off("warning", note));
+  const p = folder(t, { "tsconfig.json": "{}", ...OK });
+  const project = await open(t, p.at("tsconfig.json"));
+  for (let i = 0; i < 15; i++) await assert.rejects(project.target("a.ts", `missing${i}`), rejected("TARGET_NOT_FOUND"));
+  // A warning is emitted in the next turn.
+  await sleep(0);
+  assert.deepEqual(warnings.filter((name) => name === "MaxListenersExceededWarning"), []);
+});
+
+// A scope of its own, in which the fixture is alone: only then can the memory controller be turned on.
+const SCOPE = ["--user", "--scope", "-q", "-p", "Delegate=yes", "-p", "MemoryMax=2G", "-p", "TasksMax=256", "--"];
+
+test("the compiler runs under a memory limit, and reaching it is named", {
+  timeout: 600_000, skip: spawnSync("systemd-run", [...SCOPE, "true"]).status !== 0 && "systemd-run cannot make a cgroup of its own here",
+}, () => {
+  const opened = (bytes: number) => JSON.parse(execFileSync("systemd-run",
+    [...SCOPE, process.execPath, fileURLToPath(new URL("fixtures/compiler-memory.ts", import.meta.url)), String(bytes)],
+    { encoding: "utf8", timeout: 500_000 }));
+  assert.deepEqual(opened(1 << 30), { opened: true });
+  assert.deepEqual(opened(1 << 22), { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process reached its memory limit" });
 });

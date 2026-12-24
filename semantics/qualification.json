@@ -17,8 +17,8 @@
   }
  ],
  "evidence": {
-  "commit": "8ac52753f50daf7e2fd38a021561e429ca53a34323cf02d64ed00ce7c9d9af1c",
-  "tested": "595f555c988aa2bfeb0eab91dec2b40b0d6aa35f3a00b7146f21c4a1ebf48422",
+  "commit": "807121260031d17421b3ed88c900133e561bddde271dafb875c51004ba4098a9",
+  "tested": "1dbf2365632e7c2454a0eec4dab389a4e09ae61c79f5cc7b2c5f46ac5e8118e4",
   "toolchain": {
    "parser": {
     "version": "7.1.2",
@@ -63,8 +63,8 @@
    },
    {
     "command": "npm run test:unit",
-    "tests": 1049,
-    "passed": 1049,
+    "tests": 1078,
+    "passed": 1078,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
@@ -87,8 +87,8 @@
    },
    {
     "command": "npm run test:replay",
-    "tests": 88,
-    "passed": 87,
+    "tests": 91,
+    "passed": 90,
     "failed": 0,
     "skipped": 1,
     "skippedTests": [

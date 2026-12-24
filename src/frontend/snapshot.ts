@@ -26,6 +26,20 @@ interface Found { real: string; directory: boolean; size: number }
 
 const inside = (path: string, folder: string) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
 
+// True when the path exists and is not known to lead to a place inside the folder.
+function leads(path: string, folder: string): boolean {
+  try {
+    statSync(path);
+  } catch {
+    return false;
+  }
+  try {
+    return !inside(kernelPath(path), folder);
+  } catch {
+    return true;
+  }
+}
+
 // Errors of a lookup or a listing that the user's own build would get too. Any other one could make
 // a passing fault of the disk look like a missing file.
 const ABSENT = ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ENAMETOOLONG'];
@@ -48,6 +62,12 @@ export interface SavedSource {
   links: { path: string; target: string }[];
   unreadFiles: string[];
   unreadFolders: string[];
+  // Paths of the project that lead outside it, which are not read and so have no other trace.
+  outside?: string[];
+  // The roots outside the project that the host had approved and that were asked about, relative to the project.
+  externalRoots?: string[];
+  // The folder that source/ stands for. The repeat answers as at that folder, where nothing has to exist.
+  absoluteBase?: string;
 }
 
 // Where the answers come from. Each may throw for a path that is not there.
@@ -126,16 +146,27 @@ export class SourceSnapshot {
   // What each listed folder showed, as JSON.
   #listings = new Map<string, string>();
   #refused = new Set<string>();
+  #outside = new Set<string>();
+  // Those that a saved source recorded. Only one that is asked about counts for this run.
+  #savedOutside = new Set<string>();
   #own = false;
+  // The approved roots outside the project, and those that a question was about.
+  #external: string[] = [];
+  #used = new Set<string>();
   #failure: SnapshotError | undefined;
 
   // With saved, only the compiler's library is read from disk. projectRoot then is the folder
   // projectPath inside any base folder, which stands for source/ and need not exist.
-  constructor(projectRoot: string, compilerLibDir: string, saved?: SavedSource) {
+  constructor(projectRoot: string, compilerLibDir: string, saved?: SavedSource, externalRoots: readonly string[] = []) {
     this.root = saved ? resolve(projectRoot) : kernelPath(projectRoot);
+    const approved = saved ? (saved.externalRoots ?? []).map((path) => resolve(this.root, path)) : externalRoots;
+    // A root inside the project adds nothing.
+    this.#external = approved.filter((path) => !inside(path, this.root));
     if (saved) {
       const up = saved.projectPath.split('/').filter((part) => part !== '.').map(() => '..');
-      this.#saved = savedSource(resolve(this.root, ...up), saved);
+      const base = resolve(this.root, ...up);
+      this.#saved = savedSource(base, saved);
+      for (const path of saved.outside ?? []) this.#savedOutside.add(resolve(base, path));
     }
     this.#libs = [resolve(compilerLibDir), kernelPath(compilerLibDir)];
   }
@@ -166,6 +197,18 @@ export class SourceSnapshot {
     } finally {
       this.#own = false;
     }
+  }
+
+  // The approved roots that were asked about, as the receipt records them.
+  externalRoots(): string[] {
+    return [...this.#used].map((path) => relative(this.root, path)).sort();
+  }
+
+  // Whether a path of the project leads outside it. A saved source answers from what was recorded then.
+  leadsOutside(path: string): boolean {
+    const out = this.#saved ? this.#savedOutside.has(path) : leads(path, this.root);
+    if (out) this.#outside.add(path);
+    return out;
   }
 
   check(): void {
@@ -255,6 +298,8 @@ export class SourceSnapshot {
     const unread = [...this.#told].filter(([path, directory]) =>
       own(path) && (directory ? !shown.has(path) && !inside(this.root, path) : !this.#files.has(path)));
     let base = this.root;
+    // Only paths below the project folder: one that is written outside it is refused by its text alone.
+    const out = [...this.#outside].filter((path) => inside(path, this.root));
     for (const path of [...files.map(([path]) => path), ...links.flat(), ...unread.map(([path]) => path)]) {
       while (!inside(path, base)) base = dirname(base);
     }
@@ -268,6 +313,10 @@ export class SourceSnapshot {
       links: links.map(([path, target]) => ({ path: name(path), target: name(target) })).sort(byPath),
       unreadFiles: names(false),
       unreadFolders: names(true),
+      ...(out.length > 0 && { outside: out.map(name).sort() }),
+      // Always: a project can depend on its place in ways that its files do not show as text, such as an
+      // "include" that climbs out of the project folder and back by its name.
+      absoluteBase: base,
     };
   }
 
@@ -313,14 +362,25 @@ export class SourceSnapshot {
     return this.#answer(this.#told, path, this.#lookup(path)?.directory) === directory;
   }
 
-  // A parent folder of the project. It exists for the compiler, but shows only what #allowed lets through.
+  // A parent folder of the project or of an approved root. It exists for the compiler, but shows only what
+  // #allowed lets through.
   #isParent(path: string): boolean {
-    return path !== this.root && inside(this.root, path);
+    const bases = [this.root, ...this.#external];
+    return !bases.some((base) => inside(path, base)) && bases.some((base) => inside(base, path));
   }
 
   #allowed(path: string): boolean {
     if (inside(path, this.root) || this.#inLibrary(path)) return true;
-    for (let folder = this.root; folder !== dirname(folder); ) {
+    if (this.#above(this.root, path)) return true;
+    // An approved root is read like the project folder, with the packages above it.
+    const root = this.#external.find((root) => inside(path, root) || this.#above(root, path));
+    if (root !== undefined) this.#used.add(root);
+    return root !== undefined;
+  }
+
+  // A node_modules folder or a package.json of a parent folder of the base.
+  #above(base: string, path: string): boolean {
+    for (let folder = base; folder !== dirname(folder); ) {
       folder = dirname(folder);
       if (inside(path, join(folder, 'node_modules')) || path === join(folder, 'package.json')) return true;
     }

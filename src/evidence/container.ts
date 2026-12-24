@@ -25,9 +25,146 @@ const MAX_REFUSED_LINES = 100;
 // Docker fills these from ~/.docker/config.json into every new container, and an
 // address there can hold a password. A value that is given wins.
 const PROXY_VARIABLES = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"];
-const EMPTY_PROXIES = PROXY_VARIABLES.flatMap((name) => [`--env=${name}=`, `--env=${name.toLowerCase()}=`]);
-// The constant module of the test run that shows that replay works.
-const ID_MODULE = "export function id(x) { return x; }\n";
+const PROXY_NAMES = PROXY_VARIABLES.flatMap((name) => [name, name.toLowerCase()]);
+const EMPTY_PROXIES = PROXY_NAMES.map((name) => `--env=${name}=`);
+// The memory and process limits of a replay container. The engine gets the memory limit as "512m".
+const MEMORY_BYTES = 512 * 1024 * 1024;
+const MAX_PROCESSES = 64;
+// The user "nobody".
+const USER = 65534;
+
+// The mount points that a replay container may have: its root and work folder, what Podman and Docker always
+// mount, mask or make read-only, and the engine's own small files. Anything else, such as a folder or a socket of
+// the host from the user's engine configuration, or /dev/shm, is refused. Another engine version can add a mount,
+// which then has to be added here.
+const MOUNTS = new RegExp(`^(${[
+  "/", "/work", "/etc/hostname", "/etc/hosts", "/etc/resolv\\.conf", "/run/\\.containerenv",
+  "/dev", "/dev/(pts|mqueue|null|zero|full|tty|random|urandom|console)",
+  "/proc", "/proc/(acpi|asound|bus|fs|interrupts|irq|kcore|keys|latency_stats|sched_debug|scsi|sys|sysrq-trigger|timer_list|timer_stats)",
+  "/sys", "/sys/firmware", "/sys/dev(/block)?", "/sys/fs/selinux", "/sys/fs/cgroup(/[^/]+)?", "/sys/devices/virtual/powercap",
+  "/sys/devices/system/cpu/cpu[0-9]+/thermal_throttle",
+].join("|")})$`);
+// The listed folders that an engine can hide: the mask lists of moby (oci/defaults.go) and of Podman
+// (containers/common, older releases of Podman itself). Not every engine hides every one: Podman 5.4 and Docker
+// leave /sys/dev/block as it is. So a mount on one of them may be a volume of the user. It counts as the engine's
+// only when it is empty, read-only and what the runtime mounts to hide a folder: the root of a tmpfs (runc and crun),
+// or a folder of crun's state folder with the name below (crun 1.24 and later).
+const MASKED_FOLDERS = /^\/(proc\/(acpi|asound|scsi)|sys\/(firmware|dev\/block|fs\/selinux|devices\/virtual\/powercap|devices\/system\/cpu\/cpu[0-9]+\/thermal_throttle))$/;
+const EMPTY_FOLDER = "/.empty-directory";
+// Those that Podman 4.9 and 5.4 and Docker 28 all hide: without a mount too, nothing may be seen in them.
+const ALWAYS_HIDDEN = ["/proc/acpi", "/proc/scsi", "/sys/firmware"];
+// Podman shows this one read-only instead of hiding it: the folder "asound" of a proc file system.
+const SHOWN = { "/proc/asound": "/asound" };
+// Every other listed point under these folders is the kernel's own. A folder of the host that was mounted over it
+// shows by the type of its file system. One of a type on this list does not.
+const KERNEL_POINTS = /^\/(proc|sys|dev)(\/|$)/;
+const KERNEL_TYPES = ["tmpfs", "proc", "sysfs", "devtmpfs", "devpts", "cgroup", "cgroup2"];
+// Both engines always mount the queue file system here (moby oci/defaults.go; Podman and crun), also with --ipc=none.
+const MESSAGE_QUEUES = "/dev/mqueue";
+
+// The environment variables that a replay container may have, because it must hold no secret (R-SEC-03), with
+// their values: those of the pinned image, and Podman's "container". HOME and HOSTNAME the test run compares with
+// what the container says itself. The proxy variables must be empty. Another image or engine version can add a
+// variable or change a value, which then has to be changed here.
+const VALUES = {
+  PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+  NODE_VERSION: "24.24.0",
+  YARN_VERSION: "1.22.22",
+  container: "podman",
+};
+
+// The error by which the module of the test run names what it did not expect.
+const NOT_EXPECTED = "NotConfined";
+
+// The module of the test run, which shows that replay works and observes its confinement from inside (R-SEC-03),
+// because a flag that was passed shows nothing. It returns its input only when the process has the expected user,
+// no capability that it has or can get and no way to new privileges, and a system call filter, sees no network
+// and no file of the host, can write neither to the root nor to the work folder, and runs under the memory and
+// process limits. A variable or mount that is not expected, a variable with another value than expected and a
+// folder that should be hidden and is not it names in an error, never with a value. `hostFile`
+// is a file that the host made outside the work folder.
+const probeModule = (hostFile: string) => `import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { hostname, networkInterfaces } from "node:os";
+const read = (...paths) => readFileSync(paths.find((path) => existsSync(path)), "utf8").trim();
+const readOnly = (path) => {
+  try {
+    writeFileSync(path, "");
+    return false;
+  } catch (error) {
+    return error.code === "EROFS";
+  }
+};
+const status = (name) => new RegExp("^" + name + ":\\\\s*(\\\\S+)$", "m").exec(readFileSync("/proc/self/status", "utf8"))?.[1];
+// A line has the ID, the parent's ID, the device, the root inside its file system, the mount point, the options
+// and, first after " - ", the type of the file system.
+const mounts = () => readFileSync("/proc/self/mountinfo", "utf8").trim().split("\\n").map((line) => {
+  const [before, after] = line.split(" - ");
+  const [id, parent, , root, point, options] = before.split(" ");
+  return { id, parent, root, point, readOnly: options.split(",").includes("ro"), type: after.split(" ")[0] };
+});
+// Shortened, so that the text stays short whatever the configuration holds.
+const named = (what, name) => what + " " + JSON.stringify(name.slice(0, 100));
+// A folder that cannot be listed is not known to be empty.
+const empty = (path, whenAbsent = false) => {
+  try {
+    return readdirSync(path).length === 0;
+  } catch (error) {
+    return whenAbsent && error.code === "ENOENT";
+  }
+};
+const expected = () => ({
+  ...${JSON.stringify(VALUES)},
+  HOME: readFileSync("/etc/passwd", "utf8").split("\\n").map((line) => line.split(":")).find((user) => user[2] === "${USER}")?.[5],
+  HOSTNAME: hostname(),
+});
+const variableAllowed = (values, name, value) =>
+  Object.hasOwn(values, name) ? values[name] === value : value === "" && ${JSON.stringify(PROXY_NAMES)}.includes(name);
+const hides = ({ point, type, root, readOnly }) => readOnly && (
+  type === "proc" && ${JSON.stringify(SHOWN)}[point] === root ||
+  (type === "tmpfs" && root === "/" || root.endsWith("${EMPTY_FOLDER}")) && empty(point));
+const mountAllowed = (mount, all) => ${MOUNTS}.test(mount.point) && (
+  // Of several mounts on one point, only the one that no other covers is seen.
+  ${MASKED_FOLDERS}.test(mount.point) ? all.some((other) => other.point === mount.point && other.parent === mount.id) || hides(mount)
+  : mount.point === "${MESSAGE_QUEUES}" ? mount.type === "mqueue"
+  : !${KERNEL_POINTS}.test(mount.point) || ${JSON.stringify(KERNEL_TYPES)}.includes(mount.type));
+const unexpected = () => {
+  const values = expected();
+  const all = mounts();
+  return [...new Set([
+    ...Object.entries(process.env)
+      .filter(([name, value]) => !variableAllowed(values, name, value))
+      .map(([name]) => named("environment variable", name)),
+    ...all.filter((mount) => !mountAllowed(mount, all)).map(({ point }) => named("mount point", point)),
+    // A folder with a mount is judged above.
+    ...${JSON.stringify(ALWAYS_HIDDEN)}
+      .filter((path) => !all.some(({ point }) => point === path) && !empty(path, true))
+      .map((path) => named("folder", path)),
+  ])];
+};
+const confined = () =>
+  process.getuid() === ${USER} && process.getgid() === ${USER} &&
+  ["CapPrm", "CapEff", "CapBnd"].every((name) => /^0+$/.test(status(name))) &&
+  status("NoNewPrivs") === "1" && status("Seccomp") === "2" &&
+  Object.values(networkInterfaces()).flat().every((one) => one.internal) &&
+  read("/proc/net/route").split("\\n").length === 1 &&
+  readOnly("/tmp/probe") && readOnly("/work/probe") &&
+  !existsSync(${JSON.stringify(hostFile)}) &&
+  read("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes") === "${MEMORY_BYTES}" &&
+  read("/sys/fs/cgroup/pids.max", "/sys/fs/cgroup/pids/pids.max") === "${MAX_PROCESSES}";
+export function id(x) {
+  let found;
+  try {
+    found = unexpected();
+    if (found.length === 0) return confined() ? x : -1n;
+  } catch {
+    return -1n;
+  }
+  const more = found.length > 5 ? " and " + (found.length - 5) + " more" : "";
+  const error = new Error(found.slice(0, 5).join(", ") + more);
+  error.name = "${NOT_EXPECTED}";
+  throw error;
+}
+`;
 
 export type { Value };
 
@@ -51,6 +188,8 @@ export interface ReplayResult {
   // The container is known to have run: a line of its harness came, the engine said that it runs, its program
   // ran out of time, or the run ended well. The engine can also fail before it creates a container.
   started: boolean;
+  // The engine itself failed, so no container ran: it did not answer, or ended with one of its own exit codes.
+  engineFailed?: boolean;
   // One entry for each input, null where no valid line arrived.
   outcomes: (Outcome | null)[];
   // Not null when the run did not go as it should. The outcomes still count.
@@ -121,8 +260,8 @@ function containerArguments(engine: ContainerEngine, image: string, folder: stri
   return [
     "run", "--rm", "--interactive", "--pull=never", `--name=${name}`, "--network=none",
     "--read-only", ...(engine.name === "podman" ? ["--read-only-tmpfs=false"] : []), "--cap-drop=ALL",
-    "--security-opt=no-new-privileges", "--ipc=none", "--user=65534:65534", "--memory=512m",
-    "--memory-swap=512m", "--pids-limit=64", "--log-driver=none", ...own,
+    "--security-opt=no-new-privileges", "--ipc=none", `--user=${USER}:${USER}`, "--memory=512m",
+    "--memory-swap=512m", `--pids-limit=${MAX_PROCESSES}`, "--log-driver=none", ...own,
     `--mount=type=bind,src=${folder},dst=/work,readonly`, "--workdir=/work",
     "--entrypoint=timeout", image, "--signal=KILL", String(inside), "node", "/work/harness.mjs",
   ];
@@ -203,32 +342,51 @@ export async function replayInContainer(engine: ContainerEngine, image: string, 
     : outcomes.includes(null) ? "incomplete"
     : null;
   const started = seen || overran || (result.ended === "exit" && result.exitCode === 0) || outcomes.some((outcome) => outcome !== null);
-  return { identity: { image, moduleSha256: sha256(module), harnessSha256 }, started, outcomes, failure };
+  // 125 to 127: the engine failed, or could not start the program of the image. Another exit code can come from
+  // a program that ran and ended before it was seen to run.
+  const engineFailed = !started && result.ended !== "output_limit" &&
+    (result.exitCode === null || (result.exitCode >= 125 && result.exitCode <= 127));
+  return { identity: { image, moduleSha256: sha256(module), harnessSha256 }, started, engineFailed, outcomes, failure };
 }
 
 // The image and harness checks, as checkEnv() in toolchain.ts calls them.
-// Returns undefined when replay can run. The limits are for the test run.
+// Returns undefined when replay can run. The limits are for the test run. `found` gets the names of the variables,
+// mount points and folders that were not expected.
 export async function probeReplay(
   engine: ContainerEngine,
   image: string,
   timeoutMs?: number,
   engineTimeoutMs?: number,
+  found?: (what: string) => void,
 ): Promise<ReplayReason | undefined> {
   const folder = mkdtempSync(join(tmpdir(), "viper-ts-probe-"));
-  const deleteFolder = () => rmSync(folder, { recursive: true, force: true });
+  const deleteFolder = () => {
+    rmSync(folder, { recursive: true, force: true });
+    rmSync(`${folder}.host`, { force: true });
+  };
   // Registered before the container, so that it runs after its removal.
   const forget = onInterrupt(async () => deleteFolder());
   try {
     const inspected = await run(command(engine, folder, ["image", "inspect", image]));
     // No exit code: it was stopped at a limit, so it gave no answer about the image.
     if (inspected.exitCode === null) return "test_run_failed";
-    if (inspected.exitCode !== 0) return "image_missing";
+    // An engine that cannot even list its containers is broken, not without the image.
+    if (inspected.exitCode !== 0) {
+      return (await run(command(engine, folder, ["ps", "--quiet"]))).exitCode === 0 ? "image_missing" : "test_run_failed";
+    }
     const seven: Value = { type: "bigint", value: "7" };
-    const module = Buffer.from(ID_MODULE);
+    // Beside the work folder, which alone the container gets.
+    const hostFile = `${folder}.host`;
+    writeFileSync(hostFile, "");
+    const module = Buffer.from(probeModule(hostFile));
     const request = { folder, module, export: "id", inputs: [[seven]], timeoutMs, engineTimeoutMs };
     const { outcomes, failure } = await replayInContainer(engine, image, request);
     const [outcome] = outcomes;
     const same = outcome !== null && "returned" in outcome && JSON.stringify(outcome.returned) === JSON.stringify(seven);
+    const open = outcome !== null && "returned" in outcome && JSON.stringify(outcome.returned) === JSON.stringify({ type: "bigint", value: "-1" });
+    const extra = outcome !== null && "threw" in outcome && outcome.threw.name === NOT_EXPECTED ? outcome.threw.message : undefined;
+    if (failure === null && extra !== undefined) found?.(extra);
+    if (failure === null && (open || extra !== undefined)) return "not_confined";
     return failure === null && same ? undefined : "test_run_failed";
   } finally {
     deleteFolder();

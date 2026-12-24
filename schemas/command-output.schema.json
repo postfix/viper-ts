@@ -13,14 +13,29 @@
     "report": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["ready", "profile", "replay", "tools"],
+      "required": ["ready", "profile", "confinement", "toolTrust", "capabilities", "replay", "tools"],
       "properties": {
         "ready": { "type": "boolean" },
         "profile": { "const": "m2" },
+        "confinement": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "compiler", "imageDigest"],
+          "properties": {
+            "mode": { "enum": ["confined", "unavailable"] },
+            "compiler": { "const": "unconfined" },
+            "engine": { "enum": ["podman", "docker"] },
+            "version": { "type": "string", "minLength": 1 },
+            "imageDigest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+          }
+        },
+        "toolTrust": { "const": "pinned_hash" },
+        "capabilities": { "type": "array", "items": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number"] } },
         "replay": { "enum": ["available", "unavailable"] },
         "replayReason": {
-          "enum": ["not_configured", "program_missing", "wrong_engine", "engine_not_supported", "image_missing", "test_run_failed"]
+          "enum": ["not_configured", "program_missing", "wrong_engine", "engine_not_supported", "image_missing", "test_run_failed", "not_confined"]
         },
+        "replayDetail": { "type": "string", "minLength": 1 },
         "tools": {
           "type": "array",
           "minItems": 5,
@@ -122,7 +137,10 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["result", "differences"],
+      "dependencies": { "status": ["reasonCode"], "reasonCode": ["status"] },
       "properties": {
+        "status": { "const": "TOOL_ERROR" },
+        "reasonCode": { "const": "CORRUPT_EVIDENCE" },
         "result": { "enum": ["match", "mismatch", "undecided"] },
         "differences": {
           "type": "array",

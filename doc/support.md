@@ -54,13 +54,13 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 |---|---|
 | `check-env` | Says whether the tools are installed and match the pinned versions. |
 | `verify --project <tsconfig.json> --contracts <file> --out <folder>` | Checks the targets. Optional: `--witnesses <file>`, `--timeout-ms <n>`. `--out` must not exist yet. |
-| `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), `mismatch` (1) or `undecided` (2: neither confirmed nor refuted). When a tool fails, it prints `status` and `reasonCode` without `result` and exits with 3. |
+| `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), or `mismatch` or `undecided` (neither confirmed nor refuted) with exit code 3. When the bundle cannot be read or its own files contradict each other, it also prints `status` `TOOL_ERROR` with `reasonCode` `CORRUPT_EVIDENCE`. When a tool fails, it prints `status` and `reasonCode` without `result` and exits with 3. An unsupported platform or an old receipt version gives `UNSUPPORTED` and exit code 2. |
 
-Put `verify` or `reproduce` before its options. Give each option once. Write a value that starts with `-` as `--option=value`. Only `check-env` accepts `--json`. A wrong command line gives `INVALID_ARGUMENTS` and exit code 2, the same code as `undecided`.
+Put `verify` or `reproduce` before its options. Give each option once. Write a value that starts with `-` as `--option=value`. Only `check-env` accepts `--json`. A wrong command line gives `INVALID_ARGUMENTS` and exit code 2.
 
 ### Checking someone else's result
 
-Only the account that ran `verify` can read the bundle: its folders have mode 0700 and its files 0600. To let another account check it, give that account a copy that it can read. A bundle that cannot be read gives `mismatch` with a `bundle` difference, as a false one does.
+Only the account that ran `verify` can read the bundle: its folders have mode 0700 and its files 0600. To let another account check it, give that account a copy that it can read. A bundle that cannot be read gives `CORRUPT_EVIDENCE`, as a damaged one does.
 
 A bundle made before receipt schema version 2 cannot be checked by this version: `reproduce` answers `UNSUPPORTED` / `UNSUPPORTED_RECEIPT_VERSION` with exit code 2. Repeat it with the version that made it.
 
@@ -72,7 +72,7 @@ The bundle sets the proof time, up to an hour for each solver run. To stop soone
 
 If the compiler crashes, it can write unescaped text to the terminal. Only standard output and the exit code give the result. For a bundle or project that you do not trust, send standard error to a file (`2>errors.txt`) and do not print that file directly to the terminal.
 
-A project whose `tsconfig.json` names its own folders by absolute paths can be verified, but `reproduce` reports a difference for it. Use relative paths. `reproduce` also reports a difference for a run in which a contract names a link to a file outside the project (`PATH_NOT_ALLOWED`), because the bundle does not record that link.
+Every bundle records the folder where the project was on the computer that ran `verify` (`absoluteBase` in `links.json`), so that a project that depends on its place, for example through absolute paths in `tsconfig.json`, repeats elsewhere. That path can hold your user name: keep this in mind before you pass a bundle on. The receipt has no `absoluteBase`, but it can hold the same folder names, in `projectPath`, `externalRoots` and the paths of the saved files, when the compiler found something above the project or read an approved folder elsewhere. So a receipt that you pass on alone can also disclose the path and your user name.
 
 `undecided` does not confirm the result. Treat it as unproven. It can come from this computer, for example when a proof runs out of time or a tool differs, but the sender can also cause it, for example with a very short time limit or a changed tool hash in the receipt. When the output names `resource_limit`, try again with a longer `--timeout-ms`.
 
@@ -99,7 +99,7 @@ A type alias of `number`, `bigint` or `boolean` works, also an imported one and 
 - `target` ES2020 or later.
 - `module` `es2020`, `es2022`, `esnext` or `preserve`. `node16`, `node18`, `node20` and `nodenext` work only for `.mts` files, or `.ts` files under a `package.json` with `"type": "module"`.
 - No type errors in the project.
-- The compiler must need nothing that Viper-TS does not read. If it asks for a file, a folder listing or a package outside the project folder, also through `paths`, `extends` or a link, the whole run ends with `INPUT_ERROR` and names the paths (`Not read: ...`, at most 100 and then how many more there are), even if the project compiles. The reason code is `INVALID_PROJECT`, or `TYPE_ERROR` when the project does not compile without the path. The reason: the compiler is told that the path is missing, and it could silently take another file with other types. `node_modules` folders and `package.json` files in parent folders are read. An ordinary npm or pnpm project has no such path. A link in a folder that the compiler lists also refuses the run when it leads to a folder outside the project, or to a source or configuration file outside it. A link such as `README.md -> ../README.md` does no harm. An `include` with the source folders, for example `["src"]`, avoids listing the others.
+- The compiler must need nothing that Viper-TS does not read. If it asks for a file, a folder listing or a package outside the project folder, also through `paths`, `extends` or a link, the whole run ends with `INPUT_ERROR` and names the paths (`Not read: ...`, at most 100 and then how many more there are), even if the project compiles. The reason code is `INVALID_PROJECT`, or `TYPE_ERROR` when the project does not compile without the path. The reason: the compiler is told that the path is missing, and it could silently take another file with other types. `node_modules` folders and `package.json` files in parent folders are read. To let Viper-TS read a folder outside the project, name it in `externalRoots` of your host configuration, `viper-ts/config.json`, for example `"externalRoots": ["/home/me/repo/shared"]`. Only that file can approve a folder, Viper-TS only reads it, and the receipt and the bundle record the folders that were asked about. A target must still be inside the project. An ordinary npm or pnpm project has no such path. A link in a folder that the compiler lists also refuses the run when it leads to a folder outside the project, or to a source or configuration file outside it. A link such as `README.md -> ../README.md` does no harm. An `include` with the source folders, for example `["src"]`, avoids listing the others.
 - No `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` in a file that holds a target.
 - If you set `outDir`, set `rootDir` too. Without it TypeScript 7.1.2 can report `TS5011`, and the result is `INVALID_PROJECT`.
 
@@ -192,13 +192,15 @@ Exit codes: 0 all proved; 1 a `VIOLATION` or `NOT_PROVED`; 2 an `UNSUPPORTED`, `
 To report `VIOLATION`, Viper-TS compiles the function and runs it in a container (Podman or Docker). This is called replay. It runs only if:
 
 - a container program and the pinned image are set up;
-- the path of the temporary folder (`TMPDIR`) has no comma; with one, `check-env` reports `test_run_failed`, and no output names the comma;
+- the path of the temporary folder (`TMPDIR`) has no comma; with one, `check-env` reports `test_run_failed`;
 - the target is exported;
 - its file holds only functions, type declarations, `import type` and `export { ... }` without `from`, and no `import(...)` or `import.meta`;
 - the compiled file has no import;
 - the file is at most 1,048,576 UTF-16 units long.
 
-Otherwise a false contract gives `NOT_PROVED` without an example. This also holds for a file that only an import reaches, for example in a linked package.
+Without a container program or image, or for a file that does not fit this list, a false contract gives `NOT_PROVED` without an example. A container program that is set up and cannot start or confine a container gives `TOOL_ERROR` / `CONFINEMENT_FAILED` (exit 3) for each target that needs a replay. `check-env` reports what confinement it observed. A container counts as confined only when the test run sees from inside no capability, no way to new privileges, a system call filter, no environment variable beyond those of the image and the engine and with their values, no mount beyond those that the engine needs, and nothing in the folders that the engine hides. `/proc/acpi`, `/proc/scsi` and `/sys/firmware` must show nothing also when nothing is mounted on them, so a setting that unhides them, such as `unmask`, gives `CONFINEMENT_FAILED`; the other hidden folders are checked only when something is mounted on them. So a setting such as `env` or `volumes` in your `containers.conf`, which adds a variable or mounts a folder of yours into every container, gives `CONFINEMENT_FAILED`; take it out, or point the configured `containerPath` at a program that does not use it. The message names the variable, mount point or folder, never a value, and `check-env` names it in `replayDetail`. An engine that mounts `/run/secrets` into containers by itself, as on Fedora and RHEL, is refused on purpose.
+
+These checks have limits. A file of yours that is mounted over `/etc/hostname`, `/etc/hosts`, `/etc/resolv.conf` or a similar file of the engine is not noticed. A folder that is mounted over a point that the engine uses under `/proc`, `/sys` or `/dev`, other than the hidden folders and `/dev/mqueue`, is noticed only when its file system is not one of the kernel's kinds: a `tmpfs` folder, for example, is not. At a hidden folder, an empty `tmpfs` that is mounted whole and read-only is not noticed, nor is an empty read-only folder named `.empty-directory`. The values of `HOME` and `HOSTNAME` are only compared with what the container says about itself, so a text that a setting puts into both is not noticed. At commit aa4155f GitHub's run 51601299258 on ubuntu-24.04 ran the replay tests with Podman (89 passed, 1 skipped) and with Docker (88 passed, 2 skipped). The checks of variable values, hidden folders and `/dev/mqueue` changed after that run and were tried with Podman 5.4.2 (with crun and runc) only. This also holds for a file that only an import reaches, for example in a linked package.
 
 ## What is assumed and not checked
 
@@ -229,7 +231,7 @@ A proof is about the files and settings that were read in that run. It does not 
 | Optional, default and rest parameters | Required parameters. |
 | `async`, generators, type parameters, `export default`, `declare`, `this`, `arguments`, `await` as a name | A plain named function. |
 | `.js`, `.jsx`, `.tsx`, `.cts`, `.d.ts` files | A `.ts` or `.mts` source file. |
-| Files outside the project folder, also reached through `paths`, `extends` or a link | Keep them inside the folder of `tsconfig.json`. Otherwise the run ends with `INPUT_ERROR`, see "Project settings". |
+| Files outside the project folder, also reached through `paths`, `extends` or a link | Keep them inside the folder of `tsconfig.json`, or approve their folder in `externalRoots`. Otherwise the run ends with `INPUT_ERROR`, see "Project settings". |
 
 Viper-TS also does not protect against untyped callers, supports only one TypeScript version, and has no server, plugin or result cache.
 
@@ -243,6 +245,7 @@ Only the proof time is a setting.
 | `if` statements in a row that are proved in the default time | about 300 on `bigint`, about 15 that each calculate with a `number`, depending on the contract and the computer | `INCONCLUSIVE` / `TIMEOUT` |
 | Memory for a proof | up to about 12 GiB: 4 GiB Java and 4 GiB for each of two Z3 processes | `INCONCLUSIVE` / `OUT_OF_MEMORY` |
 | TypeScript analysis of a run | 10 minutes | `TOOL_ERROR` / `COMPILER_FAILED` |
+| Memory for the TypeScript compiler | 4 GiB, only where it can have a cgroup of its own with a memory limit, which needs a group that Viper-TS has to itself | `TOOL_ERROR` / `COMPILER_FAILED` |
 | TypeScript packages of the project | 512 MiB and 20,000 entries | `UNSUPPORTED` / `UNSUPPORTED_COMPILER_VERSION` |
 | A `package.json` read in the search for the compiler | 1 MiB | `UNSUPPORTED` / `UNSUPPORTED_COMPILER_VERSION` |
 | Source files that are read | 64 MiB together | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
@@ -284,6 +287,7 @@ Removing files from a bundle makes `reproduce` refuse it.
 ## Known problems
 
 - **More than about 300 `if` statements in a row**, or about 15 that each calculate with a `number`, can run out of time. A longer `--timeout-ms` or splitting the function can help.
+- **A long chain of `&&`, `||` or `?:` with a `bigint` division on a side that may not be read** can run out of time, because each is an `if` in the proof. In a trial with the precondition `x >= 0n`, statements `r = r && (x + 1n) / (x + 1n) === 1n;`, `r = r && (x + 2n) / (x + 2n) === 1n;` and so on, each with the next number, stood in a row: 400 of them were proved in the default time and 900 were not. A longer `--timeout-ms` proved the 900, in 104 seconds in one run on a shared computer.
 - **Multiplication or division of two `bigint` variables** can run out of time even for a true contract. One contract with `x / result` did.
 - **Monorepo packages** that link to a sibling package cannot be checked from their own folder: the run ends with `TYPE_ERROR` or `INVALID_PROJECT`. Give `--project` a `tsconfig.json` in the root folder of the monorepo, whose own `include` contains the target, for example `"include": ["packages/*/src"]`; the paths in the contract file are then relative to the root. A root file with `"files": []` and only `references` does not work: the result is `TARGET_NOT_FOUND`.
 - **A very large contract file with extreme targets** can end with `EVIDENCE_WRITE_FAILED` and no receipt. Use smaller contract files.

@@ -1,3 +1,4 @@
+import { openCapabilities } from "../../src/frontend/capabilities.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -74,8 +75,8 @@ test("loadLockFile refuses a missing, malformed, unknown-field or oversized file
 test("loadHostConfig accepts the three tools with and without a container", (t) => {
   const f = folder(t);
   const full = { ...hostConfig(), containerPath: "/usr/bin/podman", containerEngine: "podman" };
-  // R-SEC-02: the list of approved external roots has its place, and nothing can be approved yet.
-  for (const config of [hostConfig(), full, { ...hostConfig(), externalRoots: [] }]) {
+  // R-SEC-02: the host approves external roots.
+  for (const config of [hostConfig(), full, { ...hostConfig(), externalRoots: [] }, { ...hostConfig(), externalRoots: ["/srv/shared"] }]) {
     assert.deepEqual(loadHostConfig(f.write("config.json", JSON.stringify(config))), config);
   }
 });
@@ -88,7 +89,8 @@ test("loadHostConfig refuses a configuration that breaks its format", (t) => {
     { ...hostConfig(), schemaVersion: 2 },
     { ...hostConfig(), javaPath: "bin/java" },
     { ...hostConfig(), extra: true },
-    { ...hostConfig(), externalRoots: ["/srv/shared"] },
+    { ...hostConfig(), externalRoots: ["srv/shared"] },
+    { ...hostConfig(), externalRoots: ["/"] },
     { ...hostConfig(), containerPath: "/usr/bin/podman" },
     { ...hostConfig(), containerEngine: "podman" },
     { ...hostConfig(), containerPath: "/usr/bin/nerdctl", containerEngine: "nerdctl" },
@@ -344,11 +346,28 @@ test("checkEnv reports ready with exit code 0 and probes replay with the engine 
     report: {
       ready: true,
       profile: "m2",
+      confinement: { mode: "confined", compiler: "unconfined", engine: "podman", version: "5.4.2", imageDigest: s.lock.replayImage.split("@")[1] },
+      toolTrust: "pinned_hash",
+      capabilities: [...openCapabilities()].sort(),
       replay: "available",
       tools: (["typescript", "node", "java", "runner", "z3"] as const).map((name) => entry(s, name)),
     },
   });
-  assert.deepEqual(probed, [[{ name: "podman", version: "5.4.2", path: s.config.containerPath, env: {} }, s.lock.replayImage]]);
+  // The third argument takes what the test run did not expect.
+  assert.equal(probed.length, 1);
+  assert.deepEqual((probed[0] as unknown[]).slice(0, 2), [{ name: "podman", version: "5.4.2", path: s.config.containerPath, env: {} }, s.lock.replayImage]);
+});
+
+test("checkEnv names what the test run of replay did not expect", async (t) => {
+  const s = environment(t);
+  const probeReplay: CheckEnvOptions["probeReplay"] = async (_engine, _image, found) => {
+    found('mount point "/host"');
+    return "not_confined";
+  };
+  const { report } = await checkEnv(s.options({ probeReplay }));
+  assert.ok("tools" in report);
+  assert.deepEqual([report.replayReason, report.replayDetail], ["not_confined", 'mount point "/host"']);
+  assert.equal(loadSchema("command-output")(report), null);
 });
 
 test("checkEnv is not ready with exit code 3 when a proof tool is missing", async (t) => {
@@ -373,6 +392,8 @@ test("checkEnv stays ready when only the container is missing or fails", async (
     assert.deepEqual([exitCode, report.ready], [0, true], replayReason);
     assert.ok("replay" in report);
     assert.deepEqual([report.replay, report.replayReason], ["unavailable", replayReason]);
+    // No confinement is claimed when the test run did not observe it.
+    assert.equal(report.confinement.mode, "unavailable", replayReason);
   }
 });
 

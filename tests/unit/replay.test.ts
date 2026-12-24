@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { decide } from "../../src/decision.ts";
-import { replayInContainer, type Outcome, type ReplayRequest, type ReplayResult } from "../../src/evidence/container.ts";
+import { probeReplay, replayInContainer, type Outcome, type ReplayRequest, type ReplayResult } from "../../src/evidence/container.ts";
 import { eligibility, replayTarget, type ReplayOptions } from "../../src/evidence/replay.ts";
 import { openProject, type ProjectTarget } from "../../src/frontend/project.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -546,4 +546,34 @@ test("the notes on inputs follow the reason why replay failed", LIMIT, async () 
     assert.match(got.problem!, SKIPPED);
     assert.match(got.problem!, LEFT_OUT);
   }
+});
+
+// An engine that runs the module of the work folder on this computer, without any confinement.
+const UNCONFINED = `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === "run") {
+  const folder = args.find((one) => one.startsWith("--mount=")).match(/src=([^,]+)/)[1];
+  const request = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  import(folder + "/module.mjs").then((module) => request.inputs.forEach((input, index) => {
+    try {
+      const value = module[request.export](...input.map((one) => BigInt(one.value)));
+      console.log(JSON.stringify({ index, returned: { type: "bigint", value: String(value) } }));
+    } catch ({ name, message }) {
+      console.log(JSON.stringify({ index, threw: { name, message } }));
+    }
+  }));
+}
+`;
+
+test("the test run of replay sees from inside that nothing confines it", LIMIT, async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "viper-ts-engine-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const path = join(folder, "engine");
+  writeFileSync(path, UNCONFINED, { mode: 0o755 });
+  const engine = { name: "podman" as const, version: "1", path, env: { SECRET_TOKEN: "s3cret-value", http_proxy: "user:pw@host" } };
+  const found: string[] = [];
+  assert.equal(await probeReplay(engine, "image", undefined, undefined, (what) => found.push(what)), "not_confined");
+  // Names only: the value of a variable may be the secret.
+  assert.match(found.join(), /environment variable "SECRET_TOKEN"/);
+  assert.doesNotMatch(found.join(), /s3cret|user:pw/);
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -299,6 +299,99 @@ describe("replay container", { concurrency: 2 }, () => {
     assert.equal(await probed, undefined);
     assert.deepEqual(readdirSync(temporary), []);
     assert.deepEqual(await all(temporary), []);
+  });
+
+  // The engine, with the arguments of "run" changed on the way, as its configuration or a wrapper can do it.
+  const altered = (edit: string) => {
+    const path = join(newFolder(), "engine.cjs");
+    writeFileSync(path, `#!${process.execPath}
+const { spawnSync } = require("node:child_process");
+let args = process.argv.slice(2);
+if (args[0] === "run") args = ${edit};
+process.exit(spawnSync(${JSON.stringify(engine.path)}, args, { stdio: "inherit" }).status ?? 125);
+`, { mode: 0o755 });
+    return { ...engine, path };
+  };
+  const without = (flag: string) => `args.filter((one) => one !== ${JSON.stringify(flag)})`;
+  const added = (flag: string) => `["run", ${JSON.stringify(flag)}, ...args.slice(1)]`;
+
+  slow("the probe sees a mount of the host and each confinement that was taken away", async () => {
+    assert.equal(await probeReplay(altered("args"), image, LIMIT), undefined);
+    const host = newFolder();
+    writeFileSync(join(host, "secret"), "");
+    for (const edit of [
+      added(`--volume=${host}:/host:ro`), without("--cap-drop=ALL"), without("--security-opt=no-new-privileges"),
+      without("--ipc=none"), added("--security-opt=seccomp=unconfined"),
+    ]) {
+      assert.equal(await probeReplay(altered(edit), image, LIMIT), "not_confined", edit);
+    }
+  });
+
+  // The last one counts: this comes behind the empty proxy variables of Docker.
+  const inserted = (flags: string[]) =>
+    altered(`[...args.slice(0, args.indexOf("--entrypoint=timeout")), ...${JSON.stringify(flags)}, ...args.slice(args.indexOf("--entrypoint=timeout"))]`);
+
+  slow("the probe accepts only the variables and mounts that an engine gives, and names the others", async () => {
+    // A host folder on disk, or on a tmpfs, whose type a kernel folder also can have.
+    const shared = mkdtempSync("/dev/shm/viper-ts-container-test-");
+    try {
+      const hostFolder = (parent: string, file?: string) => {
+        const folder = mkdtempSync(join(parent, "host-"));
+        if (file !== undefined) writeFileSync(join(folder, file), "");
+        // The user in the container is not the owner.
+        chmodSync(folder, 0o755);
+        return folder;
+      };
+      const volume = (folder: string, point: string, mode = "ro") => `--volume=${folder}:${point}:${mode}`;
+      // A folder that is listed as hidden and that not every engine hides: Docker and Podman 5.4 do not,
+      // Podman 4.9 does. Unhidden, so that the volume shows.
+      const block = (folder: string, mode?: string) => [
+        ...(engine.name === "podman" ? ["--security-opt=unmask=/sys/dev/block"] : []),
+        volume(folder, "/sys/dev/block", mode),
+      ];
+      const mount = 'mount point "/sys/dev/block"';
+      // The name of the folder that crun 1.24 and later bind to hide a folder.
+      const ownEmpty = join(mkdtempSync(join(root, "state-")), ".empty-directory");
+      mkdirSync(ownEmpty);
+      chmodSync(ownEmpty, 0o755);
+      const variable = (name: string, value = "s3cret"): [string, string[], string] =>
+        [`${name} set`, [`--env=${name}=${value}`], `environment variable "${name}"`];
+      const cases: [string, string[], string?][] = [
+        variable("SECRET_TOKEN"),
+        // An expected name, but Viper-TS gives a proxy variable only without a value.
+        variable("http_proxy"),
+        // Expected names with other values than those of the image and the engine.
+        variable("NODE_VERSION"), variable("YARN_VERSION"), variable("container"), variable("HOME"), variable("HOSTNAME"),
+        variable("PATH", "/usr/local/bin:/usr/bin:/s3cret"),
+        ["a folder on disk over a hidden folder", block(hostFolder(root, "secret")), mount],
+        ["a tmpfs over a hidden folder", block(hostFolder(shared, "secret")), mount],
+        // Empty now, and the host can put a file into it at any time.
+        ["an empty folder on disk over a hidden folder", block(hostFolder(root)), mount],
+        ["an empty writable folder on disk over a hidden folder", block(hostFolder(root), "rw"), mount],
+        ["an empty folder of a tmpfs over a hidden folder", block(hostFolder(shared)), mount],
+        ["a writable folder with the name that crun uses", block(ownEmpty, "rw"), mount],
+        ["a read-only folder with the name that crun uses", block(ownEmpty)],
+        ["a folder on disk over /dev/mqueue", [volume(hostFolder(root), "/dev/mqueue")], 'mount point "/dev/mqueue"'],
+        ["a tmpfs over /dev/mqueue", [volume(hostFolder(shared), "/dev/mqueue")], 'mount point "/dev/mqueue"'],
+      ];
+      const got = [];
+      for (const [name, flags] of cases) {
+        const found: string[] = [];
+        const reason = await probeReplay(inserted(flags), image, LIMIT, undefined, (what) => found.push(what));
+        got.push([name, reason, ...found]);
+      }
+      assert.deepEqual(got, cases.map(([name, , named]) => (named ? [name, "not_confined", named] : [name, undefined])));
+    } finally {
+      rmSync(shared, { recursive: true, force: true });
+    }
+  });
+
+  slow("the probe sees a hidden folder that the engine was told to show", async () => {
+    const all = engine.name === "podman" ? "--security-opt=unmask=ALL" : "--security-opt=systempaths=unconfined";
+    const found: string[] = [];
+    assert.equal(await probeReplay(inserted([all]), image, LIMIT, undefined, (what) => found.push(what)), "not_confined");
+    // What the folder holds depends on the computer. /sys/firmware holds something on each.
+    assert.match(found.join(), /folder "\/sys\/firmware"/);
   });
 
   slow("a missing image and a failed test run are reported", async () => {

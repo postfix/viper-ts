@@ -146,6 +146,8 @@ export interface ReplayOptions extends CheckOptions {
   recorded?: Value[];
   // replayInContainer with its engine and image. Left out when there is no container program or image.
   run?: (request: ReplayRequest) => Promise<ReplayResult>;
+  // There is a container program, and it cannot start a container or cannot confine one.
+  broken?: boolean;
 }
 
 export interface ReplayRun {
@@ -162,6 +164,8 @@ export interface ReplayReport {
   record?: { schemaVersion: 2; executionIdentity: ReplayResult["identity"]; runs: ReplayRun[] };
   // Why replay is unavailable or failed, for the target's diagnostics.
   problem?: string;
+  // Set when the replay was due and the container program failed, not the project's code.
+  confinementFailure?: string;
 }
 
 // Design "Limits": the text of all inputs of a target, counted as for one input.
@@ -227,7 +231,8 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   const { fn, run, folder } = options;
   const unavailable = (problem: string): ReplayReport => ({ replay: { status: "unavailable" }, problem });
   const failed = (problem: string) => ({ replay: { status: "failed" as const }, problem });
-  if (!run) return unavailable("Replay needs a container program and its image");
+  const unconfined = (problem: string) => ({ ...failed(problem), confinementFailure: problem });
+  if (!run && !options.broken) return unavailable("Replay needs a container program and its image");
   const eligible = await eligibility(options.target, options);
   if ("reason" in eligible) return unavailable(`Replay does not run this file: ${eligible.reason}`);
   const { inputs, notes } = await inputsOf(options);
@@ -236,6 +241,7 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
     return problem ? { ...report, problem } : report;
   };
   if (inputs.length === 0) return noted({ replay: { status: "no_violation_found" } });
+  if (!run) return noted(unconfined("The container program cannot run a confined container"));
 
   let ran: ReplayResult;
   try {
@@ -244,12 +250,13 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
     // The container program is the only one that replay starts.
     const started = (error as NodeJS.ErrnoException).syscall?.startsWith("spawn");
     const what = started ? "containerPath in the host configuration cannot be started: " : "";
-    return noted(failed(`Replay could not run: ${what}${portableMessage(error)}`));
+    return noted(unconfined(`Replay could not run: ${what}${portableMessage(error)}`));
   }
 
   // Nothing is known to have run, so there is no execution to identify and nothing to record.
   if (!ran.started) {
-    return noted(failed(`Replay did not finish: ${ran.failure}, and it is not confirmed that the container started`));
+    const report = ran.engineFailed ? unconfined : failed;
+    return noted(report(`Replay did not finish: ${ran.failure}, and it is not confirmed that the container started`));
   }
 
   let unjudged = 0;

@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import type { ViperPosition } from '../evidence/receipt.ts';
 import type { Expression, FunctionIr, Statement, ValueType, Variable } from '../lower/ir.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
+import { inTemporaries, throws } from '../lower/temporaries.ts';
 import { numberBits } from '../values.ts';
 import { listObligations, type Listed, type Site } from './obligations.ts';
 
@@ -25,7 +26,7 @@ const HELPERS = new Map([...semantics.matchAll(/^function (\w+)\([^]*?^}\n/gm)].
 const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
 /** The name in the program, under which Silicon also lists the value in a counterexample. */
 export const viperName = ({ kind, index, name }: Variable) =>
-  kind === 'result' ? 'r_result' : `${kind === 'copy' ? 'c' : 'v'}${index}_${plain(name)}`;
+  kind === 'result' ? 'r_result' : kind === 'temporary' ? `t${index}` : `${kind === 'copy' ? 'c' : 'v'}${index}_${plain(name)}`;
 const TYPE_NAMES: Record<ValueType, string> = { bigint: 'Int', boolean: 'Bool', number: 'JSNumber' };
 
 /** The argument of js_bits64. `int2bv` would silently drop the higher bits of a greater integer. */
@@ -111,8 +112,7 @@ class Writer {
         }
       }
     }
-    // Dividing numbers never throws.
-    if (e.kind === 'binary' && (e.operator === '/' || e.operator === '%') && e.type === 'bigint') {
+    if (throws(e)) {
       const clause = clauseId === undefined ? {} : { clauseId };
       const kind = clauseId === undefined ? 'source_division' : 'contract_division';
       this.mark({ kind, ...clause, sourceSpan: e.span }, leftmost, e);
@@ -205,8 +205,9 @@ export function emitProgram(fn: FunctionIr): Program & { obligations: Listed[] }
     out.mark({ kind: 'postcondition', clauseId: clause.id, sourceSpan: clause.span }, start, clause.expression);
   }
   out.write('\n{\n');
-  for (const local of fn.locals) out.write(`  var ${out.declaration(local)}\n`);
-  out.statements(fn.body, '  ');
+  const { temporaries, body } = inTemporaries(fn.body);
+  for (const local of [...fn.locals, ...temporaries]) out.write(`  var ${out.declaration(local)}\n`);
+  out.statements(body, '  ');
   out.write('  label l_end\n}\n');
 
   const { text, members, offset } = out.program(`m_${plain(fn.name)}`);

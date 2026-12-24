@@ -42,7 +42,9 @@ function prepare() {
 
 async function checkEnvironment(): Promise<void> {
   const { host } = prepare();
-  const { report, exitCode } = await checkEnv({ lockPath: LOCK_PATH, host, probeReplay });
+  const { report, exitCode } = await checkEnv({
+    lockPath: LOCK_PATH, host, probeReplay: (engine, image, found) => probeReplay(engine, image, undefined, undefined, found),
+  });
   removeFolder();
   await finish(report, exitCode);
 }

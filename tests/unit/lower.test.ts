@@ -201,7 +201,13 @@ test('abs gives the program shown in the design', LIMIT, async () => {
   ensures (r_result >= 0)
   ensures ((r_result == v0_x) || (r_result == (-v0_x)))
 {
-  r_result := ((v0_x < 0) ? (-v0_x) : v0_x)
+  var t0: Bool
+  var t1: Int
+  var t2: Int
+  t0 := (v0_x < 0)
+  t1 := (-v0_x)
+  t2 := (t0 ? t1 : v0_x)
+  r_result := t2
   goto l_end
   label l_end
 }

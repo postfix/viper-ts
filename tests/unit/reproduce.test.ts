@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -44,8 +44,8 @@ function standIn(decide: (program: string) => { outcome?: Outcome; errors?: Runn
 }
 
 // A project, stand-in tools with a lock file that pins them, and a host configuration.
-function setup(files: Record<string, string>, targets: object[]) {
-  const dir = mkdtempSync(join(root, "p-"));
+function setup(files: Record<string, string>, targets: object[], parent = root) {
+  const dir = mkdtempSync(join(parent, "p-"));
   const at = (path: string) => join(dir, path);
   const write = (path: string, content: string) => {
     mkdirSync(dirname(at(path)), { recursive: true });
@@ -495,9 +495,9 @@ test("a recorded proof that succeeded, or no possible input, and a new violation
 test("the result: a difference of this computer alone is undecided", () => {
   const of = (...items: Difference["item"][]) => resultOf(items.map((name) => item(0, name)));
   assert.deepEqual(of(), { result: "match", exitCode: 0 });
-  for (const name of ["toolchain", "replay", "resource_limit"] as const) assert.deepEqual(of(name), { result: "undecided", exitCode: 2 });
+  for (const name of ["toolchain", "replay", "resource_limit"] as const) assert.deepEqual(of(name), { result: "undecided", exitCode: 3 });
   for (const name of ["bundle", "program", "obligations", "status", "reasonCode", "receipt"] as const) {
-    assert.deepEqual(of("replay", name), { result: "mismatch", exitCode: 1 });
+    assert.deepEqual(of("replay", name), { result: "mismatch", exitCode: 3 });
   }
 });
 
@@ -618,7 +618,8 @@ test("a links.json that names a path twice is refused", { timeout: 600_000 }, as
     Object.assign(receipt.artifacts.find((entry: { relativePath: string }) => entry.relativePath === "links.json"),
       { sha256: h(text), sizeBytes: Buffer.byteLength(text) });
     writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
-    assert.deepEqual((await reproduce(repeat)).output, { result: "mismatch", differences: [{ target: null, item: "bundle" }] }, text);
+    const output = { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }] };
+    assert.deepEqual(await reproduce(repeat), { output, exitCode: 3 }, text);
   }
 });
 
@@ -733,7 +734,7 @@ test("a linked folder repeats, and without the pair of a file inside it there is
     links.unreadFolders = [kept[0].target.replace(/\/y$/, "")];
   });
   rmSync(join(out, "source", JSON.parse(readFileSync(join(out, "receipt.json"), "utf8")).inputs.projectPath, "x"), { recursive: true });
-  assert.equal((await reproduce(repeat)).exitCode, 1);
+  assert.equal((await reproduce(repeat)).exitCode, 3);
 });
 
 test("a bundle whose scope was edited is not a match", { timeout: 600_000 }, async () => {
@@ -757,7 +758,18 @@ async function proved(project: Record<string, string> = {}, runner = standIn()) 
   const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
   return { ...made, out, repeat };
 }
-const BUNDLE = { result: "mismatch", differences: [{ target: null, item: "bundle" }] };
+const BUNDLE = {
+  status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }],
+};
+
+test("a bundle whose file was changed is a tool error for corrupt evidence, with exit code 3", { timeout: 600_000 }, async () => {
+  const { out, repeat } = await proved();
+  writeFileSync(join(out, "contracts.json"), "{}");
+  const { output, exitCode } = await reproduce(repeat);
+  assert.deepEqual(output, BUNDLE);
+  assert.equal(exitCode, 3);
+  assert.equal(loadSchema("command-output")(output), null);
+});
 
 test("a file that the compiler reads and the bundle only names gives a bundle difference", { timeout: 600_000 }, async () => {
   const { out, repeat } = await proved({ "src/abs.ts": `import "./dep.ts";\n${FOUND}`, "src/dep.ts": "export {};\n" });
@@ -915,10 +927,13 @@ function resave(out: string, path: string, text: string): void {
   writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
 }
 
-// Not JSON, and the two fields that are compared without the others that the schema requires.
+// A key written twice: a reader sees the first value, and JSON.parse takes the last.
+const twice = (saved: string, first: string) => saved.replace("{", `{${first},`);
+
+// Not JSON, the two fields that are compared without the others that the schema requires, and a second `outcome`.
 const wrongForms = (saved: string) => {
   const { outcome, checkedMembers } = JSON.parse(saved);
-  return ["{", JSON.stringify({ outcome, checkedMembers })];
+  return ["{", JSON.stringify({ outcome, checkedMembers }), twice(saved, '"outcome":"verification_failure"')];
 };
 
 test("a saved runner result with a wrong form is a bundle difference", { timeout: 600_000 }, async () => {
@@ -929,6 +944,13 @@ test("a saved runner result with a wrong form is a bundle difference", { timeout
     resave(out, path, text);
     assert.deepEqual((await reproduce(repeat)).output, BUNDLE, text);
   }
+});
+
+test("a toolchain.json that writes a key twice is a bundle difference", { timeout: 600_000 }, async () => {
+  const { out, repeat } = await proved();
+  const saved = readFileSync(join(out, "toolchain.json"), "utf8");
+  resave(out, "toolchain.json", twice(saved, '"schemaVersion":"certified by X"'));
+  assert.deepEqual((await reproduce(repeat)).output, BUNDLE);
 });
 
 test("a saved precondition result with a wrong form is a bundle difference", { timeout: 600_000 }, async () => {
@@ -1006,8 +1028,12 @@ test("a complete JSON value with a wrong form is a bundle difference also for a 
     const repeat: ReproduceOptions = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner };
     assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
     const path = `targets/0/${name}`;
-    resave(out, path, wrongForms(readFileSync(join(out, path), "utf8"))[1]!);
-    assert.deepEqual((await reproduce(repeat)).output, BUNDLE, name);
+    // The complete JSON values, each in place of what verify saved.
+    const saved = readFileSync(join(out, path), "utf8");
+    for (const text of wrongForms(saved).slice(1)) {
+      resave(out, path, text);
+      assert.deepEqual((await reproduce(repeat)).output, BUNDLE, `${name} ${text}`);
+    }
   }
 });
 
@@ -1080,4 +1106,159 @@ test("a forged or removed execution identity of a replay that did not finish is 
       }
     }
   }
+});
+
+test("a project that names its own folders by absolute paths repeats, also once it is gone", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
+  writeFileSync(at("app/tsconfig.json"), JSON.stringify({
+    compilerOptions: { rootDir: at("app/src"), outDir: at("app/out") }, include: [at("app/src")],
+  }));
+  const { output } = await verify(options);
+  assert.equal(output.status, "PROVED", JSON.stringify(output));
+  rmSync(at("app"), { recursive: true });
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+});
+
+// During a repeat no project is on disk, so a folder of the reproducer with the sender's project path says
+// nothing about where a tool may be.
+test("tools below a folder of the same name as the sender's project do not stop the repeat", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [contract("abs", ["result === x"])]);
+  await verify(options);
+  rmSync(at("app"), { recursive: true });
+  mkdirSync(at("app/tools"), { recursive: true });
+  renameSync(at("jdk"), at("app/tools/jdk"));
+  renameSync(at("runner.jar"), at("app/tools/runner.jar"));
+  renameSync(at("z3"), at("app/tools/z3"));
+  const host = { schemaVersion: 1, javaPath: at("app/tools/jdk/bin/java"), runnerJarPath: at("app/tools/runner.jar"), z3Path: at("app/tools/z3") };
+  writeFileSync(at("config.json"), JSON.stringify(host));
+  const { lockPath, workDir, configPath, out } = options;
+  const repeat: ReproduceOptions = { bundle: out, lockPath, host: {}, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  assert.deepEqual(await reproduce(repeat), { output: { result: "match", differences: [] }, exitCode: 0 });
+});
+
+test("a contract that names a link leading outside the project repeats", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": '{"files":["src/abs.ts"]}', "src/abs.ts": FOUND },
+    [{ ...contract("abs", ["result === x"]), file: "src/linked.ts" }]);
+  writeFileSync(at("outside.ts"), FOUND);
+  symlinkSync(at("outside.ts"), at("app/src/linked.ts"));
+  const { output } = await verify(options);
+  assert.equal(output.reasonCode, "PATH_NOT_ALLOWED", JSON.stringify(output));
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+});
+
+test("a file of a root that the host approved is read, recorded and repeated", { timeout: 600_000 }, async () => {
+  const source = 'import type { N } from "../../deps/shared/types";\nexport function abs(x: N): N {\n  return x;\n}\n';
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": source }, [contract("abs", ["result === x"])]);
+  mkdirSync(at("deps/shared"), { recursive: true });
+  writeFileSync(at("deps/shared/types.ts"), "export type N = bigint;\n");
+  const config = JSON.parse(readFileSync(options.configPath!, "utf8"));
+  const approve = (externalRoots: string[]) => writeFileSync(options.configPath!, JSON.stringify({ ...config, externalRoots }));
+
+  // Without the approval the project cannot be read.
+  const refused = await verify(options);
+  assert.equal(refused.output.reasonCode, "TYPE_ERROR", JSON.stringify(refused.output));
+
+  approve([at("deps/shared")]);
+  const out = at("out/approved");
+  const { output } = await verify({ ...options, out });
+  assert.equal(output.status, "PROVED", JSON.stringify(output));
+  assert.deepEqual((await readBundle(out)).receipt.inputs.externalRoots, ["../deps/shared"]);
+  // The repeat takes the roots from the bundle and reads nothing of them from the disk.
+  approve([]);
+  rmSync(at("deps"), { recursive: true });
+  const { lockPath, host, workDir, configPath } = options;
+  const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+});
+
+test("an approved root that is missing, is not a folder or passes through the project is refused", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
+  mkdirSync(at("shared"));
+  writeFileSync(at("file"), "");
+  symlinkSync(at("shared"), at("app/link"));
+  const config = JSON.parse(readFileSync(options.configPath!, "utf8"));
+  for (const [i, root] of [at("none"), at("file"), at("app/link"), at("app/src"), "/"].entries()) {
+    writeFileSync(options.configPath!, JSON.stringify({ ...config, externalRoots: [root] }));
+    const { output } = await verify({ ...options, out: at(`out/${i}`) });
+    assert.equal(output.reasonCode, "INVALID_HOST_CONFIG", `${root} ${JSON.stringify(output)}`);
+  }
+});
+
+// Each project depends on its place on disk in a way that a search of the saved bytes for its path does not
+// show. The project is made in /var/tmp, where no folder above it has a package.json, so that without more
+// source/ stands for the project folder. With a root that the host approved below the temporary folder, in
+// another top folder, it stands for "/".
+const BY_PLACE: [name: string, disjoint: boolean, tsconfig: (dir: string, shared: string) => string][] = [
+  ["paths that name an approved root by its absolute path", true,
+    (_, shared) => JSON.stringify({ compilerOptions: { paths: { shared: [`${shared}/types.ts`] } }, include: ["src"] })],
+  ...[false, true].flatMap((disjoint): typeof BY_PLACE => [
+    [`an include with escaped slashes${disjoint ? ", base /" : ""}`, disjoint,
+      (dir) => `{"include":[${JSON.stringify(join(dir, "app/src")).replaceAll("/", "\\/")}]}`],
+    [`an include that climbs out of the project and back${disjoint ? ", base /" : ""}`, disjoint,
+      () => '{"include":["../app/src"]}'],
+  ]),
+];
+
+for (const [name, disjoint, tsconfig] of BY_PLACE) {
+  test(`a project with ${name} repeats`, { timeout: 600_000 }, async (t) => {
+    const parent = realpathSync(mkdtempSync("/var/tmp/viper-ts-place-"));
+    const shared = mkdtempSync(join(root, "shared-"));
+    t.after(() => [parent, shared].forEach((folder) => rmSync(folder, { recursive: true, force: true })));
+    writeFileSync(join(shared, "types.ts"), "export type N = bigint;\n");
+    const source = disjoint
+      ? `import type { N } from "${name.startsWith("paths") ? "shared" : join(shared, "types")}";\nexport function abs(x: N): N {\n  return x;\n}\n`
+      : FOUND;
+    const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": source }, [contract("abs", ["result === x"])], parent);
+    writeFileSync(at("app/tsconfig.json"), tsconfig(at("."), shared));
+    const config = JSON.parse(readFileSync(options.configPath!, "utf8"));
+    if (disjoint) writeFileSync(options.configPath!, JSON.stringify({ ...config, externalRoots: [shared] }));
+    const { output } = await verify(options);
+    assert.equal(output.status, "PROVED", JSON.stringify(output));
+    // The repeat reads the project from the bundle only.
+    rmSync(at("app"), { recursive: true });
+    rmSync(shared, { recursive: true });
+    writeFileSync(options.configPath!, JSON.stringify(config));
+    const { lockPath, host, workDir, configPath, out } = options;
+    const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+    assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+    assert.equal((await readBundle(out)).links!.absoluteBase, disjoint ? "/" : at("app"));
+  });
+}
+
+test("a path that links.json says leads outside, and that no run asks about, is a difference", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
+  const { output } = await verify(options);
+  assert.equal(output.status, "PROVED", JSON.stringify(output));
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  // Rewritten without a change, it still matches.
+  rewrite(out, () => {});
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+  rewrite(out, (receipt, links) => (links.outside = [join(receipt.inputs.projectPath, "src/never-there.ts")]));
+  assert.deepEqual((await reproduce(repeat)).output, { result: "mismatch", differences: [{ target: null, item: "receipt" }] });
+  // Without the folder that source/ stands for there is nothing to answer from.
+  rewrite(out, (_, links) => {
+    delete links.outside;
+    delete links.absoluteBase;
+  });
+  assert.deepEqual((await reproduce(repeat)).output,
+    { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }] });
+});
+
+// The folder that source/ stands for is recorded for every project, so each folder name must be held.
+test("a project below a folder with a line feed in its name repeats", { timeout: 600_000 }, async (t) => {
+  // In /var/tmp, where no folder above has a package.json, so that the line feed is above the recorded folder.
+  const parent = realpathSync(mkdtempSync("/var/tmp/viper-ts-line\nfeed-"));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])], parent);
+  const { output } = await verify(options);
+  assert.equal(output.status, "PROVED", JSON.stringify(output));
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
 });

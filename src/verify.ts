@@ -197,7 +197,10 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
   gathered.toolchain = toolchainUsed({ semanticsDigest });
   const lock = loadLockFile(options.lockPath);
   gathered.toolchain = toolchainUsed({ lock, semanticsDigest });
-  const config = loadHostConfig(options.configPath ?? hostConfigPath(options.host), projectRootOf(options.projectFile));
+  // A repeat has no project on disk: what this computer has at the sender's project path says nothing about where
+  // a tool may be, and the approved roots are those of the receipt. So the checks against a project are of verify only.
+  const projectRoot = options.saved ? undefined : projectRootOf(options.projectFile);
+  const config = loadHostConfig(options.configPath ?? hostConfigPath(options.host), projectRoot);
   const found = await checkTools(lock, config);
   gathered.toolchain = toolchainUsed({ lock, tools: found, semanticsDigest });
   requireTools(found);
@@ -209,18 +212,22 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
   return { lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [] };
 }
 
-export type Container = () => Promise<{ run: (request: ReplayRequest) => Promise<ReplayResult> } | { reason: ReplayReason }>;
+export type Container = () => Promise<
+  { run: (request: ReplayRequest) => Promise<ReplayResult> } | { reason: ReplayReason; detail?: string }
+>;
 
 // Looks at the image and tries it only when the first replay needs it.
 function containerFor(answer: Awaited<ReturnType<typeof checkContainerEngine>>, image: string): Container {
   let probed: Promise<ReplayReason | undefined> | undefined;
+  let detail: string | undefined;
   return async () => {
     if ("reason" in answer) return answer;
     const { engine } = answer;
     // Replay never decides whether proofs can run.
-    probed ??= probeReplay(engine, image).catch((): ReplayReason => "test_run_failed");
+    probed ??= probeReplay(engine, image, undefined, undefined, (what) => (detail = what))
+      .catch((): ReplayReason => "test_run_failed");
     const reason = await probed;
-    return reason === undefined ? { run: (request) => replayInContainer(engine, image, request) } : { reason };
+    return reason === undefined ? { run: (request) => replayInContainer(engine, image, request) } : { reason, detail };
   };
 }
 

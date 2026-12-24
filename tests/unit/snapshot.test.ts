@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
 import { createServer } from 'node:net';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { Ajv } from 'ajv';
 import { API } from 'typescript/async';
@@ -129,6 +129,23 @@ test('follows a link that stays inside and records the real path answer', (t) =>
   assert.equal(p.fs.realpath(p.at('app/packages/dep')), p.at('app/packages/dep'));
   assert.equal(p.fs.realpath(p.at('app/none')), p.at('app/none'));
   assert.deepEqual(p.snapshot.contents().links, [{ path: 'node_modules/dep', target: 'packages/dep' }]);
+});
+
+test('lists an approved root that holds the project, also with a root inside it approved', (t) => {
+  const p = project(t, { 'app/a.ts': '', 'deps/x.d.ts': '', 'deps/inner/y.d.ts': '' });
+  // The roots of each case, and the folder that is listed.
+  const cases: [string[], string, string[]][] = [
+    [[p.dir], p.dir, ['app', 'deps']],
+    [[p.at('deps'), p.at('deps/inner')], p.at('deps'), ['inner']],
+    [[p.at('deps/inner'), p.at('deps')], p.at('deps'), ['inner']],
+  ];
+  for (const [roots, listed, folders] of cases) {
+    const snapshot = new SourceSnapshot(p.at('app'), LIB, undefined, roots);
+    const list = snapshot.callbacks.getAccessibleEntries as unknown as (path: string) => { directories: string[] };
+    assert.deepEqual(list(listed).directories, folders, roots.join());
+    assert.deepEqual(snapshot.refusedPaths(), [], roots.join());
+    assert.ok(snapshot.externalRoots().includes(relative(p.at('app'), listed)), roots.join());
+  }
 });
 
 test('paths are relative to the lowest folder that holds all files read', (t) => {
@@ -815,7 +832,8 @@ test('a saved bundle answers every question as the disk did, with the project de
   }
   assert.deepEqual(asked.missingReads(), []);
   asked.verifyUnchanged();
-  assert.deepEqual(asked.contents(), saved);
+  // It names the folder that stands for source/ here.
+  assert.deepEqual(asked.contents(), { ...saved, absoluteBase: base });
 
   // And the compiler itself, on a fresh snapshot of the same bundle.
   const fresh = new SourceSnapshot(root, LIB, saved);
@@ -823,7 +841,7 @@ test('a saved bundle answers every question as the disk did, with the project de
   assert.deepEqual(again, moved(result));
   assert.deepEqual(fresh.missingReads(), []);
   // The compiler reads files side by side, in an order that differs from run to run.
-  assert.deepEqual(fresh.contents(), saved);
+  assert.deepEqual(fresh.contents(), { ...saved, absoluteBase: base });
 });
 
 test('shows every read of contents that the bundle does not have', (t) => {

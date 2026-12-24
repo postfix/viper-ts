@@ -1,6 +1,6 @@
 // Repeats the run of a bundle and compares the two (design "`reproduce`"). A bundle can come from another
 // person: nothing in it chooses a program or an option, and nothing is written but into the temporary folder.
-import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setImmediate as turn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,7 @@ import { isTooLarge } from "./evidence/witness.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import type { Backend, Diagnostic, ReasonCode, TargetResult, Toolchain, Value } from "./evidence/receipt.ts";
 import { statusOf } from "./decision.ts";
-import { loadSchema, parseProjectJson } from "./json.ts";
+import { loadSchema, parseProjectJson, type ParseOptions } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
 import { removeFolderOrName } from "./terminal.ts";
 import {
@@ -32,20 +32,33 @@ type Item = Difference["item"];
 // Differences that come from this computer alone.
 const LOCAL: Item[] = ["toolchain", "replay", "resource_limit"];
 
-export function resultOf(found: Difference[]): { result: "match" | "mismatch" | "undecided"; exitCode: 0 | 1 | 2 } {
-  if (found.some(({ item }) => !LOCAL.includes(item))) return { result: "mismatch", exitCode: 1 };
-  return found.length > 0 ? { result: "undecided", exitCode: 2 } : { result: "match", exitCode: 0 };
+// Only a match confirms the evidence, so every other result has the exit code of an evidence error (§9 of the
+// spec).
+export function resultOf(found: Difference[]): { result: "match" | "mismatch" | "undecided"; exitCode: 0 | 3 } {
+  if (found.some(({ item }) => !LOCAL.includes(item))) return { result: "mismatch", exitCode: 3 };
+  return found.length > 0 ? { result: "undecided", exitCode: 3 } : { result: "match", exitCode: 0 };
 }
 
 const checkReplay = loadSchema("replay");
 const checkResult = loadSchema("runner-result");
 
-// undefined also for text that is not JSON, or that the schema refuses.
-function read<T>(bytes: Buffer | undefined, check: (value: unknown) => string | null = () => null): T | undefined {
+// undefined also for text that is not JSON. For a file that readStrict has accepted before, or whose form does
+// not matter.
+function read<T>(bytes: Buffer | undefined): T | undefined {
   if (bytes === undefined) return undefined;
   try {
-    const value: unknown = JSON.parse(bytes.toString());
-    return check(value) === null ? (value as T) : undefined;
+    return JSON.parse(bytes.toString()) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+// Read as strictly as the receipt: a key written twice would hide text that nobody checks (R-SEC-01). undefined
+// also for text that is not JSON, or that `validate` refuses.
+async function readStrict<T>(bytes: Buffer | undefined, validate: ParseOptions["validate"] = () => null): Promise<T | undefined> {
+  if (bytes === undefined) return undefined;
+  try {
+    return await parseProjectJson<T>(bytes, { maxBytes: MAX_FILE_BYTES, validate });
   } catch {
     return undefined;
   }
@@ -55,15 +68,19 @@ function read<T>(bytes: Buffer | undefined, check: (value: unknown) => string | 
 // crashed can leave a cut-off file, which is not JSON and which verify saves as it is. Its target then proves
 // nothing. A complete JSON value in another form is never accepted.
 const UNUSABLE = ["timeout", "out_of_memory", "internal_error"];
-const malformed = ({ receipt, files }: Bundle) => receipt.targets.some(({ backend, nonVacuity }, index) => {
-  const wrong = (name: string, unusable: boolean) => {
-    const bytes = files.get(`targets/${index}/${name}`);
-    return bytes !== undefined && read(bytes, checkResult) === undefined && !(unusable && read(bytes) === undefined);
-  };
-  // A precondition program that gave no result leaves no known input.
-  return wrong("runner-result.json", UNUSABLE.includes(backend?.decision ?? "")) ||
-    wrong("precondition-result.json", nonVacuity?.status === "unknown");
-});
+async function malformed({ receipt, files }: Bundle): Promise<boolean> {
+  for (const [index, { backend, nonVacuity }] of receipt.targets.entries()) {
+    const wrong = async (name: string, unusable: boolean) => {
+      const bytes = files.get(`targets/${index}/${name}`);
+      if (bytes === undefined || (await readStrict(bytes, checkResult)) !== undefined) return false;
+      return !(unusable && read(bytes) === undefined);
+    };
+    // A precondition program that gave no result leaves no known input.
+    if (await wrong("runner-result.json", UNUSABLE.includes(backend?.decision ?? ""))) return true;
+    if (await wrong("precondition-result.json", nonVacuity?.status === "unknown")) return true;
+  }
+  return false;
+}
 
 const same = (a: Buffer | undefined, b: Buffer | undefined) => (a === undefined ? b === undefined : b !== undefined && a.equals(b));
 const spans = (diagnostics: Diagnostic[]) => diagnostics.map(({ span }) => span);
@@ -106,15 +123,7 @@ const sameResult = (a: Buffer, b: Buffer) => {
 
 interface ReplayFile { executionIdentity: unknown; runs: { input: unknown; noResult?: true }[] }
 
-// Read as strictly as the receipt: a key written twice would hide text that nobody checks.
-const readReplay = async (bytes: Buffer | undefined): Promise<ReplayFile | undefined> => {
-  if (bytes === undefined) return undefined;
-  try {
-    return await parseProjectJson<ReplayFile>(bytes, { maxBytes: MAX_FILE_BYTES, validate: checkReplay });
-  } catch {
-    return undefined;
-  }
-};
+const readReplay = (bytes: Buffer | undefined) => readStrict<ReplayFile>(bytes, checkReplay);
 
 // The inputs can differ by Silicon's suggestions. An input that both runs have did the same in both, unless one
 // run stopped before its result.
@@ -221,7 +230,7 @@ export async function differences(recorded: Bundle, repeated: Bundle): Promise<D
   const [a, b] = [recorded.receipt, repeated.receipt];
 
   // toolchain.json is the receipt's toolchain once more.
-  if (!isDeepStrictEqual(read(recorded.files.get("toolchain.json")), { schemaVersion: 2, ...a.toolchain })) run.add("bundle");
+  if (!isDeepStrictEqual(await readStrict(recorded.files.get("toolchain.json")), { schemaVersion: 2, ...a.toolchain })) run.add("bundle");
 
   const sources = recorded.source.size === repeated.source.size &&
     [...recorded.source].every(([path, bytes]) => repeated.source.get(path)?.equals(bytes));
@@ -260,15 +269,21 @@ export interface ReproduceOptions {
 
 export type ReproduceOutput =
   | { result: "match" | "mismatch" | "undecided"; differences: Difference[] }
+  // The bundle cannot be read, or its own files contradict each other (§8 of the spec: corrupt evidence). Only
+  // reproduce has this reason: no receipt is made for it.
+  | { status: "TOOL_ERROR"; reasonCode: "CORRUPT_EVIDENCE"; result: "mismatch"; differences: Difference[] }
   // It was not repeated: a tool failed, or this computer or the bundle cannot be handled.
   | { status: "TOOL_ERROR" | "UNSUPPORTED"; reasonCode: ReasonCode }
   // Only reproduce has this reason: no receipt is made for it.
   | { status: "UNSUPPORTED"; reasonCode: "UNSUPPORTED_RECEIPT_VERSION"; message: string };
 
-interface Reproduced { output: ReproduceOutput; exitCode: 0 | 1 | 2 | 3 }
+interface Reproduced { output: ReproduceOutput; exitCode: 0 | 2 | 3 }
 
 function ended(found: Difference[]): Reproduced {
   const { result, exitCode } = resultOf(found);
+  if (found.some(({ item }) => item === "bundle")) {
+    return { output: { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: found }, exitCode: 3 };
+  }
   return { output: { result, differences: found }, exitCode };
 }
 const only = (item: Item) => ended([{ target: null, item }]);
@@ -332,10 +347,16 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   const { projectPath, projectFile } = receipt.inputs;
   const contracts = files.get("contracts.json");
   // Without a proof, or without what one needs, there is nothing to repeat.
-  if (receipt.scope === "run" || !links || !contracts || projectPath === undefined || projectFile === undefined) return only("bundle");
+  // A run that ended before any proof left sound evidence with nothing to repeat.
+  const nothing: Reproduced = { output: { result: "mismatch", differences: [{ target: null, item: "bundle" }] }, exitCode: 3 };
+  if (receipt.scope === "run") return nothing;
+  if (!links || !contracts || projectPath === undefined || projectFile === undefined) return only("bundle");
   const twice = (paths: string[]) => new Set(paths).size !== paths.length;
   if (twice(links.links.map(({ path }) => path)) || twice([...links.unreadFiles, ...links.unreadFolders])) return only("bundle");
-  if (malformed(recorded)) return only("bundle");
+  if (await malformed(recorded)) return only("bundle");
+  // Only in the form that verify writes, so that source/ stands for one folder.
+  const { absoluteBase } = links;
+  if (absoluteBase === undefined || resolve(absoluteBase) !== absoluteBase) return only("bundle");
   const { containerEngine: _, ...then } = receipt.toolchain;
   if (!isDeepStrictEqual(then, installed)) return only("toolchain");
 
@@ -348,15 +369,8 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       await writeFile(path, bytes);
       return path;
     };
-    // The compiler answers from the bundle. Only the folder that it starts in exists.
-    const root = join(work, "source", projectPath);
-    try {
-      await mkdir(root, { recursive: true });
-    } catch (error) {
-      // The recorded projectPath is too long behind the temporary folder.
-      if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG") return only("bundle");
-      throw error;
-    }
+    // The compiler answers from the bundle, as at the folders where the project was. Nothing has to exist there.
+    const root = resolve(absoluteBase, projectPath);
     const witnesses = files.get("witnesses.json");
     const missed: string[] = [];
     const out = join(work, "run");
@@ -381,6 +395,9 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
         links: links.links,
         unreadFiles: links.unreadFiles,
         unreadFolders: links.unreadFolders,
+        ...(links.outside && { outside: links.outside }),
+        ...(receipt.inputs.externalRoots && { externalRoots: receipt.inputs.externalRoots }),
+        absoluteBase,
         missed: (paths) => missed.push(...paths),
       },
       recorded: receipt.targets.map((target, index) => recordedOf(target, index, recorded)),

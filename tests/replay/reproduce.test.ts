@@ -93,13 +93,14 @@ async function repeats(s: ReturnType<typeof setup>, expected: object, options: P
   const { output, exitCode } = await reproduce({ ...s.repeated, ...options });
   assert.deepEqual(output, expected);
   const result = "result" in output ? output.result : "failure";
-  assert.equal(exitCode, { match: 0, mismatch: 1, undecided: 2, failure: 3 }[result]);
+  assert.equal(exitCode, result === "match" ? 0 : 3);
   assert.deepEqual(state(s.dir), before);
   assert.deepEqual(readdirSync(s.at("work")), []);
 }
 
 const mismatch = (item: string, target: number | null = null) => ({ result: "mismatch", differences: [{ target, item }] });
 const undecided = (item: string, target: number | null = null) => ({ result: "undecided", differences: [{ target, item }] });
+const corrupt = { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", ...mismatch("bundle") };
 
 // Changes the bundle as someone would who also corrects the hashes that the receipt lists, and what
 // follows from other fields of it: the assumptions, the witness digests and the reasons under `absent`.
@@ -129,12 +130,12 @@ test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t)
   const source = `source/${saved}.saved`;
   const evil = script(s.dir, "evil", `require("node:fs").writeFileSync(${JSON.stringify(s.at("started"))}, "")`);
   const cases: [string, (folder: string) => void, object][] = [
-    ["a changed source file", (folder) => writeFileSync(join(folder, source), ABS.replace("-x", "x")), mismatch("bundle")],
-    ["a changed .vpr file", (folder) => writeFileSync(join(folder, "targets/0/program.vpr"), "method m()"), mismatch("bundle")],
+    ["a changed source file", (folder) => writeFileSync(join(folder, source), ABS.replace("-x", "x")), corrupt],
+    ["a changed .vpr file", (folder) => writeFileSync(join(folder, "targets/0/program.vpr"), "method m()"), corrupt],
     ["a changed .vpr file and hash", (folder) => edit(folder, undefined, { "targets/0/program.vpr": "method m()" }), mismatch("program", 0)],
-    ["an edited run status", (folder) => edit(folder, (r) => Object.assign(r, { status: "NOT_PROVED", reasonCode: "OBLIGATION_REJECTED" })), mismatch("bundle")],
+    ["an edited run status", (folder) => edit(folder, (r) => Object.assign(r, { status: "NOT_PROVED", reasonCode: "OBLIGATION_REJECTED" })), corrupt],
     // A claim has the clauses of contracts.json.
-    ["an edited precondition", (folder) => edit(folder, (r) => r.targets[0].claim.preconditions[0].text = "x > 0n"), mismatch("bundle")],
+    ["an edited precondition", (folder) => edit(folder, (r) => r.targets[0].claim.preconditions[0].text = "x > 0n"), corrupt],
     ["a witness that breaks the precondition", (folder) => edit(folder, (r) => { r.targets[0].nonVacuity.witness[0].value = "-1"; }), mismatch("receipt", 0)],
     // The design counts every input that satisfies the preconditions as the known input.
     ["a witness that satisfies the precondition too", (folder) => edit(folder, (r) => { r.targets[0].nonVacuity.witness[0].value = "41"; }),
@@ -146,19 +147,19 @@ test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t)
     ["a witness too long to read", (folder) => edit(folder, (r) => { r.targets[0].nonVacuity.witness[0].value = "1".repeat(400_000); }), mismatch("receipt", 0)],
     ["a changed tool hash", (folder) => edit(folder, (r) => { r.toolchain.z3.sha256 = "0".repeat(64); }), undecided("toolchain")],
     ["another replay image", (folder) => edit(folder, (r) => { r.toolchain.replayImage = `docker.io/library/node@sha256:${"0".repeat(64)}`; }), undecided("toolchain")],
-    ["a path that leaves the bundle", (folder) => edit(folder, (r) => { r.artifacts[0].relativePath = "../escape"; }), mismatch("bundle")],
-    ["a project folder outside source/", (folder) => edit(folder, (r) => { r.inputs.projectPath = "../escape"; }), mismatch("bundle")],
-    ["a project file outside the project", (folder) => edit(folder, (r) => { r.inputs.projectFile = "../x.json"; }), mismatch("bundle")],
+    ["a path that leaves the bundle", (folder) => edit(folder, (r) => { r.artifacts[0].relativePath = "../escape"; }), corrupt],
+    ["a project folder outside source/", (folder) => edit(folder, (r) => { r.inputs.projectPath = "../escape"; }), corrupt],
+    ["a project file outside the project", (folder) => edit(folder, (r) => { r.inputs.projectFile = "../x.json"; }), corrupt],
     ["a removed saved source", (folder) => edit(folder, (r) => {
       r.artifacts = r.artifacts.filter((a: { relativePath: string }) => a.relativePath !== source);
       rmSync(join(folder, source));
-    }), mismatch("bundle")],
+    }), corrupt],
     ["a link in place of a saved file", (folder) => {
       rmSync(join(folder, source));
       symlinkSync(join(pristine, source), join(folder, source));
-    }, mismatch("bundle")],
+    }, corrupt],
     ["a recorded link that leaves source/", (folder) => edit(folder, undefined,
-      { "links.json": JSON.stringify({ ...JSON.parse(read("links.json")), links: [{ path: "a", target: "../../../etc" }] }) }), mismatch("bundle")],
+      { "links.json": JSON.stringify({ ...JSON.parse(read("links.json")), links: [{ path: "a", target: "../../../etc" }] }) }), corrupt],
     // A program that the bundle names is not started: the paths of a run are not compared either.
     ["a tool path in the receipt", (folder) => edit(folder, (r) => {
       const options: string[] = r.targets[0].backend.options;
