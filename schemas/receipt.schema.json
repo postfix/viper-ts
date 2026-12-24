@@ -64,9 +64,9 @@
         { "type": "object", "properties": { "status": { "const": "VIOLATION" }, "reasonCode": { "enum": ["RUNTIME_ERROR", "POSTCONDITION_VIOLATED"] } } },
         { "type": "object", "properties": { "status": { "const": "NOT_PROVED" }, "reasonCode": { "enum": ["CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED"] } } },
         { "type": "object", "properties": { "status": { "const": "INCONCLUSIVE" }, "reasonCode": { "enum": ["TIMEOUT", "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN"] } } },
-        { "type": "object", "properties": { "status": { "const": "UNSUPPORTED" }, "reasonCode": { "enum": ["UNSUPPORTED_COMPILER_VERSION", "UNSUPPORTED_COMPILER_OPTIONS", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_TYPE", "MISSING_RETURN"] } } },
+        { "type": "object", "properties": { "status": { "const": "UNSUPPORTED" }, "reasonCode": { "enum": ["UNSUPPORTED_PLATFORM", "UNSUPPORTED_COMPILER_VERSION", "UNSUPPORTED_COMPILER_OPTIONS", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_TYPE", "MISSING_RETURN"] } } },
         { "type": "object", "properties": { "status": { "const": "INPUT_ERROR" }, "reasonCode": { "enum": ["INVALID_ARGUMENTS", "INVALID_PROJECT", "INVALID_CONTRACT", "INVALID_WITNESS_FILE", "TARGET_NOT_FOUND", "TYPE_ERROR", "VACUOUS_CONTRACT", "PATH_NOT_ALLOWED", "SOURCE_CHANGED", "INPUT_TOO_LARGE", "OUTPUT_EXISTS"] } } },
-        { "type": "object", "properties": { "status": { "const": "TOOL_ERROR" }, "reasonCode": { "enum": ["INVALID_HOST_CONFIG", "UNSUPPORTED_PLATFORM", "INVALID_LOCK_FILE", "TOOL_MISSING", "TOOL_HASH_MISMATCH", "COMPILER_FAILED", "INTERNAL_ERROR", "RUNNER_FAILED", "RESULT_INCONSISTENT", "EVIDENCE_WRITE_FAILED"] } } }
+        { "type": "object", "properties": { "status": { "const": "TOOL_ERROR" }, "reasonCode": { "enum": ["INVALID_HOST_CONFIG", "INVALID_LOCK_FILE", "TOOL_MISSING", "TOOL_HASH_MISMATCH", "COMPILER_FAILED", "INTERNAL_ERROR", "RUNNER_FAILED", "RESULT_INCONSISTENT", "EVIDENCE_WRITE_FAILED"] } } }
       ]
     },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },

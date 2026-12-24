@@ -145,7 +145,7 @@
       "additionalProperties": false,
       "required": ["status", "reasonCode"],
       "properties": {
-        "status": { "const": "TOOL_ERROR" },
+        "status": { "enum": ["TOOL_ERROR", "UNSUPPORTED"] },
         "reasonCode": { "type": "string", "minLength": 1 }
       }
     },

@@ -830,3 +830,21 @@ test("the home folder is written as ~ also behind a link, and not at all when it
   assert.equal(withoutHome(`${s.at("linked")}/a`, s.at("linked")), "~/a");
   assert.equal(withoutHome("/etc/a", "/"), "/etc/a");
 });
+
+// The process says that it is another computer, for as long as `work` runs.
+async function onAnotherPlatform<T>(work: () => Promise<T>): Promise<T> {
+  const real = Object.getOwnPropertyDescriptor(process, "arch")!;
+  Object.defineProperty(process, "arch", { ...real, value: "arm64" });
+  try {
+    return await work();
+  } finally {
+    Object.defineProperty(process, "arch", real);
+  }
+}
+
+test("an unsupported platform is UNSUPPORTED with exit code 2, and no tool failure", LIMIT, async (t) => {
+  const s = setup(t);
+  const result = await onAnotherPlatform(() => run(s.options));
+  assert.deepEqual([result.exitCode, result.output.status, result.output.reasonCode], [2, "UNSUPPORTED", "UNSUPPORTED_PLATFORM"]);
+  assert.equal(result.receipt!.scope, "run");
+});

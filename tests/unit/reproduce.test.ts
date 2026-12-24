@@ -994,3 +994,16 @@ test("a complete JSON value with a wrong form is a bundle difference also for a 
     assert.deepEqual((await reproduce(repeat)).output, BUNDLE, name);
   }
 });
+
+test("an unsupported platform is UNSUPPORTED with exit code 2, and nothing is compared", { timeout: 600_000 }, async () => {
+  const { repeat } = await proved();
+  const real = Object.getOwnPropertyDescriptor(process, "arch")!;
+  Object.defineProperty(process, "arch", { ...real, value: "arm64" });
+  try {
+    const output = { status: "UNSUPPORTED", reasonCode: "UNSUPPORTED_PLATFORM" };
+    assert.deepEqual(await reproduce(repeat), { output, exitCode: 2 });
+    assert.equal(loadSchema("command-output")(output), null);
+  } finally {
+    Object.defineProperty(process, "arch", real);
+  }
+});

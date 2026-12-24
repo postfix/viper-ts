@@ -10,6 +10,7 @@ import { BundleError, readBundle, type Bundle } from "./evidence/bundle.ts";
 import { isTooLarge } from "./evidence/witness.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import type { Backend, Diagnostic, ReasonCode, TargetResult, Toolchain, Value } from "./evidence/receipt.ts";
+import { statusOf } from "./decision.ts";
 import { loadSchema } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
 import { removeFolderOrName } from "./terminal.ts";
@@ -241,7 +242,8 @@ export interface ReproduceOptions {
 
 export type ReproduceOutput =
   | { result: "match" | "mismatch" | "undecided"; differences: Difference[] }
-  | { status: "TOOL_ERROR"; reasonCode: ReasonCode };
+  // It was not repeated: a tool failed, or this computer or the bundle cannot be handled.
+  | { status: "TOOL_ERROR" | "UNSUPPORTED"; reasonCode: ReasonCode };
 
 interface Reproduced { output: ReproduceOutput; exitCode: 0 | 1 | 2 | 3 }
 
@@ -250,7 +252,9 @@ function ended(found: Difference[]): Reproduced {
   return { output: { result, differences: found }, exitCode };
 }
 const only = (item: Item) => ended([{ target: null, item }]);
-const failure = (reasonCode: ReasonCode): Reproduced => ({ output: { status: "TOOL_ERROR", reasonCode }, exitCode: 3 });
+const failure = (reasonCode: ReasonCode): Reproduced => statusOf(reasonCode) === "UNSUPPORTED"
+  ? { output: { status: "UNSUPPORTED", reasonCode }, exitCode: 2 }
+  : { output: { status: "TOOL_ERROR", reasonCode }, exitCode: 3 };
 
 // What this computer would record, or nothing when a tool is not the one of the lock file. The container
 // program does not affect a proof.

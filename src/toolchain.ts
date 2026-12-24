@@ -431,7 +431,7 @@ async function replayReason(config: HostConfig, image: string, options: CheckEnv
   }
 }
 
-export async function checkEnv(options: CheckEnvOptions): Promise<{ report: CheckEnvReport; exitCode: 0 | 3 }> {
+export async function checkEnv(options: CheckEnvOptions): Promise<{ report: CheckEnvReport; exitCode: 0 | 2 | 3 }> {
   try {
     checkPlatform(options.platform);
     const lock = loadLockFile(options.lockPath);
@@ -450,7 +450,8 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
     };
   } catch (error) {
     const reasonCode = error instanceof ToolError ? error.reasonCode : "INTERNAL_ERROR";
-    return { exitCode: 3, report: { ready: false, reasonCode } };
+    // An unsupported platform is UNSUPPORTED (§8 of the spec) and so no tool failure (§9: exit code 2).
+    return { exitCode: reasonCode === "UNSUPPORTED_PLATFORM" ? 2 : 3, report: { ready: false, reasonCode } };
   }
 }
 

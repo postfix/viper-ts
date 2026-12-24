@@ -385,9 +385,12 @@ test("checkEnv refuses a program that is not the configured engine, without prob
 
 test("checkEnv gives only the reason code when it cannot check the tools", async (t) => {
   const s = environment(t);
+  // §8 of the spec: an unsupported environment is UNSUPPORTED, which is exit code 2 and not a tool failure.
+  for (const platform of ["linux-arm64", "darwin-x64"]) {
+    const report = { ready: false, reasonCode: "UNSUPPORTED_PLATFORM" };
+    assert.deepEqual(await checkEnv(s.options({ platform })), { exitCode: 2, report }, platform);
+  }
   const cases: [Partial<CheckEnvOptions>, string][] = [
-    [{ platform: "linux-arm64" }, "UNSUPPORTED_PLATFORM"],
-    [{ platform: "darwin-x64" }, "UNSUPPORTED_PLATFORM"],
     [{ lockPath: s.write("bad-lock.json", "{}") }, "INVALID_LOCK_FILE"],
     [{ configPath: s.write("bad.json", "{}") }, "INVALID_HOST_CONFIG"],
     [{ host: {} }, "INVALID_HOST_CONFIG"],
