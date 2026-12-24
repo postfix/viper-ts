@@ -9,7 +9,7 @@ import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { BundleError, MAX_FILE_BYTES, readBundle, type Bundle } from "./evidence/bundle.ts";
 import { checkInput, fromFile, type FileInput } from "./evidence/input.ts";
 import type { replayTarget } from "./evidence/replay.ts";
-import { isSearchNote, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
+import { isLeftOutNote, isSearchNote, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
 import { statusOf } from "./decision.ts";
 import { loadSchema, parseProjectJson, stableStringify, type ParseOptions } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
@@ -206,9 +206,13 @@ async function compareTarget(index: number, recorded: Bundle, repeated: Bundle):
 
   differ("obligations", !isDeepStrictEqual(a.obligations, b.obligations) || !same(old("obligations.json"), now("obligations.json")));
 
-  // The text of a replay problem is a diagnostic without a position.
+  // The text of a replay problem is a diagnostic without a position. It is also not compared when both replays did not
+  // finish and one of them for the size of the bundle, which leaves the other one with a diagnostic or without.
+  const unfinished = lacking(a.replay?.status) && lacking(b.replay?.status);
+  const cut = unfinished && [a, b].some(({ diagnostics }) => diagnostics.some(isLeftOutNote));
   const messages = ({ diagnostics }: TargetResult) =>
-    spans(diagnostics.filter((one) => !(known && isSearchNote(one)))).filter((span) => !replay || span !== null);
+    spans(diagnostics.filter((one) => !isLeftOutNote(one) && !(known && isSearchNote(one))))
+      .filter((span) => !(replay || cut) || span !== null);
   differ("receipt", !isDeepStrictEqual(messages(a), messages(b)) || !isDeepStrictEqual(backendOf(a.backend, ranOut), backendOf(b.backend, ranOut)));
 
   differ("receipt", !known && !isDeepStrictEqual(a.nonVacuity, b.nonVacuity));
@@ -217,7 +221,6 @@ async function compareTarget(index: number, recorded: Bundle, repeated: Bundle):
     differ("receipt", !isDeepStrictEqual(bare(a.replay), bare(b.replay)));
     const [first, second] = [old("replay.json"), now("replay.json")];
     // A replay that did not finish can have stopped before it saved anything.
-    const unfinished = lacking(a.replay?.status) && lacking(b.replay?.status);
     differ("receipt", (!unfinished && !bothHave("replay.json")) || (first !== undefined && second !== undefined && !(await sameRuns(first, second))));
   }
 

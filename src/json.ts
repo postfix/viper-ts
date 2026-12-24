@@ -74,10 +74,67 @@ async function refuseDuplicateKeys(text: string): Promise<void> {
   }
 }
 
+// The "{", "[", "," and ":" of a JSON text outside its strings, which stand for its values: what reading it costs
+// grows with them. The ":" among them stand for its keys. The keys are added to `names`, when given, up to one
+// more than `most`.
+export function structureOf(bytes: Uint8Array, names?: Set<string>, most = Infinity): { marks: number; keys: number } {
+  const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let marks = 0;
+  let keys = 0;
+  // Of the last string.
+  let start = 0;
+  let end = 0;
+  for (let i = 0; i < text.length; i++) {
+    const byte = text[i];
+    if (byte === 0x22) {
+      // To the quote that ends the string: one with an even number of backslashes before it.
+      start = i + 1;
+      for (i = text.indexOf(0x22, i + 1); i > 0; i = text.indexOf(0x22, i + 1)) {
+        let before = i - 1;
+        while (text[before] === 0x5c) before--;
+        if ((i - before) % 2 === 1) break;
+      }
+      if (i < 0) break;
+      end = i;
+    } else if (byte === 0x7b || byte === 0x5b || byte === 0x2c) {
+      marks++;
+    } else if (byte === 0x3a) {
+      marks++;
+      keys++;
+      if (names && names.size <= most) names.add(text.toString("latin1", start, end));
+    }
+  }
+  return { marks, keys };
+}
+
+// The keys of all objects of a value. Without recursion, as a text can nest millions of levels.
+async function keysOf(value: unknown): Promise<number> {
+  let count = 0;
+  const todo = [value];
+  while (todo.length > 0) {
+    const next = todo.pop();
+    if (next === null || typeof next !== "object") continue;
+    if (Array.isArray(next)) {
+      for (const one of next) if (typeof one === "object") todo.push(one);
+      continue;
+    }
+    for (const key in next) {
+      // A signal is handled from the event loop, and a long text has millions of keys.
+      if (++count % 100_000 === 0) await turn();
+      const one = (next as Record<string, unknown>)[key];
+      if (typeof one === "object") todo.push(one);
+    }
+  }
+  return count;
+}
+
 export async function parseProjectJson<T>(bytes: Uint8Array, options: ParseOptions): Promise<T> {
   const { text, value } = read(bytes, options.maxBytes);
-  await refuseDuplicateKeys(text);
-  // Between the two parts that take long. JSON.parse and the check run without a turn.
+  await turn();
+  // JSON.parse keeps the last of two equal keys without saying so, and the text then has more keys than the value.
+  // Only then is the text scanned, which takes several times as long as to parse it.
+  if (await keysOf(value) !== structureOf(bytes).keys) await refuseDuplicateKeys(text);
+  // Between the parts that take long. JSON.parse and the check run without a turn.
   await turn();
   return check(value, options.validate);
 }

@@ -700,3 +700,63 @@ test("readBundle compares the effects of a claim with those of contracts.json", 
     await assert.rejects(readBundle(await written(effects)), code("bundle"), JSON.stringify(effects));
   }
 });
+
+// receipt.json can hold long values of up to 100 targets, and so it may be longer than the other files.
+test("a receipt over the limit of the other files is written and read", async () => {
+  const out = join(folder(), "run");
+  const input = contents();
+  input.receipt = explained({ ...input.receipt, diagnostics: [{ message: "x".repeat(65 * MiB), span: null }] });
+  await writeBundle(out, input);
+  assert.equal((await readBundle(out)).receipt.diagnostics[0]!.message.length, 65 * MiB);
+});
+
+// Design "What a run writes and keeps": each "{", "[", "," and ":" outside a string costs memory and time when the
+// file is read, so their number has a limit for the writer and the reader.
+const empties = (marks: number) => `[${"{},".repeat(marks / 2 - 1)}{}]`;
+
+test("a JSON file with too many values is refused before it is parsed, and is not written", { timeout: 120_000 }, async () => {
+  const parent = folder();
+  const input = contents();
+  input.files[0] = { path: "contracts.json", bytes: Buffer.from(empties(17_000_000)) };
+  await assert.rejects(writeBundle(join(parent, "run"), input), /too many values/);
+  assert.deepEqual(listing(parent), []);
+});
+
+test("a forged receipt.json with millions of values is refused by their number", { timeout: 120_000 }, async () => {
+  const out = join(folder(), "run");
+  await writeBundle(out, contents());
+  const receipt = readFileSync(join(out, "receipt.json"), "utf8");
+  writeFileSync(join(out, "receipt.json"), receipt.replace('"diagnostics": []', `"diagnostics": ${empties(9_000_000)}`));
+  await assert.rejects(readBundle(out), /too many values/);
+});
+
+test("forged files of a bundle are refused by the number of their values, also all together", { timeout: 300_000 }, async () => {
+  const out = join(folder(), "run");
+  const input = contents();
+  input.files = NAMES.slice(0, 8).map((path) => ({ path, bytes: Buffer.from("{}") }));
+  delete input.source;
+  const receipt = await writeBundle(out, input);
+  const forge = (marks: number, paths: string[]) => {
+    const bytes = Buffer.from(empties(marks));
+    for (const artifact of receipt.artifacts) {
+      if (!paths.includes(artifact.relativePath)) continue;
+      writeFileSync(join(out, artifact.relativePath), bytes);
+      Object.assign(artifact, { sha256: sha256(bytes), sizeBytes: bytes.length });
+    }
+    writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
+  };
+  const json = receipt.artifacts.map((a) => a.relativePath).filter((path) => path.endsWith(".json"));
+  forge(14_000_000, json);
+  assert.ok(json.length * 14_000_000 > 80_000_000, String(json.length));
+  await assert.rejects(readBundle(out), /too many values/);
+});
+
+// Each new name of a key costs the engine several microseconds when a file is parsed.
+test("files with too many different keys are refused before they are parsed", { timeout: 120_000 }, async () => {
+  const out = join(folder(), "run");
+  const input = contents();
+  const keys = Array.from({ length: 1_600_000 }, (_, i) => `"${i.toString(36)}":""`).join(",");
+  // Also when the names of one file are those of another.
+  input.files = ["contracts.json", "toolchain.json"].map((path) => ({ path, bytes: Buffer.from(`{${keys}}`) }));
+  await assert.rejects(writeBundle(out, input), /too many different keys/);
+});

@@ -195,6 +195,13 @@ const SEARCH_NOTE = "The search for an input: ";
 export const searchNote = (problem: string): Diagnostic => ({ message: `${SEARCH_NOTE}${problem}`, span: null });
 export const isSearchNote = ({ message, span }: Diagnostic) => span === null && message.startsWith(SEARCH_NOTE);
 
+// The diagnostic of what was left out of the saved files of a target, so that the bundle stays within its limit.
+// reproduce does not compare it: what fits depends on what the proofs and replays of one run gave.
+const LEFT_OUT_NOTE = "Saved files: ";
+export const leftOutNote = (what: string): Diagnostic =>
+  ({ message: `${LEFT_OUT_NOTE}${what}, because the bundle would be over its limit`, span: null });
+export const isLeftOutNote = ({ message, span }: Diagnostic) => span === null && message.startsWith(LEFT_OUT_NOTE);
+
 // One key for a list of names, which can hold any character.
 const key = (...names: string[]) => JSON.stringify(names);
 
