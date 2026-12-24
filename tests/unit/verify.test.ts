@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { readBundle } from "../../src/evidence/bundle.ts";
-import { assumptionsOf, explained, obligationsFile, validateReceipt } from "../../src/evidence/receipt.ts";
+import { assumptionsOf, explained, obligationsFile, validateReceipt, type Diagnostic } from "../../src/evidence/receipt.ts";
 import { parseClauses } from "../../src/frontend/contracts.ts";
 import { SourceSnapshot } from "../../src/frontend/snapshot.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -149,25 +149,31 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
 
 // Each target needs the one closed capability, by a type of its signature or by a rule.
 const GATED = [
-  { closed: "scalar.bool", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: ["result === !x"],
+  { closed: "scalar.bool", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: ["result === !x"], at: "boolean",
     source: "export function abs(x: boolean): boolean {\n  return !x;\n}\n" },
-  { closed: "scalar.bool", by: "a statement rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [],
+  { closed: "scalar.bool", by: "a statement rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "return x;",
     source: "export function abs(x: number): number {\n  return x;\n}\n" },
-  { closed: "scalar.bigint", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: ["result >= 0n"], source: ABS },
-  { closed: "scalar.number", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: [],
+  { closed: "scalar.bigint", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: ["result >= 0n"], at: "bigint", source: ABS },
+  { closed: "scalar.number", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: [], at: "number",
     source: "export function abs(x: number): number {\n  return x;\n}\n" },
-  { closed: "scalar.number", by: "a rule in a clause", reasonCode: "UNSUPPORTED_SYNTAX", ensures: ["1 === 1"], source: ABS },
+  { closed: "scalar.number", by: "a rule in a clause", reasonCode: "UNSUPPORTED_SYNTAX", ensures: ["1 === 1"], at: "1 === 1", source: ABS },
 ] as const;
 
-for (const { closed, by, reasonCode, ensures, source } of GATED) {
+for (const { closed, by, reasonCode, ensures, at, source } of GATED) {
   test(`a function that needs the closed capability ${closed} by ${by} is UNSUPPORTED`, LIMIT, async (t) => {
     const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: [...ensures] }] });
     const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== closed));
     const { exitCode, output, receipt } = await run({ ...s.options, openCapabilities });
     assert.deepEqual([exitCode, output.status, output.reasonCode], [2, "UNSUPPORTED", reasonCode], JSON.stringify(output));
-    assert.deepEqual(receipt!.targets[0]!.diagnostics, [{
-      message: `the capability ${closed} is closed: its rules are not qualified, see semantics/qualification.json`, span: null,
-    }]);
+    // §8: UNSUPPORTED lists exact diagnostic spans: the first type, statement or clause that needs the capability.
+    const [{ message, span }, ...more] = receipt!.targets[0]!.diagnostics as [Diagnostic];
+    assert.deepEqual([message, more], [
+      `the capability ${closed} is closed: its rules are not qualified, see semantics/qualification.json`, [],
+    ]);
+    const inClause = span!.file === "contracts.json";
+    assert.equal(span!.file, by === "a rule in a clause" ? "contracts.json" : "src/abs.ts");
+    const text = inClause ? readFileSync(s.options.contracts, "utf8") : source;
+    assert.equal(text.slice(span!.startUtf16, span!.endUtf16), inClause ? JSON.stringify(at) : at);
     // No program is written for it.
     assert.equal(receipt!.targets[0]!.claim, undefined);
   });

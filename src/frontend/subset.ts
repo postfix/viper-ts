@@ -28,6 +28,8 @@ export interface FunctionCheck {
   rules: string[];
   parameters: Parameter[];
   returnType: ValueType | null;
+  /** Where the function first uses each rule, by its ID, and each type of its signature: what a closed capability points at. */
+  places: ReadonlyMap<string, { start: number; end: number }>;
 }
 
 // Design limit "Nesting of expressions and statements": operators, conditional expressions, blocks and `if`s.
@@ -62,8 +64,8 @@ export interface ExpressionContext {
   /** Not on the list of allowed syntax. */
   reject: Reject;
   rejectType: Reject;
-  /** IDs of the rules used. */
-  used: Set<string>;
+  /** Gets the ID of each rule used, with the node that uses it. A set of the IDs is enough for that. */
+  used: { add(rule: string, node: Node): unknown };
   identifier(node: Identifier): ValueType | undefined;
   /** See numberLiteralProblem. */
   printsSeparatedLiterals: boolean;
@@ -138,11 +140,11 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       context.rejectType(node, `${first.id} does not accept ${types.join(' and ')}`);
       return undefined;
     }
-    context.used.add(found.rule.id);
+    context.used.add(found.rule.id, node);
     return found.signature.result;
   };
   const literal = (type: ValueType) => {
-    context.used.add(ruleFor(null, [], type)!.rule.id);
+    context.used.add(ruleFor(null, [], type)!.rule.id, node);
     return type;
   };
   switch (node.kind) {
@@ -206,7 +208,7 @@ async function checkDeclarations(walk: Walk, node: VariableStatement, scope: Sco
   // `var` has none of these flags, and `await using` has two of them.
   const kind = list.flags & (NodeFlags.Let | NodeFlags.Const | NodeFlags.Using);
   if (kind !== NodeFlags.Let && kind !== NodeFlags.Const) return walk.reject(node, 'only const and let are supported');
-  walk.used.add('declare');
+  walk.used.add('declare', node);
   only(walk, list, list.declarations);
   for (const declaration of list.declarations) {
     const { name, type, initializer } = declaration;
@@ -263,7 +265,7 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
   }
   switch (node.kind) {
     case SyntaxKind.Block: {
-      walk.used.add('block');
+      walk.used.add('block', node);
       const { statements } = node as Block;
       only(walk, node, statements);
       return nested(statements, depth + 1);
@@ -271,7 +273,7 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
     case SyntaxKind.IfStatement: {
       const { expression, thenStatement, elseStatement } = node as IfStatement;
       only(walk, node, [expression, thenStatement, elseStatement]);
-      walk.used.add('if');
+      walk.used.add('if', node);
       checkValue(walk, expression, scope, depth + 1, 'boolean');
       for (const branch of [thenStatement, elseStatement]) {
         if (!branch) continue;
@@ -286,7 +288,7 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
     case SyntaxKind.ReturnStatement: {
       const { expression } = node as ReturnStatement;
       only(walk, node, [expression]);
-      walk.used.add('return');
+      walk.used.add('return', node);
       if (!expression) return walk.reject(node, 'return needs a value');
       return checkValue(walk, expression, scope, depth, walk.returnType);
     }
@@ -300,7 +302,7 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
         return walk.reject(node, 'the only supported expression statement assigns to a variable');
       }
       only(walk, expression, [left, operatorToken, right]);
-      walk.used.add('assign');
+      walk.used.add('assign', node);
       const variable = resolve(walk, left as Identifier, scope);
       if (variable?.kind === 'const') walk.rejectName(left, 'a const cannot be assigned');
       checkValue(walk, right, scope, depth, variable?.type);
@@ -402,9 +404,14 @@ export async function checkFunction(
   if (fn.end - start > MAX_FUNCTION_LENGTH) {
     const message = `the function is longer than ${MAX_FUNCTION_LENGTH} UTF-16 units`;
     const rejections: Rejection[] = [{ reasonCode: 'UNSUPPORTED_SYNTAX', message, range: { start, end: fn.end } }];
-    return { reasonCode: 'UNSUPPORTED_SYNTAX', rejections, rules: [], parameters: [], returnType: null };
+    return { reasonCode: 'UNSUPPORTED_SYNTAX', rejections, rules: [], parameters: [], returnType: null, places: new Map() };
   }
   const known: Known = new Map();
+  const places = new Map<string, { start: number; end: number }>();
+  const rulesUsed = new Set<string>();
+  const place = (of: string, node: Node) => {
+    if (!places.has(of)) places.set(of, { start: node.getStart(file), end: node.end });
+  };
   const walk: Walk = {
     reject: reject(1, 'UNSUPPORTED_SYNTAX'),
     rejectName: reject(2, 'UNSUPPORTED_SYNTAX'),
@@ -419,7 +426,12 @@ export async function checkFunction(
       } else walk.rejectType(node, 'the type must be bigint, boolean or number, or an alias of one');
       return undefined;
     },
-    used: new Set(),
+    used: {
+      add: (rule, node) => {
+        rulesUsed.add(rule);
+        place(rule, node);
+      },
+    },
     printsSeparatedLiterals,
   };
 
@@ -451,10 +463,15 @@ export async function checkFunction(
     const { text } = name as Identifier;
     const variable = scope.variables.get(text);
     if (variable) variable.type = questionToken ? undefined : written;
-    if (written && !questionToken) signature.push({ name: text, type: written });
+    if (written && !questionToken) {
+      signature.push({ name: text, type: written });
+      place(written, type!);
+    }
   }
-  if (type) walk.returnType = await walk.typeOf(type);
-  else walk.rejectType(fn, 'the result type must be written');
+  if (type) {
+    walk.returnType = await walk.typeOf(type);
+    if (walk.returnType) place(walk.returnType, type);
+  } else walk.rejectType(fn, 'the result type must be written');
   if (body) {
     only(walk, body, (body as Block).statements);
     await checkList(walk, (body as Block).statements, scope, 0);
@@ -470,8 +487,9 @@ export async function checkFunction(
   return {
     reasonCode,
     rejections,
-    rules: [...walk.used].sort(),
+    rules: [...rulesUsed].sort(),
     parameters: signature,
     returnType: walk.returnType ?? null,
+    places,
   };
 }

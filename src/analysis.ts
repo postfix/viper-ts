@@ -10,7 +10,7 @@ import {
 } from "./evidence/receipt.ts";
 import { replayTarget } from "./evidence/replay.ts";
 import { checkWitnesses, findInput, readWitnesses } from "./evidence/witness.ts";
-import { capabilitiesOf, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
+import { capabilitiesOf, capabilityOf, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
 import { checkClauses, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
@@ -173,8 +173,17 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const closed = needs.capabilities.filter((id) => !open.has(id));
   if (closed.length > 0) {
     const reason = closed.some((id) => needs.byType.has(id)) ? "UNSUPPORTED_TYPE" : "UNSUPPORTED_SYNTAX";
+    // §8 asks for the span: the first type, statement or expression of the function that needs the capability,
+    // or else the clause that does.
+    const path = resolve(project.snapshot.root, file);
+    const spanOf = (id: CapabilityId) => {
+      const own = [...check.places].find(([of]) => capabilityOf(of) === id)?.[1];
+      return own
+        ? project.snapshot.position(path, own.start, own.end)
+        : [...clauseCheck.places].find(([rule]) => capabilityOf(rule) === id)![1];
+    };
     return rejected(target, reason, closed.map((id) =>
-      ({ message: `the capability ${id} is closed: its rules are not qualified, see semantics/qualification.json`, span: null })));
+      ({ message: `the capability ${id} is closed: its rules are not qualified, see semantics/qualification.json`, span: spanOf(id) })));
   }
   const problem = checkWitnesses(userInputs, check.parameters);
   if (problem !== null) return rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]);

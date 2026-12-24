@@ -166,23 +166,26 @@ export function checkClauses(
   contract: TargetContract,
   { parameters, returnType }: { parameters: Parameter[]; returnType: ValueType },
   parsed: Map<Clause, ParsedClause>,
-): { rejections: ClauseRejection[]; rules: string[] } {
+): { rejections: ClauseRejection[]; rules: string[]; places: ReadonlyMap<string, SourcePosition> } {
   const rejections: ClauseRejection[] = [];
   const used = new Set<string>();
+  // The first clause that uses each rule.
+  const places = new Map<string, SourcePosition>();
   const types = new Map(parameters.map(({ name, type }) => [name, type]));
   // With such a parameter the two words are ambiguous, so no clause is read.
   const reserved = ['result', 'old'].find((name) => types.has(name));
-  if (reserved) return { rejections: [{ clause: null, message: `a parameter cannot be named ${reserved}` }], rules: [] };
+  if (reserved) return { rejections: [{ clause: null, message: `a parameter cannot be named ${reserved}` }], rules: [], places };
   for (const list of ['requires', 'ensures'] as const) {
     for (const clause of contract[list]) {
       const reject = (message: string) => { rejections.push({ clause, message: `${clause.id}: ${message}` }); };
       const found = parsed.get(clause)!;
       if ('problem' in found) reject(found.problem);
       else checkClause(found.expression, list === 'ensures', reject);
+      for (const rule of used) if (!places.has(rule)) places.set(rule, clause.span);
     }
   }
   const last = (more: number): ClauseRejection => ({ clause: null, message: `${more} more rejections are not listed` });
-  return { rejections: listed(rejections, last), rules: [...used].sort() };
+  return { rejections: listed(rejections, last), rules: [...used].sort(), places };
 
   function checkClause(expression: Expression, ensures: boolean, reject: (message: string) => void): void {
     const context = (insideOld: boolean): ExpressionContext => ({
