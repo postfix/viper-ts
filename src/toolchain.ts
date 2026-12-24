@@ -449,7 +449,7 @@ export type CheckEnvReport =
       capabilities: string[];
       replay: "available" | "unavailable";
       replayReason?: ReplayReason;
-      // The variables and mount points that the test run did not expect, by name.
+      // The variables, mount points and folders that the test run did not expect, by name.
       replayDetail?: string;
       tools: Omit<ToolState, "path">[];
     }

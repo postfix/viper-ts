@@ -342,10 +342,18 @@ process.exit(spawnSync(${JSON.stringify(engine.path)}, args, { stdio: "inherit" 
         chmodSync(folder, 0o755);
         return folder;
       };
-      const volume = (folder: string, point: string) => `--volume=${folder}:${point}:ro`;
-      // Without it, the engine lays its own empty folder over the one of the volume, and nothing of that shows.
-      const unmask = engine.name === "podman" ? "--security-opt=unmask=/sys/firmware" : "--security-opt=systempaths=unconfined";
-      const firmware = (folder: string) => [unmask, volume(folder, "/sys/firmware")];
+      const volume = (folder: string, point: string, mode = "ro") => `--volume=${folder}:${point}:${mode}`;
+      // A folder that is listed as hidden and that not every engine hides: Docker and Podman 5.4 do not,
+      // Podman 4.9 does. Unhidden, so that the volume shows.
+      const block = (folder: string, mode?: string) => [
+        ...(engine.name === "podman" ? ["--security-opt=unmask=/sys/dev/block"] : []),
+        volume(folder, "/sys/dev/block", mode),
+      ];
+      const mount = 'mount point "/sys/dev/block"';
+      // The name of the folder that crun 1.24 and later bind to hide a folder.
+      const ownEmpty = join(mkdtempSync(join(root, "state-")), ".empty-directory");
+      mkdirSync(ownEmpty);
+      chmodSync(ownEmpty, 0o755);
       const variable = (name: string, value = "s3cret"): [string, string[], string] =>
         [`${name} set`, [`--env=${name}=${value}`], `environment variable "${name}"`];
       const cases: [string, string[], string?][] = [
@@ -355,10 +363,14 @@ process.exit(spawnSync(${JSON.stringify(engine.path)}, args, { stdio: "inherit" 
         // Expected names with other values than those of the image and the engine.
         variable("NODE_VERSION"), variable("YARN_VERSION"), variable("container"), variable("HOME"), variable("HOSTNAME"),
         variable("PATH", "/usr/local/bin:/usr/bin:/s3cret"),
-        ["a folder on disk over a masked folder", firmware(hostFolder(root, "secret")), 'mount point "/sys/firmware"'],
-        ["a tmpfs over a masked folder", firmware(hostFolder(shared, "secret")), 'mount point "/sys/firmware"'],
-        // What crun 1.24 and later do to mask a folder.
-        ["an empty folder on disk over a masked folder", firmware(hostFolder(root))],
+        ["a folder on disk over a hidden folder", block(hostFolder(root, "secret")), mount],
+        ["a tmpfs over a hidden folder", block(hostFolder(shared, "secret")), mount],
+        // Empty now, and the host can put a file into it at any time.
+        ["an empty folder on disk over a hidden folder", block(hostFolder(root)), mount],
+        ["an empty writable folder on disk over a hidden folder", block(hostFolder(root), "rw"), mount],
+        ["an empty folder of a tmpfs over a hidden folder", block(hostFolder(shared)), mount],
+        ["a writable folder with the name that crun uses", block(ownEmpty, "rw"), mount],
+        ["a read-only folder with the name that crun uses", block(ownEmpty)],
         ["a folder on disk over /dev/mqueue", [volume(hostFolder(root), "/dev/mqueue")], 'mount point "/dev/mqueue"'],
         ["a tmpfs over /dev/mqueue", [volume(hostFolder(shared), "/dev/mqueue")], 'mount point "/dev/mqueue"'],
       ];
@@ -372,6 +384,14 @@ process.exit(spawnSync(${JSON.stringify(engine.path)}, args, { stdio: "inherit" 
     } finally {
       rmSync(shared, { recursive: true, force: true });
     }
+  });
+
+  slow("the probe sees a hidden folder that the engine was told to show", async () => {
+    const all = engine.name === "podman" ? "--security-opt=unmask=ALL" : "--security-opt=systempaths=unconfined";
+    const found: string[] = [];
+    assert.equal(await probeReplay(inserted([all]), image, LIMIT, undefined, (what) => found.push(what)), "not_confined");
+    // What the folder holds depends on the computer. /sys/firmware holds something on each.
+    assert.match(found.join(), /folder "\/sys\/firmware"/);
   });
 
   slow("a missing image and a failed test run are reported", async () => {
