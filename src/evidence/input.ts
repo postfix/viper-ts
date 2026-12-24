@@ -29,12 +29,20 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
   const places = new Map(objects.map(({ id }, n) => [id, n]));
   // The fields that the types of the parameters of each used object declare, together.
   const expected: Map<string, ValueType>[] = [];
+  const sizes: number[] = [];
   for (const [i, parameter] of parameters.entries()) {
     if (parameter.type !== "record") continue;
     const { ref } = values[i] as Reference;
     const place = places.get(ref);
     if (place === undefined) return `refers to the unknown object ${ref}`;
     if (place > expected.length) return "needs the IDs of the objects in the order in which the arguments first use them";
+    // An object with fewer fields than the parameter declares lacks one of them. It is refused before the walk
+    // over all of them, because a caller checks many inputs against one list.
+    const given = objects[place]!.fields;
+    if ((sizes[place] ??= Object.keys(given).length) < parameter.fields.length) {
+      const missing = parameter.fields.find(({ name }) => !Object.hasOwn(given, name));
+      if (missing) return `needs the field ${missing.name} in ${ref}`;
+    }
     const fields = (expected[place] ??= new Map());
     for (const { name, type } of parameter.fields) fields.set(name, type);
   }

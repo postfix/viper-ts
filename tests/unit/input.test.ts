@@ -73,3 +73,11 @@ test("the text of an input counts values, references, objects, field names and 1
   assert.equal(isTooLarge(sized(128 * 1024 - 100)), false);
   assert.equal(isTooLarge(sized(128 * 1024 - 99)), true);
 });
+
+test("an object with fewer fields than its parameter declares is refused without a walk over all of them", () => {
+  let reads = 0;
+  const fields = Array.from({ length: 10_000 }, (_, i) => ({ get name() { reads++; return `f${i}`; }, type: "bigint" as const }));
+  const input: Input = { arguments: [{ type: "record", ref: "o0" }], objects: [{ id: "o0", fields: { f0: { type: "bigint", value: "0" } } }] };
+  assert.equal(checkInput(input, [{ name: "a", type: "record", fields }]), "needs the field f1 in o0");
+  assert.ok(reads <= 10, `${reads} reads`);
+});

@@ -1118,3 +1118,103 @@ test("the receipts of the stored m2 bundles are still accepted", () => {
     assert.equal(validateReceipt(receipt), null, name);
   }
 });
+
+// A receipt can come from another person and be 64 MiB, and it is read without a turn of the event loop. So
+// its checks look at each list a few times, not once for each entry of another list. Reads of names are
+// counted, not time.
+let reads = 0;
+function watched<T extends object>(item: T, names: (keyof T & string)[]): T {
+  const out: any = { ...item };
+  for (const name of names) {
+    const value = item[name];
+    Object.defineProperty(out, name, { enumerable: true, get: () => (reads++, value) });
+  }
+  return out;
+}
+
+test("assumptionsOf looks at each field and each effect a few times", () => {
+  const n = 2000;
+  const names = Array.from({ length: n }, (_, i) => `f${i}`);
+  const domain = [{ name: "a", type: "record" as const, fields: names.map((name) => watched({ name, type: "bigint" as const }, ["name"])) }];
+  const effects = names.map((field, i) => watched({ id: `effects[${i}]`, root: "a", field, mode: "write" as const }, ["root", "field", "mode"]));
+  reads = 0;
+  assert.equal(assumptionsOf("src/abs.ts", domain, [], effects).filter(({ id }) => id.endsWith(".writable")).length, n);
+  assert.ok(reads <= 8 * 2 * n, `${reads} reads`);
+});
+
+// An effect violation of one record with n fields, all but the last written: each list of the claim and of the
+// replay is long.
+function wide(n: number): Receipt {
+  const names = Array.from({ length: n }, (_, i) => `f${i}`);
+  const value = { type: "bigint" as const, value: "0" };
+  const domain = [{ name: "a", type: "record" as const, fields: names.map((name) => ({ name, type: "bigint" as const })) }];
+  const effects = names.slice(0, -1).map((field, i) => ({ id: `effects[${i}]`, root: "a", field, mode: "write" as const }));
+  const witness = { arguments: [{ type: "record" as const, ref: "o0" }], objects: [{ id: "o0", fields: Object.fromEntries(names.map((name) => [name, value])) }] };
+  const effect = { operation: "write" as const, object: "o0", field: names.at(-1)! };
+  return endedAfter(undeclared(), (t) => {
+    Object.assign(t.claim, { inputDomain: domain, effects, assumptions: assumptionsOf("src/abs.ts", domain, [], effects) });
+    const [post, frame, first, , read, write] = t.obligations;
+    t.obligations = [post, ...effects.map((e, i) => ({ ...first, id: `permission_return:${i}`, clauseId: e.id, silverSpan: { ...silverSpan, startLine: 3 + i, endLine: 3 + i } })), read, write];
+    assert.equal(frame.kind, "frame");
+    t.nonVacuity.witness = witness;
+    Object.assign(t.replay, {
+      witness, effect,
+      concreteOutcome: {
+        returned: value, heap: structuredClone(witness.objects),
+        accesses: [...names.slice(0, -1).map((field) => ({ operation: "read", object: "o0", field })), effect],
+      },
+    });
+  });
+}
+
+test("validateReceipt looks at each effect and field a few times", () => {
+  const n = 600;
+  const receipt: any = wide(n);
+  accepted(receipt);
+  const claim = receipt.targets[0].claim;
+  claim.inputDomain[0].fields = claim.inputDomain[0].fields.map((field: any) => watched(field, ["name"]));
+  claim.effects = claim.effects.map((effect: any) => watched(effect, ["root", "field"]));
+  reads = 0;
+  accepted(receipt);
+  assert.ok(reads <= 60 * n, `${reads} reads`);
+});
+
+test("a record has each field name once, and a target has at most 256 record parameters", () => {
+  const named = (domain: any[]) => ended(as("INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN", update, (t) => {
+    t.nonVacuity = unknownWitness;
+    t.claim.inputDomain = domain;
+    t.claim.assumptions = assumptionsOf("src/abs.ts", domain, [], EFFECTS);
+  }));
+  const records = (count: number) => [cell("a"), cell("b"), ...Array.from({ length: count - 2 }, (_, i) => cell(`p${i}`))];
+  accepted(named(records(256)));
+  refused(named(records(257)), "257 record parameters", /256 record parameters/);
+  const twice = cell("a");
+  twice.fields.push(twice.fields[0]!);
+  refused(named([twice, cell("b")]), "a field twice", /twice/);
+});
+
+// The second barrier: no list is longer than verify can write it (design "Sizes of a receipt").
+test("the schema refuses each list that is longer than verify can write", () => {
+  const schema = loadSchema("receipt", "toolchain-used");
+  const many = <T>(length: number, of: (i: number) => T) => Array.from({ length }, (_, i) => of(i));
+  const value = { type: "bigint", value: "0" };
+  const object = (i: number, fields = 1) => ({ id: `o${i}`, fields: Object.fromEntries(many(fields, (n) => [`f${n}`, value])) });
+  const reference = { type: "record", ref: "o0" };
+  const field = (i: number) => ({ name: `f${i}`, type: "bigint" });
+  const limits: [string, number, (t: any, n: number) => void][] = [
+    ["inputDomain", 65_536, (t, n) => (t.claim.inputDomain = many(n, field))],
+    ["fields", 135_168, (t, n) => (t.claim.inputDomain[0].fields = many(n, field))],
+    ["effects", 4096, (t, n) => (t.claim.effects = many(n, () => EFFECTS[0]))],
+    ["witness values", 1310, (t, n) => (t.nonVacuity.witness = many(n, () => value))],
+    ["arguments", 1310, (t, n) => (t.nonVacuity.witness = { arguments: many(n, () => reference), objects: [object(0)] })],
+    ["objects", 256, (t, n) => (t.nonVacuity.witness = { arguments: [reference], objects: many(n, (i) => object(i)) })],
+    ["fields of an object", 1285, (t, n) => (t.nonVacuity.witness = { arguments: [reference], objects: [object(0, n)] })],
+    ["heap", 256, (t, n) => (t.replay.concreteOutcome.heap = many(n, (i) => object(i)))],
+    ["accesses", 2570, (t, n) => (t.replay.concreteOutcome.accesses = many(n, () => zeroRead))],
+  ];
+  for (const [name, most, set] of limits) {
+    const problem = (n: number) => schema(endedAfter(undeclared(), (t) => set(t, n)));
+    assert.doesNotMatch(problem(most) ?? "", /more than/, name);
+    assert.match(problem(most + 1) ?? "", /more than/, name);
+  }
+});

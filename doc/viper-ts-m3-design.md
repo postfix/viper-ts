@@ -471,6 +471,20 @@ Objects that the function creates are not in the input, so they are never noted.
 
 `checkTargets` in `bundle.ts` compares `claim.effects` with `contracts.json`, as it does for the clauses.
 
+**Sizes of a receipt.** A receipt can come from another person, be 64 MiB long, and is checked without a turn of the event loop, so Ctrl-C does not stop the check. Each check of `validateReceipt` therefore takes time about linear in the receipt: it makes a set or a map of one list before it walks another one, and `checkInput` refuses an object with fewer fields than its parameter declares before it walks them. A record of `inputDomain` also has each field name once, and `inputDomain` has at most 256 record parameters. As a second barrier the schema limits these lists. No limit is below what `verify` can write:
+
+| List | `maxItems` | Derived from |
+|---|---|---|
+| `claim.inputDomain` | 65,536 | A target function has at most 262,144 UTF-16 units, and a parameter takes at least 4, as `a:T,` |
+| `fields` of a record parameter | 135,168 | A modeled field is named in the function, in at least 2 units, or by one of 4,096 effects |
+| `claim.effects` | 4,096 | The limit of a target |
+| Witness: the values or `arguments` | 1,310 | An input has at most 128 KiB, and each argument counts at least 100 |
+| Witness: `objects`, and `heap` | 256 | One object at most for each record parameter |
+| Fields of one object (`maxProperties`) | 1,285 | 128 KiB, and each field counts at least 102 |
+| `accesses` | 2,570 | Each read and each write of each of at most 1,285 fields of the heap, once |
+
+`replay.json` has no such limits: it also holds what a run without a usable result printed.
+
 ### `reproduce`
 
 Nothing changes in the way it works. A replay witness must cause the same violation: for an undeclared access, the same operation, object and field. The object form is compared like every other witness. In the recorded `replay.json`, each input passes `checkInput` for `claim.inputDomain`, and the first run whose `violates` is not `null` is, with a `violation_found`, the run of its witness with the same outcome and `violates`, and there is no such run with any other replay status; otherwise the target has a `bundle` difference. A bundle of receipt version 2 with profile `m1` or `m2` gives a `toolchain` difference and `undecided`, with exit code 3 as for every result of `reproduce` but `match` (§9 of the spec).
