@@ -401,7 +401,7 @@ An input that was already given is left out and does not count. The limit of 1,0
 
 ### Counterexamples
 
-`readCounterexample` gets the names from `modelParameters`. For a record it accepts only the text `^\$Ref!val!(0|[1-9][0-9]*)$`. Equal texts are one object. The fields come from `s<i>_<n>`, read as the M1 and M2 forms of their type. A modeled field without an effect is not in the model and gets the first value of its type's list. The counterexample is unusable when a parameter or an entry value is missing, when a text has another form, such as `$Ref.null`, or when one location gets two different values.
+`readCounterexample` gets the names from `modelParameters`. For a record it accepts only the text `^\$Ref!val!(0|[1-9][0-9]*)$`. Equal texts are one object. The fields come from `s<i>_<n>`, read as the M1 and M2 forms of their type. A modeled field without an effect is not in the model and gets `0`, `true` or `0`, the first value of its type's fixed list: `readCounterexample` does not get the literals of the function, and no clause can read the field under this name. Where another parameter of the same object has an effect on the field, its entry value counts. The counterexample is unusable when a parameter or an entry value is missing, when a text has another form, such as `$Ref.null`, or when one location gets two different values.
 
 `runner.test.ts` gets a program with two `Ref` parameters. It fixes this text, equal texts for one object, and the entry values, so a new Silicon version cannot change them unseen.
 
