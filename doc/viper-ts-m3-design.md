@@ -9,6 +9,8 @@
 
 Three changes to `main` must be merged before unit 1 starts: receipt version 2, typed temporaries (`src/lower/temporaries.ts`), and the confinement and project input rules. This document names their files and fields as they stood on 2026-12-24. Where a name differs after the merge, the merged name counts; the rules here do not change.
 
+The **start commit** is `main` directly after these three merges and before unit 1. The typed temporaries change the Viper programs, so every comparison with an earlier program or hash in this document means the start commit, not e593458.
+
 ## Goal and scope
 
 A user can prove contracts of functions that read, write, compare and create records: objects with a fixed set of fields. The capability is `heap.record`. Two record parameters may always be the same object. The contract says which fields the function may read and write, and the proof covers that promise too.
@@ -28,7 +30,7 @@ A user can prove contracts of functions that read, write, compare and create rec
 |---|---|
 | A record as the result type | `UNSUPPORTED_TYPE` |
 | A used field that holds an object, a string, a union or a literal type, or that is optional | `UNSUPPORTED_TYPE` |
-| Classes, `extends`, type parameters and arguments (also `Readonly<T>`, `Record`, `Pick`), unions (also `\| null`), intersections, mapped types, indexed access, `typeof`, tuples, arrays, enums, `object`, `{}`, `any`, `unknown`, `N.Cell`, `import("./c.ts").Cell`, and an interface with more than one declaration, as the type of a parameter or variable | `UNSUPPORTED_TYPE` |
+| Classes, `extends`, type parameters and arguments (also `Readonly<T>`, `Record`, `Pick`), unions (also `\| null`), intersections, mapped types, indexed access, `typeof`, tuples, arrays, enums, `object`, `{}` and every other type without a property, `any`, `unknown`, `N.Cell`, `import("./c.ts").Cell`, and an interface with more than one declaration, as the type of a parameter or variable | `UNSUPPORTED_TYPE` |
 | A record as a condition, or as an operand of anything except `===`, `!==` and the two sides of `? :` | `UNSUPPORTED_TYPE` |
 | `a["f"]`, `a?.f`, `a!.f`, `as`, `satisfies`, `<T>a`, destructuring, `delete`, `in`, `new`, `a.f += e`, `a.f++`, `a.f = b.f = e` | `UNSUPPORTED_SYNTAX` |
 | `(p ? a : b).f` and `{ value: 1n }.value`. Write `const c = p ? a : b;` first. | `UNSUPPORTED_SYNTAX` |
@@ -53,7 +55,7 @@ Records as results, records in fields and arrays are left out because the spec d
 | R-CON-03: source and origin of every assumption | "Assumptions" |
 | §6.1: `Ref`, fields, freshness, no inference of different objects from different types, conflicting field types refused, object model for callers | "Record types", "Assumptions", D3, D4 |
 | R-HEAP-01: footprint for each access, location by object, every alias case | "Permissions and checks", "Alias cases". One proof covers all cases (author decision, 2026-12-22). |
-| R-HEAP-02: no undeclared write, no net change and no write of a read field, frame, permissions returned | The checks on access, the frame clauses and the returned permissions |
+| R-HEAP-02: no undeclared write, no net change and no write of a read field, frame, permissions returned | The checks on access, the frame clauses, and one `permission_return` obligation for each effect |
 | §6.2: the example `update`, true and false | `true-heap-update`, `false-heap-update` |
 | R-VIP-01: only whitelisted rules, escaped names | "Rules", "Names" |
 | R-VIP-02: an obligation for each effect and permission check, with position and origin | "Obligations" |
@@ -71,7 +73,7 @@ Records as results, records in fields and arrays are left out because the spec d
 |---|---|---|
 | D1 | A record is a Viper `Ref`. Each modeled field is one Viper field. | §6.1. Two names for one object then see the same values. |
 | D2 | One conditional permission for each declared field and root, `--exhaleMode=1`, one method for all alias cases. Writes and reads are plain Viper statements. | Author decision, 2026-12-22. See "Alternatives that were measured". |
-| D3 | Nothing except a `requires` clause or a proved fact ever says that two records differ. Not the types, and not the compiler's error TS2367. | One object can have both of two unrelated types. In a trial, TypeScript accepted `f(o, o)` for `{v, x}` and `{v, y}`. |
+| D3 | Nothing except a `requires` clause or a proved fact ever says that two records differ. Not the types, and not the compiler's error TS2367. | One object can have both of two unrelated types. In a trial, TypeScript accepted `f(o, o)` for `{v, x}` and `{v, y}`. This also holds when fields that the target does not use exclude a shared object; the assumptions say so. |
 | D4 | Two record types of one target that both declare a modeled field must give it the same type. Otherwise the target is `UNSUPPORTED_TYPE`. | §6.1 asks to refuse ambiguous representations. |
 | D5 | Every access in the body is checked by an `assert` of its own: the object is one of the declared roots of this field, or none of the record parameters. | Viper's own error for a missing permission on a read has an empty counterexample. This check gives one, and one text serves reads and writes. |
 | D6 | The frame of each `read` effect is an own `ensures`, compared with Viper's `==`, also for numbers. | JavaScript's `===` would miss a change from `0` to `-0` and refuse an unchanged NaN. This is the only exception to D1 of the M2 design. |
@@ -85,17 +87,17 @@ Records as results, records in fields and arrays are left out because the spec d
 | D14 | `readonly` is not a promise that a field stays the same. | TypeScript lets a `readonly` view and a changeable view refer to one object. |
 | D15 | There is no fixed limit on roots, fields or writes. Slow proofs end as `INCONCLUSIVE`. | A limit in the code would refuse functions that are proved. `doc/support.md` names the sizes that worked. |
 | D16 | Interfaces with `extends`, and types with an index signature beside fields, are refused in M3. | The first needs the fields of every base type, the second allows dynamic names (§2.1). Both can be added later without changing a proof. |
-| D17 | A field name is one IR node and never a variable. | The M1 scan asks the compiler for the symbol of every identifier. For `{ value }` that symbol is the property, not the variable. |
+| D17 | A field name is one IR node and never a variable. | The M1 scan asks the compiler for the symbol of every identifier. For `{ value }` that symbol is the property, not the variable. See "Shorthand". |
 
 ## Record types
 
 `readRecordType(node, checker, known, readable)` in the new `src/frontend/records.ts` reads a type node, as `writtenType` does for scalars: from the syntax tree and the symbols, never from the compiler's type.
 
 1.  Remove parentheses. A `TypeLiteral` is a record type. A `TypeReference` with an `Identifier` and no type arguments is followed to its symbol, which must have exactly one declaration. A type alias without type parameters is followed, at most 100 in a row. An interface without type parameters and without `extends` is a record type. The file of each declaration must pass `readable(path)`. Everything else is refused.
-2.  Each member must be a `PropertySignature` or a `MethodSignature` whose name is an `Identifier` other than `__proto__`. Any other member refuses the type: accessors, index, call and construct signatures, and quoted, numeric and computed names.
+2.  Each member must be a `PropertySignature` or a `MethodSignature` whose name is an `Identifier` other than `__proto__`. Any other member refuses the type: accessors, index, call and construct signatures, and quoted, numeric and computed names. At least one member must be a `PropertySignature`. So `{}`, an empty interface and a type with only methods are refused: TypeScript accepts the value `1n` for all three.
 3.  The result maps each name to one of these: a value type with `readonly` or not, `optional`, `other type`, or `method`. The written type of a property is read by `writtenType`. A field that is not modeled may be anything; `{ value: bigint; name: string }` is accepted when only `value` is used.
 
-**Modeled fields.** A field name is modeled in a target when the body reads or writes it, a literal in the body has it, or an effect names it. For each modeled name, every record type in the target that declares it must give it a written `bigint`, `boolean` or `number`, not optional, and all must give the same one. The record types of a target are those of its parameters and of its variables, written or taken from a literal. The modeled fields are ordered by comparing names as UTF-16 text with `<`, and numbered from 0.
+**Modeled fields.** A field name is modeled in a target when the body reads or writes it, a literal in the body has it, or an effect names it. An effect counts here only when its `root` is a record parameter whose type declares `field` as a `bigint`, `boolean` or `number` that is not optional. Any other effect is an error of the contract, see "Effects". For each modeled name, every record type in the target that declares it must give it a written `bigint`, `boolean` or `number`, not optional, and all must give the same one. The record types of a target are those of its parameters and of its variables, written or taken from a literal. The modeled fields are ordered by comparing names as UTF-16 text with `<`, and numbered from 0.
 
 **Types of variables.** A variable with a written type has that record type. One without takes the type of its value: that of the variable, or, for a literal, a record type with the literal's fields and the types of their values. `p ? a : b` needs the same record type on both sides: the same declaration, or two types whose names and value types are all equal. A read or write uses the record type of the variable before the point, never the compiler's narrowed type.
 
@@ -106,13 +108,14 @@ Records as results, records in fields and arrays are left out because the spec d
 | A parameter or variable with a type that rule 1 or 2 refuses | `UNSUPPORTED_TYPE` | The type node. The message names the cause, and the file of the declaration when it is another one. |
 | `a.f` where the type of `a` does not declare `f`, such as `a.constructor`, or where `f` is optional, a method or of another type | `UNSUPPORTED_TYPE` | The name after the point |
 | Two record types that disagree about a modeled field that is not already reported by the row above | `UNSUPPORTED_TYPE` | The type node of the second parameter or variable |
+| `p ? a : b` in the body with two different record types | `UNSUPPORTED_TYPE` | The whole conditional expression |
 | `a.f = e` or a literal field where `e` has another type | `UNSUPPORTED_TYPE` | `e` |
 | Anything refused in a literal | `UNSUPPORTED_SYNTAX` | The member of the literal |
 | The other forms under "Still refused" | As listed there | The node |
 
 A write to a `readonly` field is the compiler's error TS2540, so the run ends with `TYPE_ERROR`. A field read and a literal each count as one level of nesting.
 
-The order of checks stays: syntax, names, types, returns, then the contract. In the contract, effects come before clauses. `checkFunction` gets the names in `contract.effects`, because they are modeled too. A non-empty `effects` list no longer gives `UNSUPPORTED_SYNTAX`. A non-empty `invariants` list still does.
+The order of checks stays: syntax, names, types, returns, then the contract. In the contract, effects come before clauses. `checkFunction` gets `root` and `field` of `contract.effects`, because they can make a field modeled. A non-empty `effects` list no longer gives `UNSUPPORTED_SYNTAX`. A non-empty `invariants` list still does.
 
 ## Rules
 
@@ -146,6 +149,8 @@ For `read-field`, `{1}` is the name of the Viper field. `ruleFor(null, ["record"
 *   `FunctionIr.fields`: `name` and `type` of the modeled fields, in order. `FunctionIr.effects`: `parameter` (index), `field`, `mode`, `id` (`effects[n]`), `span`, in the order of the contract. Each record parameter has `fields`, the modeled names that its type declares.
 
 **`old` must not be dropped.** `lower.ts` now drops `old(e)`, because M2 has no memory. With records that would read the final heap. `lower.ts` therefore lowers `e` with the state `entry`: every `field` in it gets `state: "entry"`. In the body and in `requires` the state is `current`. In `ensures`, outside `old`, it is `current`, which there means the final heap. A parameter or variable has no state, because parameters are never assigned in Viper.
+
+**Shorthand.** For `{ value }`, `lower.ts` asks `checker.getShorthandAssignmentValueSymbol(node)` for the variable, where `node` is the `ShorthandPropertyAssignment` and not its name. The answer goes through the same map from symbols to variables as every other name. When there is no symbol, or it is no known variable, `lower.ts` throws a `TypeError`. It never looks a variable up by its text. In a trial with the pinned compiler and two variables named `value`, one in an inner block, the call gave the right variable for both literals. With the name as its argument it gave nothing, and `getSymbolAtLocation` gave the property.
 
 **Order of evaluation.** `temporaries.ts` changes as follows.
 
@@ -235,7 +240,7 @@ method m_update(v0_a: Ref, v1_b: Ref) returns (r_result: Int)
 
 **The precondition program** has steps 1 to 3, the entry values, and `assert false`. The entry values are assigned before the `assert`.
 
-A target without a record keeps its M2 program, byte for byte. `m1-programs.test.ts` checks it.
+A target without a record keeps the program and the obligations that it has at the start commit, byte for byte. `m1-programs.test.ts` checks it.
 
 ## Alias cases
 
@@ -251,14 +256,17 @@ A target without a record keeps its M2 program, byte for byte. `m1-programs.test
 |---|---|---|---|---|---|
 | `postcondition` | `ensures` clause | `ensures[n]` | The clause | `contract` | `postcondition.violated` |
 | `frame` | Effect with mode `read` | `effects[n]` | The string value of `field` in `contracts.json` | `contract` | `postcondition.violated` |
+| `permission_return` | Effect | `effects[n]` | The string value of `field` in `contracts.json` | `contract` | `postcondition.violated` with `insufficient.permission` |
 | `read_effect` | Field read in the body | None | `a.f` | `source` | `assert.failed` |
 | `write_effect` | Field write in the body | None | `a.f`, the left side | `source` | `assert.failed` |
 
-All four need the reason `assertion.false` and the same position. The two division kinds stay as they are. The order of kinds is `postcondition`, `frame`, `read_effect`, `write_effect`, `source_division`, `contract_division`. IDs and order within a kind stay as in M1.
+All need the same position, and all except `permission_return` the reason `assertion.false`. The two division kinds stay as they are. The order of kinds is `postcondition`, `frame`, `permission_return`, `read_effect`, `write_effect`, `source_division`, `contract_division`. IDs and order within a kind stay as in M1.
 
-**Positions.** `silverSpan` of a check is the asserted text without all of its outer brackets, for example `v1_b == v0_a || (v1_b != v0_a && v1_b != v1_b)`, and `v0_a != v0_a` for a check with one comparison. The span of a frame is the text after `ensures `, without outer brackets when it has no condition. A clause that is only a field read is the whole read, `v0_a.f0_open` or `old(v0_a.f0_open)`. A left operand that is a field read starts at `v0_a` or at `old(`. A trial with 14 clause forms, two frames and the checks above gave exactly these positions, and `+` and `<` on `bigint` fields kept the M1 rule for left operands. `proof.test.ts` must confirm them for the emitted text.
+**Returned permissions.** `emit.ts` records a `permission_return` obligation while it writes the `ensures` line of step 4 for that effect. Silicon alone cannot show that such a line is missing: in a trial, a program without both lines was proved. So `validateReceipt` asks for exactly one obligation for each effect, `emit.test.ts` compares the text at each `silverSpan`, and `heap-faults.test.ts` calls the method and then writes the fields. A rejected `permission_return` can only come from a fault of Viper-TS, because no statement of M3 gives a permission away. `readMainProof` therefore reports it as `RESULT_INCONSISTENT`, and there is no replay.
 
-**Errors that match nothing** give `RESULT_INCONSISTENT`, as in M1: a permission that is not returned (`postcondition.violated` with `insufficient.permission`), a clause that is not well formed (`not.wellformed`), a failed read or write (`assignment.failed`). Only a fault of Viper-TS can cause them, because the checks and D7 come first. They can never become `PROVED`.
+**Positions.** `silverSpan` of a check is the asserted text without all of its outer brackets, for example `v1_b == v0_a || (v1_b != v0_a && v1_b != v1_b)`, and `v0_a != v0_a` for a check with one comparison. The span of a frame is the text after `ensures `, without outer brackets when it has no condition. The span of a returned permission is the whole text after `ensures `, `acc(v0_a.f0_value)` or `(v1_b != v0_a) ==> acc(v1_b.f0_value)`; a trial gave both. When two of them are missing, Silicon reports the first. A clause that is only a field read is the whole read, `v0_a.f0_open` or `old(v0_a.f0_open)`. A left operand that is a field read starts at `v0_a` or at `old(`. A trial with 14 clause forms, two frames and the checks above gave exactly these positions, and `+` and `<` on `bigint` fields kept the M1 rule for left operands. `proof.test.ts` must confirm them for the emitted text.
+
+**Errors that match nothing** give `RESULT_INCONSISTENT`, as in M1: a clause that is not well formed (`not.wellformed`), a failed read or write (`assignment.failed`). Only a fault of Viper-TS can cause them, because the checks and D7 come first. They can never become `PROVED`.
 
 One rejected obligation can hide others, as in M1. In a trial Silicon reported a failed check of a write and a failed clause together, so the first does not always hide the second.
 
@@ -272,6 +280,7 @@ One rejected obligation can hide others, as in M1. In a trial Silicon reported a
 |---|---|
 | `root` is not a parameter, or is a parameter that is not a record | `root` |
 | `field` is not declared in the record type of `root` | `field` |
+| `field` is declared there as optional, as a method or with a type other than `bigint`, `boolean` and `number`, such as `r a.name` for `{ value: bigint; name: string }` | `field` |
 | The same `root` and `field` a second time, also with another `mode` | `field` of the second entry |
 
 `mode` `write` includes reading. `write` on a `readonly` field is allowed: the list is an upper limit, and an alias can write the field. An effect that the function does not use is allowed. An effect names a parameter as it is at entry, also when the body assigns that parameter.
@@ -288,7 +297,7 @@ One rejected obligation can hide others, as in M1. In a trial Silicon reported a
 
 TypeScript accepts callers that break the object model of §6.1. In a trial with the pinned compiler, `strict` and no cast, it accepted for `{ value: bigint }`: a frozen object, a getter, a class with accessors, a `Proxy`, `Object.create(other)`, an object whose field had been deleted through another type, and data from `JSON.parse`. For `update`, two proxies of one object break the true contract, and so does `b = Object.create(a)`. The claim therefore states the model, on `PROVED` and on `VIOLATION` alike.
 
-`assumptionsOf` also gets the effects, and adds these entries. For a scalar parameter nothing changes.
+`assumptionsOf` also gets the effects, and adds these entries. **A target without a record parameter keeps all its texts**, in every profile. `validateReceipt` compares the stored assumptions with the texts of the running version, so a changed text would make an honest `m2` receipt invalid.
 
 | ID | Text, for parameter 0 `a` and field `value` | Origin |
 |---|---|---|
@@ -299,7 +308,9 @@ TypeScript accepts callers that break the object model of §6.1. In a trial with
 
 There is one `domain[i].<field>` for each modeled field that the type of the parameter declares, also one that the body reads without an effect. `writable` is there for each effect with mode `write`. The entries of one parameter follow each other, fields in modeled order. `no-interference` comes last, after the preconditions, and only when the target has a record parameter.
 
-The text of `typed-callers` becomes: `every caller passes values of the declared parameter types; the compiler does not check this for all callers`.
+For a target with a record parameter, and only for it, `typed-callers` has this text: `for each parameter, every caller passes a value that inputDomain describes: a value of the listed type, or an object with the listed fields. Other fields of a declared record type are neither checked nor assumed, so two parameters count as possibly one object also when their types exclude it. The compiler does not check this for all callers`.
+
+This matters for types such as `interface Metres { unit: "m"; value: bigint }` and `interface Feet { unit: "ft"; value: bigint }`. `unit` is not modeled. No object has both types, and TypeScript refuses `f(o, o)` with TS2345. D3 still keeps the shared case, so `result === old(b.value)` after `a.value = 1n` ends as a `VIOLATION` with one object that has only `value`. With the old text, the receipt would exclude its own witness. In the same way, `requires a === b` on these types is not vacuous. The user's remedy is `a !== b` in `requires`, which the receipt then lists as a precondition.
 
 The prototype, other fields and extensibility do not matter for own data fields, as Node confirmed, so nothing is assumed about them. No text may say that a check of an object's shape protects a function.
 
@@ -327,11 +338,55 @@ This holds for the witness file, `replay.json`, the harness and the two `witness
 
 **Size.** `inputText` counts each scalar argument as today, each reference as 100, each object as 100, and each field as its name, its value and 100. The limits of 128 KiB and 8 MiB stay.
 
+The final heap has a limit of its own, because it is written into the receipt: `heapText` counts its objects and fields in the same way, and all of them together may have 128 KiB. A longer heap gives no usable result, as a longer returned value does today. Five statements `a.value = a.value * a.value;` turn 10,000 digits into 319,969.
+
 **Equal inputs.** The key that `replay.ts` uses to skip repeats becomes the SHA-256 of the canonical JSON of the whole input. Today it is built from the values only, so it would skip an input with one shared object as a repeat of one with two equal objects. `witnessDigest` is the hash of the same canonical JSON. For a list of values it does not change.
+
+### Signatures
+
+Unit 1 writes these, and changes every caller and test to them. Units 2 to 5 use them as they are. `Parameter` is the type in `subset.ts`: `{ name, type: ValueType }`, or `{ name, type: "record", fields: { name, type }[] }` with the modeled fields that its type declares. `claim.inputDomain` has the same form.
+
+```ts
+// src/evidence/input.ts
+type FileInput = Value[] | Input;                       // the form in files, receipts and the harness
+fromFile(file: FileInput): Input;                       // a list gives objects: []
+toFile(input: Input): FileInput;                        // the list when no argument is a record
+checkInput(input: Input, parameters: readonly Parameter[]): string | null;
+inputText(input: Input): number;                        // moves here from witness.ts, with isTooLarge
+isTooLarge(input: Input): boolean;
+heapText(heap: readonly InputObject[]): number;
+
+// src/evaluate.ts; `heap` is the final heap, [] for a target without records
+satisfies(requires: readonly Clause[], input: Input): boolean;
+brokenClause(ensures: readonly Clause[], input: Input, returned: Value, heap: readonly InputObject[]): string | null;
+
+// src/silver/emit.ts
+entryName(parameter: number, field: number): string;    // s<i>_<n>
+modelParameters(fn: FunctionIr): ModelParameter[];      // the only source of names for reading a counterexample
+
+// src/evidence/model.ts; `entry` is null for a modeled field without an effect
+type ModelParameter = { name: string; type: ValueType }
+  | { name: string; type: "record"; fields: { name: string; type: ValueType; entry: string | null }[] };
+readCounterexample(model: Record<string, string> | undefined, parameters: readonly ModelParameter[]): Input | null;
+
+// src/evidence/witness.ts
+readWitnesses(bytes: Uint8Array, targets: readonly { file: string; symbol: string }[]): Promise<Input[][]>;
+checkWitnesses(inputs: readonly Input[], parameters: readonly Parameter[]): string | null;
+candidates(fn: FunctionIr): Generator<Input>;
+satisfiesInTurns(requires: readonly Clause[], input: Input): Promise<boolean>;
+findInput(fn: FunctionIr, userInputs: readonly Input[], model: readonly ModelParameter[],
+  runPrecondition: () => Promise<ProgramRun>): Promise<InputSearch>;
+```
+
+*   `InputSearch` gets `input?: Input`, the found input itself. `nonVacuity.witness` is `toFile(input)`. `analysis.ts` compares `search.input` with the recorded input by identity and gives it to replay, because `toFile` makes a new value.
+*   `replayTarget(options: ReplayOptions): Promise<ReplayReport>` stays. In `ReplayOptions`, `model: readonly ModelParameter[]` replaces `viperNames`, `witness` and `recorded` are `Input`, and `userInputs` is `readonly Input[]`.
+*   `FileInput` is the type of `ReplayRequest.inputs[]`, `ReplayRun.input`, `NonVacuity.witness`, `Replay.witness` and the argument of `witnessDigest`.
+*   In `Recorded` of `verify.ts`, `witness` and `replayWitness` are `Input`. `recordedOf` in `reproduce.ts` makes them with `fromFile`.
+*   An `Outcome` with `returned` or `threw` can also have `heap` (`InputObject[]`), `accesses` (`{ operation, object, field }[]`) and `agree`.
 
 ### Evaluation
 
-`evaluate.ts` gets references. `concrete(input)` makes one JavaScript object for each input object, with a map of its entry values, and gives equal references the same one. `===` on records then compares these objects. A `field` with the state `entry` reads the entry map. With the state `current` it reads the final map in `ensures` and the entry map in `requires`. `satisfies(requires, input)` and `brokenClause(ensures, input, returned, finalHeap)` take the input as a whole. Reading a field that the map lacks throws, because D7 excludes it. A `bigint` in a field has the size limit of a `bigint` parameter.
+`evaluate.ts` gets references. `concrete(input)` makes one JavaScript object for each input object, with a map of its entry values, and gives equal references the same one. `===` on records then compares these objects. A `field` with the state `entry` reads the entry map. With the state `current` it reads the final map in `ensures` and the entry map in `requires`. Reading a field that the map lacks throws, because D7 excludes it. A `bigint` in a field has the size limit of a `bigint` parameter.
 
 ### Witness search
 
@@ -346,7 +401,7 @@ An input that was already given is left out and does not count. The limit of 1,0
 
 ### Counterexamples
 
-`readCounterexample` gets the record parameters and the names of the entry values. For a record it accepts only the text `^\$Ref!val!(0|[1-9][0-9]*)$`. Equal texts are one object. The fields come from `s<i>_<n>`, read as the M1 and M2 forms of their type. A modeled field without an effect is not in the model and gets the first value of its type's list. The counterexample is unusable when a parameter or an entry value is missing, when a text has another form, such as `$Ref.null`, or when one location gets two different values.
+`readCounterexample` gets the names from `modelParameters`. For a record it accepts only the text `^\$Ref!val!(0|[1-9][0-9]*)$`. Equal texts are one object. The fields come from `s<i>_<n>`, read as the M1 and M2 forms of their type. A modeled field without an effect is not in the model and gets the first value of its type's list. The counterexample is unusable when a parameter or an entry value is missing, when a text has another form, such as `$Ref.null`, or when one location gets two different values.
 
 `runner.test.ts` gets a program with two `Ref` parameters. It fixes this text, equal texts for one object, and the entry values, so a new Silicon version cannot change them unseen.
 
@@ -363,7 +418,7 @@ It prints one line with `returned` or `threw` of run 1, `heap` (after run 1, the
 
 Because each access is listed once, the list is never longer than twice the number of fields.
 
-**Judging.** The host validates each line against `replay.schema.json`. An input has no usable result when `agree` is false, an access is `other`, an object or field is not of the input, a field of the heap is missing or has another type, or a field differs from its entry value without a `write` in `accesses`. Otherwise the first of these that applies is the violation:
+**Judging.** The host validates each line against `replay.schema.json`. An input has no usable result when `agree` is false, an access is `other`, an object or field is not of the input, a field of the heap is missing or has another type, the heap is longer than 128 KiB, or a field differs from its entry value without a `write` in `accesses`. Otherwise the first of these that applies is the violation:
 
 1.  A thrown division by zero: `division-by-zero`, as today.
 2.  The first `ensures` clause that is false, evaluated with the entry heap and the final heap.
@@ -390,10 +445,10 @@ Objects that the function creates are not in the input, so they are never noted.
 *   `claim.inputDomain`: for a record, `{ "name": "a", "type": "record", "fields": [{ "name": "value", "type": "bigint" }] }`, with the modeled fields of its type in order.
 *   `claim.effects`: `{ "id": "effects[0]", "root": "a", "field": "value", "mode": "write" }` for each entry, in the order of the contract. The list is empty for `m1` and `m2`.
 *   `claim.assumptions`: as above.
-*   `obligations[].kind`: the three new kinds. `origin` is `contract` exactly when there is a `clauseId`.
+*   `obligations[].kind`: the four new kinds. `origin` is `contract` exactly when there is a `clauseId`.
 *   `nonVacuity.witness` and `replay.witness`: the input form.
 *   `replay.concreteOutcome`: for a target with a record parameter, `returned` is joined by `heap` and `accesses`, in the form that the harness prints.
-*   `replay.effect`: `{ "operation": "write", "object": "o0", "field": "value" }`, only for an undeclared access. `replay.clauseId` is then `null`. Otherwise `absent` gives the reason `no undeclared access`.
+*   `replay.effect`: `{ "operation": "write", "object": "o0", "field": "value" }`, only for an undeclared access. `replay.clauseId` is then `null`. When it is missing, `absent` has a reason for it only in a target with a record parameter: `no undeclared access` beside a violation, and otherwise the text that `replay.clauseId` has. A target without one gets no such entry, because `validateReceipt` compares `absent` exactly and an `m2` receipt lacks it.
 *   `replay.json`: `violates` can be `undeclared-access`. The pattern becomes `^((requires|ensures)\[(0|[1-9][0-9]*)\]|division-by-zero|undeclared-access)$`. A run gets the optional `heap`, `accesses` and `agree`.
 
 `validateReceipt` checks in addition:
@@ -401,6 +456,7 @@ Objects that the function creates are not in the input, so they are never noted.
 *   Each witness passes `checkInput` for `claim.inputDomain`.
 *   Effect IDs are in order. Each root is a record of `inputDomain`, each field is one of its fields, and no pair occurs twice.
 *   There is one `frame` obligation for each effect with mode `read`, and no other.
+*   There is exactly one `permission_return` obligation for each effect. The `clauseId` of these two kinds is the ID of an effect, and that of every other kind is the ID of a clause.
 *   `read_effect` and `write_effect` have no `clauseId`.
 *   The reason `EFFECT_VIOLATED` and the field `replay.effect` are there together or not at all. The object is in the witness, the access is in `accesses`, and no effect of the claim allows it.
 
@@ -408,7 +464,9 @@ Objects that the function creates are not in the input, so they are never noted.
 
 ### `reproduce`
 
-Nothing changes in the way it works. A replay witness must cause the same violation: for an undeclared access, the same operation, object and field. The object form is compared like every other witness. A bundle with profile `m1` or `m2` gives a `toolchain` difference, `undecided` and exit code 2, as the M2 design says for `m1`.
+Nothing changes in the way it works. A replay witness must cause the same violation: for an undeclared access, the same operation, object and field. The object form is compared like every other witness. A bundle of receipt version 2 with profile `m1` or `m2` gives a `toolchain` difference, `undecided` and exit code 2, as the M2 design says for `m1`.
+
+For this, `validateReceipt` must accept an old receipt byte for byte; otherwise `reproduce` answers `bundle`, `mismatch` and exit code 1 before it compares the tools. Two changes would break that, and M3 avoids both: a new text of an assumption, and a new reason in `absent`, for a target without a record parameter. In a trial on 60 stored version 2 receipts, all valid today, the first made 52 invalid and the second 50.
 
 `package.json` and `package-lock.json` get the version 0.3.0.
 
@@ -429,7 +487,9 @@ All programs were written by hand after the rules above and run through the pinn
 | True contract | 1.9 s | 2.8 s | 2.3 s | 3.0 s | 2.7 s | 2.6 s |
 | False contract | 1.9 s | 2.2 s | 2.8 s | 2.7 s | 3.2 s | 3.9 s |
 
-Each false contract gave a usable model in which the first and the last root were one object. The 36 programs of the corpus cases have the same form; see "What was tried" under "Corpus".
+Each false contract gave a usable model in which the first and the last root were one object. The 40 programs of the true and false corpus cases have the same form; see "What was tried" under "Corpus".
+
+**Returned permissions**, on the same day at a load average of about 37: 9 programs after `update`, with the clause `result === 0n`, 2.0 to 2.9 s. Without both `ensures acc(...)` lines the method alone was proved. A second method that calls it and then writes both fields was proved with both lines, and rejected when either or both were missing. A permission that the body gave away was rejected at its `ensures` line.
 
 **Limits**, from 85 other programs with the same permissions, frame and check of writes, without checks of reads and entry values, with 60 s. The load average was above 100 for some and 5 to 34 for others:
 
@@ -468,6 +528,7 @@ These go into `doc/support.md`:
 *   After `a.flag = true; b.flag = false;`, TypeScript reports TS2367 for `a.flag === false`, because it does not see that `a` and `b` can be one object. The run then ends with `TYPE_ERROR`. Write `!a.flag`.
 *   TypeScript reports TS2367 for `a === b` when the two types have different required fields. Such a comparison works in a clause but not in the function.
 *   Records are not results, fields hold only `bigint`, `boolean` and `number`, and a target with records says nothing about frozen objects, getters, proxies and inherited fields.
+*   Two parameters count as possibly one object even when fields that the function does not use exclude it, such as `unit: "m"` and `unit: "ft"`. A `VIOLATION` can then rest on an object that no typed caller can pass. Write `a !== b` in `requires`.
 
 ## Files
 
@@ -480,23 +541,25 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 | `src/frontend/subset.ts` | Modify | 1 | The accepted forms, their rejections and spans, the types of record variables. `Parameter.type` can be `record`, with `fields`. Field names never go to `identifier`. |
 | `src/frontend/contracts.ts` | Modify | 1 | Spans of effects. `a.f`, records and `old` in clauses, after `checkEffects`. |
 | `src/frontend/capabilities.ts` | Modify | 1 | `heap.record`. |
-| `src/evidence/input.ts` | Create | 1 | `Input`, `checkInput`, the two file forms, the canonical JSON, `inputText`. |
+| `src/evidence/input.ts` | Create | 1 | `Input`, `checkInput`, the two file forms, the canonical JSON, `inputText`, `heapText`. |
+| `src/verify.ts` | Modify | 1 | `Recorded` takes inputs. |
 | `src/lower/ir.ts` | Modify | 1 | The nodes under "Typed form". |
 | `src/lower/lower.ts` | Modify | 1 | `ruleFor` with `record`. In unit 1 the new nodes throw `records are not built yet`. |
 | `src/evidence/receipt.ts` | Modify | 1, then 4 | Unit 1: the types, because units 2 to 4 share them. Unit 4: `assumptionsOf` and the checks. |
 | `semantics/rules.json`, `semantics/qualification.json` | Modify | 1 | The six rules. The gate `heap.record`, closed. |
 | `schemas/rules.schema.json`, `schemas/qualification.schema.json`, `schemas/receipt.schema.json`, `schemas/obligations.schema.json`, `schemas/replay.schema.json`, `schemas/witnesses.schema.json` | Modify | 1 | The values under "Inputs", "Receipt" and "Capability". |
-| `src/lower/lower.ts`, `src/lower/temporaries.ts` | Modify | 2 | Lowering, the entry state, "Order of evaluation". |
-| `src/silver/emit.ts` | Modify | 2 | Fields, permissions, checks, frame, `new`, entry values, both programs. |
-| `src/silver/obligations.ts` | Modify | 2 | The three kinds, their order, and the reason in the comparison. |
-| `src/evaluate.ts` | Modify | 3 | References and the two heaps. |
-| `src/evidence/witness.ts` | Modify | 3 | Slots, alias cases, the witness file. |
-| `src/evidence/model.ts` | Modify | 3 | References and entry values. |
+| `src/lower/lower.ts`, `src/lower/temporaries.ts` | Modify | 2 | Lowering, the variable of a shorthand, the entry state, "Order of evaluation". |
+| `src/silver/emit.ts` | Modify | 1, then 2 | Unit 1: `entryName` and `modelParameters`. Unit 2: fields, permissions, checks, frame, `new`, entry values, both programs. |
+| `src/silver/obligations.ts` | Modify | 2 | The four kinds, their order, and the reason in the comparison. |
+| `src/evaluate.ts` | Modify | 1, then 3 | Unit 1: "Signatures". Unit 3: references and the two heaps. |
+| `src/evidence/witness.ts` | Modify | 1, then 3 | Unit 1: "Signatures". Unit 3: slots, alias cases, the witness file. |
+| `src/evidence/model.ts` | Modify | 1, then 3 | Unit 1: "Signatures". Unit 3: references and entry values. |
 | `src/evidence/harness.mjs` | Modify | 3 | Objects, two runs, accesses. |
-| `src/evidence/container.ts` | Modify | 3 | The input form and the new line. |
-| `src/evidence/replay.ts` | Modify | 3 | The key of an input, judging with the final heap and the accesses. |
-| `src/analysis.ts` | Modify | 4 | Passes effects, fields and names on. Profile, `effects`, `inputDomain`. |
-| `src/decision.ts` | Modify | 4 | `EFFECT_VIOLATED`. |
+| `src/evidence/container.ts` | Modify | 1, then 3 | Unit 1: "Signatures". Unit 3: the input form and the new line. |
+| `src/evidence/replay.ts` | Modify | 1, then 3 | Unit 1: "Signatures". Unit 3: the key of an input, judging with the final heap and the accesses. |
+| `src/analysis.ts` | Modify | 1, then 4 | Unit 1: "Signatures". Unit 4: passes effects, fields and names on. Profile, `effects`, `inputDomain`. |
+| `src/decision.ts` | Modify | 4 | `EFFECT_VIOLATED`. A rejected `permission_return` is `RESULT_INCONSISTENT`. |
+| `src/reproduce.ts` | Modify | 1 | "Signatures". |
 | `src/evidence/bundle.ts`, `src/reproduce.ts` | Modify | 4 | The comparison of effects, and of an undeclared access. |
 | `src/toolchain.ts`, `schemas/command-output.schema.json` | Modify | 4 | Profile `m3`. |
 | `schemas/corpus.schema.json` | Modify | 5 | The category `heap`. |
@@ -514,32 +577,35 @@ The runner in Scala, `toolchain.lock.json`, `semantics/bigint.vpr`, `semantics/n
 
 | File | Action | Unit | What |
 |---|---|---|---|
-| `tests/unit/m1-programs.test.ts` | Unchanged | All | The hashes stay the same in every unit. |
-| `tests/unit/records.test.ts` | Create | 1 | Each accepted declaration: interface, literal, inline, alias of an alias, imported type, `readonly`, unused fields of other types, unused method. Each refused one in "Still refused". Merged interfaces, an interface beside a `const` or a namespace, a name `__proto__`, 101 aliases. Modeled fields in order. |
-| `tests/unit/effects.test.ts` | Create | 1 | Each row under "Effects" with its span, also with an escaped string. `write` on a `readonly` field and an unused effect pass. |
-| `tests/unit/subset.test.ts` | Modify | 1 | Each accepted form, each refused form with reason and span, the six neighbors below, `a.constructor`, `a.v\u0061lue`, `{ value }` where a variable and a field have one name, two types that disagree, a conditional of two different record types. The case "effects and invariants are not supported" keeps only `invariants`. |
+| `tests/unit/m1-programs.test.ts`, `tests/unit/fixtures/m1-programs.json` | Unchanged | All | The hashes are those of the start commit in every unit. |
+| `tests/unit/records.test.ts` | Create | 1 | Each accepted declaration: interface, literal, inline, alias of an alias, imported type, `readonly`, unused fields of other types, unused method. Each refused one in "Still refused". Merged interfaces, an interface beside a `const` or a namespace, a name `__proto__`, 101 aliases, `{}`, an empty interface and a type with only a method. Modeled fields in order. |
+| `tests/unit/effects.test.ts` | Create | 1 | Each row under "Effects" with its span, also with an escaped string. An effect on a string field, an optional field and a method of a record. `write` on a `readonly` field and an unused effect pass. |
+| `tests/unit/subset.test.ts` | Modify | 1 | Each accepted form, each refused form with reason and span, the six neighbors below, `a.constructor`, `a.v\u0061lue`, `{ value }` where a variable and a field have one name, two types that disagree, a conditional of two different record types, with its span. `{ value: bigint; name: string }` with an effect on `name` passes here, because the contract check refuses it. The case "effects and invariants are not supported" keeps only `invariants`. |
 | `tests/unit/contracts.test.ts` | Modify | 1 | A field without an effect, and the message. `old(a.value)`, `old(a) === a`, `result === a`, `a === 1n`, `a["value"]`, a literal, a parameter that is not a record. |
 | `tests/unit/input.test.ts` | Create | 1 | Both forms. Each fault: repeated ID, wrong order, unknown and unused object, missing and extra field, wrong type, `__proto__`. The canonical JSON differs between one shared and two equal objects. |
 | `tests/unit/values.test.ts` | Modify | 1 | The three profiles. |
-| `tests/unit/lower.test.ts` | Modify | 2 | Each new node. `old` gives the state `entry`, also below operators. An assigned record parameter gets a copy, and clauses use the parameter. |
+| `tests/unit/evaluate.test.ts`, `tests/unit/witness.test.ts`, `tests/unit/model.test.ts`, `tests/unit/replay.test.ts`, `tests/unit/value-types.test.ts`, `tests/unit/verify.test.ts`, `tests/unit/reproduce.test.ts` | Modify | 1 | The calls use "Signatures", with `objects: []`. No assertion about a value changes. |
+| `tests/unit/lower.test.ts` | Modify | 2 | Each new node. `old` gives the state `entry`, also below operators. An assigned record parameter gets a copy, and clauses use the parameter. `{ value }` in a block that declares its own `value`, and outside of it, uses the right variable. |
 | `tests/unit/temporaries.test.ts` | Modify | 2 | A log of the order in which fields are read in Node equals the order in the typed form, for `&&`, `\|\|`, `? :`, a write whose right side reads the same field, and a literal. |
-| `tests/unit/emit.test.ts`, `tests/unit/fixtures/examples.ts` | Modify | 2 | The program above, byte for byte. Each rule and statement, added at the end of the lists. Roots of three types, a parameter without an effect, no record parameter, two names that become equal after the replacement of characters. A `Ref` is assigned only from a `Ref` variable, a conditional or `new`. No program contains `assume`, `inhale` or `exhale`. Viper's `==` on two numbers is only in frame clauses. |
+| `tests/unit/emit.test.ts`, `tests/unit/fixtures/examples.ts` | Modify | 2 | The program above, byte for byte. Each rule and statement, added at the end of the lists. Roots of three types, a parameter without an effect, no record parameter, two names that become equal after the replacement of characters. A `Ref` is assigned only from a `Ref` variable, a conditional or `new`. The text at the `silverSpan` of each `permission_return` is a whole `ensures acc(...)` line, with and without a condition. No program contains `assume`, `inhale` or `exhale`. Viper's `==` on two numbers is only in frame clauses. |
 | `tests/unit/alias-cases.test.ts` | Create | 2 | For 2 to 7 roots and each of the 2, 5, 15, 52, 203 and 877 cases, the conditions in the program are evaluated: exactly one holds for each object. |
 | `tests/unit/obligations.test.ts` | Create | 2 | Each kind matches only its error, reason and position. Each error under "Errors that match nothing" stays unmatched. |
 | `tests/unit/evaluate.test.ts` | Modify | 3 | `old` against the final heap, identity, a shared object, `-0` and NaN in fields. |
 | `tests/unit/witness.test.ts` | Modify | 3 | The exact first inputs for one, two and three records, the order of alias cases, no repeats, 1,000 inputs, and the unchanged order without records. |
 | `tests/unit/model.test.ts` | Modify | 3 | Shared and separate objects, `$Ref.null`, a missing entry value, two values for one location, a field without an effect. |
-| `tests/unit/replay.test.ts` | Modify | 3 | Each cause of "no usable result". The three violations and their order. A write through an alias of a writer is allowed. A write of the same value through a reader is a violation. A file with a class, a call at the top level or an import stays refused. |
-| `tests/unit/decision.test.ts`, `tests/unit/receipt.test.ts`, `tests/unit/bundle.test.ts`, `tests/unit/reproduce.test.ts`, `tests/unit/toolchain.test.ts`, `tests/unit/cli.test.ts`, `tests/unit/verify.test.ts` | Modify | 4 | Each new check with one receipt that breaks it. The assumptions of a proof and of a violation are the same. A changed effect and a removed assumption are found. Profiles `m1` and `m2` are read. |
+| `tests/unit/replay.test.ts` | Modify | 3 | Each cause of "no usable result", with a final heap of exactly 128 KiB and one byte more. The three violations and their order. A write through an alias of a writer is allowed. A write of the same value through a reader is a violation. A file with a class, a call at the top level or an import stays refused. |
+| `tests/unit/decision.test.ts`, `tests/unit/receipt.test.ts`, `tests/unit/bundle.test.ts`, `tests/unit/reproduce.test.ts`, `tests/unit/toolchain.test.ts`, `tests/unit/cli.test.ts`, `tests/unit/verify.test.ts` | Modify | 4 | Each new check with one receipt that breaks it. The assumptions of a proof and of a violation are the same. A changed effect and a removed assumption are found. A missing and a second `permission_return` are refused, and a rejected one gives `RESULT_INCONSISTENT`. |
+| `tests/unit/fixtures/m2-bundles/` | Create | 4 | Two whole bundles that `verify` wrote at the start commit, one `PROVED` and one `VIOLATION`, without a change by hand. |
+| `tests/unit/receipt.test.ts`, `tests/unit/reproduce.test.ts` | Modify | 4 | `validateReceipt` accepts the receipts of both stored bundles. `reproduce` on each gives the `toolchain` difference and exit code 2. No assumption excludes the witness: the `VIOLATION` of `false-heap-tagged-types` with one shared object is accepted with the text of `typed-callers` for records and refused with the other text. |
 | `tests/unit/value-types.test.ts` | Modify | 6 | `record` has an emitter name, slots, a counterexample text and a way through the harness. |
 | `tests/unit/qualification.test.ts`, `tests/unit/helpers/qualification.ts`, `tests/unit/helpers/gates.ts` | Modify | 1, then 6 | The capability and the folders. Unit 6: the tests that qualify the rules. |
 
 ### Backend tests
 
-All belong to unit 2, except `runner.test.ts` (unit 1).
+All belong to unit 2, except `runner.test.ts` (unit 1). Unit 5 creates the corpus folders at the same time, so these tests do not read them: `tests/backend/fixtures/heap.ts` (create) holds the TypeScript, effects and contract of each corpus case that is named here, copied from the tables under "Corpus".
 
 *   **`tests/backend/runner.test.ts`**: the text of references, see "Counterexamples".
-*   **`tests/backend/heap-values.test.ts`** (create) takes TypeScript to Silicon and compares with Node. For the true corpus functions with one to three record parameters, and for every alias case with two sets of values, Node gives the result and the final fields. One method fixes the input in `requires` and claims exactly these values, numbers as in the M2 design. It must be proved. The same with one wrong value must be rejected.
+*   **`tests/backend/heap-values.test.ts`** (create) takes TypeScript to Silicon and compares with Node. For the true functions of `fixtures/heap.ts` with one to three record parameters, and for every alias case with two sets of values, Node gives the result and the final fields. One method fixes the input in `requires` and claims exactly these values, numbers as in the M2 design. It must be proved. The same with one wrong value must be rejected.
 *   **`tests/backend/heap-faults.test.ts`** (create) changes the emitted text in one place. The correct program must have the right result and the changed one the wrong result, which shows that the program detects the fault:
 
     | Fault | Program |
@@ -553,9 +619,12 @@ All belong to unit 2, except `runner.test.ts` (unit 1).
     | No check of a write and no frame | `false-heap-write-reader`, with `a.value = 1n` as the body |
     | `js_num_eq` in the frame | A number field with `requires b.value === 0`, read effect, no check of the write, and `b.value = 0` |
     | The parameter `v0_a` in place of `new(...)` | `false-heap-allocate-same` |
+    | The first `ensures acc(...)` left out, then the second | `update` with the clause `result === 0n`, behind a second method that has the same `requires`, calls the first one and then writes `0` to `a.value` and `b.value` |
+
+    The second method exists only in this test. A program of `emit.ts` never contains a call.
 
 *   **`tests/backend/aliases.test.ts`** (create) is the alias benchmark. For 2 to 7 roots, with one writer, it proves the true contract and rejects the false one. For 2 to 4 roots it does the same when every root writes once. For 2 to 4 roots it shows, for each alias case, that a false claim is rejected with a counterexample of exactly this case. The time limit is 600 s for each run. The test prints each time. Unit 6 writes them into "Measurements".
-*   **`tests/backend/proof.test.ts`, `fixtures/shapes.ts`, `fixtures/together.ts`**: the new expression forms inside each other form, by position, and these clauses with their real meaning: `a.open`, `old(a.open)`, `a === b`, `a !== b`, `!a.open`, `a.value < 0n`, `old(a.value) < 0n`, `old(a.value) + 1n === a.value`, `(p ? a : b) === a`, `a === b ? a.open : old(b.open)`, and a frame with and without a condition.
+*   **`tests/backend/proof.test.ts`, `fixtures/shapes.ts`, `fixtures/together.ts`**: the new expression forms inside each other form, by position, and these clauses with their real meaning: `a.open`, `old(a.open)`, `a === b`, `a !== b`, `!a.open`, `a.value < 0n`, `old(a.value) < 0n`, `old(a.value) + 1n === a.value`, `(p ? a : b) === a`, `a === b ? a.open : old(b.open)`, and a frame and a returned permission with and without a condition.
 *   **`tests/backend/statement-values.test.ts`**: `write-field` and `allocate-record`, with the faults "write left out", "fields of a literal exchanged" and "one object for two literals".
 *   **`tests/backend/rule-values.test.ts`**: `read-field`, `equal-record`, `not-equal-record` and `conditional-record`, each with a wrong rule: another field of the same type, `!=`, `==`, and exchanged sides.
 
@@ -567,7 +636,7 @@ Unit 6: `tests/replay/replay.test.ts` shows a violation that needs one shared ob
 
 ### Corpus
 
-M3 adds 66 cases to the 157, each with the category `heap`. The 36 true and false functions pass the pinned compiler with `strict`. The functions are named `f` and exported, the files are `src.ts`, and `tsconfig.json` is that of `true-abs`. `Cell` is `interface Cell { value: bigint }`; in the cases marked "number", its field is a `number`. The result is `bigint` unless stated. Effects are written as `w a.value` and `r b.value`.
+M3 adds 70 cases to the 157, each with the category `heap`. The 40 true and false functions pass the pinned compiler with `strict`. The functions are named `f` and exported, the files are `src.ts`, and `tsconfig.json` is that of `true-abs`. `Cell` is `interface Cell { value: bigint }`; in the cases marked "number", its field is a `number`. The result is `bigint` unless stated. Effects are written as `w a.value` and `r b.value`.
 
 **True contracts, expected `PROVED`:**
 
@@ -590,6 +659,8 @@ M3 adds 66 cases to the 157, each with the category `heap`. The 36 true and fals
 | `true-heap-three` | `(a: Cell, b: Cell, c: Cell)` `a.value = 1n; return b.value + c.value;` | `w a.value`, `r b.value`, `r c.value`; `result === (a === b ? 1n : old(b.value)) + (a === c ? 1n : old(c.value))` |
 | `true-heap-maybe-fresh` | `(a: Cell, p: boolean)` `let c = a; if (p) { c = { value: 1n }; } c.value = 5n; return c.value;` | `w a.value`; `result === 5n`; `a.value === (p ? old(a.value) : 5n)` |
 | `true-heap-shorthand` | `(n: bigint)` `const value = n + 1n; const c = { value }; return c.value;` | No effects; `result === n + 1n` |
+| `true-heap-shorthand-shadowed` | `(n: bigint, p: boolean)` `const value = n; let c: Cell = { value }; if (p) { const value = n + 1n; c = { value }; } return c.value;` | No effects; `result === (p ? n + 1n : n)` |
+| `true-heap-tagged-types` | `interface Metres { unit: "m"; value: bigint }`, `interface Feet { unit: "ft"; value: bigint }`, `(a: Metres, b: Feet)` `a.value = 1n; return b.value;` | `w a.value`, `r b.value`; requires `a !== b`; `result === old(b.value)` |
 
 **False contracts.** Expected `VIOLATION` / `POSTCONDITION_VIOLATED`, except where the last column names another reason:
 
@@ -614,6 +685,8 @@ M3 adds 66 cases to the 157, each with the category `heap`. The 36 true and fals
 | `false-heap-conditional` | As `true-heap-conditional` | `a.value === 9n` | Two objects, `p` is `false` |
 | `false-heap-shorthand` | `(n: bigint)` `const value = n; const c = { value }; c.value = c.value + 1n; return c.value;` | No effects; `result === n` | Any |
 | `false-heap-fresh-write` | As `true-heap-maybe-fresh` | `a.value === old(a.value)` | `0`, `p` is `false` |
+| `false-heap-shorthand-shadowed` | As `true-heap-shorthand-shadowed` | `result === n` | `p` is `true` |
+| `false-heap-tagged-types` | As `true-heap-tagged-types` | Without `requires` | One object with `0` |
 
 In `false-heap-three`, the effect on `c` is `r c.value`: the claim is false because `a.value` may be written.
 
@@ -626,7 +699,7 @@ In `false-heap-three`, the effect on `c` is `r c.value`: the claim is false beca
 | `reject-heap-class` | `class Cell { value: bigint = 0n }` | `UNSUPPORTED_TYPE` |
 | `reject-heap-extends` | `interface Base { value: bigint }`, `interface Cell extends Base {}` | `UNSUPPORTED_TYPE` |
 | `reject-heap-generic` | `(a: Readonly<Cell>)` | `UNSUPPORTED_TYPE` |
-| `reject-heap-union` | `(a: Cell \| null)` `if (a === null) { return 0n; } return a.value;` | `UNSUPPORTED_TYPE` |
+| `reject-heap-union` | `(a: Cell \| null, b: Cell)` `return b.value;`, `r b.value`, `result === b.value` | `UNSUPPORTED_TYPE` |
 | `reject-heap-index-signature` | `{ value: bigint; [name: string]: bigint }` | `UNSUPPORTED_TYPE` |
 | `reject-heap-conflict` | `(a: Cell, b: { value: number })` | `UNSUPPORTED_TYPE` |
 | `reject-heap-returned` | `(a: Cell): Cell` `return a;`, no effects, `result === a` | `UNSUPPORTED_TYPE` |
@@ -658,11 +731,13 @@ In `false-heap-three`, the effect on `c` is `r c.value`: the claim is false beca
 
 `corpus/test262.json` gets the folders `expressions/object`, `expressions/property-accessors`, `types/reference` and `types/object`, 1,255 files, with a case or a reason for each. Entries that now say that a file needs objects or properties are decided again. The files about accessors, inheritance, missing fields, `__proto__` and frozen objects get the reason "outside the assumptions about records", with the assumption's ID.
 
-**What was tried.** Each of the 36 true and false functions ran in Node 24.24.0 with every alias case and small sets of values (0, 1, -1 and 3, or 0, -0, 1 and NaN), 2 to 320 inputs for each, with a record of its accesses. No input broke a true contract or its effects. Every false one was broken in the way that the table says. Each was also written as a Viper program after the rules of this document and run through the pinned runner on 2026-12-24, at a load average of about 20 to 55. All 17 true ones were proved, in 1.6 to 2.4 s. All 19 false ones were rejected at the obligation that the table stands for, in 1.7 to 2.9 s, each with a counterexample that has every reference and entry value. The refused cases and those from Test262 were not run.
+**What was tried.** Each of the 40 true and false functions ran in Node 24.24.0 with every alias case and small sets of values (0, 1, -1 and 3, or 0, -0, 1 and NaN), 2 to 320 inputs for each, with a record of its accesses. No input broke a true contract or its effects. Every false one was broken in the way that the table says. Each was also written as a Viper program after the rules of this document and run through the pinned runner on 2026-12-24, at a load average of about 20 to 55. All 19 true ones were proved, in 1.6 to 2.9 s. All 21 false ones were rejected at the obligation that the table stands for, in 1.7 to 2.9 s, each with a counterexample that has every reference and entry value. The functions of the 21 refused cases were given to the pinned compiler with `strict`. Only `reject-heap-readonly-write` has an error, TS2540, so the others reach the checks of Viper-TS. The M2 `checkFunction` was then used to look for syntax that is refused before the type: of the cases that expect `UNSUPPORTED_TYPE`, none has any, apart from field accesses, which M3 accepts. `null` in a body would be such syntax. The reasons that M3 will give were not run, nor were the cases from Test262.
 
-**Independent check.** Before unit 6 runs the cases, a person or agent who wrote neither them nor this table checks each of the 66: the claim against ECMAScript, the expected result, and each breaking input in Node. The review records of the manifest name the result.
+Unit 5 runs `checkFunction`, `checkEffects` and `checkClauses` of unit 1 on every refused case that ends there, which needs no prover, and compares the reason.
 
-The heap subjects of §11 are covered as follows: same and different objects by `update`, `same-object` and `distinct`; one permission for each location by `three` and `aliases.test.ts`; undeclared write and footprint by the four cases with `EFFECT_VIOLATED`; conflicting types by `conflict`; frame by `reassigned-parameter`, `number-frame` and `write-restored`; freshness by `allocate`, `fresh-identity` and `maybe-fresh`. Accessors, proxies and inherited fields cannot be seen in the source. They are stated as assumptions, and `tests/unit/receipt.test.ts` checks that both statuses carry them.
+**Independent check.** Before unit 6 runs the cases, a person or agent who wrote neither them nor this table checks each of the 70: the claim against ECMAScript, the expected result, and each breaking input in Node. The review records of the manifest name the result.
+
+The heap subjects of §11 are covered as follows: same and different objects by `update`, `same-object`, `distinct` and `tagged-types`; one permission for each location by `three` and `aliases.test.ts`; undeclared write and footprint by the four cases with `EFFECT_VIOLATED`; conflicting types by `conflict`; frame by `reassigned-parameter`, `number-frame` and `write-restored`; freshness by `allocate`, `fresh-identity` and `maybe-fresh`. Accessors, proxies and inherited fields cannot be seen in the source. They are stated as assumptions, and `tests/unit/receipt.test.ts` checks that both statuses carry them.
 
 ### Rule coverage
 
@@ -677,18 +752,18 @@ The heap subjects of §11 are covered as follows: same and different objects by 
 
 ## Order of work
 
-All units go to one branch, which goes to `main` only after unit 6. Unit 1 comes first and alone. Units 2 to 5 then run in parallel, each in its own worktree from the result of unit 1. They change no file in common. Unit 6 comes last.
+All units go to one branch, which goes to `main` only after unit 6. Unit 1 comes first and alone. Units 2 to 5 then run in parallel, each in its own worktree from the result of unit 1. They change no file in common, and no signature under "Signatures". Unit 6 comes last.
 
 | Unit | Content | Done when |
 |---|---|---|
-| 1. Types, rules and formats | The files of unit 1. Where the wider types stop the build in a file of a later unit, unit 1 adds only a type or a branch that throws `records are not built yet`. | `npm run build`, `npm run test:unit` and `runner.test.ts` pass, except the qualification of the new rules. With the gate closed, `verify` refuses a record parameter with `UNSUPPORTED_TYPE`. |
+| 1. Types, rules and formats | The files of unit 1, and "Signatures" with every caller, for inputs without objects. Where the wider types stop the build in a file of a later unit, unit 1 adds only a type or a branch that throws `records are not built yet`. | `npm run build`, `npm run test:unit` and `runner.test.ts` pass, except the qualification of the new rules. The two bundles for `fixtures/m2-bundles/` were made at the start commit, before the first change, and are handed to unit 4. With the gate closed, `verify` refuses a record parameter with `UNSUPPORTED_TYPE`. |
 | 2. Lowering and Viper output | `lower.ts`, `temporaries.ts`, `emit.ts`, `obligations.ts` and their unit and backend tests | Build and unit tests pass. `npm run test:backend` passes. |
 | 3. Inputs and replay | `evaluate.ts`, `witness.ts`, `model.ts`, `harness.mjs`, `container.ts`, `replay.ts` and their tests | Build and unit tests pass. `container.test.ts` passes with Podman and with Docker. |
 | 4. Decision and receipt | `analysis.ts`, `decision.ts`, `receipt.ts`, `bundle.ts`, `reproduce.ts`, `toolchain.ts`, `command-output.schema.json` and their tests | Build and unit tests pass. |
-| 5. Corpus | Manifest, cases, Test262 list, schema, harness | The tests of the harness and the manifest check pass, and the independent check is recorded. The cases run in unit 6. |
+| 5. Corpus | Manifest, cases, Test262 list, schema, harness | The tests of the harness and the manifest check pass, each refused case gives its reason in the checks of unit 1, and the independent check is recorded. The cases run in unit 6. |
 | 6. Together | Merges 2 to 5. The tests of unit 6, the version, the benchmark in "Measurements", the document changes. Then the recorded runs, and the gate. | Build, unit, backend, replay and corpus tests all pass. `git grep "not built yet" src` finds nothing. |
 
-**M3 is finished when** all tests pass; `true-heap-update` is `PROVED` and `false-heap-update` is a `VIOLATION` whose witness has one object; no false or refused case returned `PROVED`; the alias benchmark for 2 to 7 roots is in this document; the independent check of the 66 cases is recorded; `m1-programs.test.ts` still has its first hashes; the six rules are qualified and the gate `heap.record` is open; and every sentence below is in the documents.
+**M3 is finished when** all tests pass; `true-heap-update` is `PROVED` and `false-heap-update` is a `VIOLATION` whose witness has one object; no false or refused case returned `PROVED`; the alias benchmark for 2 to 7 roots is in this document; the independent check of the 70 cases is recorded; `m1-programs.test.ts` passes with the hashes of the start commit; the six rules are qualified and the gate `heap.record` is open; and every sentence below is in the documents.
 
 ## Changes to other documents
 
@@ -706,11 +781,12 @@ Unit 6 makes these changes. Line numbers are those of commit e593458. The three 
 *   Line 434: “calls, loops, objects, default or rest parameters” becomes “calls, loops, default or rest parameters”
 *   Line 439: “(including `effects` and `invariants` that are not empty)” becomes “(including `invariants` that are not empty)”, and “contract clauses” becomes “effects, contract clauses”
 *   Line 461: “M3 must choose a format that covers records.” becomes “It also shows which references are equal. The values of fields come from variables that the program sets, see the M3 design.”
+*   Line 489: “Text of a value that a replayed function returns” becomes “Text of a value that a replayed function returns, and of all fields after the call together”
 *   “Lowering and Viper output”: after the table of Viper forms, a sentence is added: “The nodes and statements for records are in the M3 design.”
 *   Line 657: “In M1, a target whose `effects` or `invariants` is not empty gives `UNSUPPORTED_SYNTAX`” becomes “The rules for fields and `effects` are in the M3 design. A target whose `invariants` is not empty gives `UNSUPPORTED_SYNTAX`”
 *   Line 663: “The order for `number` is in the M2 design.” becomes “The order for `number` is in the M2 design, and the order for records in the M3 design.”
-*   Line 767: “The kinds are `postcondition`, `source_division` and `contract_division`.” becomes “The kinds are `postcondition`, `frame`, `read_effect`, `write_effect`, `source_division` and `contract_division`. The M3 design describes the second to the fourth.”
-*   Line 778: “`postcondition.violated` fits `postcondition`,” becomes “`postcondition.violated` fits `postcondition` and `frame`, `assert.failed` fits the two effect kinds,”
+*   Line 767: “The kinds are `postcondition`, `source_division` and `contract_division`.” becomes “The kinds are `postcondition`, `frame`, `permission_return`, `read_effect`, `write_effect`, `source_division` and `contract_division`. The M3 design describes the second to the fifth.”
+*   Line 778: “`postcondition.violated` fits `postcondition`,” becomes “`postcondition.violated` fits `postcondition` and `frame`, with the reason `insufficient.permission` it fits `permission_return`, `assert.failed` fits the two effect kinds,”
 *   Line 806: “`m2` (`m1` in bundles of version 0.1.0)” becomes “`m3` (`m1` and `m2` in bundles of versions 0.1.0 and 0.2.0)”
 *   Line 807: “one for each parameter” becomes “one for each parameter, with `fields` for a record”
 *   Line 808: a sentence is added: “Records add the entries in the M3 design.”
@@ -737,7 +813,7 @@ Unit 6 makes these changes. Line numbers are those of commit e593458. The three 
 *   Line 205: “JavaScript code that passes a string or `undefined` is not covered.” becomes “JavaScript code that passes a string or `undefined` is not covered. For records, more is assumed: see “Records”.”
 *   Line 216: “Strings, objects, arrays, unions, literal types” becomes “Strings, arrays, unions, literal types, and objects other than the records described above”
 *   In the table of statuses, `PROVED` and `VIOLATION` also name the effects: “and the function uses only the fields in `effects`”, and “or used a field that `effects` does not allow”.
-*   In “Limits”, a new row: `Records that share a field` | `up to 8 with one written, up to 4 that are all written` | `INCONCLUSIVE` / `TIMEOUT`.
+*   In “Limits”, a new row: `Records that share a field` | `up to 8 with one written, up to 4 that are all written` | `INCONCLUSIVE` / `TIMEOUT`. In the row “Text of one input, or of a returned value”, the first cell becomes “Text of one input, of a returned value, or of all fields after the call”.
 *   In “Known problems”, the items of “Known limits” in this document.
 
 After the section “Numbers” comes this new section:
@@ -765,13 +841,14 @@ After the section “Numbers” comes this new section:
 > ```
 >
 > - **Two parameters can be the same object.** `result === old(b.value)` alone is false, because a caller may pass one object twice. If callers never do that, write `a !== b` in `requires`.
+> - **Types do not make two parameters different.** Fields that the function does not use are not looked at. With `interface Metres { unit: "m"; value: bigint }` and `interface Feet { unit: "ft"; value: bigint }`, TypeScript refuses `f(o, o)`, but the result can still be a `VIOLATION` with one object. Write `a !== b` in `requires` here too.
 > - **`a.value` in `ensures` is the value at the end**, and `old(a.value)` the value at the start. A clause can read only fields that `effects` lists.
 > - **Writing a field that is listed as `read` is a violation**, also when the value stays the same or is restored.
 > - **New objects** need no effect: `const c = { value: 1n };`. They can be used only inside the function.
 > - **`readonly` does not mean that a field stays the same.** Another parameter can refer to the same object.
 > - **Field types.** Other fields, such as a string, may be in the type if the function does not use them. Optional fields, classes, `extends`, `Readonly<T>` and `| null` are refused.
 >
-> **What is assumed about each record.** It is an ordinary object, each used field is its own plain property with the declared type, written fields are writable, and nothing else changes it during the call. TypeScript does not check this. It accepts, for example, `Object.freeze({ value: 1n })`, an object or class with a getter, a `Proxy`, `Object.create(other)`, and data from `JSON.parse`. A proof says nothing about calls with these, and a check of the object's fields does not make them safe.
+> **What is assumed about each record.** It is an ordinary object, each used field is its own plain property with the declared type, written fields are writable, and nothing else changes it during the call. Nothing is assumed about the other fields of its type. TypeScript does not check this. It accepts, for example, `Object.freeze({ value: 1n })`, an object or class with a getter, a `Proxy`, `Object.create(other)`, and data from `JSON.parse`. A proof says nothing about calls with these, and a check of the object's fields does not make them safe.
 >
 > A witness for a function with records names each object once. Here both parameters are one object:
 >
@@ -788,6 +865,8 @@ After the section “Numbers” comes this new section:
 | "Created in this function" becomes wrong when references get a new source | One place in `emit.ts` writes `new`, a test lists the allowed sources of a `Ref`, and this document names the point for M4. |
 | `old` or a field is read in the wrong state | Tests of the typed form, `false-heap-old`, `false-heap-final-state`, and the comparison with Node in `heap-values.test.ts`. |
 | An error has no obligation | The result is `RESULT_INCONSISTENT`, never `PROVED`. |
+| A permission is not returned, and the proof succeeds all the same | One `permission_return` obligation for each effect, which the receipt needs, and the fault with a second method. |
+| A new text makes old receipts invalid | Texts and reasons change only for targets with a record parameter, and two stored `m2` bundles are tested. |
 | A caller breaks the object model | Stated as assumptions on every proof and violation, with examples in `doc/support.md`. |
 | A field access is not seen in replay | Two runs must agree, and a changed field needs a noted write. Otherwise the input has no usable result. |
 | The text of a reference changes in a new Silicon | The decoder refuses it, and `runner.test.ts` fails. |
@@ -804,5 +883,5 @@ Work stops and returns to the author when one of these is observed:
 *   An alias case is impossible in the emitted program without a user precondition.
 *   Silicon gives equal texts to two different objects, or different texts to one object.
 *   Silicon gives a position that depends on more than the form and its operands' own text.
-*   The program or the obligations of a function without records change.
+*   The program or the obligations of a function without records differ from those of the start commit.
 *   `true-heap-update` or another case of the corpus with at most three records is not proved within 600 s.
