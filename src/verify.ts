@@ -9,10 +9,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { runDecision, statusOf } from "./decision.ts";
-import { BundleError, writeBundle } from "./evidence/bundle.ts";
+import { BundleError, MAX_TOTAL_BYTES, writeBundle } from "./evidence/bundle.ts";
+import { fitBundle } from "./evidence/fit.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import type { Input } from "./evidence/input.ts";
-import { explained, exitCode, RECEIPT_VERSION, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
+import { explained, explainTarget, exitCode, RECEIPT_VERSION, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
 import type { parseClauses } from "./frontend/contracts.ts";
@@ -20,7 +21,7 @@ import type { ProjectRecord, Saved } from "./frontend/project.ts";
 import { readChecked } from "./frontend/read.ts";
 import { loadSchema, parsePlainJson } from "./json.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
-import { portableMessage, printStack, removeFolderOrName } from "./terminal.ts";
+import { portableMessage, printStack, removeFolderOrName, shortened } from "./terminal.ts";
 import {
   checkContainerEngine, checkPlatform, checkTools, folderDigest, hostConfigPath, loadHostConfig, loadLockFile,
   requireTools, toolchainUsed, type ReplayReason, type ToolchainUsed,
@@ -55,6 +56,8 @@ export interface VerifyOptions {
   maxRunReceiptBytes?: number;
   /** The bytes that one target may have in receipt.json. Only for tests. */
   maxTargetReceiptBytes?: number;
+  /** The bytes that all files of the bundle may have together. Only for tests. */
+  maxBundleBytes?: number;
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
   replay?: typeof replayTarget;
   parse?: typeof parseClauses;
@@ -79,6 +82,36 @@ interface Failure {
   diagnostics: Diagnostic[];
 }
 
+// Design "What a run writes and keeps". The bytes of one list are about those that receipt.json has for it.
+const MAX_DIAGNOSTICS = 101;
+const MAX_DIAGNOSTICS_BYTES = 40 * 1024;
+// The run has the compiler's errors and the paths that were not read, and may have both twice.
+const RUN_DIAGNOSTICS = [303, 1024 * 1024] as const;
+// Indentation in receipt.json, and the last entry.
+const AROUND = 300;
+
+// The diagnostics as the receipt and the output have them: each message without the home folder and cut, and only
+// so many, with a last one that says how many are left out. To apply it again changes nothing.
+export function receiptDiagnostics(
+  diagnostics: Diagnostic[], home: string, max = MAX_DIAGNOSTICS, maxBytes = MAX_DIAGNOSTICS_BYTES,
+): Diagnostic[] {
+  const kept: Diagnostic[] = [];
+  let bytes = 0;
+  for (const one of diagnostics) {
+    const next = { ...one, message: shortened(withoutHome(one.message, home)) };
+    bytes += Buffer.byteLength(JSON.stringify(next, null, 2)) + 100;
+    if (kept.length === max || bytes > maxBytes) break;
+    kept.push(next);
+  }
+  if (kept.length === diagnostics.length) return kept;
+  // Room for the last entry.
+  while (kept.length >= max || bytes > maxBytes - AROUND) {
+    bytes -= Buffer.byteLength(JSON.stringify(kept.at(-1), null, 2) ?? "") + 100;
+    if (kept.pop() === undefined) break;
+  }
+  return [...kept, { message: `${diagnostics.length - kept.length} more diagnostics are not listed`, span: null }];
+}
+
 // The last guard for what goes into the receipt, which is made to be passed on. No message names a tool by
 // its path, but a text can still name a file: the home folder is then written as ~.
 export function withoutHome(text: string, home: string): string {
@@ -94,7 +127,7 @@ export function withoutHome(text: string, home: string): string {
 // modules that this file must not import.
 function failureOf(error: unknown, home: string): Failure {
   const { reasonCode, diagnostics } = describe(error);
-  return { reasonCode, diagnostics: diagnostics.map((one) => ({ ...one, message: withoutHome(one.message, home) })) };
+  return { reasonCode, diagnostics: receiptDiagnostics(diagnostics, home, ...RUN_DIAGNOSTICS) };
 }
 
 function describe(error: unknown): Failure {
@@ -257,22 +290,31 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
   const reason = failure && { status: statusOf(failure.reasonCode), reasonCode: failure.reasonCode };
   // Here for every message of the receipt, also those that a target or the project brings.
   const home = homeOf(options);
-  const shortened = (diagnostics: Diagnostic[]) => diagnostics.map((one) => ({ ...one, message: withoutHome(one.message, home) }));
-  const targets = gathered.targets.map((target) => ({ ...target, ...reason, diagnostics: shortened(target.diagnostics) }));
+  const targets = gathered.targets.map((target) => ({ ...target, ...reason, diagnostics: receiptDiagnostics(target.diagnostics, home) }));
+  // Here for the run's diagnostics, so that their size counts below.
+  const diagnostics = receiptDiagnostics([...(failure?.diagnostics ?? []), ...gathered.refused], home, ...RUN_DIAGNOSTICS);
+  files.set("toolchain.json", json(gathered.toolchain));
+  // receipt.json, links.json and the saved source are files of the bundle too.
+  const { source } = record ?? {};
+  const listed = [...files.keys(), ...(source?.files.map(({ path }) => path) ?? [])];
+  const others = Buffer.byteLength(JSON.stringify({ diagnostics, inputs: record?.inputs, targets: targets.map((one) => explainTarget(one)) }, null, 2)) +
+    listed.reduce((sum, path) => sum + Buffer.byteLength(path) + 200, 0) +
+    (source ? Buffer.byteLength(JSON.stringify({ ...source, files: undefined }, null, 2)) : 0) +
+    (source?.files.reduce((sum, { bytes }) => sum + bytes.length, 0) ?? 0) + 16 * 1024;
+  fitBundle(files, targets, (options.maxBundleBytes ?? MAX_TOTAL_BYTES) - others);
   const run = reason ?? runDecision(targets);
   const receipt = explained<Omit<Receipt, "artifacts">>({
     schemaVersion: RECEIPT_VERSION,
     requestId: randomUUID(),
     ...run,
     // A project that could not be opened has its refused paths in the failure already.
-    diagnostics: shortened([...(failure?.diagnostics ?? []), ...gathered.refused]),
+    diagnostics,
     scope: failure ? "run" : "targets",
     inputs: { ...record?.inputs, ...(contractDigest !== undefined && { contractDigest }) },
     options: { timeoutMs: options.timeoutMs },
     toolchain: used,
     targets,
   });
-  files.set("toolchain.json", json(gathered.toolchain));
   await writeBundle(options.out, {
     receipt,
     files: [...files].map(([path, bytes]) => ({ path, bytes })),

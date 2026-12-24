@@ -52,7 +52,9 @@ export class BundleError extends Error {
 // Design limits "JSON files read from a bundle", which no other file of a run exceeds either,
 // and "All files of a bundle together".
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
-const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+// receipt.json holds the values of up to 100 targets, so it may be longer than the other files.
+const MAX_RECEIPT_BYTES = 160 * 1024 * 1024;
+export const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 const SUFFIX = ".saved";
 // Design limits "Paths in a bundle", because each parent folder of each path is kept in memory.
 const MAX_FILES = 100_000;
@@ -77,9 +79,11 @@ function exists(path: string): boolean {
 }
 
 // The writer and the reader apply the same limits, so that no bundle is written that cannot be read.
-function checkSizes(sizes: number[], reasonCode: BundleError["reasonCode"]): void {
-  if (sizes.some((size) => size > MAX_FILE_BYTES)) throw new BundleError(reasonCode, "a file is over the size limit");
-  if (sizes.reduce((sum, size) => sum + size, 0) > MAX_TOTAL_BYTES) {
+function checkSizes(sizes: number[], reasonCode: BundleError["reasonCode"], receipt = 0): void {
+  if (sizes.some((size) => size > MAX_FILE_BYTES) || receipt > MAX_RECEIPT_BYTES) {
+    throw new BundleError(reasonCode, "a file is over the size limit");
+  }
+  if (sizes.reduce((sum, size) => sum + size, receipt) > MAX_TOTAL_BYTES) {
     throw new BundleError(reasonCode, `the files together are over ${MAX_TOTAL_BYTES} bytes`);
   }
 }
@@ -165,8 +169,9 @@ export async function writeBundle(out: string, contents: BundleContents): Promis
 
   const write = async (): Promise<Receipt> => {
     const { receipt, entries } = layOut(contents);
-    entries.push({ path: "receipt.json", bytes: Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`) });
-    checkSizes(entries.map(({ bytes }) => bytes.length), "EVIDENCE_WRITE_FAILED");
+    const text = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);
+    checkSizes(entries.map(({ bytes }) => bytes.length), "EVIDENCE_WRITE_FAILED", text.length);
+    entries.push({ path: "receipt.json", bytes: text });
     let staging: string | undefined;
     try {
       await mkdir(dirname(target), { recursive: true });
@@ -235,9 +240,9 @@ export async function filesBelow(
   return found;
 }
 
-async function readSmall(path: string): Promise<Buffer> {
+async function readSmall(path: string, max = MAX_FILE_BYTES): Promise<Buffer> {
   const stats = await lstat(path);
-  if (!stats.isFile() || stats.size > MAX_FILE_BYTES) throw new BundleError("bundle", `not a file within the size limit: ${path}`);
+  if (!stats.isFile() || stats.size > max) throw new BundleError("bundle", `not a file within the size limit: ${path}`);
   return readFile(path);
 }
 
@@ -309,11 +314,12 @@ export async function readBundle(folder: string): Promise<Bundle> {
   try {
     const found = await filesBelow(folder);
     // Before any file is read. Each file's own limit is checked when it is read.
-    checkSizes([...found.values()].map((size) => Math.min(size, MAX_FILE_BYTES)), "bundle");
+    const receiptSize = found.get("receipt.json");
     if (!found.delete("receipt.json")) throw new BundleError("bundle", "no receipt.json");
+    checkSizes([...found.values()].map((size) => Math.min(size, MAX_FILE_BYTES)), "bundle", Math.min(receiptSize!, MAX_RECEIPT_BYTES));
     let older = false;
-    const receipt = await parseProjectJson<Receipt>(await readSmall(join(folder, "receipt.json")), {
-      maxBytes: MAX_FILE_BYTES,
+    const receipt = await parseProjectJson<Receipt>(await readSmall(join(folder, "receipt.json"), MAX_RECEIPT_BYTES), {
+      maxBytes: MAX_RECEIPT_BYTES,
       validate: (value) => {
         older = (value as { schemaVersion?: unknown } | null)?.schemaVersion === 1;
         return validateReceipt(value);

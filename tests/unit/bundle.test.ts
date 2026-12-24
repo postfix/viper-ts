@@ -700,3 +700,12 @@ test("readBundle compares the effects of a claim with those of contracts.json", 
     await assert.rejects(readBundle(await written(effects)), code("bundle"), JSON.stringify(effects));
   }
 });
+
+// receipt.json can hold long values of up to 100 targets, and so it may be longer than the other files.
+test("a receipt over the limit of the other files is written and read", async () => {
+  const out = join(folder(), "run");
+  const input = contents();
+  input.receipt = explained({ ...input.receipt, diagnostics: [{ message: "x".repeat(65 * MiB), span: null }] });
+  await writeBundle(out, input);
+  assert.equal((await readBundle(out)).receipt.diagnostics[0]!.message.length, 65 * MiB);
+});

@@ -13,7 +13,7 @@ import { parseClauses } from "../../src/frontend/contracts.ts";
 import { SourceSnapshot } from "../../src/frontend/snapshot.ts";
 import { loadSchema } from "../../src/json.ts";
 import { installedPrograms } from "../../src/toolchain.ts";
-import { verify, withoutHome, type VerifyOptions } from "../../src/verify.ts";
+import { receiptDiagnostics, verify, withoutHome, type VerifyOptions } from "../../src/verify.ts";
 import { ALL_CAPABILITIES, WITHOUT_RECORDS } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
 
@@ -1185,7 +1185,7 @@ test("the programs of one run are kept in memory up to a limit, and the targets 
   assert.match(receipt!.targets[1]!.diagnostics[0]!.message, /programs of one run/);
 });
 
-// M3 design "Limits of one target": receipt.json is a file of at most 64 MiB, and no target loses its result
+// M3 design "Limits of one target": receipt.json has a limit, and no target loses its result
 // because of the size of the others.
 test("targets that together would give too long a receipt end one by one, and the others keep their results", LIMIT, async (t) => {
   const fields = Array.from({ length: 4096 }, (_, i) => `f${i}`);
@@ -1201,7 +1201,7 @@ test("targets that together would give too long a receipt end one by one, and th
   const kept = reasons.indexOf("UNSUPPORTED_SYNTAX");
   assert.ok(kept >= 6, `${kept} targets kept`);
   assert.deepEqual(reasons, [...names.map((_, i) => (i < kept ? reasons[0] : "UNSUPPORTED_SYNTAX")), null]);
-  assert.match(receipt.targets[kept]!.diagnostics[0]!.message, /more than 50331648 bytes in the receipt together/);
+  assert.match(receipt.targets[kept]!.diagnostics[0]!.message, /more than 83886080 bytes in the receipt together/);
 });
 
 // Each target has its own share of the receipt, so that one large target does not use up that of the run.
@@ -1314,4 +1314,110 @@ test("a precondition that uses up the limit of work is named", LIMIT, async (t) 
   const [target] = receipt!.targets;
   assert.equal(target!.reasonCode, "PRECONDITION_INHABITATION_UNKNOWN");
   assert.match(target!.diagnostics.map(({ message }) => message).join("\n"), /witness search stopped at its limit of evaluation work/);
+});
+
+// Design "What a run writes and keeps". A message can repeat names of the project, which can be of any length.
+test("a message with a very long name of the project is cut, and the receipt is written", LIMIT, async (t) => {
+  const long = "L".repeat(10_000);
+  const source = `interface B { v: bigint }\ninterface ${long} extends B {}\ntype A = ${long};\n` +
+    "export function f(a: A): bigint { return 0n; }\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ symbol: "f", ensures: [] }] });
+  const { receipt, output } = await run(s.options);
+  assert.ok(receipt, output.diagnostics[0]?.message);
+  const messages = receipt.targets[0]!.diagnostics.map((one) => one.message);
+  assert.ok(messages.length > 0 && messages.every((message) => message.length <= 500), `${messages.map((m) => m.length)}`);
+  assert.match(messages.join(), /characters left out/);
+});
+
+test("the diagnostics of one target have a limit, and the last one says how many are left out", () => {
+  const many = Array.from({ length: 300 }, (_, i) => ({ message: `${i} ${"x".repeat(1000)}`, span: null }));
+  const kept = receiptDiagnostics(many, "/home/nobody");
+  assert.ok(kept.length <= 101, `${kept.length}`);
+  assert.ok(Buffer.byteLength(JSON.stringify(kept, null, 2)) <= 48 * 1024);
+  assert.equal(kept.at(-1)!.message, `${300 - kept.length + 1} more diagnostics are not listed`);
+  assert.deepEqual(receiptDiagnostics(kept, "/home/nobody"), kept);
+  const short = many.slice(0, 101).map((one, i) => ({ ...one, message: `${i}` }));
+  assert.deepEqual(receiptDiagnostics(short, "/home/nobody"), short);
+});
+
+const IDENTITY = { image: `docker.io/library/node@sha256:${"a".repeat(64)}`, moduleSha256: "b".repeat(64), harnessSha256: "c".repeat(64) };
+const bigint = (value: string) => ({ type: "bigint" as const, value });
+// A replay of abs with `count` runs, of which the second is a violation when asked for.
+const recorded = (count: number, violation: boolean, returned = "-1") => async () => {
+  const runs = Array.from({ length: count }, (_, i) => ({
+    input: [bigint(`${i + 1}`)], returned: bigint(returned), violates: violation && i === 1 ? "ensures[0]" : null,
+  }));
+  const replay = violation
+    ? { status: "violation_found" as const, witness: runs[1]!.input, concreteOutcome: { returned: runs[1]!.returned }, clauseId: "ensures[0]", executionIdentity: IDENTITY }
+    : { status: "no_violation_found" as const, executionIdentity: IDENTITY };
+  return { replay, record: { schemaVersion: 2 as const, executionIdentity: IDENTITY, runs } };
+};
+const timingOut = standIn((program) => (program.includes("assert false") ? {} : { outcome: "timeout" }));
+const replayFile = (bundle: { files: Map<string, Buffer> }, target = 0) =>
+  bundle.files.get(`targets/${target}/replay.json`)!.toString();
+
+test("replay.json is written without spaces", LIMIT, async (t) => {
+  const s = setup(t);
+  const { bundle } = await run({ ...s.options, runner: timingOut, replay: recorded(2, false) });
+  assert.doesNotMatch(replayFile(bundle!), /\n /);
+});
+
+for (const violation of [false, true]) {
+  test(`a replay record that does not fit the bundle is left out${violation ? " but for the run of the violation" : ""}`, LIMIT, async (t) => {
+    const s = setup(t);
+    const full = await run({ ...s.options, runner: timingOut, replay: recorded(1000, violation) });
+    const small = await run({ ...s.options, out: s.at("out/small"), runner: timingOut, replay: recorded(1000, violation), maxBundleBytes: 50_000 });
+    assert.ok(small.receipt, small.output.diagnostics[0]?.message);
+    const [before, after] = [full.receipt!.targets[0]!, small.receipt.targets[0]!];
+    assert.deepEqual([after.status, after.reasonCode], [before.status, before.reasonCode]);
+    assert.equal(after.replay!.status, violation ? "violation_found" : "failed");
+    assert.match(after.diagnostics.map((one) => one.message).join(), /replay\.json were left out/);
+    assert.equal(JSON.parse(replayFile(small.bundle!)).runs.length, violation ? 1 : 0);
+  });
+}
+
+test("a long log is cut when the bundle would be too long", LIMIT, async (t) => {
+  const s = setup(t);
+  const stand = standIn();
+  const runner = async (input: RunnerInput) => ({ ...(await stand(input)), log: Buffer.alloc(1024 * 1024, "a") });
+  const { receipt, bundle, output } = await run({ ...s.options, runner, maxBundleBytes: 500_000 });
+  assert.ok(receipt, output.diagnostics[0]?.message);
+  assert.equal(receipt.targets[0]!.status, "PROVED");
+  assert.ok(bundle!.files.get("targets/0/log.txt")!.length < 70_000);
+});
+
+test("a long result of a failed proof is cut when the bundle would be too long", LIMIT, async (t) => {
+  const s = setup(t);
+  const errors = Array.from({ length: 1000 }, () =>
+    ({ kind: "assert.failed", reason: "assertion.false", member: "m_abs", start: null, end: null, message: "m".repeat(1000) }));
+  const runner = standIn((program) => (program.includes("assert false") ? {} : { errors }));
+  const { receipt, bundle, output } = await run({ ...s.options, runner, maxBundleBytes: 500_000 });
+  assert.ok(receipt, output.diagnostics[0]?.message);
+  const result = JSON.parse(bundle!.files.get("targets/0/runner-result.json")!.toString());
+  assert.deepEqual([result.outcome, result.errors.length], ["verification_failure", 1]);
+});
+
+// What is judged depends on the input alone, not on what the proofs and replays of the targets before gave.
+test("the targets before one do not decide by their results whether it fits the receipt", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: [{ ensures: ["result >= 0n"] }, { symbol: "other", ensures: ["result >= 0n"] }] });
+  const options = { ...s.options, maxRunReceiptBytes: 640_000 };
+  const proved = await run(options);
+  const long = await run({ ...options, out: s.at("out/long"), runner: timingOut, replay: recorded(2, true, `-${"9".repeat(100_000)}`) });
+  assert.deepEqual(proved.receipt!.targets.map((one) => one.claim !== undefined), [true, true]);
+  assert.deepEqual(long.receipt!.targets.map((one) => one.claim !== undefined), [true, true]);
+});
+
+test("100 small targets are all judged", { timeout: 300_000 }, async (t) => {
+  const names = numbered(100, "g");
+  const source = names.map((name) => `export function ${name}(n: bigint): bigint { return n; }\n`).join("");
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: names.map((symbol) => ({ symbol, ensures: ["result === n"] })) });
+  const { receipt } = await run(s.options);
+  assert.deepEqual(receipt!.targets.filter((one) => one.status !== "PROVED"), []);
+});
+
+test("the returned value of a target without a bigint parameter counts in its share of the receipt", LIMIT, async (t) => {
+  const source = "export function big(p: boolean): bigint { return 1n; }\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ symbol: "big", ensures: ["result === 1n"] }] });
+  const { receipt } = await run({ ...s.options, maxTargetReceiptBytes: 300_000 });
+  assert.equal(receipt!.targets[0]!.reasonCode, "UNSUPPORTED_SYNTAX");
 });

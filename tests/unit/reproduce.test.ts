@@ -1460,3 +1460,30 @@ test("a bundle whose results are past the limit of work is matched by the repeat
   const repeated = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: timeout, replay });
   assert.deepEqual(repeated.output, { result: "match", differences: [] });
 });
+
+// A replay record that did not fit the bundle, on either side, is a replay that did not finish, never a mismatch.
+for (const violation of [false, true]) {
+  test(`a replay record that was left out${violation ? " but for the violation" : ""} is no mismatch`, { timeout: 600_000 }, async () => {
+    const { options, at } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+      [contract("abs", ["result >= 0n"])]);
+    const identity = IDENTITY;
+    const replay = async () => {
+      const runs = Array.from({ length: 1000 }, (_, i) =>
+        ({ input: input(`${i + 1}`), returned: { type: "bigint" as const, value: `-${i + 1}` }, violates: violation && i === 1 ? "ensures[0]" : null }));
+      return {
+        replay: violation
+          ? { status: "violation_found" as const, witness: runs[1]!.input, concreteOutcome: { returned: runs[1]!.returned }, clauseId: "ensures[0]", executionIdentity: identity }
+          : { status: "no_violation_found" as const, executionIdentity: identity },
+        record: { schemaVersion: 2 as const, executionIdentity: identity, runs },
+      };
+    };
+    const runner = standIn((program) => (program.includes("assert false") ? {} : { outcome: "timeout" }));
+    const { output } = await verify({ ...options, runner, replay: replay as never, maxBundleBytes: 50_000 });
+    assert.ok(output.receipt, JSON.stringify(output));
+    const { lockPath, configPath, host, workDir } = options;
+    const again = await reproduce({ bundle: options.out, lockPath, configPath: configPath!, host, workDir, openCapabilities: ALL_CAPABILITIES, runner, replay: replay as never });
+    assert.deepEqual(again.output, violation
+      ? { result: "match", differences: [] }
+      : { result: "undecided", differences: [{ target: 0, item: "replay" }] });
+  });
+}

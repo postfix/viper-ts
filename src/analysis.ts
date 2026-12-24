@@ -8,7 +8,8 @@ import {
   assumptionsOf, explainObligation, explainTarget, obligationsFile, searchNote,
   type Claim, type Diagnostic, type ReasonCode, type Replay, type SourcePosition, type TargetResult,
 } from "./evidence/receipt.ts";
-import { MAX_FILE_BYTES } from "./evidence/bundle.ts";
+import { MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
+import { fitBundle } from "./evidence/fit.ts";
 import { replayTarget } from "./evidence/replay.ts";
 import type { Input } from "./evidence/input.ts";
 import { checkWitnesses, findInput, readWitnesses } from "./evidence/witness.ts";
@@ -23,16 +24,18 @@ import type { Expression, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
 import { emitPrecondition, emitProgram, modelParameters, ProgramLimitError, type Program } from "./silver/emit.ts";
 import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
-import { bareTarget, json, projectRootOf, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
+import { bareTarget, homeOf, projectRootOf, receiptDiagnostics, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
 // The design limit for contracts.json and the witness file.
 const MAX_INPUT_BYTES = 1 << 20;
 // M3 design "Limits of one target". The programs of all targets are kept in memory until the bundle is written.
 const MAX_RUN_PROGRAM_BYTES = 256 * 1024 * 1024;
-// What the targets have in receipt.json together. It is a file of a bundle, at most 64 MiB, and the other 16 MiB
-// are for what the run has beside its targets, such as the list of the source files.
-const MAX_RUN_RECEIPT_BYTES = 48 * 1024 * 1024;
+// What the targets have in receipt.json together, without the long values of their results. Design "What a run
+// writes and keeps" has the sum: receipt.json may have 160 MiB.
+const MAX_RUN_RECEIPT_BYTES = 80 * 1024 * 1024;
 const MAX_TARGET_RECEIPT_BYTES = 16 * 1024 * 1024;
+// Kept for each target that is still to come, which can end with its diagnostics alone.
+const MAX_ENDED_BYTES = 64 * 1024;
 // Of what one run may hold, the last part is kept for small targets: large ones that stand before a small
 // one must not take its place.
 const SMALL_BYTES = 1024 * 1024;
@@ -42,12 +45,8 @@ const fits = (held: number, size: number, limit: number) => held + size <= (size
 const MAX_TARGET_CLAUSES = 1000;
 const MAX_RUN_CLAUSES = 10_000;
 
-// A replay record is indented as the other files are, unless the file of the bundle would then be too long: what
-// a container prints can grow by a factor of three with the spaces.
-function recordBytes(record: unknown): Buffer {
-  const indented = json(record);
-  return indented.length <= MAX_FILE_BYTES ? indented : Buffer.from(`${JSON.stringify(record)}\n`);
-}
+// Without spaces: what a container prints can grow by a factor of three with them.
+const recordBytes = (record: unknown) => Buffer.from(`${JSON.stringify(record)}\n`);
 
 // As many bytes as receipt.json has for this in its list of targets.
 const receiptBytes = (target: object) => Buffer.byteLength(JSON.stringify({ targets: [target] }, null, 2));
@@ -61,9 +60,10 @@ const OTHER_BYTES = 64 * 1024;
 
 // An upper bound of what the proofs of a target can add to the receipt: the members that ran, two witnesses,
 // and the final heap, accesses and returned value of a replay. The claim gives the shape of all of them.
-function resultBytes(domain: Claim["inputDomain"], members: readonly string[]): number {
+// `long` is what bigint values can add: at most 512 KiB for a target.
+function resultBytes(domain: Claim["inputDomain"], returned: string, members: readonly string[]): { short: number; long: number } {
   let values = 0;
-  let bigint = false;
+  let bigint = returned === "bigint";
   const value = (type: string) => {
     values++;
     bigint ||= type === "bigint";
@@ -82,7 +82,7 @@ function resultBytes(domain: Claim["inputDomain"], members: readonly string[]): 
   });
   const long = bigint ? MAX_VALUE_TEXT : 0;
   // Two witnesses, a heap and a returned value.
-  return shape + 3 * (values * SHORT_VALUE + long) + long + OTHER_BYTES;
+  return { short: shape + 3 * values * SHORT_VALUE + OTHER_BYTES, long: 3 * long + long };
 }
 
 // A reason that this file finds itself.
@@ -118,8 +118,9 @@ export async function analyse(
   { lock, tools, container, externalRoots }: { lock: LockFile; tools: Tools; container: Container; externalRoots: readonly string[] },
 ): Promise<void> {
   const { files, targets } = gathered;
-  // Of the targets that have finished.
-  let held = 0;
+  // Of the targets that have finished, counted from the input alone: what a proof or replay gives decides about no
+  // other target.
+  const held = { receipt: 0, programs: 0 };
   const root = projectRootOf(options.projectFile);
   const contractBytes = readInput(options.contracts, root, "INVALID_CONTRACT");
   files.set("contracts.json", contractBytes);
@@ -155,8 +156,12 @@ export async function analyse(
     };
     for (const [index, contract] of contracts.entries()) {
       const userInputs = witnesses[index]!;
-      targets[index] = await verifyTarget({ options, project, tools, work, files, index, contract, entry: targets[index]!, userInputs, container, parse, compiler, contractDigest: gathered.contractDigest, held, unparsed: unparsed.get(index) });
-      held += receiptBytes(explainTarget(targets[index]!));
+      const result = await verifyTarget({ options, project, tools, work, files, index, contract, entry: targets[index]!, userInputs, container, parse, compiler, contractDigest: gathered.contractDigest, held, later: contracts.length - index - 1, unparsed: unparsed.get(index) });
+      targets[index] = { ...result, diagnostics: receiptDiagnostics(result.diagnostics, homeOf(options)) };
+      // A target with a claim was counted before its proof.
+      if (result.claim === undefined) held.receipt += receiptBytes(explainTarget(targets[index]!));
+      // The files are kept until the bundle is written.
+      fitBundle(files, targets, options.maxBundleBytes ?? MAX_TOTAL_BYTES);
     }
     // After the last target, so that a change during any of them is seen.
     project.snapshot.verifyUnchanged();
@@ -202,8 +207,10 @@ interface TargetRun {
   compiler: string;
   // Of contracts.json, where the clauses of the obligations are.
   contractDigest: string;
-  // The bytes that the targets before this one have in receipt.json.
-  held: number;
+  // What the targets before this one have in receipt.json and in their programs. A target that is judged adds to it.
+  held: { receipt: number; programs: number };
+  // The targets after this one.
+  later: number;
   // Why the clauses of this target are not parsed, when they are over a limit.
   unparsed: string | undefined;
 }
@@ -257,7 +264,7 @@ export function accessesOf(body: readonly Statement[]): BodyAccess[] {
   return body.flatMap(accessesOfStatement);
 }
 
-async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler, contractDigest, held, unparsed }: TargetRun): Promise<TargetResult> {
+async function verifyTarget({ options, project, tools, work, files, index, contract, entry, userInputs, container, parse, compiler, contractDigest, held, later, unparsed }: TargetRun): Promise<TargetResult> {
   const { file, symbol } = contract;
   let found: ProjectTarget;
   try {
@@ -317,10 +324,10 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
     return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: error.message, span: null }]);
   }
   const precondition = emitPrecondition(ir);
-  const programs = [...files].reduce((sum, [name, bytes]) => sum + (name.endsWith(".vpr") ? bytes.length : 0), 0);
+  // The precondition program is counted also when it does not run, which depends on the search.
+  const programs = program.text.length + precondition.text.length;
   const budget = options.maxRunProgramBytes ?? MAX_RUN_PROGRAM_BYTES;
-  // The precondition program is kept when it runs.
-  if (!fits(programs, program.text.length + precondition.text.length, budget)) {
+  if (!fits(held.programs, programs, budget)) {
     return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `the Viper programs of one run would be longer than ${budget} bytes together`, span: null }]);
   }
   const method = program.members.at(-1)!;
@@ -348,11 +355,15 @@ async function verifyTarget({ options, project, tools, work, files, index, contr
   const receiptShare = options.maxTargetReceiptBytes ?? MAX_TARGET_RECEIPT_BYTES;
   const receiptLimit = options.maxRunReceiptBytes ?? MAX_RUN_RECEIPT_BYTES;
   const unjudged = obligations.map((obligation) => explainObligation({ ...obligation, state: "UNSUPPORTED", diagnostic: "x".repeat(256) }));
-  const size = receiptBytes({ target, claim, obligations: unjudged }) + resultBytes(claim.inputDomain, program.members);
-  const over = size > receiptShare ? `the target would have more than ${receiptShare} bytes in the receipt`
-    : !fits(held, size, receiptLimit) ? `the targets of one run would have more than ${receiptLimit} bytes in the receipt together, of which ${
+  const results = resultBytes(claim.inputDomain, check.returnType!, program.members);
+  const size = receiptBytes({ target, claim, obligations: unjudged }) + results.short;
+  const reserved = later * Math.min(MAX_ENDED_BYTES, receiptLimit >>> 10);
+  const over = size + results.long > receiptShare ? `the target would have more than ${receiptShare} bytes in the receipt`
+    : !fits(held.receipt + reserved, size, receiptLimit) ? `the targets of one run would have more than ${receiptLimit} bytes in the receipt together, of which ${
       KEPT_BYTES} are kept for targets of at most ${SMALL_BYTES}` : undefined;
   if (over !== undefined) return rejected(target, "UNSUPPORTED_SYNTAX", [{ message: over, span: null }]);
+  held.receipt += size;
+  held.programs += programs;
 
   const folder = join(work, String(index));
   await mkdir(folder);
