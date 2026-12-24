@@ -255,6 +255,21 @@ async function checkRealPaths(links: Links["links"], files: Map<string, Buffer>)
   }
 }
 
+// A receipt that judges targets judges each one that contracts.json asks for, so that no obligation of a
+// request is left out with its target.
+async function checkTargets({ scope, targets }: Receipt, contracts: Buffer | undefined): Promise<void> {
+  if (scope !== "targets") return;
+  const asked = contracts && await parseProjectJson<{ targets?: { file?: unknown; symbol?: unknown }[] } | null>(contracts, {
+    maxBytes: MAX_FILE_BYTES,
+    validate: () => null,
+  });
+  const listed = asked?.targets;
+  if (!Array.isArray(listed) || listed.length !== targets.length ||
+    !targets.every(({ target }, i) => listed[i]?.file === target.relativePath && listed[i]?.symbol === target.symbol)) {
+    throw new BundleError("bundle", "the targets are not those of contracts.json");
+  }
+}
+
 // The bundle can come from another person: nothing in it is used before every path and hash is checked.
 export async function readBundle(folder: string): Promise<Bundle> {
   try {
@@ -294,6 +309,7 @@ export async function readBundle(folder: string): Promise<Bundle> {
       bundle.links ?? { schemaVersion: 1, links: [], unreadFiles: [], unreadFolders: [] });
     if (over !== undefined) throw new BundleError("bundle", over);
     if (bundle.links) await checkRealPaths(bundle.links.links, bundle.source);
+    await checkTargets(receipt, bundle.files.get("contracts.json"));
     return bundle;
   } catch (error) {
     if (error instanceof BundleError) throw error;

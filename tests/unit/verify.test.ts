@@ -858,3 +858,13 @@ test("an unsupported platform is UNSUPPORTED with exit code 2, and no tool failu
   assert.deepEqual([result.exitCode, result.output.status, result.output.reasonCode], [2, "UNSUPPORTED", "UNSUPPORTED_PLATFORM"]);
   assert.equal(result.receipt!.scope, "run");
 });
+
+// §8 of the spec: all targets have a result, so none can be left out of a receipt to make the rest a proof.
+test("a bundle whose receipt lacks a requested target is refused", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const { receipt } = await run(s.options);
+  const kept = { ...receipt!, targets: receipt!.targets.slice(0, 1), artifacts: receipt!.artifacts.filter((a) => !a.relativePath.startsWith("targets/1/")) };
+  writeFileSync(join(s.options.out, "receipt.json"), JSON.stringify(kept));
+  rmSync(join(s.options.out, "targets/1"), { recursive: true });
+  await assert.rejects(readBundle(s.options.out), /the targets are not those of contracts\.json/);
+});
