@@ -5,10 +5,11 @@
       "file": "modules/geospatial/src/line-network/build-line-network.ts",
       "symbol": "getHashCapacity",
       "requires": [
-        "count >= 0 && count <= 1000000"
+        "count === count"
       ],
       "ensures": [
-        "result >= 16 && result >= count"
+        "result >= 16 && result >= count",
+        "!(count <= 8.98846567431158e307) || result === 16 || result < 2 * count"
       ],
       "effects": [],
       "invariants": [
@@ -18,7 +19,8 @@
             "endByte": 6253
           },
           "clauses": [
-            "capacity >= 16"
+            "capacity >= 16",
+            "!(count <= 8.98846567431158e307) || capacity === 16 || capacity < 2 * count"
           ]
         }
       ]

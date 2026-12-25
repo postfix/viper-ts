@@ -6,7 +6,8 @@
       "symbol": "f",
       "requires": [],
       "ensures": [
-        "a === b ? result === old(a.value) + 3n : result === old(a.value) + 1n"
+        "a === b ? result === old(a.value) + 3n : result === old(a.value) + 1n",
+        "a === b || b.value === old(b.value) + 2n"
       ],
       "effects": [
         {

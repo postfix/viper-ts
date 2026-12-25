@@ -8,7 +8,8 @@
         "x >= 0 && x <= 100"
       ],
       "ensures": [
-        "result >= 1 && result <= 201"
+        "result >= 1 && result <= 201",
+        "result === (x + 1) * 2 - 1"
       ],
       "effects": [],
       "invariants": []

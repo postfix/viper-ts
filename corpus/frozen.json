@@ -372,7 +372,7 @@
   },
   {
    "id": "true-update-number",
-   "sha256": "a772488292c8036acc0d59cd4c83ec9345eed6af129063924886d629cf842bca",
+   "sha256": "2ede078d8f55f8aec88a22ff02bb145304f7c687ac2a5a1575e3d3eb457fed3a",
    "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
   },
   {
@@ -387,7 +387,7 @@
   },
   {
    "id": "true-update-alias",
-   "sha256": "b6ac3f67c627c507e7ba1cca9b0a9dcaa5f11737fd49070af0a94f6c91eff08e",
+   "sha256": "0e142b949bbc0cbcfb5b5efb080b2cf481370b61cc6f93de8b61831fe7b6e2fa",
    "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
   },
   {
@@ -427,23 +427,23 @@
   },
   {
    "id": "real-mathgl-zeros",
-   "sha256": "5b10877c8bac50913fd5f4c348fc46546ff069ab6dff2ee8040f1bcd8fc90db0",
+   "sha256": "21cae421c7d175e6816011eefdb89ff7a74a0b21936b43219af81f278839c331",
    "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
   },
   {
    "id": "real-mathgl-capacity",
-   "sha256": "431d0ca0db8092485091cc01ec765a5e54986f62332843dc635232a2562c1648",
+   "sha256": "2e88f1f1a7d992dfffecc61d58c54a0921cf2bdc5c70b28a47e70e173503764f",
    "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
   },
   {
    "id": "real-formatjs-weight",
-   "sha256": "a070a8b13f367dd44806522f0e8e10cf75dfbfd0bbbd9e181ceac52137ddd850",
+   "sha256": "a557ead2848692c0405818185ac92088ff315ba4b4160a8fc3a872170c1d8427",
    "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
   },
   {
    "id": "manifest",
-   "sha256": "dfd49b39e7f36b59e6c0bdd768aeefd8ca64b72dd468ba80a2c19bfe8beb51ce",
-   "reason": "the cases for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+   "sha256": "f8d8ad09892db3d0e134edb0c3c5df43c8e3bd4d74d2b6c9051bf2f073af667a",
+   "reason": "the cases for ++, -- and compound assignments (doc/viper-ts-updates-design.md), with the stronger contracts that their review asked for, and the category floating-point for each real case that uses number rules"
   }
  ]
 }

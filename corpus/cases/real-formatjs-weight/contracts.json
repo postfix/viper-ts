@@ -4,11 +4,10 @@
     {
       "file": "packages/intl-collator/scripts/parse-uca.ts",
       "symbol": "isUCAVariableWeight",
-      "requires": [
-        "variableTop === variableTop"
-      ],
+      "requires": [],
       "ensures": [
-        "!result || (primary > 0 && primary <= variableTop)"
+        "!result || (primary > 0 && primary <= variableTop)",
+        "!(primary >= 16777216) || result === (primary <= variableTop)"
       ],
       "effects": [],
       "invariants": [
@@ -18,7 +17,8 @@
             "endByte": 7008
           },
           "clauses": [
-            "(primary !== primary && aligned !== aligned) || (primary > 0 && aligned >= primary)"
+            "(primary !== primary && aligned !== aligned) || (primary > 0 && aligned >= primary)",
+            "!(primary >= 16777216) || aligned === primary"
           ]
         }
       ]
