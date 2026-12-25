@@ -22,10 +22,11 @@ This is the plan for the parts of R-SEM-05, R-VIP-02, R-HEAP-01 and R-EVD-01 tha
 
 ## Version of the receipt
 
-A new run writes receipt `schemaVersion` 3. `obligations.json` carries the same number. The reader accepts 2 and 3. Version 1 keeps its message `UNSUPPORTED_RECEIPT_VERSION`.
+A new run writes receipt `schemaVersion` 3. `obligations.json` carries the same number. Version 3 is also the version of the confinement report of `next/confine`, which adds its field to it; this branch owns the version change. The reader accepts 2 and 3. Version 1 keeps its message `UNSUPPORTED_RECEIPT_VERSION`.
 
 *   For a version 2 bundle, the schema, `validateReceipt`, the obligation kinds, the `absent` texts and `checkTargets` stay as they are today. The stored `m2` and `m3` receipts stay accepted byte for byte.
-*   `reproduce` of a version 2 bundle runs `verify` with the internal option `receiptVersion: 2`. That run emits no node comment, no new obligation and no new file, so its programs can be compared byte for byte. No option of the command line reaches it.
+*   `reproduce` of a version 2 bundle runs `verify` with the internal option `receiptVersion: 2`. That run emits no node comment, no new obligation and no new file, so its programs can be compared byte for byte.
+*   The type of the option is `receiptVersion?: 2`. Its one setter is `reproduce`, when the recorded receipt has version 2. A run with it writes a version 2 receipt and never a version 3 one. `cli.ts` builds the options of `verify` from its parsed fields only and reads no environment variable for it; a test starts the command with `--receipt-version 2` and `--receiptVersion 2` and gets `INVALID_ARGUMENTS`.
 *   An older Viper-TS refuses a version 3 bundle. No release exists.
 
 `claim`, `obligations` and the new files below exist only in version 3.
@@ -36,9 +37,9 @@ A new run writes receipt `schemaVersion` 3. `obligations.json` carries the same 
 
 `emit.ts` records one origin for each line that it writes. A new function `annotate` in `src/silver/map.ts` appends the node ID to each line, as a comment, and returns the annotated text and the map. `program.vpr` and `precondition.vpr` are both annotated. Silicon reads the annotated text.
 
-*   A line with text gets ` //n<k>`. `k` counts from 0 in each program.
-*   The domain block of `number.vpr` and each helper function are one node each. Its comment `//n<k>` stands on the empty line that already follows the block, so the text of the block stays unchanged.
-*   No line is added and no column moves. Each `silverSpan` is what it is today, and removing / ?\/\/n\d+$/ from every line gives the program of today byte for byte.
+*   A line with text gets `//@<k>`. `k` counts from 0 in each program and is written in base 36, so a comment has at most 8 bytes. No line of the semantics files or of the writer holds `//@`.
+*   The domain block of `number.vpr` and each helper function are one node each. Its comment stands on the empty line that already follows the block, so the text of the block stays unchanged.
+*   No line is added and no column moves. Each `silverSpan` is what it is today, and removing /\/\/@[0-9a-z]+$/ from every line gives the program of today byte for byte.
 *   `textProblem` and `emit.ts` work on the text before `annotate`.
 
 ### `targets/<n>/map.json`
@@ -50,10 +51,10 @@ A new run writes receipt `schemaVersion` 3. `obligations.json` carries the same 
   "origins": [ { "source": 0, "span": [99, 140, 99, 140], "origin": "source", "reason": "assignment" },
                { "source": 1, "span": [41, 55, 41, 55], "origin": "contract", "reason": "ensures", "clauseId": "ensures[0]" } ],
   "members": [ { "name": "m_abs", "node": "program.vpr:4" } ],
-  "programs": { "program.vpr": [ [1, 0], [2, 1, "postcondition:0", "well_formed:0"] ], "precondition.vpr": [ [1, 0] ] } }
+  "programs": { "program.vpr": [ "1 0", "2 1 postcondition:0 well_formed:0" ], "precondition.vpr": [ "1 0" ] } }
 ```
 
-*   `programs.<name>[k]` is node `n<k>`: its line in the program, its origin, then the IDs of the obligations at that line. An obligation ID holds the kind.
+*   `programs.<name>[k]` is node `k`: one string `"<line> <origin> <obligation ID>..."`. An obligation ID holds the kind. A string is one JSON value, so a map stays within the limits on values.
 *   A block of the prelude has the line of its comment. Its origin names the file in `semantics/` and its hash, with `origin: "generated"`.
 *   `span` is `[startByte, endByte, startUtf16, endUtf16]`. Equal origins are stored once.
 *   `origin` is `source`, `contract` or `generated`. `reason` is one of a closed list in `map.ts`: `field-declaration`, `method-header`, `non-null`, `permission`, `permission-return`, `frame`, `requires`, `ensures`, `invariant`, `loop-line`, `loop-structure`, `access-check`, `call-check`, `assignment`, `entry-value`, `temporary`, `declaration`, `parameter-copy`, `return`, `branch`, `block`, `prelude`, `vacuity-probe`. The switch over statements is exhaustive, so a new node of the IR does not compile without a reason.
@@ -61,7 +62,7 @@ A new run writes receipt `schemaVersion` 3. `obligations.json` carries the same 
 *   `members` has each method and function with a body, and each callee header, with its node.
 *   The member IDs of the backend are the names in `members`.
 
-Each obligation in the receipt gets `nodeId`: `"<program>:<k>"`, the node of the line where its `silverSpan` starts. In version 3 `nodeId` is required and has no `absent` entry. `decide` returns `RESULT_INCONSISTENT` when an obligation has no node in the map (unmapped expected obligation).
+Each obligation in the receipt gets `nodeId`: `"<program>:<k>"` with `k` in base 36, the node of the line where its `silverSpan` starts. In version 3 `nodeId` is required and has no `absent` entry. `decide` returns `RESULT_INCONSISTENT` when an obligation has no node in the map (unmapped expected obligation).
 
 ## New obligations (R-VIP-02)
 
@@ -74,6 +75,7 @@ Each obligation in the receipt gets `nodeId`: `"<program>:<k>"`, the node of the
 
 *   `silverSpan`: the clause for `well_formed`; the method header for `precondition_admission`; the header of the member or callee for the two others. `sourceSpan`: the clause; the first `requires` clause, or the function when there is none; the function; the call.
 *   `neededOf` in `analysis.ts` lists them from the lowered body and the contract, apart from `emit.ts`. `decide` compares the lists. A missing one gives `RESULT_INCONSISTENT`.
+*   `well_formed` is `PROVED` only when the whole proof succeeded. When Silicon reports the ill-formedness of a clause under another error ID, such as `application.precondition` for a division, the obligation that has that error today (`contract_division`) keeps it, and `well_formed` of the clause is `UNKNOWN`. An error inside a clause never leaves its `well_formed` `PROVED`.
 *   `PROVED` needs every one `PROVED`. `validateReceipt` checks that `precondition_admission` agrees with `nonVacuity`, and that there is one `well_formed` for each clause and one `closure_callee` for each `claim.callees`.
 *   The rules that read `REJECTED` ("replay follows a rejected obligation", `replayDue`, `CONTRACT_NOT_WELL_DEFINED`) skip `precondition_admission`. A rejected `well_formed` alone, or with `contract_division`, gives `CONTRACT_NOT_WELL_DEFINED`. Today such an error matches nothing and ends as `TOOL_ERROR`.
 *   The ID `not.wellformed` and its position are assumptions until a backend test with a hand-written ill-formed clause confirms them. Write that test first and take the matching rule from what Silicon says.
@@ -128,12 +130,15 @@ New command, the only export: `viper-ts report --bundle <folder> --out <file>`. 
 { "schemaVersion": 1, "kind": "redacted-report", "independentlyReproducible": false,
   "label": "REDACTED: not independently reproducible. The source, the contract and other inputs that reproduce needs are left out.",
   "omitted": ["source", "contracts", "witnesses", "programs", "maps", "logs", "results", "clause texts", "input values", "diagnostic messages", "assumption texts"],
-  "receiptSha256": "...", "requestId": "...", "status": "PROVED", "toolchain": { },
+  "requestId": "...", "status": "PROVED", "toolchain": { },
   "targets": [ { "file": "src/abs.ts", "symbol": "abs", "status": "PROVED", "reasonCode": null,
                  "obligations": [ { "id": "postcondition:0", "kind": "postcondition", "state": "PROVED" } ] } ] }
 ```
 
-*   The report is built field by field from this list. No object of the receipt is copied whole, except `toolchain`.
+*   The report is built field by field from this list, `toolchain` too: `frontend`; `version` and `sha256` of `parser`, `compiler`, `node`, `jvm`, `runner` and `z3`; `silicon`; `silver`; `replayImage`; `name` and `version` of `containerEngine`; `semanticsDigest`. A version of the container program that holds another character than letters, digits and `.+~-` is left out. No object of the receipt is copied whole.
+*   `requestId` stays. `verify.ts` makes it with `randomUUID()`, from nothing of the project.
+*   No hash of project content is written: not of a source file, the contract, a clause, a program, a log, a witness, the configuration, a dependency or the receipt. A reader could confirm a guess of the content with such a hash. The receipt holds these hashes and other guessable fields, so its own hash is left out too. The hashes of `toolchain` are of the published tools and of the files of Viper-TS.
+*   `file` of a target is written only when it is a relative path without an empty, `.` or `..` part, otherwise it is `null`. `symbol` is written only when it is an identifier, otherwise `null`. No other text of the project is written, so no path of the computer is.
 *   File and symbol names of the targets stay. Field and parameter names do not appear.
 *   `schemas/report.schema.json` exists already for another report, so the new one is `schemas/redacted-report.schema.json`, with `independentlyReproducible` as the constant `false`.
 *   `reproduce --bundle <that file>` answers `{"status":"UNSUPPORTED","reasonCode":"REDACTED_REPORT","message":<label>}` with exit code 2.
@@ -164,13 +169,26 @@ A forged origin that passes these (another span inside the same file) is found b
 
 ## Limits
 
-*   A comment adds about 9 bytes to each line, about 20 to 35 percent of a program. The limit of 64 MiB for a program counts the annotated text, so the longest accepted program is shorter by that share.
-*   `map.json` has about 15 bytes and 3 JSON values for each line, plus one entry for each distinct origin. It counts, with the annotated programs, against the 256 MiB of programs of a run, so a run holds about half as much program text as today. A target over a limit ends as `UNSUPPORTED` / `UNSUPPORTED_SYNTAX` before its proof, so a bundle is still written. `fit.ts` never cuts a map, a resolved contract or the manifest.
-*   A target gets at most 1,000 `well_formed`, 99 `closure_callee`, a few `closure_member` and one `precondition_admission` more. At about 600 bytes each, a target or run close to 16 MiB or 80 MiB in `receipt.json` today is refused. `nodeId` in place of its `absent` text makes each old obligation smaller.
-*   The 100,000 obligations of a target count the new ones.
-*   A target adds at most 2 files, a bundle 1. `MAX_BUNDLE_FILES` has room. `NAMED` in `receipt.ts` gets `map.json`, `resolved-contract.json`, `invocations.json`.
+Nothing that is accepted today is refused because of a comment, a map, a new file or a new obligation. Each limit of today counts what it counts today. What is new has room of its own on top.
 
-The limits tables of `viper-ts-design.md`, `viper-ts-m4-design.md` and `support.md` get these numbers. Measure the two shares on the corpus and replace "about".
+| Limit today | Counts | Own room for what is new |
+|---|---|---|
+| Program of a target, 64 MiB (`MAX_PROGRAM_LENGTH`) | The text before `annotate` | Comments are at most 8 bytes on a line of at least 4, so the file `program.vpr` or `precondition.vpr` has at most 192 MiB (`MAX_PROGRAM_FILE_BYTES`) |
+| Programs of a run, 256 MiB | The text before `annotate` | Annotated programs of a run: at most 768 MiB |
+| Obligations of a target, 100,000 | The kinds of version 2 | At most 1,100 new ones |
+| Receipt share of a target, 16 MiB, of a run, 80 MiB and 6,000,000 values | The estimate as version 2 makes it, with the `absent` text of `nodeId` | At most 20,500 new obligations in a run, about 15 MiB and 410,000 values. `MAX_RECEIPT_BYTES` 185 to 200 MiB, `MAX_RECEIPT_MARKS` 8,000,000 to 8,500,000. `nodeId` is shorter than the `absent` entry that it replaces. |
+| Each other file of a bundle, 64 MiB | The files of today | `map.json` 192 MiB (16,000,000 lines of at most 7 bytes, and the origins); `resolved-contract.json` 32 MiB; `invocations.json` 4 MiB |
+| All files of a bundle, 512 MiB | The files of today, a program without its comments, and what `fit.ts` cuts by | 1,280 MiB more, so `MAX_TOTAL_BYTES` of a version 3 bundle is 1,792 MiB: comments 512 MiB, maps 500 MiB, resolved contracts 128 MiB, new obligations, receipt and manifest 34 MiB. A version 3 bundle whose files of today are over 512 MiB is refused as before. |
+| `MAX_BUNDLE_MARKS`, 80,000,000 | Unchanged | Map lines are strings, so a map has one value for each line and origin; `MAX_FILE_MARKS` 16,000,000 stays for the other files, and a map may have 20,000,000. `MAX_BUNDLE_MARKS` 80,000,000 to 120,000,000 |
+
+*   The new files stay under these numbers because of the limits of today: a map has one line for each line of its program, and a resolved contract holds what the claim of its target holds and at most 1 MiB of clauses, printed. `fit.ts` never cuts them.
+*   These are the worst cases of the arithmetic. A usual program has about 30 bytes in a line, so comments add 20 to 30 percent.
+*   The pinned runner has no limit on its input: `runner/` reads the file through Silver and sets no size. Its Java heap is 4 GiB (`runner.ts`), and the parser drops comments. A program near 64 MiB is far beyond what Silicon proves in that heap today.
+*   A run at the limits holds up to 1 GiB more in memory than today until the bundle is written.
+
+**Test at the limit** (`verify.test.ts`, `emit.test.ts`): with `maxBytes`, `maxRunProgramBytes`, `maxTargetReceiptBytes` and `maxRunReceiptBytes` set to the exact size that a target takes by the count of today, the target is proved and the bundle written and read; one byte less refuses it with the message of today.
+
+`MAX_BUNDLE_FILES` has room for the new files. `NAMED` in `receipt.ts` gets `map.json`, `resolved-contract.json`, `invocations.json`. The limits tables of `viper-ts-design.md`, `viper-ts-m4-design.md` and `support.md` get these numbers.
 
 ## Files
 
@@ -190,14 +208,16 @@ Each row is written first and seen to fail. Each rule has a true case, a false c
 |---|---|
 | `map.test.ts`: every non-empty line of both programs of every example, with loops and calls, has a node with a source, span and reason | A statement kind has no origin |
 | Removing the comments gives the text of today (`m1-programs.json` unchanged) | A line or column moves |
+| `verify` and `emit` at the exact limits of today (see "Limits") | A comment, a map or a new obligation is counted against a limit of today |
 | The span of the node of each obligation is its `sourceSpan` or contains it | A wrong origin |
 | `emit.test.ts`, `decision.test.ts`: the new kinds; each one left out, added or unmapped is `TOOL_ERROR` | A guard is missing |
 | `decision.test.ts`: state of each new kind from a success, a failure, a timeout, each `nonVacuity`, an unchecked member | A state is `PROVED` without evidence |
 | `backend`: an ill-formed clause gives `well_formed` `REJECTED`; a true contract proves with annotated text | The assumed error ID is wrong |
+| `cli.test.ts`: no argument and no environment variable starts `verify` with `receiptVersion` | The option is reachable |
 | `receipt.test.ts`: policy missing, changed, present in version 2; stored `m2`, `m3` receipts accepted | Version rules |
 | `bundle.test.ts`: each of the 5 refusals, one forged bundle each | A forged entry passes |
 | `reproduce.test.ts`: forged origin span, resolved contract, manifest argument; the stored `m2`, `m3` bundles with their recorded toolchain give equal programs | A change is not seen, or old bundles stop reproducing |
-| `redacted.test.ts`: no source text, clause text, value or field name of a sentinel project is in the file; the label and `false` are there; `reproduce` refuses it; an existing `--out` | A leak or a missing label |
+| `redacted.test.ts`: no source text, clause text, value, field name, project hash or path of a sentinel project is in the file; the label and `false` are there; `reproduce` refuses it; an existing `--out` | A leak or a missing label |
 | `verify.test.ts`: programs and map over the run budget end the target and still give a bundle | The budget does not count the map |
 
 After the merge, `corpus/report.json` records program hashes of today, so the recorded corpus campaign must run again. This branch does not record it.
@@ -206,9 +226,9 @@ After the merge, `corpus/report.json` records program hashes of today, so the re
 
 One commit for each step, each with the unit suite green.
 
-1.  Version 3 and the `receiptVersion` option, with no other change; version 2 rules kept.
+1.  Version 3 and the `receiptVersion` option, with no other change; version 2 rules kept. A commit of its own, early: `next/confine` builds on it.
 2.  `claim.permissionPolicy`.
-3.  Origins in `emit.ts`, `annotate`, `map.json`, `nodeId`, the refusals 2 to 4, the program budget.
+3.  Origins in `emit.ts`, `annotate`, `map.json`, `nodeId`, the refusals 2 to 4, the room of "Limits".
 4.  Backend test for `not.wellformed`; `well_formed`, `precondition_admission`, `closure_member`, `closure_callee`.
 5.  `resolved-contract.json`.
 6.  `invocations.json`.
