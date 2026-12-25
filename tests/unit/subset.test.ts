@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { API } from 'typescript/async';
-import { SyntaxKind, type FunctionDeclaration } from 'typescript/ast';
-import { checkFunction } from '../../src/frontend/subset.ts';
+import { SyntaxKind, type CallExpression, type FunctionDeclaration, type Identifier, type Node } from 'typescript/ast';
+import { checkFunction, type CalleeEntry } from '../../src/frontend/subset.ts';
 import { crashesCompiler } from '../../src/frontend/precheck.ts';
 import { loadSchema, parseJson } from '../../src/json.ts';
 import type { ValueType } from '../../src/values.ts';
+import { at, checked, project } from './helpers/loops.ts';
+import { check as run } from './helpers/project.ts';
 
 // The table under "Rule coverage": rule ID, syntax, true case, false case.
 const COVERAGE: [string, string | null, string, string][] = [
@@ -96,9 +98,9 @@ const SYMBOL_QUESTIONS = ['getSymbolAtLocation', 'getAliasedSymbol', 'getShortha
 async function check(
   source: string,
   contract: Parameters<typeof checkFunction>[3] = { effects: [], invariants: [] },
-  { files = {}, wrap = (fn: FunctionDeclaration) => fn, asked = [], printsSeparatedLiterals = false }: {
+  { files = {}, wrap = (fn: FunctionDeclaration) => fn, asked = [], printsSeparatedLiterals = false, problem }: {
     files?: Record<string, string>; wrap?: (fn: FunctionDeclaration) => FunctionDeclaration;
-    asked?: string[]; printsSeparatedLiterals?: boolean;
+    asked?: string[]; printsSeparatedLiterals?: boolean; problem?: string;
   } = {},
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'viper-ts-subset-')));
@@ -124,7 +126,16 @@ async function check(
       },
     });
     const readable = (path: string) => !crashesCompiler(readFileSync(path, 'utf8'));
-    const found = await checkFunction(file, wrap(fn), spy, contract, { readable, printsSeparatedLiterals, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined });
+    const callees = new Map<CallExpression, { problem: string }>();
+    if (problem) {
+      const visit = (node: Node): void => {
+        if (node.kind === SyntaxKind.CallExpression) callees.set(node as CallExpression, { problem });
+        node.forEachChild(visit);
+      };
+      visit(fn);
+    }
+    const found = await checkFunction(file, wrap(fn), spy, contract,
+      { readable, printsSeparatedLiterals, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined }, callees);
     assert.deepEqual(asked.filter((name) => !SYMBOL_QUESTIONS.includes(name)), [], source.slice(0, 200));
     return found;
   } finally {
@@ -215,9 +226,6 @@ const SYNTAX: Record<string, string> = {
   'empty statement': fn('; return x;'),
   'expression statement': fn('x + y; return x;'),
   'directive': fn('"use strict"; return x;'),
-  'call': fn('return f(x, y);'),
-  'call statement': fn('f(x, y); return x;'),
-  old: fn('return old(x);'),
   'parenthesized assignment': fn('(x = y); return x;'),
   'parenthesized target': fn('(x) = y; return x;'),
   'assignment in expression': fn('return x = y;'),
@@ -249,7 +257,6 @@ const SYNTAX: Record<string, string> = {
   this: fn('return this;'),
   new: fn('return new f();'),
   await: fn('return await x;'),
-  while: fn('while (true) {} return x;'),
   for: fn('for (;;) {} return x;'),
   'for of': fn('for (const a of []) {} return x;'),
   'do': fn('do {} while (true); return x;'),
@@ -273,6 +280,21 @@ const num = (body: string, result = 'number') => `export function f(x: number, y
 // A function of two records.
 const cell = (body: string, result = 'bigint') =>
   `interface Cell { value: bigint; open: boolean }\nexport function f(a: Cell, b: Cell): ${result} {\n${body}\n}\n`;
+
+// Every call of the source has the callee that the rules for names refuse.
+async function recursion(source: string) {
+  const found = await check(source, undefined, { problem: 'f is on a cycle of calls' });
+  assert.equal(found.reasonCode, 'UNSUPPORTED_CALL', JSON.stringify(found.rejections));
+  return found;
+}
+
+test('a function that calls itself has UNSUPPORTED_CALL, at the name', LIMIT, async () => {
+  for (const source of [fn('return f(x, y);'), fn('f(x, y); return x;'), fn('return old(x);')]) {
+    const found = await recursion(source);
+    assert.deepEqual(found.rejections.map((r) => source.slice(r.range!.start, r.range!.end)),
+      [source.includes('old(') ? 'old' : 'f']);
+  }
+});
 
 const NEIGHBORS: Record<string, string> = {
   'literal-bigint': fn('return 5;'),
@@ -319,7 +341,7 @@ const NEIGHBORS: Record<string, string> = {
   'conditional-record': cell('const c = a ? a : b; return 0n;'),
   while: fn('do { x = x - 1n; } while (x > 0n); return x;'),
   for: fn('for (let i = 0n; ; i = i + 1n) { } return 0n;'),
-  // Refused as syntax as long as no call is accepted; a function that calls itself then has UNSUPPORTED_CALL.
+  // A function that calls itself.
   call: fn('return f(x);'),
   'import-function': `import * as m from './m.js';\n${fn('return m.count(x);')}`,
 };
@@ -329,15 +351,17 @@ const TYPE_NEIGHBORS = ['not', 'and', 'or', 'conditional', 'literal-bigint', 'le
 for (const { id } of rulesFile().rules) {
   test(`${id}-neighbor`, LIMIT, async () => {
     assert.ok(NEIGHBORS[id], `no neighbor for ${id}`);
+    // A function that calls itself is what stands beside an accepted call.
+    if (id === 'call') return void await recursion(NEIGHBORS[id]);
     await rejected(NEIGHBORS[id], TYPE_NEIGHBORS.includes(id) ? 'UNSUPPORTED_TYPE' : 'UNSUPPORTED_SYNTAX');
   });
 }
 
 test('returns every rejected location, with its range', LIMIT, async () => {
-  const source = fn('var a = 1n; while (true) {} return +x + 1;');
+  const source = fn('var a = 1n; do {} while (true); return +x + 1;');
   const found = await rejected(source, 'UNSUPPORTED_SYNTAX');
   assert.deepEqual(found.rejections.map((r) => source.slice(r.range!.start, r.range!.end)),
-    ['var a = 1n;', 'while (true) {}', '+x']);
+    ['var a = 1n;', 'do {} while (true);', '+x']);
 });
 
 // Names must be local, declared before use, and a const is not assigned. All are UNSUPPORTED_SYNTAX.
@@ -630,7 +654,7 @@ test('a function has at most 262,144 UTF-16 units, and a longer one is not read'
     },
   });
   const source = sized(MAX_FUNCTION + 1);
-  const found = await check(source, { effects: [], invariants: [{}] }, { wrap });
+  const found = await check(source, { effects: [], invariants: [{ loop: { startByte: 0, endByte: 1 }, clauses: [] }] }, { wrap });
   assert.equal(found.reasonCode, 'UNSUPPORTED_SYNTAX');
   assert.equal(found.rejections.length, 1);
   assert.deepEqual(found.rejections[0]!.range, { start: source.indexOf('export'), end: source.lastIndexOf('}') + 1 });
@@ -650,10 +674,12 @@ test('type errors that the file hides', LIMIT, async () => {
   }
 });
 
-test('invariants are not supported', LIMIT, async () => {
-  const found = await check(fn('return x;'), { effects: [], invariants: [{}] });
-  assert.equal(found.reasonCode, 'UNSUPPORTED_SYNTAX');
+test('an invariant for a function without a loop is refused', LIMIT, async () => {
+  const invariants = [{ loop: { startByte: 0, endByte: 1 }, clauses: [] }];
+  const found = await check(fn('return x;'), { effects: [], invariants });
+  assert.equal(found.reasonCode, 'INVALID_CONTRACT');
   assert.deepEqual(found.rejections.map((r) => r.range), [null]);
+  assert.match(found.rejections[0]!.message, /invariants\[0\]: no loop/);
 });
 
 const RECORD_FORMS: Record<string, [body: string, rules: string[], result?: string]> = {
@@ -739,7 +765,7 @@ for (const [name, [body, reasonCode, span, result]] of Object.entries(RECORD_REF
 
 // What the user has to write instead is in the message.
 test('a refused compound write or a misplaced literal says what is supported', LIMIT, async () => {
-  const statement = 'the only supported expression statements assign with = to a variable or a field';
+  const statement = 'the only supported expression statements are calls and assignments with = to a variable or a field';
   const literal = 'an object literal may only be the whole value of a variable or of an assignment to a variable';
   for (const [body, message] of [
     ['a.value += 1n; return 0n;', statement], ['a.value++; return 0n;', statement],
@@ -860,7 +886,7 @@ test('gives the number rules and types', LIMIT, async () => {
 });
 
 // Everything under "Still refused" of the M2 design.
-const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE', string][] = [
+const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'UNSUPPORTED_CALL', string][] = [
   ...['x % y', 'x + 1n', 'x - 1n', 'x * true', 'x / 1n', 'x === 1n', 'x !== false', 'x < true', '1n < x', 'x ? 1 : 2']
     .map((e): [string, 'UNSUPPORTED_TYPE', string] => [e, 'UNSUPPORTED_TYPE', num(`const a = ${e}; return x;`)]),
   ...['!x', 'x && y', 'x || y']
@@ -871,6 +897,7 @@ const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE', string][] = [
     .map((e): [string, 'UNSUPPORTED_SYNTAX', string] => [e, 'UNSUPPORTED_SYNTAX', num(`const a = ${e}; return x;`)]),
   ...['+=', '-=', '*=', '/=', '%=', '**=']
     .map((o): [string, 'UNSUPPORTED_SYNTAX', string] => [o, 'UNSUPPORTED_SYNTAX', num(`x ${o} y; return x;`)]),
+  ['a call of a global', 'UNSUPPORTED_CALL', num('const a = parseFloat(x); return x;')],
   ['a literal type', 'UNSUPPORTED_TYPE', 'export function f(x: 0 | 1): number { return x; }'],
   ['a union', 'UNSUPPORTED_TYPE', 'export function f(x: number | bigint): number { return 0; }'],
   ['an optional parameter', 'UNSUPPORTED_TYPE', 'export function f(x?: number): number { return 0; }'],
@@ -878,7 +905,12 @@ const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE', string][] = [
 ];
 
 for (const [name, reasonCode, source] of REFUSED) {
-  test(`refused number form: ${name}`, LIMIT, async () => { await rejected(source, reasonCode); });
+  test(`refused number form: ${name}`, LIMIT, async () => {
+    // A run has a callee entry for every call of a name; a global has no function declaration with a body.
+    const problem = source.includes('parseFloat') ? 'parseFloat cannot be called' : undefined;
+    const found = await check(source, undefined, { problem });
+    assert.equal(found.reasonCode, reasonCode, `${source}: ${JSON.stringify(found.rejections)}`);
+  });
 }
 
 test('a mix gives the ID of the first rule with the syntax and the number of operands', LIMIT, async () => {
@@ -910,4 +942,329 @@ test('an alias from a file that starts with a long literal is refused at its use
   assert.deepEqual(twice.rejections.map((r) => r.message), [cause, cause]);
   const commented = await check(source, undefined, { files: { 'b.ts': '// the limit\nconst MAX=1e18;\nexport type T = number;\n' } });
   assert.equal(commented.reasonCode, null);
+});
+
+// Loops and calls (M4 design "Loops" and "Calls"). `f` stands in a project, so that its callees are found and
+// checked as in a run.
+const G = 'export function g(n: bigint): bigint { return n; }\n';
+const P = 'export function p(b: boolean): boolean { return b; }\n';
+const BUMP = 'interface Cell { value: bigint; open: boolean }\nexport function bump(a: Cell): bigint { a.value = a.value + 1n; return a.value; }\n';
+const W = { bump: { effects: [{ root: 'a', field: 'value', mode: 'write' as const }], invariants: [] } };
+const f = (body: string, parameters = 'n: bigint, q: boolean', preamble = G + P) =>
+  `${preamble}export function f(${parameters}): bigint {\n${body}\n}\n`;
+const cells = (body: string) => f(body, 'n: bigint, a: Cell, b: Cell', BUMP + G);
+
+const LOOPS: Record<string, [body: string, rules: string[]]> = {
+  while: ['while (n > 0n) { n = n - 1n; } return n;', ['assign', 'greater', 'literal-bigint', 'return', 'subtract', 'while']],
+  'a body without braces': ['while (n > 0n) n = n - 1n; return n;', ['assign', 'greater', 'literal-bigint', 'return', 'subtract', 'while']],
+  for: ['for (let i = 0n; i < n; i = i + 1n) { } return n;', ['add', 'assign', 'declare', 'for', 'less', 'literal-bigint', 'return']],
+  'a for with two variables': ['for (let i = 0n, j = i; j < n; j = j + 1n) { i = j; } return n;', ['add', 'assign', 'declare', 'for', 'less', 'literal-bigint', 'return']],
+  'a for with const': ['for (const c = n; q; ) { } return n;', ['declare', 'for', 'return']],
+  'a for that assigns first': ['let i = 0n; for (i = n; i > 0n; i = i - 1n) { } return i;', ['assign', 'declare', 'for', 'greater', 'literal-bigint', 'return', 'subtract']],
+  'a for with a condition only': ['for (; q;) { q = false; } return n;', ['assign', 'for', 'literal-boolean', 'return']],
+  'brackets in a for': ['let i = 0n; for (((i = 0n)); ((i < n)); ((i = i + 1n))) { } return i;', ['add', 'assign', 'declare', 'for', 'less', 'literal-bigint', 'return']],
+  'loops in a loop and in an if': ['if (q) { while (q) { for (; q;) { q = false; } } } return n;', ['assign', 'for', 'if', 'literal-boolean', 'return', 'while']],
+  'a variable of the for hides an outer one': ['const i = true; for (let i = 0n; i < n; i = i + 1n) { const i = 1n; } return i ? 1n : 0n;',
+    ['add', 'assign', 'conditional', 'declare', 'for', 'less', 'literal-bigint', 'literal-boolean', 'return']],
+  'a loop before the return': ['while (true) { } return 0n;', ['literal-bigint', 'literal-boolean', 'return', 'while']],
+};
+for (const [name, [body, rules]] of Object.entries(LOOPS)) {
+  test(`accepted loop: ${name}`, LIMIT, async (t) => {
+    const found = await checked(t, f(body));
+    assert.deepEqual(found.rejections, []);
+    assert.deepEqual(found.rules, rules);
+  });
+}
+
+test('a field write as the update of a for, and a record that the for declares', LIMIT, async (t) => {
+  const found = await checked(t, cells('for (let c = a; c.value < n; c.value = c.value + 1n) { } return 0n;'));
+  assert.deepEqual(found.rejections, []);
+  assert.deepEqual(found.rules, ['add', 'declare', 'for', 'less', 'literal-bigint', 'read-field', 'return', 'write-field']);
+});
+
+// Each one is UNSUPPORTED_SYNTAX. The expected text is that of the first rejection.
+const IN_LOOPS: Record<string, [body: string, span: string]> = {
+  break: ['while (q) { if (q) { break; } } return n;', 'break;'],
+  continue: ['for (; q;) { continue; } return n;', 'continue;'],
+  return: ['while (q) { return n; } return n;', 'return n;'],
+  'return without braces': ['while (q) return n; return n;', 'return n;'],
+  label: ['outer: while (q) { } return n;', 'outer: while (q) { }'],
+  do: ['do { } while (q); return n;', 'do { } while (q);'],
+  'for in': ['for (const k in [n]) { } return n;', 'for (const k in [n]) { }'],
+  'for of': ['for (const k of [n]) { } return n;', 'for (const k of [n]) { }'],
+  'no condition': ['for (let i = 0n; ; i = i + 1n) { } return n;', 'for (let i = 0n; ; i = i + 1n) { }'],
+  var: ['for (var i = 0n; q; ) { } return n;', 'var i = 0n'],
+  increment: ['for (let i = 0n; q; i++) { } return n;', 'i++'],
+  compound: ['for (let i = 0n; q; i += 1n) { } return n;', 'i += 1n'],
+  comma: ['for (let i = 0n; q; i = i + 1n, i = i + 1n) { } return n;', 'i = i + 1n, i = i + 1n'],
+  'a call as the update': ['for (; q; g(n)) { } return n;', 'g(n)'],
+  'a call as the init': ['for (g(n); q; ) { } return n;', 'g(n)'],
+  'brackets around a statement': ['while (q) { (n = 1n); } return n;', '(n = 1n);'],
+  'brackets around a call statement': ['(g(n)); return n;', '(g(n));'],
+};
+for (const [name, [body, span]] of Object.entries(IN_LOOPS)) {
+  test(`refused in a loop: ${name}`, LIMIT, async (t) => {
+    const source = f(body);
+    const found = await checked(t, source);
+    assert.equal(found.reasonCode, 'UNSUPPORTED_SYNTAX', JSON.stringify(found.rejections));
+    const [{ range }] = found.rejections as unknown as [{ range: { start: number; end: number } }];
+    assert.equal(source.slice(range.start, range.end), span);
+  });
+}
+
+test('a condition of a loop is a boolean, and a for keeps its variables', LIMIT, async (t) => {
+  assert.equal((await checked(t, f('while (n) { } return n;'))).reasonCode, 'UNSUPPORTED_TYPE');
+  assert.equal((await direct(f('for (let i = 0n; q;) { } return i;'))).reasonCode, 'UNSUPPORTED_SYNTAX');
+  assert.equal((await direct(f('for (const i = 0n; q; i = 1n) { } return n;'))).reasonCode, 'UNSUPPORTED_SYNTAX');
+  assert.equal((await direct(f('while (q) { } '))).reasonCode, 'MISSING_RETURN');
+});
+
+test('a loop is one level of nesting', LIMIT, async (t) => {
+  const nested = (levels: number) => f(`${'while (q) '.repeat(levels)}q = false; return n;`);
+  const entries = (source: string, levels: number) => ({ f: {
+    effects: [], invariants: Array.from({ length: levels }, (_, i) =>
+      at(source, source.slice(source.indexOf('while (q) ') + 10 * i, source.indexOf('q = false;') + 10), ['true'], i)),
+  } });
+  for (const [levels, reasonCode] of [[200, null], [201, 'UNSUPPORTED_SYNTAX']] as const) {
+    const source = nested(levels);
+    assert.equal((await checked(t, source, entries(source, levels))).reasonCode, reasonCode, String(levels));
+  }
+});
+
+test('each loop has its span, its condition and update without brackets, and what its invariants can name', LIMIT, async (t) => {
+  const source = cells(`let c = a; c = b; const later0 = 1n; n = n;
+  { const a = 1n; while (((c.value < n))) { const inside = 1n; } }
+  for (let i = 0n; i < n; ((i = i + 1n))) { }
+  const later = 2n; return later;`);
+  const inner = '{ const inside = 1n; }';
+  const contracts = { f: { effects: [], invariants: [
+    at(source, `while (((c.value < n))) ${inner}`), at(source, 'for (let i = 0n; i < n; ((i = i + 1n))) { }', ['true'], 1),
+  ] } };
+  const found = await checked(t, source, contracts);
+  assert.deepEqual(found.rejections, []);
+  const text = ({ startUtf16, endUtf16 }: { startUtf16: number; endUtf16: number }) => source.slice(startUtf16, endUtf16);
+  assert.deepEqual(found.loops.map((loop) => [loop.node.kind, text(loop.span), text(loop.condition), loop.update && text(loop.update)]), [
+    [SyntaxKind.WhileStatement, `while (((c.value < n))) ${inner}`, 'c.value < n', null],
+    [SyntaxKind.ForStatement, 'for (let i = 0n; i < n; ((i = i + 1n))) { }', 'i < n', 'i = i + 1n'],
+  ]);
+  const scope = (i: number) => found.loops[i]!.scope.map(({ name, type, parameter, assigned }) =>
+    [name, typeof type === 'string' ? type : [...type.members.keys()], parameter, assigned]);
+  // `a` is hidden by the inner `a`, and `later` is not declared yet. `open` is not modeled.
+  assert.deepEqual(scope(0), [
+    ['n', 'bigint', true, true], ['b', ['value'], true, false], ['c', ['value'], false, true], ['later0', 'bigint', false, false],
+    ['a', 'bigint', false, false],
+  ]);
+  assert.deepEqual(scope(1), [
+    ['n', 'bigint', true, true], ['a', ['value'], true, false], ['b', ['value'], true, false], ['c', ['value'], false, true],
+    ['later0', 'bigint', false, false], ['i', 'bigint', false, true],
+  ]);
+});
+
+test('at most 256 record variables are in scope at one loop', LIMIT, async (t) => {
+  for (const [more, reasonCode] of [[255, null], [256, 'UNSUPPORTED_SYNTAX']] as const) {
+    const locals = Array.from({ length: more }, (_, i) => `const c${i} = a;`).join(' ');
+    // The parameter `a` that is never assigned is a root, not a variable: `b` is assigned and counts.
+    const source = cells(`b = a; ${locals} while (false) { } return 0n;`);
+    const found = await checked(t, source, { f: { effects: [], invariants: [at(source, 'while (false) { }')] } });
+    assert.equal(found.reasonCode, reasonCode, String(more));
+  }
+});
+
+// M4 design "Contracts": the table of problems.
+const TWO = `// é €\u{1F600}\n${f('while (q) { q = false; }\nfor (; q;) { }\nreturn n;')}`;
+const FIRST = 'while (q) { q = false; }';
+const SECOND = 'for (; q;) { }';
+
+test('a loop without an invariant is MISSING_INVARIANT, with the bytes to copy', LIMIT, async (t) => {
+  const source = `\uFEFF${TWO}`;
+  const written = (loop: string) => {
+    const { startByte, endByte } = at(source, loop).loop;
+    return `"loop": { "startByte": ${startByte}, "endByte": ${endByte} }`;
+  };
+  for (const invariants of [[], [at(source, FIRST, [])]]) {
+    const found = await checked(t, source, { f: { effects: [], invariants } });
+    assert.equal(found.reasonCode, 'MISSING_INVARIANT');
+    assert.equal(found.rejections.length, 2);
+    for (const [i, loop] of [FIRST, SECOND].entries()) {
+      const { message, range } = found.rejections[i]!;
+      assert.ok(message.includes(written(loop)), message);
+      // The compiler's text is without the byte order mark.
+      assert.equal(source.slice(1).slice(range!.start, range!.end), loop);
+    }
+  }
+  const one = await checked(t, source, { f: { effects: [], invariants: [at(source, SECOND)] } });
+  assert.deepEqual(one.rejections.map((r) => r.reasonCode), ['MISSING_INVARIANT']);
+  const both = await checked(t, source, { f: { effects: [], invariants: [at(source, SECOND), at(source, FIRST, ['true'], 1)] } });
+  assert.deepEqual(both.rejections, []);
+});
+
+test('an entry that is no loop, and two entries for one loop, are INVALID_CONTRACT', LIMIT, async (t) => {
+  const short = at(TWO, FIRST);
+  short.loop.endByte--;
+  const unknown = await checked(t, TWO, { f: { effects: [], invariants: [short] } });
+  assert.equal(unknown.reasonCode, 'INVALID_CONTRACT');
+  assert.deepEqual(unknown.rejections.map((r) => [r.reasonCode, r.range && TWO.slice(r.range.start, r.range.end)]),
+    [['INVALID_CONTRACT', null], ['INVALID_CONTRACT', FIRST], ['INVALID_CONTRACT', SECOND]]);
+  assert.match(unknown.rejections[0]!.message, /invariants\[0\]/);
+  assert.match(unknown.rejections[1]!.message, /"loop": \{ "startByte": \d+, "endByte": \d+ \}/);
+  const twice = await checked(t, TWO, { f: { effects: [], invariants: [at(TWO, FIRST), at(TWO, SECOND, ['true'], 1), at(TWO, FIRST, ['true'], 2)] } });
+  assert.deepEqual(twice.rejections.map((r) => [r.reasonCode, r.range]), [['INVALID_CONTRACT', null]]);
+  assert.match(twice.rejections[0]!.message, /invariants\[0\] and invariants\[2\]/);
+});
+
+test('the invariants are judged only for a function that is otherwise accepted', LIMIT, async (t) => {
+  const source = f('while (q) { break; } return n;');
+  const found = await checked(t, source, { f: { effects: [], invariants: [] } });
+  assert.deepEqual([...new Set(found.rejections.map((r) => r.reasonCode))], ['UNSUPPORTED_SYNTAX']);
+});
+
+test('more than 100 loops without an invariant are counted', LIMIT, async (t) => {
+  const found = await checked(t, f(`${'while (q) { } '.repeat(150)} return n;`), { f: { effects: [], invariants: [] } });
+  assert.equal(found.rejections.length, 101);
+  assert.match(found.rejections[100]!.message, /50 more/);
+});
+
+const CALLS: Record<string, string> = {
+  'as a value': 'return g(n) + g(g(n));',
+  'as a statement': 'g(n); return n;',
+  'where a boolean can stand': 'if (p(q) && p(!q)) { return g(n); } return q ? g(1n) : n;',
+  'in a declaration, an assignment and a literal': 'const c = g(n); n = g(c); const o = { value: g(n) }; return o.value;',
+  'in a loop': 'for (let i = g(0n); p(i < n); i = g(i + 1n)) { g(i); } return n;',
+  'with brackets around an argument': 'return g(((n)));',
+};
+for (const [name, body] of Object.entries(CALLS)) {
+  test(`accepted call: ${name}`, LIMIT, async (t) => {
+    const found = await checked(t, f(body));
+    assert.deepEqual(found.rejections, []);
+    assert.ok(found.rules.includes('call') && !found.rules.includes('import-function'));
+    assert.ok(found.places.has('call'));
+  });
+}
+
+test('a callee in another file adds the rule import-function', LIMIT, async (t) => {
+  const found = await checked(t, "import { g } from './g.js';\nexport function f(n: bigint): bigint { return g(n); }\n", {},
+    { 'src/g.ts': G });
+  assert.deepEqual(found.rejections, []);
+  assert.deepEqual(found.rules, ['call', 'import-function', 'return']);
+});
+
+test('record arguments: variables, also twice, a new object, and readonly where the callee writes', LIMIT, async (t) => {
+  const found = await checked(t, cells('const c: Cell = { value: 1n, open: true }; bump(c); bump((a)); return bump(b) + bump(b);'), W);
+  assert.deepEqual(found.rejections, []);
+  const readonly = 'interface R { readonly value: bigint; readonly open: boolean }\n';
+  const passed = await checked(t, f('return bump(r);', 'r: R', BUMP + readonly), W);
+  assert.deepEqual(passed.rejections, []);
+  // The field that the callee writes is modeled in the caller too.
+  assert.deepEqual(passed.fields, [{ name: 'value', type: 'bigint' }]);
+});
+
+// The reason and the text of the first rejection.
+// The check of `f` without the compiler's errors, which a project stops at. Each function of the file that
+// is called has its signature.
+async function direct(source: string) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'viper-ts-subset-')));
+  try {
+    const config = join(dir, 'tsconfig.json');
+    writeFileSync(config, '{"compilerOptions":{"strict":true},"files":["a.ts"]}');
+    writeFileSync(join(dir, 'a.ts'), source);
+    const { program, checker } = (await api.createSnapshot({ openProjects: [config] })).getConfiguredProject(config)!;
+    const file = (await program.getSourceFile(join(dir, 'a.ts')))!;
+    const target = { readable: () => true, printsSeparatedLiterals: false, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined };
+    const functions = file.statements.filter((s): s is FunctionDeclaration => s.kind === SyntaxKind.FunctionDeclaration);
+    const signatures = new Map<string, CalleeEntry>();
+    for (const fn of functions.filter((fn) => fn.name!.text !== 'f')) {
+      const check = await checkFunction(file, fn, checker, { effects: [], invariants: [] }, target);
+      signatures.set(fn.name!.text, { signature: { target: 0, check, effects: [] } });
+    }
+    const caller = functions.find((fn) => fn.name!.text === 'f')!;
+    const callees = new Map<CallExpression, CalleeEntry>();
+    const visit = (node: Node): void => {
+      if (node.kind === SyntaxKind.CallExpression) {
+        const name = ((node as CallExpression).expression as Identifier).text;
+        callees.set(node as CallExpression, signatures.get(name) ?? { problem: `${name} is no target` });
+      }
+      node.forEachChild(visit);
+    };
+    visit(caller);
+    return await checkFunction(file, caller, checker, { effects: [], invariants: [] }, target, callees);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const BAD_CALLS: Record<string, [body: string, reasonCode: string, span: string, message?: RegExp]> = {
+  'a method': ['const o = { value: n }; return o.value(n);', 'UNSUPPORTED_SYNTAX', 'o.value(n)'],
+  'a choice of functions': ['return (q ? g : g)(n);', 'UNSUPPORTED_SYNTAX', '(q ? g : g)(n)'],
+  'brackets around the name': ['return (g)(n);', 'UNSUPPORTED_SYNTAX', '(g)(n)'],
+  'an optional call': ['return g?.(n);', 'UNSUPPORTED_SYNTAX', 'g?.(n)'],
+  'new': ['return new g(n);', 'UNSUPPORTED_SYNTAX', 'new g(n)'],
+  'a tagged template': ['return g`x`;', 'UNSUPPORTED_SYNTAX', 'g`x`'],
+  'a variable': ['const k = 1n; return k(n);', 'UNSUPPORTED_SYNTAX', 'k', /only a function can be called/],
+  'a parameter': ['return n(1n);', 'UNSUPPORTED_SYNTAX', 'n'],
+  'a later variable': ['const c = g(n); const g = 1n; return c;', 'UNSUPPORTED_SYNTAX', 'g'],
+  'a function as an argument': ['return g(g);', 'UNSUPPORTED_SYNTAX', 'g'],
+  'a spread': ['return g(...[n]);', 'UNSUPPORTED_SYNTAX', '...[n]'],
+  undefined: ['return g(undefined);', 'UNSUPPORTED_SYNTAX', 'undefined'],
+  'too few arguments': ['return g();', 'UNSUPPORTED_SYNTAX', 'g()'],
+  'another type': ['return g(q);', 'UNSUPPORTED_TYPE', 'q'],
+  'a boolean from a callee where a bigint stands': ['return p(q);', 'UNSUPPORTED_TYPE', 'p(q)'],
+};
+for (const [name, [body, reasonCode, span, message]] of Object.entries(BAD_CALLS)) {
+  test(`refused call: ${name}`, LIMIT, async () => {
+    const source = f(body);
+    const found = await direct(source);
+    assert.equal(found.reasonCode, reasonCode, JSON.stringify(found.rejections));
+    const [{ range, message: said }] = found.rejections as unknown as [{ range: { start: number; end: number }; message: string }];
+    assert.equal(source.slice(range.start, range.end), span);
+    if (message) assert.match(said, message);
+  });
+}
+
+test('a literal or a choice of records as an argument is refused', LIMIT, async (t) => {
+  for (const body of ['return bump({ value: 1n, open: true });', 'return bump(n > 0n ? a : b);']) {
+    assert.equal((await checked(t, cells(body), W)).reasonCode, 'UNSUPPORTED_SYNTAX', body);
+  }
+});
+
+test('a callee with a problem or without a signature gives the call no type and no further message', LIMIT, async () => {
+  const source = fn('const c = h(x); let d = h(c) + 1n; h(h(d)); if (h(x)) { return h(y); } return c.value;');
+  const run = async (entry: { problem: string } | { refused: number }) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'viper-ts-subset-')));
+    try {
+      writeFileSync(join(dir, 'tsconfig.json'), '{"compilerOptions":{"strict":true},"files":["a.ts"]}');
+      writeFileSync(join(dir, 'a.ts'), source);
+      const { program, checker } = (await api.createSnapshot({ openProjects: [join(dir, 'tsconfig.json')] })).getConfiguredProject(join(dir, 'tsconfig.json'))!;
+      const file = (await program.getSourceFile(join(dir, 'a.ts')))!;
+      const found = file.statements[0] as FunctionDeclaration;
+      const callees = new Map<CallExpression, typeof entry>();
+      const visit = (node: Node): void => {
+        if (node.kind === SyntaxKind.CallExpression) callees.set(node as CallExpression, entry);
+        node.forEachChild(visit);
+      };
+      visit(found);
+      return await checkFunction(file, found, checker, { effects: [], invariants: [] },
+        { readable: () => true, printsSeparatedLiterals: false, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined }, callees);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  assert.deepEqual((await run({ refused: 1 })).rejections, []);
+  const found = await run({ problem: 'h cannot be called' });
+  assert.equal(found.reasonCode, 'UNSUPPORTED_CALL');
+  assert.deepEqual(found.rejections.map((r) => [r.reasonCode, r.message]), Array(6).fill(['UNSUPPORTED_CALL', 'h cannot be called']));
+  // A call without an entry is a defect of Viper-TS.
+  await assert.rejects(check(fn('return h(x);')), TypeError);
+});
+
+test('a function with a missing or a wrong invariant keeps its signature, so that its callers have one', LIMIT, async (t) => {
+  const source = f('a.value = n; while (q) { q = false; } return n;', 'n: bigint, q: boolean, a: Cell', BUMP);
+  const effects = [{ root: 'a', field: 'value', mode: 'write' as const }];
+  for (const [invariants, reasonCode] of [[[], 'MISSING_INVARIANT'], [[at(source, 'return n;')], 'INVALID_CONTRACT']] as const) {
+    const found = await checked(t, source, { f: { effects, invariants: [...invariants] } });
+    assert.equal(found.reasonCode, reasonCode);
+    assert.equal(found.returnType, 'bigint');
+    assert.deepEqual(found.parameters, [
+      { name: 'n', type: 'bigint' }, { name: 'q', type: 'boolean' }, { name: 'a', type: 'record', fields: [{ name: 'value', type: 'bigint' }] },
+    ]);
+  }
 });

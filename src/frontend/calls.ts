@@ -1,5 +1,5 @@
 // The calls of the targets and the order of a run (M4 design "Order of a run").
-import type { CallExpression } from 'typescript/ast';
+import { SyntaxKind, type CallExpression, type Identifier, type Node } from 'typescript/ast';
 import type { OpenProject, ProjectTarget } from './project.ts';
 
 /** The one declaration that a call runs: its file, as contracts.json writes it, and its name. */
@@ -8,10 +8,23 @@ export interface CallSite { node: CallExpression; callee: CalleeName | { problem
 
 /**
  * Every call of the target whose callee is a name, in source order, also the calls that no path reaches.
- * It uses `project.analyze` and `project.callee` itself, so it is not called inside `analyze`.
+ * It uses `project.callee`, so it is not called inside `project.analyze`.
  */
-export function callsOf(target: ProjectTarget, project: OpenProject): Promise<CallSite[]> {
-  throw new Error('loops and calls are not built yet');
+export async function callsOf(target: ProjectTarget, project: OpenProject): Promise<CallSite[]> {
+  const calls: CallExpression[] = [];
+  // Without recursion, as expressions nest freely. A node stands before its children, and they keep their order.
+  const todo: Node[] = [target.node];
+  for (let node = todo.pop(); node; node = todo.pop()) {
+    if (node.kind === SyntaxKind.CallExpression && (node as CallExpression).expression.kind === SyntaxKind.Identifier) {
+      calls.push(node as CallExpression);
+    }
+    const children: Node[] = [];
+    node.forEachChild((child) => { children.push(child); });
+    for (let i = children.length - 1; i >= 0; i--) todo.push(children[i]!);
+  }
+  const sites: CallSite[] = [];
+  for (const node of calls) sites.push({ node, callee: await project.callee(target, node.expression as Identifier) });
+  return sites;
 }
 
 /**
