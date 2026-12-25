@@ -102,7 +102,8 @@
         "name": { "enum": ["typescript", "node", "java", "runner", "z3", "confine"] },
         "state": { "enum": ["ok", "missing", "mismatch"] },
         "version": { "type": "string", "minLength": 1 },
-        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "source": { "enum": ["configured", "packaged"] }
       },
       "if": { "type": "object", "properties": { "state": { "const": "ok" } } },
       "then": { "type": "object", "required": ["version", "sha256"] },

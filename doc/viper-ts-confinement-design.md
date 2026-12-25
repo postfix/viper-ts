@@ -126,7 +126,7 @@ A flag that was passed shows nothing. Before the first compiler start, each `ver
 | Case | Result |
 |---|---|
 | Wrong hash of `viper-confine` | `TOOL_HASH_MISMATCH`, also with the consent below |
-| `confinePath` not configured, file missing, filter refused by the kernel, or an attempt succeeded | Confinement is unavailable |
+| No file at `confinePath` or, without that setting, in the package; not executable; filter refused by the kernel; or an attempt succeeded | Confinement is unavailable |
 | Unavailable, no consent | The run ends `TOOL_ERROR` / `CONFINEMENT_FAILED` with scope `run`, before the compiler starts |
 | Unavailable, consent | The compiler runs as today, and the run records it |
 
@@ -150,7 +150,7 @@ The report is part of receipt version 3 (next/evidence, commit 7d17bab, design c
 
 `invocations.json` of that branch is made from the argument list that each call returns, with placeholders for local paths. A launcher around the compiler appears there by itself.
 
-**`check-env`.** `confinement.mode`, `engine`, `version` and `imageDigest` keep their meaning (replay). `confinement.compiler` becomes `confined`, `unconfined` (consent in use) or `unavailable`. `tools` gets the entry `confine`. `ready` is `false`, exit code 3, when the compiler is `unavailable`. Where the tools are in order, `check-env` also starts the compiler on a file of its own, by the function that `verify` uses, by the one answer of the launcher that `confinement.compiler` reports, with a limit of 30 seconds, and before anything of replay runs. A compiler that does not start, or is ended, gives `ready: false`, exit code 3, with `verify`'s message in `compilerFailure`. Where the hashes of the proof tools are right, it starts Java with the runner JAR and no arguments, with the options of a run, and expects the usage line and exit code 1; and `z3 --version`, and expects exit code 0; 30 seconds each. A tool that does not do this gives `ready: false` with the cause in `toolFailure`. It also gives `INVALID_HOST_CONFIG` for an approved root that `verify` refuses for every project.
+**`check-env`.** `confinement.mode`, `engine`, `version` and `imageDigest` keep their meaning (replay). `confinement.compiler` becomes `confined`, `unconfined` (consent in use) or `unavailable`. `tools` gets the entry `confine`, whose `source` is `configured` (`confinePath`) or `packaged`. Where the compiler is `unavailable` because of the launcher, `compilerFailure` gives the reason. `ready` is `false`, exit code 3, when the compiler is `unavailable`. Where the tools are in order, `check-env` also starts the compiler on a file of its own, by the function that `verify` uses, by the one answer of the launcher that `confinement.compiler` reports, with a limit of 30 seconds, and before anything of replay runs. A compiler that does not start, or is ended, gives `ready: false`, exit code 3, with `verify`'s message in `compilerFailure`. Where the hashes of the proof tools are right, it starts Java with the runner JAR and no arguments, with the options of a run, and expects the usage line and exit code 1; and `z3 --version`, and expects exit code 0; 30 seconds each. A tool that does not do this gives `ready: false` with the cause in `toolFailure`. It also gives `INVALID_HOST_CONFIG` for an approved root that `verify` refuses for every project.
 
 ## `reproduce`
 
@@ -183,7 +183,7 @@ The difference is below the noise of the measurement. The probe run is below 1 m
 * The program links musl and zig's compiler runtime statically, both under the MIT licence. Their licence texts lie beside the built program; `doc/toolchain.md` names them. `NOTICE` does not change: nothing is published.
 * `toolchain.lock.json`: `tools.confine` with `version` and `sha256`. Host configuration: `confinePath`, optional, outside the project like the other tools.
 * Like the runner JAR it is not published: users build it, and CI builds it. A binary is not committed, because nobody could review it.
-* Later, so that a user of the npm package needs no C toolchain: the release build puts the launcher and the two licence texts into the package as `prebuilt/linux-x64/`. Where the host configuration has no `confinePath`, that file is used, and it is accepted only with the hash of `toolchain.lock.json`, as any other. Not built now.
+* So that a user of the npm package needs no C toolchain, `npm run build` puts the launcher and the two licence texts into the package as `prebuilt/linux-x64/` (`confine/package.sh`, with the zig that `VIPER_TS_ZIG` names; it keeps nothing with another hash). Where the host configuration has no `confinePath`, that file is used, and it is accepted only with the hash of `toolchain.lock.json`, as any other. An explicit `confinePath` wins, also where it leads to nothing.
 
 ## Files
 

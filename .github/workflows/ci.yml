@@ -41,7 +41,8 @@ jobs:
           echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
       - name: Check Node against the lock file
         run: echo "$(jq -r .tools.node.sha256 toolchain.lock.json)  $(command -v node)" | sha256sum -c -
-      # The unit tests build viper-confine with it, and compare its hash with the lock file.
+      # `npm run build` builds viper-confine of the package with it, and so do the unit tests. Both compare its
+      # hash with the lock file.
       - name: Install zig
         run: |
           cd "$RUNNER_TEMP"

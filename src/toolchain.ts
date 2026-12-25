@@ -9,7 +9,7 @@ import { JsonInputError, loadSchema, parseJson } from "./json.ts";
 import { canStopPrograms } from "./cgroup.ts";
 import { run, type HostEnvironment } from "./process.ts";
 import { portableMessage } from "./terminal.ts";
-import { probeConfinement, type Probed } from "./confine.ts";
+import { launcherName, probeConfinement, type Probed } from "./confine.ts";
 
 export type ToolReasonCode =
   | "UNSUPPORTED_PLATFORM"
@@ -176,12 +176,16 @@ export interface ToolState {
   sha256?: string;
   // The resolved file that was hashed, and so the one to run. TypeScript has none.
   path?: string;
+  // Of viper-confine only: the file of confinePath, or the one of the npm package.
+  source?: "configured" | "packaged";
 }
 
 export interface Installed {
   typescript: string;
   typescriptPlatform: string;
   node: string;
+  // viper-confine of the npm package, which confine/package.sh puts there. It may be absent.
+  launcher: string;
 }
 
 const PLATFORM_PACKAGE = "@typescript/typescript-linux-x64";
@@ -204,6 +208,7 @@ export function installedPrograms(from: string | URL = import.meta.url): Install
     typescript: dirname(typescript),
     typescriptPlatform: dirname(find(pathToFileURL(typescript), PLATFORM_PACKAGE)),
     node: process.execPath,
+    launcher: fileURLToPath(new URL("../prebuilt/linux-x64/viper-confine", from)),
   };
 }
 
@@ -364,10 +369,12 @@ export async function checkTools(lock: LockFile, config: HostConfig, installed =
     await checkTool("java", tools.java, () => java(config.javaPath)),
     await checkTool("runner", tools.runner, () => file(config.runnerJarPath)),
     await checkTool("z3", tools.z3, () => file(config.z3Path)),
-    // Without a configured path there is no tool to check. What that means is the decision of confine.ts.
-    config.confinePath === undefined
-      ? { name: "confine", state: "missing", ...(tools.confine && { version: tools.confine.version }) }
-      : await checkTool("confine", tools.confine, () => file(config.confinePath!)),
+    // confinePath wins, also where it leads to nothing. What a missing launcher means is the decision of
+    // confine.ts.
+    {
+      ...await checkTool("confine", tools.confine, () => file(config.confinePath ?? installed.launcher)),
+      source: config.confinePath === undefined ? "packaged" : "configured",
+    },
   ];
 }
 
@@ -376,7 +383,8 @@ export function requireTools(tools: ToolState[]): void {
   const bad = tools.find((tool) => tool.state !== "ok" && !(tool.name === "confine" && tool.state === "missing"));
   if (bad === undefined) return;
   const reasonCode = bad.state === "missing" ? "TOOL_MISSING" : "TOOL_HASH_MISMATCH";
-  throw new ToolError(reasonCode, `Tool ${bad.name}: ${bad.state}`);
+  const which = bad.source === undefined ? "" : `, the ${launcherName(bad)}`;
+  throw new ToolError(reasonCode, `Tool ${bad.name}: ${bad.state}${which}`);
 }
 
 // All that is needed to start the engine: run({ program: path, env, ... }).
@@ -548,6 +556,8 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
         capabilities: openCapabilityIds(),
         ...(reason === undefined ? { replay: "available" } : { replay: "unavailable", replayReason: reason }),
         ...(detail !== undefined && { replayDetail: detail }),
+        // Where the launcher does not confine and no consent covers that, its reason is the failure.
+        ...(compiler === "unavailable" && probed && "reason" in probed && { compilerFailure: probed.reason }),
         ...(compilerFailure !== undefined && { compilerFailure }),
         ...(toolFailure !== undefined && { toolFailure }),
         tools: tools.map(({ path: _, ...tool }) => tool),

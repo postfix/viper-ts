@@ -24,6 +24,8 @@ curl -fsSL -o zig.tar.xz "$ZIG_URL"
 echo "$ZIG_SHA256  zig.tar.xz" | sha256sum -c -
 mkdir zig
 tar -xJf zig.tar.xz -C zig --strip-components=1
+# `npm run build` in a later step builds the launcher of the package with the same zig.
+echo "VIPER_TS_ZIG=$tools/zig/zig" >> "${GITHUB_ENV:-/dev/null}"
 "$GITHUB_WORKSPACE/confine/build.sh" "$tools/zig/zig" "$tools"
 echo "$(jq -r .tools.confine.sha256 "$lock")  viper-confine" | sha256sum -c -
 config="${XDG_CONFIG_HOME:-$HOME/.config}/viper-ts"

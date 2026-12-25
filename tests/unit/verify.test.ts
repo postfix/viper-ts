@@ -123,6 +123,9 @@ async function run(options: VerifyOptions) {
 }
 
 // Only reproduce sets receiptVersion, for a bundle of version 2 (evidence design "Version of the receipt").
+// A confinePath that leads to no file: the launcher of the package is not used then.
+const NO_LAUNCHER = "/nonexistent/viper-confine";
+
 test("a run that repeats a version 2 bundle writes version 2 everywhere, also when it ends early", LIMIT, async (t) => {
   const cases = [[undefined, "PROVED"], [[{ ensures: ["result >="] }], "INPUT_ERROR"]] as const;
   for (const [targets, status] of cases) {
@@ -627,7 +630,7 @@ test("a main proof that runs out of time replays, and is INCONCLUSIVE without a 
 
 test("SIGTERM during the analysis gives exit code 143, no output, no bundle, no process and no folder", LIMIT, async (t) => {
   // The compiler is a shell script here, which the filter does not run.
-  const s = setup(t, { config: { confinePath: undefined, allowUnconfinedCompiler: true } });
+  const s = setup(t, { config: { confinePath: NO_LAUNCHER, allowUnconfinedCompiler: true } });
   const compiler = s.write("tsc", `#!/bin/sh\necho $$ > ${s.at("pid.tmp")}\nmv ${s.at("pid.tmp")} ${s.at("pid")}\nexec sleep 600\n`, 0o755);
   const { runner: _, ...options } = s.options;
   const child = spawn(process.execPath, [INTERRUPT, JSON.stringify({ ...options, compiler })], { stdio: ["ignore", "pipe", "inherit"] });
@@ -1766,7 +1769,7 @@ async function ran(options: VerifyOptions) {
 }
 
 test("where the compiler cannot be confined and the user did not consent, the run ends before it starts", LIMIT, async (t) => {
-  const s = setup(t, { config: { confinePath: undefined } });
+  const s = setup(t, { config: { confinePath: NO_LAUNCHER } });
   const marker = s.at("started");
   const compiler = s.write("compiler", `#!/bin/sh\ntouch '${marker}'\n`, 0o755);
   const { exitCode, output, receipt, starts } = await ran({ ...s.options, compiler });
@@ -1779,7 +1782,7 @@ test("where the compiler cannot be confined and the user did not consent, the ru
 });
 
 test("by consent in the host configuration the compiler runs unconfined, and only where it cannot be confined", LIMIT, async (t) => {
-  const unconfined = setup(t, { config: { confinePath: undefined, allowUnconfinedCompiler: true } });
+  const unconfined = setup(t, { config: { confinePath: NO_LAUNCHER, allowUnconfinedCompiler: true } });
   const first = await ran(unconfined.options);
   assert.deepEqual([first.output.status, first.starts.length], ["PROVED", 1], JSON.stringify(first.output));
   assert.match(first.starts[0]!, /\/work\/verify-[^/]+\/unconfined-compiler$/);
@@ -1801,6 +1804,13 @@ test("by consent in the host configuration the compiler runs unconfined, and onl
   // A repeat of a receipt of version 2 makes one of version 2, which had no report.
   const { receipt } = await run({ ...confined.options, out: confined.at("out/two"), receiptVersion: 2 });
   assert.deepEqual([receipt!.schemaVersion, receipt!.confinement], [2, undefined]);
+});
+
+test("without confinePath the launcher of the package confines the compiler", LIMIT, async (t) => {
+  const s = setup(t, { config: { confinePath: undefined } });
+  const { output, receipt, starts } = await ran(s.options);
+  assert.deepEqual([output.status, starts], ["PROVED", [installedPrograms().launcher]], JSON.stringify(output));
+  assert.equal(receipt!.confinement!.mode, "confined");
 });
 
 test("a viper-confine of another hash is refused, with the consent too", LIMIT, async (t) => {

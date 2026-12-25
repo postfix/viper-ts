@@ -1340,7 +1340,7 @@ Each schema is written in the step that first reads its format. Steps 4 and 5 ca
 
 ### Verification Plan
 
-*   **Build**: `npm run build`, and `sbt "Compile / managedResources" test assembly` in `runner/`.
+*   **Build**: `npm run build`, with `VIPER_TS_ZIG` naming zig 0.17.1 ([confinement design](viper-ts-confinement-design.md#tool-pin-and-build)), and `sbt "Compile / managedResources" test assembly` in `runner/`.
 *   **Fast tests**: `npm run test:unit`.
 *   **Tests with real tools**: `npm run test:backend`, `npm run test:replay` and `npm run test:corpus`. A missing tool fails these tests; it does not skip them. One Podman test, for code that stops the time limit inside the container, skips itself unless `kernel.yama.ptrace_scope` is 0. CI sets that value; Ubuntu's default is 1.
 *   **No false proofs**: no corpus case with a false contract or unsupported code may return `PROVED`. One such result blocks M1.
