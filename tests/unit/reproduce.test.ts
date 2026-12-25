@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { statSync } from "node:fs";
+import { stripNodes } from "../../src/silver/map.ts";
 import { toFile } from "../../src/evidence/input.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -21,6 +23,7 @@ import { verify, type VerifyOptions } from "../../src/verify.ts";
 import { DIRECT } from "../../src/confine.ts";
 import { launcher } from "./launcher.ts";
 
+import { report } from "../../src/report.ts";
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-reproduce-")));
@@ -29,7 +32,7 @@ after(() => rmSync(root, { recursive: true, force: true }));
 // A runner that answers as Silicon would, with a counterexample for no program.
 function standIn(decide: (program: string) => { outcome?: Outcome; errors?: RunnerError[] } = () => ({})) {
   return async (input: RunnerInput): Promise<RunnerRun> => {
-    const program = readFileSync(input.programPath, "utf8");
+    const program = stripNodes(readFileSync(input.programPath, "utf8"));
     const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!);
     const given = decide(program);
     const errors = given.errors ?? (program.includes("assert false") && given.outcome === undefined
@@ -43,6 +46,7 @@ function standIn(decide: (program: string) => { outcome?: Outcome; errors?: Runn
       ? { schemaVersion: 1 as const, outcome, siliconVersion: "1", options, checkedMembers: members, errors, elapsedMs: 1 }
       : null;
     return {
+      start: { program: "<javaPath>", arguments: ["-jar", "<runnerJar>"], environment: {} },
       outcome, result, resultBytes: result && Buffer.from(JSON.stringify(result)), failure: answered ? null : outcome,
       exitCode: answered ? 0 : null, elapsedMs: 5, budget, options, log: Buffer.from(`log of ${members.join()}`),
     };
@@ -122,6 +126,17 @@ async function found(recorded: (bundle: Bundle) => void = () => {}, repeated: (b
 }
 const target = (bundle: Bundle, index = 0) => bundle.receipt.targets[index]!;
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
+
+test("a repeat compares what was started, and not the time limit", async () => {
+  const started = (change: (value: any) => void) => (bundle: Bundle) => {
+    const value = JSON.parse(bundle.files.get("invocations.json")!.toString());
+    change(value);
+    bundle.files.set("invocations.json", json(value));
+  };
+  assert.deepEqual(await found(started((v) => (v.command.timeoutMs += 1))), []);
+  assert.deepEqual(await found(started((v) => v.runs[0].arguments.push("--runExternalCode"))), [item(null, "receipt")]);
+  assert.deepEqual(await found((bundle) => void bundle.files.delete("invocations.json")), [item(null, "receipt")]);
+});
 
 test("a repeat compares how the compiler ran, and the sender's consent is not taken over", async () => {
   const ran = (mode: "confined" | "unconfined", mechanism = "one") => (bundle: Bundle) =>
@@ -1731,4 +1746,45 @@ test("a recorded false clause of a trace is compared also when a replay did not 
   assert.deepEqual(await found(unrun(FALSE_CLAUSE), unrun(FALSE_CLAUSE)), []);
   assert.deepEqual(await found(ran(FALSE_CLAUSE), unrun(FALSE_CLAUSE)), [item(0, "replay")]);
   assert.deepEqual(await found(unrun(FALSE_CLAUSE), unrun({ status: "nothing_found" })), differs);
+});
+
+// R-SEM-05: the map of a bundle is compared with the one that the repeated run writes.
+test("an origin of the map that the repeated run does not have is a difference", async () => {
+  const forge = (bundle: Bundle) => {
+    const map = JSON.parse(bundle.files.get("targets/0/map.json")!.toString());
+    map.origins[0] = `${map.origins[0]} x`;
+    bundle.files.set("targets/0/map.json", json(map));
+  };
+  assert.deepEqual(await found(forge), [item(0, "program")]);
+});
+
+// R-EVD-01: the redacted report is the only export, and nothing of the sentinel project is in it.
+test("the redacted report of a bundle holds nothing of the project, and is not repeated", { timeout: 600_000 }, async () => {
+  const sentinel = "export function zsecretName(zsecretValue: bigint): bigint {\n  return zsecretValue + 987654321n;\n}\n";
+  const made = setup({ "tsconfig.json": "{}", "src/abs.ts": sentinel },
+    [contract("zsecretName", ["result === zsecretValue + 987654321n"])]);
+  await verify({ ...made.options, runner: standIn() });
+  const { receipt } = await readBundle(made.options.out);
+  const { lockPath, host, configPath, out } = made.options;
+  const file = `${out}.redacted.json`;
+  const options = { bundle: out, out: file, lockPath, host, configPath: configPath! };
+  assert.deepEqual(await report(options), { output: { status: "WRITTEN", report: file }, exitCode: 0 });
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const text = readFileSync(file, "utf8");
+  const value = JSON.parse(text);
+  assert.deepEqual([value.independentlyReproducible, value.requestId, value.targets[0].symbol], [false, receipt.requestId, "zsecretName"]);
+  const hashes = receipt.artifacts.map(({ sha256 }) => sha256).concat(receipt.inputs.contractDigest!,
+    h(readFileSync(join(out, "receipt.json"), "utf8")), h(sentinel));
+  for (const secret of ["zsecretValue", "987654321", root, ...hashes]) assert.ok(!text.includes(secret), secret);
+  // It is not written over, and it is not a bundle.
+  assert.equal((await report(options)).output.status, "INPUT_ERROR");
+  assert.equal(readFileSync(file, "utf8"), text);
+  const { workDir } = made.options;
+  assert.deepEqual(await reproduce({ bundle: file, lockPath, host, workDir, configPath: configPath! }),
+    { output: { status: "UNSUPPORTED", reasonCode: "REDACTED_REPORT", message: value.label }, exitCode: 2 });
+  // Another file is a bundle that cannot be read, as before.
+  const other = `${out}.other.json`;
+  writeFileSync(other, "{}");
+  assert.deepEqual((await reproduce({ bundle: other, lockPath, host, workDir, configPath: configPath! })).output,
+    { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }] });
 });

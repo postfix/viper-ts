@@ -649,7 +649,7 @@ const hasReason = (error: unknown) => error instanceof Error && "reasonCode" in 
 // for its process and for the time limit too. Only the time inside run() counts.
 function watch(
   api: API, limitMs: number, quoted = true, memoryLimitBytes = COMPILER_MEMORY_BYTES, outputLimitBytes = COMPILER_OUTPUT_BYTES,
-  threadLimit = COMPILER_THREADS,
+  threadLimit = COMPILER_THREADS, started?: CompilerStart["started"],
 ) {
   const client = (api as unknown as { client: Client }).client;
   let left = limitMs;
@@ -695,6 +695,8 @@ function watch(
     const made = createTree(undefined, memoryLimitBytes);
     if (made.way !== "proc") tree = made;
     await client.connect();
+    // The library builds the arguments and keeps them only here.
+    started?.(client.process!.spawnargs.slice(1));
     client.process!.stdout!.on("data", count);
     const { pid } = client.process!;
     watching = setInterval(inspect, INSPECT_MS).unref();
@@ -778,8 +780,10 @@ function watch(
 // COMPILER_FAILED when the compiler dies or the limit passes. The client is closed afterwards.
 // An error that carries its own reasonCode passes through. No project root is known here, so
 // the compiler's text, which can name any folder, is left out.
-export async function watched<T>(api: API, work: () => Promise<T>, limitMs = ANALYSIS_LIMIT_MS): Promise<T> {
-  const compiler = watch(api, limitMs, false);
+export async function watched<T>(
+  api: API, work: () => Promise<T>, limitMs = ANALYSIS_LIMIT_MS, started?: CompilerStart["started"],
+): Promise<T> {
+  const compiler = watch(api, limitMs, false, undefined, undefined, undefined, started);
   try {
     return await compiler.run(work);
   } finally {
@@ -844,7 +848,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     // The project must not start programs through its configuration.
     runExternalCode: false,
   });
-  const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS, true, options.memoryLimitBytes, options.outputLimitBytes, options.threadLimit);
+  const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS, true, options.memoryLimitBytes, options.outputLimitBytes,
+    options.threadLimit, options.start.started);
   // Once for each file of a project: a run asks again for each function that a caller calls in it.
   const emits = new Map<Project["program"], Map<string, Promise<Emitted>>>();
   const verdicts = new Map<string, Promise<string | undefined>>();

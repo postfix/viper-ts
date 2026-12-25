@@ -1,5 +1,6 @@
 // The part of `verify` that reads the input files and the project, and judges each target. It loads the
 // `typescript` package, so verify.ts loads it only after the tools have passed their check.
+import type { Invocations } from "./evidence/invocations.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
 import { SyntaxKind, type CallExpression } from "typescript/ast";
@@ -10,12 +11,13 @@ import {
   calleeRow, type CallAt,
 } from "./decision.ts";
 import {
-  assumptionsOf, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
+  assumptionsOf, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
   type Claim, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
   type Status, type TargetResult,
 } from "./evidence/receipt.ts";
-import { MAX_BUNDLE_MARKS, MAX_FILE_MARKS, MAX_RECEIPT_MARKS, MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
+import { MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
+import type { ReplayRequest } from "./evidence/container.ts";
 import { replayTarget, type ReplayReport } from "./evidence/replay.ts";
 import { canonicalInput, type Input } from "./evidence/input.ts";
 import { traceTarget, type TraceReport } from "./evidence/trace.ts";
@@ -33,6 +35,8 @@ import { structureOf } from "./json.ts";
 import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules, type Callee } from "./lower/lower.ts";
 import { emitPrecondition, emitProgram, modelParameters, ProgramLimitError, type Program } from "./silver/emit.ts";
+import { MapBuilder } from "./silver/map.ts";
+import { resolvedClause, type ResolvedContract } from "./evidence/contract.ts";
 import { textProblem } from "./silver/text.ts";
 import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
 import type { CompilerStart } from "./confine.ts";
@@ -154,7 +158,7 @@ export async function analyse(
     lock: LockFile; tools: Tools; container: Container; externalRoots: readonly string[]; start: CompilerStart;
   },
 ): Promise<void> {
-  const { files, targets } = gathered;
+  const { files, targets, invocations } = gathered;
   // Of the targets that have finished, counted from the input alone: what a proof or replay gives decides about no
   // other target.
   const held = { receipt: 0, marks: 0, programs: 0 };
@@ -190,7 +194,12 @@ export async function analyse(
     const parse = async () => {
       // Asked before analyze(), during which the time that is left does not change.
       const left = project.analysisLeftMs();
-      return (parsed ??= await project.analyze(() => (options.parse ?? parseClauses)(clauses, start, compiler, left)));
+      // The clauses of all targets are parsed at once, whichever target asks first.
+      const { target } = invocations;
+      invocations.target = null;
+      parsed ??= await project.analyze(() => (options.parse ?? parseClauses)(clauses, start, compiler, left));
+      invocations.target = target;
+      return parsed;
     };
     // Each target is found and its calls are read before any is judged: they give the order of the run.
     const resolved: Resolved[] = [];
@@ -205,10 +214,11 @@ export async function analyse(
     for (const [position, index] of order.entries()) {
       const contract = contracts[index]!;
       const userInputs = witnesses[index]!;
+      invocations.target = index;
       const { found, refused, calls } = resolved[index]!;
       const entries = new Map(calls.map((call): [CallExpression, CalleeEntry] =>
         [call.node, calleeEntry(call, index, contracts, cycleOf, judged)]));
-      const { result, counted } = await verifyTarget({ options, project, tools, work, files, index, contract, contracts, entry: targets[index]!, userInputs, container, parse, compiler, start, contractDigest: gathered.contractDigest, held, later: order.length - position - 1, unparsed: unparsed.get(index), found, refused, calls, entries, judged, targets, lines });
+      const { result, counted } = await verifyTarget({ options, project, tools, work, files, index, contract, contracts, entry: targets[index]!, userInputs, container, parse, compiler, start, contractDigest: gathered.contractDigest, held, later: order.length - position - 1, unparsed: unparsed.get(index), found, refused, calls, entries, judged, targets, lines, invocations });
       targets[index] = { ...result, diagnostics: receiptDiagnostics(result.diagnostics, homeOf(options)) };
       // A target with a claim was counted before its proof, and so was a caller that then ended without one.
       if (result.claim === undefined && !counted) {
@@ -217,7 +227,7 @@ export async function analyse(
         held.marks += receiptMarks(ended);
       }
       // The files are kept until the bundle is written.
-      fitBundle(files, targets, { bytes: options.maxBundleBytes ?? MAX_TOTAL_BYTES, marks: MAX_BUNDLE_MARKS - MAX_RECEIPT_MARKS, fileMarks: MAX_FILE_MARKS });
+      fitBundle(files, targets, { bytes: options.maxBundleBytes ?? MAX_TOTAL_BYTES, marks: MAX_CONTENT_MARKS, fileMarks: MAX_FILE_MARKS });
     }
     // After the last target, so that a change during any of them is seen.
     project.snapshot.verifyUnchanged();
@@ -442,6 +452,7 @@ interface TargetRun {
   contractDigest: string;
   // What the targets before this one have in receipt.json and in their programs. A target that is judged adds to it.
   held: { receipt: number; marks: number; programs: number };
+  invocations: Invocations;
   // The targets after this one.
   later: number;
   // Why the clauses of this target are not parsed, when they are over a limit.
@@ -526,6 +537,46 @@ function neededByStatement(s: Statement, callees: FunctionIr["callees"]): Needed
 /** The obligations that the lowered body needs, see Needed in decision.ts. */
 export function neededOf({ body, callees }: FunctionIr): Needed[] {
   return body.flatMap((statement) => neededByStatement(statement, callees));
+}
+
+// The invariant clauses of all loops.
+function invariantsOf(statements: Statement[]): Extract<Statement, { kind: "loop" }>["invariants"] {
+  return statements.flatMap((s) => {
+    if (s.kind === "if") return invariantsOf([...s.thenBody, ...s.elseBody]);
+    return s.kind === "loop" ? [...invariantsOf(s.body), ...s.invariants] : [];
+  });
+}
+
+// The contract of a target as it was read, from its typed form and its claim.
+function resolvedContract(ir: FunctionIr, claim: Claim, file: string, symbol: string): ResolvedContract {
+  const read = new Map([...ir.requires, ...ir.ensures, ...invariantsOf(ir.body)].map((clause) => [clause.id, clause]));
+  const resolved = ({ id, text }: { id: string; text: string }) => resolvedClause(read.get(id)!, text);
+  return {
+    schemaVersion: 1,
+    target: { file, symbol },
+    contractSha256: contractDigestOf(claim),
+    clauses: [...claim.preconditions, ...claim.postconditions].map(resolved),
+    loops: (claim.invariants ?? []).map(({ id, loop, clauses }) => ({ id, loop, clauses: clauses.map(resolved) })),
+    inputDomain: claim.inputDomain,
+    effects: claim.effects.map((effect, i) => ({ ...effect, span: ir.effects[i]!.span })),
+    features: claim.features,
+    assumptions: claim.assumptions,
+    callees: claim.callees ?? [],
+  };
+}
+
+/** The obligations that version 3 adds, from the lowered body and the number of members of the program. */
+export function addedOf(ir: FunctionIr, members: number): Needed[] {
+  const calls = neededOf(ir).filter(({ kind }) => kind === "call_transfer");
+  return [
+    ...[...ir.requires, ...ir.ensures, ...invariantsOf(ir.body)]
+      .map(({ id, span }): Needed => ({ kind: "well_formed", clauseId: id, sourceSpan: span })),
+    { kind: "precondition_admission", sourceSpan: ir.requires[0]?.span ?? ir.span },
+    ...Array.from({ length: members }, (): Needed => ({ kind: "closure_member", sourceSpan: ir.span })),
+    ...ir.callees.map((_, index): Needed => ({
+      kind: "closure_callee", callee: { index }, sourceSpan: calls.find(({ callee }) => callee!.index === index)!.sourceSpan,
+    })),
+  ];
 }
 
 // The bigint divisions and remainders, which throw on a zero divisor; dividing numbers never does. Not by the
@@ -653,11 +704,14 @@ interface Lowered {
   precondition: ReturnType<typeof emitPrecondition>;
   obligations: UnjudgedObligation[];
   claim: Claim;
+  // The programs as they are written and run, with node IDs in version 3, and their map.
+  written: { program: string; precondition: string };
+  map?: MapBuilder;
 }
 
 // The typed form, the two programs and the claim of a checked target, if the limits of the run have room for it.
 async function lowerTarget(run: TargetRun, { found, target, check, parsed, used, needs }: Checked): Promise<Ended | Lowered> {
-  const { options, project, contract, contractDigest, held, later, contracts, judged, calls, index, lines } = run;
+  const { options, project, contract, contractDigest, held, later, contracts, judged, calls, index, lines, targets } = run;
   const { file, symbol } = contract;
   const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
   // The very typed form that each callee's own program is written from.
@@ -697,6 +751,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     postconditions: texts(contract.ensures),
     effects: claimEffects,
     ...linked,
+    ...(options.receiptVersion === undefined && { permissionPolicy: PERMISSION_POLICY }),
   };
   // Also when the target is over a limit below: its callers are judged by the input alone.
   Object.assign(judged[index]!, { ir, claim });
@@ -715,9 +770,11 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   if (!fits(held.programs, programs, budget)) {
     return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `the Viper programs of one run would be longer than ${budget} bytes together`, span: null }]) };
   }
-  const obligations = program.obligations.map(({ state: _, ...obligation }) => (obligation.clauseId === undefined
-    ? { ...obligation, origin: "source" as const, sourceSha256: found.sourceSha256 }
-    : { ...obligation, origin: "contract" as const, sourceSha256: contractDigest }));
+  const sourced = ({ state: _, ...obligation }: (typeof program.obligations)[number]): UnjudgedObligation =>
+    (obligation.clauseId !== undefined || (obligation.kind === "precondition_admission" && contract.requires.length > 0)
+      ? { ...obligation, origin: "contract" as const, sourceSha256: contractDigest }
+      : { ...obligation, origin: "source" as const, sourceSha256: found.sourceSha256 });
+  const obligations = program.obligations.map(sourced);
   // What the receipt will hold of the target, with each obligation at its longest. Before the first proof, so
   // that a target that does not fit costs none and the targets before it keep their results.
   const receiptShare = options.maxTargetReceiptBytes ?? MAX_TARGET_RECEIPT_BYTES;
@@ -726,7 +783,9 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   const traced = check.loops.length > 0 || ir.callees.length > 0
     ? [...ir.parameters, ...ir.locals, ...ir.callees.flatMap(({ fn }) => fn.parameters)] : undefined;
   const results = resultBytes(claim.inputDomain, check.returnType!, program.members, traced);
-  const stated = receiptText({ target, claim, obligations: unjudged });
+  // Counted without what version 3 adds, so that no target is refused for it (evidence design "Limits").
+  const { permissionPolicy: _, ...counted } = claim;
+  const stated = receiptText({ target, claim: counted, obligations: unjudged });
   const size = Buffer.byteLength(stated) + results.short;
   // A proved obligation has one absent field more than the unproved one of the estimate.
   const marks = structureOf(Buffer.from(stated)).marks + 2 * obligations.length + results.marks;
@@ -741,12 +800,32 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   held.marks += marks;
   held.programs += programs;
 
-  return { ir, program, precondition, obligations, claim };
+  // The node IDs come last: every limit above counts the programs without them.
+  const written = { program: program.text, precondition: precondition.text };
+  if (options.receiptVersion !== undefined) return { ir, program, precondition, obligations, claim, written };
+  const hashes = new Map([[file, found.sourceSha256], ["contracts.json", contractDigest],
+    ...ir.callees.map((one) => [one.file, targets[one.target]!.target.sourceSha256!] as const)]);
+  const map = new MapBuilder((source) => {
+    const hash = hashes.get(source);
+    if (hash === undefined) throw new TypeError(`no hash of the source ${source}`);
+    return hash;
+  });
+  // The obligations of version 3 take no room of a limit that version 2 had.
+  const all = [...obligations, ...program.added.map(sourced)];
+  // The map names the obligations of the receipt.
+  written.program = map.add("program.vpr", program, all);
+  written.precondition = map.add("precondition.vpr", precondition, []);
+  const mapped = all.map((obligation) => {
+    const node = map.nodeOf("program.vpr", obligation.silverSpan.startLine);
+    if (node === undefined) throw new TypeError(`the obligation ${obligation.id} is on a line without a node`);
+    return { ...obligation, nodeId: node };
+  });
+  return { ir, program, precondition, obligations: mapped, claim, written, map };
 }
 
 async function proveTarget(
-  { options, project, tools, work, files, index, contract, userInputs, container, compiler, start, calls, targets }: TargetRun,
-  { found, target, check, used }: Checked, { ir, program, precondition, obligations, claim }: Lowered,
+  { options, project, tools, work, files, index, contract, userInputs, container, compiler, start, calls, targets, invocations }: TargetRun,
+  { found, target, check, used }: Checked, { ir, program, precondition, obligations, claim, written, map }: Lowered,
 ): Promise<TargetResult> {
   const looped = check.loops.length > 0 || ir.callees.length > 0;
   const method = program.members.at(-1)!;
@@ -761,6 +840,8 @@ async function proveTarget(
     await writeFile(programPath, text);
     save(name, Buffer.from(text));
     const run = await runner({ ...tools, programPath, workDir: work, timeoutMs: options.timeoutMs });
+    const tool = name === "program.vpr" ? "runner" : "precondition";
+    if (run.start) invocations.add(tool, { ...run.start, inputSha256: sha256(Buffer.from(text)) });
     save(logName, run.log);
     if (run.resultBytes !== null) save(resultName, run.resultBytes);
     return { run, members };
@@ -771,9 +852,9 @@ async function proveTarget(
   // A recorded value that no longer fits the parameters is left out.
   const usable = (input?: Input) => (input && checkWitnesses([input], check.parameters) === null ? input : undefined);
   const known = usable(recorded?.witness);
-  if (recorded?.precondition) save("precondition.vpr", Buffer.from(precondition.text));
+  if (recorded?.precondition) save("precondition.vpr", Buffer.from(written.precondition));
   const search = await findInput(ir, known ? [known, ...userInputs] : userInputs, model, () =>
-    prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", precondition));
+    prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", { ...precondition, text: written.precondition }));
   // The receipt needs a witness file for "user", and this input need not come from one.
   if (known && search.input === known) search.nonVacuity.method = "candidate";
   const replayWitness = usable(recorded?.replayWitness);
@@ -782,6 +863,7 @@ async function proveTarget(
     obligations,
     // From the lowered body itself, before the temporaries and the program that makes the obligations.
     needed: neededOf(ir),
+    ...(map && { added: addedOf(ir, program.members.length) }),
     calls: calls.map(({ span }) => span),
     loops: check.loops,
     lowered: loweredLoops(ir.body),
@@ -797,7 +879,11 @@ async function proveTarget(
     nonVacuity: search.nonVacuity,
     precondition: search.precondition,
   };
-  save("program.vpr", Buffer.from(program.text));
+  save("program.vpr", Buffer.from(written.program));
+  if (map) {
+    save("map.json", recordBytes(map.file()));
+    save("resolved-contract.json", recordBytes(resolvedContract(ir, claim, contract.file, contract.symbol)));
+  }
   let trace: Facts["trace"];
   const ended = (decision: Decision): TargetResult => {
     save("obligations.json", obligationsFile(decision.obligations, options.receiptVersion));
@@ -814,7 +900,7 @@ async function proveTarget(
     return { ...ended(rejected), diagnostics: [...rejected.diagnostics, ...problems] };
   }
 
-  const main = await prove("program.vpr", "runner-result.json", "log.txt", program);
+  const main = await prove("program.vpr", "runner-result.json", "log.txt", { ...program, text: written.program });
   const proof = readMainProof(main, obligations);
   let replay: Replay = { status: "not_needed" };
   let confinementFailure: string | undefined;
@@ -835,7 +921,13 @@ async function proveTarget(
       analysisLimitMs: project.analysisLeftMs(),
       compiler,
       start,
-      ...("run" in available ? { run: available.run } : BROKEN.has(available.reason) && { broken: true }),
+      ...("run" in available ? {
+        run: async (request: ReplayRequest) => {
+          const ran = await available.run(request);
+          if (ran.start) invocations.add("container", ran.start);
+          return ran;
+        },
+      } : BROKEN.has(available.reason) && { broken: true }),
     });
     replay = report.replay;
     if (report.record) save("replay.json", recordBytes(report.record));

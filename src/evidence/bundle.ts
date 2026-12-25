@@ -7,8 +7,11 @@ import { isDeepStrictEqual } from "node:util";
 import { linked } from "../frontend/links.ts";
 import { sha256 } from "../hash.ts";
 import { loadSchema, parseProjectJson, structureOf } from "../json.ts";
+import { commentBytes, mapProblem, PROGRAM_NAMES, type MapFile } from "../silver/map.ts";
+import { contractProblem, type ResolvedContract } from "./contract.ts";
+import { invocationProblem, type InvocationFile } from "./invocations.ts";
 import { interrupted, isInterrupted, onInterrupt } from "../process.ts";
-import { RECEIPT_VERSION, validateReceipt, type Artifact, type Claim, type Receipt } from "./receipt.ts";
+import { contractDigestOf, RECEIPT_VERSION, validateReceipt, type Artifact, type Claim, type Receipt } from "./receipt.ts";
 
 export interface Links {
   schemaVersion: 1;
@@ -53,13 +56,22 @@ export class BundleError extends Error {
 // and "All files of a bundle together".
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
 // receipt.json holds the values of up to 100 targets, so it may be longer than the other files.
-const MAX_RECEIPT_BYTES = 185 * 1024 * 1024;
+const MAX_RECEIPT_BYTES = 200 * 1024 * 1024;
+// What a bundle holds beside what version 3 adds: no run is refused for the map or the node IDs (evidence design
+// "Limits"). The new files and the comments have their own room on top of it, and receipt.json too.
 export const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+const MAX_ADDED_RECEIPT_BYTES = 15 * 1024 * 1024;
+const MAX_ALL_BYTES = 1792 * 1024 * 1024;
+const MAX_PROGRAM_FILE_BYTES = 3 * MAX_FILE_BYTES;
+const MAX_MAP_BYTES = 3 * MAX_FILE_BYTES;
 // Design limits "Values of the JSON files" (see structureOf). Reading a file takes memory and time for each, and a
 // bundle can come from another person. verify keeps receipt.json within its limit by what it admits.
-export const MAX_RECEIPT_MARKS = 8_000_000;
+export const MAX_RECEIPT_MARKS = 8_500_000;
 export const MAX_FILE_MARKS = 16_000_000;
-export const MAX_BUNDLE_MARKS = 80_000_000;
+export const MAX_BUNDLE_MARKS = 120_000_000;
+const MAX_MAP_MARKS = 20_000_000;
+// What the files of a run may have beside receipt.json and the map.
+export const MAX_CONTENT_MARKS = 72_000_000;
 // Each name of a key that is new in its file costs several microseconds when the file is parsed, so the different
 // names of each file are counted, and added up. Field names are at most 4,096 for each target and file, and verify
 // cuts the counterexamples of failed proofs when the names would be too many.
@@ -87,12 +99,40 @@ function exists(path: string): boolean {
   }
 }
 
+const PROGRAM = /^targets\/\d+\/(program|precondition)\.vpr$/;
+const MAP = /^targets\/\d+\/map\.json$/;
+// The files that version 3 adds, which have their own room.
+export const isAdded = (path: string) => /^(invocations\.json|targets\/\d+\/(map|resolved-contract)\.json)$/.test(path);
+
+export const maxBytesOf = (path: string) => (PROGRAM.test(path) ? MAX_PROGRAM_FILE_BYTES : MAP.test(path) ? MAX_MAP_BYTES : MAX_FILE_BYTES);
+
+// What a file counts against the limits that there were before the map and the node IDs.
+export const contentBytes = (path: string, bytes: Uint8Array) =>
+  (isAdded(path) ? 0 : bytes.length - (PROGRAM.test(path) ? commentBytes(bytes) : 0));
+
 // The writer and the reader apply the same limits, so that no bundle is written that cannot be read.
-function checkSizes(sizes: number[], reasonCode: BundleError["reasonCode"], receipt = 0): void {
-  if (sizes.some((size) => size > MAX_FILE_BYTES) || receipt > MAX_RECEIPT_BYTES) {
+function checkSizes(files: [string, number][], reasonCode: BundleError["reasonCode"], receipt = 0): void {
+  if (files.some(([path, size]) => size > maxBytesOf(path)) || receipt > MAX_RECEIPT_BYTES) {
     throw new BundleError(reasonCode, "a file is over the size limit");
   }
-  if (sizes.reduce((sum, size) => sum + size, receipt) > MAX_TOTAL_BYTES) {
+  // A file that is no program and no map counts in full.
+  const whole = files.reduce((sum, [path, size]) => sum + (PROGRAM.test(path) || isAdded(path) ? 0 : size), receipt);
+  if (whole > MAX_TOTAL_BYTES + MAX_ADDED_RECEIPT_BYTES) {
+    throw new BundleError(reasonCode, `the files together are over ${MAX_TOTAL_BYTES} bytes`);
+  }
+  if (files.reduce((sum, [, size]) => sum + size, receipt) > MAX_ALL_BYTES) {
+    throw new BundleError(reasonCode, `the files together are over ${MAX_ALL_BYTES} bytes`);
+  }
+}
+
+function checkContent(files: [string, Uint8Array][], reasonCode: BundleError["reasonCode"], receipt: number): void {
+  let total = receipt;
+  for (const [path, bytes] of files) {
+    const size = contentBytes(path, bytes);
+    if (size > MAX_FILE_BYTES) throw new BundleError(reasonCode, "a file is over the size limit");
+    total += size;
+  }
+  if (total > MAX_TOTAL_BYTES + MAX_ADDED_RECEIPT_BYTES) {
     throw new BundleError(reasonCode, `the files together are over ${MAX_TOTAL_BYTES} bytes`);
   }
 }
@@ -107,7 +147,7 @@ function valueCounter(reasonCode: BundleError["reasonCode"]) {
     const { marks } = structureOf(bytes, names, MAX_KEY_NAMES - named);
     named += names.size;
     if (named > MAX_KEY_NAMES) throw new BundleError(reasonCode, "the JSON files have too many different keys");
-    if (marks > (path === "receipt.json" ? MAX_RECEIPT_MARKS : MAX_FILE_MARKS)) {
+    if (marks > (path === "receipt.json" ? MAX_RECEIPT_MARKS : MAP.test(path) ? MAX_MAP_MARKS : MAX_FILE_MARKS)) {
       throw new BundleError(reasonCode, `${path} has too many values`);
     }
     total += marks;
@@ -163,7 +203,7 @@ function layOut({ receipt, files, source }: BundleContents): { receipt: Receipt;
       entries.push({ path: `source/${path}${SUFFIX}`, bytes });
     }
   }
-  checkSizes(entries.map(({ bytes }) => bytes.length), "EVIDENCE_WRITE_FAILED");
+  checkSizes(entries.map(({ path, bytes }) => [path, bytes.length]), "EVIDENCE_WRITE_FAILED");
   entries.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
   const artifacts = entries.map(({ path, bytes }): Artifact => ({
     relativePath: path,
@@ -197,7 +237,8 @@ export async function writeBundle(out: string, contents: BundleContents): Promis
   const write = async (): Promise<Receipt> => {
     const { receipt, entries } = layOut(contents);
     const text = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);
-    checkSizes(entries.map(({ bytes }) => bytes.length), "EVIDENCE_WRITE_FAILED", text.length);
+    checkSizes(entries.map(({ path, bytes }) => [path, bytes.length]), "EVIDENCE_WRITE_FAILED", text.length);
+    checkContent(entries.map(({ path, bytes }) => [path, bytes]), "EVIDENCE_WRITE_FAILED", text.length);
     entries.push({ path: "receipt.json", bytes: text });
     const count = valueCounter("EVIDENCE_WRITE_FAILED");
     for (const { path, bytes } of entries) count(path, bytes);
@@ -382,6 +423,56 @@ async function checkTargets({ scope, targets, inputs }: Receipt, { files, source
   }
 }
 
+const checkMap = loadSchema("map");
+const checkResolved = loadSchema("resolved-contract");
+
+// Every target with a claim has its map, and the map says of the programs, the obligations and the sources what
+// the other files say.
+async function checkMaps({ targets, inputs }: Receipt, { files, source }: Bundle): Promise<void> {
+  for (const [i, { claim, obligations }] of targets.entries()) {
+    if (claim === undefined) continue;
+    const bytes = files.get(`targets/${i}/map.json`);
+    if (!bytes) throw new BundleError("bundle", `targets/${i} has no map.json`);
+    const map = await parseProjectJson<MapFile>(bytes, { maxBytes: MAX_MAP_BYTES, validate: checkMap });
+    const programs = new Map(PROGRAM_NAMES.flatMap((name) => {
+      const program = files.get(`targets/${i}/${name}`);
+      return program ? [[name, program] as const] : [];
+    }));
+    const sourceOf = (file: string) => (file === "contracts.json" ? files.get(file)
+      : source.get(inputs.projectPath === "." ? file : `${inputs.projectPath}/${file}`));
+    const problem = mapProblem({ map, programs, obligations, sourceOf });
+    if (problem !== null) throw new BundleError("bundle", `targets/${i}/map.json: ${problem}`);
+    const contracts = files.get("contracts.json");
+    const resolved = files.get(`targets/${i}/resolved-contract.json`);
+    if (!resolved || !contracts) throw new BundleError("bundle", `targets/${i} has no resolved-contract.json`);
+    const contract = await parseProjectJson<ResolvedContract>(resolved, { maxBytes: MAX_FILE_BYTES, validate: checkResolved });
+    const { relativePath: file, symbol } = targets[i]!.target;
+    const wrong = contractProblem(contract, { file, symbol }, claim, contractDigestOf(claim), contracts.length);
+    if (wrong !== null) throw new BundleError("bundle", `targets/${i}/resolved-contract.json: ${wrong}`);
+    await turn();
+  }
+}
+
+const checkInvocations = loadSchema("invocations");
+const MAX_INVOCATIONS_BYTES = 4 * 1024 * 1024;
+
+// A bundle of a run that started the prover says with what, and each proof was given the saved program.
+async function checkStarts({ files }: Bundle): Promise<void> {
+  const bytes = files.get("invocations.json");
+  if (!bytes) {
+    if ([...files.keys()].some((path) => /^targets\/\d+\/(precondition-)?log\.txt$/.test(path))) {
+      throw new BundleError("bundle", "there is a log of the runner and no invocations.json");
+    }
+    return;
+  }
+  const invocations = await parseProjectJson<InvocationFile>(bytes, { maxBytes: MAX_INVOCATIONS_BYTES, validate: checkInvocations });
+  const problem = invocationProblem(invocations, (path) => {
+    const program = files.get(path);
+    return program && sha256(program);
+  });
+  if (problem !== null) throw new BundleError("bundle", `invocations.json: ${problem}`);
+}
+
 // The bundle can come from another person: nothing in it is used before every path and hash is checked.
 export async function readBundle(folder: string): Promise<Bundle> {
   try {
@@ -389,7 +480,7 @@ export async function readBundle(folder: string): Promise<Bundle> {
     // Before any file is read. Each file's own limit is checked when it is read.
     const receiptSize = found.get("receipt.json");
     if (!found.delete("receipt.json")) throw new BundleError("bundle", "no receipt.json");
-    checkSizes([...found.values()].map((size) => Math.min(size, MAX_FILE_BYTES)), "bundle", Math.min(receiptSize!, MAX_RECEIPT_BYTES));
+    checkSizes([...found].map(([path, size]) => [path, Math.min(size, maxBytesOf(path))]), "bundle", Math.min(receiptSize!, MAX_RECEIPT_BYTES));
     let older = false;
     const count = valueCounter("bundle");
     const text = await readSmall(join(folder, "receipt.json"), MAX_RECEIPT_BYTES);
@@ -408,7 +499,7 @@ export async function readBundle(folder: string): Promise<Bundle> {
     const bundle: Bundle = { receipt, files: new Map(), source: new Map() };
     for (const { relativePath, sha256: hash, sizeBytes } of receipt.artifacts) {
       if (!found.delete(relativePath)) throw new BundleError("bundle", `missing: ${relativePath}`);
-      const bytes = await readSmall(join(folder, relativePath));
+      const bytes = await readSmall(join(folder, relativePath), maxBytesOf(relativePath));
       if (bytes.length !== sizeBytes || sha256(bytes) !== hash) throw new BundleError("bundle", `changed: ${relativePath}`);
       count(relativePath, bytes);
       if (relativePath === "links.json") {
@@ -425,8 +516,14 @@ export async function readBundle(folder: string): Promise<Bundle> {
     const over = pathsProblem(receipt.inputs.projectPath, [...bundle.source.keys()],
       bundle.links ?? { schemaVersion: 1, links: [], unreadFiles: [], unreadFolders: [] });
     if (over !== undefined) throw new BundleError("bundle", over);
+    const saved = [...bundle.source].map(([name, bytes]): [string, Buffer] => [`source/${name}`, bytes]);
+    checkContent([...bundle.files, ...saved], "bundle", text.length);
     if (bundle.links) await checkRealPaths(bundle.links.links, bundle.source);
     await checkTargets(receipt, bundle);
+    if (receipt.schemaVersion !== 2) {
+      await checkMaps(receipt, bundle);
+      await checkStarts(bundle);
+    }
     return bundle;
   } catch (error) {
     if (error instanceof BundleError) throw error;

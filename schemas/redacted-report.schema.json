@@ -1,0 +1,71 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Redacted report of an evidence bundle",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "independentlyReproducible", "label", "omitted", "requestId", "status", "toolchain", "targets"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "redacted-report" },
+    "independentlyReproducible": { "const": false },
+    "label": { "type": "string" },
+    "omitted": { "type": "array", "items": { "type": "string" } },
+    "requestId": { "type": "string" },
+    "status": { "type": "string" },
+    "confinement": { "enum": ["confined", "unconfined"] },
+    "toolchain": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "frontend": { "type": "string" },
+        "parser": { "$ref": "#/definitions/tool" },
+        "compiler": { "$ref": "#/definitions/tool" },
+        "node": { "$ref": "#/definitions/tool" },
+        "jvm": { "$ref": "#/definitions/tool" },
+        "runner": { "$ref": "#/definitions/tool" },
+        "z3": { "$ref": "#/definitions/tool" },
+        "silicon": { "type": "string" },
+        "silver": { "type": "string" },
+        "replayImage": { "type": "string" },
+        "containerEngine": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name"],
+          "properties": { "name": { "enum": ["docker", "podman"] }, "version": { "type": "string" } }
+        },
+        "semanticsDigest": { "type": "string" }
+      }
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "symbol", "status", "reasonCode", "obligations"],
+        "properties": {
+          "file": { "type": ["string", "null"] },
+          "symbol": { "type": ["string", "null"] },
+          "status": { "type": "string" },
+          "reasonCode": { "type": ["string", "null"] },
+          "obligations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "kind", "state"],
+              "properties": { "id": { "type": "string" }, "kind": { "type": "string" }, "state": { "type": "string" } }
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "sha256"],
+      "properties": { "version": { "type": "string" }, "sha256": { "type": "string" } }
+    }
+  }
+}

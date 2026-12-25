@@ -816,6 +816,14 @@
       ],
       "tests": [
         {
+          "file": "tests/unit/map.test.ts",
+          "test": "every line of every program has a node with its origin, and no line or column moves"
+        },
+        {
+          "file": "tests/unit/map.test.ts",
+          "test": "a line has the span and the reason of what caused it"
+        },
+        {
           "file": "tests/backend/proof.test.ts",
           "test": "early_false: postcondition ensures[0]"
         },
@@ -847,8 +855,7 @@
           "file": "tests/unit/receipt.test.ts",
           "test": "an obligation that failed says why, and each names its origin and source"
         }
-      ],
-      "open": "Not built: origin metadata on every emitted statement. Only the obligations of the proof are mapped, and the program has no node IDs."
+      ]
     },
     {
       "id": "R-SEM-06",
@@ -1031,6 +1038,10 @@
       ],
       "tests": [
         {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "a claim of version 3 states the permission policy, and only that one"
+        },
+        {
           "file": "tests/unit/decision.test.ts",
           "test": "PROVED needs one read_effect or write_effect for each access of the body"
         },
@@ -1078,8 +1089,7 @@
           "file": "tests/unit/receipt.test.ts",
           "test": "the assumptions about records, and those about a target without one as they were"
         }
-      ],
-      "open": "Not built: a record of the chosen permission policy, conditional full permissions for one proof of every alias case. The receipt lists the effects and no policy; only the design states it."
+      ]
     },
     {
       "id": "R-HEAP-02",
@@ -1187,6 +1197,18 @@
       "cases": [],
       "tests": [
         {
+          "file": "tests/unit/verify.test.ts",
+          "test": "admission and the closure are judged by the input and by the members that were checked"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a bundle with a forged map or node ID is refused"
+        },
+        {
+          "file": "tests/backend/wellformed.test.ts",
+          "test": "an ill-formed clause is reported as not.wellformed at a position inside it"
+        },
+        {
           "file": "tests/unit/emit.test.ts",
           "test": "obligation source positions: the clause string, or the division in the source"
         },
@@ -1246,8 +1268,7 @@
           "file": "tests/unit/decision.test.ts",
           "test": "each obligation of a loop or a call left out, added or moved is noticed"
         }
-      ],
-      "open": "Not built: node IDs; obligations for contract checks and for completeness of the closure."
+      ]
     },
     {
       "id": "R-VIP-03",
@@ -1385,6 +1406,18 @@
       "cases": [],
       "tests": [
         {
+          "file": "tests/unit/verify.test.ts",
+          "test": "the bundle lists every compiler and prover that the run started, with no path of the computer"
+        },
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "the redacted report of a bundle holds nothing of the project, and is not repeated"
+        },
+        {
+          "file": "tests/unit/redacted.test.ts",
+          "test": "the report has the listed fields and nothing else of the receipt"
+        },
+        {
           "file": "tests/unit/bundle.test.ts",
           "test": "writeBundle creates the folder and missing parents, and lists every file in the receipt"
         },
@@ -1416,8 +1449,7 @@
           "file": "tests/unit/host-code.test.ts",
           "test": "the listed ways to run a text as code, to load another module or to start a program are found"
         }
-      ],
-      "open": "Not built: the resolved contract and the invocation manifest in the bundle. Not built: a redacted report. Viper-TS makes none, so nothing labels one as not independently reproducible."
+      ]
     },
     {
       "id": "R-EVD-02",

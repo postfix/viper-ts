@@ -6,9 +6,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { stripNodes } from "../../src/silver/map.ts";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { readBundle } from "../../src/evidence/bundle.ts";
-import { assumptionsOf, explained, obligationsFile, validateReceipt, type Diagnostic } from "../../src/evidence/receipt.ts";
+import { ADDED_KINDS, assumptionsOf, explained, obligationsFile, validateReceipt, type Diagnostic } from "../../src/evidence/receipt.ts";
 import { parseClauses } from "../../src/frontend/contracts.ts";
 import { SourceSnapshot } from "../../src/frontend/snapshot.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -81,10 +82,13 @@ function setup(t: TestContext, { files = {}, targets = [{}], config = {} }: { fi
   return { dir, at, write, options };
 }
 
+// The obligations without those that version 3 adds, which checks.test.ts and the last tests here look at.
+const own = <T extends { kind: string }>(obligations: T[]) => obligations.filter(({ kind }) => !ADDED_KINDS.has(kind as never));
+
 // A runner that answers as Silicon would: `decide` gives the errors of each program.
 function standIn(decide: (program: string, input: RunnerInput) => { outcome?: Outcome; errors?: RunnerError[] } = () => ({})) {
   return async (input: RunnerInput): Promise<RunnerRun> => {
-    const program = readFileSync(input.programPath, "utf8");
+    const program = stripNodes(readFileSync(input.programPath, "utf8"));
     const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!);
     const precondition = program.includes("assert false");
     const given = decide(program, input);
@@ -99,6 +103,7 @@ function standIn(decide: (program: string, input: RunnerInput) => { outcome?: Ou
       ? { schemaVersion: 1 as const, outcome, siliconVersion: "1", options, checkedMembers: members, errors, elapsedMs: 1 }
       : null;
     return {
+      start: { program: "<javaPath>", arguments: ["-jar", "<runnerJar>"], environment: {} },
       outcome, result, resultBytes: result && Buffer.from(JSON.stringify(result)), failure: answered ? null : outcome,
       exitCode: answered ? 0 : null, elapsedMs: 5, budget, options, log: Buffer.from(`log of ${members.join()}`),
     };
@@ -134,8 +139,8 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
     0, "PROVED", null, [{ file: "src/abs.ts", symbol: "abs", status: "PROVED", reasonCode: null }],
   ]);
   assert.deepEqual([...bundle!.files.keys()].sort(), [
-    "contracts.json", "targets/0/log.txt", "targets/0/obligations.json", "targets/0/program.vpr",
-    "targets/0/runner-result.json", "toolchain.json",
+    "contracts.json", "invocations.json", "targets/0/log.txt", "targets/0/map.json", "targets/0/obligations.json", "targets/0/program.vpr",
+    "targets/0/resolved-contract.json", "targets/0/runner-result.json", "toolchain.json",
   ]);
   // A package.json above the temporary folder is saved too, and then source/ stands for that folder.
   const saved = (path: string) => bundle!.source.get(join(receipt!.inputs.projectPath!, path));
@@ -157,9 +162,10 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   ]);
   // A target without a loop or a call keeps the profile of M3.
   assert.deepEqual([target!.claim!.profile, target!.claim!.effects], ["m3", []]);
+  assert.equal(target!.claim!.permissionPolicy!.id, "guarded-exclusive");
   assert.deepEqual(target!.claim!.postconditions, [{ id: "ensures[0]", text: "result >= 0n" }]);
   assert.deepEqual(target!.claim!.inputDomain, [{ name: "x", type: "bigint" }]);
-  assert.deepEqual(target!.obligations.map((o) => [o.id, o.state]), [["postcondition:0", "PROVED"]]);
+  assert.deepEqual(own(target!.obligations).map((o) => [o.id, o.state]), [["postcondition:0", "PROVED"]]);
   assert.deepEqual(target!.backend!.selectedMembers, ["m_abs"]);
   assert.deepEqual(target!.backend!.logDigests, [h("log of m_abs")]);
   assert.deepEqual([target!.nonVacuity!.method, target!.replay], ["candidate", { status: "not_needed" }]);
@@ -387,7 +393,7 @@ test("an unexpected exception gives INTERNAL_ERROR and keeps the targets that ha
   const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
   assert.match(receipt.diagnostics[0]!.message, /says nothing about the code.*broken/s);
   const [first, second] = receipt.targets;
-  assert.deepEqual(first!.obligations.map((o) => o.state), ["PROVED"]);
+  assert.deepEqual(own(first!.obligations).map((o) => o.state), ["PROVED"]);
   assert.ok(first!.backend);
   // An unfinished target keeps only its `target`, and that with what was found: its position and hash.
   const { target, absent, ...rest } = second!;
@@ -409,7 +415,7 @@ test("a source file that changes after the first target gives SOURCE_CHANGED", L
     },
   });
   const receipt = ended(result, "INPUT_ERROR", "SOURCE_CHANGED", 2);
-  assert.deepEqual(receipt.targets.map((target) => target.obligations.map((o) => o.state)), [["PROVED"], ["PROVED"]]);
+  assert.deepEqual(receipt.targets.map((target) => own(target.obligations).map((o) => o.state)), [["PROVED"], ["PROVED"]]);
 });
 
 test("a target that cannot be judged ends alone, with the source of each rejection", LIMIT, async (t) => {
@@ -531,10 +537,10 @@ test("impossible preconditions give VACUOUS_CONTRACT without a main proof", LIMI
   assert.deepEqual([exitCode, output.status, output.reasonCode], [2, "INPUT_ERROR", "VACUOUS_CONTRACT"]);
   const [target] = receipt!.targets;
   assert.deepEqual([target!.nonVacuity!.method, target!.nonVacuity!.status, target!.backend, target!.replay], ["silicon", "impossible", undefined, undefined]);
-  assert.deepEqual(target!.obligations.map((o) => o.state), ["NOT_RUN"]);
+  assert.deepEqual(own(target!.obligations).map((o) => o.state), ["NOT_RUN"]);
   assert.deepEqual([...bundle!.files.keys()].filter((path) => path.startsWith("targets/")).sort(), [
-    "targets/0/obligations.json", "targets/0/precondition-log.txt", "targets/0/precondition-result.json",
-    "targets/0/precondition.vpr", "targets/0/program.vpr",
+    "targets/0/map.json", "targets/0/obligations.json", "targets/0/precondition-log.txt", "targets/0/precondition-result.json",
+    "targets/0/precondition.vpr", "targets/0/program.vpr", "targets/0/resolved-contract.json",
   ]);
 });
 
@@ -557,7 +563,7 @@ test("a rejected obligation without a container program is NOT_PROVED, with repl
   const [target] = receipt!.targets;
   assert.deepEqual(target!.replay, { status: "unavailable" });
   assert.match(target!.diagnostics[0]!.message, /container program.*not_configured/);
-  assert.deepEqual(target!.obligations.map((o) => o.state), ["REJECTED"]);
+  assert.deepEqual(own(target!.obligations).map((o) => o.state), ["REJECTED"]);
   assert.ok(!bundle!.files.has("targets/0/replay.json"));
 });
 
@@ -810,7 +816,7 @@ test("an error with a reason code that is none of the design's is an internal er
   });
   const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
   // The finished target keeps its results, which the bare receipt after an invalid one would not have.
-  assert.deepEqual(receipt.targets[0]!.obligations.map((o) => o.state), ["PROVED"]);
+  assert.deepEqual(own(receipt.targets[0]!.obligations).map((o) => o.state), ["PROVED"]);
 });
 
 test("the receipt names the paths in the runner's options without a folder, and the runner gets the real paths", LIMIT, async (t) => {
@@ -986,9 +992,17 @@ test("a PROVED bundle that its own files contradict is refused", LIMIT, async (t
   const clauses = /the clauses of targets\/0 are not those of contracts\.json/;
   await assert.rejects(forge((target) => {
     target.claim.postconditions.pop();
-    target.obligations.pop();
+    target.obligations = target.obligations.filter((one: { clauseId?: string }) => one.clauseId !== "ensures[1]");
   }), clauses, "a postcondition left out");
-  await assert.rejects(forge((target) => (target.claim.preconditions = [])), clauses, "a precondition left out");
+  await assert.rejects(forge((target) => {
+    target.claim.preconditions = [];
+    // With what version 3 has of it, so that the receipt stays in order.
+    target.obligations = target.obligations.filter((one: { clauseId?: string }) => one.clauseId !== "requires[0]");
+    target.obligations.filter((one: { kind: string }) => one.kind === "well_formed")
+      .forEach((one: { id: string }, n: number) => (one.id = `well_formed:${n}`));
+    const admission = target.obligations.find((one: { kind: string }) => one.kind === "precondition_admission");
+    Object.assign(admission, { origin: "source", sourceSha256: target.target.sourceSha256, sourceSpan: { ...admission.sourceSpan, file: "src/abs.ts" } });
+  }), clauses, "a precondition left out");
   await assert.rejects(forge((target) => (target.claim.postconditions[0].text = "result >= -1n")), clauses, "another text");
   await assert.rejects(forge((_, result) => (result.outcome = "verification_failure")), /runner-result\.json of targets\/0/, "no success");
   await assert.rejects(forge((_, result) => (result.checkedMembers = [])), /runner-result\.json of targets\/0/, "other members");
@@ -1216,11 +1230,11 @@ test("a record target has its effects, objects and assumptions in the claim, and
   );
   assert.equal(claim!.assumptions.at(-1)!.id, "no-interference");
   assert.match(texts.get("typed-callers")!, /a value that inputDomain describes/);
-  assert.deepEqual(obligations.map((o) => [o.kind, o.clauseId ?? null]), [
+  assert.deepEqual(own(obligations).map((o) => [o.kind, o.clauseId ?? null]), [
     ["postcondition", "ensures[0]"], ["frame", "effects[1]"], ["permission_return", "effects[0]"], ["permission_return", "effects[1]"],
     ["read_effect", null], ["read_effect", null], ["write_effect", null],
   ]);
-  assert.match(bundle!.files.get("targets/0/program.vpr")!.toString(), /^field f0_value: Int$/m);
+  assert.match(stripNodes(bundle!.files.get("targets/0/program.vpr")!.toString()), /^field f0_value: Int$/m);
 });
 
 // A copy of the program that loses an obligation of one access: its own emitter is not the only witness that
@@ -1347,7 +1361,7 @@ test("the precondition program counts for the programs of one run", LIMIT, async
   const s = setup(t, { targets: [{ requires: ["x * x === 2n"] }] });
   const runner = standIn((program) => (program.includes("assert false") ? {} : {}));
   const { bundle } = await run({ ...s.options, runner });
-  const size = (name: string) => bundle!.files.get(`targets/0/${name}.vpr`)!.length;
+  const size = (name: string) => stripNodes(bundle!.files.get(`targets/0/${name}.vpr`)!.toString()).length;
   const both = size("program") + size("precondition");
   const small = await run({ ...s.options, runner, out: s.at("out/small"), maxRunProgramBytes: both - 1 });
   assert.equal(small.receipt!.targets[0]!.reasonCode, "UNSUPPORTED_SYNTAX");
@@ -1621,6 +1635,116 @@ test("a file with more values than one file may have is made smaller, though the
   assert.equal((JSON.parse(files.get("targets/0/runner-result.json")!.toString()) as { cut?: boolean }).cut, true);
 });
 
+// Evidence design "Limits": what version 3 adds takes no room of a limit that version 2 had.
+test("a target that just fits a limit without node IDs, map and policy still fits with them", LIMIT, async (t) => {
+  const s = setup(t);
+  let runs = 0;
+  const fits = async (limit: Partial<VerifyOptions>) => {
+    const { receipt, output } = await run({ ...s.options, runner: standIn(), ...limit, out: s.at(`out/${runs++}`) });
+    return receipt!.targets[0]!.status === "PROVED" && output.status === "PROVED";
+  };
+  for (const name of ["maxTargetReceiptBytes", "maxRunProgramBytes"] as const) {
+    // The smallest limit that a run of version 2 fits.
+    let low = 0;
+    let high = 1 << 24;
+    while (high - low > 1) {
+      const middle = (low + high) >> 1;
+      if (await fits({ [name]: middle, receiptVersion: 2 })) high = middle;
+      else low = middle;
+    }
+    assert.equal(await fits({ [name]: high }), true, `${name} ${high}`);
+    assert.equal(await fits({ [name]: high - 1 }), false, `${name} ${high - 1}`);
+  }
+});
+
+// R-SEM-05: the reader of a bundle refuses a map that says something else than the other files.
+test("a bundle with a forged map or node ID is refused", LIMIT, async (t) => {
+  const s = setup(t);
+  const { bundle } = await run(s.options);
+  const read = (path: string) => bundle!.files.get(path)!.toString();
+  const forged = async (why: string, path: string, edit: (text: string) => string | null) => {
+    const out = s.at(`forged/${why}`);
+    cpSync(s.options.out, out, { recursive: true });
+    const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
+    const listed = receipt.artifacts.find((artifact: { relativePath: string }) => artifact.relativePath === path);
+    const text = edit(readFileSync(join(out, path), "utf8"));
+    if (text === null) {
+      rmSync(join(out, path));
+      receipt.artifacts.splice(receipt.artifacts.indexOf(listed), 1);
+    } else {
+      assert.notEqual(text, readFileSync(join(out, path), "utf8"), why);
+      writeFileSync(join(out, path), text);
+      Object.assign(listed, { sha256: h(text), sizeBytes: Buffer.byteLength(text) });
+    }
+    writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
+    await assert.rejects(readBundle(out), (error: { reasonCode?: string }) => error.reasonCode === "bundle", why);
+  };
+  const map = "targets/0/map.json";
+  const edited = (edit: (value: any) => void) => (text: string) => {
+    const value = JSON.parse(text);
+    edit(value);
+    return JSON.stringify(value);
+  };
+  const nodes: string[] = JSON.parse(read(map)).programs["program.vpr"];
+  const at = nodes.findIndex((node) => node.split(" ").includes("postcondition:0"));
+  await forged("no-map", map, () => null);
+  await forged("another-line", map, edited((v) => (v.programs["program.vpr"][0] = v.programs["program.vpr"][0].replace(/^\d+/, "999"))));
+  await forged("a-node-more", map, edited((v) => v.programs["program.vpr"].push("999 0")));
+  await forged("another-source", map, edited((v) => (v.sources[0].sha256 = "0".repeat(64))));
+  await forged("past-the-file", map, edited((v) => (v.origins[0] = v.origins[0].replace(/^(\d+ \d+) \d+/, "$1 9999999"))));
+  await forged("no-such-obligation", map, edited((v) => (v.programs["program.vpr"][0] += " postcondition:7")));
+  await forged("obligation-moved", map, edited((v) => {
+    v.programs["program.vpr"][at] = v.programs["program.vpr"][at].replace(" postcondition:0", "");
+    v.programs["program.vpr"][0] += " postcondition:0";
+  }));
+  await forged("another-clause", map, edited((v) => {
+    const origin = Number(v.programs["program.vpr"][at].split(" ")[1]);
+    v.origins[origin] = v.origins[origin].replace("ensures[0]", "ensures[1]");
+  }));
+  await forged("another-node-comment", "targets/0/program.vpr", (text) => text.replace("//@1\n", "//@2\n"));
+  await forged("no-invocations", "invocations.json", () => null);
+  await forged("another-input", "invocations.json", (text) => text.replace(/"inputSha256": ?"[0-9a-f]{64}"/, `"inputSha256": "${"0".repeat(64)}"`));
+});
+
+// R-EVD-01: the manifest names what was started, in order.
+test("the bundle lists every compiler and prover that the run started, with no path of the computer", LIMIT, async (t) => {
+  const s = setup(t);
+  const { bundle } = await run({ ...s.options, runner: standIn() });
+  const text = bundle!.files.get("invocations.json")!.toString();
+  const { command, runs } = JSON.parse(text);
+  assert.deepEqual(command, { name: "verify", timeoutMs: s.options.timeoutMs, witnesses: false });
+  assert.deepEqual([...new Set(runs.map((one: { target: number | null; tool: string }) => `${one.target} ${one.tool}`))],
+    ["null compiler", "0 runner"]);
+  const [compiler] = runs;
+  assert.deepEqual([compiler.program, compiler.arguments[0], compiler.environment.VIPER_TS_COMPILER], ["<compiler>", "--api", "<compiler>"]);
+  const proof = runs.at(-1);
+  assert.equal(proof.inputSha256, h(bundle!.files.get("targets/0/program.vpr")!.toString()));
+  assert.doesNotMatch(text, new RegExp(`${s.at("")}|${installedPrograms().typescriptPlatform}`));
+  // An input that no candidate gives is searched for by a proof of its own, with its own program.
+  const searched = setup(t, { targets: [{ requires: ["x * x === x * 7n + 98n"] }] });
+  const second = (await run({ ...searched.options, runner: standIn() })).bundle!;
+  const search = JSON.parse(second.files.get("invocations.json")!.toString()).runs
+    .find((one: { tool: string }) => one.tool === "precondition");
+  assert.equal(search.inputSha256, h(second.files.get("targets/0/precondition.vpr")!.toString()));
+  // A run of version 2 has no manifest.
+  const older = await run({ ...s.options, runner: standIn(), receiptVersion: 2, out: s.at("out/two") });
+  assert.equal(older.bundle!.files.has("invocations.json"), false);
+});
+
+// R-VIP-02: the states of the obligations that no error of Silicon judges.
+test("admission and the closure are judged by the input and by the members that were checked", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ requires: ["x > 0n"], ensures: ["result === x"] }] });
+  const added = async (options: Partial<VerifyOptions>, name: string) => {
+    const { receipt } = await run({ ...s.options, runner: standIn(), ...options, out: s.at(`out/${name}`) });
+    const target = receipt!.targets[0]!;
+    return [target.status, target.obligations.filter(({ kind }) => ADDED_KINDS.has(kind)).map(({ id, state }) => `${id} ${state}`)];
+  };
+  assert.deepEqual(await added({}, "proved"), ["PROVED",
+    ["well_formed:0 PROVED", "well_formed:1 PROVED", "precondition_admission:0 PROVED", "closure_member:0 PROVED"]]);
+  // A run of version 2 has none of them.
+  assert.deepEqual(await added({ receiptVersion: 2 }, "older"), ["PROVED", []]);
+});
+
 // ---- the confinement of the compiler (R-SEC-03) ----
 
 // The program that each parse of a run was told to start.
@@ -1658,6 +1782,11 @@ test("by consent in the host configuration the compiler runs unconfined, and onl
   const confined = setup(t, { config: { allowUnconfinedCompiler: true } });
   const second = await ran(confined.options);
   assert.deepEqual([second.output.status, second.starts], ["PROVED", [launcher()]]);
+  // invocations.json says the same of the compiler in both, so a repeat of the one as the other has no difference.
+  const compilers = ({ bundle }: typeof first) => JSON.parse(bundle!.files.get("invocations.json")!.toString()).runs
+    .filter(({ tool }: { tool: string }) => tool === "compiler");
+  assert.deepEqual(compilers(second), compilers(first));
+  assert.ok(compilers(first).length > 0);
   const { version, sha256 } = realLock.tools.confine;
   assert.deepEqual(second.receipt!.confinement,
     { mode: "confined", mechanism: `TypeScript compiler: seccomp filter of viper-confine ${version}, sha256 ${sha256}` });

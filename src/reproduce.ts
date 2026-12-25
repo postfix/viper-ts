@@ -1,6 +1,7 @@
 // Repeats the run of a bundle and compares the two (design "`reproduce`"). A bundle can come from another
 // person: nothing in it chooses a program or an option, and nothing is written but into the temporary folder.
-import { mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { LABEL } from "./evidence/redacted.ts";
+import { mkdtemp, realpath, writeFile, lstat, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setImmediate as turn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -12,7 +13,7 @@ import type { replayTarget } from "./evidence/replay.ts";
 import { isLeftOutNote, isSearchNote, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
 import type { CallsSink } from "./analysis.ts";
 import { calleeRow, statusOf, type CallAt } from "./decision.ts";
-import { loadSchema, parseProjectJson, stableStringify, type ParseOptions } from "./json.ts";
+import { loadSchema, parseProjectJson, stableStringify, type ParseOptions, parsePlainJson } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
 import { removeFolderOrName } from "./terminal.ts";
 import {
@@ -20,6 +21,7 @@ import {
   toolchainUsed, type LockFile,
 } from "./toolchain.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
+import { invocationsDiffer, type InvocationFile } from "./evidence/invocations.ts";
 import { verify, type Recorded, type VerifyOptions } from "./verify.ts";
 
 export interface Difference {
@@ -233,7 +235,8 @@ async function compareTarget(
     !isDeepStrictEqual(identity, b.replay.executionIdentity));
   differ("replay", replay && !limit);
   differ("resource_limit", limit);
-  differ("program", !same(old("program.vpr"), now("program.vpr")) || !same(old("precondition.vpr"), now("precondition.vpr")));
+  differ("program", !same(old("program.vpr"), now("program.vpr")) || !same(old("precondition.vpr"), now("precondition.vpr")) ||
+    !same(old("map.json"), now("map.json")) || !same(old("resolved-contract.json"), now("resolved-contract.json")));
   differ("receipt", !isDeepStrictEqual(a.target, b.target) || !isDeepStrictEqual(a.claim, b.claim));
   // The sender chooses the recorded time limit, so what the repeat shows without regard to time is compared
   // also here: no limit makes PROVED from VIOLATION, and the recorded witnesses are tried first in every run.
@@ -311,6 +314,12 @@ function confinementDifference(recorded: Bundle["receipt"]["confinement"], repea
   return isDeepStrictEqual(recorded, repeated) ? null : "confinement";
 }
 
+async function startsDiffer(recorded: Bundle, repeated: Bundle, replayDiffers: ReadonlySet<number>): Promise<boolean> {
+  const [a, b] = [recorded, repeated].map(({ files }) => files.get("invocations.json"));
+  if (!a || !b) return a !== b;
+  return invocationsDiffer(await readStrict(a) as InvocationFile, await readStrict(b) as InvocationFile, replayDiffers);
+}
+
 // Every difference between the recorded bundle and that of the repeated run.
 export async function differences(recorded: Bundle, repeated: Bundle, calls: Calls = []): Promise<Difference[]> {
   const found: Difference[] = [];
@@ -346,10 +355,19 @@ export async function differences(recorded: Bundle, repeated: Bundle, calls: Cal
     }
     return known;
   };
+  const replayDiffers = new Set<number>();
   for (let index = 0; index < count; index++) {
     // A signal is handled from the event loop, so each target waits for one turn of it.
     await turn();
-    for (const item of await items(index)) found.push({ target: index, item });
+    for (const item of await items(index)) {
+      found.push({ target: index, item });
+      // Another container engine is given other arguments, and the toolchain says that it is another one.
+      if (item === "replay") replayDiffers.add(index);
+    }
+    if (!isDeepStrictEqual(a.toolchain.containerEngine, b.toolchain.containerEngine)) replayDiffers.add(index);
+  }
+  if (a.schemaVersion !== 2 && !run.has("receipt") && await startsDiffer(recorded, repeated, replayDiffers)) {
+    found.splice(run.size, 0, { target: null, item: "receipt" });
   }
   return found;
 }
@@ -379,7 +397,7 @@ export type ReproduceOutput =
   // It was not repeated: a tool failed, or this computer or the bundle cannot be handled.
   | { status: "TOOL_ERROR" | "UNSUPPORTED"; reasonCode: ReasonCode }
   // Only reproduce has this reason: no receipt is made for it.
-  | { status: "UNSUPPORTED"; reasonCode: "UNSUPPORTED_RECEIPT_VERSION"; message: string };
+  | { status: "UNSUPPORTED"; reasonCode: "UNSUPPORTED_RECEIPT_VERSION" | "REDACTED_REPORT"; message: string };
 
 interface Reproduced { output: ReproduceOutput; exitCode: 0 | 2 | 3 }
 
@@ -423,6 +441,22 @@ function recordedOf({ nonVacuity, replay, trace }: TargetResult, index: number, 
   };
 }
 
+const checkRedacted = loadSchema("redacted-report");
+const MAX_REDACTED_BYTES = 16 * 1024 * 1024;
+
+// Whether `path` is a redacted report, which has nothing to repeat (R-EVD-01). Anything else is left to the
+// reader of a bundle.
+async function isRedacted(path: string): Promise<boolean> {
+  try {
+    const found = await lstat(path);
+    if (!found.isFile() || found.size > MAX_REDACTED_BYTES) return false;
+    parsePlainJson(await readFile(path), { maxBytes: MAX_REDACTED_BYTES, validate: checkRedacted });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function reproduce(options: ReproduceOptions): Promise<Reproduced> {
   let lock: LockFile;
   try {
@@ -431,6 +465,9 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   } catch (error) {
     if (error instanceof ToolError) return failure(error.reasonCode);
     throw error;
+  }
+  if (await isRedacted(options.bundle)) {
+    return { output: { status: "UNSUPPORTED", reasonCode: "REDACTED_REPORT", message: LABEL }, exitCode: 2 };
   }
   // Reading a bundle parses its JSON with the TypeScript package, which runs only once its hash is checked.
   const installed = await installedToolchain(lock, options);

@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { probeReplay } from "./evidence/container.ts";
 import { interrupted, isInterrupted, leave, onInterrupt, saveAndCleanEnvironment } from "./process.ts";
+import type { ReportOptions } from "./report.ts";
 import type { ReproduceOptions } from "./reproduce.ts";
 import { escaped, printStack, removeFolderOrName, TERMINAL } from "./terminal.ts";
 import { checkEnv, LOCK_PATH } from "./toolchain.ts";
@@ -113,6 +114,21 @@ async function runReproduce(args: ReproduceArguments): Promise<void> {
   await finish(output, exitCode);
 }
 
+type ReportArguments = Pick<ReportOptions, "bundle" | "out">;
+
+function reportArguments(args: string[]): ReportArguments | string {
+  const given = valuesOf(args, ["bundle", "out"], ["bundle", "out"]);
+  return typeof given === "string" ? given : { bundle: given.get("bundle")!, out: given.get("out")! };
+}
+
+async function runReport(args: ReportArguments): Promise<void> {
+  const { report } = await import("./report.ts");
+  const { host } = prepare();
+  const { output, exitCode } = await report({ ...args, lockPath: LOCK_PATH, host });
+  removeFolder();
+  await finish(output, exitCode);
+}
+
 // What is wrong with the command line, or undefined for check-env.
 function usageError(args: string[]): string | undefined {
   const { positionals, tokens } = parseArgs({ args, options: { json: { type: "boolean" } }, strict: false, tokens: true });
@@ -159,6 +175,13 @@ if (command === "verify") {
   else {
     internalError = () => ({ status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR" });
     await runReproduce(args);
+  }
+} else if (command === "report") {
+  const args = reportArguments(rest);
+  if (typeof args === "string") await invalid(args);
+  else {
+    internalError = () => ({ status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR" });
+    await runReport(args);
   }
 } else {
   const message = usageError(process.argv.slice(2));
