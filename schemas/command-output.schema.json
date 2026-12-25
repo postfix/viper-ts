@@ -181,7 +181,7 @@
             "properties": {
               "target": { "type": ["integer", "null"], "minimum": 0 },
               "item": {
-                "enum": ["bundle", "toolchain", "replay", "resource_limit", "program", "obligations", "status", "reasonCode", "receipt"]
+                "enum": ["bundle", "toolchain", "replay", "resource_limit", "program", "obligations", "status", "reasonCode", "receipt", "confinement"]
               }
             }
           }

@@ -182,6 +182,8 @@ export interface Gathered {
   toolchain: ToolchainUsed;
   contractDigest?: string;
   record?: ProjectRecord;
+  // How the compiler ran. Undefined when the run ended before that was decided.
+  confinement?: Receipt["confinement"];
   // The paths that the compiler was refused.
   refused: Diagnostic[];
 }
@@ -269,10 +271,12 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered, work: 
   if ("engine" in answer) gathered.toolchain = toolchainUsed({ lock, tools: found, engine: answer.engine, semanticsDigest });
   const launcher = found.find((tool) => tool.name === "confine")!;
   // Before anything starts the compiler.
-  const confinement = await decideConfinement({ tool: launcher, consent: config.allowUnconfinedCompiler === true, folder: work });
+  const { start, ...confinement } =
+    await decideConfinement({ tool: launcher, consent: config.allowUnconfinedCompiler === true, folder: work });
+  gathered.confinement = confinement;
   const path = (name: string) => found.find((tool) => tool.name === name)!.path!;
   const tools: Tools = { javaPath: path("java"), runnerJarPath: path("runner"), z3Path: path("z3") };
-  return { lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [], start: confinement.start };
+  return { lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [], start };
 }
 
 export type Container = () => Promise<
@@ -346,6 +350,8 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
     inputs: { ...record?.inputs, ...(contractDigest !== undefined && { contractDigest }) },
     options: { timeoutMs: options.timeoutMs },
     toolchain: used,
+    // A receipt of version 2 is one that is repeated, and that version had no report.
+    ...(gathered.confinement && options.receiptVersion !== 2 && { confinement: gathered.confinement }),
     targets,
   });
   await writeBundle(options.out, {

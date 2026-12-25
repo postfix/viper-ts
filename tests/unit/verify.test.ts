@@ -1613,6 +1613,7 @@ test("where the compiler cannot be confined and the user did not consent, the ru
   assert.deepEqual([exitCode, output.status, output.reasonCode], [3, "TOOL_ERROR", "CONFINEMENT_FAILED"], JSON.stringify(output));
   assert.deepEqual([receipt!.scope, receipt!.targets.map((target) => target.reasonCode)], ["run", ["CONFINEMENT_FAILED"]]);
   assert.match(output.diagnostics[0]!.message, /confinePath.*allowUnconfinedCompiler/);
+  assert.equal(receipt!.confinement, undefined);
   assert.deepEqual(starts, []);
   assert.ok(!existsSync(marker));
 });
@@ -1622,9 +1623,19 @@ test("by consent in the host configuration the compiler runs unconfined, and onl
   const first = await ran(unconfined.options);
   assert.deepEqual([first.output.status, first.starts.length], ["PROVED", 1], JSON.stringify(first.output));
   assert.match(first.starts[0]!, /\/work\/verify-[^/]+\/unconfined-compiler$/);
+  assert.deepEqual(first.receipt!.confinement, {
+    mode: "unconfined",
+    mechanism: "TypeScript compiler: none; allowUnconfinedCompiler in the host configuration. It ran with all rights of the user.",
+  });
   const confined = setup(t, { config: { allowUnconfinedCompiler: true } });
   const second = await ran(confined.options);
   assert.deepEqual([second.output.status, second.starts], ["PROVED", [launcher()]]);
+  const { version, sha256 } = realLock.tools.confine;
+  assert.deepEqual(second.receipt!.confinement,
+    { mode: "confined", mechanism: `TypeScript compiler: seccomp filter of viper-confine ${version}, sha256 ${sha256}` });
+  // A repeat of a receipt of version 2 makes one of version 2, which had no report.
+  const { receipt } = await run({ ...confined.options, out: confined.at("out/two"), receiptVersion: 2 });
+  assert.deepEqual([receipt!.schemaVersion, receipt!.confinement], [2, undefined]);
 });
 
 test("a viper-confine of another hash is refused, with the consent too", LIMIT, async (t) => {

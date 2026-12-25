@@ -60,6 +60,13 @@
           "toolchain": { "type": "object", "required": ["frontend", "parser", "compiler", "node", "jvm", "runner", "z3", "silicon", "silver", "replayImage", "semanticsDigest"] }
         }
       }
+    },
+    {
+      "if": {
+        "type": "object", "required": ["schemaVersion"],
+        "properties": { "schemaVersion": { "const": 3 }, "targets": { "type": "array", "contains": { "type": "object", "required": ["status"], "properties": { "status": { "const": "PROVED" } } } } }
+      },
+      "then": { "type": "object", "required": ["confinement"] }
     }
   ],
   "definitions": {

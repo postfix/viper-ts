@@ -123,9 +123,21 @@ async function found(recorded: (bundle: Bundle) => void = () => {}, repeated: (b
 const target = (bundle: Bundle, index = 0) => bundle.receipt.targets[index]!;
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
 
-test("a confinement report that the repeated run does not make is a difference", async () => {
-  const claimed = (bundle: Bundle) => void (bundle.receipt.confinement = { mode: "confined", mechanism: "claimed" });
-  assert.deepEqual(await found(claimed), [item(null, "receipt")]);
+test("a repeat compares how the compiler ran, and the sender's consent is not taken over", async () => {
+  const ran = (mode: "confined" | "unconfined", mechanism = "one") => (bundle: Bundle) =>
+    void (bundle.receipt.confinement = { mode, mechanism });
+  for (const [recorded, repeated, expected] of [
+    [ran("confined"), ran("confined"), []],
+    [ran("unconfined", "consent"), ran("confined"), []],
+    [ran("confined"), ran("unconfined", "consent"), [item(null, "confinement")]],
+    [ran("confined"), ran("confined", "another"), [item(null, "confinement")]],
+    [ran("unconfined"), ran("unconfined", "another"), [item(null, "confinement")]],
+  ] as const) assert.deepEqual(await found(recorded, repeated), expected);
+  // A report that only one side has.
+  const none = (bundle: Bundle) => void delete bundle.receipt.confinement;
+  assert.deepEqual(await found(ran("confined"), none), [item(null, "receipt")]);
+  assert.deepEqual(await found(none, ran("confined")), [item(null, "receipt")]);
+  assert.deepEqual(resultOf([item(null, "confinement")]), { result: "undecided", exitCode: 3 });
 });
 
 test("a bundle and its copy have no difference", async () => {

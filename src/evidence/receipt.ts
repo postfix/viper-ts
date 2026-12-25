@@ -379,7 +379,9 @@ const notRecorded: Reason<Explained> = ({ reasonCode }) => `not recorded: the ru
 const notAccepted: Reason<Explained> = ({ reasonCode }) =>
   `not recorded: it is missing, does not match the lock file, or was not reached before the run ended with ${reasonCode}`;
 const RUN_FIELDS: Record<string, Reason<Explained>> = {
-  confinement: () => "no confinement report is made yet, and no confinement is claimed",
+  confinement: ({ schemaVersion }) => (schemaVersion === 2
+    ? "no confinement report is made yet, and no confinement is claimed"
+    : "the run ended before the compiler's confinement was decided"),
   ...Object.fromEntries(["snapshotDigest", "contractDigest", "effectiveConfigDigest", "dependencyDigests", "projectPath", "projectFile", "externalRoots"]
     .map((name) => [`inputs.${name}`, notRecorded])),
   ...Object.fromEntries(["parser", "compiler", "node", "jvm", "runner", "z3", "silicon", "silver", "replayImage", "semanticsDigest"]
