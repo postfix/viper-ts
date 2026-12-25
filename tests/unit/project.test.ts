@@ -11,6 +11,7 @@ import { openProject, ProjectError, watched, type OpenOptions, type OpenProject,
 import { sha256 } from "../../src/hash.ts";
 import { SnapshotError } from "../../src/frontend/snapshot.ts";
 import { DIRECT } from "../../src/confine.ts";
+import { gone as ended } from "./helpers/gone.ts";
 
 // Each test starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: 300_000 };
@@ -462,8 +463,9 @@ function kill(pid: number | undefined) {
   if (pid !== undefined && existsSync(`/proc/${pid}`)) process.kill(pid, "SIGKILL");
 }
 
+// A zombie has ended: in a PID namespace, the process 1 that adopts it may not collect it.
 async function gone(t: TestContext, pid: number) {
-  while (existsSync(`/proc/${pid}`)) await sleep(25, undefined, { signal: t.signal });
+  while (!(await ended(pid, 25))) t.signal.throwIfAborted();
 }
 
 const children = () => readdirSync("/proc/self/task")
