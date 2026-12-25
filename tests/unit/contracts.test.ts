@@ -10,6 +10,7 @@ import type { ValueType } from '../../src/values.ts';
 import { at, project } from './helpers/loops.ts';
 import { check as checkFunctionOf } from './helpers/project.ts';
 import { DIRECT } from '../../src/confine.ts';
+import { HANG_MS } from './helpers/hang.ts';
 
 const target = (more: object = {}) =>
   ({ file: 'src/abs.ts', symbol: 'abs', requires: [], ensures: [], effects: [], invariants: [], ...more });
@@ -203,7 +204,7 @@ test('a clause of exactly 10,000 UTF-16 units is accepted', LIMIT, async () => {
 });
 
 // The stand-in never answers, so only the limit that the caller gives ends the wait.
-test('the time limit that the caller gives ends the parsing', { timeout: 120_000 }, async (t) => {
+test('the time limit that the caller gives ends the parsing', { timeout: HANG_MS }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'viper-ts-contracts-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const compiler = join(dir, 'compiler');

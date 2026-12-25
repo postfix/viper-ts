@@ -1,10 +1,13 @@
 #!/bin/bash
 # Stands for Podman or Docker. $STATE is a folder of one test.
 # With $STATE/output a run prints that file; without it a run never ends.
-# $STATE/start-delay: seconds that pass before the container of a run starts.
+# $STATE/slow-start: the container of a run starts only when $STATE/go is there.
 # $STATE/never-starts: the container of a run does not start.
 # $STATE/rm-kills: a removal also ends the client, as it does with a real container.
-# $STATE/dies-when-seen: the client fails without output after it was said that the container runs.
+# $STATE/dies-when-seen: the client fails without output once the container was said to run and $STATE/go
+# is there.
+# $STATE/removals: a line for each removal that was asked for.
+# $STATE/inspects: a line for each time the state of the container was asked for.
 case $1 in
   image)
     # As when the program is killed before it has an answer.
@@ -13,19 +16,19 @@ case $1 in
     if [[ -f $STATE/slow-inspect ]]; then until [[ -f $STATE/go ]]; do sleep 0.05; done; fi
     ;;
   inspect)
-    if [[ -f $STATE/started ]]; then echo running; echo $$ > "$STATE/asked"; else echo created; fi
+    echo >> "$STATE/inspects"
+    if [[ -f $STATE/started ]]; then echo running; else echo created; fi
     ;;
   run)
     printf '%s\n' "$@" > "$STATE/arguments"
-    if [[ -f $STATE/start-delay ]]; then sleep "$(cat "$STATE/start-delay")"; fi
+    if [[ -f $STATE/slow-start ]]; then until [[ -f $STATE/go ]]; do sleep 0.05; done; fi
     # "running" is reported from the file "started" on, so for a run that never ends it is
     # written last: a removal that follows finds the client and the line of the run.
     start() { if [[ ! -f $STATE/never-starts ]]; then : > "$STATE/started"; fi; }
     if [[ -f $STATE/dies-when-seen ]]; then
       start
-      # Until the answer "running" has ended, and then long enough for the caller to take it.
-      until [[ -s $STATE/asked ]] && ! kill -0 "$(cat "$STATE/asked")" 2>/dev/null; do sleep 0.05; done
-      sleep 5
+      # Until the test says that the caller has taken the answer "running".
+      until [[ -f $STATE/go ]]; do sleep 0.05; done
       exit 1
     fi
     if [[ -f $STATE/output ]]; then
@@ -42,6 +45,7 @@ case $1 in
     exec sleep 600
     ;;
   rm)
+    echo rm >> "$STATE/removals"
     [[ -f $STATE/client ]] || exit 0
     client=stopped
     kill -0 "$(cat "$STATE/client")" 2>/dev/null && client=running

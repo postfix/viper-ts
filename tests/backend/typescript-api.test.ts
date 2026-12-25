@@ -18,6 +18,7 @@ import {
 } from "typescript/ast";
 import { isImportDeclaration } from "typescript/ast/is";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
+import { HANG_MS } from "../unit/helpers/hang.ts";
 
 const DIAGNOSTIC_CALLS = [
   "getConfigFileParsingDiagnostics", "getProgramDiagnostics", "getSyntacticDiagnostics",
@@ -26,7 +27,7 @@ const DIAGNOSTIC_CALLS = [
 
 // An outer limit so that a regression fails by name instead of hanging. It is
 // generous: no wait inside a test depends on the speed of the machine.
-const LIMIT = { timeout: 300_000 };
+const LIMIT = { timeout: HANG_MS };
 
 function folder(t: TestContext, files: Record<string, string> = {}): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-api-")));

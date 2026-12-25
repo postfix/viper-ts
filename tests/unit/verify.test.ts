@@ -22,6 +22,7 @@ import { ALL_CAPABILITIES, WITHOUT_RECORDS } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
 import { withStart } from "./helpers/started.ts";
 import { launcher } from "./launcher.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
 // Each run starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: 600_000 };
@@ -1306,7 +1307,7 @@ for (const [name, source, effects, message] of [
       `{ let n=0n;const a=${"p".repeat(100)}1;${"n=a.v;".repeat(4_000)}return n; }\n`,
     () => numbered(256, "p".repeat(100)).map((root) => ({ root, field: "v", mode: "read" })), /Viper program would be longer than 67108864/],
 ] as const) {
-  test(`${name}: the target ends with a reason, and the next one is judged`, { timeout: 120_000 }, async (t) => {
+  test(`${name}: the target ends with a reason, and the next one is judged`, { timeout: HANG_MS }, async (t) => {
     const targets = [{ symbol: "f", ensures: [], effects: effects() }, HONEST];
     const s = setup(t, { files: { "src/abs.ts": source() + honest }, targets });
     const { receipt } = await run(s.options);
@@ -1552,7 +1553,7 @@ test("the targets before one do not decide by their results whether it fits the 
   assert.deepEqual(long.receipt!.targets.map((one) => one.claim !== undefined), [true, true]);
 });
 
-test("100 small targets are all judged", { timeout: 300_000 }, async (t) => {
+test("100 small targets are all judged", { timeout: HANG_MS }, async (t) => {
   const names = numbered(100, "g");
   const source = names.map((name) => `export function ${name}(n: bigint): bigint { return n; }\n`).join("");
   const s = setup(t, { files: { "src/abs.ts": source }, targets: names.map((symbol) => ({ symbol, ensures: ["result === n"] })) });
