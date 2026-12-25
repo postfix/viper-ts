@@ -104,7 +104,7 @@ Version 3 has `claim.permissionPolicy` for every target with a claim. It is one 
   "features": [ ], "assumptions": [ ], "callees": [ ] }
 ```
 
-*   `expression` is the normalized clause: fully bracketed, each leaf with its type, the value at entry of a field or of an assigned parameter (`old(...)`) as `entry:`, a local with its index as `i#1`, a number as its 16 hex digits. It is a string, so 200 levels of nesting add no JSON depth. The printer switches over every node of the IR.
+*   `expression` is the normalized clause: fully bracketed, each leaf with its type, the value at entry of a field or of an assigned parameter (`old(...)`) as `entry:`, a local with its index as `i#1`, a field as `(a).value` with its object named in the same way inside the brackets, a number as its 16 hex digits. It is a string, so 200 levels of nesting add no JSON depth. The printer switches over every node of the IR.
 *   `readBundle` checks that texts, IDs, domain, effects, features, assumptions and callees equal those of `claim`, and that the hashes equal those of the saved files.
 
 ## Invocation manifest (R-EVD-01)
@@ -152,13 +152,13 @@ For version 3, in addition to today:
 
 | Recorded against repeated | Difference |
 |---|---|
-| `map.json`, `resolved-contract.json`, byte for byte | `program`, `receipt` |
+| `map.json`, `resolved-contract.json`, byte for byte | `program`. When `claim` differs, `resolved-contract.json` follows from it and only `receipt` is reported |
 | The annotated `program.vpr` and `precondition.vpr` | `program` (as today) |
 | New obligations and `nodeId` | `obligations` (as today, and not when a limit ended one run) |
 | `claim.permissionPolicy` | `receipt` (part of `claim`) |
-| `invocations.json`: the runs of `compiler`, `runner`, `precondition` by target and tool: program, arguments, environment, config, `inputSha256` | `receipt`; the time limit and the temporary names are not compared. A `precondition` start that the repeat does not make, because the input is recorded, is compared with a proof start of the repeat. For a target with `resource_limit`, `runner` and `precondition` are compared where both runs have one, and `compiler` and `container` are not. `container` runs are not compared when replay differs or the engine is another one, and their `inputSha256` never |
+| `invocations.json`: the runs of `compiler`, `runner`, `precondition` by target and tool: program, arguments, environment, config, `inputSha256` | `receipt`; the time limit and the temporary names are not compared, nor the `inputSha256` of a target with a `program` difference. A `precondition` start that the repeat does not make, because the input is recorded, is compared with a proof start of the repeat. For a target with `resource_limit`, `runner` and `precondition` are compared where both runs have one, and `compiler` and `container` are not. `container` runs are not compared when replay differs or the engine is another one, and their `inputSha256` never |
 
-The answer of `reproduce` names what was not compared although `replay` and `resource_limit` do not explain it, in `message`, which begins `Not compared:`: the container starts under another container engine, the input of a container whose `replay.json` is absent or `cut`, and a precondition start when the repeat started no proof.
+The answer of `reproduce` names what was not compared although `replay` and `resource_limit` do not explain it, in `message`, which begins `Not compared:`: the container starts under another container engine or without one, the input of a container whose `replay.json` is absent or `cut`, and a precondition start when the repeat started no proof.
 
 ## How forged entries are refused
 
@@ -169,7 +169,7 @@ The answer of `reproduce` names what was not compared although `replay` and `res
 3.  A `sources` hash differs from the saved source, from `contracts.json` or from the file in `semantics/` with the same name in this installation, or a span ends outside its file.
 4.  An `obligations[].nodeId` names no node, or a node whose line is not the start of `silverSpan`, or whose origin has another `clauseId` or hash.
 5.  An `inputSha256` in `invocations.json` is not the hash of the saved program, or for the container that of its `export` and the inputs of `replay.json` (not checked when `replay.json` is `cut` or absent).
-6.  A start has another program than its tool; a target has a second proof, precondition program or container start; a start is of no target of the receipt; a proof lacks its program or its log; a compiler or container start stands beside no replay; a container start lacks `replay.json` although its replay is neither `unavailable` nor `failed`; or its arguments, environment, time limit and program are not those that replay makes with the image of the receipt. A target with `TOOL_ERROR` and a run that failed as a whole can lack these files.
+6.  A start has another program than its tool; a target has a second proof, precondition program or container start; a start is of no target of the receipt; a proof lacks its program or its log; a compiler or container start stands beside no replay; a container start lacks `replay.json` although its replay is neither `unavailable` nor `failed`; a target has a `log.txt`, `precondition-log.txt` or `replay.json` without the start of its runner, precondition program or container, or a `backend` without the start of its runner; or its arguments, environment, time limit and program are not those that replay makes with the image of the receipt. A target with `TOOL_ERROR` and a run that failed as a whole can lack these files.
 
 A forged origin that passes these (another span inside the same file) is found by `reproduce`, which writes the map again and compares bytes. A reader that does not run `reproduce` cannot find it; `doc/support.md` says so.
 

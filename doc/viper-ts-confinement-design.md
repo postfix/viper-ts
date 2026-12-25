@@ -203,7 +203,7 @@ A host that verifies today needs one new setting after this change: `confinePath
 
 ## Tests
 
-`tests/unit/confine.test.ts` builds the launcher where `VIPER_TS_ZIG` names a zig, and else takes the launcher of the host configuration. It fails, and does not skip, where neither works. The attempts run through the real start: the test names a copy of the launcher as the compiler, so the launcher confines and starts it, and the copy, run with `--attack` and the targets, tries from inside. The test checks from outside that nothing happened.
+`tests/unit/confine.test.ts` builds the launcher where `VIPER_TS_ZIG` names a zig, and else takes the launcher of the host configuration. It fails, and does not skip, where neither works. `--attack` refuses a process ID that is not a whole number over 1 (over 0 for the parent), as `kill` of 0 or -1 reaches every process of the user; a test builds this reading alone, without any call that takes an ID. The attempts run through the real start: the test names a copy of the launcher as the compiler, so the launcher confines and starts it, and the copy, run with `--attack` and the targets, tries from inside. The test checks from outside that nothing happened.
 
 | Denial | Attempt | Outside check |
 |---|---|---|

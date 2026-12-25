@@ -4,11 +4,12 @@
 import assert from "node:assert/strict";
 import fs, { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { spawn, type ChildProcess } from "node:child_process";
+import { ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
 import { probeCompiler } from "../../src/compiler-probe.ts";
 import { decideConfinement, DIRECT, type CompilerStart } from "../../src/confine.ts";
@@ -18,8 +19,9 @@ import { compilerView, openProject } from "../../src/frontend/project.ts";
 import { sha256 } from "../../src/hash.ts";
 import { installedPrograms, loadLockFile, LOCK_PATH, type ToolState } from "../../src/toolchain.ts";
 import { build, launcher } from "./launcher.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
-const LIMIT = { timeout: 120_000 };
+const LIMIT = { timeout: HANG_MS };
 
 type Report = Record<string, string>;
 
@@ -40,7 +42,7 @@ const alive = ({ pid }: ChildProcess) => !/^\d+ \(.*\) [ZX] /.test(readFileSync(
 
 async function start(program: string, args: string[], env: Record<string, string>) {
   // Descriptor 3 stands for one that the parent left open.
-  const child = spawn(program, args, { env, stdio: ["ignore", "pipe", "pipe", "pipe"], timeout: 60_000, killSignal: "SIGKILL" });
+  const child = spawn(program, args, { env, stdio: ["ignore", "pipe", "pipe", "pipe"], timeout: HANG_MS, killSignal: "SIGKILL" });
   let stdout = "", stderr = "";
   child.stdout!.on("data", (data: Buffer) => (stdout += data));
   child.stderr!.on("data", (data: Buffer) => (stderr += data));
@@ -166,6 +168,31 @@ test("the pinned zig builds the launcher of the lock file, the same from two fol
   for (const to of ["a", "b/deeper"]) assert.equal(sha256(readFileSync(build(zig, join(dir, to)))), pin.sha256);
 });
 
+// The numbers of --attack name what it sends a signal to, and `kill` of 0 or -1 reaches every process of the
+// user. So the reading is built alone, from the same source: that program has no call that takes an ID. The
+// launcher itself is never started with such a number.
+test("--attack takes only a whole number in its range for a process ID and a port", { timeout: 600_000 }, (t) => {
+  const zig = process.env.VIPER_TS_ZIG;
+  if (!zig) return;
+  const program = join(folder(t), "numbers");
+  const source = fileURLToPath(new URL("../../confine/confine.c", import.meta.url));
+  execFileSync(zig, ["cc", "-target", "x86_64-linux-musl", "-static", "-DVIPER_CONFINE_PARSE_ONLY", "-o", program, source],
+    { timeout: 600_000, stdio: ["ignore", "ignore", "pipe"] });
+  const read = (...args: string[]) => {
+    const { status, stdout } = spawnSync(program, ["--attack", ...args], { encoding: "utf8", timeout: 60_000 });
+    return status === 0 ? stdout.trim() : status;
+  };
+  assert.equal(read(), "0 0 0 9");
+  assert.equal(read("sleeper=2", "owned=2147483647", "parent=1", "tcp=65535"), "2 2147483647 1 65535");
+  const refused = [
+    ...["sleeper", "owned"].flatMap((name) => ["-1", "0", "1"].map((value) => `${name}=${value}`)),
+    "parent=-1", "parent=0", "tcp=0", "tcp=65536",
+    ...["sleeper", "owned", "parent", "tcp"].flatMap((name) =>
+      ["", "x", "2x", " 2", "+2", "2 ", "0x10", "2147483648", "4294967295", "18446744073709551615"].map((value) => `${name}=${value}`)),
+  ];
+  for (const argument of refused) assert.equal(read(argument), 103, argument);
+});
+
 // ---- the three places that start the compiler ----
 
 // The program that the client starts: it notes the compiler that it was given, then becomes viper-confine.
@@ -218,9 +245,9 @@ test("a compiler that writes more than the output limit is ended", LIMIT, async 
   const dir = folder(t);
   writeFileSync(join(dir, "tsconfig.json"), "{}");
   const compiler = join(dir, "compiler");
-  writeFileSync(compiler, "#!/bin/sh\nhead -c 3000000 /dev/zero\nexec sleep 60\n", { mode: 0o755 });
+  writeFileSync(compiler, "#!/bin/sh\nhead -c 3000000 /dev/zero\nexec sleep 600\n", { mode: 0o755 });
   const options = { projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip" as const, start: DIRECT, compiler };
-  await assert.rejects(openProject({ ...options, outputLimitBytes: 1_000_000, analysisLimitMs: 50_000 }),
+  await assert.rejects(openProject({ ...options, outputLimitBytes: 1_000_000, analysisLimitMs: HANG_MS }),
     { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler wrote more than 1000000 bytes" });
 });
 
@@ -284,7 +311,7 @@ test("a compiler that holds more memory or makes more threads than it may is end
     const compiler = join(dir, "compiler");
     writeFileSync(compiler, `#!/bin/sh\nexec '${process.execPath}' -e '${code}'\n`, { mode: 0o755 });
     return openProject({
-      projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip", start: DIRECT, compiler, analysisLimitMs: 50_000, ...limits,
+      projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip", start: DIRECT, compiler, analysisLimitMs: HANG_MS, ...limits,
     });
   };
   await assert.rejects(opened("const held = Buffer.alloc(400e6, 1); setInterval(() => held, 1000)", { memoryLimitBytes: 200e6 }),
@@ -308,6 +335,57 @@ test("a compiler that has ended is not taken for one whose memory /proc does not
   }
 });
 
+// A process that is ending can take any time to become a zombie on a loaded computer, and shows no memory on
+// the way. The clock, its status and its threads are given here.
+test("a compiler that is ending is not one whose memory /proc does not show, however long it takes", (t) => {
+  const PF_EXITING = 4;
+  const pid = 2_000_000_000; // no process: every read of it is answered here
+  const read = fs.readFileSync;
+  const list = fs.readdirSync;
+  let threads: { state: string; flags: number; pending?: string }[] = [];
+  const status = (more: string) => `State:\tR (running)\nThreads:\t${threads.length}\n${more}`;
+  fs.readFileSync = ((path: string, encoding: "utf8") => {
+    if (path === `/proc/${pid}/status`) return status("");
+    const found = new RegExp(`^/proc/${pid}/task/(\\d+)/(stat|status)$`).exec(path);
+    if (!found) return read(path, encoding);
+    const one = threads[Number(found[1])]!;
+    return found[2] === "stat" ? `${pid} (tsc) ${one.state} 1 1 1 0 -1 ${one.flags} 0 0`
+      : `SigPnd:\t${one.pending ?? "0000000000000000"}\n`;
+  }) as typeof fs.readFileSync;
+  fs.readdirSync = ((path: string, options?: never) =>
+    path === `/proc/${pid}/task` ? threads.map((_, i) => String(i)) : list(path, options)) as typeof fs.readdirSync;
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.readFileSync = read;
+    fs.readdirSync = list;
+    syncBuiltinESMExports();
+  });
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  // Two looks, a second apart.
+  const unseen = (...given: typeof threads) => {
+    threads = given;
+    const view = compilerView(pid);
+    view();
+    now += 1000;
+    return view().unseen;
+  };
+  const running = { state: "R", flags: 0 };
+  const exiting = { state: "R", flags: 0x400000 | PF_EXITING };
+  const ended = { state: "Z", flags: PF_EXITING };
+  // SIGKILL, which an exit sends to the other threads, and which this one has not taken yet.
+  const killed = { state: "R", flags: 0, pending: "0000000000000100" };
+  for (const given of [[exiting], [exiting, exiting], [ended, exiting], [exiting, killed]]) {
+    assert.equal(unseen(...given), undefined, JSON.stringify(given));
+  }
+  // A list with no thread tells of no thread that is ending.
+  assert.equal(unseen(), "the proc file system does not show its memory");
+  assert.equal(unseen(running), "the proc file system does not show its memory");
+  assert.equal(unseen(ended, running), "the proc file system does not show its memory");
+  // SIGTERM pending ends no thread that handles it.
+  assert.equal(unseen({ ...running, pending: "0000000000004000" }), "the proc file system does not show its memory");
+});
+
 test("a compiler that runs while /proc does not show its memory is ended", LIMIT, async (t) => {
   const dir = folder(t);
   writeFileSync(join(dir, "tsconfig.json"), "{}");
@@ -322,7 +400,7 @@ test("a compiler that runs while /proc does not show its memory is ended", LIMIT
     syncBuiltinESMExports();
   }
   const opened = () => openProject({
-    projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip", start: DIRECT, compiler, analysisLimitMs: 30_000,
+    projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip", start: DIRECT, compiler, analysisLimitMs: HANG_MS,
   });
   const failed = (why: string) => ({ reasonCode: "COMPILER_FAILED", message: `TypeScript failed: the memory limit of the compiler process cannot be kept: ${why}` });
   shows(() => "State:\tZ (zombie)\nThreads:\t2\n");
@@ -370,11 +448,20 @@ test("the compiler probe of check-env gives the refusal that a run would give", 
   assert.match((await probe())!, /^TypeScript failed: the compiler process was not started: .*proc file system.*/);
 });
 
-// The probe compiles one line: it has the time of the other tools of check-env, not that of an analysis.
+// The probe compiles one line, but on a loaded computer the compiler can take long to start: it has the time that a
+// run gives it, so that check-env does not refuse what verify would use. Only the clock of the test ends this one.
 test("the compiler probe of check-env ends a compiler that does not answer", LIMIT, async (t) => {
   const dir = folder(t);
   const compiler = join(dir, "compiler");
-  writeFileSync(compiler, "#!/bin/sh\nexec sleep 100\n", { mode: 0o755 });
-  const answer = await probeCompiler({ tool: { name: "confine", state: "missing" }, consent: true, folder: folder(t), compiler });
-  assert.equal(answer, "TypeScript failed: the analysis time limit was reached");
+  writeFileSync(compiler, `#!/bin/sh\n: >'${join(dir, "asleep")}'\nexec sleep 600\n`, { mode: 0o755 });
+  const turn = () => new Promise<void>((done) => setImmediate(done));
+  const kill = t.mock.method(ChildProcess.prototype, "kill");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const answer = probeCompiler({ tool: { name: "confine", state: "missing" }, consent: true, folder: folder(t), compiler });
+  while (!fs.existsSync(join(dir, "asleep"))) await turn();
+  t.mock.timers.tick(10 * 60_000 - 1);
+  for (let i = 0; i < 100; i++) await turn();
+  assert.equal(kill.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(await answer, "TypeScript failed: the analysis time limit was reached");
 });

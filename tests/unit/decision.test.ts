@@ -310,6 +310,16 @@ test("row 5: the proof ran out of time or memory", () => {
   is(decide(facts({ main: stopped("out_of_memory") })), "INCONCLUSIVE", "OUT_OF_MEMORY");
 });
 
+test("a proof that ran out of time shows no member as checked that Silicon did not report", () => {
+  const members = MEMBERS.map((_, n): UnjudgedObligation => ({
+    id: `closure_member:${n}`, kind: "closure_member", sourceSpan: SPAN, origin: "source", sourceSha256: "0".repeat(64), silverSpan: silver(10 + n),
+  } as UnjudgedObligation));
+  const got = decide(facts({ obligations: [POST, SRC, ...members], main: main("timeout", [], ["js_bigint_div"]), ...unsettled(),
+    added: members.map(needed) } as Partial<Facts>));
+  assert.deepEqual(got.obligations.filter(({ kind }) => kind === "closure_member").map(({ id, state }) => [id, state]),
+    [["closure_member:0", "PROVED"], ["closure_member:1", "UNKNOWN"]]);
+});
+
 test("row 6: no input is known", () => {
   is(decide(facts(unsettled())), "INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN");
   is(decide(facts({ precondition: pre("out_of_memory"), nonVacuity: unknown })), "INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN");

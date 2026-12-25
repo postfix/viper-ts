@@ -25,7 +25,7 @@ const changed = (edit: (value: InvocationFile) => void) => {
   return value;
 };
 type Repeat = Parameters<typeof invocationsDiffer>[2];
-const repeat = (more: Partial<Repeat> = {}): Repeat => ({ replayDiffers: new Set(), limited: new Set(), unfinished: new Set(), otherEngine: false, ...more });
+const repeat = (more: Partial<Repeat> = {}): Repeat => ({ replayDiffers: new Set(), limited: new Set(), programDiffers: new Set(), unfinished: new Set(), otherEngine: false, ...more });
 const differ = (edit: (value: InvocationFile) => void, more?: Partial<Repeat>) => invocationsDiffer(file(), changed(edit), repeat(more));
 
 test("a repeat does not compare the time limit, a container's environment or what its replay changes", () => {
@@ -53,11 +53,33 @@ test("every other change of a start is a difference", () => {
 const judged = (target: object = {}) =>
   ({ scope: "targets", targets: [{ status: "NOT_PROVED", replay: { status: "no_violation_found" }, ...target }] }) as never;
 
+test("a file that a program wrote is accepted only with its start", () => {
+  for (const [tool, name] of [["runner", "log.txt"], ["precondition", "precondition-log.txt"], ["container", "replay.json"]] as const) {
+    const without = changed((v) => (v.runs = v.runs.filter((one) => one.tool !== tool)));
+    // The file of this start, and what the proof that stays listed needs.
+    const there = [name, ...(tool === "runner" ? [] : ["program.vpr", "log.txt"])];
+    const only = (path: string) => (there.some((one) => path === `targets/0/${one}`) ? hash : undefined);
+    // A replay that failed may leave no replay.json, so that only the rule of this test is at work.
+    assert.equal(invocationProblem(without, judged({ replay: { status: "failed" } }), only), `targets/0 has ${name} and no ${tool} start`);
+    assert.equal(invocationProblem(without, judged({ status: "TOOL_ERROR" }), only), null, name);
+  }
+});
+
+test("a target with a backend needs the start of its runner, also without its log", () => {
+  const without = changed((v) => (v.runs = v.runs.filter((one) => one.tool !== "runner")));
+  assert.equal(invocationProblem(without, judged({ backend: {} }), () => undefined),
+    "the container of target 0 has no replay.json");
+  assert.equal(invocationProblem(without, judged({ backend: {}, replay: { status: "failed" } }), () => undefined),
+    "targets/0 has a backend and no runner start");
+  assert.equal(invocationProblem(without, judged({ backend: {}, status: "TOOL_ERROR", replay: undefined }), () => undefined), null);
+});
+
 test("a start is accepted only with what stands for it", () => {
-  const all = () => hash;
+  // The listed starts have no precondition program.
+  const all = (path: string) => (path.includes("precondition") ? undefined : hash);
   assert.equal(invocationProblem(file(), judged(), all), null);
-  const without = (name: string) => (path: string) => (path === `targets/0/${name}` ? undefined : hash);
-  assert.match(invocationProblem(file(), judged(), () => "b".repeat(64))!, /not the hash of program\.vpr/);
+  const without = (name: string) => (path: string) => (path === `targets/0/${name}` ? undefined : all(path));
+  assert.match(invocationProblem(file(), judged(), (path) => all(path) && "b".repeat(64))!, /not the hash of program\.vpr/);
   assert.match(invocationProblem(file(), judged(), without("log.txt"))!, /has not its program\.vpr and log\.txt/);
   assert.match(invocationProblem(file(), judged(), without("replay.json"))!, /has no replay\.json/);
   assert.equal(invocationProblem(file(), judged({ replay: { status: "failed" } }), without("replay.json")), null);
@@ -150,4 +172,12 @@ test("where replay finished in neither run, only the container is left out", () 
   const unfinished = { unfinished: new Set([0]) };
   assert.equal(differ((v) => v.runs.pop(), unfinished), false);
   assert.equal(differ((v) => v.runs.push({ ...v.runs[0]!, target: 0 }), unfinished), true);
+});
+
+// A bundle whose files agree has the hash of its saved program here, so another program changes both.
+test("the input of a proof whose program differs is not reported a second time", () => {
+  const program = { programDiffers: new Set([0]) };
+  assert.equal(differ((v) => (v.runs[1]!.inputSha256 = "b".repeat(64)), program), false);
+  assert.equal(differ((v) => v.runs[1]!.arguments.push("-Xmx1g"), program), true);
+  assert.equal(differ((v) => v.runs.splice(1, 1), program), true);
 });

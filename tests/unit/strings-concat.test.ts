@@ -44,6 +44,24 @@ for (const [name, [body, message]] of Object.entries(REFUSED)) {
   });
 }
 
+// JavaScript converts `null` and `undefined` to text. The model has no such conversion, so each side that can be one
+// by its type has the obligation that it is a string there (R-SEM-03), also behind a guard or a precondition.
+test('a side that can be null or undefined is accepted, with an obligation that it is a string there', LIMIT, async (t) => {
+  const source = `export interface C { u: string | null }
+export function f(s: string, x: string | undefined, c: C): string {
+  let t: string = s;
+  t += x;
+  c.u += "a";
+  return t + (s === "a" ? x : "b") + x + c.u;
+}`;
+  const contracts = { f: { effects: [{ root: 'c', field: 'u', mode: 'write' as const }], invariants: [] } };
+  const found = await checked(t, source, contracts);
+  assert.deepEqual(found.rejections, []);
+  const [f] = await lower(source, [{ symbol: 'f', requires: ['x !== undefined'], effects: ['w c.u'] }]) as FunctionIr[];
+  const narrowed = emitProgram(f!).obligations.filter(({ kind }) => kind === 'narrowing');
+  assert.equal(narrowed.length, 5);
+});
+
 test('the evaluation concatenates, up to a length', () => {
   const literal = (value: string): Expression => ({ kind: 'literal', type: 'string', value } as Expression);
   const add = (left: Expression, right: Expression): Expression => ({ kind: 'binary', operator: '+', type: 'string', left, right } as Expression);
@@ -51,4 +69,19 @@ test('the evaluation concatenates, up to a length', () => {
   assert.equal(evaluate(add(literal('\ud800'), literal('\udc00')), environment), '\ud800\udc00');
   assert.equal(evaluate(add(literal('a'.repeat(65_535)), literal('b')), environment), `${'a'.repeat(65_535)}b`);
   assert.equal(evaluate(add(literal('a'.repeat(65_536)), literal('b')), environment), undefined);
+});
+
+// An update stores its result in the target, which wraps it where the target can also be `null` or `undefined`.
+test('an update of a variable or a field that can be null records the wrap', LIMIT, async (t) => {
+  const sources = [
+    'export function f(x: string | undefined): string { x += "b"; return "a"; }',
+    'export function f(n: bigint | null): bigint { if (n !== null) n++; return 1n; }',
+    'export interface C { n: bigint | null }\nexport function f(c: C): bigint { if (c.n !== null) c.n++; return 1n; }',
+  ];
+  for (const [i, source] of sources.entries()) {
+    const contracts: Parameters<typeof checked>[2] = {};
+    if (i === 2) contracts.f = { effects: [{ root: 'c', field: 'n', mode: 'write' }], invariants: [] };
+    const found = await checked(t, source, contracts);
+    assert.ok(found.rules.includes('wrap-tagged'), `${source}: ${found.rules.join()}`);
+  }
 });

@@ -39,3 +39,21 @@ test('what JavaScript gives for a concatenation is proved, and nothing else', LI
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+// R-SEM-03: a side that can be undefined by its type is proved where a precondition or a guard shows that it is a
+// string, and rejected where nothing does.
+test('a side that can be undefined is proved to be a string, or its obligation is rejected', LIMIT, async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'viper-ts-concat-'));
+  try {
+    const source = `export function f0(x: string | undefined): string { return x + "b"; }
+export function f1(x: string | undefined): string { return x === undefined ? "b" : x + "b"; }
+export function f2(x: string | undefined): string { return x + "b"; }`;
+    const programs = await lower(source, [
+      { symbol: 'f0', requires: ['x !== undefined'] }, { symbol: 'f1' }, { symbol: 'f2' },
+    ]) as FunctionIr[];
+    const { result } = await run(folder, 'concat-undefined', together(programs).text);
+    assert.deepEqual(result!.errors.map(({ member, kind }) => [member, kind]), [['m_f2', 'application.precondition']]);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});

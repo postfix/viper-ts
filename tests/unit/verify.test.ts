@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { ENGINE } from "./helpers/engine.ts";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -20,7 +20,9 @@ import { structureOf } from "../../src/json.ts";
 import { receiptDiagnostics, verify, withoutHome, type VerifyOptions } from "../../src/verify.ts";
 import { ALL_CAPABILITIES, WITHOUT_RECORDS } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
+import { withStart } from "./helpers/started.ts";
 import { launcher } from "./launcher.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
 // Each run starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: 600_000 };
@@ -1238,7 +1240,7 @@ test("a record target has its effects, objects and assumptions in the claim, and
   const [ensures] = resolved.clauses;
   assert.ok(at(ensures.span).includes(ensures.text), at(ensures.span));
   assert.equal(ensures.expression,
-    "(if (=== a:record b:record) (=== result:bigint (+ entry:b.value:bigint 1:bigint)) (=== result:bigint entry:b.value:bigint))");
+    "(if (=== a:record b:record) (=== result:bigint (+ entry:(b).value:bigint 1:bigint)) (=== result:bigint entry:(b).value:bigint))");
 });
 
 // A copy of the program that loses an obligation of one access: its own emitter is not the only witness that
@@ -1306,7 +1308,7 @@ for (const [name, source, effects, message] of [
       `{ let n=0n;const a=${"p".repeat(100)}1;${"n=a.v;".repeat(4_000)}return n; }\n`,
     () => numbered(256, "p".repeat(100)).map((root) => ({ root, field: "v", mode: "read" })), /Viper program would be longer than 67108864/],
 ] as const) {
-  test(`${name}: the target ends with a reason, and the next one is judged`, { timeout: 120_000 }, async (t) => {
+  test(`${name}: the target ends with a reason, and the next one is judged`, { timeout: HANG_MS }, async (t) => {
     const targets = [{ symbol: "f", ensures: [], effects: effects() }, HONEST];
     const s = setup(t, { files: { "src/abs.ts": source() + honest }, targets });
     const { receipt } = await run(s.options);
@@ -1428,10 +1430,11 @@ test("a replay record whose indented text is over the file limit is written with
     replay: { status: "unavailable" as const }, inputs: [], outcomes: [],
     record: { runs: Array<number>(10_000_000).fill(1) } as never,
   });
-  const { receipt, bundle } = await run({ ...s.options, runner, replay });
-  assert.ok(receipt, "no receipt");
-  assert.equal(receipt.targets[0]!.reasonCode, "TIMEOUT");
-  assert.equal(bundle!.files.get("targets/0/replay.json")!.length, 20_000_011);
+  // Without readBundle: the record is no replay record, and no container started for it.
+  const { output } = await verify({ ...s.options, runner, replay });
+  assert.ok(output.receipt !== null, JSON.stringify(output));
+  assert.equal(JSON.parse(readFileSync(output.receipt, "utf8")).targets[0].reasonCode, "TIMEOUT");
+  assert.equal(statSync(join(s.options.out, "targets/0/replay.json")).size, 20_000_011);
 });
 
 // The evaluation of clauses has a limit of work. What it left untried is said, also when no main proof runs.
@@ -1486,7 +1489,7 @@ test("the diagnostics of one target have a limit, and the last one says how many
 const IDENTITY = { image: `docker.io/library/node@sha256:${"a".repeat(64)}`, moduleSha256: "b".repeat(64), harnessSha256: "c".repeat(64) };
 const bigint = (value: string) => ({ type: "bigint" as const, value });
 // A replay of abs with `count` runs, of which the second is a violation when asked for.
-const recorded = (count: number, violation: boolean, returned = "-1") => async () => {
+const recorded = (count: number, violation: boolean, returned = "-1") => withStart(async () => {
   const runs = Array.from({ length: count }, (_, i) => ({
     input: [bigint(`${i + 1}`)], returned: bigint(returned), violates: violation && i === 1 ? "ensures[0]" : null,
   }));
@@ -1494,7 +1497,7 @@ const recorded = (count: number, violation: boolean, returned = "-1") => async (
     ? { status: "violation_found" as const, witness: runs[1]!.input, concreteOutcome: { returned: runs[1]!.returned }, clauseId: "ensures[0]", executionIdentity: IDENTITY }
     : { status: "no_violation_found" as const, executionIdentity: IDENTITY };
   return { replay, inputs: [], outcomes: [], record: { schemaVersion: 2 as const, executionIdentity: IDENTITY, runs } };
-};
+});
 const timingOut = standIn((program) => (program.includes("assert false") ? {} : { outcome: "timeout" }));
 const replayFile = (bundle: { files: Map<string, Buffer> }, target = 0) =>
   bundle.files.get(`targets/${target}/replay.json`)!.toString();
@@ -1551,7 +1554,7 @@ test("the targets before one do not decide by their results whether it fits the 
   assert.deepEqual(long.receipt!.targets.map((one) => one.claim !== undefined), [true, true]);
 });
 
-test("100 small targets are all judged", { timeout: 300_000 }, async (t) => {
+test("100 small targets are all judged", { timeout: HANG_MS }, async (t) => {
   const names = numbered(100, "g");
   const source = names.map((name) => `export function ${name}(n: bigint): bigint { return n; }\n`).join("");
   const s = setup(t, { files: { "src/abs.ts": source }, targets: names.map((symbol) => ({ symbol, ensures: ["result === n"] })) });
@@ -2100,6 +2103,44 @@ for (const [name, source, target, status, reasonCode, invariant] of NARROWED) {
     assert.ok(found!.obligations.some(({ kind, state }) => kind === "narrowing" && state === "REJECTED"));
   });
 }
+
+// R-SEM-03: a concatenation is not rejected for what a side can be by its type; the proof has to show that it is a
+// string. Where it cannot, the message says what the model leaves out, for that obligation only.
+test("a rejected narrowing of a side of + or += says that JavaScript would convert it", LIMIT, async (t) => {
+  const source = `export function abs(x: string | undefined, y: bigint | null): string {
+  let t: string = "a";
+  t += x;
+  let n: bigint = 0n;
+  if (y !== null) n = y;
+  return t + x;
+}
+`;
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["true"] }] });
+  s.options.runner = refuseNarrowing;
+  const { receipt } = await run(s.options);
+  const [target] = receipt!.targets;
+  assert.deepEqual([target!.status, target!.reasonCode], ["NOT_PROVED", "OBLIGATION_REJECTED"], JSON.stringify(target));
+  const said = target!.obligations.filter(({ kind }) => kind === "narrowing")
+    .map(({ diagnostic }) => /may be null or undefined.*does not model the conversion to "null" or "undefined".*guard it or require it/.test(diagnostic!));
+  assert.deepEqual(said.sort(), [false, true, true]);
+});
+
+// At 7d58c69 both were PROVED: the narrowing of the local stood under the tag of `z`, which `requires` sets to
+// null, so no obligation judged it. No precondition may name x or s: a trial input with a value would hide that.
+test("a clause cannot use a nullable result of a call as its base type inside such a comparison", LIMIT, async (t) => {
+  for (const [type, use] of [["bigint", "y + 1n > 0n"], ["string", "y.length > 0"]]) {
+    const source = `export function opt(x: ${type} | null): ${type} | null { return x; }
+export function abs(x: ${type} | null, z: boolean | null, n: bigint): boolean { const y = opt(x); let i = 0n; while (i < n) { i++; } return true; }
+`;
+    const loop = { startByte: source.indexOf("while"), endByte: source.indexOf(" return true") };
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [
+      { requires: ["z === null"], ensures: ["true"], invariants: [{ loop, clauses: [`(z === (${use})) === false`] }] },
+      { symbol: "opt", ensures: ["true"] },
+    ] });
+    const { output, receipt } = await run(s.options);
+    assert.equal(receipt?.targets[0]!.reasonCode, "INVALID_CONTRACT", `${type}: ${JSON.stringify(receipt?.targets[0] ?? output)}`);
+  }
+});
 
 test("a clause cannot compare a nullable result of a call inside a boolean", LIMIT, async (t) => {
   const source = `export function g(x: boolean | null): boolean | null { return x; }

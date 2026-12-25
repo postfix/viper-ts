@@ -15,6 +15,7 @@ import type { BinaryOperator, Expression, FunctionIr, ValueType, Variable } from
 import type { ReplayModules } from "../../src/evidence/container.ts";
 import type { Value } from "../../src/values.ts";
 import { DIRECT } from "../../src/confine.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
 // Each test starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: 600_000 };
@@ -267,6 +268,14 @@ async function replay({ viperNames = ["v0_x"], witness, recorded, userInputs = [
   });
 }
 const valid = loadSchema("replay");
+
+test("replay returns the container start, also of a container that did not run", LIMIT, async () => {
+  const start = { program: "<container program>", arguments: ["run"], environment: {} };
+  const { run } = container();
+  const ran = await replay({ run: async (request) => ({ ...await run(request), start }) });
+  const failed = await replay({ run: async (request) => ({ ...await run(request), start, started: false, engineFailed: true }) });
+  assert.deepEqual([ran.start, failed.start, failed.record], [start, start, undefined]);
+});
 const values = (request: ReplayRequest) => scalars(request).map((input) => BigInt((input[0] as { value: string }).value));
 
 test("the inputs run in order, once each, and only those that satisfy the preconditions", LIMIT, async () => {
@@ -819,8 +828,9 @@ test("records through the harness: one shared object breaks a false clause, and 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const run = (request: ReplayRequest): Promise<ReplayResult> => {
     writeWorkFolder(dir, request.module);
-    const stdout = execFileSync(process.execPath, [join(dir, "harness.mjs")], {
-      input: JSON.stringify({ schemaVersion: 1, export: request.export, inputs: request.inputs }), encoding: "utf8", timeout: 60_000,
+    // No round of the harness ends with the clock, so the lines come in the order of the inputs.
+    const stdout = execFileSync(process.execPath, ["--import", CLOCK, join(dir, "harness.mjs")], {
+      input: JSON.stringify({ schemaVersion: 1, export: request.export, inputs: request.inputs }), encoding: "utf8", timeout: HANG_MS,
     });
     const outcomes = stdout.trimEnd().split("\n").map((line) => {
       const { index: _, ...outcome } = JSON.parse(line);
@@ -1087,19 +1097,23 @@ test("the inputs are chosen also when no container runs", LIMIT, async () => {
   }
 });
 
+// Ends a round of the harness when the target asks for more time than the round gives, not by a clock.
+const CLOCK = new URL("fixtures/replay/clock.mjs", import.meta.url).href;
+
 // The harness in plain Node, on a work folder as the container gets it. A run that has an input without an end
 // is killed, as the container is.
-async function harness(module: string, inputs: unknown[], { modules, killAfter = 120_000 }: { modules?: ReplayModules; killAfter?: number } = {}) {
+async function harness(module: string, inputs: unknown[], { modules }: { modules?: ReplayModules } = {}) {
   const folder = mkdtempSync(join(tmpdir(), "viper-ts-harness-"));
   try {
     writeWorkFolder(folder, Buffer.from(module), modules);
-    const child = spawn(process.execPath, [join(folder, "harness.mjs")], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--import", CLOCK, join(folder, "harness.mjs")],
+      { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, CLOCK_DIR: folder } });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (data) => { stdout += data; });
     child.stderr.on("data", (data) => { stderr += data; });
     child.stdin.end(JSON.stringify({ schemaVersion: 1, export: "f", inputs }));
-    const timer = setTimeout(() => child.kill("SIGKILL"), killAfter);
+    const timer = setTimeout(() => child.kill("SIGKILL"), HANG_MS);
     const code = await new Promise<number | null>((done) => child.once("close", done));
     clearTimeout(timer);
     return { code, stderr, lines: stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line)) };
@@ -1108,12 +1122,23 @@ async function harness(module: string, inputs: unknown[], { modules, killAfter =
   }
 }
 const line = (index: number, value: bigint) => ({ index, returned: big(value) });
-// Stands for a target: a negative input never ends, another one needs that many milliseconds.
-const WAITS = "export function f(n) { const end = Date.now() + Number(n); while (n < 0n || Date.now() < end); return n; }\n";
+// Stands for a target: a negative input never ends, another one needs that many milliseconds of the clock of
+// fixtures/replay/clock.mjs.
+const WAITS = `export function f(n) {
+  const fs = process.getBuiltinModule("node:fs");
+  const [needs, go] = [process.env.CLOCK_DIR + "/needs", process.env.CLOCK_DIR + "/go"];
+  // By another name first, so that no half of the number is read.
+  fs.writeFileSync(needs + ".part", String(n));
+  fs.renameSync(needs + ".part", needs);
+  const cell = new Int32Array(new SharedArrayBuffer(4));
+  while (n < 0n || !fs.existsSync(go)) Atomics.wait(cell, 0, 0, 5);
+  fs.unlinkSync(go);
+  return n;
+}\n`;
 
 test("a stopped input runs again with more time, and an endless one takes nothing from those that end", LIMIT, async () => {
   const inputs = [[big(0n)], [big(500n)], [big(2000n)], [big(5000n)], [big(-1n)], [big(1n)]];
-  const { code, lines } = await harness(WAITS, inputs, { killAfter: 40_000 });
+  const { code, lines } = await harness(WAITS, inputs);
   // The last round has all the time that is left, so the endless input ends with the process.
   assert.equal(code, null);
   // In the order in which they end: one round after the other.

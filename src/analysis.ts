@@ -641,6 +641,24 @@ export function divisionsOf({ requires, ensures, body }: Pick<FunctionIr, "requi
   return [...[...requires, ...ensures].flatMap(({ id, expression }) => dividing(expression, id)), ...body.flatMap(divisionsOfStatement)];
 }
 
+// Where a side of a concatenation is used as a string although its type allows `null` or `undefined`, also as a
+// side of `? :` there. JavaScript would convert those to text, which the model does not do.
+export function convertedOf({ requires, ensures, body }: Pick<FunctionIr, "requires" | "ensures" | "body">): SourcePosition[] {
+  const found: SourcePosition[] = [];
+  const side = (e: Expression): void => {
+    if (e.kind === "narrow") found.push(e.span);
+    else if (e.kind === "conditional") [e.whenTrue, e.whenFalse].forEach(side);
+  };
+  const visit = (node: unknown): void => {
+    if (typeof node !== "object" || node === null) return;
+    const e = node as Expression;
+    if (e.kind === "binary" && e.operator === "+" && e.type === "string") [e.left, e.right].forEach(side);
+    Object.values(node).forEach(visit);
+  };
+  visit([requires, ensures, body]);
+  return found;
+}
+
 // A target that has passed every check of its source and its contract.
 interface Checked {
   found: ProjectTarget;
@@ -921,6 +939,7 @@ async function proveTarget(
     // For every target: an assignment that is left out shows in no error and no obligation.
     text: textProblem(program.text, ir),
     divisions: divisionsOf(ir),
+    converted: convertedOf(ir),
     postconditions: contract.ensures.map(({ id }) => id),
     effects: claimEffects,
     rules: used,
@@ -970,15 +989,10 @@ async function proveTarget(
       analysisLimitMs: project.analysisLeftMs(),
       compiler,
       start,
-      ...("run" in available ? {
-        run: async (request: ReplayRequest) => {
-          const ran = await available.run(request);
-          if (ran.start) invocations.add("container", ran.start);
-          return ran;
-        },
-      } : BROKEN.has(available.reason) && { broken: true }),
+      ...("run" in available ? { run: available.run } : BROKEN.has(available.reason) && { broken: true }),
     });
     replay = report.replay;
+    if (report.start) invocations.add("container", report.start);
     if (report.record) save("replay.json", recordBytes(report.record));
     if (report.problem !== undefined) {
       const why = "reason" in available ? ` (${[available.reason, available.detail].filter(Boolean).join(": ")})` : "";

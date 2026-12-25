@@ -16,6 +16,7 @@ import { stripNodes } from "../../src/silver/map.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 import { launcher } from "./launcher.ts";
+import { withStart } from "./helpers/started.ts";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -81,11 +82,11 @@ function standIn({ main = () => undefined, precondition }: Answers) {
 
 const IDENTITY = { image: `docker.io/library/node@sha256:${"0".repeat(64)}`, moduleSha256: "0".repeat(64), harnessSha256: "0".repeat(64), files: [] };
 // Stands for the container: each input gets the outcome that `of` gives.
-const replayOf = (of: (input: never) => object): VerifyOptions["replay"] => ({ broken: _, ...wanted }) => replayTarget({
+const replayOf = (of: (input: never) => object): VerifyOptions["replay"] => withStart(({ broken: _, ...wanted }) => replayTarget({
   ...wanted,
   run: async ({ inputs }: ReplayRequest) =>
     ({ identity: IDENTITY, started: true, failure: null, outcomes: (inputs as never[]).map(of) }) as unknown as ReplayResult,
-});
+}));
 const returns = (value: string) => replayOf(() => ({ returned: { type: "bigint", value } }));
 
 interface Case {

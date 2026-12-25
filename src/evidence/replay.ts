@@ -2,6 +2,7 @@
 // contract (design "Replay eligibility" and "Replay").
 import { isDeepStrictEqual } from "node:util";
 import { baseOf, type Nullish } from "../values.ts";
+import type { Start } from "./invocations.ts";
 import { setImmediate } from "node:timers/promises";
 import { API } from "typescript/async";
 import {
@@ -261,6 +262,8 @@ type ExecutionIdentity = NonNullable<Replay["executionIdentity"]>;
 
 export interface ReplayReport {
   replay: Replay;
+  // The container start, for invocations.json, whether or not the container ran. A record needs it.
+  start?: Start;
   // The inputs that replay chose, also when nothing ran them, and what each did: null where nothing usable
   // came back.
   inputs: Input[];
@@ -453,9 +456,10 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   }
   eligible ??= await eligibility(options.target, { ...options, modules: undefined });
   if ("reason" in eligible) return notEligible(eligible.reason);
+  let start: Start | undefined;
   const noted = (report: ReplayReport): ReplayReport => {
     const problem = [report.problem, ...notes].filter(Boolean).join(". ");
-    return problem ? { ...report, problem } : report;
+    return { ...report, ...(start && { start }), ...(problem && { problem }) };
   };
   // Inputs that were not checked can hold a violation, so replay has then not finished.
   if (inputs.length === 0) return noted({ replay: { status: unchecked ? "failed" : "no_violation_found" }, inputs, outcomes });
@@ -467,6 +471,7 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
     const added = eligible.addedExport === undefined ? "" : `\nexport { ${eligible.addedExport} };\n`;
     const module = Buffer.from(`${options.target.javascript!}${added}`);
     ran = await run({ folder, module, export: eligible.exportName, inputs: inputs.map(toFile), ...(modules && { modules }) });
+    start = ran.start;
   } catch (error) {
     // The container program is the only one that replay starts.
     const started = (error as NodeJS.ErrnoException).syscall?.startsWith("spawn");
