@@ -29,7 +29,7 @@ The reviews that `doc/viper-ts-m4-design.md` asks for under "The conditions of a
 
 ## Walk-through of the installation guide
 
-A person followed `doc/toolchain.md`, `README.md` and `doc/support.md` and reported these errors. All are corrected.
+At commit 086c693 an agent that wrote neither the code nor the guide followed `doc/toolchain.md`, `README.md` and `doc/support.md` with an empty home folder, on the computer that built Viper-TS. It built the tools and the runner JAR as the guide says, got the pinned hash, and ran the example with Podman, with and without a network. It had 12 findings, and all are fixed. The table groups the main ones.
 
 | Finding | What was done |
 |---|---|
@@ -43,6 +43,8 @@ A person followed `doc/toolchain.md`, `README.md` and `doc/support.md` and repor
 
 CI now also runs the example of `doc/support.md` from the package of `npm pack`, without network, with Podman and with Docker (`.github/offline-example.sh`). `tests/unit/docs.test.ts` holds the other places that show the same text to it.
 
+The corrected guide was not followed again from the start: only this CI step and single commands ran after the corrections. Without a network, Docker ran only in CI.
+
 ## Security review
 
 The review checked the sandbox, the worker, the table of modules, the names of callees and the checks of the receipt against section 9 of the spec. It had three findings of medium and three of low severity. All six are fixed, in 98f9730, 6b5f96e and 8276b53.
@@ -51,3 +53,6 @@ The review checked the sandbox, the worker, the table of modules, the names of c
 
 *   `while (true)` proves `ensures` `false`, because the claim holds only for a run that ends. The receipt lists the loop under the assumption `loops-may-not-end`.
 *   A function with three records of three or four fields can be slow to prove, and then ends `INCONCLUSIVE`.
+*   A loop that passes new objects through 8 variables runs out of time.
+*   A loop that swaps objects, in a function with a record parameter whose fields `effects` does not list, ends `NOT_PROVED`. This is fixed on the next branch, not in M4.
+*   `i++` and `+=` are refused. They are built on the next branch, not in M4.

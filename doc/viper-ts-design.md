@@ -13,7 +13,7 @@ Viper-TS is a command-line tool that tries to prove that a TypeScript function m
 
 A run writes a JSON receipt, unless its command line is wrong, it is interrupted or it cannot write the bundle. The receipt states what was proved, for which inputs, under which assumptions and with which tool versions. If the tool cannot support a language construct or finish a proof, the receipt says so and the run does not count as a proof.
 
-The tool runs offline and on its own. It needs no hosted service and no LLM. M0, M1, M2 and M3 are implemented: `check-env`, `verify` and `reproduce`, for functions on `boolean`, `bigint` and `number` values and on records of them. Later milestones are not. There is no release and no published runner JAR.
+The tool runs offline and on its own. It needs no hosted service and no LLM. M0 to M4 are implemented: `check-env`, `verify` and `reproduce`, for functions on `boolean`, `bigint` and `number` values and on records of them, with loops that have written invariants and calls between verified functions. M5 and M6 are not. There is no release and no published runner JAR.
 
 ## The Problem
 
@@ -38,7 +38,7 @@ The main risk is in the translator. If it represents JavaScript incorrectly, the
 3.  **Follow JavaScript behavior.** Success: every enabled translation rule names its ECMAScript rule and passes comparison tests against Node, including `NaN`, negative zero, rounding, evaluation order and shared objects.
 4.  **Separate a real bug from an incomplete proof.** Success: `VIOLATION` appears only after the original function was run on a concrete input and broke the contract. A failed proof without such a run is `NOT_PROVED` or `INCONCLUSIVE`.
 5.  **Make results repeatable.** Success: `viper-ts reproduce` regenerates the Viper program from a saved bundle, runs Silicon again and reaches the same decisions, with the same source, contract and tool versions.
-6.  **Ship a first release with a stated scope.** The first release (v1) covers milestones M1–M4: booleans and `bigint`, `number`, records with fixed fields, and loops with calls between verified functions. Success: at least 80 source-based corpus cases, with the category minimums in §11, and all v1 release conditions in §12.
+6.  **Ship a first release with a stated scope.** The first release (v1) covers milestones M1–M4: booleans and `bigint`, `number`, records with fixed fields, and loops with calls between verified functions. Success: at least 80 source-based corpus cases, with the category minimums in §11, and all v1 release conditions in §12. `doc/m4-report.md` has the evidence that M4 gives for these conditions, and says which are not fully shown. The tag and the publishing are a separate decision.
 7.  **Use one TypeScript compiler.** One exact, qualified TypeScript 7.1 release does both the analysis and the JavaScript output. Syntax, types, symbols and module resolution all come from its native API. Success: the tool contains no TypeScript 6 fallback and no TypeScript parser of its own, and a project with any other compiler version gets status `UNSUPPORTED` with reason code `UNSUPPORTED_COMPILER_VERSION`. The tool never silently replaces the project's compiler with its own.
 8.  **Reuse small parts of Gobra where they fit.** The adapted parts are the Silicon runner and the signed integer helper. The [audit](gobra-audit.md) rejects Gobra's error dispatch. Success: each adapted part names its source commit, carries the required license notice and passes Viper-TS's own tests.
 
