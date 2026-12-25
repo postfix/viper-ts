@@ -2234,8 +2234,11 @@ test("a target that uses Math, and its caller, list intrinsic.math and have the 
   assert.deepEqual(targets.map(({ status }) => status), targets.map(() => "PROVED"), JSON.stringify(output));
   const assumed = targets.map(({ claim }) => claim!.assumptions.filter(({ id }) => id === "intrinsic.math").length);
   assert.deepEqual(assumed, [1, 1, 1, 0]);
-  assert.match(targets[0]!.claim!.assumptions.find(({ id }) => id === "intrinsic.math")!.text,
-    /^`Math` and the functions that the target takes from it are those of ECMAScript .* were not\.$/);
+  assert.equal(targets[0]!.claim!.assumptions.find(({ id }) => id === "intrinsic.math")!.text,
+    "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. "
+    + "The TypeScript source files that the compiler loads for the project, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. "
+    + "Not searched: JavaScript files, packages, files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, "
+    + "the `this` that the platform gives a function, and the program that loads the project.");
   assert.deepEqual(targets.map(({ claim }) => /semantics\/math\.vpr/.test(claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text)),
     [true, true, true, false]);
   assert.deepEqual(targets.map(({ claim }) => claim!.profile), ["m5", "m4", "m5", "m3"]);

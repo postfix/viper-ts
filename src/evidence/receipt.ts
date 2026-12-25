@@ -299,7 +299,7 @@ function parameterAssumptions(
 // What the closure of a target, the target with the functions that it calls, adds to its assumptions
 // (M4 design "Assumptions"). `loops` names each loop by file and line, and `more` counts those not named.
 // Design "A changed Math": what the search of the project leaves open.
-const INTRINSIC_MATH = "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript source files of the project were searched for such changes. JavaScript files, packages, `eval` and the program that loads the project were not.";
+const INTRINSIC_MATH = "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript source files that the compiler loads for the project, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: JavaScript files, packages, files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, the `this` that the platform gives a function, and the program that loads the project.";
 // Added to trusted-tools for such a target.
 const TRUSTED_MATH = "The same holds for the meaning of semantics/math.vpr";
 

@@ -523,6 +523,20 @@ Everything else converts: arithmetic on a length, a length that you store, pass 
 
 So write a bound or an order of lengths with `.length` itself in the clause (`s.length <= 9007199254740991`), not with the converted result.
 
+### `Math`
+
+This holds when `scalar.math` is open; it is closed in this version, where every use of `Math` is refused.
+
+`Math.abs`, `max`, `min`, `floor`, `ceil`, `trunc`, `sign`, `round` and `sqrt` take `number` values, and `Math.PI`, `E`, `LN2`, `LN10`, `LOG2E`, `LOG10E`, `SQRT2` and `SQRT1_2` are numbers, in bodies, clauses and invariants. A claim about the value of `Math.sqrt` of an unknown number may not end, and then the whole target has no proof result.
+
+The receipt of a target that uses `Math`, itself or through a call, has the assumption `intrinsic.math`: "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript source files that the compiler loads for the project, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: JavaScript files, packages, files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, the `this` that the platform gives a function, and the program that loads the project."
+
+The search refuses the target with `Math may be changed at <file>:<line>` at any use that it does not understand, also when nothing is changed there:
+
+- **`Math`** may only be read or called as `Math.<name>`. `const m = Math`, `const { abs } = Math` and `Math[name]` are refused.
+- **The global object** (`globalThis`, `window`, `self`, `global`, `frames`, `top`, `parent`, `defaultView`, and every value of type `Window` or `typeof globalThis`) may be tested with `typeof` or compared with `undefined` or `null`, and a fixed name other than `Math` and those above may be read, called, written, deleted or tested with `in` through it. It is refused as a value of its own (`isWorker(self)`, `const w = window`), with a computed name and in a destructuring.
+- **The names** above are refused also as properties of other objects and as keys of a destructuring, unless the project declares them: `rect.top` of a `DOMRect` and `const { top } = padding` can refuse a target.
+
 ## Before you share a bundle
 
 **A bundle contains your source code.** Look through it before you send it to anyone. To pass on results without the source, send the file that `report` writes instead. A bundle reveals:

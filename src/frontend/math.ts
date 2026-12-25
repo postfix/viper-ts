@@ -1,7 +1,8 @@
 // `Math` (doc/viper-ts-m5-rest-design.md, "Math"): the accepted functions and constants, which `Math` the name
 // means, and the search of the project for code that changes it.
 import {
-  SyntaxKind, type BinaryExpression, type BindingElement, type ComputedPropertyName, type Identifier, type Node,
+  SyntaxKind, type BinaryExpression, type BindingElement, type ComputedPropertyName, type ElementAccessExpression,
+  type Identifier, type Node,
   type PropertyAccessExpression, type PropertyAssignment, type ShorthandPropertyAssignment, type SourceFile,
 } from 'typescript/ast';
 import { isTypeParameter, isTypeReference, SymbolFlags, type Checker, type Symbol, type Type } from 'typescript/async';
@@ -167,6 +168,63 @@ const VALUES = new Set([
   SyntaxKind.TaggedTemplateExpression,
 ]);
 
+const wraps = (kind: SyntaxKind) => kind === SyntaxKind.ParenthesizedExpression || kind === SyntaxKind.AsExpression
+  || kind === SyntaxKind.SatisfiesExpression || kind === SyntaxKind.TypeAssertionExpression || kind === SyntaxKind.NonNullExpression;
+
+// The outermost of the parentheses and casts around `node`, which write no JavaScript of their own.
+function unwrapped(node: Node): Node {
+  while (wraps(node.parent.kind)) node = node.parent;
+  return node;
+}
+
+// Whether a property of this name of the global object leads neither to `Math` nor to the global object.
+const harmless = (name: string) => name !== 'Math' && !GLOBAL_OBJECTS.has(name) && !OF_OBJECT.has(name);
+
+const isFixed = (node: Node) => (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral
+  || node.kind === SyntaxKind.NumericLiteral) && harmless((node as unknown as { text: string }).text);
+
+/**
+ * Whether the global object `value` stays inside the expression: `typeof`, a comparison with `undefined` or `null`,
+ * or a fixed harmless name read, called, written, deleted or tested with `in` through it.
+ */
+function staysInside(value: Node): boolean {
+  const node = unwrapped(value);
+  const { parent } = node;
+  switch (parent.kind) {
+    case SyntaxKind.TypeOfExpression:
+      return true;
+    case SyntaxKind.PropertyAccessExpression: {
+      const { expression, name } = parent as PropertyAccessExpression;
+      return expression === node && harmless((name as Identifier).text);
+    }
+    case SyntaxKind.ElementAccessExpression: {
+      const { expression, argumentExpression } = parent as ElementAccessExpression;
+      return expression === node && isFixed(argumentExpression);
+    }
+    case SyntaxKind.BinaryExpression: {
+      const { left, right, operatorToken: { kind } } = parent as BinaryExpression;
+      if (kind === SyntaxKind.InKeyword) return right === node && isFixed(left);
+      if (kind !== SyntaxKind.EqualsEqualsEqualsToken && kind !== SyntaxKind.ExclamationEqualsEqualsToken
+        && kind !== SyntaxKind.EqualsEqualsToken && kind !== SyntaxKind.ExclamationEqualsToken) return false;
+      const other = left === node ? right : left;
+      return other.kind === SyntaxKind.NullKeyword || other.kind === SyntaxKind.Identifier && (other as Identifier).text === 'undefined';
+    }
+    default:
+      return false;
+  }
+}
+
+// Whether the string is the key by which a property is read or written: of an element access or of a pattern.
+function isKey(string: Node): boolean {
+  const node = unwrapped(string);
+  const { parent } = node;
+  if (parent.kind === SyntaxKind.ElementAccessExpression) return (parent as ElementAccessExpression).argumentExpression === node;
+  const key = parent.kind === SyntaxKind.ComputedPropertyName ? parent : node;
+  const element = key.parent as unknown as { kind: SyntaxKind; propertyName?: Node; name?: Node; parent: Node };
+  if (element.kind === SyntaxKind.BindingElement) return element.propertyName === key;
+  return element.kind === SyntaxKind.PropertyAssignment && element.name === key && written(element.parent);
+}
+
 // Whether `node`, of one of these kinds, is a value: not a name of a declaration or of a property.
 function isValue(node: Node): boolean {
   if (!VALUES.has(node.kind)) return false;
@@ -222,6 +280,12 @@ export interface Search {
  */
 export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared }: Search, file: SourceFile): Promise<Node | undefined> {
   const nodes = nodesOf(file, () => true, writesNothing);
+  // A decorator is read also on a declaration that the compiler does not write.
+  for (const skipped of nodesOf(file, writesNothing)) {
+    for (const decorator of nodesOf(skipped, (node) => node.kind === SyntaxKind.Decorator)) {
+      nodes.push(...nodesOf(decorator, () => true, writesNothing));
+    }
+  }
   const script = !file.statements.some((statement) => statement.kind === SyntaxKind.ImportDeclaration
     || statement.kind === SyntaxKind.ExportDeclaration || statement.kind === SyntaxKind.ExportAssignment
     || modifiersOf(statement).some(({ kind }) => kind === SyntaxKind.ExportKeyword));
@@ -268,19 +332,10 @@ export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared 
       && (node.parent as PropertyAssignment).name === node && written(parent));
   };
 
-  // Allowed for the global object: a direct read of a named property that is not the object again, `Math`, or a
-  // method of Object, which can return the object.
-  const readsAnother = async (value: Node) => {
-    const access = directRead(value);
-    if (!access) return false;
-    const { text } = access.name as Identifier;
-    return text !== 'Math' && !OF_OBJECT.has(text) && !GLOBAL_OBJECTS.has(text) && !await holdsGlobal(access);
-  };
-
   for (const node of nodes) {
     // A value that has the type of the global object, whatever its name is.
-    if (isValue(node) && await holdsGlobal(node) && !await readsAnother(node)) return node;
-    if (node.kind === SyntaxKind.ThisKeyword && script && topThis(node) && !await readsAnother(node)) return node;
+    if (isValue(node) && await holdsGlobal(node) && !staysInside(node)) return node;
+    if (node.kind === SyntaxKind.ThisKeyword && script && topThis(node) && !staysInside(node)) return node;
     const { parent } = node;
     // A computed key of a pattern reads a property that nothing tells.
     if (node.kind === SyntaxKind.ComputedPropertyName && (parent.parent.kind === SyntaxKind.ObjectBindingPattern
@@ -288,12 +343,11 @@ export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared 
       const { kind } = (node as ComputedPropertyName).expression;
       if (kind !== SyntaxKind.StringLiteral && kind !== SyntaxKind.NumericLiteral) return node;
     }
-    if (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral
-      || node.kind === SyntaxKind.TemplateHead || node.kind === SyntaxKind.TemplateMiddle || node.kind === SyntaxKind.TemplateTail) {
-      // A module name is not a key.
-      if ((node as unknown as { text: string }).text !== 'Math' || parent.kind === SyntaxKind.ImportDeclaration
-        || parent.kind === SyntaxKind.ExportDeclaration) continue;
-      if (node.kind !== SyntaxKind.StringLiteral || !await own(await checker.getSymbolAtLocation(node))) return node;
+    // The string is refused only as the key of an access on something that is not known to declare it.
+    if (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral) {
+      // A pattern declares its own key, so only the symbol of an element access says what is read.
+      if ((node as unknown as { text: string }).text === 'Math' && isKey(node) && (unwrapped(node).parent.kind
+        !== SyntaxKind.ElementAccessExpression || !await own(await checker.getSymbolAtLocation(node)))) return node;
       continue;
     }
     if (node.kind !== SyntaxKind.Identifier) continue;
@@ -315,7 +369,7 @@ export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared 
     if (await isOwn(node) && !binding) continue;
     // The name stands for the object itself, or names the property that the access before it reads.
     const value = parent.kind === SyntaxKind.PropertyAccessExpression && (parent as PropertyAccessExpression).name === node ? parent : node;
-    if (parent.kind === SyntaxKind.ShorthandPropertyAssignment || !await readsAnother(value)) return node;
+    if (parent.kind === SyntaxKind.ShorthandPropertyAssignment || !staysInside(value)) return node;
   }
   return;
 }

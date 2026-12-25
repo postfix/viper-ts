@@ -113,12 +113,10 @@ const CHANGES: Record<string, string> = {
   'a property of an unknown value': 'declare const x: any; x.Math.abs = 1;',
   'a binding key': 'declare const o: any; const { Math: M } = o; export { M };',
   'a string': 'declare const g: any; g["Math"].abs = 1;',
-  'the global object with a cast': '(globalThis as any).x = 1;',
   'the global object as a value': 'export const g = globalThis;',
   'a binding from the global object': 'const { Math: M } = globalThis; export { M };',
   'a read through Reflect': 'export const m = Reflect.get(globalThis, "Ma" + "th");',
   'Math from the global object': 'export const m = globalThis.Math;',
-  'a write of a global': 'declare global { var total: number } globalThis.total = 1; export {};',
   'a method of Object on the global object': 'export const has = globalThis.hasOwnProperty("x");',
   'this in a script': 'const g = this;',
   // Programs of the review of 079b391: each type-checks and changes what Math.abs does in Node.
@@ -142,6 +140,20 @@ const CHANGES: Record<string, string> = {
   'a computed key of a pattern': 'declare const e: UIEvent; declare const k: "Ma"; const { view: { [`${k}th` as "Math"]: m } } = e as UIEvent & { view: typeof globalThis }; export { m };',
   'a call of a member of Math that changes it': 'Math.valueOf();',
   'a name of the global object read from a value of unknown type': 'export function f(self: any) { return self.top; }',
+  // What stays refused beside the allowed uses of the global object.
+  'the global object as an argument': 'declare function use(o: object): void; use(window);',
+  'the global object in a variable': 'export const w = window;',
+  'a computed name of the global object': 'declare const k: "x"; export const v = (window as any)[k];',
+  'Math through a fixed name of the global object': '(window as any)["Math"].abs = () => -1;',
+  'a name of the global object through it': 'export const s = (window as any).self;',
+  'a method of Object through a cast': 'export const w = (window as any).valueOf();',
+  'the global object bound by a pattern': 'const { document: d } = window; export { d };',
+  'a test with a computed name': 'declare const k: string; export const has = k in globalThis;',
+  'a comparison of the global object with a value': 'export const same = (x: unknown) => x === window;',
+  'the string Math as a key of a pattern': 'declare const o: any; const { "Math": m } = o; export { m };',
+  'the string Math as a key of an assignment pattern': 'declare const o: any; let m: unknown; ({ "Math": m } = o); export { m };',
+  'the string Math as a cast key': 'declare const g: any; g[("Math" as const)].abs = 1;',
+  'a decorator of a declared class': 'declare const d: (m: unknown) => ClassDecorator; @d(Math) declare class C {} export { C };',
 };
 
 const UNCHANGED: Record<string, string> = {
@@ -154,6 +166,12 @@ const UNCHANGED: Record<string, string> = {
   'a property of a known type': 'const o = { Math: 1 }; export const a = o.Math;',
   'other names': 'export function f(parent: { window: number }, self: { top: number }) { return parent.window + self.top; }',
   'a declaration': 'declare const unused: { m: typeof Math }; export {};',
+  'typeof of the global object': 'export const b = typeof window !== "undefined" && typeof globalThis === "object";',
+  'a fixed name written, deleted or tested through the global object':
+    'declare global { var total: number } globalThis.total = globalThis.total || 1; self.onmessage = () => {}; export const has = "crypto" in globalThis; delete (globalThis as any).x;',
+  'a fixed name called or read through a cast': 'window.setTimeout(() => {}, 1); (window as any).app.start(); export const c = globalThis?.crypto, f = (globalThis as any)["flag"], d = (<any>window)!.__DEV__;',
+  'a comparison of the global object with undefined or null': 'export const a = window !== undefined, b = null !== self;',
+  'the string Math that is no key': 'export enum S { M = "Math" } export type T = "Math" | "Art"; export const f = (s: string) => { switch (s) { case "Math": return s === "Math"; } return false; }; export const k = { "Math": 1 }; export const l = [k["Math"], "Math"];',
 };
 
 const SEARCHED = { 'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, target: 'es2022', module: 'nodenext', outDir: 'out', rootDir: 'src', types: [], lib: ['es2022', 'dom'], experimentalDecorators: true }, include: ['src'] }) };
@@ -207,4 +225,12 @@ test('a clause computes the functions of Math as Node does', () => {
       }
     }
   }
+});
+
+test('a name that another file declares without JavaScript is not the global object elsewhere', LIMIT, async (t) => {
+  const other = 'export {}; declare const parent: any; export const p = 1;';
+  const opened = await project(t, 'export function f(x: number): number { return Math.abs(x); }', { ...SEARCHED, 'src/other.ts': other,
+    'src/third.ts': 'export function h(parent: string[]) { const frames = parent; return frames; }' });
+  const target = await opened.target('src/main.ts', 'f');
+  assert.equal(await opened.analyze(() => target.mathChange()), undefined);
 });
