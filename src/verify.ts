@@ -10,8 +10,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { runDecision, statusOf } from "./decision.ts";
-import { BundleError, MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_KEY_NAMES, MAX_TOTAL_BYTES, writeBundle } from "./evidence/bundle.ts";
-import { fitBundle } from "./evidence/fit.ts";
+import {
+  BundleError, isAdded, MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_KEY_NAMES, MAX_TOTAL_BYTES, writeBundle,
+} from "./evidence/bundle.ts";
+import { fitBundle, olderObligations } from "./evidence/fit.ts";
 import { decideConfinement } from "./confine.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import type { Input } from "./evidence/input.ts";
@@ -340,14 +342,22 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
   }
   // receipt.json, links.json and the saved source are files of the bundle too.
   const { source } = record ?? {};
-  const listed = [...files.keys(), ...(source?.files.map(({ path }) => path) ?? [])];
-  const others = Buffer.byteLength(JSON.stringify({ diagnostics, inputs: record?.inputs, targets: targets.map((one) => explainTarget(one)) }, null, 2)) +
+  const listed = [...files.keys(), ...(source?.files.map(({ path }) => path) ?? [])].filter((path) => !isAdded(path));
+  const written = (judged: TargetResult[]) =>
+    Buffer.byteLength(JSON.stringify({ diagnostics, inputs: record?.inputs, targets: judged.map((one) => explainTarget(one)) }, null, 2));
+  // What version 3 adds to the receipt counts in the room of its own that fitBundle gives.
+  const older = written(targets.map(({ claim, obligations, ...one }) => ({
+    ...one, ...(claim && { claim: { ...claim, permissionPolicy: undefined } }), obligations: olderObligations(obligations),
+  })));
+  const added = written(targets) - older;
+  const others = older +
     listed.reduce((sum, path) => sum + Buffer.byteLength(path) + 200, 0) +
     (source ? Buffer.byteLength(JSON.stringify({ ...source, files: undefined }, null, 2)) : 0) +
     (source?.files.reduce((sum, { bytes }) => sum + bytes.length, 0) ?? 0) + 16 * 1024;
   // The values of receipt.json have their own limit, which analyse() keeps: here they count in the total.
   fitBundle(files, targets, {
     bytes: (options.maxBundleBytes ?? MAX_TOTAL_BYTES) - others,
+    added,
     marks: MAX_CONTENT_MARKS,
     fileMarks: MAX_FILE_MARKS,
     // Of which receipt.json, whose names are fewer than this, has its own.
