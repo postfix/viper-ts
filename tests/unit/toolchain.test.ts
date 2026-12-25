@@ -345,7 +345,7 @@ test("checkEnv reports ready with exit code 0 and probes replay with the engine 
     exitCode: 0,
     report: {
       ready: true,
-      profile: "m3",
+      profile: "m4",
       confinement: { mode: "confined", compiler: "unconfined", engine: "podman", version: "5.4.2", imageDigest: s.lock.replayImage.split("@")[1] },
       toolTrust: "pinned_hash",
       capabilities: [...openCapabilities()].sort(),

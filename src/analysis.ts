@@ -2,30 +2,37 @@
 // `typescript` package, so verify.ts loads it only after the tools have passed their check.
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
+import { SyntaxKind, type CallExpression, type Node, type ParenthesizedExpression } from "typescript/ast";
 import { runRunner } from "./backend/runner.ts";
 import {
-  decide, readMainProof, statusOf, type Decision, type Division, type Needed, type ProgramRun, type UnjudgedObligation,
+  decide, readMainProof, statusOf, type Decision, type Division, type Facts, type LoweredLoop, type Needed, type ProgramRun,
+  type UnjudgedObligation,
 } from "./decision.ts";
 import {
-  assumptionsOf, explainObligation, explainTarget, obligationsFile, searchNote,
-  type Claim, type Diagnostic, type ReasonCode, type Replay, type SourcePosition, type TargetResult,
+  assumptionsOf, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
+  type Claim, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
+  type Status, type TargetResult,
 } from "./evidence/receipt.ts";
 import { MAX_BUNDLE_MARKS, MAX_FILE_MARKS, MAX_RECEIPT_MARKS, MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
-import { replayTarget } from "./evidence/replay.ts";
-import type { Input } from "./evidence/input.ts";
-import { checkWitnesses, findInput, readWitnesses } from "./evidence/witness.ts";
+import { replayTarget, type ReplayReport } from "./evidence/replay.ts";
+import { canonicalInput, type Input } from "./evidence/input.ts";
+import { traceTarget, type TraceReport } from "./evidence/trace.ts";
+import { checkWitnesses, findInput, readWitnesses, satisfiesInTurns } from "./evidence/witness.ts";
+import { OutOfWork } from "./evaluate.ts";
+import { callsOf, runOrder, type CalleeName } from "./frontend/calls.ts";
 import { capabilitiesOf, capabilityOf, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
 import { checkClauses, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
 import { checkEffects } from "./frontend/effects.ts";
-import { checkFunction, type FunctionCheck } from "./frontend/subset.ts";
+import { checkFunction, type CalleeEntry, type CalleeSignature, type FunctionCheck, type LoopCheck } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
 import { structureOf } from "./json.ts";
 import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
-import { lowerFunction, rules as enabledRules } from "./lower/lower.ts";
+import { lowerFunction, rules as enabledRules, type Callee } from "./lower/lower.ts";
 import { emitPrecondition, emitProgram, modelParameters, ProgramLimitError, type Program } from "./silver/emit.ts";
+import { textProblem } from "./silver/text.ts";
 import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
 import { bareTarget, homeOf, projectRootOf, receiptDiagnostics, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
@@ -34,7 +41,7 @@ const MAX_INPUT_BYTES = 1 << 20;
 // M3 design "Limits of one target". The programs of all targets are kept in memory until the bundle is written.
 const MAX_RUN_PROGRAM_BYTES = 256 * 1024 * 1024;
 // What the targets have in receipt.json together, without the long values of their results. Design "What a run
-// writes and keeps" has the sum: receipt.json may have 160 MiB.
+// writes and keeps" has the sum: receipt.json may have 185 MiB.
 const MAX_RUN_RECEIPT_BYTES = 80 * 1024 * 1024;
 const MAX_TARGET_RECEIPT_BYTES = 16 * 1024 * 1024;
 // The values that the targets have in receipt.json together. The rest of MAX_RECEIPT_MARKS is for what the run has
@@ -70,8 +77,11 @@ const OTHER_BYTES = 64 * 1024;
 
 // An upper bound of what the proofs of a target can add to the receipt: the members that ran, two witnesses,
 // and the final heap, accesses and returned value of a replay. The claim gives the shape of all of them.
-// `long` is what bigint values can add: at most 512 KiB for a target.
-function resultBytes(domain: Claim["inputDomain"], returned: string, members: readonly string[]): { short: number; long: number; marks: number } {
+// `long` is what bigint values can add: at most 512 KiB for a target, and 768 KiB for one with a loop or a call.
+// `traced` has, for such a target, the types and names of everything that the state of a trace can list.
+function resultBytes(
+  domain: Claim["inputDomain"], returned: string, members: readonly string[], traced?: readonly { name: string; type: string }[],
+): { short: number; long: number; marks: number } {
   let values = 0;
   let bigint = returned === "bigint";
   const value = (type: string) => {
@@ -85,16 +95,23 @@ function resultBytes(domain: Claim["inputDomain"], returned: string, members: re
   const accesses = objects.flatMap(({ id, fields }) => Object.keys(fields)
     .flatMap((field) => ["read", "write"].map((operation) => ({ operation, object: id, field }))));
   const witness = { arguments: given, objects };
+  const state = traced?.filter(({ type }) => type !== "record").map(({ name, type }) => ({ name, value: value(type) }));
+  // The longest names that the fields of a trace can have.
+  const first = state && {
+    kind: "call_requires", clauseId: "invariants[999].clauses[999]", callee: 99, iteration: 100_000_000, state,
+    span: { file: "x".repeat(4096), startByte: 1 << 20, endByte: 1 << 20, startUtf16: 1 << 20, endUtf16: 1 << 20 },
+  };
   const text = receiptText({
+    ...(first && { trace: { status: "clause_false", input: witness, first } }),
     backend: { selectedMembers: members, observedMembers: members },
     nonVacuity: { witness },
     replay: { witness, concreteOutcome: { heap: objects, accesses } },
   });
   const shape = Buffer.byteLength(text);
   const long = bigint ? MAX_VALUE_TEXT : 0;
-  // Two witnesses, a heap and a returned value.
+  // Two witnesses, a heap and a returned value, and the input and state of a trace.
   const marks = structureOf(Buffer.from(text)).marks + OTHER_MARKS;
-  return { short: shape + 3 * values * SHORT_VALUE + OTHER_BYTES, long: 3 * long + long, marks };
+  return { short: shape + 3 * values * SHORT_VALUE + OTHER_BYTES, long: (first ? 6 : 4) * long, marks };
 }
 
 // A reason that this file finds itself.
@@ -166,12 +183,22 @@ export async function analyse(
       const left = project.analysisLeftMs();
       return (parsed ??= await project.analyze(() => (options.parse ?? parseClauses)(clauses, compiler, left)));
     };
-    for (const [index, contract] of contracts.entries()) {
+    // Each target is found and its calls are read before any is judged: they give the order of the run.
+    const resolved: Resolved[] = [];
+    for (const contract of contracts) resolved.push(await resolveTarget(project, contract, contracts));
+    const { order, cycles } = runOrder(resolved.map(({ calls }) => calls.flatMap(({ index }) => (index < 0 ? [] : [index]))));
+    const cycleOf = new Map(cycles.flatMap((members, n) => members.map((member) => [member, n] as const)));
+    const judged: Judged[] = contracts.map(() => ({}));
+    for (const [position, index] of order.entries()) {
+      const contract = contracts[index]!;
       const userInputs = witnesses[index]!;
-      const result = await verifyTarget({ options, project, tools, work, files, index, contract, entry: targets[index]!, userInputs, container, parse, compiler, contractDigest: gathered.contractDigest, held, later: contracts.length - index - 1, unparsed: unparsed.get(index) });
+      const { found, refused, calls } = resolved[index]!;
+      const entries = new Map(calls.map((call): [CallExpression, CalleeEntry] =>
+        [call.node, calleeEntry(call, index, contracts, cycleOf, judged)]));
+      const { result, counted } = await verifyTarget({ options, project, tools, work, files, index, contract, contracts, entry: targets[index]!, userInputs, container, parse, compiler, contractDigest: gathered.contractDigest, held, later: order.length - position - 1, unparsed: unparsed.get(index), found, refused, calls, entries, judged, targets });
       targets[index] = { ...result, diagnostics: receiptDiagnostics(result.diagnostics, homeOf(options)) };
-      // A target with a claim was counted before its proof.
-      if (result.claim === undefined) {
+      // A target with a claim was counted before its proof, and so was a caller that then ended without one.
+      if (result.claim === undefined && !counted) {
         const ended = explainTarget(targets[index]!);
         held.receipt += receiptBytes(ended);
         held.marks += receiptMarks(ended);
@@ -210,6 +237,151 @@ function overClauseLimits(contracts: readonly TargetContract[]): Map<number, str
   return over;
 }
 
+// A call of a target. `index` is that of the callee among the targets, -1 when it is none of them.
+interface Call {
+  node: CallExpression;
+  // Of the call, and of the function as the source names it.
+  span: SourcePosition;
+  callee: CalleeName | { problem: string };
+  index: number;
+}
+
+// A target as the project has it, and its calls.
+interface Resolved { found?: ProjectTarget; refused?: ProjectError; calls: Call[] }
+
+// What the callers of a target need of it. `ir` is there when it was lowered, which depends on the input alone.
+interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim }
+
+// Design limit "Length of a target function": nothing in a longer one is read. checkFunction refuses it.
+const MAX_FUNCTION_LENGTH = 262_144;
+
+// Whether the function has a call of a name. Without one, callsOf has nothing to find.
+function callsAName(root: Node): boolean {
+  const todo: Node[] = [root];
+  for (let node = todo.pop(); node; node = todo.pop()) {
+    if (node.kind === SyntaxKind.CallExpression) {
+      let callee: Node = (node as CallExpression).expression;
+      while (callee.kind === SyntaxKind.ParenthesizedExpression) callee = (callee as ParenthesizedExpression).expression;
+      if (callee.kind === SyntaxKind.Identifier) return true;
+    }
+    node.forEachChild((child) => { todo.push(child); });
+  }
+  return false;
+}
+
+async function resolveTarget(project: OpenProject, { file, symbol }: TargetContract, contracts: readonly TargetContract[]): Promise<Resolved> {
+  let found: ProjectTarget;
+  try {
+    found = await project.target(file, symbol);
+  } catch (error) {
+    if (!(error instanceof ProjectError && TARGET_REASONS.includes(error.reasonCode))) throw error;
+    return { refused: error, calls: [] };
+  }
+  const { span, node } = found;
+  if (span.endUtf16 - span.startUtf16 > MAX_FUNCTION_LENGTH || !(await project.analyze(async () => callsAName(node)))) {
+    return { found, calls: [] };
+  }
+  const calls = (await callsOf(found, project)).map(({ node: call, callee }): Call => ({
+    node: call,
+    span: found.position(call),
+    callee,
+    // The same file, as contracts.json writes it, and the same symbol.
+    index: "problem" in callee ? -1 : contracts.findIndex((one) => one.file === callee.file && one.symbol === callee.symbol),
+  }));
+  return { found, calls };
+}
+
+// What the check of a caller is told about one of its calls (M4 design "Which function a name means").
+function calleeEntry(
+  { callee, index }: Call, caller: number, contracts: readonly TargetContract[], cycleOf: ReadonlyMap<number, number>,
+  judged: readonly Judged[],
+): CalleeEntry {
+  if ("problem" in callee) return { problem: callee.problem };
+  const own = contracts[caller]!.symbol;
+  if (index < 0) return { problem: `${callee.symbol} of ${callee.file} is not a target in contracts.json: list it with its contract` };
+  if (cycleOf.has(caller) && cycleOf.get(caller) === cycleOf.get(index)) {
+    const back = index === caller ? "" : `, because ${callee.symbol} calls ${own}, directly or through others`;
+    return { problem: `the call of ${callee.symbol} in ${own} is recursive${back}: recursion is not supported` };
+  }
+  // A callee that is on no cycle with its caller is judged before it.
+  const { signature } = judged[index]!;
+  return signature ? { signature: { target: index, ...signature } } : { refused: index };
+}
+
+// M4 design "Status of a caller": the first row that fits any callee.
+const CALLEE_ROWS: [Status[], ReasonCode][] = [
+  [["UNSUPPORTED"], "UNSUPPORTED_CALL"],
+  [["INPUT_ERROR"], "INVALID_CALLEE"],
+  [["TOOL_ERROR"], "CALLEE_FAILED"],
+  [["VIOLATION", "NOT_PROVED"], "CALLEE_NOT_PROVED"],
+  [["INCONCLUSIVE"], "CALLEE_INCONCLUSIVE"],
+];
+
+// The result of a caller with a callee that is not PROVED in this run, or undefined when every callee is.
+function byCallees(target: TargetResult["target"], calls: readonly Call[], targets: readonly TargetResult[]): TargetResult | undefined {
+  for (const [statuses, reasonCode] of CALLEE_ROWS) {
+    const call = calls.find(({ index }) => statuses.includes(targets[index]!.status));
+    if (!call) continue;
+    const callee = targets[call.index]!;
+    const message = `the called function ${callee.target.symbol} of ${callee.target.relativePath} is ${callee.status} (${
+      callee.reasonCode}), so no proof of this function was started`;
+    return rejected(target, reasonCode, [{ message, span: call.span }]);
+  }
+  return undefined;
+}
+
+// The loops of the lowered body, for the comparison with those of the source.
+function loweredLoops(body: readonly Statement[]): LoweredLoop[] {
+  return body.flatMap((s): LoweredLoop[] => {
+    if (s.kind === "if") return [...loweredLoops(s.thenBody), ...loweredLoops(s.elseBody)];
+    if (s.kind !== "loop") return [];
+    // A for has one update. More would be none that the source has, so they are given a kind of their own.
+    const kind = s.update.length > 1 ? SyntaxKind.Unknown : s.form === "for" ? SyntaxKind.ForStatement : SyntaxKind.WhileStatement;
+    return [{ span: s.span, kind, condition: s.condition.span, update: s.update[0]?.span ?? null }, ...loweredLoops(s.body)];
+  });
+}
+
+// claim.invariants: the entries of the contract, each with the line of its loop.
+function claimInvariants(contract: TargetContract, loops: readonly LoopCheck[], { node, sourceSha256 }: ProjectTarget) {
+  const { text } = node.getSourceFile();
+  return contract.invariants.map(({ id, loop, clauses }) => {
+    const found = loops.find(({ span }) => span.startByte === loop.startByte && span.endByte === loop.endByte);
+    if (!found) throw new TypeError(`${id} is no loop of the function`);
+    const startLine = text.slice(0, found.span.startUtf16).split(/\r\n|[\r\n\u2028\u2029]/).length;
+    return { id, loop: { ...loop, startLine }, sourceSha256, clauses: clauses.map(({ id, text }) => ({ id, text })) };
+  });
+}
+
+// The traces of the inputs of replay (M4 design "What a rejected invariant means"). A recorded one is tried
+// first, when it satisfies the preconditions.
+async function traceOf(ir: FunctionIr, { inputs, outcomes }: ReplayReport, recorded: Input | undefined) {
+  const [all, ran] = [[...inputs], [...outcomes]];
+  const holds = async (input: Input) => {
+    try {
+      return await satisfiesInTurns(ir.requires, input);
+    } catch (error) {
+      if (!(error instanceof OutOfWork)) throw error;
+      return false;
+    }
+  };
+  if (recorded && (await holds(recorded))) {
+    const text = canonicalInput(recorded);
+    const at = all.findIndex((input) => canonicalInput(input) === text);
+    const [outcome = null] = at < 0 ? [] : ran.splice(at, 1);
+    if (at >= 0) all.splice(at, 1);
+    all.unshift(recorded);
+    ran.unshift(outcome);
+  }
+  return traceTarget(ir, all, ran);
+}
+
+// As the receipt holds it: without a state whose text is too long.
+function receiptTrace({ first, ...trace }: TraceReport): ReceiptTrace {
+  if (!first) return trace;
+  const { state, ...rest } = first;
+  return { ...trace, first: Buffer.byteLength(JSON.stringify(state)) > MAX_TRACE_STATE ? rest : first };
+}
+
 interface TargetRun {
   options: VerifyOptions;
   project: OpenProject;
@@ -233,6 +405,15 @@ interface TargetRun {
   later: number;
   // Why the clauses of this target are not parsed, when they are over a limit.
   unparsed: string | undefined;
+  // All targets of the contract, what the callers of each need, and their results, in the order of the contract.
+  contracts: readonly TargetContract[];
+  judged: Judged[];
+  targets: readonly TargetResult[];
+  // The target as the project has it, or why it has none, its calls, and what its check is told about them.
+  found: ProjectTarget | undefined;
+  refused: ProjectError | undefined;
+  calls: readonly Call[];
+  entries: ReadonlyMap<CallExpression, CalleeEntry>;
 }
 
 // The reasons of openProject().target() that end only their target.
@@ -259,33 +440,50 @@ const BROKEN: ReadonlySet<ReplayReason> = new Set(["wrong_engine", "engine_not_s
 // The reads of an expression and the reads and writes of a body, each with the span that its obligation has.
 // Clauses, the copies of the entry state and the writes that fill a new object have none. Both switches name
 // every node and return a value, so a new node of the IR does not compile until it is named here.
-function readsOf(e: Expression): Needed[] {
+function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Needed[] {
+  const all = (...operands: Expression[]) => operands.flatMap((operand) => neededByExpression(operand, callees));
   switch (e.kind) {
     case "literal":
     case "variable": return [];
-    case "unary": return readsOf(e.operand);
-    case "binary": return [e.left, e.right].flatMap(readsOf);
-    case "conditional": return [e.condition, e.whenTrue, e.whenFalse].flatMap(readsOf);
+    case "unary": return all(e.operand);
+    case "binary": return all(e.left, e.right);
+    case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
     case "field": return [{ kind: "read_effect", sourceSpan: e.span }];
-    case "allocate": return e.fields.flatMap(({ value }) => readsOf(value));
-    case "call": throw new TypeError("loops and calls are not built yet");
+    case "allocate": return all(...e.fields.map(({ value }) => value));
+    case "call": {
+      const { fn } = callees[e.callee]!;
+      const index = e.callee;
+      return [
+        ...all(...e.arguments),
+        ...fn.effects.map(({ id, parameter }): Needed =>
+          ({ kind: "call_effect", sourceSpan: e.arguments[parameter]!.span, callee: { index, id } })),
+        ...fn.requires.map(({ id }): Needed => ({ kind: "call_requires", sourceSpan: e.span, callee: { index, id } })),
+        { kind: "call_transfer", sourceSpan: e.span, callee: { index } },
+      ];
+    }
   }
 }
 
-function neededByStatement(s: Statement): Needed[] {
+function neededByStatement(s: Statement, callees: FunctionIr["callees"]): Needed[] {
+  const read = (e: Expression) => neededByExpression(e, callees);
+  const all = (statements: Statement[]) => statements.flatMap((one) => neededByStatement(one, callees));
   switch (s.kind) {
     case "assign":
-    case "return": return readsOf(s.value);
-    case "if": return [...readsOf(s.condition), ...s.thenBody.flatMap(neededByStatement), ...s.elseBody.flatMap(neededByStatement)];
-    case "write": return [...readsOf(s.value), { kind: "write_effect", sourceSpan: s.targetSpan }];
-    case "loop":
-    case "evaluate": throw new TypeError("loops and calls are not built yet");
+    case "return":
+    case "evaluate": return read(s.value);
+    case "if": return [...read(s.condition), ...all(s.thenBody), ...all(s.elseBody)];
+    case "write": return [...read(s.value), { kind: "write_effect", sourceSpan: s.targetSpan }];
+    case "loop": return [
+      ...all(s.test), ...read(s.condition), ...all(s.body), ...all(s.update),
+      ...s.invariants.flatMap(({ id, span }) =>
+        (["invariant_entry", "invariant_kept"] as const).map((kind): Needed => ({ kind, clauseId: id, sourceSpan: span }))),
+    ];
   }
 }
 
 /** The obligations that the lowered body needs, see Needed in decision.ts. */
-export function neededOf({ body }: FunctionIr): Needed[] {
-  return body.flatMap(neededByStatement);
+export function neededOf({ body, callees }: FunctionIr): Needed[] {
+  return body.flatMap((statement) => neededByStatement(statement, callees));
 }
 
 // The bigint divisions and remainders, which throw on a zero divisor; dividing numbers never does. Not by the
@@ -315,8 +513,12 @@ function divisionsOfStatement(s: Statement): Division[] {
     case "return":
     case "write": return dividing(s.value);
     case "if": return [...dividing(s.condition), ...[...s.thenBody, ...s.elseBody].flatMap(divisionsOfStatement)];
-    case "loop":
-    case "evaluate": throw new TypeError("loops and calls are not built yet");
+    // A division of an invariant clause has one obligation, although Silicon can report it for the start and the round.
+    case "loop": return [
+      ...s.test.flatMap(divisionsOfStatement), ...dividing(s.condition), ...[...s.body, ...s.update].flatMap(divisionsOfStatement),
+      ...s.invariants.flatMap(({ id, expression }) => dividing(expression, id)),
+    ];
+    case "evaluate": return dividing(s.value);
   }
 }
 
@@ -339,21 +541,26 @@ interface Checked {
 type Ended = { ended: TargetResult };
 
 // Finds the target and checks it and its contract (design "Order of checks").
-async function checkTargetSource({ options, project, contract, entry, userInputs, parse, unparsed }: TargetRun): Promise<Ended | Checked> {
+async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
+  const { options, project, contract, entry, userInputs, parse, unparsed, found, refused, entries, judged, index } = run;
   const { file, symbol } = contract;
-  let found: ProjectTarget;
-  try {
-    found = await project.target(file, symbol);
-  } catch (error) {
-    if (!(error instanceof ProjectError && TARGET_REASONS.includes(error.reasonCode))) throw error;
-    const target = error.found ? spanned(file, symbol, error.found.sourceSha256, error.found.span) : { relativePath: file, symbol };
-    return { ended: rejected(target, error.reasonCode, error.diagnostics) };
+  if (!found) {
+    const at = refused!.found;
+    const target = at ? spanned(file, symbol, at.sourceSha256, at.span) : { relativePath: file, symbol };
+    return { ended: rejected(target, refused!.reasonCode, refused!.diagnostics) };
   }
   const { node, checker } = found;
   const target = spanned(file, symbol, found.sourceSha256, found.span);
   entry.target = target;
   if (unparsed !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: unparsed, span: null }]) };
-  const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found));
+  const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found, entries));
+  // A callee has a signature when its parameters, result type and effects are accepted. A wrong clause or a
+  // missing invariant, which are checked after its types, leave it.
+  const reason = check.reasonCode as ReasonCode | null;
+  if (check.returnType !== null && (reason === null || reason === "MISSING_INVARIANT" || reason === "INVALID_CONTRACT") &&
+    checkEffects(contract, check.parameters, check.records).length === 0) {
+    judged[index]!.signature = { check, effects: contract.effects };
+  }
   if (check.reasonCode !== null) {
     const path = resolve(project.snapshot.root, file);
     return { ended: rejected(target, check.reasonCode, check.rejections.map(({ message, range }) =>
@@ -364,7 +571,7 @@ async function checkTargetSource({ options, project, contract, entry, userInputs
     return { ended: rejected(target, "INVALID_CONTRACT", effects.map(({ span, message }) => ({ message, span }))) };
   }
   const parsed = await parse();
-  const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType! }, parsed);
+  const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType! }, parsed, check.loops);
   if (clauseCheck.rejections.length > 0) {
     return { ended: rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
       ({ message, span: clause?.span ?? null }))) };
@@ -402,12 +609,48 @@ interface Lowered {
 }
 
 // The typed form, the two programs and the claim of a checked target, if the limits of the run have room for it.
-async function lowerTarget(
-  { options, project, contract, contractDigest, held, later }: TargetRun, { found, target, check, parsed, used, needs }: Checked,
-): Promise<Ended | Lowered> {
-  const { file } = contract;
+async function lowerTarget(run: TargetRun, { found, target, check, parsed, used, needs }: Checked): Promise<Ended | Lowered> {
+  const { options, project, contract, contractDigest, held, later, contracts, judged, calls, index } = run;
+  const { file, symbol } = contract;
   const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
-  const ir = await project.analyze(() => lowerFunction(found, contract, signature, parsed));
+  // The very typed form that each callee's own program is written from.
+  const callees = new Map(calls.map(({ node, index }): [CallExpression, Callee] =>
+    [node, { file: contracts[index]!.file, symbol: contracts[index]!.symbol, target: index, fn: judged[index]!.ir! }]));
+  const ir = await project.analyze(() => lowerFunction(found, contract, signature, parsed, check.loops, callees));
+  const called = new Set(calls.map(({ index }) => index));
+  if (ir.callees.length !== called.size || !ir.callees.every((one) => called.has(one.target) && one.fn === judged[one.target]!.ir)) {
+    throw new TypeError("the callees of the typed form are not those of the calls");
+  }
+
+  const texts = (clauses: Clause[]) => clauses.map(({ id, text }) => ({ id, text }));
+  // The contract has them in this order, and each has passed checkEffects.
+  const claimEffects = contract.effects.map(({ root, field, mode }, i) => ({ id: `effects[${i}]`, root, field, mode }));
+  const linked = {
+    ...(check.loops.length > 0 && { invariants: claimInvariants(contract, check.loops, found) }),
+    ...(ir.callees.length > 0 && {
+      callees: ir.callees.map((one) => ({
+        file: one.file, symbol: one.symbol, target: one.target, contractSha256: contractDigestOf(judged[one.target]!.claim!),
+      })),
+    }),
+  };
+  const member = (at: number): ClosureMember | undefined => (at === index ? { file, symbol, claim: linked }
+    : { file: contracts[at]!.file, symbol: contracts[at]!.symbol, claim: judged[at]!.claim });
+  const claim: Claim = {
+    kind: contract.ensures.length > 0 ? "functional" : "safety-only",
+    profile: "m4",
+    // The rules and their capabilities.
+    features: [...used, ...needs.capabilities].sort(),
+    inputDomain: check.parameters,
+    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member)),
+    conditionalOn: "external-callers",
+    preconditions: texts(contract.requires),
+    postconditions: texts(contract.ensures),
+    effects: claimEffects,
+    ...linked,
+  };
+  // Also when the target is over a limit below: its callers are judged by the input alone.
+  Object.assign(judged[index]!, { ir, claim });
+
   let program: ReturnType<typeof emitProgram>;
   try {
     program = emitProgram(ir);
@@ -425,28 +668,14 @@ async function lowerTarget(
   const obligations = program.obligations.map(({ state: _, ...obligation }) => (obligation.clauseId === undefined
     ? { ...obligation, origin: "source" as const, sourceSha256: found.sourceSha256 }
     : { ...obligation, origin: "contract" as const, sourceSha256: contractDigest }));
-  const texts = (clauses: Clause[]) => clauses.map(({ id, text }) => ({ id, text }));
-  // The contract has them in this order, and each has passed checkEffects.
-  const claimEffects = contract.effects.map(({ root, field, mode }, i) => ({ id: `effects[${i}]`, root, field, mode }));
-  const claim: Claim = {
-    kind: contract.ensures.length > 0 ? "functional" : "safety-only",
-    profile: "m3",
-    // The rules and their capabilities.
-    features: [...used, ...needs.capabilities].sort(),
-    inputDomain: check.parameters,
-    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects),
-    conditionalOn: "external-callers",
-    preconditions: texts(contract.requires),
-    postconditions: texts(contract.ensures),
-    effects: claimEffects,
-  };
-
   // What the receipt will hold of the target, with each obligation at its longest. Before the first proof, so
   // that a target that does not fit costs none and the targets before it keep their results.
   const receiptShare = options.maxTargetReceiptBytes ?? MAX_TARGET_RECEIPT_BYTES;
   const receiptLimit = options.maxRunReceiptBytes ?? MAX_RUN_RECEIPT_BYTES;
   const unjudged = obligations.map((obligation) => explainObligation({ ...obligation, state: "UNSUPPORTED", diagnostic: "x".repeat(256) }));
-  const results = resultBytes(claim.inputDomain, check.returnType!, program.members);
+  const traced = check.loops.length > 0 || ir.callees.length > 0
+    ? [...ir.parameters, ...ir.locals, ...ir.callees.flatMap(({ fn }) => fn.parameters)] : undefined;
+  const results = resultBytes(claim.inputDomain, check.returnType!, program.members, traced);
   const stated = receiptText({ target, claim, obligations: unjudged });
   const size = Buffer.byteLength(stated) + results.short;
   // A proved obligation has one absent field more than the unproved one of the estimate.
@@ -466,9 +695,10 @@ async function lowerTarget(
 }
 
 async function proveTarget(
-  { options, project, tools, work, files, index, contract, userInputs, container, compiler }: TargetRun,
+  { options, project, tools, work, files, index, contract, userInputs, container, compiler, calls, targets }: TargetRun,
   { found, target, check, used }: Checked, { ir, program, precondition, obligations, claim }: Lowered,
 ): Promise<TargetResult> {
+  const looped = check.loops.length > 0 || ir.callees.length > 0;
   const method = program.members.at(-1)!;
   const claimEffects = claim.effects;
   const folder = join(work, String(index));
@@ -497,15 +727,18 @@ async function proveTarget(
   // The receipt needs a witness file for "user", and this input need not come from one.
   if (known && search.input === known) search.nonVacuity.method = "candidate";
   const replayWitness = usable(recorded?.replayWitness);
-  const facts = {
+  const facts: Facts = {
     method,
     obligations,
     // From the lowered body itself, before the temporaries and the program that makes the obligations.
     needed: neededOf(ir),
-    // No call is accepted yet, so a target has none.
-    calls: [],
+    calls: calls.map(({ span }) => span),
     loops: check.loops,
-    callees: [],
+    lowered: loweredLoops(ir.body),
+    invariants: contract.invariants,
+    callees: ir.callees.map(({ symbol, target: of }) => ({ symbol, status: targets[of]!.status })),
+    // Only a program with a loop or a call has an exit or a call to lose.
+    ...(looped && { text: textProblem(program.text, ir) }),
     divisions: divisionsOf(ir),
     postconditions: contract.ensures.map(({ id }) => id),
     effects: claimEffects,
@@ -515,10 +748,14 @@ async function proveTarget(
     precondition: search.precondition,
   };
   save("program.vpr", Buffer.from(program.text));
+  let trace: Facts["trace"];
   const ended = (decision: Decision): TargetResult => {
     save("obligations.json", obligationsFile(decision.obligations));
     const { status, reasonCode, diagnostics } = decision;
-    return { target, status, reasonCode, diagnostics, claim, obligations: decision.obligations, nonVacuity: search.nonVacuity };
+    return {
+      target, status, reasonCode, diagnostics, claim, obligations: decision.obligations, nonVacuity: search.nonVacuity,
+      ...(trace && !("inconsistent" in trace) && { trace: receiptTrace(trace) }),
+    };
   };
   // What the search left untried is said, also when no main proof runs.
   const problems: Diagnostic[] = search.problem ? [searchNote(search.problem)] : [];
@@ -557,8 +794,9 @@ async function proveTarget(
       if (report.confinementFailure !== undefined) confinementFailure = report.problem + why;
       else problems.push({ message: report.problem + why, span: null });
     }
+    if (looped) trace = await traceOf(ir, report, usable(recorded?.traceInput));
   }
-  const decision = decide({ ...facts, main, replay, ...(confinementFailure !== undefined && { confinementFailure }) });
+  const decision = decide({ ...facts, main, replay, ...(trace && { trace }), ...(confinementFailure !== undefined && { confinementFailure }) });
   const { run } = main;
   return {
     ...ended(decision),
@@ -580,9 +818,23 @@ async function proveTarget(
   };
 }
 
-async function verifyTarget(run: TargetRun): Promise<TargetResult> {
+// The steps of one target (M4 design "Order of a run"). `counted` says that what the run holds has its share of
+// a target that ends without a claim: a caller that was sized and then not proved.
+async function verifyTarget(run: TargetRun): Promise<{ result: TargetResult; counted: boolean }> {
+  const { calls, judged, targets } = run;
+  const uncounted = (result: TargetResult) => ({ result, counted: false });
   const checked = await checkTargetSource(run);
-  if ("ended" in checked) return checked.ended;
+  if ("ended" in checked) return uncounted(checked.ended);
+  // A callee without a typed form, for which there is nothing to lower a call of.
+  if (calls.some(({ index }) => judged[index]!.ir === undefined)) {
+    const ended = byCallees(checked.target, calls, targets);
+    if (!ended) throw new TypeError("a callee without a typed form is PROVED");
+    return uncounted(ended);
+  }
   const lowered = await lowerTarget(run, checked);
-  return "ended" in lowered ? lowered.ended : proveTarget(run, checked, lowered);
+  if ("ended" in lowered) return uncounted(lowered.ended);
+  // No proof rests on a function that is not proved in this run.
+  const ended = byCallees(checked.target, calls, targets);
+  if (ended) return { result: ended, counted: true };
+  return { result: await proveTarget(run, checked, lowered), counted: true };
 }

@@ -16,7 +16,7 @@
       "required": ["ready", "profile", "confinement", "toolTrust", "capabilities", "replay", "tools"],
       "properties": {
         "ready": { "type": "boolean" },
-        "profile": { "const": "m3" },
+        "profile": { "const": "m4" },
         "confinement": {
           "type": "object",
           "additionalProperties": false,

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { assumptionsOf, exitCode, explained, obligationsFile, validateReceipt, type Obligation, type ObligationKind, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
 import { fileListDigest } from "../../src/hash.ts";
+import { stableStringify } from "../../src/json.ts";
 import { loadSchema } from "../../src/json.ts";
 import { LOCK_PATH, loadLockFile, toolchainUsed } from "../../src/toolchain.ts";
 
@@ -1375,4 +1376,224 @@ test("a false clause ends a target NOT_PROVED after a rejected proof or one with
   // A trace comes after a proof.
   assert.notEqual(receiptSchema(ended({ ...early("INPUT_ERROR", "MISSING_INVARIANT"), trace: { status: "nothing_found" } } as never)), null);
   assert.notEqual(receiptSchema(ended({ ...looping(), trace: { status: "clause_false" } })), null, "a false clause without it");
+});
+
+// Two targets of profile m4: `g` in target 0 has a loop and a `requires` clause, `f` in target 1 calls it.
+const CLAUSE = "invariants[0].clauses[0]";
+const LOOPS = { loops: ["src/abs.ts:2 in g"], imports: false };
+const digestOf = ({ inputDomain, preconditions, postconditions, effects }: any) =>
+  sha(stableStringify({ inputDomain, preconditions, postconditions, effects }));
+const inSource = { file: "src/abs.ts", startByte: 12, endByte: 20, startUtf16: 12, endUtf16: 20 };
+const made = (kind: ObligationKind, more: object = {}) =>
+  ({ id: `${kind}:0`, kind, sourceSpan: inSource, silverSpan, state: "PROVED", origin: "source", sourceSha256: hash, ...more });
+
+function closed(): any {
+  const receipt: any = unsealed();
+  const g: any = abs();
+  g.target.symbol = "g";
+  Object.assign(g.claim, {
+    profile: "m4", features: ["control.loop", "negate", "return", "while"], preconditions: [{ id: "requires[0]", text: "x >= 0n" }],
+    invariants: [{ id: "invariants[0]", loop: { startByte: 10, endByte: 30, startLine: 2 }, sourceSha256: hash, clauses: [{ id: CLAUSE, text: "i <= x" }] }],
+  });
+  g.claim.assumptions = assumptionsOf("src/abs.ts", g.claim.inputDomain, g.claim.preconditions, [], LOOPS);
+  g.obligations.push(...(["invariant_entry", "invariant_kept"] as const).map((kind) =>
+    made(kind, { clauseId: CLAUSE, origin: "contract", sourceSpan: span })));
+  const f: any = abs();
+  f.target.symbol = "f";
+  Object.assign(f.claim, {
+    profile: "m4", features: ["call", "call.closed", "return"],
+    callees: [{ file: "src/abs.ts", symbol: "g", target: 0, contractSha256: digestOf(g.claim) }],
+    assumptions: assumptionsOf("src/abs.ts", f.claim.inputDomain, [], [], LOOPS),
+  });
+  f.obligations.push(made("call_requires", { callee: { index: 0, id: "requires[0]" } }), made("call_transfer", { callee: { index: 0 } }));
+  receipt.targets = [g, f];
+  receipt.artifacts.push(...["program.vpr", "obligations.json", "log.txt", "runner-result.json"].map((name) => artifact(`targets/1/${name}`)));
+  return receipt;
+}
+const changedClosed = (edit: (receipt: any) => void) => {
+  const receipt = closed();
+  edit(receipt);
+  return seal(receipt);
+};
+const broken = (why: string, edit: (g: any, f: any, receipt: any) => void, message: RegExp) =>
+  refused(changedClosed((r) => edit(r.targets[0], r.targets[1], r)), why, message);
+// Ends target `i` as NOT_PROVED with its first obligation of `kind` rejected, and the run with it.
+function reject(receipt: any, i: number, kind: string, reasonCode = "OBLIGATION_REJECTED") {
+  const target = receipt.targets[i];
+  // After a failed proof no obligation counts as proved.
+  for (const obligation of target.obligations) Object.assign(obligation, { state: "UNKNOWN", diagnostic: "d" });
+  const rejected = target.obligations.find((o: Obligation) => o.kind === kind);
+  Object.assign(rejected, { state: "REJECTED", diagnostic: "d" });
+  Object.assign(target, {
+    status: "NOT_PROVED", reasonCode, replay: { status: "no_violation_found" },
+    backend: { ...target.backend, decision: "verification_failure" },
+  });
+  Object.assign(receipt, { status: "NOT_PROVED", reasonCode });
+}
+
+test("a receipt with a loop and a call is accepted", () => {
+  const receipt = changedClosed(() => {});
+  assert.equal(validateReceipt(receipt), null);
+  const [g, f] = (receipt as any).targets;
+  assert.equal(g.absent["claim.callees"], "the function has no call");
+  assert.equal(f.absent["claim.invariants"], "the function has no loop");
+  assert.match(f.absent.trace, /no trace ran/);
+  const loops = f.claim.assumptions.find((a: any) => a.id === "loops-may-not-end");
+  assert.equal(loops.text, "these loops are not proved to end, and the claim says nothing about a call that does not: src/abs.ts:2 in g");
+  // A target without a loop and a call keeps its reasons.
+  assert.deepEqual(Object.keys((proved() as any).targets[0].absent ?? {}).filter((key) => /invariants|callees|trace/.test(key)), []);
+});
+
+test("a caller is accepted only with its callee PROVED, with the same contract, and without a cycle", () => {
+  broken("another contract", (g) => (g.claim.preconditions[0].text = "x >= 1n"), /contractSha256|assumptions/);
+  broken("a forged hash", (_, f) => (f.claim.callees[0].contractSha256 = hash), /contractSha256/);
+  broken("a callee that is not a target", (_, f) => (f.claim.callees[0].target = 7), /no target of this receipt/);
+  broken("the caller itself", (_, f) => (f.claim.callees[0].target = 1), /no target of this receipt/);
+  broken("another name", (_, f) => (f.claim.callees[0].symbol = "h"), /no target of this receipt/);
+  broken("another file", (_, f) => (f.claim.callees[0].file = "src/h.ts"), /no target of this receipt|assumptions/);
+  broken("a callee twice", (_, f) => f.claim.callees.push({ ...f.claim.callees[0] }), /twice|call_transfer/);
+  broken("a callee that is not proved", (g, f, r) => reject(r, 0, "postcondition"), /not PROVED/);
+  const run = changedClosed((r) => {
+    reject(r, 0, "postcondition");
+    Object.assign(r, { scope: "run", status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR" });
+    for (const target of r.targets) Object.assign(target, { status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR" });
+  });
+  assert.equal(validateReceipt(run), null);
+  // Each calls the other.
+  broken("a cycle", (g, f) => {
+    g.claim.features = ["call", "control.loop", "negate", "return", "while"];
+    g.claim.callees = [{ file: "src/abs.ts", symbol: "f", target: 1, contractSha256: digestOf(f.claim) }];
+    g.claim.assumptions = f.claim.assumptions = assumptionsOf("src/abs.ts", g.claim.inputDomain, [], [], LOOPS);
+    g.claim.preconditions = [];
+    f.claim.callees[0].contractSha256 = digestOf(g.claim);
+    f.obligations = f.obligations.filter((o: Obligation) => o.kind !== "call_requires");
+    g.obligations.push(made("call_transfer", { callee: { index: 0 } }));
+  }, /cycle/);
+});
+
+test("each call of a callee has an obligation for each of its effects and clauses", () => {
+  const count = /call_(effect|requires|transfer)/;
+  broken("no check of the clause", (_, f) => (f.obligations = f.obligations.filter((o: Obligation) => o.kind !== "call_requires")), count);
+  broken("no transfer", (_, f) => (f.obligations = f.obligations.filter((o: Obligation) => !o.kind.startsWith("call"))), count);
+  broken("a second transfer without its check", (_, f) =>
+    f.obligations.push({ ...f.obligations.at(-1), id: "call_transfer:1", silverSpan: { ...silverSpan, startLine: 3, endLine: 3 } }), count);
+  broken("another clause", (_, f) => (f.obligations[1].callee.id = "requires[1]"), count);
+  broken("an effect that the callee lacks", (_, f) => (f.obligations[1] = made("call_effect", { callee: { index: 0, id: "effects[0]" } })), count);
+  broken("another callee", (_, f) => (f.obligations[2].callee.index = 1), count);
+  broken("call obligations without a call", (g) => g.obligations.push(made("call_transfer", { callee: { index: 0 } })), count);
+  broken("the feature without the list", (g) => (g.claim.features = ["call", "control.loop", "negate", "return", "while"]), /claim.callees/);
+  broken("the list without the feature", (_, f) => (f.claim.features = ["call.closed", "return"]), /claim.callees/);
+});
+
+test("each invariant clause has one obligation for the start and one for the round, and each loop one entry", () => {
+  const without = (kind: string) => (g: any) => (g.obligations = g.obligations.filter((o: Obligation) => o.kind !== kind));
+  broken("no start", without("invariant_entry"), /invariant clause/);
+  broken("no round", without("invariant_kept"), /invariant clause/);
+  broken("a round twice", (g) => g.obligations.push({ ...g.obligations[2], id: "invariant_kept:1", silverSpan: { ...silverSpan, startLine: 3, endLine: 3 } }), /invariant clause/);
+  broken("an ensures clause as invariant", (g) => (g.obligations[1].clauseId = "ensures[0]"), /unknown clause/);
+  broken("an unknown clause", (g) => (g.obligations[1].clauseId = "invariants[1].clauses[0]"), /unknown clause/);
+  const entry = (g: any) => g.claim.invariants[0];
+  const second = (g: any, loop: object) => {
+    g.claim.invariants.push({ ...entry(g), id: "invariants[1]", loop, clauses: [{ id: "invariants[1].clauses[0]", text: "true" }] });
+    g.obligations.splice(2, 0, made("invariant_entry", { id: "invariant_entry:1", clauseId: "invariants[1].clauses[0]", origin: "contract",
+      sourceSpan: span, silverSpan: { ...silverSpan, startLine: 4, endLine: 4 } }));
+    g.obligations.push(made("invariant_kept", { id: "invariant_kept:1", clauseId: "invariants[1].clauses[0]", origin: "contract",
+      sourceSpan: span, silverSpan: { ...silverSpan, startLine: 4, endLine: 4 } }));
+  };
+  // Two loops are apart, or one is inside the other.
+  for (const loop of [{ startByte: 40, endByte: 50, startLine: 4 }, { startByte: 12, endByte: 20, startLine: 3 }]) {
+    const receipt = changedClosed((r) => {
+      second(r.targets[0], loop);
+      const list = ["src/abs.ts:2 in g", `src/abs.ts:${loop.startLine} in g`];
+      for (const [i, target] of r.targets.entries()) {
+        target.claim.assumptions = assumptionsOf("src/abs.ts", target.claim.inputDomain, target.claim.preconditions, [], { loops: list, imports: false });
+      }
+    });
+    assert.equal(validateReceipt(receipt), null, JSON.stringify(loop));
+  }
+  broken("two entries for one loop", (g) => second(g, entry(g).loop), /loops/);
+  broken("loops that cross", (g) => second(g, { startByte: 20, endByte: 40, startLine: 3 }), /loops/);
+  broken("a loop outside the function", (g) => (entry(g).loop = { startByte: 60, endByte: 99, startLine: 2 }), /loop.*function/);
+  broken("another source", (g) => (entry(g).sourceSha256 = "c".repeat(64)), /sourceSha256/);
+  broken("the list without the feature", (g) => (g.claim.features = ["control.loop", "negate", "return"]), /claim.invariants/);
+  broken("the feature without the list", (_, f) => (f.claim.features = ["call", "call.closed", "return", "while"]), /claim.invariants/);
+  broken("IDs out of order", (g) => (entry(g).id = "invariants[1]"), /clause IDs/);
+});
+
+test("the assumptions of a closure with a loop or a callee in another file", () => {
+  broken("the loops of a callee left out", (_, f) => (f.claim.assumptions = assumptionsOf("src/abs.ts", f.claim.inputDomain, [], [])), /assumptions/);
+  const elsewhere = changedClosed((r) => {
+    const [g, f] = r.targets;
+    g.target.relativePath = "src/g.ts";
+    f.claim.callees[0].file = "src/g.ts";
+    const list = { loops: ["src/g.ts:2 in g"], imports: false };
+    g.claim.assumptions = assumptionsOf("src/g.ts", g.claim.inputDomain, g.claim.preconditions, [], list);
+    f.claim.assumptions = assumptionsOf("src/abs.ts", f.claim.inputDomain, [], [], { ...list, imports: true });
+    for (const obligation of g.obligations) if (obligation.clauseId === undefined) obligation.sourceSpan = { ...obligation.sourceSpan, file: "src/g.ts" };
+    r.artifacts.push(artifact("source/src/g.ts.saved"));
+    r.inputs.snapshotDigest = fileListDigest(["src/abs.ts", "tsconfig.json", "src/g.ts"].map((path) => ({ path, sha256: hash })));
+  });
+  assert.equal(validateReceipt(elsewhere), null);
+  const resolution = (elsewhere as any).targets[1].claim.assumptions.find((a: any) => a.id === "module-resolution");
+  assert.match(resolution.text, /^at run time each import leads to the JavaScript that the compiler writes/);
+  const text = assumptionsOf("src/abs.ts", [], [], [], { loops: Array.from({ length: 103 }, (_, i) => `src/abs.ts:${i} in g`), imports: false })
+    .find((a) => a.id === "loops-may-not-end")!.text;
+  assert.ok(text.endsWith("src/abs.ts:99 in g and 3 more"), text.slice(-80));
+});
+
+test("a target with a loop or a call has profile m4", () => {
+  for (const i of [0, 1]) broken("profile m3", (g, f) => ([g, f][i].claim.profile = "m3"), /profile m4/);
+});
+
+test("INVARIANT_FALSE and CALL_PRECONDITION_FALSE come with the clause that the trace found false", () => {
+  const loopClause = { kind: "invariant", clauseId: CLAUSE, span: inSource, iteration: 1, state: [{ name: "i", value: zero[0] }] };
+  const callClause = { kind: "call_requires", clauseId: "requires[0]", callee: 0, span: inSource, iteration: null, state: [] };
+  const invariant = (edit: (t: any, r: any) => void = () => {}) => changedClosed((r) => {
+    r.targets.length = 1;
+    r.artifacts = r.artifacts.filter((a: any) => !a.relativePath.startsWith("targets/1/"));
+    reject(r, 0, "invariant_kept", "INVARIANT_FALSE");
+    r.targets[0].trace = { status: "clause_false", input: [...zero], first: structuredClone(loopClause) };
+    edit(r.targets[0], r);
+  });
+  const precondition = (edit: (t: any) => void = () => {}) => changedClosed((r) => {
+    reject(r, 1, "call_requires", "CALL_PRECONDITION_FALSE");
+    r.targets[1].trace = { status: "clause_false", input: [...zero], first: structuredClone(callClause) };
+    edit(r.targets[1]);
+  });
+  assert.equal(validateReceipt(invariant()), null);
+  assert.equal(validateReceipt(precondition()), null);
+  refused(invariant((t) => delete t.trace), "no trace", /trace/);
+  refused(invariant((t) => (t.trace = { status: "nothing_found" })), "nothing found", /trace/);
+  refused(invariant((t) => (t.trace.first = callClause)), "a call clause", /trace|callee/);
+  refused(precondition((t) => (t.trace.first = loopClause)), "a loop clause", /trace|unknown clause/);
+  refused(invariant((t) => (t.trace.first.clauseId = "invariants[0].clauses[1]")), "an unknown clause", /unknown clause/);
+  refused(invariant((t) => (t.trace.first.clauseId = "ensures[0]")), "an ensures clause", /unknown clause/);
+  refused(precondition((t) => (t.trace.first.clauseId = "requires[1]")), "an unknown requires", /unknown clause/);
+  refused(precondition((t) => (t.trace.first.callee = 1)), "an unknown callee", /unknown clause/);
+  refused(invariant((t) => (t.trace.first.callee = 0)), "a loop clause with a callee", /trace/);
+  refused(invariant((t) => (t.trace.first.iteration = null)), "a loop without a round", /trace/);
+  refused(precondition((t) => (t.trace.first.iteration = 0)), "a call with a round", /trace/);
+  refused(invariant((t) => (t.trace.input = [{ type: "boolean", value: true }])), "another input", /trace/);
+  refused(invariant((t) => (t.trace.first.state = [{ name: "n".repeat(130 * 1024), value: zero[0] }])), "a long state", /trace/);
+  // The clause that is false must be open in the proof.
+  refused(invariant((t) => (t.obligations.find((o: Obligation) => o.kind === "invariant_kept").state = "UNSUPPORTED")
+    && (t.obligations.find((o: Obligation) => o.kind === "invariant_entry").state = "UNSUPPORTED")
+    && Object.assign(t.obligations[0], { state: "REJECTED" })), "a clause that no proof looked at", /neither rejected nor unknown/);
+  // A proof that succeeded has no trace.
+  broken("a trace beside PROVED", (g) => (g.trace = { status: "nothing_found" }), /trace/);
+  refused(updated((t) => {
+    t.claim.profile = "m4";
+    t.trace = { status: "nothing_found" };
+  }), "a trace without a loop or a call", /trace|files/);
+});
+
+test("the replay of profile m4 names every file, and no earlier profile does", () => {
+  const files = [{ name: "harness-worker.mjs", sha256: hash }];
+  const replayed = (profile: string, identified: object) => changedClosed((r) => {
+    reject(r, 1, "call_requires");
+    r.targets[1].replay.executionIdentity = identified;
+  });
+  assert.equal(validateReceipt(replayed("m4", { ...identity, files })), null);
+  refused(replayed("m4", identity), "without files", /files/);
+  refused(endedAfter(violation(), (t) => (t.replay.executionIdentity = { ...identity, files })), "m2 with files", /files/);
 });

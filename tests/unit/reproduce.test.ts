@@ -16,8 +16,12 @@ import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 import type { ReplayRequest, ReplayResult } from "../../src/evidence/container.ts";
 import { replayTarget } from "../../src/evidence/replay.ts";
 import type { Value } from "../../src/values.ts";
-import { differences, reproduce, resultOf, type Difference, type ReproduceOptions } from "../../src/reproduce.ts";
-import { verify, type VerifyOptions } from "../../src/verify.ts";
+import "./helpers/container-files.ts";
+import type { Difference, ReproduceOptions } from "../../src/reproduce.ts";
+import type { VerifyOptions } from "../../src/verify.ts";
+
+const { differences, reproduce, resultOf } = await import("../../src/reproduce.ts");
+const { verify } = await import("../../src/verify.ts");
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -205,7 +209,7 @@ test("each changed, added or missing file is a difference", async () => {
   assert.deepEqual(await found(set("targets/0/replay.json", "{}")), [item(0, "bundle"), item(0, "receipt")]);
 });
 
-const IDENTITY = { image: `docker.io/library/node@sha256:${"0".repeat(64)}`, moduleSha256: "0".repeat(64), harnessSha256: "0".repeat(64) };
+const IDENTITY = { image: `docker.io/library/node@sha256:${"0".repeat(64)}`, moduleSha256: "0".repeat(64), harnessSha256: "0".repeat(64), files: [{ name: "modules.json", sha256: "0".repeat(64) }] };
 // The run of replay that showed a violation: its witness, what it did and what it broke.
 const shown = (replay: TargetResult["replay"]) => replay?.status !== "violation_found" ? [] : [{
   input: replay.witness, ...replay.concreteOutcome, violates: replay.effect ? "undeclared-access" : replay.clauseId ?? "division-by-zero",
@@ -1454,7 +1458,7 @@ test("a bundle whose results are past the limit of work is matched by the repeat
   writeFileSync(at("app/witnesses.json"), JSON.stringify({ schemaVersion: 1, targets: [{ file: "src/abs.ts", symbol: "f", inputs }] }));
   // Stands for the container: what the function above does.
   const run = async ({ inputs }: ReplayRequest): Promise<ReplayResult> => ({
-    identity: { ...IDENTITY, files: [] }, started: true, failure: null,
+    identity: IDENTITY, started: true, failure: null,
     outcomes: (inputs as { arguments: Value[]; objects: typeof objects }[]).map(({ arguments: [, x, p], objects }): ReplayResult["outcomes"][number] =>
       (p!.value
         ? { returned: { type: "bigint", value: "7" }, heap: [{ id: "o0", fields: { v: { type: "bigint" as const, value: "5" } } }], accesses: [{ operation: "write", object: "o0", field: "v" }], agree: true }
@@ -1496,3 +1500,78 @@ for (const violation of [false, true]) {
       : { result: "undecided", differences: [{ target: 0, item: "replay" }] });
   });
 }
+
+// The second target, id, as a caller of the first, abs, in both bundles.
+const CALL = { file: "src/abs.ts", symbol: "abs", target: 0, contractSha256: "0".repeat(64) };
+const caller = (bundle: Bundle) => void (target(bundle, 1).claim!.callees = [CALL]);
+// As analysis.ts ends a caller whose callee is not PROVED: without a claim, a program or a file.
+const endedByCallee = (reasonCode: "CALLEE_NOT_PROVED" | "CALLEE_INCONCLUSIVE") => (bundle: Bundle) => {
+  const { target: of } = target(bundle, 1);
+  const status = reasonCode === "CALLEE_NOT_PROVED" ? "NOT_PROVED" as const : "INCONCLUSIVE" as const;
+  bundle.receipt.targets[1] = { target: of, status, reasonCode, diagnostics: [{ message: "m", span: null }], obligations: [] };
+  for (const path of [...bundle.files.keys()]) if (path.startsWith("targets/1/")) bundle.files.delete(path);
+};
+const set = (path: string, value: string) => (bundle: Bundle) => void bundle.files.set(path, Buffer.from(value));
+const calleeRanOut = (bundle: Bundle) => {
+  const of = target(bundle);
+  of.status = "INCONCLUSIVE";
+  of.reasonCode = "TIMEOUT";
+  of.backend!.decision = "timeout";
+  of.obligations[0]!.state = "UNKNOWN";
+  bundle.files.set("targets/0/obligations.json", json({ schemaVersion: 2, obligations: of.obligations }));
+  bundle.files.delete("targets/0/runner-result.json");
+};
+const both = (...changes: ((bundle: Bundle) => void)[]) => (bundle: Bundle) => changes.forEach((change) => change(bundle));
+
+test("a caller that its callee ended in one run only has the difference of the callee", async () => {
+  const limit = [item(0, "resource_limit"), item(1, "resource_limit")];
+  const late = both(calleeRanOut, endedByCallee("CALLEE_INCONCLUSIVE"));
+  assert.deepEqual(await found(caller, late), limit);
+  assert.deepEqual(await found(late, caller), limit);
+  assert.equal(resultOf(await found(caller, late)).result, "undecided");
+  // The callee has no difference, so the reason of the caller alone was changed.
+  for (const changed of [endedByCallee("CALLEE_NOT_PROVED"), endedByCallee("CALLEE_INCONCLUSIVE")]) {
+    assert.deepEqual(await found(changed, caller), [item(1, "status")]);
+    assert.deepEqual(await found(caller, changed), [item(1, "status")]);
+  }
+  // Another reason in both runs.
+  const [one, other] = [endedByCallee("CALLEE_NOT_PROVED"), endedByCallee("CALLEE_INCONCLUSIVE")];
+  assert.equal(resultOf(await found(one, other)).result, "mismatch");
+  assert.deepEqual(await found(one, one), []);
+  // A caller that was ended has no files.
+  assert.deepEqual(await found(both(one, set("targets/1/program.vpr", "x")), one), [item(1, "bundle"), item(1, "program")]);
+  // The target is still compared.
+  assert.deepEqual(await found(both(late, (bundle) => void (target(bundle, 1).target.sourceSha256 = "0".repeat(64))), caller),
+    [item(0, "resource_limit"), item(1, "resource_limit"), item(1, "receipt")]);
+});
+
+const FALSE_CLAUSE: NonNullable<TargetResult["trace"]> = {
+  status: "clause_false",
+  input: [{ type: "bigint", value: "3" }],
+  first: {
+    kind: "invariant", clauseId: "invariants[0].clauses[0]", iteration: 2,
+    span: { file: "src/abs.ts", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 },
+  },
+};
+const traced = (trace: TargetResult["trace"]) => (bundle: Bundle) => {
+  rejected(bundle, NONE);
+  if (trace) target(bundle).trace = structuredClone(trace);
+};
+
+test("a clause that a trace found false is found false again after the same rounds", async () => {
+  const differs = async (recorded: TargetResult["trace"], repeated: TargetResult["trace"]) =>
+    found(traced(recorded), traced(repeated));
+  assert.deepEqual(await differs(FALSE_CLAUSE, FALSE_CLAUSE), []);
+  for (const other of [
+    undefined, { status: "nothing_found" as const },
+    { ...FALSE_CLAUSE, first: { ...FALSE_CLAUSE.first!, iteration: 3 } },
+    { ...FALSE_CLAUSE, first: { ...FALSE_CLAUSE.first!, clauseId: "invariants[0].clauses[1]" } },
+  ]) assert.deepEqual(await differs(FALSE_CLAUSE, other), [item(0, "receipt")], JSON.stringify(other));
+  // Inputs that only the repeated run has can find a clause, and whether all of them ran to their end says nothing.
+  assert.deepEqual(await differs({ status: "nothing_found" }, FALSE_CLAUSE), []);
+  assert.deepEqual(await differs({ status: "nothing_found" }, { status: "not_finished" }), []);
+  assert.deepEqual(await differs({ status: "nothing_found" }, undefined), [item(0, "receipt")]);
+  assert.deepEqual(await differs(undefined, { status: "nothing_found" }), [item(0, "receipt")]);
+  // A proof that ran out has no trace.
+  assert.deepEqual(await found(traced(FALSE_CLAUSE), calleeRanOut), [item(0, "resource_limit")]);
+});

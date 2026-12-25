@@ -8,7 +8,7 @@ import { linked } from "../frontend/links.ts";
 import { sha256 } from "../hash.ts";
 import { loadSchema, parseProjectJson, structureOf } from "../json.ts";
 import { interrupted, isInterrupted, onInterrupt } from "../process.ts";
-import { RECEIPT_VERSION, validateReceipt, type Artifact, type Receipt } from "./receipt.ts";
+import { RECEIPT_VERSION, validateReceipt, type Artifact, type Claim, type Receipt } from "./receipt.ts";
 
 export interface Links {
   schemaVersion: 1;
@@ -53,7 +53,7 @@ export class BundleError extends Error {
 // and "All files of a bundle together".
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
 // receipt.json holds the values of up to 100 targets, so it may be longer than the other files.
-const MAX_RECEIPT_BYTES = 160 * 1024 * 1024;
+const MAX_RECEIPT_BYTES = 185 * 1024 * 1024;
 export const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 // Design limits "Values of the JSON files" (see structureOf). Reading a file takes memory and time for each, and a
 // bundle can come from another person. verify keeps receipt.json within its limit by what it admits.
@@ -298,12 +298,32 @@ async function checkRealPaths(links: Links["links"], files: Map<string, Buffer>)
 
 const checkResult = loadSchema("runner-result");
 
-interface Asked { file?: unknown; symbol?: unknown; requires?: unknown; ensures?: unknown; effects?: unknown }
+interface Asked { file?: unknown; symbol?: unknown; requires?: unknown; ensures?: unknown; effects?: unknown; invariants?: unknown }
+
+// Whether each loop of a claim starts in the saved source with its keyword, on the line that the claim says.
+function loopsFit(invariants: NonNullable<Claim["invariants"]>, source: Buffer | undefined): boolean {
+  if (invariants.length === 0) return true;
+  if (source === undefined) return false;
+  // One pass over the file for all loops.
+  const text = source.toString("latin1");
+  const ends = [...text.matchAll(/\r\n|\r|\n|\xe2\x80[\xa8\xa9]/g)].map(({ index }) => index);
+  const lineOf = (at: number) => {
+    let [low, high] = [0, ends.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (ends[middle]! < at) low = middle + 1;
+      else high = middle;
+    }
+    return low + 1;
+  };
+  return invariants.every(({ loop: { startByte, endByte, startLine } }) =>
+    endByte <= source.length && /^(while|for)(?![\w$])/.test(text.slice(startByte, startByte + 6)) && startLine === lineOf(startByte));
+}
 
 // What the receipt says of a target must not contradict the other files. A receipt that judges targets judges
 // each one that contracts.json asks for, so that no obligation of a request is left out with its target. A
 // claim has the clauses and effects of the request, and PROVED the success that the runner reported.
-async function checkTargets({ scope, targets }: Receipt, files: Map<string, Buffer>): Promise<void> {
+async function checkTargets({ scope, targets, inputs }: Receipt, { files, source }: Bundle): Promise<void> {
   const parse = <T>(bytes: Buffer, validate: (value: unknown) => string | null) =>
     parseProjectJson<T>(bytes, { maxBytes: MAX_FILE_BYTES, validate });
   // A run that ended early can have saved a file that is not JSON. Nothing is compared with it then.
@@ -328,6 +348,16 @@ async function checkTargets({ scope, targets }: Receipt, files: Map<string, Buff
     const effects = claim.effects.map(({ id: _, ...effect }) => effect);
     if (!isDeepStrictEqual(asked[i]!.effects, effects)) {
       throw new BundleError("bundle", `the effects of targets/${i} are not those of contracts.json`);
+    }
+    const invariants = claim.invariants ?? [];
+    const entries = invariants.map(({ loop: { startByte, endByte }, clauses }) => ({ loop: { startByte, endByte }, clauses: texts(clauses) }));
+    if (!isDeepStrictEqual(asked[i]!.invariants ?? [], entries)) {
+      throw new BundleError("bundle", `the invariants of targets/${i} are not those of contracts.json`);
+    }
+    const { projectPath } = inputs;
+    const { relativePath } = result.target;
+    if (!loopsFit(invariants, source.get(projectPath === "." ? relativePath : `${projectPath}/${relativePath}`))) {
+      throw new BundleError("bundle", `the loops of targets/${i} are not those of the saved source`);
     }
     if (status !== "PROVED") continue;
     // The receipt check has shown that a PROVED target has this file.
@@ -382,7 +412,7 @@ export async function readBundle(folder: string): Promise<Bundle> {
       bundle.links ?? { schemaVersion: 1, links: [], unreadFiles: [], unreadFolders: [] });
     if (over !== undefined) throw new BundleError("bundle", over);
     if (bundle.links) await checkRealPaths(bundle.links.links, bundle.source);
-    await checkTargets(receipt, bundle.files);
+    await checkTargets(receipt, bundle);
     return bundle;
   } catch (error) {
     if (error instanceof BundleError) throw error;

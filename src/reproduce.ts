@@ -9,7 +9,7 @@ import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { BundleError, MAX_FILE_BYTES, readBundle, type Bundle } from "./evidence/bundle.ts";
 import { checkInput, fromFile, type FileInput } from "./evidence/input.ts";
 import type { replayTarget } from "./evidence/replay.ts";
-import { isLeftOutNote, isSearchNote, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
+import { isLeftOutNote, isSearchNote, type Backend, type Claim, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
 import { statusOf } from "./decision.ts";
 import { loadSchema, parseProjectJson, stableStringify, type ParseOptions } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
@@ -153,8 +153,20 @@ function runsFit(runs: ReplayFileRun[], { claim, replay }: TargetResult): boolea
     Object.entries(concreteOutcome!).every(([name, value]) => isDeepStrictEqual(first[name], value));
 }
 
+// A caller that its callees ended: it has no claim, no program and no file.
+const CALLEE_REASONS = ["CALLEE_NOT_PROVED", "CALLEE_INCONCLUSIVE", "CALLEE_FAILED"];
+const endedByCallees = ({ reasonCode, claim }: TargetResult) => claim === undefined && CALLEE_REASONS.includes(reasonCode!);
+
+// The difference of a caller that its callees ended in one run only (M4 design "reproduce"): that of a callee.
+// Each target is compared once, so `items` is given. A recorded bundle can name callees that have a cycle.
+async function calleeItem(callees: NonNullable<Claim["callees"]>, items: (index: number) => Promise<Item[]>): Promise<Item> {
+  const found: Item[] = [];
+  for (const { target } of callees) found.push(...(await items(target)));
+  return found.includes("resource_limit") ? "resource_limit" : found.includes("replay") ? "replay" : "status";
+}
+
 // The files of one target, against each other and against the repeated run's receipt.
-async function compareTarget(index: number, recorded: Bundle, repeated: Bundle): Promise<Item[]> {
+async function compareTarget(index: number, recorded: Bundle, repeated: Bundle, items: (index: number) => Promise<Item[]>): Promise<Item[]> {
   const a = recorded.receipt.targets[index]!;
   const b = repeated.receipt.targets[index]!;
   const found = new Set<Item>();
@@ -162,6 +174,18 @@ async function compareTarget(index: number, recorded: Bundle, repeated: Bundle):
   const old = (name: string) => recorded.files.get(`targets/${index}/${name}`);
   const now = (name: string) => repeated.files.get(`targets/${index}/${name}`);
   const bothHave = (name: string) => (old(name) === undefined) === (now(name) === undefined);
+
+  const [before, after] = [endedByCallees(a), endedByCallees(b)];
+  differ("bundle", before && [...recorded.files.keys()].some((path) => path.startsWith(`targets/${index}/`)));
+  // The other run got further, and its claim names the callees.
+  const callees = before !== after ? (before ? b : a).claim?.callees : undefined;
+  if (callees) {
+    // The ended run has no program, so a recorded one is forged.
+    differ("program", before && old("program.vpr") !== undefined);
+    differ("receipt", !isDeepStrictEqual(a.target, b.target));
+    found.add(await calleeItem(callees, items));
+    return order(found);
+  }
 
   const ranPrecondition = old("precondition-log.txt") !== undefined && now("precondition-log.txt") !== undefined;
   // A program that ran out always leaves nonVacuity unknown, so a missing result beside a witness is forged.
@@ -200,6 +224,10 @@ async function compareTarget(index: number, recorded: Bundle, repeated: Bundle):
   const finished = ({ backend }: TargetResult) => backend?.decision === "success" || backend?.decision === "verification_failure";
   differ("obligations", finished(a) && finished(b) && !isDeepStrictEqual(a.obligations, b.obligations));
   if (limit) return order(found);
+
+  // Whether the inputs of a trace all ran to their end depends on the computer.
+  if (!replay) differ("receipt", (a.trace === undefined) !== (b.trace === undefined));
+  differ("receipt", a.trace?.status === "clause_false" && !lacking(b.replay?.status) && !isDeepStrictEqual(a.trace, b.trace));
 
   differ("status", !replay && a.status !== b.status);
   differ("reasonCode", !replay && a.reasonCode !== b.reasonCode);
@@ -264,10 +292,23 @@ export async function differences(recorded: Bundle, repeated: Bundle): Promise<D
   }
   for (const item of run) found.push({ target: null, item });
 
-  for (let index = 0; index < Math.min(a.targets.length, b.targets.length); index++) {
+  const count = Math.min(a.targets.length, b.targets.length);
+  const compared = new Map<number, Promise<Item[]>>();
+  const items = (index: number): Promise<Item[]> => {
+    if (index >= count) return Promise.resolve([]);
+    let known = compared.get(index);
+    if (!known) {
+      // Set before the comparison starts, so that a cycle of callees ends.
+      compared.set(index, Promise.resolve([]));
+      known = compareTarget(index, recorded, repeated, items);
+      compared.set(index, known);
+    }
+    return known;
+  };
+  for (let index = 0; index < count; index++) {
     // A signal is handled from the event loop, so each target waits for one turn of it.
     await turn();
-    for (const item of await compareTarget(index, recorded, repeated)) found.push({ target: index, item });
+    for (const item of await items(index)) found.push({ target: index, item });
   }
   return found;
 }
@@ -327,12 +368,14 @@ async function installedToolchain(lock: LockFile, options: ReproduceOptions): Pr
   }
 }
 
-function recordedOf({ nonVacuity, replay }: TargetResult, index: number, bundle: Bundle): Recorded {
+function recordedOf({ nonVacuity, replay, trace }: TargetResult, index: number, bundle: Bundle): Recorded {
   const witness = nonVacuity?.status === "witness_found" ? fromFile(nonVacuity.witness!) : undefined;
   const replayWitness = replay?.witness && fromFile(replay.witness);
+  const traceInput = trace?.input && fromFile(trace.input);
   return {
     ...(witness && { witness }),
     ...(replayWitness && { replayWitness }),
+    ...(traceInput && { traceInput }),
     // An input from Silicon says that the program ran, so a bundle without it shows as a difference.
     precondition: nonVacuity?.method === "silicon" || bundle.files.has(`targets/${index}/precondition.vpr`),
   };

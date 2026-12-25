@@ -760,3 +760,92 @@ test("files with too many different keys are refused before they are parsed", { 
   input.files = ["contracts.json", "toolchain.json"].map((path) => ({ path, bytes: Buffer.from(`{${keys}}`) }));
   await assert.rejects(writeBundle(out, input), /too many different keys/);
 });
+
+// A NOT_PROVED target of profile m4 with one loop. `asked` changes the entry of contracts.json, and `claimed` the
+// entry of the claim.
+function ofLoop(
+  asked: (entry: { loop: { startByte: number; endByte: number }; clauses: string[] }) => unknown = (entry) => [entry],
+  claimed: (loop: { startByte: number; endByte: number; startLine: number }) => void = () => {},
+  // Changes the place of the loop in both files.
+  moved = 0,
+): BundleContents {
+  const text = "// é\nexport function f(n: bigint): bigint {\n  while (n > 0n) { n = n - 1n; }\n  return n;\n}\n";
+  const bytes = Buffer.from(text);
+  const startByte = bytes.indexOf("while") + moved;
+  const loop = { startByte, endByte: bytes.indexOf("}", startByte) + 1, startLine: 3 };
+  const contracts = Buffer.from(JSON.stringify({ schemaVersion: 1, targets: [{
+    file: "src/f.ts", symbol: "f", requires: [], ensures: ["true"], effects: [],
+    invariants: asked({ loop: { startByte: loop.startByte, endByte: loop.endByte }, clauses: ["n >= 0n"] }),
+  }] }));
+  claimed(loop);
+  const inputDomain = [{ name: "n", type: "bigint" as const }];
+  const silverSpan = { startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 };
+  const span = { file: "contracts.json", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
+  const clauseId = "invariants[0].clauses[0]";
+  const obligation = (kind: "postcondition" | "invariant_entry" | "invariant_kept", clause: string) => ({
+    id: `${kind}:0`, kind, clauseId: clause, sourceSpan: span, silverSpan, state: "REJECTED" as const, diagnostic: "d",
+    origin: "contract" as const, sourceSha256: sha256(contracts),
+  });
+  const obligations = [obligation("postcondition", "ensures[0]"), obligation("invariant_entry", clauseId), obligation("invariant_kept", clauseId)];
+  const tool = { version: "1", sha256: "a".repeat(64) };
+  const outcome = { status: "NOT_PROVED" as const, reasonCode: "OBLIGATION_REJECTED" as const };
+  const end = { start: 0, end: bytes.length };
+  return {
+    receipt: explained({
+      schemaVersion: 2, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e", ...outcome, diagnostics: [], scope: "targets",
+      inputs: { contractDigest: sha256(contracts), projectPath: "." }, options: { timeoutMs: 60_000 },
+      toolchain: { frontend: "0.4.0", parser: tool, compiler: tool },
+      targets: [{
+        target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: sha256(bytes), utf16Span: end, byteSpan: end },
+        ...outcome, diagnostics: [],
+        claim: {
+          kind: "functional", profile: "m4", features: ["control.loop", "while"], inputDomain,
+          assumptions: assumptionsOf("src/f.ts", inputDomain, [], [], { loops: [`src/f.ts:${loop.startLine} in f`], imports: false }),
+          conditionalOn: "external-callers", preconditions: [], postconditions: [{ id: "ensures[0]", text: "true" }], effects: [],
+          invariants: [{ id: "invariants[0]", loop, sourceSha256: sha256(bytes), clauses: [{ id: clauseId, text: "n >= 0n" }] }],
+        },
+        obligations,
+        nonVacuity: { method: "candidate", status: "witness_found", limitReached: false, witness: [{ type: "bigint", value: "0" }] },
+        backend: {
+          selectedMembers: ["m_f"], observedMembers: ["m_f"], decision: "verification_failure", exitCode: 0, elapsedMs: 1,
+          budget: 60, logDigests: [], options: ["--exhaleMode=1"],
+        },
+        replay: { status: "no_violation_found" },
+      }],
+    }),
+    files: [{ path: "contracts.json", bytes: contracts }],
+    source: { projectPath: ".", files: [saved("src/f.ts", text)], links: [], unreadFiles: [], unreadFolders: [] },
+  };
+}
+
+test("readBundle compares the invariants of a claim with contracts.json and the loops with the saved source", async () => {
+  const written = async (input: BundleContents) => {
+    const out = join(folder(), "run");
+    input.receipt.inputs.snapshotDigest = fileListDigest(input.source!.files);
+    await writeBundle(out, { ...input, receipt: explained(input.receipt) });
+    return out;
+  };
+  await readBundle(await written(ofLoop()));
+  const forged: [string, BundleContents][] = [
+    ["no entry", ofLoop(() => [])],
+    ["another clause", ofLoop((entry) => [{ ...entry, clauses: ["true"] }])],
+    ["a clause more", ofLoop((entry) => [{ ...entry, clauses: [...entry.clauses, "true"] }])],
+    ["another loop", ofLoop((entry) => [{ ...entry, loop: { ...entry.loop, endByte: entry.loop.endByte - 1 } }])],
+    ["an entry more", ofLoop((entry) => [entry, entry])],
+    ["another line", ofLoop(undefined, (loop) => (loop.startLine = 2))],
+    // Both contracts.json and the claim name a place that is no loop of the saved source.
+    ["no keyword there", ofLoop(undefined, undefined, 1)],
+    ["no keyword before", ofLoop(undefined, undefined, -1)],
+  ];
+  for (const [why, input] of forged) await assert.rejects(readBundle(await written(input)), code("bundle"), why);
+});
+
+// M4 design "Receipt": a trace adds two long values to each target.
+test("a receipt that holds 100 traces of the longest values beside all else is written and read", { timeout: 300_000 }, async () => {
+  const out = join(folder(), "run");
+  const input = contents();
+  // 80 MiB for the targets, 75 MiB of long values and 30 MiB for the rest of the run are at most 185 MiB.
+  input.receipt = explained({ ...input.receipt, diagnostics: [{ message: "x".repeat(184 * MiB), span: null }] });
+  await writeBundle(out, input);
+  assert.equal((await readBundle(out)).receipt.diagnostics[0]!.message.length, 184 * MiB);
+});

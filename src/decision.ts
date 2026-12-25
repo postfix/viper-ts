@@ -1,6 +1,7 @@
 // The status of a target (design "How a status is chosen"). The last guard against a false PROVED:
 // PROVED needs every part to be there and to agree with the others; anything else is a tool failure.
 import { isDeepStrictEqual } from "node:util";
+import type { SyntaxKind } from "typescript/ast";
 import type { Outcome, RunnerError, RunnerRun } from "./backend/runner.ts";
 import { isDivisionByZero } from "./evaluate.ts";
 import type { FileInput } from "./evidence/input.ts";
@@ -10,6 +11,7 @@ import {
   type Status,
 } from "./evidence/receipt.ts";
 import type { TraceReport } from "./evidence/trace.ts";
+import type { InvariantEntry } from "./frontend/contracts.ts";
 import type { LoopCheck } from "./frontend/subset.ts";
 import { judgeProof, preconditionErrors } from "./silver/obligations.ts";
 import { withoutFolders } from "./terminal.ts";
@@ -149,6 +151,9 @@ export type Division = Pick<Obligation, "kind" | "clauseId" | "sourceSpan">;
 const sorted = (needed: readonly Needed[]) =>
   needed.map(({ kind, clauseId, sourceSpan, callee }) => stableStringify([kind, clauseId ?? null, sourceSpan, callee ?? null])).sort();
 
+// A loop of the lowered body, before the temporaries: `update` is the span of its one update, or null.
+export interface LoweredLoop { span: SourcePosition; kind: SyntaxKind; condition: SourcePosition; update: SourcePosition | null }
+
 export interface Facts {
   // The Viper method of the target.
   method: string;
@@ -162,11 +167,16 @@ export interface Facts {
   // The calls of the source, from callsOf, and its loops.
   calls: readonly SourcePosition[];
   loops: readonly LoopCheck[];
+  // The loops of the lowered body, and the entries of `invariants` in the contract. Without them a target has
+  // no loop, and one with a loop in `loops` or in the contract is then refused.
+  lowered?: readonly LoweredLoop[];
+  invariants?: readonly InvariantEntry[];
   // What textProblem found in the program.
   text?: string;
   // Each callee of the target, with the status that it has in this run.
   callees: readonly { symbol: string; status: Status }[];
-  trace?: TraceReport;
+  // Of a rejected proof, or how the trace and Node disagreed.
+  trace?: TraceReport | { inconsistent: string };
   // Of the body and the clauses, found in the same way.
   divisions: readonly Division[];
   // The rules that the function and its clauses use, and the rules in semantics/rules.json.
@@ -185,12 +195,81 @@ export interface Decision extends Outcomes {
   diagnostics: Diagnostic[];
 }
 
+// The spans, or other values, of two lists in an order that does not depend on the lists.
+const asMultiset = (values: readonly unknown[]) => values.map((value) => stableStringify(value)).sort();
+const sameMultiset = (a: readonly unknown[], b: readonly unknown[]) => isDeepStrictEqual(asMultiset(a), asMultiset(b));
+
+const ACCESSES: readonly string[] = ["read_effect", "write_effect"];
+const OF_LOOPS_AND_CALLS: readonly string[] = ["invariant_entry", "invariant_kept", "call_effect", "call_requires", "call_transfer"];
+
+// What the loops and calls of a target must agree on: the source, the lowered body, the finished text and the
+// obligations. Each obligation that is missing without one of them noticing could make a false PROVED.
+function closureProblem(facts: Facts, obligations: readonly Obligation[]): string | undefined {
+  const { calls, needed, callees, loops, lowered = [], invariants = [], text } = facts;
+  const transfers = needed.filter(({ kind }) => kind === "call_transfer");
+  if (!sameMultiset(transfers.map(({ sourceSpan }) => sourceSpan), calls)) {
+    return "The calls of the lowered body are not those of the source";
+  }
+  // Each callee has a call, and each call has its callee.
+  const called = new Set(transfers.map(({ callee }) => callee!.index));
+  if (called.size !== callees.length || callees.some((_, i) => !called.has(i))) {
+    return "The list of the callees is not that of the calls";
+  }
+  const open = callees.find(({ status }) => status !== "PROVED");
+  if (open) return `The called function ${open.symbol} is not PROVED in this run`;
+  const shape = ({ span, kind, condition, update }: LoweredLoop) => [span, kind, condition, update];
+  if (!sameMultiset(lowered.map(shape), loops.map(({ node, span, condition, update }) =>
+    shape({ span, kind: node.kind, condition, update })))) {
+    return "The loops of the lowered body, with their conditions and updates, are not those of the source";
+  }
+  if (!sameMultiset(lowered.map(({ span }) => [span.startByte, span.endByte]),
+    invariants.map(({ loop }) => [loop.startByte, loop.endByte]))) {
+    return "The loops of the lowered body are not those of the invariants of the contract";
+  }
+  // By the contract, so that a clause that the lowering dropped is seen.
+  const clauses = invariants.flatMap((entry) => entry.clauses.map(({ id }) => id));
+  for (const kind of ["invariant_entry", "invariant_kept"]) {
+    const found = obligations.filter((o) => o.kind === kind).map(({ clauseId }) => clauseId);
+    if (!sameMultiset(found, clauses)) return "Not one obligation for the start and one for the round of each invariant clause";
+  }
+  // A missing line takes a fact away and cannot make a proof, so only their form is checked.
+  const places = new Set(lowered.map(({ span }) => stableStringify(span)));
+  for (const [entry, kept] of [["loop_permission_entry", "loop_permission_kept"], ["loop_frame_entry", "loop_frame_kept"]]) {
+    const lines = (kind: string | undefined) => obligations.filter((o) => o.kind === kind);
+    const position = ({ sourceSpan, silverSpan }: Obligation) => [sourceSpan, silverSpan];
+    if (!sameMultiset(lines(entry).map(position), lines(kept).map(position)) ||
+      !lines(entry).every(({ sourceSpan }) => places.has(stableStringify(sourceSpan)))) {
+      return "The lines of a loop do not come in pairs of start and round, at one position of a loop of the body";
+    }
+  }
+  if (text !== undefined) return text;
+  const found = obligations.filter(({ kind }) => OF_LOOPS_AND_CALLS.includes(kind));
+  if (!isDeepStrictEqual(sorted(found), sorted(needed.filter(({ kind }) => OF_LOOPS_AND_CALLS.includes(kind))))) {
+    return "The obligations are not those of each invariant clause and each call of the body";
+  }
+  return undefined;
+}
+
+// The obligations of the clause that a trace found false. A trace says nothing when the clause has none that
+// is open, which the receipt asks for.
+function obligationsOf(first: NonNullable<TraceReport["first"]>, obligations: readonly Obligation[]): Obligation[] {
+  return obligations.filter(({ kind, clauseId, callee, sourceSpan }) => (first.kind === "invariant"
+    ? (kind === "invariant_entry" || kind === "invariant_kept") && clauseId === first.clauseId
+    : kind === "call_requires" && callee?.index === first.callee && callee?.id === first.clauseId &&
+      isDeepStrictEqual(sourceSpan, first.span)));
+}
+
+// What the message of a rejected invariant adds when the trace found no false clause.
+function weakInvariant({ status }: TraceReport, refused: readonly Obligation[]): Diagnostic[] {
+  const rejected = refused.find(({ kind }) => kind === "invariant_entry" || kind === "invariant_kept");
+  if (!rejected) return [];
+  const cut = status === "not_finished" ? "Some inputs were not followed to their end. " : "";
+  const message = `${cut}${rejected.clauseId}: no tried input makes the clause false, so it may be true and too weak to prove`;
+  return [{ message, span: rejected.sourceSpan }];
+}
+
 export function decide(facts: Facts): Decision {
   const { nonVacuity, replay } = facts;
-  // Nothing checks these yet, so no result is given: a guard that ignored them could prove too much.
-  if (facts.calls.length > 0 || facts.loops.length > 0 || facts.callees.length > 0 || facts.text !== undefined || facts.trace) {
-    throw new TypeError("loops and calls are not built yet");
-  }
   const precondition = facts.precondition && readPrecondition(facts.precondition);
   const main = facts.main && readMainProof(facts.main, facts.obligations);
   const obligations = (main?.obligations ?? facts.obligations.map((obligation): Obligation => ({ ...obligation, state: "NOT_RUN" })))
@@ -214,6 +293,8 @@ export function decide(facts: Facts): Decision {
   if (facts.confinementFailure !== undefined) {
     return broken({ reasonCode: "CONFINEMENT_FAILED", message: facts.confinementFailure });
   }
+  const { trace } = facts;
+  if (trace && "inconsistent" in trace) return disagree(`Node and the trace disagree: ${trace.inconsistent}`);
   // Silicon's input needs a precondition run that ended without a proof of impossibility. The other
   // inputs are found before that program, so then it never ran. Without an input it ran and proved nothing.
   const { method, status, witness } = nonVacuity;
@@ -241,9 +322,22 @@ export function decide(facts: Facts): Decision {
     }
     return disagree("The replayed violation is incomplete or contradicts the proof");
   }
+  // A clause that is false on a real input is not proved, whether Silicon rejected it or ran out of time.
+  if (trace?.status === "clause_false") {
+    if (run.outcome === "success") return disagree("The trace found a false clause and the proof succeeded");
+    const first = trace.first!;
+    if (obligationsOf(first, obligations).some(({ state }) => state !== "PROVED")) {
+      const invariant = first.kind === "invariant";
+      const message = invariant
+        ? `${first.clauseId} is false in round ${first.iteration} of the loop on the input of the trace`
+        : `${first.clauseId} of the called function is false at this call on the input of the trace`;
+      return { ...end(invariant ? "INVARIANT_FALSE" : "CALL_PRECONDITION_FALSE"), diagnostics: [{ message, span: first.span }] };
+    }
+  }
   const refused = obligations.filter((obligation) => obligation.state === "REJECTED");
   if (refused.length > 0) {
-    return end(refused.every(({ kind }) => kind === "contract_division") ? "CONTRACT_NOT_WELL_DEFINED" : "OBLIGATION_REJECTED");
+    if (refused.every(({ kind }) => kind === "contract_division")) return end("CONTRACT_NOT_WELL_DEFINED");
+    return { ...end("OBLIGATION_REJECTED"), diagnostics: trace ? weakInvariant(trace, refused) : [] };
   }
   const limits: Partial<Record<Outcome, ReasonCode>> = { timeout: "TIMEOUT", out_of_memory: "OUT_OF_MEMORY" };
   const limit = limits[run.outcome];
@@ -256,10 +350,13 @@ export function decide(facts: Facts): Decision {
     return disagree("The obligations are not one for each ensures clause");
   }
   if (!effectObligationsFit(obligations, facts.effects)) return disagree("The obligations are not those of the effects");
-  const found = obligations.filter(({ kind }) => kind === "read_effect" || kind === "write_effect");
-  if (!isDeepStrictEqual(sorted(found), sorted(facts.needed))) {
+  const found = obligations.filter(({ kind }) => ACCESSES.includes(kind));
+  if (!isDeepStrictEqual(sorted(found), sorted(facts.needed.filter(({ kind }) => ACCESSES.includes(kind))))) {
     return disagree("The obligations are not one for each field read and field write of the body");
   }
+  // The entries of the contract and the callees are all named, so this runs also for a target without either.
+  const closure = closureProblem(facts, obligations);
+  if (closure !== undefined) return disagree(closure);
   const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division");
   if (!isDeepStrictEqual(sorted(divided), sorted(facts.divisions))) {
     return disagree("The obligations are not one for each division and remainder of the body and the clauses");
