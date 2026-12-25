@@ -642,21 +642,28 @@ const statusField = (status: string, name: string) => {
 const PF_EXITING = 0x4;
 const SIGKILL_PENDING = 1n << 8n;
 
-// Whether every thread of a process is ending: it has begun to exit, has ended, or has a SIGKILL that it has not
-// taken yet, as the other threads of an exiting process do. Such a process shows no memory on its way to the end,
-// however long that takes on a loaded computer. No, where the threads cannot be looked at.
+// Whether a thread is ending: it has begun to exit, has ended, or has a SIGKILL that it has not taken yet, as the
+// other threads of an exiting process do. One that has gone since it was listed has ended.
+function threadEnding(pid: number, task: string): boolean {
+  try {
+    const stat = readFileSync(`/proc/${pid}/task/${task}/stat`, "utf8");
+    // The state follows the name, which is in parentheses and can hold any character. The flags are 6 fields on.
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    if (/[ZX]/.test(fields[0]!) || (Number(fields[6]) & PF_EXITING) !== 0) return true;
+    const pending = /^SigPnd:\s*([0-9a-f]+)$/m.exec(readFileSync(`/proc/${pid}/task/${task}/status`, "utf8"))?.[1];
+    return pending !== undefined && (BigInt(`0x${pending}`) & SIGKILL_PENDING) !== 0n;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    return code === "ENOENT" || code === "ESRCH";
+  }
+}
+
+// Whether every thread of a process is ending. Such a process shows no memory on its way to the end, however long
+// that takes on a loaded computer. No, where the threads cannot be listed, or the list has none.
 function ending(pid: number): boolean {
   try {
     const tasks = readdirSync(`/proc/${pid}/task`);
-    // A list with no thread tells nothing.
-    return tasks.length > 0 && tasks.every((task) => {
-      const stat = readFileSync(`/proc/${pid}/task/${task}/stat`, "utf8");
-      // The state follows the name, which is in parentheses and can hold any character. The flags are 6 fields on.
-      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      if (/[ZX]/.test(fields[0]!) || (Number(fields[6]) & PF_EXITING) !== 0) return true;
-      const pending = /^SigPnd:\s*([0-9a-f]+)$/m.exec(readFileSync(`/proc/${pid}/task/${task}/status`, "utf8"))?.[1];
-      return pending !== undefined && (BigInt(`0x${pending}`) & SIGKILL_PENDING) !== 0n;
-    });
+    return tasks.length > 0 && tasks.every((task) => threadEnding(pid, task));
   } catch {
     return false;
   }

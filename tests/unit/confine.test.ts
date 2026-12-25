@@ -342,13 +342,15 @@ test("a compiler that is ending is not one whose memory /proc does not show, how
   const pid = 2_000_000_000; // no process: every read of it is answered here
   const read = fs.readFileSync;
   const list = fs.readdirSync;
-  let threads: { state: string; flags: number; pending?: string }[] = [];
+  // `error` is the code with which every read of the thread fails.
+  let threads: { state: string; flags: number; pending?: string; error?: string }[] = [];
   const status = (more: string) => `State:\tR (running)\nThreads:\t${threads.length}\n${more}`;
   fs.readFileSync = ((path: string, encoding: "utf8") => {
     if (path === `/proc/${pid}/status`) return status("");
     const found = new RegExp(`^/proc/${pid}/task/(\\d+)/(stat|status)$`).exec(path);
     if (!found) return read(path, encoding);
     const one = threads[Number(found[1])]!;
+    if (one.error !== undefined) throw Object.assign(new Error(), { code: one.error });
     return found[2] === "stat" ? `${pid} (tsc) ${one.state} 1 1 1 0 -1 ${one.flags} 0 0`
       : `SigPnd:\t${one.pending ?? "0000000000000000"}\n`;
   }) as typeof fs.readFileSync;
@@ -375,13 +377,19 @@ test("a compiler that is ending is not one whose memory /proc does not show, how
   const ended = { state: "Z", flags: PF_EXITING };
   // SIGKILL, which an exit sends to the other threads, and which this one has not taken yet.
   const killed = { state: "R", flags: 0, pending: "0000000000000100" };
-  for (const given of [[exiting], [exiting, exiting], [ended, exiting], [exiting, killed]]) {
+  // A thread that has gone since the threads were listed.
+  const gone = { ...running, error: "ENOENT" };
+  const reaped = { ...running, error: "ESRCH" };
+  for (const given of [[exiting], [exiting, exiting], [ended, exiting], [exiting, killed], [exiting, gone], [reaped, gone]]) {
     assert.equal(unseen(...given), undefined, JSON.stringify(given));
   }
   // A list with no thread tells of no thread that is ending.
   assert.equal(unseen(), "the proc file system does not show its memory");
   assert.equal(unseen(running), "the proc file system does not show its memory");
   assert.equal(unseen(ended, running), "the proc file system does not show its memory");
+  assert.equal(unseen(gone, running), "the proc file system does not show its memory");
+  // A thread that cannot be read for another reason may well run.
+  assert.equal(unseen(exiting, { ...running, error: "EACCES" }), "the proc file system does not show its memory");
   // SIGTERM pending ends no thread that handles it.
   assert.equal(unseen({ ...running, pending: "0000000000004000" }), "the proc file system does not show its memory");
 });
