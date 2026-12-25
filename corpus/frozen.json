@@ -589,6 +589,46 @@
    "id": "false-update-logical",
    "sha256": "63c9217a6bfa8b16f8d40fb0769df0df8416c1fdddf7cb079551c1eb04a12f46",
    "reason": "new case for the rule ID of an update; not reviewed yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "991c6d634505a3ad14eb8c293b30850133e583299d7a2c1e1c82b4019465c2f5",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "t262-true-compound-assignment",
+   "sha256": "36500c96cd9c1c232243a7449c1226d6173422f205f248d75c205e91c518cb3e",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "t262-true-compound-whitespace",
+   "sha256": "afe9b8a2f7d2466696b138a7801e1ba56dbc381bebf440f7c44b785009a36b27",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "t262-true-update-number",
+   "sha256": "81bf589714030117168428e9b736047d1e1177eafe11d2e53cbf1f64bf8c2bc9",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "t262-true-update-bigint",
+   "sha256": "bda7b4d1f3f7adc119b5f0113db6284ccaa1a31e9c27404a13261c79976721a8",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "t262-true-update-whitespace",
+   "sha256": "08d2c346a279ed3d106ae200bf311249ea47a656b0a9b666d37683dfdfdbf8f0",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "t262-false-update-number",
+   "sha256": "de6718d625b6df8829254015a0366c299a188386a2ae7f49b7eb9db560bdf46a",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "t262-false-update-bigint",
+   "sha256": "4bb80c6aa2e8e7e0bd38ee6fe720f1c486183c576a23bd7c8346f70cf7630489",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
   }
  ]
 }

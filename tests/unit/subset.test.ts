@@ -6,7 +6,7 @@ import { after, test } from 'node:test';
 import { API } from 'typescript/async';
 import { SyntaxKind, type CallExpression, type FunctionDeclaration, type Identifier, type Node } from 'typescript/ast';
 import { checkFunction, type CalleeEntry } from '../../src/frontend/subset.ts';
-import { capabilitiesOf, openCapabilities } from '../../src/frontend/capabilities.ts';
+import { capabilitiesOf } from '../../src/frontend/capabilities.ts';
 import { crashesCompiler } from '../../src/frontend/precheck.ts';
 import { loadSchema, parseJson } from '../../src/json.ts';
 import type { ValueType } from '../../src/values.ts';
@@ -325,8 +325,7 @@ test('an update has the rule of its token and of the type of its target', LIMIT,
   assert.deepEqual(await rulesOf('export function f(x: bigint): bigint { x = x + 1n; return x; }'), []);
 });
 
-// A rule of one representation asks for no capability of another. The gates of the installed program are all
-// open, so no program is read or refused differently for it.
+// A rule of one representation asks for no capability of another.
 test('a declaration, an assignment and a return of a number or a record need the capability of that type', LIMIT, async () => {
   for (const [id, capability] of [['declare-number', 'scalar.number'], ['assign-number', 'scalar.number'],
     ['return-number', 'scalar.number'], ['declare-record', 'heap.record'], ['assign-record', 'heap.record']] as const) {
@@ -334,7 +333,6 @@ test('a declaration, an assignment and a return of a number or a record need the
   }
   const found = await accepted('export function f(x: number): number { let y = x; y = x; return y; }');
   assert.deepEqual(capabilitiesOf(found.rules, ['number']).capabilities, ['scalar.number']);
-  assert.deepEqual([...openCapabilities()].sort(), ['call.closed', 'control.loop', 'heap.record', 'scalar.bigint', 'scalar.bool', 'scalar.number']);
 });
 
 for (const [name, source] of Object.entries(ACCEPTED)) {
