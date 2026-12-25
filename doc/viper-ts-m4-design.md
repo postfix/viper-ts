@@ -38,9 +38,10 @@ A user can prove contracts of functions that loop and that call other functions 
 | `break`, `continue` or `return` inside a loop, and labels | `UNSUPPORTED_SYNTAX` |
 | `do`, `for...in`, `for...of`, `for (;;)`, `var`, `i++`, `i += 1n`, the comma operator | `UNSUPPORTED_SYNTAX` |
 | Recursion, direct or through other functions | `UNSUPPORTED_CALL` |
-| A callee that is not a target, is in a package, is declared with `declare`, or has several declarations | `UNSUPPORTED_CALL` |
-| A callee that comes through a default import, `export *`, an import of a package, or a path that only `paths` or `rootDirs` resolves | `UNSUPPORTED_CALL` |
-| `a.m()`, also `m.f()` after `import * as m`, `(p ? f : g)()`, `f?.()`, `new F()`, a function stored in a variable or passed as an argument, a tagged template | `UNSUPPORTED_SYNTAX` |
+| A callee that is not a target, is in a package or in a file outside the project folder, is declared with `declare`, or has several declarations | `UNSUPPORTED_CALL` |
+| A constant of the module that holds a function: `const k = g;`, then `k(n)` | `UNSUPPORTED_CALL` |
+| A callee that comes through a default import, `export *`, an import of a package, a path that names a folder (`./`, `./d/`), or a path that only `paths` or `rootDirs` resolves | `UNSUPPORTED_CALL` |
+| `a.m()`, also `m.f()` after `import * as m`, `(p ? f : g)()`, `f?.()`, `new F()`, a function in a local variable or a parameter, or passed as an argument, a tagged template | `UNSUPPORTED_SYNTAX` |
 | An object literal or a conditional expression with records as an argument. Give it a name first. | `UNSUPPORTED_SYNTAX` |
 | A call in a contract clause, except `old` | `INVALID_CONTRACT` |
 
@@ -110,9 +111,9 @@ Every sentence of the spec that names loops, calls, closure, recursion, terminat
 | D17 | A rejected invariant or precondition is checked by a second way: `trace.ts` runs the typed form on concrete inputs and evaluates the clause where it stands. | Spec, line 353, "independently verified invariant failures". It uses neither Viper nor Silicon nor Z3. The user learns whether the clause is false or only too weak. |
 | D18 | A clause that is false in the trace gives `NOT_PROVED`, never `VIOLATION`. | Spec, line 289: a wrong invariant is no fault of the source. |
 | D19 | Inputs run in rounds of 0.25 s, 1 s and 4 s for each, and then with all the time that is left. | Today the first endless input takes the 30 seconds of all. One fixed limit would lose results that M3 gives: an input that needs two seconds would never have one. |
-| D20 | Replay also runs targets whose project imports are functions only. | Without it, every false contract of a function that imports a callee would end as `NOT_PROVED`. |
+| D20 | Replay also runs a target whose file imports functions of the project, also when the target itself has no loop and no call. | Without it, every false contract of a function in such a file would end as `NOT_PROVED`. |
 | D21 | Loops and calls get no solver option of their own. All options, the runner and its JAR stay. | Author decision. All trials ran with them. |
-| D22 | Receipt version 2 stays, the profile is `m4`, the version 0.4.0. Texts change only for targets with a loop or a call. | As in M3: an old receipt must stay valid byte for byte. |
+| D22 | Receipt version 2 stays, and the version is 0.4.0. A target with a loop or a call has the profile `m4`; every other target keeps `m3` and its texts. | As in M3: an old receipt must stay valid byte for byte. |
 | D23 | A result is still a value, never a record. | Spec, line 224: transfer of ownership is deferred. It also keeps the check of an access sound, see "Why every reference is still known". |
 | D24 | No limit is set by the time of a proof. | D15 of the M3 design. |
 | D25 | The trace has no file of its own. What it found is in `receipt.json`, and nowhere else. | The receipt has everything that a file could say, and `reproduce` runs the trace again from the saved source. So the list of the bundle's files, their number and what `fit.ts` leaves out stay as they are. |
@@ -197,11 +198,11 @@ The user's clauses follow in their order.
 1.  The callee expression is an `Identifier`. Every other form is refused in `subset.ts` with `UNSUPPORTED_SYNTAX`.
 2.  No parameter or local variable of that name is in scope at the call. `subset.ts` looks this up by text, as for every name.
 3.  **By the compiler.** `getSymbolAtLocation(name)`. When its flags have `Alias`, `getAliasedSymbol`. The result has exactly one declaration, a `FunctionDeclaration` with a body. Ask for an aliased symbol only when the flag is set: in a trial the pinned compiler ended with an internal error for a symbol without it (`out-tsprobe.txt`).
-4.  **By Viper-TS.** Either the file of the caller has one function declaration of this name at its top level, or it has one named import that brings in the name. An import must have a path that starts with `./` or `../`. The path is resolved by `getResolvedModuleFromModuleSpecifier`, and the resolved file must be the one that the path names when `.js` stands for `.ts`, `.mjs` for `.mts`, and a missing extension for `.ts` or `/index.ts`. A path that ends in `.ts` or `.mts` names that file itself. So `paths`, `rootDirs`, `moduleSuffixes` and the `package.json` of a folder cannot redirect it. In that file, follow the one export of that name: a function declaration with `export`, an export list, or `export { a as b } from "./c.js"`. Two exports of the name are refused. At most 100 steps.
+4.  **By Viper-TS.** Either the file of the caller has one function declaration of this name at its top level, or it has one named import that brings in the name. An import must have a path that starts with `./` or `../`. A path that ends with `/`, `.` or `..` names a folder and is refused. The path is resolved by `getResolvedModuleFromModuleSpecifier`, and the resolved file must be the one that the path names when `.js` stands for `.ts`, `.mjs` for `.mts`, and a missing extension for `.ts` or `/index.ts`. A path that ends in `.ts` or `.mts` names that file itself. So `paths`, `rootDirs`, `moduleSuffixes` and the `package.json` of a folder cannot redirect it. In that file, follow the one export of that name: a function declaration with `export`, an export list, or `export { a as b } from "./c.js"`. Two exports of the name are refused. At most 100 steps.
 5.  Both give the same file and position.
 6.  **Nothing replaces the function in its own file.** For the declaration, `replacements` returns nothing, and its file contains no identifier `eval`. `replacements` refuses a direct `eval` only, so `callee` looks for the identifier itself. An assignment to a function is not always an error of the compiler: it reports TS2630 for `g = evil`, but not for `(g as any) = evil`, `(<any>g) = evil`, `(g satisfies unknown) = evil`, `(g as typeof g) = evil`, `[(g as any)] = [evil]`, `for ((g as any) of [evil]) { }` and `(g as any)++`, and each of these replaced `g` at run time. The check removes brackets, `as`, `satisfies`, `<T>` and `!` before it looks at the name, so it does not depend on TS2630. A declaration that the compiler does not write into the JavaScript hides nothing: `namespace N { declare let g: any; g = evil; }` has no error of the compiler, the symbol of the assigned `g` is another one, and Node replaced the function (`m4-trials/binding/out-replaced.txt`). The check must refuse this too, and does not when it compares only symbols. It is one function for targets and callees, and it runs for every callee, in whatever file it stands. A direct `eval` replaced a declared function too (`node/reassign.mjs`).
-7.  **Every file on the way is read by Node as it is by the compiler.** The files on the way are that of the caller, each file that re-exports or passes on the name, and that of the declaration. The rules are below. When caller and callee stand in one file, only the rule "Module" of these applies; rule 6 always does.
-8.  The declaration is a target of this `contracts.json`: the same file and symbol.
+7.  **Every file on the way is read by Node as it is by the compiler.** The files on the way are that of the caller, each file that re-exports or passes on the name, and that of the declaration. The rules are below. When caller and callee stand in one file, only the rule "Module" of these is applied to the call; the target's own check applies "Output file" to that file. Rule 6 always applies.
+8.  The declaration is a target of this `contracts.json`: the same file and symbol. A function in a file outside the project folder, also in an approved folder of `externalRoots`, cannot be one, because no `file` of `contracts.json` can name it. So it cannot be called.
 
 The callee then passes `target()` of its own, so all rules about files, module formats and suppressed errors hold for it too.
 
@@ -214,11 +215,14 @@ The callee then passes `target()` of its own, so all rules about files, module f
 | Link | The name that the compiler uses for the file is its real path. |
 | Project | The file belongs to the project of the caller, and is not listed by another referenced project. |
 | Form | The import or re-export has no attributes (`with`) and no `type`, `defer` or `source`. |
-| Errors | The file has no `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck`. |
+| Errors | No comment of the file is one that the compiler takes as `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck`: the word stands behind the start of a comment or of a line, with only slashes, stars and blanks between. A comment that only mentions the word is accepted. The file of a target is refused when it has one of the words anywhere, as before. |
 | Other file | Not for the caller. When there is another file with the name that the path has, or with the JavaScript name of the file (`count.js` for `count.ts`), its text is the JavaScript that the compiler writes for this file. |
+| Output file | No other source of the opened projects is compiled to the JavaScript file of this one, and no project writes its `tsBuildInfoFile` there. Paths are compared through the real folders and without case. One source that two projects compile is no collision. `target()` applies this rule to the file of every target, also of one without a call: `UNSUPPORTED_COMPILER_OPTIONS`. `modulesOf` applies it to every file of a replay. |
 | Module | The file has an `import` or `export` declaration at its top level. |
 
-**Ways in which Node can bind something else.** Each was run with the pinned compiler and Node 24.24.0 (`m4-trials/binding/`, `review-m4-sound/`, there with 42 more projects in `way/out.txt`), except the last row:
+**Known limit of "Output file".** Viper-TS does not follow a link that leads out of the project folder. An `outDir` that is reached through such a link is compared by its written path, so a second project that names the same folder in another way is not found.
+
+**Ways in which Node can bind something else.** Each was run with the pinned compiler and Node 24.24.0 (`m4-trials/binding/`, `review-m4-sound/`, there with 42 more projects in `way/out.txt`), except the last row. `tests/unit/calls.test.ts` runs the two rows about a referenced project with `tsc -b` and Node:
 
 | Way | What happened | Covered by |
 |---|---|---|
@@ -249,6 +253,8 @@ The callee then passes `target()` of its own, so all rules about files, module f
 | Another module that writes to the imported module object, also with `Object.defineProperty` | Node refused the write | Nothing needed. Only the file itself can replace the function: rule 6. |
 | Indirect `eval` and `new Function` | They did not reach the function in a module | Module. The word `eval` is refused anyway. |
 | A file without `import` and `export`, whose functions are global | Another file replaced the function through `globalThis` | Module |
+| A referenced project compiles another `count.ts` to the same output file | `tsc -b` reported nothing, and Node ran the other function | Output file |
+| The same, where the first `tsc -b` left the right function: the other `count.ts` is edited and `tsc -b` runs again | `tsc -b` wrote the other function over the right one, and Node ran it | Output file |
 | A module of the project that installs hooks for loading, a bundler, a loader, or compiled files that are not those of these sources | Not visible in the files on the way | The assumption `module-resolution` |
 
 Replay loads the files that the compiler wrote, by the table of the host. So it cannot find such a fault, and the rules must.
@@ -507,8 +513,8 @@ interface FalseClause {
   clauseId: string;                     // invariants[i].clauses[j], or requires[j] of the callee
   callee?: number;                      // the index in fn.callees
   span: SourcePosition;                 // the loop or the call
-  iteration: number | null;             // 0 at the first test of the condition; null for a call
-  state: { name: string; value: Value }[]; // the scalar variables in scope, or the arguments
+  iteration: number | null;             // 0 at the first test after each start of the loop; null for a call
+  state: { name: string; value: Value }[]; // the scalar variables in scope, or the scalar arguments
 }
 type Trace = { end: "returned"; value: Value; heap: InputObject[]; first?: FalseClause }
   | { end: "division-by-zero"; first?: FalseClause }
@@ -540,7 +546,9 @@ clauseEnvironment(inputs: readonly Operand[], result?: Concrete): Environment;  
 *   For an invariant, a parameter that the body assigns is its `copy`. In `old(e)` it is the `parameter`, whose value never changes. For a `requires` clause of a callee, the environment has the arguments and the objects as they are at the call.
 *   With `noValue` the trace tells a division by zero from a number that is too large. It throws a private error, which `traceFunction` turns into `end`.
 
-**When.** After a main proof that makes replay due, and only for a target with a loop or a call. The inputs are those of replay in the same order: the recorded one, those from Silicon, the witness, the user's, then the candidates. It stops at the first clause that is false.
+**When.** After a main proof that makes replay due, and only for a target with a loop or a call. The inputs are those of replay in the same order: the recorded one, those from Silicon, the witness, the user's, then the candidates. The first clause that is false is the result. After it, only the inputs that Node ran are still traced, for the comparison below. The trace also runs when no container ran.
+
+**Rounds.** `iteration` counts from 0 each time the loop is entered. So for an inner loop it is the round since its last start, not the number of all its rounds.
 
 **A clause without a value**, because it divides by zero or has a `bigint` over the size limit, counts neither as true nor as false. The clauses after it are still evaluated, as for `ensures` in replay. That it is not well defined is what its `contract_division` obligation says.
 
@@ -587,7 +595,8 @@ A broken precondition of a callee is no `VIOLATION`. The callee can still do the
 The time of a turn starts when the worker says that it is ready, and for the next input in the same worker when the input is sent. So the start of a thread, which takes longer on a busy computer, takes nothing from an input. The trial of the rounds below measured it in this way. The harness prints the line of an input when the input ends. The host takes lines in any order and at most one for each index; a second one is refused like every wrong line.
 
 *   **A stopped input has no line.** So it is what it is today: `noResult` in `replay.json`, "no usable result" in the message, and replay is `failed` when no other input shows a violation. `Outcome` and `replay.schema.json` get no new form for it. `sameRuns` of `reproduce` already compares nothing when one of two runs has `noResult`, so an input that is stopped in one run and returns in the other is no difference. `reproduce.test.ts` tests both directions.
-*   When the worker ends by itself, for example without memory, the input has no line either and does not run again.
+*   A worker has 256 MB of heap. When it ends by itself, for example without memory, the input has no line either and does not run again.
+*   About 100 endless inputs use the 30 seconds in the first round. The inputs behind them then have no turn and no result.
 *   The limits of the whole container stay, 30 seconds among them. They also cover a worker that cannot be ended.
 *   Both runs of an input with objects, the plain one and the one with proxies, happen in one turn.
 *   The worker and the main thread are one process. No text may call this a protection (R-SEC-04). The check of the files stays the barrier.
@@ -605,16 +614,19 @@ Lost are results of inputs that need more than about 24 seconds, because the ear
 
 **Calls in replay.** A callee gets the same proxies, so its reads and writes are noted. They are judged with the effects of the target.
 
-**Replay across files.** A target whose file imports functions can be replayed when:
+**Replay across files.** A target whose file imports functions can be replayed, also when the target itself has no loop and no call. The conditions are:
 
 1.  Its file and every file that it reaches through imports has only what "Replay eligibility" of the M1 design allows, and named imports and named re-exports with a relative path.
 2.  Each such path resolves by rule 4 of "Which function a name means".
-3.  The compiled JavaScript of each file passes the check of today, except that each static import and re-export in it has a path that the source has.
-4.  There are at most 100 files.
+3.  The compiled JavaScript of each file passes the check of today, except that each static import and re-export in it has a path that the source has. So a path that the compiler rewrites (`rewriteRelativeImportExtensions`) is not replayed.
+4.  No file belongs to a package or is reached through a link, and the rule "Output file" holds for each.
+5.  There are at most 100 files, with that of the target, and each has at most 1,048,576 UTF-16 units.
 
-The host writes the target as `module.mjs` and the others as `m1.mjs`, `m2.mjs` and so on, with a table `modules.json` of importing file, path and file. (`links.json` is already the name of a file of the bundle.) `hooks.mjs` gives this table to Node with `module.registerHooks`, and refuses every path that is not in it. The worker starts with `execArgv: ["--import", "/work/hooks.mjs"]`, and still loads the target with a static import. In a trial this loaded three files through a re-export, one path without an extension, and a function named `then` (`node/static-main.mjs`). In every other case replay is `unavailable`, as today, and a rejected proof is `NOT_PROVED`.
+Only the imports in the compiled JavaScript are followed. An import that the compiler leaves out, because it is only for types, needs no file.
 
-**What ran.** `harnessSha256` is today the hash of `harness.mjs` alone, and `moduleSha256` that of `module.mjs`. Both stay. `executionIdentity` gets `files`: for every other file of the work folder its `name` and `sha256`, sorted by name. These are `harness-worker.mjs`, `hooks.mjs`, `modules.json`, `package.json`, and `m1.mjs` and so on, which also have `path`, the source file. `writeWorkFolder` makes the list from the bytes that it writes, and the test compares it with the content of the folder, so a file without a hash fails the test. `files` is required for a receipt with profile `m4` and refused for an earlier one, so a stored receipt stays valid. `hooks.mjs` and `modules.json` are written for every target, so that every replay runs in the same way.
+The host writes the target as `module.mjs` and the others as `m1.mjs`, `m2.mjs` and so on, with a table `modules.json` of importing file, path and file. (`links.json` is already the name of a file of the bundle.) `hooks.mjs` gives this table to Node with `module.registerHooks`, and refuses every path of a project file that is not in it. A `node:` path passes, because the harness needs it; the check of the compiled files refuses a project file that has one. The worker starts with `execArgv: ["--import", "/work/hooks.mjs"]`, and still loads the target with a static import. In a trial this loaded three files through a re-export, one path without an extension, and a function named `then` (`node/static-main.mjs`). In every other case replay is `unavailable`, as today, and a rejected proof is `NOT_PROVED`.
+
+**What ran.** `harnessSha256` is today the hash of `harness.mjs` alone, and `moduleSha256` that of `module.mjs`. Both stay. `executionIdentity` gets `files`: for every other file of the work folder its `name` and `sha256`, sorted by name. These are `harness-worker.mjs`, `hooks.mjs`, `modules.json`, `package.json`, and `m1.mjs` and so on, which also have `path`, the name of the source file in `source/`. `writeWorkFolder` makes the list from the bytes that it writes, and the test compares it with the content of the folder, so a file without a hash fails the test. A receipt with profile `m4` needs `files`. One with `m3` has it only when at least one other file of the project was loaded, and then at least one entry has `path`. A target whose file imports only types is replayed too and has no `files`. A receipt with `m1` or `m2` must not have it. So a stored receipt stays valid. `hooks.mjs` and `modules.json` are written for every target, so that every replay runs in the same way.
 
 ## Assumptions
 
@@ -631,7 +643,7 @@ A target without a loop and without a call keeps all its texts. Otherwise `assum
 
 `schemaVersion` stays 2. New are:
 
-*   `claim.profile`: `m4`. The schema accepts `m1` to `m4`. `check-env` prints `m4`.
+*   `claim.profile`: `m4` for a target with a loop or a call, and `m3` for every other target. The schema accepts `m1` to `m4`. `check-env` prints `m4`.
 *   `claim.features`: the four rule IDs, `control.loop` and `call.closed`.
 *   `claim.invariants`, only when the target has a loop: `[{ "id": "invariants[0]", "loop": { "startByte": 99, "endByte": 152, "startLine": 4 }, "sourceSha256": "...", "clauses": [{ "id": "invariants[0].clauses[0]", "text": "i <= n" }] }]`, in the order of the contract.
 *   `claim.callees`, only when the target has a call: `[{ "file": "src/a.ts", "symbol": "add", "target": 0, "contractSha256": "..." }]`, in the order of the first call. `target` is the index in `targets`. `contractSha256` is the hash of the canonical JSON of the callee's `inputDomain`, `preconditions`, `postconditions` and `effects`.
@@ -646,9 +658,9 @@ A missing `claim.invariants`, `claim.callees` or `trace` has a reason in `absent
 *   Each invariant clause has exactly one `invariant_entry` and one `invariant_kept`. `claim.invariants` is there exactly when `features` has `while` or `for`, and no two entries have one loop. Each loop lies inside `target.byteSpan`, and two loops are apart or one is inside the other.
 *   `claim.callees` is there exactly when `features` has `call`, and names no function twice. Each `target` is another target of this receipt with the same file and symbol, status `PROVED` and the same `contractSha256`. The callees have no cycle. With scope `run`, where the status of the run replaces the target's own, the status of the callee is not compared.
 *   For each callee, the numbers of `call_effect` and `call_requires` are the number of its `call_transfer` times the number of its effects and of its preconditions. Each callee has at least one `call_transfer`.
-*   `INVARIANT_FALSE` and `CALL_PRECONDITION_FALSE` come with `trace.status` `clause_false`, the fitting `kind`, and a clause whose obligation is `REJECTED` or `UNKNOWN`. The input passes `checkInput`.
+*   `INVARIANT_FALSE` and `CALL_PRECONDITION_FALSE` come with `trace.status` `clause_false`, the fitting `kind`, and a clause whose obligation is `REJECTED` or `UNKNOWN`. The input passes `checkInput`. `trace.first.span` is the loop of that clause or, for a call, the span of a `call_requires` obligation of that callee and clause.
 *   A target with a `CALLEE_*` reason, `INVALID_CALLEE` or `UNSUPPORTED_CALL` has no claim.
-*   A target with a loop or a call has profile `m4`.
+*   A target with a loop or a call has profile `m4`, and only a target with profile `m4` has a `trace`.
 
 `checkTargets` in `bundle.ts` compares `claim.invariants` with `contracts.json`, and the hash and positions of the loops with the saved source.
 
@@ -658,15 +670,17 @@ A missing `claim.invariants`, `claim.callees` or `trace` has a reason in `absent
 
 ### `reproduce`
 
-*   The recorded input of a trace is tried first, like a replay witness: `Recorded` in `src/verify.ts` gets `traceInput`. The same clause of the same loop or call must be false. How many rounds came before is compared too, because the input is the same.
-*   When a target ends with a `CALLEE_*` reason in one run and not in the other, its difference is that of the callee: `resource_limit` when the callee has this difference, `replay` when it has that one, and otherwise `status`. The programs and obligations of the caller are then not compared, because one run has none. A callee without a difference makes it `status`, so a changed reason in the caller alone is found.
+*   The recorded input of a trace is tried first, like a replay witness: `Recorded` in `src/verify.ts` gets `traceInput`. A recorded false clause must be found again as it is: the clause, the loop or call, the round, the input and the `state`. Otherwise the difference is `receipt`. When the recorded trace found nothing or did not finish, a repeat with another end is no difference.
+*   The trace needs no container, so it is compared also when replay was `unavailable` or failed. Only a limit ends the comparison: when one run, or both, ended at a limit of time or memory, the traces are not compared.
+*   When a target ends with `CALLEE_NOT_PROVED`, `CALLEE_INCONCLUSIVE` or `CALLEE_FAILED` in one run and with none of them in the other, its difference is that of the callee: `resource_limit` when the callee has this difference, `replay` when it has that one, and otherwise `status`. The programs and obligations of the caller are then not compared, because one run has none. A callee without a difference makes it `status`, so a changed reason in the caller alone is found.
+*   When both runs end the target with one of these reasons, and the reasons differ, the difference is `status`, and the result is `mismatch`. That is so also when a callee only ran out of time in one of them.
 *   `target` indices and `contractSha256` are part of the claim, which is compared as today.
 
 `validateReceipt` must accept an old receipt byte for byte. The two stored `m2` bundles stay tested, and unit 1 adds two of profile `m3`, written at the start commit.
 
 ## Capability
 
-`control.loop` and `call.closed` are closed until their rules are qualified, by the procedure of M2. `CapabilityId`, `rules.schema.json`, `qualification.schema.json` (six capabilities), `FOLDERS` and `references` in `tests/unit/helpers/qualification.ts`, and `ALL_CAPABILITIES` in `helpers/gates.ts` learn them. While a gate is closed, a target that needs it ends with `UNSUPPORTED_SYNTAX`, at the first loop or call. Both gates are independent: a loop needs only the first.
+`control.loop` and `call.closed` are closed until their rules are qualified, by the procedure of M2. `CapabilityId`, `rules.schema.json`, `qualification.schema.json` (six capabilities), `FOLDERS` and `references` in `tests/unit/helpers/qualification.ts`, and `ALL_CAPABILITIES` in `helpers/gates.ts` learn them. While a gate is closed, a target that needs it ends with `UNSUPPORTED_SYNTAX`, at the first loop or call. It shows no reason that only an open gate can give: no `MISSING_INVARIANT`, no `UNSUPPORTED_CALL` and no `INVALID_CONTRACT` of an invariant. Other refused syntax is still listed behind the message of the gate. An entry in `invariants` needs the gate of loops too. While `call.closed` is closed, no name of a callee is looked up. Both gates are independent: a loop needs only the first.
 
 `FOLDERS`: `while` has `statements/while`; `for` has `statements/for`; `call` has `expressions/call` and `statements/function`; `import-function` has `module-code`.
 
@@ -792,7 +806,7 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 | `src/evidence/bundle.ts`, `src/reproduce.ts`, `src/toolchain.ts` | Modify | 5 | See "Receipt". `MAX_RECEIPT_BYTES`. `traceInput` from the recorded receipt. Profile `m4`. |
 | `schemas/corpus.schema.json`, `corpus/manifest.json`, `corpus/cases/<id>/`, `corpus/test262.json` | Modify, create | 6 | The categories `control`, `call` and `real-world`, `file` for an expected target that is not in `src.ts`, and the cases |
 | `tests/corpus/harness.ts`, `tests/corpus/corpus.test.ts` | Modify | 6 | The harness: the two capabilities among the features, `file`, the counts of the floors, and that a `true` case has no `allowed`. The test: each of these with a manifest that breaks it, and the comparison of Node with the trace. |
-| `corpus/licenses/vscode-LICENSE.txt`, `corpus/licenses/noble-curves-LICENSE`, `corpus/real-world.md` | Create | 6 | See "Functions from other projects" |
+| `corpus/licenses/` (nine texts), `corpus/real-world.md` | Create | 6 | See "Functions from other projects" |
 | `corpus/frozen.json`, `tests/corpus/frozen.test.ts` | Create | 7 | The hash of the manifest and of each case, and the test that compares them |
 | `semantics/traceability.json`, `schemas/traceability.schema.json`, `tests/unit/traceability.test.ts` | Create | Before unit 1 or 7, see "Traceability" | Requirements of the spec, with their rules, cases and tests, and the test that finds a missing or dead link |
 | `schemas/report.schema.json` | Create | 7 | The fields of `corpus/report.json`, all required |
@@ -800,6 +814,7 @@ Paths are relative to the repository. "Unit" is the unit under "Order of work" t
 | `tests/report.ts`, `corpus/report.json`, `doc/m4-report.md`, `doc/m4-review.md` | Create | 7 | See "The conditions of a v1 release" |
 | `tests/backend/statement-values.test.ts` | Modify | 1 | Its cases cover the statement rules of M1 to M3. Those of the four new rules are in `control-values.test.ts`. |
 | `tests/unit/helpers/gates.ts`, `tests/unit/helpers/qualification.ts` | Modify | 1, then 7 | Unit 1: the two capabilities, `FOLDERS`. Unit 7: `references` of the four rules, see "Rule coverage". |
+| `tests/unit/helpers/project.ts`, `tests/unit/helpers/loops.ts`, `tests/unit/helpers/callers.ts` | Create | 2, 2, 5 | Projects on disk that are opened as `verify` opens them; checks of a source with loops and calls; stand-ins for the lowering and the writing of a program, so that a whole run with calls can be tested without unit 3 |
 | `package.json`, `package-lock.json` | Modify | 1, then 7 | Unit 1: the `build` script copies `src/evidence/*.mjs`, not only `harness.mjs`. Unit 7: version 0.4.0, and a test that `npm pack` lists all three `.mjs` files. |
 | `doc/*.md` (those under "Changes to other documents"), `README.md` | Modify | 7 | "Changes to other documents" |
 
@@ -883,7 +898,9 @@ interface ReplayModules { files: { name: string; path: string; javascript: strin
 | File | Action | Unit | What |
 |---|---|---|---|
 | `tests/unit/m1-programs.test.ts` | Unchanged | All | The hashes of the start commit |
-| `tests/unit/calls.test.ts` | Create | 1, then 2 | `runOrder`: a chain of 100, a cycle of one, two and three, two cycles that share a caller, a caller before and after its cycle in the contract, no calls. `callsOf`: each row of "Still refused", each rule of "Which function a name means" with a project that breaks only it, a re-export with another name, 101 steps, a parameter with the name of a function, a call behind `return`. |
+| `tests/unit/calls.test.ts` | Create | 1, then 2 | `runOrder`: a chain of 100, a cycle of one, two and three, two cycles that share a caller, a caller before and after its cycle in the contract, no calls. `callsOf`: each row of "Still refused", each rule of "Which function a name means" with a project that breaks only it, a re-export with another name, 101 steps, a parameter with the name of a function, a call behind `return`. The rule "Output file", with `tsc -b` and Node. |
+| `tests/unit/directive.test.ts` | Create | 2 | The rule "Errors": comments that hide an error, and comments that only mention the word |
+| `tests/unit/callers.test.ts` | Create | 5 | Whole runs with calls: each row of "Status of a caller", cycles, the run limits, closed gates, and `reproduce` |
 | `tests/unit/project.test.ts`, `tests/unit/records.test.ts` | Modify | 1, then 2 | Unit 1: calls with the new signatures. Unit 2: `callee` for each rule of "Which function a name means", with two files that each declare the name; each row of "Ways in which Node can bind something else" that names a rule, on a file in the middle and on the file of the callee, with the projects of the trials and of the review, also with links; every form of assignment in rule 6, also the one behind `declare let` in a namespace; `modulesOf`; fields that only a callee names. |
 | `tests/unit/subset.test.ts`, `tests/unit/contracts.test.ts` | Modify | 1, then 2 | Unit 1: calls with the new signatures. Unit 2: each accepted and refused form. Each of the three entries of `callees`: a refused callee gives no message, also when its call is an operand, an argument or an initial value. A `for` with two variables, and one with brackets around `init`, the condition and `update`. Each row of the table under "Contracts" with its span, with a byte order mark and with characters of two to four bytes before the loop. Each rule under "Invariant clauses", also a hidden name and a name of the `for`. |
 | `tests/unit/lower.test.ts`, `tests/unit/temporaries.test.ts` | Modify | 3 | Each new node. A loop with brackets around its condition and its update has the typed form of one without. A log of the order of reads and calls in Node equals that of the typed form, for `&&`, `\|\|`, `? :`, arguments, a write whose right side calls, a literal, and the condition of a loop. |
@@ -939,7 +956,7 @@ Unit 7: `tests/replay/replay.test.ts` and `reproduce.test.ts` run a violation af
 
 ### Corpus
 
-M4 adds the cases below to the 227. The form is that of M3: functions are named `f`, exported, in `src.ts`, with the result `bigint` unless stated. `Cell` is `interface Cell { value: bigint }`. "inv" stands for the clauses of the invariant of each loop, from the outside to the inside. `add`, `bump` and `count` are targets of their cases with these contracts:
+M4 adds the cases below to the 227 of the start commit. The branch `fix/replaced-function` added three more (`reject-replaced-through-cast`, `reject-replaced-in-function`, `true-replaced-near-neighbour`), so there are 341. The form is that of M3: functions are named `f`, exported, in `src.ts`, with the result `bigint` unless stated. `Cell` is `interface Cell { value: bigint }`. "inv" stands for the clauses of the invariant of each loop, from the outside to the inside. `add`, `bump` and `count` are targets of their cases with these contracts:
 
 *   `count(n)`: `let i = 0n; while (i < n) { i = i + 1n; } return i;`, requires `n >= 0n`, inv `i <= n`, `result === n`.
 *   `add(a, n)`: as in "Example".
@@ -957,17 +974,17 @@ M4 adds the cases below to the 227. The form is that of M3: functions are named 
 | `true-loop-field` | `add` | As in "Example" |
 | `true-loop-frame` | `(a, b, n)` `let i = 0n; while (i < n) { a.value = i; i = i + 1n; } return b.value;` | `w a.value`, `r b.value`; inv `true`; `a === b \|\| result === old(b.value)` |
 | `true-loop-fresh` | `(a, n)` `let c: Cell = { value: 0n }; let i = 0n; while (i < n) { c = { value: i * i }; i = i + 1n; } return c.value;` | No effects; inv `c !== a`, `c.value >= 0n`; `result >= 0n` |
-| `true-loop-number` | `(n: number): number` `let i = 0; while (i < n) { i = i + 1; } return i;` | requires `n >= 0 && n <= 10`; inv `i >= 0`; `result >= n` |
+| `true-loop-number` | `(n: number): number` `let i = 0; while (i < n) { i = i + 1; } return i;` | requires `n >= 0 && n <= 10`; inv `i >= 0 && i <= n + 1`, `!(n === 0) \|\| i === 0`; `result >= n`, `result <= n + 1`, `!(n === 0) \|\| result === 0` |
 | `true-loop-endless` | `()` `while (true) { } return 0n;` | inv `true`; `result === 1n`. The test also asks for the text of `loops-may-not-end`. |
 | `true-loop-call-condition` | `(a)` `while (bump(a) < 3n) { } return a.value;` | `w a.value`; requires `a.value < 3n`; inv `a.value < 3n`; `result === 3n` |
 | `true-call-alias` | `both` of "Example" | As in "Example" |
 | `true-call-order` | `(a)` `return a.value - bump(a);` | `w a.value`; `result === -1n` |
-| `true-call-skipped` | `(a, p: boolean)` `if (p && bump(a) > 0n) { return 1n; } return 0n;` | `w a.value`; `p \|\| a.value === old(a.value)` |
-| `true-call-chain` | Three functions, each calls the next | The closure is proved in the order from the last |
+| `true-call-skipped` | `(a, p: boolean)` `if (p && bump(a) > 0n) { return 1n; } return 0n;` | `w a.value`; `p \|\| a.value === old(a.value)`, `!p \|\| a.value === old(a.value) + 1n`, `!(p && a.value > 0n) \|\| result === 1n`, `!(p && a.value <= 0n) \|\| result === 0n`, `p \|\| result === 0n` |
+| `true-call-chain` | `h(x)` returns `x + 1n`, `g` returns `h(x) + 1n`, `f` returns `g(x) + 1n` | `result === x + 1n`, `x + 2n` and `x + 3n`; the closure is proved in the order from `h` |
 | `true-call-fresh` | `()` `const c: Cell = { value: 1n }; bump(c); return c.value;` | No effects; `result === 2n` |
 | `true-call-import` | `count` in another file, through a re-export with another name | `result === n` |
-| `true-call-number` | A callee on `number` that requires `x === x` | The caller requires the same |
-| `true-call-endless` | Calls `true-loop-endless` | `result === 7n`; the test asks for the text |
+| `true-call-number` | A callee on `number` that returns `x` and requires `x === x` | The caller requires the same; `result === x` for both |
+| `true-call-endless` | Calls `endless`, which has the body of `true-loop-endless` and `ensures` `false` | `result === 7n`; the test asks for the text |
 
 **False.** Expected `VIOLATION` / `POSTCONDITION_VIOLATED`, unless stated:
 
@@ -976,7 +993,7 @@ M4 adds the cases below to the 227. The form is that of M3: functions are named 
 | `false-loop-off-by-one` | `count` with `i <= n` as the condition, inv `i <= n + 1n` | `n = 0n` gives 1 |
 | `false-loop-sum` | `true-loop-for` with `result * 2n === n * (n + 1n)` | `n = 3n` |
 | `false-loop-alias` | `true-loop-frame` with `result === old(b.value)` | One object with `value` 7, `n = 1n` |
-| `false-loop-nan` | `true-loop-number` without `requires` | `n` is NaN |
+| `false-loop-nan` | `true-loop-number` without `requires`, inv `i >= 0`, claims `result >= n` | `n` is NaN |
 | `false-loop-tenths` | `(): number` adds `0.1` while `i < 1`, claims `result === 1` | No parameters |
 | `false-loop-some-endless` | `(n)` `while (i !== n)`, claims `result === n + 1n` | `n = 0n`; negative inputs do not end |
 | `false-loop-division` | `(d)` `while (i < 10n / d)`. `RUNTIME_ERROR` | `d = 0n` |
@@ -1002,9 +1019,11 @@ M4 adds the cases below to the 227. The form is that of M3: functions are named 
 | `open-call-weak-callee` | The callee's `ensures` does not say what the caller claims | `OBLIGATION_REJECTED` |
 | `open-call-false-callee` | The callee is a `VIOLATION` and stands first in `contracts.json` | The caller `CALLEE_NOT_PROVED`; the run `VIOLATION` |
 
-**Order of the targets in a case.** The callees stand before their callers in `contracts.json`. `VIOLATION` and `NOT_PROVED` have one exit code, and so have `UNSUPPORTED`, `INPUT_ERROR` and `INCONCLUSIVE`. Of targets with the same exit code the first one in the contract gives the status of the run (`runDecision`), so another order would give another expected result.
+**Order of the targets in a case.** The callees stand before their callers in `contracts.json`, except in `reject-call-declare`: there `f` stands before `p`, so that the reason of the run is that of `f`. `VIOLATION` and `NOT_PROVED` have one exit code, and so have `UNSUPPORTED`, `INPUT_ERROR` and `INCONCLUSIVE`. Of targets with the same exit code the first one in the contract gives the status of the run (`runDecision`), so another order would give another expected result.
 
-**Refused.** The status is `UNSUPPORTED` for the reasons `UNSUPPORTED_*` and `INPUT_ERROR` for the others. `f` is `(n: bigint): bigint` unless stated, `g` and `h` are targets that return a `bigint`, and every loop has the invariant `true` unless the case is about it. So each case has one fault.
+In a `false` case of the category `call`, the last target has the false claim, and the callees before it can be `PROVED`. The manifest check allows a `PROVED` target in no other `false` case.
+
+**Refused.** The status is `UNSUPPORTED` for the reasons `UNSUPPORTED_*` and `INPUT_ERROR` for the others. `f` is `(n: bigint): bigint` unless stated, `g` and `h` are targets that return a `bigint`, and every `while` and `for` loop has the invariant `true` unless the case is about it. So each case has one fault. The reason in the table is that of `f`. The run has the reason of `g`, which stands first, in `reject-call-replaced`, `reject-call-eval`, `reject-call-unsupported-callee`, `reject-call-callee-invariant` and `reject-call-function-argument`.
 
 | ID | Source, or the part that matters | Reason |
 |---|---|---|
@@ -1021,7 +1040,8 @@ M4 adds the cases below to the 227. The form is that of M3: functions are named 
 | `reject-call` (exists) | `negate` is no target | `UNSUPPORTED_CALL` |
 | `reject-call-behind-return` | `return n; k(n);` with `k` no target | `UNSUPPORTED_CALL` |
 | `reject-call-package` | `import { p } from "pkg";`, with `declare module "pkg"` in `types.d.ts` | `UNSUPPORTED_CALL` |
-| `reject-call-declare`, `reject-call-overload` | `declare function p(x: bigint): bigint;`; a function with two signatures before its body | `UNSUPPORTED_CALL` |
+| `reject-call-declare` | `declare function p(x: bigint): bigint;`. `p` is a target too, behind `f`: `UNSUPPORTED_SYNTAX` | `UNSUPPORTED_CALL` |
+| `reject-call-overload` | A function with two signatures before its body. It cannot be a target | `UNSUPPORTED_CALL` |
 | `reject-call-default-import`, `reject-call-export-star` | `import g from "./g.js";`; `import { g } from "./all.js";` where `all.ts` has `export * from "./g.js";` | `UNSUPPORTED_CALL` |
 | `reject-call-paths`, `reject-call-root-dirs` | An import that only `paths` or `rootDirs` of `tsconfig.json` resolves | `UNSUPPORTED_CALL` |
 | `reject-call-replaced` | `(g as any) = evil;` in the file of `g`, which `f` imports. `g`: `UNSUPPORTED_SYNTAX`, "g is assigned at ..." | `UNSUPPORTED_CALL` |
@@ -1037,7 +1057,8 @@ M4 adds the cases below to the 227. The form is that of M3: functions are named 
 | `reject-call-namespace` | `import * as m from "./g.js"; ... m.g(n)` | `UNSUPPORTED_SYNTAX` |
 | `reject-call-conditional`, `reject-call-optional` | `(n > 0n ? g : h)(n)`; `g?.(n)` | `UNSUPPORTED_SYNTAX` |
 | `reject-call-new`, `reject-call-template` | `new F();` with `class F { }`; `` tag`x` `` with `tag(s: TemplateStringsArray): bigint` | `UNSUPPORTED_SYNTAX` |
-| `reject-call-variable`, `reject-call-function-argument` | `const k = g; return k(n);`; `g(h)` where `g` takes a function | `UNSUPPORTED_SYNTAX` |
+| `reject-call-variable` | `const k = g;` at the top level of the module, and `return k(n);` in `f` | `UNSUPPORTED_CALL` |
+| `reject-call-function-argument` | `g(h)` where `g` takes a function. `g`: `UNSUPPORTED_TYPE` | `UNSUPPORTED_SYNTAX` |
 | `reject-call-literal-argument`, `reject-call-conditional-argument` | `bump({ value: 1n })`; `bump(n > 0n ? a : b)` | `UNSUPPORTED_SYNTAX` |
 | `reject-call-field-types` | `g` writes `value: bigint` of a `Cell`, `h` reads `value: number` of another type, `f` calls both | `UNSUPPORTED_TYPE` |
 | `reject-call-reassigned` | `g = h;` in the file | `TYPE_ERROR`, for the run |
@@ -1047,13 +1068,15 @@ M4 adds the cases below to the 227. The form is that of M3: functions are named 
 | `reject-invariant-result`, `reject-invariant-old-local` | `result >= 0n`; `old(i) === 0n` with `i` a local | `INVALID_CONTRACT` |
 | `reject-invariant-inner-name`, `reject-invariant-later-name` | A name declared in the body of the loop; one declared behind the loop | `INVALID_CONTRACT` |
 
-`g` in `reject-call-function-argument` is refused itself, for the type of its parameter. The review records of the manifest say for each case which target has which reason.
+The review records of the manifest say for each case which target has which reason.
 
 **Cases that change.** `reject-call` becomes `UNSUPPORTED_CALL`: `negate` is not a target. `reject-loop` becomes `INPUT_ERROR` / `MISSING_INVARIANT`. The second target of `mixed-targets` too, and with it the run; a new case `mixed-unsupported`, whose loop has a `break`, keeps the old expectation. Their sources do not change.
 
-**Functions from other projects.** The corpus has none yet, and the spec asks for at least 5 small ones with licence and confirmed scope (line 343). A function that needs more than the subset stays as it is, as a refused case. No source is changed to make it fit, and none is rewritten and then called real code.
+**Functions from other projects.** The corpus had none before M4, and the spec asks for at least 5 small ones with licence and confirmed scope (line 343). A function that needs more than the subset stays as it is, as a refused case. No source is changed to make it fit, and none is rewritten and then called real code.
 
-The first two cases have the exact files at these versions, at their own paths in the case folder. `tsconfig.json` is ours: `strict`, `target` `ES2022`, `module` `esnext`, `moduleResolution` `bundler`, and in `files` the file of the targets. The commands of the start commit read both on 2026-12-24 without an error of the compiler and gave these reasons (`m4-trials/real/`):
+Nine cases have the files of eight projects, unchanged. `corpus/real-world.md` names each file with its commit or version, hash, licence and copyright. Seven of the cases are true claims about 8 functions of 6 projects: `real-material-math` (`signum`, `clampInt`), `real-es-toolkit-lerp`, `real-planck-clamp`, `real-fullcalendar-span`, `real-fullcalendar-geom`, `real-recharts-viewport` and `real-motion-repeat`. The search below found them.
+
+The other two cases were chosen before the search and are refused. They have the exact files at these versions, at their own paths in the case folder. `tsconfig.json` is ours: `strict`, `target` `ES2022`, `module` `esnext`, `moduleResolution` `bundler`, and in `files` the file of the targets. The commands of the start commit read both on 2026-12-24 without an error of the compiler and gave these reasons (`m4-trials/real/`):
 
 | Case and files | Target | Reason | What refuses it, also in M4 |
 |---|---|---|---|
@@ -1065,15 +1088,30 @@ The first two cases have the exact files at these versions, at their own paths i
 | | `pow2` | `UNSUPPORTED_SYNTAX` | `power--`, `*=`, `%=`. In M3 it was the `while`. |
 | | `invert` | `UNSUPPORTED_SYNTAX` | `throw`, then the comma operator |
 
-The run of each case is `UNSUPPORTED` / `UNSUPPORTED_SYNTAX`. The origin of a case in the manifest has project, version and path, and its category is `real-world`; the manifest check counts the targets of this category, at least 5.
+The run of each case is `UNSUPPORTED` / `UNSUPPORTED_SYNTAX`. The origin of a case in the manifest has project, version and path, and its category is `real-world`; the manifest check counts the targets of this category, at least 5. There are 15.
 
-**The search.** These seven are all refused, so they say nothing about what M4 proves. Unit 6 therefore also searches for functions that the subset accepts without a change, and writes contracts of its own for them. It looks at functions on `boolean`, `bigint`, `number` and records of them, in projects under a licence that allows copies. It ends when three are found, or after 200 functions in at least 10 projects. `corpus/real-world.md` records every function that it looked at: project, version, licence, path, function, and `accepted` or the reason code and the construct, as `verify` gave them. Each accepted one becomes a case with its exact files.
+**The search.** These seven functions are all refused, so they say nothing about what is accepted. So a search looked for functions that the subset accepts without a change, and wrote contracts of its own for them. It ran on 2026-12-24 with the code of the start commit, so with M3, on files of projects under a licence that allows copies. It was planned to end after three accepted functions or 200 functions; it went on to 306:
 
-`README.md` states the result in numbers: how many functions were looked at, how many are accepted, how many of these are proved, and the most frequent reasons for a refusal. It says so also when none is accepted.
+| What | Number |
+|---|---|
+| Projects downloaded | 58 |
+| Top-level functions that a scanner of the syntax listed | 19,621 |
+| Of these, functions with only `number`, `bigint` and `boolean` parameters and no other written result type | 1,283 in 53 projects |
+| Functions given to `verify` | 306 in 33 files of 19 projects |
+| Judged; the others are in projects that do not compile | 156 |
+| Accepted | 41 in 15 projects |
+| `PROVED` | 36 |
+| Taken into the corpus | 8, in the seven true cases |
+
+`corpus/real-world.md` records the 306 functions that `verify` was given: project, version, licence, path, function, and `accepted` or the reason code and the construct. It does not list the 19,621. The files are not a random sample: each was chosen because it has a function that looked acceptable. So the share of accepted functions says nothing about TypeScript in general.
+
+**No loop of these projects fits M4.** 110 of the 1,283 functions have a `for` or `while`. All but 11 use `i++` or an operator such as `+=`, and those 11 need other refused syntax. These figures come from the scanner and this document, not from `verify`.
+
+`README.md` states the result in numbers, with the most frequent reasons for a refusal.
 
 **Attribution.** The files keep their notices. `corpus/licenses/` has the full copyright and permission text of each project, `corpus/real-world.md` names the text for each file, and `README.md` gets a sentence beside that about Test262. `NOTICE` stays as it is, because the pinned JAR contains it; `package.json` does not publish `corpus/`.
 
-**From Test262**, at the pinned commit: the folders of "Capability", with a case or a reason for each file. The files about `break`, closures in loops, `arguments`, `this` and generators get the reason that they need more than the subset.
+**From Test262**, at the pinned commit: the folders of "Capability", with a case or a reason for each file. The files about `break`, closures in loops, `arguments`, `this` and generators get the reason that they need more than the subset. Eight cases came from these folders, all true: `t262-true-loop-false-condition`, `t262-true-for-per-iteration`, `t262-true-for-updates` and `t262-true-for-scope` for loops, and `t262-true-call-arguments`, `t262-true-call-record`, `t262-true-call-import` and `t262-true-call-results` for calls. `corpus/test262.json` lists the files.
 
 **What was tried.** 13 true and 11 false functions of these tables ran in Node 24.24.0 (`node/corpus.ts`, `out-corpus-node.txt`). Each false one was broken as stated. The true ones, with their invariants evaluated at each test of the condition, and the two invariants that hold "in every run" then ran on the values that `witness.ts` makes from the literals of each case, with large ones up to 2^64 (`node/corpus-generator.ts`, `out-corpus-generator.txt`). No input broke one of them; the runs with 2^31 rounds and more were cut off after 200,000 rounds. An earlier form of `open-loop-not-inductive` with 100 in place of 101 was broken by `n = 99n` and is replaced. Hand-written Viper programs with the same loops, calls and invariants as `true-loop-while`, `-for`, `-nested`, `-field`, `-fresh`, `-number`, `-endless`, `-call-condition`, `true-call-alias` and `-skipped` were proved. Those of `false-loop-sum`, `-nan`, `-tenths`, `false-call-alias`, `-order` and `-same-name`, `open-loop-weak`, `-not-inductive` and `-clause-division` were rejected (T01, T04, T08, T09, T12, T18, T19, T22 to T24). For `-not-inductive` it was `invariant.not.preserved`, and for `-weak` `postcondition.violated` with the state in the table. The other cases have not run.
 
@@ -1176,8 +1214,8 @@ Spec, line 378. Today `semantics/qualification.json` links the rules to cases, t
 *   a requirement has no entry, an entry has no requirement, or one ID stands twice;
 *   a rule is not in `semantics/rules.json`, or a rule there is in no entry;
 *   a case is not in `corpus/manifest.json`, or a case there is reached neither by its ID nor by one of its rules;
-*   a test file does not exist, or no name of a test in it contains the text of the link;
-*   `open` is missing for a requirement in the table "These parts are not built as the spec says yet" of the M1 design, or is there for another one.
+*   a test file does not exist, or no test in it has the text of the link as its whole name;
+*   `open` is missing for a requirement in the table "These parts are not built as the spec says yet" of the M1 design.
 
 Each of these has a test with a changed copy of the file. A name in the text of a file does not show that the test ran. So `tests/record.ts` also takes these links, as it takes those of the rules, and stops when one did not pass or was skipped.
 
@@ -1195,13 +1233,13 @@ For each requirement it has its rules, its tests, how many of its cases ended as
 
 ## Changes to other documents
 
-Unit 7 makes these changes. Line numbers are those of commit 52fd249; the quoted text decides.
+The documents have these changes, except two that unit 7 makes: the sentence behind line 41 of the M1 design, because `doc/m4-report.md` does not exist before, and those of the M3 design. Line numbers are those of commit 52fd249; the quoted text decides.
 
 ### `doc/viper-ts-design.md`
 
 *   Line 41 stays. Behind it comes: “M4 meets these conditions; `doc/m4-report.md` has the evidence. The tag and the publishing are a separate decision.”
 *   Line 123: “`span` is `null` when `invariants` are not empty, when a referenced project” becomes “`span` is `null` when a referenced project”.
-*   Line 125, the row about 5 real-world functions: “None.” becomes the numbers of `corpus/real-world.md`.
+*   Line 125, the row about 5 real-world functions: “None.” becomes the numbers of `corpus/real-world.md`. The row about calls, loops and invariants (M4) is removed. Unit 7 changes the texts of `open` with “(M4)” in `semantics/traceability.json`.
 *   Line 126, the row about machine-readable traceability, is removed: `semantics/traceability.json` has it. The change that adds that file removes the row.
 *   Line 317, the exit of M4, stays.
 *   Lines 210 and 211 get a sentence behind them: “The rules for loops and calls are in `doc/viper-ts-m4-design.md`.”
@@ -1212,11 +1250,11 @@ Unit 7 makes these changes. Line numbers are those of commit 52fd249; the quoted
 *   Line 468: “M1 has no loops, so every jump goes forward.” becomes “Every jump goes forward, also out of a loop.”
 *   Line 528: “Targets run one after another.” becomes “Targets run one after another, the functions that a target calls before it.”
 *   Line 713: “and the compiled JavaScript contains no import” becomes “and the compiled JavaScript contains no import except those that the M4 design allows”.
-*   Lines 787, 789 and 807, the harness: “The harness prints one JSON line for each input” gets “that ends, in the order in which they end”. Behind it comes “How long an input may run, and which other files the work folder holds, is in the M4 design.” `executionIdentity` names the SHA-256 of every file that the container gets.
+*   Lines 787, 789 and 807, the harness: “The harness prints one JSON line for each input” gets “that ends, in the order in which they end”. Behind it comes “How long an input may run, and which other files the work folder holds, is in the M4 design.” `executionIdentity` names the SHA-256 of every file that the container gets, for the targets under "What ran".
 *   Line 830: the list of errors gets “The errors of loops and calls are in the M4 design.”
 *   Line 932: “Targets are independent: each has its own Viper program and Silicon run, and a rejected target does not stop the others.” becomes “Each target has its own Viper program and Silicon run. A rejected target stops only the targets that call it, directly or through others; see the M4 design.”
 *   Line 939, the row `UNSUPPORTED_SYNTAX`: “the contract has `invariants`,” is removed.
-*   The table of reason codes gets the eight codes of "Receipt". `claim.profile` gets `m4`.
+*   The table of reason codes gets the eight codes of "Receipt", and `UNSUPPORTED_COMPILER_OPTIONS` the rule "Output file". `claim.profile` gets `m4` for a target with a loop or a call.
 *   Lines 1228, 1229 and 1239: the new reasons, see "Cases that change".
 
 ### `doc/viper-ts-m3-design.md`
@@ -1236,43 +1274,14 @@ The run limits, in the text that `fix/run-limits` brings:
 
 ### `doc/support.md`
 
-*   The first lines name M4 and the six capabilities.
+*   The first lines name M4 and the six capabilities, and say that the texts about loops and calls hold when `control.loop` and `call.closed` are open.
 *   “`invariants` must be empty.” becomes “`invariants` has one entry for each loop, see “Loops”.”
 *   Line 232 and after: the files that replay accepts, and the time of an input: “An input that needs more than about 24 seconds has no result.”
 *   Line 249: “No call of the function is checked” becomes “No call from outside the listed functions is checked”.
 *   Line 268, the row “Loops, recursion, calls”, becomes the row “Recursion, `break`, `continue`, `return` in a loop, calls to functions that are not listed”, with “Use a variable in the condition; list the function with its contract”.
 *   The table of statuses gets the new reasons. The table of limits gets the rows of "Limits of one target". “Known problems” gets the items of "Known limits".
 
-After the section “Records” come these new sections:
-
-> ### Loops
->
-> A `while` or `for` loop needs an invariant: clauses that are true each time before the condition is tested.
->
-> ```ts
-> export function count(n: bigint): bigint {
->   let i = 0n;
->   while (i < n) { i = i + 1n; }
->   return i;
-> }
-> ```
->
-> With `"requires": ["n >= 0n"]`, `"ensures": ["result === n"]` and an empty `invariants`, `verify` answers `MISSING_INVARIANT` and gives the position to copy. Add the clause `i <= n` there. After the loop, Viper-TS knows only the invariant and that the condition is false: `i <= n` and not `i < n`, so `i === n`.
->
-> - **A name in an invariant is its present value**, also for a parameter that the function changes. In `ensures`, a parameter is the value that the caller passed. `old(a.value)` is the value when the function starts. For the value when the loop starts, write `const start = a.value;` before the loop.
-> - **`INVARIANT_FALSE`** shows an input and a round in which the clause is false.
-> - **`OBLIGATION_REJECTED`** for an invariant means that no tried input makes it false. It may say too little: each round is proved from any state that the invariant allows, not only from those that really occur.
-> - **`PROVED` does not say that the loop ends.** The receipt lists the loops under `loops-may-not-end`.
->
-> ### Calls
->
-> A function can call another one when both are in `contracts.json`. The other one is proved first.
->
-> - **Only the contract counts.** If `ensures` of the called function does not say it, the caller does not know it.
-> - **Its `requires` must hold at each call.** `CALL_PRECONDITION_FALSE` shows an input where it does not.
-> - **Its effects are effects of the caller.** List in the caller each field that it changes through a parameter.
-> - **If the called function is not proved, the caller is not either**, with the reason `CALLEE_NOT_PROVED`.
-> - Recursion, functions from packages, `import * as` and functions in variables are not supported.
+After the section “Records” come the new sections “Loops” and “Calls”, with one example of both: the source, the contract with the position of the loop, what a name in an invariant means, what the caller knows, and what is refused. After the table of statuses comes “Reasons for loops and calls”. The text is in `doc/support.md` only.
 
 ## Risks
 
@@ -1290,7 +1299,7 @@ After the section “Records” come these new sections:
 | A new process beside the harness is not in the evidence | `executionIdentity.files` has the hash of every file that the container gets, made from the folder. |
 | Old receipts become invalid | Texts change only for targets with a loop or a call. Four stored bundles are tested. |
 
-**Not established:** the whole way from TypeScript to a receipt; the worker and the hooks inside the real container; the positions of every clause form in an invariant; the folders of Test262 and what they need; whether any function of another project fits the subset without a change; the seven that were tried do not.
+**Not established:** the whole way from TypeScript to a receipt; the worker and the hooks inside the real container; the positions of every clause form in an invariant; whether a function with a loop of another project fits the subset without a change: none that the search looked at does.
 
 ## What would stop M4
 

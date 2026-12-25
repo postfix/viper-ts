@@ -1,10 +1,10 @@
 # What Viper-TS supports
 
-Viper-TS checks that a TypeScript function meets a contract that you write. It proves the contract for every input of the declared types, not for samples. In this version (M3) functions work with `number`, `bigint` and `boolean`, and with records that hold them.
+Viper-TS checks that a TypeScript function meets a contract that you write. It proves the contract for every input of the declared types, not for samples. In this version (M4) functions work with `number`, `bigint` and `boolean`, and with records that hold them. They can have loops with written invariants, and can call other functions that are proved in the same run.
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
 
-The four capabilities, `scalar.bool`, `scalar.bigint`, `scalar.number` and `heap.record`, are open: each of their rules is qualified, as `semantics/qualification.json` records. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
+There are six capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `heap.record`, `control.loop` and `call.closed`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
 
 ## Example
 
@@ -89,8 +89,10 @@ A **target** is a function declaration at the top level of a `.ts` or `.mts` fil
 - `+ - * /` and `< <= > >= === !==` on two `number` or two `bigint` values, `%` on two `bigint` values, and `=== !==` on two `boolean` values.
 - `number`, `bigint` and `boolean` literals.
 - Records: record parameters and variables, field reads and writes, object literals, and `===`, `!==` and `?:` on records. See "Records".
+- `while` and `for` loops with an invariant. See "Loops".
+- Calls of other targets of the same contract file. See "Calls".
 
-It can use only its own parameters and local variables, each after its declaration.
+Apart from the functions that it calls, it can use only its own parameters and local variables, each after its declaration.
 
 A caller must get the body that is proved under the name of the target. So a target is `UNSUPPORTED_SYNTAX` when its file assigns the function's name (also inside another function, or through a cast such as `(g as any) = h`, unless a variable, parameter or other declaration around the assignment that stays in the JavaScript has the name), calls `eval` directly, has an export (also `export * from`) that gives another value the function's name, or exports `then` or `"module.exports"`, and when the compiled file has no `import` and no `export`, unless its `package.json` says `"type": "module"` or it is a `.mts` file. Every `export *` is followed from the file of the target to the files behind it, and the target is also refused when one leads to a module that the compiler has no file for, to a module that only a `declare module` of the project describes, to a declaration file of the project (also through a package path, such as with `paths` or a package's own name; only another package's own type files count), or to CommonJS, which includes a package whose `package.json` has no `"type": "module"`, unless its types are `.d.mts`. For an `export *` from a package, Viper-TS trusts the package's type files: an export that they leave out is not seen. Known limit: where `paths` leads to a `.ts` file of the project while Node loads another package, the target is accepted, because Viper-TS proves the file that the compiler finds.
 
@@ -103,12 +105,13 @@ A type alias of `number`, `bigint` or `boolean` works, also an imported one and 
 - `module` `es2020`, `es2022`, `esnext` or `preserve`. `node16`, `node18`, `node20` and `nodenext` work only for `.mts` files, or `.ts` files under a `package.json` with `"type": "module"`.
 - No type errors in the project.
 - The compiler must need nothing that Viper-TS does not read. If it asks for a file, a folder listing or a package outside the project folder, also through `paths`, `extends` or a link, the whole run ends with `INPUT_ERROR` and names the paths (`Not read: ...`, at most 100 and then how many more there are), even if the project compiles. The reason code is `INVALID_PROJECT`, or `TYPE_ERROR` when the project does not compile without the path. The reason: the compiler is told that the path is missing, and it could silently take another file with other types. `node_modules` folders and `package.json` files in parent folders are read. To let Viper-TS read a folder outside the project, name it in `externalRoots` of your host configuration, `viper-ts/config.json`, for example `"externalRoots": ["/home/me/repo/shared"]`. Only that file can approve a folder, Viper-TS only reads it, and the receipt and the bundle record the folders that were asked about. A target must still be inside the project. An ordinary npm or pnpm project has no such path. A link in a folder that the compiler lists also refuses the run when it leads to a folder outside the project, or to a source or configuration file outside it. A link such as `README.md -> ../README.md` does no harm. An `include` with the source folders, for example `["src"]`, avoids listing the others.
-- No `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` in a file that holds a target.
+- No `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` in a file that holds a target, also not as words in a comment.
+- No two source files, also of referenced projects, that are compiled to the JavaScript file of a target. Node could run either, so the target ends with `UNSUPPORTED_COMPILER_OPTIONS`.
 - If you set `outDir`, set `rootDir` too. Without it TypeScript 7.1.2 can report `TS5011`, and the result is `INVALID_PROJECT`.
 
 ### Contracts
 
-All six fields of a target are required. `effects` lists the fields that the function may use, see "Records". `invariants` must be empty. `file` is relative to the folder of `tsconfig.json`, with `/` and no `.` or `..` parts.
+All six fields of a target are required. `effects` lists the fields that the function may use, see "Records". `invariants` has one entry for each loop, see "Loops", and is empty for a function without a loop. `file` is relative to the folder of `tsconfig.json`, with `/` and no `.` or `..` parts.
 
 Each clause is one boolean TypeScript expression, without `;`, and with no comment before or after the expression. It can use the same operators as a target, the parameters, and in `ensures` also `result` and `old(expression)`. No parameter can be named `result` or `old`.
 
@@ -211,6 +214,78 @@ A witness for a function with records names each object once. Here both paramete
   "objects": [{ "id": "o0", "fields": { "value": { "type": "bigint", "value": "1" } } }] }
 ```
 
+### Loops
+
+A `while` or `for` loop needs an invariant: clauses that are true each time before the condition is tested. `src/count.ts`:
+
+```ts
+export function count(n: bigint): bigint {
+  let i = 0n;
+  while (i < n) { i = i + 1n; }
+  return i;
+}
+
+export function twice(n: bigint): bigint {
+  return count(n) + count(n);
+}
+```
+
+`contracts.json`:
+
+```json
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src/count.ts",
+      "symbol": "count",
+      "requires": ["n >= 0n"],
+      "ensures": ["result === n"],
+      "effects": [],
+      "invariants": [
+        { "loop": { "startByte": 59, "endByte": 88 }, "clauses": ["i <= n"] }
+      ]
+    },
+    {
+      "file": "src/count.ts",
+      "symbol": "twice",
+      "requires": ["n >= 0n"],
+      "ensures": ["result === n + n"],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}
+```
+
+`loop` is the place of the loop in the file, in bytes: from its keyword to behind its last character. You need not count. Leave `invariants` empty first: `verify` then answers `MISSING_INVARIANT`, and its message has the `loop` to copy. After the loop, Viper-TS knows only the invariant and that the condition is false: `i <= n` and not `i < n`, so `i === n`.
+
+- **A `for` loop** needs a condition. Its first part is a `let` or `const` declaration, one assignment with `=`, or nothing. Its last part is one assignment with `=`, such as `i = i + 1n`, or nothing.
+- **Which names an invariant can use:** the parameters, the variables declared before the loop, and the variables of the `for` itself. Not `result`, and no variable that is declared inside or after the loop. For a field of a parameter that the function never assigns, `effects` must list the field.
+- **A name in an invariant is its present value**, also for a parameter that the function changes. In `ensures`, a parameter is the value that the caller passed. For `function f(n: bigint)` with `n = n - 1n;` in its loop, `n >= 0n` in the invariant is about the changed `n`, and in `ensures` about the first one.
+- **`old(a.value)`** is the value when the function starts, and can name only parameters. For the value when the loop starts, write `const start = a.value;` before the loop.
+- **`INVARIANT_FALSE`** shows an input and a round in which the clause is false. The rounds count from 0 each time the loop starts.
+- **`OBLIGATION_REJECTED`** for an invariant means that no tried input makes it false. It may say too little: each round is proved from any state that the invariant allows, not only from those that really occur.
+- **`PROVED` does not say that the loop ends.** The receipt lists the loops under `loops-may-not-end`. A function that never ends meets every contract.
+- **Refused:** `break`, `continue` and `return` inside a loop, labels, `do`, `for...of`, `for...in`, a `for` without a condition, `var`, `i++`, `i += 1n` and the comma operator. In place of `break`, use a variable in the condition: `while (i < n && !found)`.
+
+### Calls
+
+A function can call another one of the project when both are in the same `contracts.json`. The other one is proved first, wherever it stands in the file. In the example above, `twice` is proved with the contract of `count`.
+
+- **Only the contract counts.** If `ensures` of the called function does not say it, the caller does not know it. Without `result === n` for `count`, `twice` would be `NOT_PROVED`.
+- **Its `requires` must hold at each call.** `CALL_PRECONDITION_FALSE` shows an input where it does not.
+- **Its effects are effects of the caller.** List in the caller each field that a called function reads or writes through a parameter of the caller.
+- **If the called function is not proved, the caller is not either.** The reason of the caller says why: see "Reasons for loops and calls".
+- **Arguments** have exactly the types and the number of the parameters. A record argument is a variable: write `const c = { value: 1n }; g(c);`, not `g({ value: 1n })`. A result is never a record.
+- **The called function** is a function declaration in the same file, or in another `.ts` or `.mts` file that a named import brings in: `import { count } from "./count.js"`. The path starts with `./` or `../` and names the file, not a folder. Named re-exports (`export { count as tally } from "./count.js"`) are followed.
+- **The files between** the caller and the function must be read by Node as by the compiler. The call is refused with `UNSUPPORTED_CALL` when, for example, such a file is reached through a link, hides a type error with `@ts-ignore`, is CommonJS, or shares its JavaScript file with another source, or when another file with the name of the JavaScript file has other content. The message names the file.
+- **Refused with `UNSUPPORTED_CALL`:** recursion, also through other functions; functions that are not in `contracts.json`; functions of packages and of files outside the project folder; a default import; `export *`; a path that only `paths` or `rootDirs` resolves; `declare function`; overloads; a module constant that holds a function.
+- **Refused with `UNSUPPORTED_SYNTAX`:** methods (`a.m()`), `import * as m` with `m.g()`, a function in a local variable or a parameter, or as an argument, `g?.()`, `new`, and tagged templates.
+- **A clause cannot call a function.** Only `old(...)` is allowed: `INVALID_CONTRACT`.
+
+A call behind a `return` counts too. When a file imports functions of another file, the receipt has the assumption `module-resolution`: at run time each import leads to the JavaScript that the compiler writes for the file that it found.
+
 ## What each status means
 
 Each target gets its own status and reason code.
@@ -227,6 +302,21 @@ Each target gets its own status and reason code.
 
 Only `PROVED` is a proof. The messages that explain a result are in `diagnostics`, in the printed object or in the receipt under the target.
 
+### Reasons for loops and calls
+
+| Status | Reason code | Meaning |
+|---|---|---|
+| `INPUT_ERROR` | `MISSING_INVARIANT` | A loop has no entry in `invariants`, or one without a clause. The message has the position to copy. |
+| `NOT_PROVED` | `INVARIANT_FALSE` | For an input that was tried, a clause of an invariant is false. `trace` in the receipt has the input, the round and the variables. The code can still be right. |
+| `NOT_PROVED` | `CALL_PRECONDITION_FALSE` | For an input that was tried, the function calls another one with arguments that break its `requires`. |
+| `UNSUPPORTED` | `UNSUPPORTED_CALL` | The call is refused, or the called function is `UNSUPPORTED`. |
+| `INPUT_ERROR` | `INVALID_CALLEE` | The called function is an `INPUT_ERROR`, for example because it has no invariant. |
+| `NOT_PROVED` | `CALLEE_NOT_PROVED` | The called function is a `VIOLATION` or `NOT_PROVED`. |
+| `INCONCLUSIVE` | `CALLEE_INCONCLUSIVE` | The called function is `INCONCLUSIVE`. |
+| `TOOL_ERROR` | `CALLEE_FAILED` | The called function is a `TOOL_ERROR`. |
+
+In the last five rows, except for a call that is refused itself, repair the called function first. No proof of the caller was started.
+
 Exit codes: 0 all proved; 1 a `VIOLATION` or `NOT_PROVED`; 2 an `UNSUPPORTED`, `INCONCLUSIVE` or `INPUT_ERROR`; 3 a `TOOL_ERROR`. With mixed targets, 3 wins over 2, and 2 over 1. After Ctrl+C the exit code is 130, and the command prints and writes nothing. A Ctrl+C in the very last moment of `verify` can still leave a complete bundle in `--out`. On a very large function, Ctrl+C can take some seconds to act. Closing the terminal stops a run too, also under `nohup`.
 
 ### When a failing input can be shown
@@ -236,9 +326,11 @@ To report `VIOLATION`, Viper-TS compiles the function and runs it in a container
 - a container program and the pinned image are set up;
 - the path of the temporary folder (`TMPDIR`) has no comma; with one, `check-env` reports `test_run_failed`;
 - the target is exported;
-- its file holds only functions, type declarations, `import type` and `export { ... }` without `from`, and no `import(...)` or `import.meta`;
-- the compiled file has no import;
-- the file is at most 1,048,576 UTF-16 units long.
+- its file holds only functions, type declarations, `import type`, named imports and `export { ... }`, also with `from`, and no `import(...)` or `import.meta`;
+- each import that is left in the compiled file has a relative path that names a file of the project, under the path that the source has, and that file meets the same rules, at most 100 files in all. A path that `rewriteRelativeImportExtensions` changes, a file of a package and a file behind a link do not fit;
+- each file is at most 1,048,576 UTF-16 units long.
+
+The inputs run one after another, first 0.25 seconds for each, then again with 1 second, 4 seconds and the rest of the 30 seconds for those that did not end. An input that needs more than about 24 seconds has no result. With about 100 inputs that never end, those behind them have no turn.
 
 A run of the function is never reported as a violation when it throws an error other than a division by zero, or returns a value of more than 128 KiB, also when it used a field that `effects` does not allow. When no other input shows the access, the result is `NOT_PROVED` or `INCONCLUSIVE`.
 
@@ -248,10 +340,10 @@ These checks have limits. A file of yours that is mounted over `/etc/hostname`, 
 
 ## What is assumed and not checked
 
-No call of the function is checked, so a proof holds only for callers that keep the assumptions. The receipt says so (`conditionalOn: "external-callers"`). It lists each assumption with its text, the file that states it and where it comes from: each parameter type, each `requires` clause, and these:
+No call from outside the listed functions is checked, so a proof holds only for callers that keep the assumptions. The receipt says so (`conditionalOn: "external-callers"`). It lists each assumption with its text, the file that states it and where it comes from: each parameter type, each `requires` clause, and these:
 
 - **Callers respect the types.** JavaScript code that passes a string or `undefined` is not covered. For records, more is assumed: see "Records".
-- **Termination is not proved.**
+- **Termination is not proved.** For a function that has a loop, or calls one that has, the receipt also names each such loop (`loops-may-not-end`).
 - **Resource limits are not modelled.** A real run can end because memory is full or a `bigint` is too large for Node.
 - **The tools are correct.** This includes the translation in Viper-TS, its rules, the conversion of number literals, the floating-point arithmetic of Z3 and Node, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and the container program.
 
@@ -267,7 +359,7 @@ A proof is about the files and settings that were read in that run. It does not 
 |---|---|
 | Strings, arrays, unions, literal types, and objects other than the records described above | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
 | Computed types: `typeof x`, `NonNullable<bigint>`, `true \| false` | `number`, `bigint` or `boolean`, or an alias of one. |
-| Loops, recursion, calls | No replacement. Move the calculation that has no calls into its own function and prove that. |
+| Recursion, `break`, `continue`, `return` in a loop, calls to functions that are not listed | Use a variable in the condition; list the function with its contract. See "Loops" and "Calls". |
 | Module constants and globals | A literal, or a parameter with a `requires` clause. |
 | `x += 1n`, `x++`, assignment inside an expression | `x = x + 1n;` |
 | `==`, `!=` | `===`, `!==` |
@@ -304,7 +396,7 @@ Only the proof time is a setting.
 | Target function | 262,144 UTF-16 units | `UNSUPPORTED` |
 | `bigint` or `number` literal in a target | 10,000 UTF-16 units | `UNSUPPORTED` |
 | Clause | 10,000 UTF-16 units | `INVALID_CONTRACT` |
-| Clauses (`requires` and `ensures`) of one target | 1,000 | `UNSUPPORTED_SYNTAX` |
+| Clauses (`requires`, `ensures` and `invariants`) of one target | 1,000 | `UNSUPPORTED_SYNTAX` |
 | Clauses of all targets of one run | 10,000. The targets with the fewest clauses are taken first. | `UNSUPPORTED_SYNTAX` for each target that does not fit |
 | Nesting in a function or clause | 200 levels | `UNSUPPORTED`, or `INVALID_CONTRACT` |
 | `bigint` in the witness file | 10,000 characters | `INVALID_WITNESS_FILE` |
@@ -318,15 +410,23 @@ Only the proof time is a setting.
 | Viper programs of one run, with the precondition programs | 256 MiB together, of which 8 MiB are kept for targets of at most 1 MiB | `UNSUPPORTED_SYNTAX` for each target that does not fit |
 | One target in `receipt.json` | 16 MiB, judged before its proof with an upper estimate | `UNSUPPORTED_SYNTAX` |
 | All targets in `receipt.json`, without the long values of their results | 80 MiB together, of which 8 MiB are kept for targets of at most 1 MiB | `UNSUPPORTED_SYNTAX` for each target that does not fit |
+| Record variables in scope at one loop | 256 | `UNSUPPORTED_SYNTAX` |
+| Obligations of one target | 100,000 | `UNSUPPORTED_SYNTAX` |
+| Imports and re-exports from a call to its function | 100 | `UNSUPPORTED_CALL` |
+| Loops proved in the default time | up to 64 one after another, 5 inside each other. Larger ones are still tried. | `INCONCLUSIVE` / `TIMEOUT` |
+| Calls one after another, proved in the default time | 16. More are still tried. | `INCONCLUSIVE` / `TIMEOUT` |
 | Records that share a field, proved in the default time | up to 8 with one written, up to 4 that are all written. Larger ones are still tried. | `INCONCLUSIVE` / `TIMEOUT` |
 | All replay inputs of one target | 8 MiB | The rest are not run |
 | Inputs that are generated | first 1,000 combinations | The search ends |
 | Work of evaluating clauses on inputs, for each source of inputs of one target | 50,000,000 units: about one for each operation of a clause, more for long `bigint` values | The source ends, see below |
 | Work of evaluating the postconditions on one result of replay | 500,000 units | The result is marked in `replay.json`, see below |
 | `bigint` value while a clause is evaluated on an input | 1,048,576 bits | The clause has no value for that input |
+| Search for a false invariant or `requires` of a called function | 5,000,000 units of work for an input, 50,000,000 for a target, 1,000 levels of calls and nesting | The input is not followed to its end, and the message says so |
+| Files of one replay | 100 | No replay |
+| Time of one replayed input | 0.25 s, then 1 s, 4 s and the rest of the 30 seconds; 256 MB of heap | The input has no result |
 | Replay container | 30 seconds, 512 MiB, 64 processes | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
 | Replay container, with its creation, start and removal | The 30 seconds above count only the function. The rest has 120 seconds, and a removal 120; at most 270 seconds for one run | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
-| One file of a bundle | 64 MiB; `receipt.json` 160 MiB | `EVIDENCE_WRITE_FAILED` |
+| One file of a bundle | 64 MiB; `receipt.json` 185 MiB | `EVIDENCE_WRITE_FAILED` |
 | Values and key names of the JSON files of a bundle | 8,000,000 values in `receipt.json`, 16,000,000 in another file, 80,000,000 together, 3,000,000 key names | `verify` leaves parts out; `reproduce`: a `bundle` difference |
 | All files of a bundle | 512 MiB. Reading such a bundle can need more than 512 MiB of memory. | `verify` leaves parts out, see below. `EVIDENCE_WRITE_FAILED` when that is not enough |
 | Paths in a bundle | 100,000 files; 4,096 bytes for a path | `EVIDENCE_WRITE_FAILED` |
@@ -362,6 +462,11 @@ Removing files from a bundle makes `reproduce` refuse it.
 - **Judging the results of replay has no time limit of its own for a target.** Each result has 500,000 units of work. A witness file of 1 MiB with large postconditions can make this take tens of minutes; Ctrl-C ends the run.
 - **A very large project** can end with `EVIDENCE_WRITE_FAILED` and no receipt, when its list of source files or of links is longer than the limit of `receipt.json` or `links.json` allows.
 - **The runner JAR is not published.** You build it yourself, as [doc/toolchain.md](toolchain.md) describes. The build must give the SHA-256 in `toolchain.lock.json`. A mismatch is an error, not a reason to edit the lock file.
+- **An invariant must be strong enough.** It must be true before each test of the condition, and one round from any state that it allows must keep it. `INVARIANT_FALSE` means that a run breaks it. `OBLIGATION_REJECTED` can mean that it only says too little.
+- **Editing the file moves the loops.** The positions in `invariants` then no longer fit, and the target ends with `INVALID_CONTRACT`. The message has the new positions.
+- **A contract of a called function that says too little** makes a true contract of the caller `NOT_PROVED`.
+- **Many loops or calls take time.** 64 loops one after another, 5 inside each other and 16 calls worked in the default time in trials with programs written by hand. The limits for records that share a field hold inside loops too.
+- **A second project that writes over the JavaScript of a target** is not found when its `outDir` is reached through a link that leads out of the project folder.
 - **Records that may be one object make proofs slow.** Up to 8 records of which one is written, 4 records that are all written, and 80 writes through one record worked in the default time.
 - **Expect timeouts** from 5 records that all write the same field, about 10 writes in turn through three records, and 32 fields with 4 records.
 - **Many `if` statements that write through one of two records that may be one object** can run out of time, from about ten. Two shapes of ten were proved in 15 and 20 seconds in one trial, and twelve took 106 seconds, more than the default time. In an earlier trial, on a more loaded computer and with other programs, ten did not finish in 60 seconds. With `a !== b` in `requires`, ten took 2 to 3 seconds.
