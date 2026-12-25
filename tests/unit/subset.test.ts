@@ -769,7 +769,7 @@ test('a refused statement or a misplaced literal says what is supported', LIMIT,
     'and ++, --, +=, -=, *=, /=, %=, &&= and ||= on them';
   const literal = 'an object literal may only be the whole value of a variable or of an assignment to a variable';
   for (const [body, message] of [
-    ['a.value **= 2n; return 0n;', statement], ['(a.value++); return 0n;', statement],
+    ['a.value **= 2n; return 0n;', 'the operator **= is not supported'], ['(a.value++); return 0n;', statement],
     ['return { value: 1n };', literal], ['a.value = { value: 1n }; return 0n;', literal],
   ] as const) {
     const found = await rejected(cell(body), 'UNSUPPORTED_SYNTAX');
@@ -780,6 +780,7 @@ test('a refused statement or a misplaced literal says what is supported', LIMIT,
 // `++`, `--` and compound assignments on a type that their operator does not take, and on a const. TypeScript
 // reports most of these too: this check keeps its own refusal (doc/viper-ts-updates-design.md).
 const UPDATE_REFUSALS: [body: string, reasonCode: string, span: string, message: string][] = [
+  ['let z = 1; z >>>= 1; return 0n;', 'UNSUPPORTED_SYNTAX', 'z >>>= 1;', 'the operator >>>= is not supported'],
   ['let q = a.open; q++; return 0n;', 'UNSUPPORTED_TYPE', 'q++', '++ needs a bigint or a number, not a boolean'],
   ['a.open--; return 0n;', 'UNSUPPORTED_TYPE', 'a.open--', '-- needs a bigint or a number, not a boolean'],
   ['let c = a; c++; return 0n;', 'UNSUPPORTED_TYPE', 'c++', '++ needs a bigint or a number, not a record'],
