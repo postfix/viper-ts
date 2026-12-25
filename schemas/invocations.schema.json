@@ -31,6 +31,7 @@
             "properties": { "siliconOptions": { "type": "array", "items": { "type": "string" } } }
           },
           "inputSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "export": { "type": "string" },
           "timeoutMs": { "type": "integer", "minimum": 0 }
         }
       }

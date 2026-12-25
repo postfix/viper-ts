@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stripNodes } from "../../src/silver/map.ts";
@@ -52,6 +52,7 @@ function standIn(decide: (member: string) => Outcome | undefined = () => undefin
       : null;
     return {
       outcome, result, resultBytes: result && Buffer.from(JSON.stringify(result)), failure: answered ? null : outcome,
+      start: { program: "<javaPath>", arguments: ["-jar", "<runnerJar>", "--input", `<${basename(input.programPath)}>`], environment: {} },
       exitCode: answered ? 0 : null, elapsedMs: 5, budget, options, log: Buffer.from(`log of ${members.join()}`),
     };
   };
@@ -312,4 +313,34 @@ test("a repeat in which another callee runs out is undecided, and no mismatch", 
     result: "undecided",
     differences: [{ target: 0, item: "resource_limit" }, { target: 1, item: "resource_limit" }, { target: 2, item: "resource_limit" }],
   });
+});
+
+// R-VIP-02 and R-EVD-01: a callee has its closure obligation, and the resolved contract names it and each loop.
+test("a caller has one obligation for its callee, and its resolved contract has the callee and the loop", LIMIT, async () => {
+  const run = setup({ f: `g(x); ${LOOP} return x;`, g: "return x;" }, {}, [], { f: entry(LOOP, ["x <= 0n || x > 0n"]) });
+  const { targets, bundle } = await run();
+  const [f] = targets;
+  assert.deepEqual(reasons(targets), ["PROVED", "PROVED"]);
+  assert.deepEqual(f!.obligations.filter(({ kind }) => kind === "closure_callee").map(({ id, state }) => [id, state]),
+    [["closure_callee:0", "PROVED"]]);
+  const resolved = JSON.parse(bundle.files.get("targets/0/resolved-contract.json")!.toString());
+  assert.deepEqual(resolved.callees, f!.claim!.callees);
+  assert.equal(resolved.callees[0].symbol, "g");
+  assert.deepEqual(resolved.loops.map((one: { clauses: { expression: string }[] }) => one.clauses.map((clause) => clause.expression)),
+    [["(|| (<= x:bigint 0:bigint) (> x:bigint 0:bigint))"]]);
+});
+
+// A time limit in one run says nothing about the bundle: undecided, never a mismatch.
+test("a callee or a replayed target that ran out of time in one run is undecided", LIMIT, async () => {
+  const pair = setup({ f: "return g(x);", g: "return x;" });
+  const late = await pair({ runner: standIn(times("g")) });
+  assert.deepEqual(reasons(late.targets), ["CALLEE_INCONCLUSIVE", "TIMEOUT"]);
+  assert.equal((await late.repeat()).output.result, "undecided");
+  assert.equal((await (await pair()).repeat(standIn(times("g")))).output.result, "undecided");
+
+  const single = setup({ f: "return x;" });
+  const replayed = await single({ runner: standIn(times("f")) });
+  assert.deepEqual(replayed.targets[0]!.replay, { status: "unavailable" });
+  assert.equal((await replayed.repeat()).output.result, "undecided");
+  assert.equal((await (await single()).repeat(standIn(times("f")))).output.result, "undecided");
 });

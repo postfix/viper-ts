@@ -24,7 +24,9 @@ const changed = (edit: (value: InvocationFile) => void) => {
   edit(value);
   return value;
 };
-const differ = (edit: (value: InvocationFile) => void, replay = new Set<number>()) => invocationsDiffer(file(), changed(edit), replay);
+type Repeat = Parameters<typeof invocationsDiffer>[2];
+const repeat = (more: Partial<Repeat> = {}): Repeat => ({ replayDiffers: new Set(), limited: new Set(), unfinished: new Set(), otherEngine: false, ...more });
+const differ = (edit: (value: InvocationFile) => void, more?: Partial<Repeat>) => invocationsDiffer(file(), changed(edit), repeat(more));
 
 test("a repeat does not compare the time limit, a container's environment or what its replay changes", () => {
   assert.equal(differ(() => {}), false);
@@ -32,7 +34,7 @@ test("a repeat does not compare the time limit, a container's environment or wha
   assert.equal(differ((v) => (v.runs[1]!.timeoutMs = 9)), false);
   assert.equal(differ((v) => (v.runs[1]!.config!.siliconOptions[0] = "--timeout=9")), false);
   assert.equal(differ((v) => (v.runs[2]!.environment = { HOME: "<HOME>" })), false);
-  assert.equal(differ((v) => v.runs.pop(), new Set([0])), false);
+  assert.equal(differ((v) => v.runs.pop(), { replayDiffers: new Set([0]) }), false);
 });
 
 test("every other change of a start is a difference", () => {
@@ -48,9 +50,27 @@ test("every other change of a start is a difference", () => {
   ]) assert.equal(differ(edit), true, String(edit));
 });
 
-test("each proof was given the program that is saved for it", () => {
-  assert.equal(invocationProblem(file(), () => hash), null);
-  assert.match(invocationProblem(file(), () => "b".repeat(64))!, /not the hash of program\.vpr/);
+const judged = (target: object = {}) =>
+  ({ scope: "targets", targets: [{ status: "NOT_PROVED", replay: { status: "no_violation_found" }, ...target }] }) as never;
+
+test("a start is accepted only with what stands for it", () => {
+  const all = () => hash;
+  assert.equal(invocationProblem(file(), judged(), all), null);
+  const without = (name: string) => (path: string) => (path === `targets/0/${name}` ? undefined : hash);
+  assert.match(invocationProblem(file(), judged(), () => "b".repeat(64))!, /not the hash of program\.vpr/);
+  assert.match(invocationProblem(file(), judged(), without("log.txt"))!, /has not its program\.vpr and log\.txt/);
+  assert.match(invocationProblem(file(), judged(), without("replay.json"))!, /has no replay\.json/);
+  assert.equal(invocationProblem(file(), judged({ replay: { status: "failed" } }), without("replay.json")), null);
+  assert.match(invocationProblem(file(), judged({ replay: { status: "not_needed" } }), all)!, /has no replay that would start it/);
+  assert.equal(invocationProblem(file(), judged({ status: "TOOL_ERROR", replay: undefined }), () => undefined), null);
+  const refused = (edit: (value: InvocationFile) => void, message: RegExp) =>
+    assert.match(invocationProblem(changed(edit), judged(), all) ?? "accepted", message);
+  refused((v) => (v.runs[1]!.program = "/bin/evil"), /another program/);
+  refused((v) => v.runs.push(v.runs[1]!), /listed twice/);
+  refused((v) => v.runs.push(v.runs[2]!), /listed twice/);
+  refused((v) => delete v.runs[1]!.inputSha256, /not the hash/);
+  refused((v) => (v.runs[1]!.target = null), /of no target/);
+  refused((v) => (v.runs[0]!.target = 3), /of no target of the receipt/);
 });
 
 test("a path is a placeholder", () => {
@@ -80,4 +100,54 @@ test("the runner says what it was started with, without a path of this computer"
   }));
   assert.ok(start!.config!.siliconOptions.includes("--z3Exe=<z3Path>"));
   assert.doesNotMatch(JSON.stringify(start), new RegExp(dir));
+});
+
+// The input of the container has the recorded witness first in a repeat, so it need not be that of the run.
+test("the input of the container is not compared between two runs", () => {
+  assert.equal(differ((v) => (v.runs[2]!.inputSha256 = "b".repeat(64))), false);
+});
+
+test("a time limit of one run leaves open which compiler and container starts there are", () => {
+  const limited = { limited: new Set([0]) };
+  const more = (v: InvocationFile) =>
+    v.runs.push({ target: 0, tool: "compiler", program: "<compiler>", arguments: ["--api"], environment: {} });
+  assert.equal(differ(more, limited), false);
+  assert.equal(differ((v) => v.runs.pop(), limited), false);
+  // A proof that one run did not make is not compared, and one that both made is.
+  assert.equal(differ((v) => v.runs.splice(1, 1), limited), false);
+  assert.equal(differ((v) => v.runs[1]!.arguments.push("-Xmx1g"), limited), true);
+  assert.equal(differ(more), true);
+});
+
+test("another container engine leaves only the container out", () => {
+  const other = { otherEngine: true };
+  assert.equal(differ((v) => v.runs[2]!.arguments.push("--privileged"), other), false);
+  assert.equal(differ((v) => v.runs.pop(), other), false);
+  assert.equal(differ((v) => v.runs[0]!.arguments.push("--runExternalCode"), other), true);
+  assert.equal(differ((v) => v.runs.push({ ...v.runs[0]!, target: 0 }), other), true);
+});
+
+// An input that Silicon found is not searched for again, so the precondition program of the run has no twin.
+test("a precondition start that does not happen again is compared with the proof of the repeated run", () => {
+  const searched = (edit: (value: InvocationFile) => void = () => {}) => {
+    const recorded = changed((v) => v.runs.push({
+      ...v.runs[1]!, tool: "precondition", arguments: ["-jar", "<runnerJar>", "<precondition.vpr>"], inputSha256: "c".repeat(64),
+    }));
+    recorded.runs[1]!.arguments = ["-jar", "<runnerJar>", "<program.vpr>"];
+    const repeated = structuredClone(recorded);
+    repeated.runs.pop();
+    edit(recorded);
+    return invocationsDiffer(recorded, repeated, repeat());
+  };
+  assert.equal(searched(), false);
+  assert.equal(searched((v) => (v.runs.at(-1)!.program = "/bin/evil")), true);
+  assert.equal(searched((v) => v.runs.at(-1)!.arguments.push("-Xmx1g")), true);
+  assert.equal(searched((v) => (v.runs.at(-1)!.environment = { PATH: "/tmp" })), true);
+  assert.equal(searched((v) => v.runs.at(-1)!.config!.siliconOptions.push("--x")), true);
+});
+
+test("where replay finished in neither run, only the container is left out", () => {
+  const unfinished = { unfinished: new Set([0]) };
+  assert.equal(differ((v) => v.runs.pop(), unfinished), false);
+  assert.equal(differ((v) => v.runs.push({ ...v.runs[0]!, target: 0 }), unfinished), true);
 });

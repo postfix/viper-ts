@@ -37,3 +37,18 @@ test("the report has the listed fields and nothing else of the receipt", () => {
   assert.deepEqual(value.targets[0]!.obligations, [{ id: "postcondition:0", kind: "postcondition", state: "REFUTED" }]);
   assert.equal(loadSchema("redacted-report")(JSON.parse(text)), null);
 });
+
+// The container program says its own version, and a text such as a host name can stand behind a `+` or `-`.
+test("the version of the container program is written only when it has digits and dots", () => {
+  const of = (version: string) => {
+    const given = receipt();
+    given.toolchain.containerEngine = { name: "podman", version };
+    return redacted(given as Receipt).toolchain.containerEngine;
+  };
+  assert.deepEqual(of("5.4.2"), { name: "podman", version: "5.4.2" });
+  for (const version of ["5.4.2+host-john", "5.4.2-rc1", "5.4.2~x"]) assert.deepEqual(of(version), { name: "podman" }, version);
+});
+
+test("the label says that the names of the targets are kept", () => {
+  assert.match(redacted(receipt() as Receipt).label, /The file and function names of the targets are kept\.$/);
+});

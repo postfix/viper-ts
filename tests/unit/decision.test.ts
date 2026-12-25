@@ -780,3 +780,24 @@ test("a trace that contradicts the proof or Node is a tool failure or says nothi
     trace: clauseFalse({ ...falseClause, clauseId: "invariants[0].clauses[9]" }) }));
   is(elsewhere, "NOT_PROVED", "OBLIGATION_REJECTED");
 });
+
+// R-VIP-02: how the obligations that no error of Silicon judges count in the decision.
+test("an open closure obligation, one too many and an ill-formed clause decide the status", () => {
+  const added = (kind: "closure_member" | "closure_callee" | "well_formed", n: number, more: object = {}): UnjudgedObligation =>
+    ({ id: `${kind}:${n}`, kind, sourceSpan: SPAN, silverSpan: silver(20 + n), origin: "source", sourceSha256: "a".repeat(64), ...more });
+  const given = (list: UnjudgedObligation[], more: Partial<Facts> = {}) =>
+    decide(facts({ obligations: [POST, SRC, ...list], added: list.map(needed), ...more }));
+  const members = [0, 1, 2].map((n) => added("closure_member", n));
+  const open = given(members);
+  is(open, "TOOL_ERROR", "RESULT_INCONSISTENT");
+  assert.match(open.diagnostics[0]!.message, /open although the proof succeeded/);
+  is(given(members.slice(0, 2)), "PROVED", null);
+  const extra = given(members.slice(0, 2), { added: members.slice(0, 1).map(needed) });
+  assert.match(extra.diagnostics[0]?.message ?? "none", /not those of the clauses, the admission and the closure/);
+  const callee = added("closure_callee", 0, { callee: { index: 0 } });
+  const unproved = given([callee], { callees: [{ symbol: "g", status: "NOT_PROVED" }] });
+  assert.equal(unproved.obligations.at(-1)!.state, "UNKNOWN");
+  const clause = added("well_formed", 0, { clauseId: "ensures[0]" });
+  const illFormed = main("verification_failure", [error("not.wellformed", 20, { reason: "division.by.zero" })]);
+  is(given([clause], { main: illFormed }), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+});

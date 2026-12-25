@@ -4,7 +4,8 @@
 import type { Receipt } from "./receipt.ts";
 
 export const LABEL =
-  "REDACTED: not independently reproducible. The source, the contract and other inputs that reproduce needs are left out.";
+  "REDACTED: not independently reproducible. The source, the contract and other inputs that reproduce needs are left out. " +
+  "The file and function names of the targets are kept.";
 
 const OMITTED = [
   "source", "contracts", "witnesses", "programs", "maps", "logs", "results", "clause texts", "input values",
@@ -14,8 +15,8 @@ const OMITTED = [
 // A path that stays in the project, so that no path of the computer is written.
 const relative = (file: string) => file.split("/").every((part) => !["", ".", ".."].includes(part));
 const IDENTIFIER = /^[\p{ID_Start}$_][\p{ID_Continue}$\u200c\u200d]*$/u;
-// The container program says its own version, so another text than a version number is left out.
-const VERSION = /^[0-9A-Za-z.+~-]+$/;
+// The container program says its own version, and a text behind it can name its computer: only a number is written.
+const VERSION = /^[0-9.]+$/;
 
 function toolchain(of: Receipt["toolchain"]) {
   const tool = (used?: { version: string; sha256: string }) => used && { version: used.version, sha256: used.sha256 };

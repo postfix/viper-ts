@@ -489,7 +489,9 @@ export function validateReceipt(value: unknown): string | null {
   return checkRun(receipt) ?? checkSpans(receipt.diagnostics) ?? checkArtifacts(receipt, hashes) ?? first(receipt.targets, (target, i) => {
     const found = checkVersion(target, receipt) ?? checkTarget(target, i, receipt, digestOf) ?? checkEvidence(target, i, receipt, hashes);
     return found === null ? null : `targets/${i}: ${found}`;
-  }) ?? checkCycles(receipt.targets) ?? (isDeepStrictEqual(explained(receipt), receipt) ? null : "absent or a witnessDigest does not fit the fields that are there");
+  }) ?? checkCycles(receipt.targets) ??
+    laterProblem(receipt) ??
+    (isDeepStrictEqual(explained(receipt), receipt) ? null : "absent or a witnessDigest does not fit the fields that are there");
 }
 
 function first<T>(items: T[], check: (item: T, index: number) => string | null): string | null {
@@ -506,6 +508,15 @@ function checkVersion({ claim, obligations }: TargetResult, { schemaVersion }: R
   }
   return obligations.every((obligation) => (obligation.nodeId !== undefined) === (schemaVersion !== 2)) ? null
     : "an obligation has a nodeId exactly in version 3";
+}
+
+// checkVersion looks at the fields of each target that only version 3 has. These are the rest. A version 2 bundle
+// is repeated as version 2, which makes none of them, so nothing would check one.
+function laterProblem({ schemaVersion, confinement, artifacts }: Receipt): string | null {
+  if (schemaVersion !== 2) return null;
+  if (confinement !== undefined) return "version 2 has no confinement report";
+  const file = artifacts.find(({ relativePath }) => NEW_IN_3.test(relativePath));
+  return file ? `a file that version 2 does not have: ${file.relativePath}` : null;
 }
 
 // Design "Exit codes": the run's status comes from the first target with the highest exit code,
@@ -530,6 +541,7 @@ function checkSpans(diagnostics: Diagnostic[]): string | null {
 
 // The files that a bundle may hold (design "Bundle"). Another one could make a statement that nobody checks.
 const NAMED = /^((contracts|toolchain|witnesses|links|invocations)\.json|source\/[\s\S]*\.saved|targets\/(0|[1-9][0-9]*)\/((program|precondition)\.vpr|(map|resolved-contract|obligations|runner-result|precondition-result|replay)\.json|(precondition-)?log\.txt))$/;
+const NEW_IN_3 = /^(invocations\.json|targets\/[0-9]+\/(map|resolved-contract)\.json)$/;
 
 function checkArtifacts(receipt: Receipt, hashes: Map<string, string>): string | null {
   if (hashes.size !== receipt.artifacts.length) return "an artifact is listed twice";
