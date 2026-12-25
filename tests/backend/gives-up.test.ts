@@ -30,7 +30,9 @@ test('a failed check says that Z3 gave up only when it did', { timeout: 900_000 
     const { text, obligations } = emitProgram(fn);
     const got = await run(folder, name, text);
     const members = got.result?.checkedMembers ?? [];
-    const proof = readMainProof({ run: got, members }, obligations);
+    // readMainProof keeps what analysis.ts adds to an obligation, which this test does not read.
+    const listed = obligations.map((obligation) => ({ ...obligation, origin: 'source' as const, sourceSha256: '' }));
+    const proof = readMainProof({ run: got, members }, listed);
     const why = got.log.toString() + JSON.stringify(got.result?.errors);
     assert.equal(proof.failure, null, why);
     assert.equal(proof.obligations.some(({ state }) => state === 'REJECTED'), rejected, why);
