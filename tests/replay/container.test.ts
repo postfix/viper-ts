@@ -7,6 +7,10 @@ import { basename, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
+import type { TestContext } from "node:test";
+import { replayTarget } from "../../src/evidence/replay.ts";
+import type { FunctionIr, Variable } from "../../src/lower/ir.ts";
+import { folder, MODULE, opened } from "../unit/helpers/project.ts";
 import { probeReplay, replayInContainer, writeWorkFolder, type ReplayModules, type ReplayRequest, type Value } from "../../src/evidence/container.ts";
 import { loadSchema } from "../../src/json.ts";
 import type { HostEnvironment } from "../../src/process.ts";
@@ -641,6 +645,128 @@ async function parses(which: (text: string) => boolean, action: () => Promise<vo
     JSON.parse = parse;
   }
 }
+
+// A project whose files the real modulesOf lists: the target is `f` of src/main.ts.
+async function across(t: TestContext, files: Record<string, string>) {
+  const project = await opened(t, folder(t, { ...MODULE, ...files }));
+  const target = await project.target("src/main.ts", "f");
+  return { target, modulesOf: () => project.modulesOf(target) };
+}
+
+// Runs `f` with the files that modulesOf lists for it.
+async function acrossRun(t: TestContext, files: Record<string, string>, inputs: Value[][]) {
+  const { target, modulesOf } = await across(t, files);
+  const modules = await modulesOf();
+  assert.ok(!("reason" in modules), JSON.stringify(modules));
+  const work = newFolder();
+  const module = Buffer.from(target.javascript!);
+  const result = await replayInContainer(engine, image, { folder: work, module, export: "f", inputs, modules, timeoutMs: LIMIT });
+  assert.deepEqual(await all(work), [], "a container is left");
+  assert.equal(result.failure, null);
+  assert.deepEqual(result.identity.files, listed(work, Object.fromEntries(modules.files.map(({ name, path }) => [name, path]))));
+  return { outcomes: result.outcomes, modules };
+}
+
+const unary = (name: string, body: string, result = "bigint") => `export function ${name}(x: bigint): ${result} { ${body} }\n`;
+
+// Each case is a project, its inputs, the value of each and the files that are loaded.
+const ACROSS: [string, Record<string, string>, bigint[], Value[], string[]][] = [
+  ["a chain of re-exports", {
+    "src/main.ts": `import { g } from "./a.js";\n${unary("f", "return g(x);")}`,
+    "src/a.ts": 'export { g } from "./b.js";\n',
+    "src/b.ts": 'export { h as g } from "./c.js";\n',
+    "src/c.ts": unary("h", "return x + 7n;"),
+  }, [1n, 2n], [int(8), int(9)], ["src/a.ts", "src/b.ts", "src/c.ts"]],
+  // main imports a, a imports b, and b imports a and main. Every function exists before any file is evaluated.
+  ["circles, one through the target's file", {
+    "src/main.ts": `import { even } from "./a.js";\n${unary("f", "return even(x);", "boolean")}${unary("zero", "return x === 0n;", "boolean")}`,
+    "src/a.ts": `import { odd } from "./b.js";\n${unary("even", "return x === 0n ? true : odd(x - 1n);", "boolean")}`,
+    "src/b.ts": `import { even } from "./a.js";\nimport { zero } from "./main.js";\n${unary("odd", "return zero(x) ? false : even(x - 1n);", "boolean")}`,
+  }, [4n, 7n], [bool(true), bool(false)], ["src/a.ts", "src/b.ts"]],
+  ["a file imported by two paths", {
+    "src/main.ts": `import { a } from "./a.js";\nimport { b } from "./sub/b.js";\nimport { s } from "./shared.js";\n${unary("f", "return a(x) + b(x) + s(x);")}`,
+    "src/a.ts": `import { s } from "./shared.js";\n${unary("a", "return s(x) * 10n;")}`,
+    "src/sub/b.ts": `import { s } from "../shared.js";\n${unary("b", "return s(x) * 100n;")}`,
+    "src/shared.ts": unary("s", "return x + 1n;"),
+  }, [1n], [int(222)], ["src/a.ts", "src/sub/b.ts", "src/shared.ts"]],
+  ["two files with a function of the same name", {
+    "src/main.ts": `import { g } from "./a.js";\nimport { g as other } from "./b.js";\n${unary("f", "return g(x) * 100n + other(x);")}`,
+    "src/a.ts": unary("g", "return x + 1n;"),
+    "src/b.ts": unary("g", "return x + 10n;"),
+  }, [2n], [int(312)], ["src/a.ts", "src/b.ts"]],
+];
+
+for (const [what, files, inputs, values, loaded] of ACROSS) {
+  test(`replay across files: ${what}`, { timeout: 900_000 }, async (t) => {
+    const { outcomes, modules } = await acrossRun(t, files, inputs.map((value) => [int(value)]));
+    assert.deepEqual(outcomes, values.map((value) => ({ returned: value })));
+    assert.deepEqual(modules.files.map(({ path }) => path), loaded);
+  });
+}
+
+// A file of functions, types, imports and re-exports evaluates nothing when it is loaded, so none of its code can
+// throw then: functions exist as soon as the files are linked. modulesOf refuses a file with any other statement.
+test("replay across files: a file with a statement that runs when it loads is not loaded", { timeout: 900_000 }, async (t) => {
+  const { modulesOf } = await across(t, {
+    "src/main.ts": `import { g } from "./lib.js";\n${unary("f", "return g(x);")}`,
+    "src/lib.ts": `${unary("g", "return x;")}throw new Error("loaded");\n`,
+  });
+  assert.deepEqual(await modulesOf(), { reason: "src/lib.ts has more than functions, types, named imports and named re-exports" });
+});
+
+// An export of a function that is only declared is a link error in Node: the files do not load, nothing runs,
+// and the run has failed. No input gets a value.
+test("replay across files: files that Node cannot link give no result", { timeout: 900_000 }, async (t) => {
+  const { target, modulesOf } = await across(t, {
+    "src/main.ts": `import { g } from "./lib.js";\n${unary("f", "return g(x);")}`,
+    "src/lib.ts": `declare function d(x: bigint): bigint;\nexport { d };\n${unary("g", "return x;")}`,
+  });
+  const modules = await modulesOf();
+  assert.ok(!("reason" in modules), JSON.stringify(modules));
+  const work = newFolder();
+  const module = Buffer.from(target.javascript!);
+  const result = await replayInContainer(engine, image, { folder: work, module, export: "f", inputs: [[int(1)]], modules, timeoutMs: LIMIT });
+  assert.deepEqual(await all(work), [], "a container is left");
+  assert.deepEqual([result.failure, result.outcomes], ["exit", [null]]);
+});
+
+// A function f(x) without a loop or a call, whose file imports another function.
+const X: Variable = { kind: "parameter", index: 0, name: "x", type: "bigint" };
+const at = { file: "src/main.ts", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
+const contract = (operator: "===" | "!==", id: string): FunctionIr => ({
+  name: "f", span: at, parameters: [X], locals: [], returnType: "bigint", callees: [], body: [], fields: [], effects: [],
+  requires: [],
+  ensures: [{
+    id, span: at,
+    expression: {
+      kind: "binary", operator, type: "boolean", span: at, right: { kind: "variable", variable: X, type: "bigint", span: at },
+      left: { kind: "variable", variable: { kind: "result", index: -1, name: "result", type: "bigint" }, type: "bigint", span: at },
+    },
+  }],
+});
+
+test("replay across files: a false contract of a function without a loop or a call is a found violation", { timeout: 900_000 }, async (t) => {
+  const { target, modulesOf } = await across(t, {
+    "src/main.ts": `import { g } from "./lib.js";\n${unary("f", "return x + 1n;")}${unary("h", "return g(x);")}`,
+    "src/lib.ts": unary("g", "return x;"),
+  });
+  const judged = async (fn: FunctionIr) => {
+    const work = newFolder();
+    const got = await replayTarget({
+      fn, target, counterexamples: [], model: [], userInputs: [], folder: work, modules: modulesOf,
+      run: (request) => replayInContainer(engine, image, request),
+    });
+    assert.deepEqual(await all(work), [], "a container is left");
+    return { ...got, files: listed(work, { "m1.mjs": "src/lib.ts" }) };
+  };
+  const violated = await judged(contract("===", "ensures[0]"));
+  assert.ok(violated.replay.status === "violation_found", JSON.stringify(violated.replay));
+  assert.equal(violated.replay.clauseId, "ensures[0]");
+  assert.deepEqual(violated.replay.executionIdentity!.files, violated.files);
+  const held = await judged(contract("!==", "ensures[0]"));
+  assert.equal(held.replay.status, "no_violation_found", held.problem);
+  assert.deepEqual(held.record!.executionIdentity.files, held.files);
+});
 
 test("stand-in: reading stops after 100 refused lines", async () => {
   const flood = line(0) + "\n".repeat(16 * 1024 * 1024 - 1000) + line(1);
