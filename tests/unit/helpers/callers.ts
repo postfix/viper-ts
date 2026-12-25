@@ -1,5 +1,4 @@
-// Stand-ins for the lowering, the writing of the program and the search of an input of a caller, which are not
-// built yet, so that a whole run with calls can be tested. A caller here has the parameters, the clauses and the
+// Stand-ins for the lowering and the writing of the program of a caller, which are not built yet, so that a whole run with calls can be tested. A caller here has the parameters, the clauses and the
 // body of its callees, `(x: bigint): bigint`, with its calls before that body. Its calls are read and checked by
 // the program itself. Import this first, and then verify.ts with import(). Only analysis.ts gets the stand-ins.
 import { registerHooks } from "node:module";
@@ -7,7 +6,6 @@ import type { CallExpression, Identifier } from "typescript/ast";
 import { lowerFunction as realLower, type Callee } from "../../../src/lower/lower.ts";
 import type { FunctionIr, Statement } from "../../../src/lower/ir.ts";
 import * as emit from "../../../src/silver/emit.ts";
-import { findInput as realFind } from "../../../src/evidence/witness.ts";
 
 export async function lowerFunction(...args: Parameters<typeof realLower>): Promise<FunctionIr> {
   const [found, , , , , calls = new Map<CallExpression, Callee>()] = args;
@@ -42,14 +40,12 @@ export function emitProgram(fn: FunctionIr, options?: { maxBytes?: number }): Re
 export const emitPrecondition = (fn: FunctionIr) => emit.emitPrecondition(withoutCalls(fn));
 export const modelParameters = (fn: FunctionIr) => emit.modelParameters(withoutCalls(fn));
 export const textProblem = () => undefined;
-export const findInput: typeof realFind = (fn, ...rest) => realFind(withoutCalls(fn), ...rest);
 
 // Each import of analysis.ts that has a stand-in, and the names that the stand-in replaces.
 const STANDS: Record<string, string[]> = {
   "./lower/lower.ts": ["lowerFunction"],
   "./silver/emit.ts": ["emitProgram", "emitPrecondition", "modelParameters"],
   "./silver/text.ts": ["textProblem"],
-  "./evidence/witness.ts": ["findInput"],
 };
 const source = new URL("../../../src/", import.meta.url);
 const analysis = new URL("analysis.ts", source).href;

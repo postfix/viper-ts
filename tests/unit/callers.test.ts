@@ -128,6 +128,16 @@ test("a caller is proved after its callee, which the receipt links, and its repe
   assert.deepEqual((await repeat()).output, { result: "match", differences: [] });
 });
 
+// The obligations of the caller are rejected. Without a container, only the trace runs its inputs.
+test("a caller with a rejected obligation is traced, and its repeat matches", LIMIT, async () => {
+  const run = setup(TWICE);
+  const refused = () => standIn((member) => (member === "m_f" ? "verification_failure" : undefined));
+  const { targets, repeat } = await run({ runner: refused() });
+  const f = targets[0]!;
+  assert.deepEqual([f.status, f.reasonCode, f.trace], ["NOT_PROVED", "OBLIGATION_REJECTED", { status: "nothing_found" }]);
+  assert.deepEqual((await repeat(refused())).output, { result: "match", differences: [] });
+});
+
 test("no proof of a caller is started when its callee is not PROVED, and each cause has its reason", LIMIT, async () => {
   const run = setup(TWICE);
   for (const [outcome, status, reasonCode] of [
