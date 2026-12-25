@@ -21,8 +21,10 @@
 // in the program's process group is gone too, because that group is killed as soon as the
 // program ends.
 // A process that starts a program file shows an empty environment for a moment. A search
-// waits EXEC_MS for it, once for each process, and WAIT_MS for all together. A longer start,
-// or many processes with an empty environment, can hide the variable.
+// waits EXEC_MS for it, once for each process, and WAIT_MS for all together. While /proc
+// shows that the start goes on, a search does not end, up to STOP_MS; a process that used up
+// a whole search so is not waited for again. A longer start, or many processes with an empty
+// environment, can hide the variable.
 // A search reads the newest processes first. It can still miss a chain of forks whose
 // newest link has always moved on between its look-up and its read: in the "cgroup" way a
 // very fast chain that has left the group, which is searched for only once. Neither way
@@ -405,10 +407,13 @@ function procSearch() {
   // runs has waited.
   const waited = new Set<string>();
   let spent = 0;
-  // When the search that runs began, and whether its scan has seen a process that was there by then and is still
-  // starting a program file: its environment does not say yet whether it is of the tree.
+  // When the search that runs began, and the processes, by ID and start time, that were there by then and that
+  // its scan has seen still starting a program file: their environment does not say yet whether they are of the tree.
   let searchStart = Infinity;
-  let starting = false;
+  const starting = new Set<string>();
+  // Those that did so from the first scan of a search to the end of its time. A later search does not wait for
+  // them: a start that does not end would make every one take all its time.
+  const stuck = new Set<string>();
   // marked(), after a wait while the environment is empty: the kernel shows it so while a process
   // starts a program file. A kernel thread and a zombie always show it so, and some processes keep
   // it. Each process is waited for once. No process of the tree has session 0, as kernel threads do.
@@ -427,7 +432,7 @@ function procSearch() {
       }
       spent += performance.now() - from;
     }
-    starting ||= unset && text === "" && !one.ended && one.session !== 0;
+    if (unset && text === "" && !one.ended && one.session !== 0 && !stuck.has(key)) starting.add(key);
     return holdsMark(text);
   }
   let leader: { pid: number; start: number } | undefined;
@@ -448,7 +453,7 @@ function procSearch() {
   // stopped. `known` holds those stopped before. `found` counts those stopped now, and
   // `complete` says that no process came or went while the scan went on.
   function scan(known: Map<number, number>): { left: Entry[]; found: number; complete: boolean } {
-    starting = false;
+    starting.clear();
     const current = entry(leader!.pid);
     let inSession = false;
     const tree = new Map<number, Entry>();
@@ -532,16 +537,19 @@ function procSearch() {
     searchStart = Infinity;
     // Where the time cannot be read, every process counts as one that was there.
     attempt(() => (searchStart = now()));
+    // What every scan so far has seen starting.
+    let throughout: string[] | undefined;
     try {
       for (let round = 0; leader !== undefined && performance.now() < deadline; round++) {
         // First all are stopped, so that none starts another one or loses its parent
         // while the search goes on. Then all are killed.
         const { left, found, complete } = scan(stopped);
+        throughout = throughout?.filter((key) => starting.has(key)) ?? [...starting];
         if (found > 0 && round < STOP_ROUNDS) continue;
         for (const one of left) signal(one, "SIGKILL");
         // A process that is still starting a program file can turn out to be one of the tree: it is waited for by
         // scans, however long it takes, up to the time of the search.
-        const nothing = left.length === 0 && !starting;
+        const nothing = left.length === 0 && starting.size === 0;
         empty = nothing ? empty + 1 : 0;
         quiet = nothing && complete ? quiet + 1 : 0;
         if ((once && empty === 1) || quiet === QUIET_SCANS || empty === EMPTY_SCANS) break;
@@ -553,6 +561,7 @@ function procSearch() {
       // Each by itself: one whose owner cannot be asked must not leave the others stopped.
       for (const [pid, start] of stopped) attempt(() => signal({ pid, start }, "SIGKILL"));
     }
+    if (performance.now() >= deadline) for (const key of throughout ?? []) stuck.add(key);
     // The same after the whole search, which killed what was in the session.
     if (leader !== undefined && entry(leader.pid) === undefined) session = undefined;
     return empty > 0;

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { after, afterEach, beforeEach, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { replayInContainer } from "../../src/evidence/container.ts";
+import { createTree } from "../../src/cgroup.ts";
 import { run } from "../../src/process.ts";
 import { checkContainerEngine, type HostConfig } from "../../src/toolchain.ts";
 import { HANG_MS } from "./helpers/hang.ts";
@@ -802,6 +803,45 @@ test("proc: a process that is slower to start its program file than the search w
   });
   assert.ok(signals.some(({ pid, signal }) => pid === pids[1] && signal === "SIGKILL"), "the child was left");
   await gone(pids);
+});
+
+// A program start that never ends must not cost every stop of the tree the whole time of a search.
+test("proc: a process that used up one search while starting its program file is not waited for again", async () => {
+  const tree = createTree("proc");
+  tree.spawn((env) => {
+    const child = spawn("/bin/sleep", ["600"], { detached: true, stdio: "ignore", env: { ...env } });
+    started.push(child.pid!);
+    return child;
+  });
+  const stuck = foreigner();
+  const read = fs.readFileSync;
+  // The search's clock moves only where it reads the entry of the process that does not finish its start.
+  const clock = { now: 0 };
+  const files = mock.method(fs, "readFileSync", ((path: string, options: "utf8") => {
+    const text = read(path, options) as string;
+    if (path !== `/proc/${stuck}/stat`) return text;
+    clock.now += 100;
+    const fields = text.slice(text.lastIndexOf(")") + 2).split(" ");
+    // env_start and env_end.
+    fields[47] = fields[48] = "0";
+    return text.slice(0, text.lastIndexOf(")") + 2) + fields.join(" ");
+  }) as typeof fs.readFileSync);
+  const now = mock.method(performance, "now", () => ++clock.now);
+  const seen = lists();
+  try {
+    tree.kill();
+    const first = seen.count() / 2;
+    assert.ok(first > 10, `the first search ended after ${first} scans`);
+    tree.kill();
+    const second = seen.count() / 2 - first;
+    assert.ok(second <= 5, `the second search took ${second} scans`);
+  } finally {
+    seen.restore();
+    files.mock.restore();
+    now.mock.restore();
+    syncBuiltinESMExports();
+    tree.close();
+  }
 });
 
 // The file that names the newest ID can be missing, or empty where it is masked, or count the IDs of
