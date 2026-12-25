@@ -145,7 +145,7 @@ test("an ID listed twice on a node is refused, and the check reads each node onc
     const { includes } = Array.prototype;
     t.mock.method(String.prototype, "split", function (this: string, ...args: [string]) {
       work += this.length;
-      return split.apply(this, args);
+      return Reflect.apply(split, this, args);
     });
     // The runner refuses to mock a method of Array.prototype.
     Array.prototype.includes = function (this: unknown[], ...args: [unknown]) {
