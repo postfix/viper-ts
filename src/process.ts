@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { setImmediate as turn } from "node:timers/promises";
 import { createTree, type Tree } from "./cgroup.ts";
+import { sendSignal } from "./signal.ts";
 
 export interface RunOptions {
   program: string;
@@ -51,11 +52,9 @@ const DRAIN_MS = 1000;
 // A cleanup that has not ended by then is left, and the next one starts.
 const CLEANUP_MS = 30_000;
 
-// A negative ID addresses the whole process group that the program leads.
 function killGroup(pid: number | undefined): void {
-  if (pid === undefined) return;
   try {
-    process.kill(-pid, "SIGKILL");
+    sendSignal(pid, "SIGKILL", true);
   } catch {
     // ESRCH: nothing is left in the group.
   }
