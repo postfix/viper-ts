@@ -220,7 +220,7 @@ A field `f: T | null` is two Viper fields, the tag and the payload, each with th
 
 Small commits, each with its RED and GREEN run. The probes of the representation are done. Gates stay closed until step 10.
 
-1. Types and values: `string` in `values.ts`, schemas, `evaluate.ts`, input checks, harness, witness candidates.
+1. Types and values: `string` in `values.ts`, schemas, `evaluate.ts`, input checks, harness, witness candidates. The file form of a string is built (`stringText`, `stringOf`). The type itself comes with the capability `scalar.string`: a new member of `ValueType` needs its capability (`capabilities.ts` and the three schemas that list capabilities, closed, since `qualification.json` has no gate for it), its Viper type name and its temporaries.
 2. `records.ts`, `subset.ts`, `lower.ts`: `string`, literals with the source decoding, `===`, `!==`, `?:`, string fields, gates from all types.
 3. `emit.ts`, model, trace, receipt: strings end to end.
 4. Literal unions: domains, assumptions, `declared_type` obligations, loop lines.

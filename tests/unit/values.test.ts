@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { loadSchema } from '../../src/json.ts';
-import { nextHigher, nextLower, numberBits, numberOf, numberText, VALUE_TYPES } from '../../src/values.ts';
+import { nextHigher, nextLower, numberBits, numberOf, numberText, VALUE_TYPES, stringOf, stringText } from '../../src/values.ts';
 
 const MAX = 1.7976931348623157e308;
 const SMALLEST_NORMAL = 2 ** -1022;
@@ -89,4 +89,20 @@ test('the receipt schema has the same number value, the type number and all four
   // A parameter is a value, or a record with fields that are values.
   assert.deepEqual(schema.definitions.field.properties.type, { enum: VALUE_TYPES });
   assert.deepEqual(properties.inputDomain.items, { anyOf: [{ $ref: '#/definitions/field' }, { $ref: '#/definitions/recordParameter' }] });
+});
+
+// A string in a file is four hex digits for each code unit (doc/viper-ts-strings-design.md, "Values in
+// files"): no encoding can then change a lone surrogate, and no character of it reaches a terminal.
+test('a string travels as the hex digits of its code units, also a lone surrogate', () => {
+  const texts: [string, string][] = [
+    ['', ''], ['a', '0061'], ['\0\n\u001b', '0000000a001b'], ['\ud800', 'd800'], ['\udc00x', 'dc000078'],
+    ['\u{1F600}', 'd83dde00'], ['\u00e9', '00e9'], ['e\u0301', '00650301'], ['\uffff', 'ffff'],
+  ];
+  for (const [value, text] of texts) {
+    assert.equal(stringText(value), text);
+    assert.equal(stringOf(text), value);
+  }
+  // Longer than the arguments of one call can be.
+  const long = 'ab\udfff'.repeat(100_000);
+  assert.equal(stringOf(stringText(long)), long);
 });

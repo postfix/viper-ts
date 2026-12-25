@@ -45,3 +45,18 @@ export function nextHigher(value: number): number {
 
 // -Infinity has itself as next lower, as Infinity has as next higher.
 export const nextLower = (value: number): number => -nextHigher(-value);
+
+// A string in a file: four hex digits for each UTF-16 code unit. Unit by unit, so that a lone surrogate stays
+// as it is.
+export function stringText(value: string): string {
+  let text = '';
+  for (let i = 0; i < value.length; i++) text += value.charCodeAt(i).toString(16).padStart(4, '0');
+  return text;
+}
+
+/** `text` is a whole number of groups of four lowercase hex digits, as the schemas will require. */
+export function stringOf(text: string): string {
+  let value = '';
+  for (let i = 0; i < text.length; i += 4) value += String.fromCharCode(Number(`0x${text.slice(i, i + 4)}`));
+  return value;
+}
