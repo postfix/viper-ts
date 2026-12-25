@@ -9,12 +9,12 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { DIRECT, type CompilerStart } from "../../src/confine.ts";
+import { decideConfinement, DIRECT, type CompilerStart } from "../../src/confine.ts";
 import { eligibility } from "../../src/evidence/replay.ts";
 import { parseClauses } from "../../src/frontend/contracts.ts";
 import { openProject } from "../../src/frontend/project.ts";
 import { sha256 } from "../../src/hash.ts";
-import { installedPrograms, loadLockFile, LOCK_PATH } from "../../src/toolchain.ts";
+import { installedPrograms, loadLockFile, LOCK_PATH, type ToolState } from "../../src/toolchain.ts";
 import { build, launcher } from "./launcher.ts";
 
 const LIMIT = { timeout: 120_000 };
@@ -212,4 +212,52 @@ test("a compiler that writes more than the output limit is ended", LIMIT, async 
   const options = { projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip" as const, start: DIRECT, compiler };
   await assert.rejects(openProject({ ...options, outputLimitBytes: 1_000_000, analysisLimitMs: 50_000 }),
     { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler wrote more than 1000000 bytes" });
+});
+
+// ---- the decision of a run ----
+
+const found = (path: string): ToolState => ({ name: "confine", state: "ok", version: "1", sha256: "0".repeat(64), path });
+
+test("the decision is confined only when the probe shows every attempt refused", LIMIT, async (t) => {
+  const dir = folder(t);
+  const [report] = (await start(launcher(), ["--probe"], {})).reports;
+  // A launcher that answers the probe with this.
+  const answering = (name: string, text: string, code = 0) => {
+    const path = join(dir, name);
+    writeFileSync(path, `#!/bin/sh\ncat <<'END'\n${text}\nEND\nexit ${code}\n`, { mode: 0o755 });
+    return found(path);
+  };
+  const good = JSON.stringify(report);
+  const confined = await decideConfinement({ tool: answering("good", good), consent: false, folder: dir });
+  assert.deepEqual(confined, {
+    start: { program: join(dir, "good") }, mode: "confined",
+    mechanism: `TypeScript compiler: seccomp filter of viper-confine 1, sha256 ${"0".repeat(64)}`,
+  });
+  const { tcp: _, ...without } = report!;
+  const refused: [string, ToolState][] = [
+    ["an attempt succeeded", answering("open", JSON.stringify({ ...report, read: "REACHED", content: "x" }))],
+    ["another error than the filter's", answering("other", JSON.stringify({ ...report, tcp: "ECONNREFUSED" }))],
+    ["an attempt is left out", answering("left", JSON.stringify(without))],
+    ["a limit is not set", answering("limits", JSON.stringify({ ...report, limits: "data=1 core=0" }))],
+    ["no report", answering("empty", "{}")],
+    ["no JSON", answering("text", "fine")],
+    ["the filter was refused", answering("kernel", good, 102)],
+    ["not configured", { name: "confine", state: "missing" }],
+  ];
+  for (const [why, tool] of refused) {
+    await assert.rejects(decideConfinement({ tool, consent: false, folder: dir }), { reasonCode: "CONFINEMENT_FAILED" }, why);
+    const consented = await decideConfinement({ tool, consent: true, folder: dir });
+    assert.deepEqual([consented.mode, consented.start.program], ["unconfined", join(dir, "unconfined-compiler")], why);
+  }
+  await assert.rejects(decideConfinement({ tool: { name: "confine", state: "mismatch" }, consent: true, folder: dir }),
+    { reasonCode: "TOOL_HASH_MISMATCH" });
+});
+
+test("by consent the compiler gets its arguments, and nothing of its standard error reaches the terminal", LIMIT, async (t) => {
+  const dir = folder(t);
+  const { start: unconfined } = await decideConfinement({ tool: { name: "confine", state: "missing" }, consent: true, folder: dir });
+  const compiler = join(dir, "compiler");
+  writeFileSync(compiler, "#!/bin/sh\necho \"$@\"\necho marker >&2\n", { mode: 0o755 });
+  const { code, stderr, reports } = await start(unconfined.program!, ["1"], { VIPER_TS_COMPILER: compiler });
+  assert.deepEqual([code, stderr, reports], [0, "", [1]]);
 });

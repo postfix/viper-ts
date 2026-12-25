@@ -11,7 +11,7 @@ import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { runDecision, statusOf } from "./decision.ts";
 import { BundleError, MAX_BUNDLE_MARKS, MAX_FILE_MARKS, MAX_KEY_NAMES, MAX_RECEIPT_MARKS, MAX_TOTAL_BYTES, writeBundle } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
-import { DIRECT } from "./confine.ts";
+import { decideConfinement } from "./confine.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import type { Input } from "./evidence/input.ts";
 import { explained, explainTarget, exitCode, RECEIPT_VERSION, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
@@ -221,7 +221,7 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
   const forget = onInterrupt(removeWork);
   try {
     work = await mkdtemp(join(resolve(options.workDir), "verify-"));
-    const checked = await checkToolchain(options, gathered);
+    const checked = await checkToolchain(options, gathered, work);
     const { analyse } = await import("./analysis.ts");
     await analyse(options, work, gathered, checked);
   } catch (error) {
@@ -251,7 +251,7 @@ export interface Tools {
   z3Path: string;
 }
 
-async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
+async function checkToolchain(options: VerifyOptions, gathered: Gathered, work: string) {
   checkPlatform();
   const semanticsDigest = await folderDigest(fileURLToPath(new URL("../semantics", import.meta.url)));
   gathered.toolchain = toolchainUsed({ semanticsDigest });
@@ -267,9 +267,12 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
   // Recorded also when nothing is replayed. It does not affect a proof.
   const answer = await checkContainerEngine(config, options.host);
   if ("engine" in answer) gathered.toolchain = toolchainUsed({ lock, tools: found, engine: answer.engine, semanticsDigest });
+  const launcher = found.find((tool) => tool.name === "confine")!;
+  // Before anything starts the compiler.
+  const confinement = await decideConfinement({ tool: launcher, consent: config.allowUnconfinedCompiler === true, folder: work });
   const path = (name: string) => found.find((tool) => tool.name === name)!.path!;
   const tools: Tools = { javaPath: path("java"), runnerJarPath: path("runner"), z3Path: path("z3") };
-  return { lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [], start: DIRECT };
+  return { lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [], start: confinement.start };
 }
 
 export type Container = () => Promise<

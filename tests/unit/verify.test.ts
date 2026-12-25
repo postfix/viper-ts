@@ -18,6 +18,7 @@ import { structureOf } from "../../src/json.ts";
 import { receiptDiagnostics, verify, withoutHome, type VerifyOptions } from "../../src/verify.ts";
 import { ALL_CAPABILITIES, WITHOUT_RECORDS } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
+import { launcher } from "./launcher.ts";
 
 // Each run starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: 600_000 };
@@ -51,6 +52,7 @@ function setup(t: TestContext, { files = {}, targets = [{}], config = {} }: { fi
     javaPath: write("jdk/bin/java", "java"),
     runnerJarPath: write("runner.jar", "runner"),
     z3Path: write("z3", "z3"),
+    confinePath: launcher(),
     ...config,
   };
   write("jdk/lib/modules", "modules");
@@ -622,7 +624,8 @@ test("a main proof that runs out of time replays, and is INCONCLUSIVE without a 
 });
 
 test("SIGTERM during the analysis gives exit code 143, no output, no bundle, no process and no folder", LIMIT, async (t) => {
-  const s = setup(t);
+  // The compiler is a shell script here, which the filter does not run.
+  const s = setup(t, { config: { confinePath: undefined, allowUnconfinedCompiler: true } });
   const compiler = s.write("tsc", `#!/bin/sh\necho $$ > ${s.at("pid.tmp")}\nmv ${s.at("pid.tmp")} ${s.at("pid")}\nexec sleep 600\n`, 0o755);
   const { runner: _, ...options } = s.options;
   const child = spawn(process.execPath, [INTERRUPT, JSON.stringify({ ...options, compiler })], { stdio: ["ignore", "pipe", "inherit"] });
@@ -1588,4 +1591,46 @@ test("a file with more values than one file may have is made smaller, though the
   const files = new Map([["targets/0/runner-result.json", bytes]]);
   fitBundle(files, [{ diagnostics: [] }] as never[], { bytes: 512 * 1024 * 1024, marks: 80_000_000, fileMarks: 1000 });
   assert.equal((JSON.parse(files.get("targets/0/runner-result.json")!.toString()) as { cut?: boolean }).cut, true);
+});
+
+// ---- the confinement of the compiler (R-SEC-03) ----
+
+// The program that each parse of a run was told to start.
+async function ran(options: VerifyOptions) {
+  const starts: (string | undefined)[] = [];
+  const result = await run({
+    ...options,
+    parse: (clauses, start, compiler, limit) => (starts.push(start.program), parseClauses(clauses, start, compiler, limit)),
+  });
+  return { ...result, starts };
+}
+
+test("where the compiler cannot be confined and the user did not consent, the run ends before it starts", LIMIT, async (t) => {
+  const s = setup(t, { config: { confinePath: undefined } });
+  const marker = s.at("started");
+  const compiler = s.write("compiler", `#!/bin/sh\ntouch '${marker}'\n`, 0o755);
+  const { exitCode, output, receipt, starts } = await ran({ ...s.options, compiler });
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [3, "TOOL_ERROR", "CONFINEMENT_FAILED"], JSON.stringify(output));
+  assert.deepEqual([receipt!.scope, receipt!.targets.map((target) => target.reasonCode)], ["run", ["CONFINEMENT_FAILED"]]);
+  assert.match(output.diagnostics[0]!.message, /confinePath.*allowUnconfinedCompiler/);
+  assert.deepEqual(starts, []);
+  assert.ok(!existsSync(marker));
+});
+
+test("by consent in the host configuration the compiler runs unconfined, and only where it cannot be confined", LIMIT, async (t) => {
+  const unconfined = setup(t, { config: { confinePath: undefined, allowUnconfinedCompiler: true } });
+  const first = await ran(unconfined.options);
+  assert.deepEqual([first.output.status, first.starts.length], ["PROVED", 1], JSON.stringify(first.output));
+  assert.match(first.starts[0]!, /\/work\/verify-[^/]+\/unconfined-compiler$/);
+  const confined = setup(t, { config: { allowUnconfinedCompiler: true } });
+  const second = await ran(confined.options);
+  assert.deepEqual([second.output.status, second.starts], ["PROVED", [launcher()]]);
+});
+
+test("a viper-confine of another hash is refused, with the consent too", LIMIT, async (t) => {
+  const s = setup(t, { config: { allowUnconfinedCompiler: true } });
+  const other = s.write("viper-confine", "#!/bin/sh\n", 0o755);
+  s.write("config.json", JSON.stringify({ ...JSON.parse(readFileSync(s.options.configPath!, "utf8")), confinePath: other }));
+  const { output, starts } = await ran(s.options);
+  assert.deepEqual([output.status, output.reasonCode, starts], ["TOOL_ERROR", "TOOL_HASH_MISMATCH", []]);
 });

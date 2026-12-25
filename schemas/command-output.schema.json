@@ -23,7 +23,7 @@
           "required": ["mode", "compiler", "imageDigest"],
           "properties": {
             "mode": { "enum": ["confined", "unavailable"] },
-            "compiler": { "const": "unconfined" },
+            "compiler": { "enum": ["confined", "unconfined", "unavailable"] },
             "engine": { "enum": ["podman", "docker"] },
             "version": { "type": "string", "minLength": 1 },
             "imageDigest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
@@ -38,15 +38,16 @@
         "replayDetail": { "type": "string", "minLength": 1 },
         "tools": {
           "type": "array",
-          "minItems": 5,
-          "maxItems": 5,
+          "minItems": 6,
+          "maxItems": 6,
           "additionalItems": false,
           "items": [
             {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "typescript"}}, "required": ["version"]},
             {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "node"}}, "required": ["version"]},
             {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "java"}}, "required": ["version"]},
             {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "runner"}}},
-            {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "z3"}}, "required": ["version"]}
+            {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "z3"}}, "required": ["version"]},
+            {"type": "object", "allOf": [{"$ref": "#/definitions/tool"}], "properties": {"name": {"const": "confine"}}}
           ]
         }
       },
@@ -59,14 +60,29 @@
           "then": {
             "type": "object",
             "properties": {
-              "tools": { "type": "array", "items": { "type": "object", "properties": { "state": { "const": "ok" } } } }
+              "confinement": { "type": "object", "properties": { "compiler": { "enum": ["confined", "unconfined"] } } },
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "if": { "type": "object", "properties": { "name": { "const": "confine" } } },
+                  "then": { "type": "object", "properties": { "state": { "enum": ["ok", "missing"] } } },
+                  "else": { "type": "object", "properties": { "state": { "const": "ok" } } }
+                }
+              }
             }
           },
           "else": {
             "type": "object",
-            "properties": {
-              "tools": { "type": "array", "contains": { "type": "object", "properties": { "state": { "enum": ["missing", "mismatch"] } } } }
-            }
+            "anyOf": [
+              { "type": "object", "properties": { "confinement": { "type": "object", "properties": { "compiler": { "const": "unavailable" } } } } },
+              {
+                "type": "object",
+                "properties": {
+                  "tools": { "type": "array", "contains": { "type": "object", "properties": { "state": { "enum": ["missing", "mismatch"] } } } }
+                }
+              }
+            ]
           }
         }
       ]
@@ -76,7 +92,7 @@
       "additionalProperties": false,
       "required": ["name", "state"],
       "properties": {
-        "name": { "enum": ["typescript", "node", "java", "runner", "z3"] },
+        "name": { "enum": ["typescript", "node", "java", "runner", "z3", "confine"] },
         "state": { "enum": ["ok", "missing", "mismatch"] },
         "version": { "type": "string", "minLength": 1 },
         "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }

@@ -19,6 +19,7 @@ import type { Value } from "../../src/values.ts";
 import { differences, reproduce, resultOf, type Difference, type ReproduceOptions } from "../../src/reproduce.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
 import { DIRECT } from "../../src/confine.ts";
+import { launcher } from "./launcher.ts";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -60,7 +61,7 @@ function setup(files: Record<string, string>, targets: object[], parent = root) 
   for (const [path, content] of Object.entries(files)) write(`app/${path}`, content);
   write("app/contracts.json", JSON.stringify({ schemaVersion: 1, targets }));
   symlinkSync(join(REPOSITORY, "node_modules"), at("node_modules"));
-  const host = { schemaVersion: 1, javaPath: write("jdk/bin/java", "java"), runnerJarPath: write("runner.jar", "runner"), z3Path: write("z3", "z3") };
+  const host = { schemaVersion: 1, javaPath: write("jdk/bin/java", "java"), runnerJarPath: write("runner.jar", "runner"), z3Path: write("z3", "z3"), confinePath: launcher() };
   write("jdk/lib/modules", "modules");
   const real = JSON.parse(readFileSync(join(REPOSITORY, "toolchain.lock.json"), "utf8"));
   const lock = {
@@ -1164,7 +1165,7 @@ test("tools below a folder of the same name as the sender's project do not stop 
   renameSync(at("jdk"), at("app/tools/jdk"));
   renameSync(at("runner.jar"), at("app/tools/runner.jar"));
   renameSync(at("z3"), at("app/tools/z3"));
-  const host = { schemaVersion: 1, javaPath: at("app/tools/jdk/bin/java"), runnerJarPath: at("app/tools/runner.jar"), z3Path: at("app/tools/z3") };
+  const host = { schemaVersion: 1, javaPath: at("app/tools/jdk/bin/java"), runnerJarPath: at("app/tools/runner.jar"), z3Path: at("app/tools/z3"), confinePath: launcher() };
   writeFileSync(at("config.json"), JSON.stringify(host));
   const { lockPath, workDir, configPath, out } = options;
   const repeat: ReproduceOptions = { bundle: out, lockPath, host: {}, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
