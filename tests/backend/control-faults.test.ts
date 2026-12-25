@@ -170,3 +170,21 @@ test('a call whose requires does not hold is rejected, also without its assert',
   const got = await outcome(replace(text, '  assert (v0_y >= 0)\n', ''));
   assert.deepEqual(got.result!.errors.map(({ kind }) => kind), ['call.precondition']);
 });
+
+// `c` is declared after `d`, which the loop assigns, and at the start of a round both can be one object. The frame
+// line of `c` must not depend on `d`, or no round keeps it. In the first two `c` is hidden in the loop.
+for (const [name, inner, returned, truth, lie] of [
+  ['hidden', 'const c: bigint = 1n;', 'n', 'result === n', 'result === n + 1n'],
+  ['hidden and then read', 'const c: bigint = 1n;', 'c.value', 'result === 3n', 'result === 1n'],
+  ['visible', 'const e: bigint = 1n;', 'c.value', 'result === 3n', 'result === 1n'],
+] as const) {
+  test(`a record declared after one that the loop assigns keeps its value without an invariant: ${name}`, LIMIT, async () => {
+    const source = `${CELL}export function f(n: bigint): bigint { let d: Cell = { value: 3n }; const c: Cell = d;
+      { ${inner} for (let i = 0n; i < n; i = i + 1n) { d = { value: ${name === 'visible' ? 'e' : 'c'} }; } }
+      return ${returned}; }`;
+    for (const [claim, rejected] of [[truth, []], [lie, ['postcondition ensures[0]']]] as const) {
+      const { text, obligations } = await emitted(source, [{ symbol: 'f', ensures: [claim], invariants: [['0n <= i']] }]);
+      assert.deepEqual(await prove(text, obligations), rejected, text);
+    }
+  });
+}

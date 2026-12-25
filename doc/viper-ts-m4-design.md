@@ -164,7 +164,8 @@ What an inner loop does counts for every loop around it: the fields that are tou
 
 1.  **Permission.** For a root, the line of M3: `invariant (p != q1 && p != q2) ==> acc(p.f)` with every earlier root. For a variable `c`: `invariant (c != p1 && c != p2 && c != d1) ==> acc(c.f)` with **every record parameter**, also those without an effect, and every earlier variable among the heads. Without anything to compare, only `acc(...)`.
 2.  **Frame.** The **writers in the loop** are the variables through which it writes `f`: the object of a write, and an argument whose parameter has the effect `write` on `f`.
-    *   When the loop has no writer of `f`: for each head, the condition of its line 1, then `==> (x.f == old[l_loopN](x.f))`. For a head that the loop assigns, there is no line.
+    *   The condition of a frame line names only objects that the loop cannot change. For a root it is that of its line 1. For a variable `c` it is `c != p1 && c != p2` with every record parameter, and no earlier variable: a loop may give an earlier variable another object, and at the start of a round the two can still be one, so that a line which leaves this case out says nothing about `c.f` and cannot be shown after the round. Two heads that are one object then both have a line, which does no harm.
+    *   When the loop has no writer of `f`: for each head, that condition, then `==> (x.f == old[l_loopN](x.f))`. For a head that the loop assigns, there is no line.
     *   When every writer is a variable that is in scope at the loop and that the loop does not assign: the same lines with `x != w` for each writer `w` added to the condition, for each head that is not itself a writer.
     *   Otherwise there is no frame line, and the user says in an invariant what stays.
     *   The comparison is Viper's `==`, also for numbers, for the reason of D6 of the M3 design.

@@ -65,9 +65,10 @@ test('the heads are the roots in parameter order and then the variables in the o
     'permission v6_g.value unless v0_a v1_b v2_c c2_c v4_d',
     'frame v0_a.value',
     'frame v2_c.value unless v0_a',
+    // A variable is compared with the record parameters only: an earlier variable can be assigned by the loop.
     'frame c2_c.value unless v0_a v1_b v2_c',
-    'frame v4_d.value unless v0_a v1_b v2_c c2_c',
-    'frame v6_g.value unless v0_a v1_b v2_c c2_c v4_d',
+    'frame v4_d.value unless v0_a v1_b v2_c',
+    'frame v6_g.value unless v0_a v1_b v2_c',
   ]);
 });
 
@@ -124,7 +125,7 @@ test('a clause that reads a local or an assigned parameter gets the check of a r
 
 test('an assigned variable without a modeled field gets a line that says that it is an object', LIMIT, async () => {
   const [found] = await lines('p: boolean', 'let c = { value: 1n }; const d = c; while (p) { c = d; }', {});
-  assert.deepEqual(found, ['permission v1_c.value', 'permission v2_d.value unless v1_c', 'frame v2_d.value unless v1_c']);
+  assert.deepEqual(found, ['permission v1_c.value', 'permission v2_d.value unless v1_c', 'frame v2_d.value']);
   const source = `export function f(p: boolean): bigint {
     let c: { tag: bigint } = { tag: 1n }; while (p) { c = { tag: 2n }; } return 0n; }`;
   const fn = (await lowerControl(source, [{ symbol: 'f', invariants: [['true']] }])).at(-1)!;

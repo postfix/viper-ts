@@ -158,7 +158,9 @@ export function* loopLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
     if (known) {
       for (const { variable, before, count } of heads()) {
         if (assigned.has(variable) || through.includes(variable)) continue;
-        const unless = before.slice(0, count);
+        // Only objects that the loop cannot change: an earlier variable that the loop assigns can still be
+        // the same object at the start of a round, and then a line that leaves this case out is not kept.
+        const unless = variable.kind === 'parameter' ? before.slice(0, count) : records;
         yield { kind: 'frame', field, variable, unless: [...unless, ...through.filter((w) => !unless.includes(w))] };
       }
     }
