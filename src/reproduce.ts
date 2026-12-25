@@ -7,7 +7,7 @@ import { setImmediate as turn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
-import { BundleError, MAX_FILE_BYTES, readBundle, type Bundle } from "./evidence/bundle.ts";
+import { BundleError, MAX_FILE_BYTES, MAX_RECEIPT_BYTES, readBundle, type Bundle } from "./evidence/bundle.ts";
 import { checkInput, fromFile, type FileInput } from "./evidence/input.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import { isLeftOutNote, isSearchNote, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
@@ -442,7 +442,8 @@ function recordedOf({ nonVacuity, replay, trace }: TargetResult, index: number, 
 }
 
 const checkRedacted = loadSchema("redacted-report");
-const MAX_REDACTED_BYTES = 16 * 1024 * 1024;
+// A report says less of each target than its receipt, so it is not longer than the longest receipt.
+const MAX_REDACTED_BYTES = MAX_RECEIPT_BYTES;
 
 // Whether `path` is a redacted report, which has nothing to repeat (R-EVD-01). Anything else is left to the
 // reader of a bundle.

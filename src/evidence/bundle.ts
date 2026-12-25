@@ -56,7 +56,7 @@ export class BundleError extends Error {
 // and "All files of a bundle together".
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
 // receipt.json holds the values of up to 100 targets, so it may be longer than the other files.
-const MAX_RECEIPT_BYTES = 200 * 1024 * 1024;
+export const MAX_RECEIPT_BYTES = 200 * 1024 * 1024;
 // What a bundle holds beside what version 3 adds: no run is refused for the map or the node IDs (evidence design
 // "Limits"). The new files and the comments have their own room on top of it, and receipt.json too.
 export const MAX_TOTAL_BYTES = 512 * 1024 * 1024;

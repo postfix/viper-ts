@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { statSync } from "node:fs";
+import fs, { existsSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { stripNodes } from "../../src/silver/map.ts";
 import { toFile } from "../../src/evidence/input.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { after, before, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { readBundle, type Bundle } from "../../src/evidence/bundle.ts";
 import type { TargetResult } from "../../src/evidence/receipt.ts";
@@ -1796,4 +1798,106 @@ test("a resolved contract that the repeated run does not have is a difference", 
     bundle.files.set("targets/0/resolved-contract.json", json(resolved));
   };
   assert.deepEqual(await found(forge), [item(0, "program")]);
+});
+
+// The `report` command over a proved bundle of one target in `file`.
+async function reported(file = "src/abs.ts") {
+  const made = setup({ "tsconfig.json": "{}", [file]: "export function f(x: bigint): bigint {\n  return x;\n}\n" },
+    [{ ...contract("f", ["result === x"]), file }]);
+  await verify({ ...made.options, runner: standIn() });
+  const { lockPath, host, configPath, out } = made.options;
+  return { bundle: out, out: `${out}.redacted.json`, lockPath, host, configPath: configPath!, at: made.at };
+}
+
+test("report writes nothing into the bundle, also through a link", { timeout: 600_000 }, async () => {
+  const { at, ...options } = await reported();
+  symlinkSync(options.bundle, at("alias"));
+  for (const out of [join(options.bundle, "r.json"), at("alias/r.json"), join(options.bundle, "targets/0/r.json"), at("alias/targets/0/r.json")]) {
+    const { output } = await report({ ...options, out });
+    assert.deepEqual([output.status, "reasonCode" in output && output.reasonCode], ["INPUT_ERROR", "PATH_NOT_ALLOWED"], out);
+    assert.ok(!existsSync(out), out);
+  }
+});
+
+test("a report whose write fails leaves no file behind", { timeout: 600_000 }, async (t) => {
+  const { at, ...options } = await reported();
+  const before = readdirSync(at("out")).sort();
+  const full = () => Object.assign(new Error("no space left"), { code: "ENOSPC" });
+  const { writeFileSync: write } = fs;
+  const { writeFile } = fs.promises;
+  t.mock.method(fs, "writeFileSync", (path: string, data: string, more: object) => {
+    write(path, data.slice(0, 20), more);
+    throw full();
+  });
+  t.mock.method(fs.promises, "writeFile", async (path: string, data: string, more: object) => {
+    await writeFile(path, data.slice(0, 20), more);
+    throw full();
+  });
+  syncBuiltinESMExports();
+  t.after(() => (t.mock.restoreAll(), syncBuiltinESMExports()));
+  const { output } = await report(options);
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
+  assert.deepEqual([output.status, "reasonCode" in output && output.reasonCode], ["TOOL_ERROR", "EVIDENCE_WRITE_FAILED"]);
+  assert.deepEqual(readdirSync(at("out")).sort(), before);
+});
+
+// A signal in the middle of the write, in a process of its own.
+test("a signal during the write of a report leaves no half of it", { timeout: 600_000 }, async () => {
+  const { at, ...options } = await reported();
+  writeFileSync(at("child.mjs"), `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const { writeFileSync } = fs;
+    const { writeFile } = fs.promises;
+    const stop = () => process.kill(process.pid, "SIGINT");
+    fs.writeFileSync = (path, data, more) => {
+      writeFileSync(path, data.slice(0, 20), more);
+      stop();
+      writeFileSync(path, data.slice(20), { flag: "a" });
+    };
+    fs.promises.writeFile = async (path, data, more) => {
+      await writeFile(path, data.slice(0, 20), more);
+      stop();
+      await new Promise((done) => setTimeout(done, 1000));
+      await writeFile(path, data.slice(20), { flag: "a" });
+    };
+    syncBuiltinESMExports();
+    const { report } = await import(${JSON.stringify(new URL("src/report.ts", pathToFileURL(REPOSITORY)).href)});
+    await report(${JSON.stringify(options)});
+    setTimeout(() => {}, 1000);
+  `);
+  const before = readdirSync(at("out")).sort();
+  const { status, signal, stderr } = spawnSync(process.execPath, [at("child.mjs")], { timeout: 60_000 });
+  assert.ok(status === 130 || signal === "SIGINT", `${status} ${signal} ${stderr}`);
+  const left = readdirSync(at("out")).sort().filter((name) => !before.includes(name));
+  // Nothing, or the whole report: never a part of it, and no temporary file.
+  if (left.length > 0) {
+    assert.deepEqual(left, [basename(options.out)]);
+    JSON.parse(readFileSync(options.out, "utf8"));
+  }
+});
+
+test("a name that could control a terminal is escaped in the report, and a long message is cut", { timeout: 600_000 }, async () => {
+  const { at, ...options } = await reported("src/a\u202ec\u0085.ts");
+  assert.equal((await report(options)).output.status, "WRITTEN");
+  const text = readFileSync(options.out, "utf8");
+  assert.doesNotMatch(text, /[\u202e\u0085]/);
+  assert.equal(JSON.parse(text).targets[0].file, "src/a\u202ec\u0085.ts");
+  const { output } = await report({ ...options, out: `${options.out}${"x".repeat(100_000)}` });
+  assert.ok("message" in output && output.message.length <= 500, String("message" in output && output.message.length));
+});
+
+// A report of many targets has more bytes than a file of a bundle may have.
+test("a redacted report over 16 MiB is still answered as one", { timeout: 600_000 }, async () => {
+  const { at, ...options } = await reported();
+  assert.equal((await report(options)).output.status, "WRITTEN");
+  const value = JSON.parse(readFileSync(options.out, "utf8"));
+  value.targets[0].obligations = Array.from({ length: 200_000 }, (_, n) => ({ id: `postcondition:${n}`, kind: "postcondition", state: "PROVED" }));
+  const large = at("large.json");
+  writeFileSync(large, JSON.stringify(value, null, 2));
+  assert.ok(statSync(large).size > 16 * 1024 * 1024);
+  const { lockPath, host, configPath } = options;
+  const { output } = await reproduce({ bundle: large, lockPath, host, configPath, workDir: at("work") });
+  assert.equal("reasonCode" in output && output.reasonCode, "REDACTED_REPORT");
 });

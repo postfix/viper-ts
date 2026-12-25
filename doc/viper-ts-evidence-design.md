@@ -124,23 +124,23 @@ Version 3 has `claim.permissionPolicy` for every target with a claim. It is one 
 
 ## Redacted report (R-EVD-01)
 
-New command, the only export: `viper-ts report --bundle <folder> --out <file>`. It reads the bundle with `readBundle`, refuses an existing `--out`, and writes one JSON file with mode 0600:
+New command, the only export: `viper-ts report --bundle <folder> --out <file>`. It reads the bundle with `readBundle`, refuses an existing `--out` and one inside the bundle by real paths (`INPUT_ERROR` / `PATH_NOT_ALLOWED`), and writes one JSON file with mode 0600, first to a temporary file beside it which is then linked to `--out`, so that no part of a report is left:
 
 ```json
 { "schemaVersion": 1, "kind": "redacted-report", "independentlyReproducible": false,
-  "label": "REDACTED: not independently reproducible. The source, the contract and other inputs that reproduce needs are left out.",
+  "label": "REDACTED: not independently reproducible. The source, the contract and other inputs that reproduce needs are left out. The file and function names of the targets are kept.",
   "omitted": ["source", "contracts", "witnesses", "programs", "maps", "logs", "results", "clause texts", "input values", "diagnostic messages", "assumption texts"],
   "requestId": "...", "status": "PROVED", "toolchain": { },
   "targets": [ { "file": "src/abs.ts", "symbol": "abs", "status": "PROVED", "reasonCode": null,
                  "obligations": [ { "id": "postcondition:0", "kind": "postcondition", "state": "PROVED" } ] } ] }
 ```
 
-*   The report is built field by field from this list, `toolchain` too: `frontend`; `version` and `sha256` of `parser`, `compiler`, `node`, `jvm`, `runner` and `z3`; `silicon`; `silver`; `replayImage`; `name` and `version` of `containerEngine`; `semanticsDigest`. A version of the container program that holds another character than letters, digits and `.+~-` is left out. No object of the receipt is copied whole.
+*   The report is built field by field from this list, `toolchain` too: `frontend`; `version` and `sha256` of `parser`, `compiler`, `node`, `jvm`, `runner` and `z3`; `silicon`; `silver`; `replayImage`; `name` and `version` of `containerEngine`; `semanticsDigest`. A version of the container program that holds another character than digits and dots is left out, because a text behind the number can name the computer. No object of the receipt is copied whole.
 *   `requestId` stays. `verify.ts` makes it with `randomUUID()`, from nothing of the project.
 *   `confinement` is written as its mode alone, `confined` or `unconfined`: a reader of the report should know it, and the text of the mechanism is left out.
 *   The command prints `{"status":"WRITTEN","report":<file>}`; an existing `--out` is `INPUT_ERROR` / `OUTPUT_EXISTS`.
 *   No hash of project content is written: not of a source file, the contract, a clause, a program, a log, a witness, the configuration, a dependency or the receipt. A reader could confirm a guess of the content with such a hash. The receipt holds these hashes and other guessable fields, so its own hash is left out too. The hashes of `toolchain` are of the published tools and of the files of Viper-TS.
-*   `file` of a target is written only when it is a relative path without an empty, `.` or `..` part, otherwise it is `null`. `symbol` is written only when it is an identifier, otherwise `null`. No other text of the project is written, so no path of the computer is.
+*   `file` of a target is written only when it is a relative path without an empty, `.` or `..` part, otherwise it is `null`. `symbol` is written only when it is an identifier, otherwise `null`. No other text of the project is written, so no path of the computer is. The characters that could control a terminal are written as `\uXXXX`.
 *   File and symbol names of the targets stay. Field and parameter names do not appear.
 *   `schemas/report.schema.json` exists already for another report, so the new one is `schemas/redacted-report.schema.json`, with `independentlyReproducible` as the constant `false`.
 *   `reproduce --bundle <that file>` answers `{"status":"UNSUPPORTED","reasonCode":"REDACTED_REPORT","message":<label>}` with exit code 2.
