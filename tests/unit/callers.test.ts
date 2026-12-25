@@ -288,3 +288,14 @@ test("a callee that contracts.json names through a link is refused with the file
   assert.equal(targets[0]!.diagnostics[0]!.message,
     'g of src/g.ts is not a target in contracts.json: list it with its contract, with "file": "src/g.ts" also when contracts.json names that file by another path');
 });
+
+// The repeat reaches the limit at another of the two callees: the reason is the same, the call is another one.
+test("a repeat in which another callee runs out is undecided, and no mismatch", LIMIT, async () => {
+  const run = setup({ f: "g(x); other(x); return x;", g: "return x;", other: "return x;" });
+  const { targets, repeat } = await run({ runner: standIn(times("g")) });
+  assert.deepEqual(reasons(targets), ["CALLEE_INCONCLUSIVE", "TIMEOUT", "PROVED"]);
+  assert.deepEqual((await repeat(standIn(times("other")))).output, {
+    result: "undecided",
+    differences: [{ target: 0, item: "resource_limit" }, { target: 1, item: "resource_limit" }, { target: 2, item: "resource_limit" }],
+  });
+});

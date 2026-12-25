@@ -7,6 +7,7 @@ import { runRunner } from "./backend/runner.ts";
 import {
   decide, readMainProof, statusOf, type Decision, type Division, type Facts, type LoweredLoop, type Needed, type ProgramRun,
   type UnjudgedObligation,
+  calleeRow, type CallAt,
 } from "./decision.ts";
 import {
   assumptionsOf, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
@@ -141,6 +142,10 @@ function readInput(path: string, root: string | undefined, reasonCode: ReasonCod
   }
 }
 
+// reproduce passes this with the options of verify: the calls of each target, which a receipt does not have for a
+// caller that its callees ended.
+export interface CallsSink { onCalls?: (target: number, calls: readonly CallAt[]) => void }
+
 // The steps after the tool check, in the design's order.
 export async function analyse(
   options: VerifyOptions, work: string, gathered: Gathered,
@@ -187,6 +192,8 @@ export async function analyse(
     const resolved: Resolved[] = [];
     const gates = options.openCapabilities ?? openCapabilities();
     for (const contract of contracts) resolved.push(await resolveTarget(project, contract, contracts, gates));
+    const { onCalls } = options as VerifyOptions & CallsSink;
+    resolved.forEach(({ calls }, i) => onCalls?.(i, calls.filter(({ index }) => index >= 0).map(({ index, span }) => ({ index, span }))));
     const { order, cycles } = runOrder(resolved.map(({ calls }) => calls.flatMap(({ index }) => (index < 0 ? [] : [index]))));
     const cycleOf = new Map(cycles.flatMap((members, n) => members.map((member) => [member, n] as const)));
     const judged: Judged[] = contracts.map(() => ({}));
@@ -322,26 +329,14 @@ function calleeEntry(
   return signature ? { signature: { target: index, ...signature } } : { refused: index };
 }
 
-// M4 design "Status of a caller": the first row that fits any callee.
-const CALLEE_ROWS: [Status[], ReasonCode][] = [
-  [["UNSUPPORTED"], "UNSUPPORTED_CALL"],
-  [["INPUT_ERROR"], "INVALID_CALLEE"],
-  [["TOOL_ERROR"], "CALLEE_FAILED"],
-  [["VIOLATION", "NOT_PROVED"], "CALLEE_NOT_PROVED"],
-  [["INCONCLUSIVE"], "CALLEE_INCONCLUSIVE"],
-];
-
 // The result of a caller with a callee that is not PROVED in this run, or undefined when every callee is.
 function byCallees(target: TargetResult["target"], calls: readonly Call[], targets: readonly TargetResult[]): TargetResult | undefined {
-  for (const [statuses, reasonCode] of CALLEE_ROWS) {
-    const call = calls.find(({ index }) => statuses.includes(targets[index]!.status));
-    if (!call) continue;
-    const callee = targets[call.index]!;
-    const message = `the called function ${callee.target.symbol} of ${callee.target.relativePath} is ${callee.status} (${
-      callee.reasonCode}), so no proof of this function was started`;
-    return rejected(target, reasonCode, [{ message, span: call.span }]);
-  }
-  return undefined;
+  const row = calleeRow(calls, targets);
+  if (!row) return undefined;
+  const callee = targets[row.call.index]!;
+  const message = `the called function ${callee.target.symbol} of ${callee.target.relativePath} is ${callee.status} (${
+    callee.reasonCode}), so no proof of this function was started`;
+  return rejected(target, row.reasonCode, [{ message, span: row.call.span }]);
 }
 
 // The loops of the lowered body, for the comparison with those of the source.

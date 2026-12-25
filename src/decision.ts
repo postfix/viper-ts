@@ -50,6 +50,28 @@ export function statusOf(reasonCode: ReasonCode | null): Status {
   return reasonCode === null ? "PROVED" : STATUSES[reasonCode];
 }
 
+// M4 design "Status of a caller": the first row that fits any callee.
+const CALLEE_ROWS: [Status[], ReasonCode][] = [
+  [["UNSUPPORTED"], "UNSUPPORTED_CALL"],
+  [["INPUT_ERROR"], "INVALID_CALLEE"],
+  [["TOOL_ERROR"], "CALLEE_FAILED"],
+  [["VIOLATION", "NOT_PROVED"], "CALLEE_NOT_PROVED"],
+  [["INCONCLUSIVE"], "CALLEE_INCONCLUSIVE"],
+];
+
+// A call of a target of the contract: the index of the callee, and the place of the call.
+export interface CallAt { index: number; span: SourcePosition }
+
+// The reason that the callees give a caller, and the call that its message names, or undefined when every
+// callee is PROVED. The calls are in the order of the first call of each.
+export function calleeRow<C extends CallAt>(calls: readonly C[], targets: readonly { status: string }[]) {
+  for (const [statuses, reasonCode] of CALLEE_ROWS) {
+    const call = calls.find(({ index }) => (statuses as string[]).includes(targets[index]!.status));
+    if (call) return { reasonCode, call };
+  }
+  return undefined;
+}
+
 const because = (reasonCode: ReasonCode | null): Outcomes => ({ status: statusOf(reasonCode), reasonCode });
 
 // The run's status and reason, from the targets (design "Exit codes"). A run without a target has proved nothing.
