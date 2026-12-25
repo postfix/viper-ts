@@ -154,6 +154,7 @@
       "properties": {
         "status": { "const": "TOOL_ERROR" },
         "reasonCode": { "const": "CORRUPT_EVIDENCE" },
+        "message": { "type": "string", "minLength": 1 },
         "result": { "enum": ["match", "mismatch", "undecided"] },
         "differences": {
           "type": "array",
