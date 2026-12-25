@@ -22,7 +22,7 @@ import { traceTarget, type TraceReport } from "./evidence/trace.ts";
 import { checkWitnesses, findInput, readWitnesses, satisfiesInTurns } from "./evidence/witness.ts";
 import { OutOfWork } from "./evaluate.ts";
 import { callsOf, runOrder, type CalleeName } from "./frontend/calls.ts";
-import { capabilitiesOf, capabilityOf, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
+import { capabilitiesOf, capabilityOf, isType, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
 import { checkClauses, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
@@ -622,7 +622,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
       ({ message, span: clause?.span ?? null }))) };
   }
   const used = [...new Set([...check.rules, ...clauseCheck.rules])];
-  const needs = capabilitiesOf(used, [...check.parameters.map(({ type }) => type), check.returnType!]);
+  const needs = capabilitiesOf(used, [...check.places.keys()].filter(isType));
   const closed = needs.capabilities.filter((id) => !open.has(id));
   if (closed.length > 0) {
     const reason = closed.some((id) => needs.byType.has(id)) ? "UNSUPPORTED_TYPE" : "UNSUPPORTED_SYNTAX";

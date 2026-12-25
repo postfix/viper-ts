@@ -46,7 +46,11 @@ export interface FunctionCheck {
   fields: Field[];
   /** The type of each record parameter, by its name. */
   records: ReadonlyMap<string, RecordType>;
-  /** Where the function first uses each rule, by its ID, and each type of its signature: what a closed capability points at. */
+  /**
+   * Where the function first uses each rule, by its ID, and each type of its signature, of a modeled field and of
+   * the result of a call. The capabilities that the function needs are those of these keys and of the rules of
+   * its clauses, and a closed one points here.
+   */
   places: ReadonlyMap<string, { start: number; end: number }>;
   /** The loops of the body. */
   loops: LoopCheck[];
@@ -158,6 +162,8 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   reported: Map<RecordType, Set<string>>;
   callees: ReadonlyMap<CallExpression, CalleeEntry>;
   rejectCall: Reject;
+  /** Notes a type that no rule of the function need show: that of a field, or of the result of a call. */
+  typed: (type: ValueType, node: Node) => void;
   /** The fields that calls bring into the function, each with the call. */
   brought: { name: string; type: ValueType; callee: string; call: Node }[];
   /** Whether the file itself declares a function of this name: otherwise a callee is in another file. */
@@ -353,7 +359,10 @@ function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): Valu
   }
   walk.modeled.add(text);
   const member = object.members.get(text);
-  if (member?.kind === 'value') return member.type;
+  if (member?.kind === 'value') {
+    walk.typed(member.type, node);
+    return member.type;
+  }
   noPlainValue(walk, node.name, object, text, member?.kind);
   return undefined;
 }
@@ -441,11 +450,14 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
         refuse(argument, `${text} uses the field ${name} as a ${wanted}, which the type of this argument does not declare`);
         continue;
       }
+      walk.typed(wanted, node);
       walk.brought.push({ name, type: wanted, callee: text, call: node });
       walk.modeled.add(name);
     }
   }
-  return complete ? check.returnType! : undefined;
+  if (!complete) return undefined;
+  walk.typed(check.returnType!, node);
+  return check.returnType!;
 }
 
 // A field that a call brings has one value type for all called functions and record types of the function. A
@@ -889,6 +901,7 @@ export async function checkFunction(
     printsSeparatedLiterals,
     callees,
     rejectCall: reject(2, 'UNSUPPORTED_CALL'),
+    typed: place,
     brought: [],
     declaresFunction: (name) => file.statements.some((statement) =>
       statement.kind === SyntaxKind.FunctionDeclaration && (statement as FunctionDeclaration).name?.text === name),
@@ -955,7 +968,10 @@ export async function checkFunction(
 
   // An effect makes a field modeled when its root is a record parameter that declares it with a value type.
   for (const { root, field } of contract.effects) {
-    if (records.get(root)?.members.get(field)?.kind === 'value') walk.modeled.add(field);
+    const member = records.get(root)?.members.get(field);
+    if (member?.kind !== 'value') continue;
+    walk.modeled.add(field);
+    place(member.type, parameters.find((parameter) => (parameter.name as Identifier).text === root)!.type!);
   }
   checkBrought(walk);
   if (walk.modeled.size > MAX_MODELED_FIELDS) return overLimit(`the function has more than ${MAX_MODELED_FIELDS} modeled fields`);

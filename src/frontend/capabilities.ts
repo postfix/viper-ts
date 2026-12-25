@@ -21,6 +21,8 @@ export function openCapabilities(): ReadonlySet<CapabilityId> {
   return new Set(capabilities.filter(({ gate }) => gate === 'open').map(({ id }) => id));
 }
 
+export const isType = (of: string): of is Type => Object.hasOwn(OF_TYPE, of);
+
 /** The capability that a type, or a rule by its ID, needs. */
 export const capabilityOf = (of: string): CapabilityId | undefined =>
   OF_TYPE[of as Type] ?? rules.find((rule) => rule.id === of)?.capability;

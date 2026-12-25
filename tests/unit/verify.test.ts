@@ -1138,6 +1138,34 @@ export function effect(a: Cell): bigint { return a.value; }
   assert.equal(effect!.span!.file, "contracts.json");
 });
 
+test("a closed capability is refused also when only a field or the result of a call needs it", LIMIT, async (t) => {
+  const source = [
+    "interface Cell { value: number }",
+    "export function copy(a: Cell, b: Cell): bigint { a.value = b.value; return 0n; }",
+    "export function named(a: Cell): bigint { return 0n; }",
+    "export function one(x: bigint): number { return 1; }",
+    "export function dropped(x: bigint): bigint { one(x); return x; }",
+  ].join("\n") + "\n";
+  const target = (symbol: string, effects: object[] = []) => ({ symbol, ensures: [], effects });
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [
+    target("copy", [{ root: "a", field: "value", mode: "write" }, { root: "b", field: "value", mode: "read" }]),
+    target("named", [{ root: "a", field: "value", mode: "read" }]),
+    target("one"),
+    target("dropped"),
+  ] });
+  const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.number"));
+  const { receipt } = await run({ ...s.options, openCapabilities });
+  const message = "the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json";
+  assert.deepEqual(receipt!.targets.map((one) => [one.status, one.reasonCode, one.claim, one.diagnostics.map((d) => d.message)]),
+    receipt!.targets.map(() => ["UNSUPPORTED", "UNSUPPORTED_TYPE", undefined, [message]]));
+  const at = receipt!.targets.map((one) => {
+    const { startUtf16, endUtf16 } = one.diagnostics[0]!.span!;
+    return source.slice(startUtf16, endUtf16);
+  });
+  // The first use of the field, the record type whose field only an effect names, the result type and the call.
+  assert.deepEqual(at, ["a.value", "Cell", "number", "one(x)"]);
+});
+
 // Records, from the source to the receipt, with the stand-in for Silicon.
 const CELLS = "interface Cell { value: bigint }\nexport function f(a: Cell, b: Cell): bigint {\n  a.value = a.value + 1n;\n  return b.value;\n}\n";
 const UPDATE: Target = {
