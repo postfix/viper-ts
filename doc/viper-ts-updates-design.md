@@ -8,7 +8,7 @@ A scan of real projects found 110 functions on plain values with a loop. 99 of t
 
 ## Accepted forms
 
-| Form | Type of the target and of `e` | Means | Rules |
+| Form | Type of the target and of `e` | Means | Rules of the long form |
 |---|---|---|---|
 | `x++`, `++x` | `bigint` | `x = x + 1n` | `add`, `literal-bigint` |
 | `x++`, `++x` | `number` | `x = x + 1` | `add-number`, `literal-number` |
@@ -47,7 +47,11 @@ All are `UNSUPPORTED_SYNTAX`, except where the table says otherwise.
 
 ## Lowering
 
-`lower.ts` turns each form into the typed form of the assignment in the column "Means". Nothing after `lower.ts` knows the short form. So effects, loops, temporaries, the Viper program, `textProblem`, the trace and the evaluation of clauses treat it as that assignment, and no rule in `semantics/` is new.
+`lower.ts` turns each form into the typed form of the assignment in the column "Means". Nothing after `lower.ts` knows the short form. So effects, loops, temporaries, the Viper program, `textProblem`, the trace and the evaluation of clauses treat it as that assignment.
+
+## Rule IDs
+
+Spec §5 asks for separate capability IDs for the token, so each update also counts under an ID of its own, beside the rules of the operator, of the literal and of the write: `increment` for `++`, `decrement` for `--`, before or after the target, and `add-assign`, `subtract-assign`, `multiply-assign`, `divide-assign`, `remainder-assign`, `and-assign` and `or-assign`. On a `number` the IDs end in `-number`; there is no `remainder-assign-number`, and `and-assign` and `or-assign` take only a `boolean`. They are statement rules in `semantics/rules.json`, of the capability of their representation.
 
 Two places read the syntax tree before the lowering and must count an update as an assignment:
 

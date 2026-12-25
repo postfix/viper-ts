@@ -489,6 +489,31 @@
    "id": "false-heap-initial-boolean",
    "sha256": "9a4a045bc4539345e0a0840f6638b8d1d2ab1064c46916d179352510e3bf973c",
    "reason": "new case for a rule ID of an initial field; not reviewed yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "a6a151fa5c1f3a6feaab67d4e3c359c3d021560a7cc99f74e557510c0ba84781",
+   "reason": "an update has a rule ID of its token"
+  },
+  {
+   "id": "true-update-tokens",
+   "sha256": "ef43ca3ec78ddda0d171b7d3f8569dc4aa4e140e8fbca4c64bbae947c8bbe48a",
+   "reason": "new case for the rule ID of an update; not reviewed yet"
+  },
+  {
+   "id": "false-update-number-tokens",
+   "sha256": "1c00b7d6d0deea8714c4f3cdae911908b0e6ef66d7912695ba4ff398d7bdece5",
+   "reason": "new case for the rule ID of an update; not reviewed yet"
+  },
+  {
+   "id": "false-update-integer-tokens",
+   "sha256": "058b7559f33a4600d0f30132bf61be1de30eb5bb3aeb667d303f9ba9e116c117",
+   "reason": "new case for the rule ID of an update; not reviewed yet"
+  },
+  {
+   "id": "false-update-logical",
+   "sha256": "63c9217a6bfa8b16f8d40fb0769df0df8416c1fdddf7cb079551c1eb04a12f46",
+   "reason": "new case for the rule ID of an update; not reviewed yet"
   }
  ]
 }

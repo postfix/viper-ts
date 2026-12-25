@@ -70,6 +70,12 @@ const FOLDERS: Record<string, string[]> = {
   "allocate-record": ["expressions/object", "types/object"], "initial-field": ["expressions/object"], argument: ["expressions/call"],
   while: ["statements/while"], for: ["statements/for"], call: ["expressions/call", "statements/function"],
   "import-function": ["module-code"],
+  increment: ["expressions/postfix-increment", "expressions/prefix-increment"],
+  decrement: ["expressions/postfix-decrement", "expressions/prefix-decrement"],
+  "add-assign": ["expressions/compound-assignment"], "subtract-assign": ["expressions/compound-assignment"],
+  "multiply-assign": ["expressions/compound-assignment"], "divide-assign": ["expressions/compound-assignment"],
+  "remainder-assign": ["expressions/compound-assignment"],
+  "and-assign": ["expressions/logical-assignment"], "or-assign": ["expressions/logical-assignment"],
 };
 
 // The faults of control-faults.test.ts that each rule of loops and calls is linked to (M4 design "Rule coverage").

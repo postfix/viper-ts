@@ -85,12 +85,28 @@ const COVERAGE: [string, string | null, string, string][] = [
   ['argument-number', null, 'true-call-number', 'false-call-number'],
   ['argument-record', null, 'true-call-alias', 'false-call-alias'],
   ['import-function', null, 'true-call-import', 'false-call-import'],
+  ['increment', '++', 'true-update-alias', 'false-update-alias'],
+  ['increment-number', '++', 'true-update-number', 'false-update-number'],
+  ['decrement', '--', 'true-update-countdown', 'false-update-integer-tokens'],
+  ['decrement-number', '--', 'true-update-tokens', 'false-update-number-tokens'],
+  ['add-assign', '+=', 'true-update-loop', 'false-update-loop'],
+  ['add-assign-number', '+=', 'true-update-tokens', 'false-update-number-tokens'],
+  ['subtract-assign', '-=', 'true-update-tokens', 'false-update-integer-tokens'],
+  ['subtract-assign-number', '-=', 'true-update-number', 'false-update-number-tokens'],
+  ['multiply-assign', '*=', 'true-update-division', 'false-update-integer-tokens'],
+  ['multiply-assign-number', '*=', 'true-update-number', 'false-update-number-tokens'],
+  ['divide-assign', '/=', 'true-update-division', 'false-update-division'],
+  ['divide-assign-number', '/=', 'true-update-number', 'false-update-number-tokens'],
+  ['remainder-assign', '%=', 'true-update-division', 'false-update-integer-tokens'],
+  ['and-assign', '&&=', 'true-update-logical', 'false-update-logical'],
+  ['or-assign', '||=', 'true-update-logical', 'false-update-logical'],
 ];
 // The rules that no signature selects: those of the statements, fields written, literals of objects and calls.
 const STATEMENT_RULES = ['declare', 'declare-boolean', 'declare-number', 'declare-record', 'assign', 'assign-boolean', 'assign-number',
   'assign-record', 'block', 'if', 'return', 'return-boolean', 'return-number', 'write-field', 'write-field-boolean', 'write-field-number',
   'allocate-record', 'initial-field', 'initial-field-boolean', 'initial-field-number', 'while', 'for', 'call', 'call-boolean', 'call-number',
-  'argument', 'argument-boolean', 'argument-number', 'argument-record', 'import-function'];
+  'argument', 'argument-boolean', 'argument-number', 'argument-record', 'import-function',
+  'increment', 'increment-number', 'decrement', 'decrement-number', 'add-assign', 'add-assign-number', 'subtract-assign', 'subtract-assign-number', 'multiply-assign', 'multiply-assign-number', 'divide-assign', 'divide-assign-number', 'remainder-assign', 'and-assign', 'or-assign'];
 
 interface Rule {
   id: string; syntax: string | null; ecmascript: string; viper: string | null; helper: string | null;
@@ -298,6 +314,17 @@ test('an argument and an initial field have the rule of the type of their value'
     ['allocate-record', 'declare-record', 'initial-field', 'initial-field-boolean', 'initial-field-number', 'read-field', 'return']);
 });
 
+// ++, --, += and the others are tokens of their own (SPEC-DRAFT section 5), beside the operator and the write.
+test('an update has the rule of its token and of the type of its target', LIMIT, async () => {
+  const rulesOf = async (source: string) => (await accepted(source)).rules.filter((id) => /^(increment|decrement|[a-z]+-assign)/.test(id));
+  assert.deepEqual(await rulesOf('export function f(x: bigint): bigint { x++; ++x; x--; x += 1n; x -= 1n; x *= x; x /= 2n; x %= 3n; return x; }'),
+    ['add-assign', 'decrement', 'divide-assign', 'increment', 'multiply-assign', 'remainder-assign', 'subtract-assign']);
+  assert.deepEqual(await rulesOf('export function f(x: number): number { ++x; --x; x += 1; x -= 1; x *= x; x /= 2; return x; }'),
+    ['add-assign-number', 'decrement-number', 'divide-assign-number', 'increment-number', 'multiply-assign-number', 'subtract-assign-number']);
+  assert.deepEqual(await rulesOf('export function f(p: boolean): boolean { p &&= p; p ||= p; return p; }'), ['and-assign', 'or-assign']);
+  assert.deepEqual(await rulesOf('export function f(x: bigint): bigint { x = x + 1n; return x; }'), []);
+});
+
 // A rule of one representation asks for no capability of another. The gates of the installed program are all
 // open, so no program is read or refused differently for it.
 test('a declaration, an assignment and a return of a number or a record need the capability of that type', LIMIT, async () => {
@@ -500,6 +527,22 @@ const NEIGHBORS: Record<string, string> = {
   // As `call`: a function that calls itself, with a result of the type.
   'call-boolean': fn('return f(x, y);', 'boolean'),
   'call-number': num('return f(x, y);'),
+  // An update is refused as a value.
+  'increment': fn('return x++;'),
+  'increment-number': num('return x++;'),
+  'decrement': fn('return x--;'),
+  'decrement-number': num('return x--;'),
+  'add-assign': fn('return x += y;'),
+  'add-assign-number': num('return x += 1;'),
+  'subtract-assign': fn('return x -= y;'),
+  'subtract-assign-number': num('return x -= 1;'),
+  'multiply-assign': fn('return x *= y;'),
+  'multiply-assign-number': num('return x *= 1;'),
+  'divide-assign': fn('return x /= y;'),
+  'divide-assign-number': num('return x /= 1;'),
+  'remainder-assign': fn('return x %= y;'),
+  'and-assign': cell('return a.open &&= true;', 'boolean'),
+  'or-assign': cell('return a.open ||= true;', 'boolean'),
   'import-function': `import * as m from './m.js';\n${fn('return m.count(x);')}`,
 };
 const TYPE_NEIGHBORS = ['not', 'and', 'or', 'conditional', 'conditional-boolean', 'literal-bigint', 'less', 'less-equal', 'greater', 'greater-equal',

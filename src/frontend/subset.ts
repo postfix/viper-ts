@@ -693,6 +693,10 @@ function checkUpdate(
     type = variable?.type;
     useOn(walk, 'assign', type, at);
   }
+  // The token is an operation of its own, beside the operator and the write. A target of a type without a
+  // rule, which is refused below, counts under the first rule of the token.
+  const own = rules.filter((rule) => rule.syntax === token);
+  walk.used.add((own.find((rule) => type && rule.representation === kindOf(type)) ?? own[0]!).id, at);
   const other = right ? typeOf(walk, right, scope, depth + 1) : type;
   if (!type || !other) return;
   if (!right && type !== 'bigint' && type !== 'number') {

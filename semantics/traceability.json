@@ -661,7 +661,22 @@
         "conditional",
         "conditional-boolean",
         "conditional-number",
-        "conditional-record"
+        "conditional-record",
+        "increment",
+        "increment-number",
+        "decrement",
+        "decrement-number",
+        "add-assign",
+        "add-assign-number",
+        "subtract-assign",
+        "subtract-assign-number",
+        "multiply-assign",
+        "multiply-assign-number",
+        "divide-assign",
+        "divide-assign-number",
+        "remainder-assign",
+        "and-assign",
+        "or-assign"
       ],
       "cases": [
         "reject-heap-compound",
@@ -1800,9 +1815,12 @@
         {
           "file": "tests/unit/subset.test.ts",
           "test": "an argument and an initial field have the rule of the type of their value"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "an update has the rule of its token and of the type of its target"
         }
-      ],
-      "open": "An update such as += or ++ counts under the IDs of its operator, of the assignment and of the field, and has no ID of its own token."
+      ]
     }
   ]
 }

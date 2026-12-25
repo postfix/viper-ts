@@ -21,6 +21,9 @@ const literal = (value: number) => `js_num(js_bits64(${numberBits(value)}))`;
 const initially = (field: string, value: string) => (method: string) =>
   method.replace(new RegExp(`(\\.${field} := ).+`), (_, set: string) => `${set}${value}`);
 
+// The last assignment to y left out, so that y keeps the value that it had.
+const unchanged = (method: string) => method.replace(/\n  v1_y := (?!v0_x\n).*(?![^]*\n  v1_y := )/, '');
+
 // Rule, function body (also valid JavaScript), and the fault.
 const CASES: [string, string, (method: string) => string][] = [
   ['declare', 'let y = x; return y;', replace('v1_y := v0_x', 'v1_y := 0')],
@@ -36,6 +39,14 @@ const CASES: [string, string, (method: string) => string][] = [
   ['dead_code', 'let y = x; { if (y >= 0n) { return y; y = 5n; } } y = -y; return y;', replace('(-v1_y)', 'v1_y')],
   // The write left out.
   ['write_field', 'const c = { u: 0n }; c.u = x; return c.u;', replace('  v1_c.f0_u := v0_x\n', '')],
+  // The result of the update not written.
+  ['increment', 'let y = x; y++; return y;', unchanged],
+  ['decrement', 'let y = x; y--; return y;', unchanged],
+  ['add_assign', 'let y = x; y += 3n; return y;', unchanged],
+  ['subtract_assign', 'let y = x; y -= 3n; return y;', unchanged],
+  ['multiply_assign', 'let y = x; y *= 3n; return y;', unchanged],
+  ['divide_assign', 'let y = x; y /= 3n; return y;', unchanged],
+  ['remainder_assign', 'let y = x; y %= 3n; return y;', unchanged],
   // The initial value of a field replaced.
   ['initial_field', 'const c = { u: x }; return c.u;', initially('f0_u', '0')],
   // The values of the fields of a literal exchanged.
@@ -57,6 +68,12 @@ const NUMBER_CASES: typeof CASES = [
   ['assigned_parameter', 'x = x + 1; return x;', replace('  c0_x := v0_x\n', '')],
   ['write_field_number', 'const c = { n: 0 }; c.n = x; return c.n;', replace('  v1_c.f0_n := v0_x\n', '')],
   ['initial_field_number', 'const c = { n: x }; return c.n;', initially('f0_n', literal(0))],
+  ['increment_number', 'let y = x; y++; return y;', unchanged],
+  ['decrement_number', 'let y = x; y--; return y;', unchanged],
+  ['add_assign_number', 'let y = x; y += 3; return y;', unchanged],
+  ['subtract_assign_number', 'let y = x; y -= 3; return y;', unchanged],
+  ['multiply_assign_number', 'let y = x; y *= 3; return y;', unchanged],
+  ['divide_assign_number', 'let y = x; y /= 3; return y;', unchanged],
   ['allocate_record', 'const c = { n: x, o: 7 }; return c.o;',
     replace(/(\.f0_n := )(\w+)\n(.*\.f1_o := )(.+)\n/, '$1$4\n$3$2\n')],
 ];
@@ -68,6 +85,8 @@ const BOOLEAN_CASES: typeof CASES = [
   ['return_boolean', 'if (x) { return true; } return false;', replace(/ *goto l_end\n/, '')],
   ['write_field_boolean', 'const c = { u: false }; c.u = x; return c.u;', replace('  v1_c.f0_u := v0_x\n', '')],
   ['initial_field_boolean', 'const c = { u: x }; return c.u;', initially('f0_u', 'false')],
+  ['and_assign', 'let y = x; y &&= false; return y;', unchanged],
+  ['or_assign', 'let y = x; y ||= true; return y;', unchanged],
 ];
 // A variable of a record: the other object in the place of the one that the program names.
 const RECORD_CASES: typeof CASES = [
