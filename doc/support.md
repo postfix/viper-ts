@@ -63,6 +63,7 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 | `check-env` | Says whether the tools are installed and match the pinned versions, and whether Viper-TS can stop the programs that it starts. |
 | `verify --project <tsconfig.json> --contracts <file> --out <folder>` | Checks the targets. Optional: `--witnesses <file>`, `--timeout-ms <n>`. `--out` must not exist yet. |
 | `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), or `mismatch` or `undecided` (neither confirmed nor refuted) with exit code 3. When the bundle cannot be read or its own files contradict each other, it also prints `status` `TOOL_ERROR` with `reasonCode` `CORRUPT_EVIDENCE`. A bundle of a run that ended before any proof, such as one of a refused project, has nothing to repeat: `reproduce` prints `mismatch` and a `message` with the reason code of that run. When a tool fails, it prints `status` and `reasonCode` without `result` and exits with 3. An unsupported platform or an old receipt version gives `UNSUPPORTED` and exit code 2. |
+| `report --bundle <folder> --out <file>` | Writes a redacted report of a bundle: the statuses, the obligations and the toolchain, without the source, the contract, the inputs, the programs and the logs. It is not independently reproducible and says so, and `reproduce` answers `UNSUPPORTED` / `REDACTED_REPORT` for it. It keeps the request ID and the file and symbol names of the targets. `<file>` must not exist yet, and only you can read it. It prints `status` `WRITTEN`. |
 
 `verify` prints one JSON object. A target that has diagnostics, such as a rejected one, has `diagnostics`: each entry has a `message` and, when it has a place, a `span` with the file and the position. A target without any has no `diagnostics` key. Diagnostics of the whole run, such as type errors, are in `diagnostics` beside `targets`.
 
@@ -482,16 +483,16 @@ Only the proof time is a setting.
 | Time of one replayed input | 0.25 s, then 1 s, 4 s and the rest of the 30 seconds; 256 MB of heap | The input has no result |
 | Replay container | 30 seconds, 512 MiB, 64 processes | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
 | Replay container, with its creation, start and removal | The 30 seconds above count only the function. The rest has 120 seconds, and a removal 120; at most 270 seconds for one run | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
-| One file of a bundle | 64 MiB; `receipt.json` 185 MiB | `EVIDENCE_WRITE_FAILED` |
-| Values and key names of the JSON files of a bundle | 8,000,000 values in `receipt.json`, 16,000,000 in another file, 80,000,000 together, 3,000,000 key names | `verify` leaves parts out; `reproduce`: a `bundle` difference |
-| All files of a bundle | 512 MiB. Reading such a bundle can need more than 512 MiB of memory. | `verify` leaves parts out, see below. `EVIDENCE_WRITE_FAILED` when that is not enough |
+| One file of a bundle | 64 MiB; a `.vpr` file and `map.json` 192 MiB; `invocations.json` 4 MiB; `receipt.json` 200 MiB | `EVIDENCE_WRITE_FAILED` |
+| Values and key names of the JSON files of a bundle | 8,500,000 values in `receipt.json`, 20,000,000 in a `map.json`, 16,000,000 in another file, 120,000,000 together, 3,000,000 key names | `verify` leaves parts out; `reproduce`: a `bundle` difference |
+| All files of a bundle | 512 MiB without the node comments of the programs, the maps, `resolved-contract.json` and `invocations.json`; 1,792 MiB with them. Reading such a bundle can need more memory than its size. | `verify` leaves parts out, see below. `EVIDENCE_WRITE_FAILED` when that is not enough |
 | Paths in a bundle | 100,000 files; 4,096 bytes for a path | `EVIDENCE_WRITE_FAILED` |
 
 The limit of work counts operations, not seconds, so it ends at the same place on every computer. Only very large contracts, or clauses that compute with numbers of many thousand digits, reach it. When the search for an input stops there, the target is `INCONCLUSIVE` / `PRECONDITION_INHABITATION_UNKNOWN`; make the preconditions smaller, or give an input in the witness file. A witness that needs more work than the limit is not used, and a message names it. A replay that cannot check all its inputs or results, and finds no violation, is `failed`. A result that is too much work for its postconditions is no violation of them; an access that the effects do not allow still is one. A bundle made before these limits existed can give `mismatch` in `reproduce` when its witness needs more work.
 
 ## Before you share a bundle
 
-**A bundle contains your source code.** Look through it before you send it to anyone. It reveals:
+**A bundle contains your source code.** Look through it before you send it to anyone. To pass on results without the source, send the file that `report` writes instead. A bundle reveals:
 
 - The full content of every project and dependency file that the compiler read, under `source/`.
 - The contents of `.json` files that the project names or links to. Keep secrets out of them.
@@ -504,6 +505,8 @@ The limit of work counts operations, not seconds, so it ends at the same place o
 The receipt (`receipt.json`) names the files of the project by their path from the project root, and a tool or the host configuration by the setting, such as `javaPath`, not by its folder. In the compiler's messages, a path below a folder above the project is written relative to the project root, and so is the path in `import("...")` in a printed type. Any other absolute path or file URL is rewritten in this way only in a message about files or modules, such as "Cannot find module", in the list of paths that were not read, and in the text of a failed request to the compiler. In any other compiler message, an absolute path that your code spells out, for example as a property name, can appear as the code writes it. A text from another program ends before its first absolute folder, and your home folder is written as `~` if a message still names it.
 
 Removing files from a bundle makes `reproduce` refuse it.
+
+`map.json` says which place of the source each line of a program comes from. A reader checks it against the other files of the bundle; only `reproduce`, which writes it again, finds a place that was moved inside the same file.
 
 ## Known problems
 
