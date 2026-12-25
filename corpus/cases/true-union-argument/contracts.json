@@ -6,7 +6,8 @@
       "symbol": "pick",
       "requires": [],
       "ensures": [
-        "result === (mode === \"a\" ? 1n : 2n)"
+        "result === (mode === \"a\" ? 1n : 2n)",
+        "mode === \"a\" || mode === \"b\""
       ],
       "effects": [],
       "invariants": []

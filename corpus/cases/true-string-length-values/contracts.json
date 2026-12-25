@@ -7,7 +7,8 @@
       "requires": [],
       "ensures": [
         "result === s.length",
-        "result >= 0"
+        "result >= 0",
+        "s !== \"ab\" || result === 2"
       ],
       "effects": [],
       "invariants": []
@@ -17,7 +18,8 @@
       "symbol": "stored",
       "requires": [],
       "ensures": [
-        "result === s.length"
+        "result === s.length",
+        "s !== \"ab\" || result === 2"
       ],
       "effects": [],
       "invariants": []
@@ -27,7 +29,8 @@
       "symbol": "doubled",
       "requires": [],
       "ensures": [
-        "result === s.length + s.length"
+        "result === s.length + s.length",
+        "s !== \"ab\" || result === 4"
       ],
       "effects": [],
       "invariants": []
