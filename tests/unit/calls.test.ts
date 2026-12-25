@@ -185,7 +185,7 @@ const REFUSED: Record<string, Case & { problem: RegExp }> = {
   'a folder that is a link': {
     files: { 'src/main.ts': main('./link/barrel.js'), 'other/deep/barrel.ts': 'export { count } from "../count.js";\n', 'src/count.ts': GOOD, 'other/count.ts': EVIL },
     links: { 'src/link': '../other/deep' }, options: { outDir: undefined, rootDir: undefined }, include: ['src', 'other'],
-    problem: /through a link/, node: '99', run: 'src/main.js',
+    problem: /through a link.*write the file's real path in contracts\.json/, node: '99', run: 'src/main.js',
   },
   // Rule 4: the file is the one that the path names.
   moduleSuffixes: {
