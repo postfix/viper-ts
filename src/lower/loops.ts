@@ -9,12 +9,14 @@ export type Loop = Extract<Statement, { kind: 'loop' }>;
  * One line, without the text of its condition:
  * - `permission` and `frame` hold when `variable` is none of `unless`;
  * - `read` is the check of a read of `variable.field`, which a clause of the user needs;
- * - `reference` says that a variable is an object.
+ * - `reference` says that a variable is an object;
+ * - `distinct` says that a variable is none of `others`: record parameters and variables that it cannot be here.
  */
 export type LoopLine =
   | { kind: 'permission' | 'frame'; field: string; variable: Variable; unless: Variable[] }
   | { kind: 'read'; field: string; variable: Variable }
-  | { kind: 'reference'; variable: Variable };
+  | { kind: 'reference'; variable: Variable }
+  | { kind: 'distinct'; variable: Variable; others: Variable[] };
 
 // What a loop does, with the loops inside it.
 interface Use {
@@ -111,6 +113,139 @@ function useOf(fn: FunctionIr, loop: Loop): Use {
   return found;
 }
 
+// Which record variables can be one object: the pairs, each from both sides. A pair that is not in it is two
+// objects.
+type Same = Map<Variable, Set<Variable>>;
+
+const NONE: ReadonlySet<Variable> = new Set();
+
+const copyOf = (same: Same): Same => new Map([...same].map(([variable, others]) => [variable, new Set(others)]));
+
+function pair(same: Same, a: Variable, b: Variable): void {
+  if (a === b) return;
+  for (const [from, to] of [[a, b], [b, a]] as const) {
+    const others = same.get(from);
+    if (others) others.add(to);
+    else same.set(from, new Set([to]));
+  }
+}
+
+// Adds the pairs of `from`, and says whether there was a new one.
+function join(into: Same, from: Same): boolean {
+  let added = false;
+  for (const [a, others] of from) {
+    for (const b of others) {
+      if (into.get(a)?.has(b)) continue;
+      pair(into, a, b);
+      added = true;
+    }
+  }
+  return added;
+}
+
+// What `value` can be, with the pairs `same` before the assignment.
+function addSources(same: Same, value: Expression, out: Set<Variable>): void {
+  switch (value.kind) {
+    case 'allocate': return;
+    case 'variable':
+      out.add(value.variable);
+      for (const other of same.get(value.variable) ?? NONE) out.add(other);
+      return;
+    case 'conditional':
+      addSources(same, value.whenTrue, out);
+      addSources(same, value.whenFalse, out);
+      return;
+    default: throw new TypeError(`${value.kind} gives a record`);
+  }
+}
+
+function assign(same: Same, target: Variable, value: Expression): void {
+  const sources = new Set<Variable>();
+  addSources(same, value, sources);
+  // `c = c` changes nothing: what it was before stays.
+  if (sources.has(target) && value.kind === 'variable' && value.variable === target) return;
+  sources.delete(target);
+  for (const other of same.get(target) ?? NONE) same.get(other)!.delete(target);
+  same.delete(target);
+  for (const source of sources) pair(same, target, source);
+}
+
+// The pairs at each loop of a function, by the index of the loop: at its start and after every round.
+// The walk follows the statements, so it knows what the prover knows there: a new object is no other one, and
+// at a loop only what the lines of the loop say remains of the variables that it assigns. Every record
+// parameter can be every other one. A record comes only from a parameter, a variable, a conditional of these
+// or a new object: no call returns one.
+//
+// An assignment costs as much as the target and the source have partners, and a branch or a round of a loop
+// copies all pairs, so the variables are bounded: a larger function gets no pairs.
+const MAX_PAIRED = 256;
+const loopPairs = new WeakMap<FunctionIr, Map<number, Same>>();
+
+function pairsAtLoops(fn: FunctionIr): Map<number, Same> | undefined {
+  let found = loopPairs.get(fn);
+  if (found) return found;
+  if (fn.locals.filter((variable) => variable.type === 'record').length > MAX_PAIRED) return undefined;
+  const heads = new Map<number, Same>();
+  const walk = (list: Statement[], same: Same): Same => {
+    for (const s of list) {
+      if (s.kind === 'assign' && s.variable.type === 'record') assign(same, s.variable, s.value);
+      else if (s.kind === 'if') {
+        const other = walk(s.elseBody, copyOf(same));
+        same = walk(s.thenBody, same);
+        join(same, other);
+        // Nothing comes out of a `return`.
+      } else if (s.kind === 'return') same = new Map();
+      else if (s.kind === 'loop') {
+        const head = heads.get(s.index);
+        // Nothing new at the start: the walk through the body would add nothing.
+        if (head && !join(head, same)) same = copyOf(head);
+        else {
+          const grown = head ?? copyOf(same);
+          heads.set(s.index, grown);
+          let more = true;
+          while (more) more = join(grown, walk(s.update, walk(s.body, walk(s.test, copyOf(grown)))));
+          same = copyOf(grown);
+        }
+      }
+    }
+    return same;
+  };
+  const start: Same = new Map();
+  const records = fn.parameters.filter((parameter) => parameter.type === 'record');
+  for (const a of records) for (const b of records) pair(start, a, b);
+  walk(fn.body, start);
+  loopPairs.set(fn, heads);
+  return heads;
+}
+
+// For a function with too many variables for the pairs: those that can hold a record parameter at some place,
+// because some assignment gives them one, directly or through another such variable. It takes all assignments
+// together, so it is linear in them.
+const held = new WeakMap<FunctionIr, Set<Variable>>();
+
+function mayHoldParameter(fn: FunctionIr): Set<Variable> {
+  let found = held.get(fn);
+  if (found) return found;
+  const holding = new Set<Variable>(fn.parameters);
+  // For each variable, those that get its object.
+  const into = new Map<Variable, Set<Variable>>();
+  const walk = (list: Statement[]): void => {
+    for (const s of list) {
+      if (s.kind === 'assign' && s.variable.type === 'record') {
+        const sources = new Set<Variable>();
+        addSources(new Map(), s.value, sources);
+        for (const source of sources) into.set(source, (into.get(source) ?? new Set()).add(s.variable));
+      } else if (s.kind === 'if') [s.thenBody, s.elseBody].forEach(walk);
+      else if (s.kind === 'loop') [s.test, s.body, s.update].forEach(walk);
+    }
+  };
+  walk(fn.body);
+  // A set also gives what is added to it while it is read.
+  for (const variable of holding) for (const target of into.get(variable) ?? []) holding.add(target);
+  held.set(fn, holding);
+  return holding;
+}
+
 // The fields that the clauses read of a local or of an assigned parameter, each once.
 function clauseReads(loop: Loop): Map<string, Set<Variable>> {
   const reads = new Map<string, Set<Variable>>();
@@ -140,6 +275,24 @@ export function* loopLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
   const { touched, writers, assigned } = useOf(fn, loop);
   const records = fn.parameters.filter((parameter) => parameter.type === 'record');
   const reads = clauseReads(loop);
+  // The loop can give such a variable another object, and then nothing but this line says which objects it is
+  // not. Without it a read or a write through the variable asks for an effect on a parameter, and the prover
+  // tries for every permission line behind it whether two variables are one, which takes too long from about
+  // eight variables. These lines stand first, as the conditions of the lines behind them depend on them.
+  // Whether `variable` cannot be `other` at this loop.
+  const pairs = pairsAtLoops(fn);
+  const same = pairs?.get(loop.index);
+  const not = pairs ? (variable: Variable, other: Variable) => !same?.get(variable)?.has(other)
+    : (variable: Variable, other: Variable) => other.kind === 'parameter' && !mayHoldParameter(fn).has(variable);
+  const variables = loop.scope.filter((variable) => variable.kind !== 'parameter' && variable.fields?.length);
+  for (const [n, variable] of variables.entries()) {
+    if (!assigned.has(variable)) continue;
+    // A pair of two assigned variables stands once. Only variables with a common field share a permission.
+    const others = [...records.filter((other) => not(variable, other)), ...variables.filter((other, m) =>
+      other !== variable && (m < n || !assigned.has(other)) && not(variable, other) &&
+      other.fields!.some((field) => variable.fields!.includes(field)))];
+    if (others.length > 0) yield { kind: 'distinct', variable, others };
+  }
   for (const { name: field } of fn.fields) {
     if (!touched.has(field)) continue;
     const roots = fn.effects.filter((effect) => effect.field === field).map(({ parameter }) => parameter)

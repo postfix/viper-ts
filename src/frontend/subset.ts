@@ -10,7 +10,7 @@ import {
   type ForStatement, type VariableDeclarationList, type WhileStatement,
 } from 'typescript/ast';
 import type { SourcePosition } from '../evidence/receipt.ts';
-import { ruleFor, rules } from '../lower/lower.ts';
+import { ruleFor, rules, updateOf, type Update } from '../lower/lower.ts';
 import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ValueType } from '../values.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import type { ProjectTarget } from './project.ts';
@@ -217,9 +217,34 @@ export function objectName({ expression }: PropertyAccessExpression): Identifier
   return unbracketed(expression) as Identifier;
 }
 
+// The compound assignments that doc/viper-ts-updates-design.md refuses wherever they stand.
+const UNSUPPORTED_COMPOUND = new Map<SyntaxKind, string>([
+  [SyntaxKind.AsteriskAsteriskEqualsToken, '**='], [SyntaxKind.LessThanLessThanEqualsToken, '<<='],
+  [SyntaxKind.GreaterThanGreaterThanEqualsToken, '>>='],
+  [SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken, '>>>='], [SyntaxKind.AmpersandEqualsToken, '&='],
+  [SyntaxKind.BarEqualsToken, '|='], [SyntaxKind.CaretEqualsToken, '^='], [SyntaxKind.QuestionQuestionEqualsToken, '??='],
+]);
+
+/** The message for such an operator; undefined for any other expression. */
+function unsupportedCompound(node: Node): string | undefined {
+  if (node.kind !== SyntaxKind.BinaryExpression) return undefined;
+  const operator = UNSUPPORTED_COMPOUND.get((node as BinaryExpression).operatorToken.kind);
+  return operator && `the operator ${operator} is not supported`;
+}
+
 // The type of an accepted expression. Undefined means that it, or a part of it, was rejected.
 export function checkExpression(context: ExpressionContext, node: Node, depth: number): ExpressionType | undefined {
   node = unwrapped(context, node);
+  const update = updateOf(node);
+  if (update) {
+    context.reject(node, `${update.token} is supported only as a statement of its own or as the update of a for, not as a value`);
+    return undefined;
+  }
+  const unsupported = unsupportedCompound(node);
+  if (unsupported) {
+    context.reject(node, unsupported);
+    return undefined;
+  }
   // `syntax` is null for a conditional expression.
   const operation = (syntax: string | null | undefined, operands: Node[]) => {
     // The first rule with the syntax and the number of operands names the operator in a message. The number
@@ -605,7 +630,7 @@ function checkAssignment(walk: Walk, at: Node, expression: Node, scope: Scope, d
   const { left, operatorToken, right } = expression as BinaryExpression;
   if (expression.kind !== SyntaxKind.BinaryExpression || operatorToken.kind !== SyntaxKind.EqualsToken ||
     (left.kind !== SyntaxKind.Identifier && left.kind !== SyntaxKind.PropertyAccessExpression)) {
-    return walk.reject(at, only1);
+    return walk.reject(at, unsupportedCompound(expression) ?? only1);
   }
   only(walk, expression, [left, operatorToken, right]);
   if (left.kind === SyntaxKind.PropertyAccessExpression) {
@@ -620,6 +645,45 @@ function checkAssignment(walk: Walk, at: Node, expression: Node, scope: Scope, d
   if (variable?.kind === 'const') walk.rejectName(left, 'a const cannot be assigned');
   if (variable) variable.assigned = true;
   mismatch(walk, right, assigned(walk, right, scope, depth, variable?.type), variable?.type);
+}
+
+// `x++`, `x += e` and the like (doc/viper-ts-updates-design.md), which mean `x = x <operator> e`.
+function checkUpdate(
+  walk: Walk, at: Node, expression: Node, { token, operator, target, right }: Update, scope: Scope, depth: number, only1: string,
+): void {
+  if (target.kind !== SyntaxKind.Identifier && target.kind !== SyntaxKind.PropertyAccessExpression) {
+    return walk.reject(at, only1);
+  }
+  only(walk, expression, right ? [target, (expression as BinaryExpression).operatorToken, right] : [target]);
+  // The operator is one level of nesting, as it is in the long form.
+  if (depth >= MAX_DEPTH) return walk.reject(at, `more than ${MAX_DEPTH} nested levels`);
+  let type: ExpressionType | undefined;
+  if (target.kind === SyntaxKind.PropertyAccessExpression) {
+    walk.used.add('write-field', at);
+    const access = target as PropertyAccessExpression;
+    type = accessOfName(walk, access) ? fieldOf(walk, access, scope) : undefined;
+    if (type) walk.used.add('read-field', access);
+  } else {
+    walk.used.add('assign', at);
+    const variable = resolve(walk, target as Identifier, scope);
+    if (variable?.kind === 'const') walk.rejectName(target, 'a const cannot be assigned');
+    if (variable) variable.assigned = true;
+    type = variable?.type;
+  }
+  const other = right ? typeOf(walk, right, scope, depth + 1) : type;
+  if (!type || !other) return;
+  if (!right && type !== 'bigint' && type !== 'number') {
+    return walk.rejectType(expression, `${token} needs a bigint or a number, not a ${kindOf(type)}`);
+  }
+  const kinds = [type, other].map(kindOf);
+  const found = ruleFor(operator, kinds);
+  if (!found) {
+    const first = rules.find((rule) => rule.syntax === operator && rule.signatures.some((s) => s.operands.length === 2))!;
+    return walk.rejectType(expression, `${first.id} does not accept ${kinds.join(' and ')}`);
+  }
+  walk.used.add(found.rule.id, expression);
+  // The one of `++` and `--` is a literal of the type of the target.
+  if (!right) walk.used.add(ruleFor(null, [], type as ValueType)!.rule.id, expression);
 }
 
 // The variables that an invariant of a loop can name, in the order of their declaration. A declaration of an
@@ -663,7 +727,8 @@ async function checkFor(walk: Walk, node: ForStatement, scope: Scope, depth: num
   walk.used.add('for', node);
   // What `init` declares is in the loop only.
   const inner: Scope = { parent: scope, variables: new Map() };
-  const forms = 'init and update of a for are one assignment with = to a variable or a field';
+  const forms = 'init of a for is one assignment with = to a variable or a field, and its update can also be ++, --, ' +
+    '+=, -=, *=, /=, %=, &&= or ||=';
   if (initializer?.kind === SyntaxKind.VariableDeclarationList) {
     const list = initializer as VariableDeclarationList;
     for (const { name } of list.declarations) declare(walk, name, inner, list.flags & NodeFlags.Const ? 'const' : 'let');
@@ -674,7 +739,10 @@ async function checkFor(walk: Walk, node: ForStatement, scope: Scope, depth: num
   if (condition) checkValue(walk, condition, inner, depth + 1, 'boolean');
   else walk.reject(node, 'a for needs a condition');
   await loopBody(walk, statement, inner, depth);
-  if (update) checkAssignment(walk, incrementor!, update, inner, depth + 1, forms);
+  if (!update) return;
+  const short = updateOf(update);
+  if (short) checkUpdate(walk, incrementor!, update, short, inner, depth + 1, forms);
+  else checkAssignment(walk, incrementor!, update, inner, depth + 1, forms);
 }
 
 // A statement that is not a declaration: those are accepted only directly in a list.
@@ -725,15 +793,18 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
       return checkValue(walk, expression, scope, depth, walk.returnType);
     }
     case SyntaxKind.ExpressionStatement: {
-      // The only expression statements are calls and assignments to a variable and to a field.
+      // The only expression statements are calls, assignments and updates of a variable and of a field.
       const { expression } = node as ExpressionStatement;
       only(walk, node, [expression]);
       if (expression.kind === SyntaxKind.CallExpression) {
         checkCall(walk, expression as CallExpression, scope, depth);
         return;
       }
-      return checkAssignment(walk, node, expression, scope, depth,
-        'the only supported expression statements are calls and assignments with = to a variable or a field');
+      const forms = 'the only supported expression statements are calls, assignments with = to a variable or a field, ' +
+        'and ++, --, +=, -=, *=, /=, %=, &&= and ||= on them';
+      const update = updateOf(expression);
+      if (update) return checkUpdate(walk, node, expression, update, scope, depth, forms);
+      return checkAssignment(walk, node, expression, scope, depth, forms);
     }
     default:
       walk.reject(node, `${SyntaxKind[node.kind]} is not supported here`);

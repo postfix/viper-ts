@@ -6,7 +6,8 @@ import { readFileSync } from 'node:fs';
 import {
   NodeFlags, SyntaxKind, tokenToString, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
   type ConditionalExpression, type ExpressionStatement, type ForStatement, type Identifier, type IfStatement, type Node,
-  type NumericLiteral, type ObjectLiteralExpression, type ParenthesizedExpression, type PrefixUnaryExpression, type PropertyAccessExpression,
+  type NumericLiteral, type ObjectLiteralExpression, type ParenthesizedExpression, type PostfixUnaryExpression, type PrefixUnaryExpression,
+  type PropertyAccessExpression,
   type PropertyAssignment, type ReturnStatement, type ShorthandPropertyAssignment, type Statement as SyntaxStatement,
   type VariableDeclarationList, type VariableStatement, type WhileStatement,
 } from 'typescript/ast';
@@ -18,7 +19,9 @@ import type { ProjectTarget } from '../frontend/project.ts';
 import type { Field, LoopCheck, Parameter } from '../frontend/subset.ts';
 import { loadSchema, parseJson } from '../json.ts';
 import { numberBits } from '../values.ts';
-import type { Clause, Effect, Expression, FunctionIr, State, Statement, Type, ValueType, Variable } from './ir.ts';
+import type {
+  BinaryOperator, Clause, Effect, Expression, FunctionIr, State, Statement, Type, ValueType, Variable,
+} from './ir.ts';
 
 export interface Signature { operands: Type[]; result: Type }
 
@@ -66,6 +69,36 @@ function typeOfRule(syntax: string | null, operands: Expression[]): Type {
   const found = ruleFor(syntax, types);
   if (!found) throw new TypeError(`no rule for ${syntax ?? 'conditional'} on ${types.join(' and ')}`);
   return found.signature.result;
+}
+
+// The compound assignments whose binary operator has a rule, each with that operator.
+const COMPOUND = new Map<SyntaxKind, BinaryOperator>([
+  [SyntaxKind.PlusEqualsToken, '+'], [SyntaxKind.MinusEqualsToken, '-'], [SyntaxKind.AsteriskEqualsToken, '*'],
+  [SyntaxKind.SlashEqualsToken, '/'], [SyntaxKind.PercentEqualsToken, '%'],
+  [SyntaxKind.AmpersandAmpersandEqualsToken, '&&'], [SyntaxKind.BarBarEqualsToken, '||'],
+]);
+
+/** `x++`, `x += e` and the like, which mean `x = x <operator> e` (doc/viper-ts-updates-design.md). */
+export interface Update {
+  /** As written, for a message. */
+  token: string;
+  operator: BinaryOperator;
+  target: Node;
+  /** Null for `++` and `--`, whose right side is one, of the type of the target. */
+  right: Node | null;
+}
+
+export function updateOf(node: Node): Update | undefined {
+  if (node.kind === SyntaxKind.PrefixUnaryExpression || node.kind === SyntaxKind.PostfixUnaryExpression) {
+    const { operator, operand } = node as PrefixUnaryExpression | PostfixUnaryExpression;
+    if (operator !== SyntaxKind.PlusPlusToken && operator !== SyntaxKind.MinusMinusToken) return undefined;
+    const plus = operator === SyntaxKind.PlusPlusToken;
+    return { token: plus ? '++' : '--', operator: plus ? '+' : '-', target: operand, right: null };
+  }
+  if (node.kind !== SyntaxKind.BinaryExpression) return undefined;
+  const { left, operatorToken, right } = node as BinaryExpression;
+  const operator = COMPOUND.get(operatorToken.kind);
+  return operator && { token: `${operator}=`, operator, target: left, right };
 }
 
 // What differs between an expression in the body and one in a clause.
@@ -179,8 +212,10 @@ function scan(body: Node): { identifiers: Identifier[]; assigned: Identifier[]; 
   for (let node = todo.pop(); node; node = todo.pop()) {
     if (node.kind === SyntaxKind.Identifier) identifiers.push(node as Identifier);
     const binary = node as BinaryExpression;
-    if (node.kind === SyntaxKind.BinaryExpression && binary.operatorToken.kind === SyntaxKind.EqualsToken &&
-      binary.left.kind === SyntaxKind.Identifier) assigned.push(binary.left as Identifier);
+    // An update assigns too: a parameter that is only updated also gets a copy.
+    const written = node.kind === SyntaxKind.BinaryExpression && binary.operatorToken.kind === SyntaxKind.EqualsToken
+      ? binary.left : updateOf(node)?.target;
+    if (written?.kind === SyntaxKind.Identifier) assigned.push(written as Identifier);
     if (node.kind === SyntaxKind.ShorthandPropertyAssignment) shorthands.push(node as ShorthandPropertyAssignment);
     node.forEachChild((child) => { todo.push(child); });
   }
@@ -374,8 +409,31 @@ export async function lowerFunction(
     }
   }
 
-  // `x = e` or `a.f = e`: a statement, the `init` of a `for` or its update.
+  // An update is lowered as `x = x <operator> e`, so nothing behind this function knows the short form. The
+  // old value stands on the left, so it is read before `e`, as JavaScript does it.
+  // `span` is that of the assignment. The value and its one stand at the operation, `node`.
+  function update({ operator, target, right }: Update, node: Node, span: SourcePosition, out: Statement[]): void {
+    if (target.kind !== SyntaxKind.Identifier && target.kind !== SyntaxKind.PropertyAccessExpression) {
+      throw new TypeError(`cannot lower an update of ${SyntaxKind[target.kind]}`);
+    }
+    const left = expression(target, inBody);
+    const at = position(node);
+    let other: Expression;
+    if (right) other = expression(right, inBody);
+    else if (left.type === 'bigint') other = { kind: 'literal', type: 'bigint', value: 1n, span: at };
+    else if (left.type === 'number') other = { kind: 'literal', type: 'number', value: 1, span: at };
+    else throw new TypeError(`cannot lower an update of a ${left.type} by one`);
+    const value: Expression = { kind: 'binary', operator, left, right: other, type: typeOfRule(operator, [left, other]), span: at };
+    if (value.type !== left.type) throw new TypeError(`cannot lower a ${value.type} in a ${left.type}`);
+    if (left.kind === 'field') {
+      out.push({ kind: 'write', object: left.object, field: left.field, value, span, targetSpan: left.span });
+    } else if (left.kind === 'variable') out.push({ kind: 'assign', variable: left.variable, value, span });
+  }
+
+  // `x = e`, `a.f = e` or an update: a statement, the `init` of a `for` or its update.
   function assign(node: Node, span: SourcePosition, out: Statement[]): void {
+    const short = updateOf(node);
+    if (short) return update(short, node, span, out);
     const assignment = node as BinaryExpression;
     if (assignment.kind !== SyntaxKind.BinaryExpression || assignment.operatorToken.kind !== SyntaxKind.EqualsToken) {
       throw new TypeError(`cannot lower ${SyntaxKind[node.kind]} as an assignment`);

@@ -589,6 +589,14 @@ test("a path that a bundle cannot hold gives INVALID_PROJECT and a receipt witho
   const bundle = await readBundle(at("out/run"));
   assert.equal(bundle.source.size, 0);
   assert.equal(bundle.links, undefined);
+  // Nothing can be repeated, and the output says why.
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeated = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() });
+  assert.deepEqual(repeated, { exitCode: 3, output: {
+    result: "mismatch", differences: [{ target: null, item: "bundle" }],
+    message: "the run of this bundle ended before any proof, with INVALID_PROJECT, so there is nothing to repeat",
+  } });
+  assert.equal(loadSchema("command-output")(repeated.output), null);
 });
 
 test("a recorded witness with another number of values or another type is not passed on", { timeout: 600_000 }, async () => {

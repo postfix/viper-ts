@@ -1,5 +1,5 @@
 export function f(n: bigint): bigint {
-  let i = 0n;
-  for (; i < n; i += 1n) { }
+  let i = 1n;
+  for (; i < n; i **= 2n) { }
   return i;
 }

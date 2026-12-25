@@ -62,7 +62,7 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 |---|---|
 | `check-env` | Says whether the tools are installed and match the pinned versions, and whether Viper-TS can stop the programs that it starts. |
 | `verify --project <tsconfig.json> --contracts <file> --out <folder>` | Checks the targets. Optional: `--witnesses <file>`, `--timeout-ms <n>`. `--out` must not exist yet. |
-| `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), or `mismatch` or `undecided` (neither confirmed nor refuted) with exit code 3. When the bundle cannot be read or its own files contradict each other, it also prints `status` `TOOL_ERROR` with `reasonCode` `CORRUPT_EVIDENCE`. When a tool fails, it prints `status` and `reasonCode` without `result` and exits with 3. An unsupported platform or an old receipt version gives `UNSUPPORTED` and exit code 2. |
+| `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), or `mismatch` or `undecided` (neither confirmed nor refuted) with exit code 3. When the bundle cannot be read or its own files contradict each other, it also prints `status` `TOOL_ERROR` with `reasonCode` `CORRUPT_EVIDENCE`. A bundle of a run that ended before any proof, such as one of a refused project, has nothing to repeat: `reproduce` prints `mismatch` and a `message` with the reason code of that run. When a tool fails, it prints `status` and `reasonCode` without `result` and exits with 3. An unsupported platform or an old receipt version gives `UNSUPPORTED` and exit code 2. |
 
 `verify` prints one JSON object. A target that has diagnostics, such as a rejected one, has `diagnostics`: each entry has a `message` and, when it has a place, a `span` with the file and the position. A target without any has no `diagnostics` key. Diagnostics of the whole run, such as type errors, are in `diagnostics` beside `targets`.
 
@@ -295,14 +295,27 @@ export function twice(n: bigint): bigint {
 
 `loop` is the place of the loop in the file, in bytes: from its keyword to behind its last character. You need not count. Leave `invariants` empty first: `verify` then answers `MISSING_INVARIANT`, and the `message` in the `diagnostics` of that target has the `loop` to copy. After the loop, Viper-TS knows only the invariant and that the condition is false: `i <= n` and not `i < n`, so `i === n`.
 
-- **A `for` loop** needs a condition. Its first part is a `let` or `const` declaration, one assignment with `=`, or nothing. Its last part is one assignment with `=`, such as `i = i + 1n`, or nothing.
+- **A `for` loop** needs a condition. Its first part is a `let` or `const` declaration, one assignment with `=`, or nothing. Its last part is one assignment with `=`, one update such as `i++` or `i += 2n`, or nothing.
 - **Which names an invariant can use:** the parameters, the variables declared before the loop, and the variables of the `for` itself. Not `result`, and no variable that is declared inside or after the loop. For a field of a parameter that the function never assigns, `effects` must list the field.
 - **A name in an invariant is its present value**, also for a parameter that the function changes. In `ensures`, a parameter is the value that the caller passed. For `function f(n: bigint)` with `n = n - 1n;` in its loop, `n >= 0n` in the invariant is about the changed `n`, and in `ensures` about the first one.
 - **`old(a.value)`** is the value when the function starts, and can name only parameters. For the value when the loop starts, write `const start = a.value;` before the loop.
 - **`INVARIANT_FALSE`** shows an input and a round in which the clause is false. The rounds count from 0 each time the loop starts.
 - **`OBLIGATION_REJECTED`** for an invariant means that no tried input makes it false. It may say too little: each round is proved from any state that the invariant allows, not only from those that really occur.
 - **`PROVED` does not say that the loop ends.** The receipt lists the loops under `loops-may-not-end`. A function that never ends meets every contract.
-- **Refused:** `break`, `continue` and `return` inside a loop, labels, `do`, `for...of`, `for...in`, a `for` without a condition, `var`, `i++`, `i += 1n` and the comma operator. In place of `break`, use a variable in the condition: `while (i < n && !found)`.
+- **Refused:** `break`, `continue` and `return` inside a loop, labels, `do`, `for...of`, `for...in`, a `for` without a condition, `var` and the comma operator. In place of `break`, use a variable in the condition: `while (i < n && !found)`.
+
+### `++`, `--` and compound assignments
+
+`x++`, `++x`, `x--`, `--x`, `x += e`, `x -= e`, `x *= e`, `x /= e`, `x %= e`, `x &&= e` and `x ||= e` mean the same as the long form with `=`, such as `x = x + e`. The target is a `let` variable, a parameter or a field `a.f`.
+
+- **Where:** as a statement of its own, or as the last part of a `for`. As a value, such as `return x++` or `y = (x += 1n)`, it is refused.
+- **Types:** those of the operator. `%=` is for `bigint` only, and `&&=` and `||=` for `boolean`.
+- **Order:** the old value of the target is read before `e` is evaluated. In `a.f += g(a)`, the field is read before the call.
+- **Effects:** an update of `a.f` needs the `w` effect on it, also `a.f ||= e` when JavaScript would not write.
+- **Division:** `/=` and `%=` on `bigint` need a right side that is not zero, as `/` and `%` do.
+- **Refused:** `**=`, the shifts, `&=`, `|=`, `^=`, `??=`, an update in the first part of a `for`, and an update in brackets.
+
+[viper-ts-updates-design.md](viper-ts-updates-design.md) has the rules in full.
 
 ### Calls
 
@@ -360,7 +373,7 @@ To report `VIOLATION`, Viper-TS compiles the function and runs it in a container
 
 - a container program and the pinned image are set up;
 - the path of the temporary folder (`TMPDIR`) has no comma; with one, `check-env` reports `test_run_failed`;
-- the target is exported;
+- a target that its file does not export is run too: the module then gets the line `export { name };` behind the compiled JavaScript, and the receipt names it in `replay.executionIdentity.addedExport`. For such a target, the file exports no other value under that name (a type is fine), and no loaded file imports or re-exports the name from the target's file, which Node would refuse to load;
 - its file holds only functions, type declarations, `import type`, named imports and `export { ... }`, also with `from`, and no `import(...)` or `import.meta`;
 - each import that is left in the compiled file has a relative path that names a file of the project, under the path that the source has, and that file meets the same rules, at most 100 files in all. A path that `rewriteRelativeImportExtensions` changes, a file of a package and a file behind a link do not fit;
 - each file is at most 1,048,576 UTF-16 units long.
@@ -396,7 +409,8 @@ A proof is about the files and settings that were read in that run. It does not 
 | Computed types: `typeof x`, `NonNullable<bigint>`, `true \| false` | `number`, `bigint` or `boolean`, or an alias of one. |
 | Recursion, `break`, `continue`, `return` in a loop, calls to functions that are not listed | Use a variable in the condition; list the function with its contract. See "Loops" and "Calls". |
 | Module constants and globals | A literal, or a parameter with a `requires` clause. |
-| `x += 1n`, `x++`, assignment inside an expression | `x = x + 1n;` |
+| `x++` or `x += 1n` as a value, assignment inside an expression | A statement of its own in front: `x++;` |
+| `**=`, `<<=`, `>>=`, `>>>=`, `&=`, `\|=`, `^=`, `??=` | The long form, where its operator is supported. |
 | `==`, `!=` | `===`, `!==` |
 | `var` | `let` or `const` |
 | `!x` or `x && y` on a `bigint` or `number` | For `bigint`: `x === 0n`, `x !== 0n && y !== 0n`. For `number`, where NaN counts as false: `x === 0 \|\| x !== x` for `!x`, and `x !== 0 && x === x` for a truthy `x`. |
@@ -505,6 +519,7 @@ Removing files from a bundle makes `reproduce` refuse it.
 - **Records that may be one object make proofs slow.** Up to 8 records of which one is written, 4 records that are all written, and 80 writes through one record worked in the default time.
 - **Expect timeouts** from 5 records that all write the same field, about 10 writes in turn through three records, and 32 fields with 4 records.
 - **Many `if` statements that write through one of two records that may be one object** can run out of time, from about ten. Two shapes of ten were proved in 15 and 20 seconds in one trial, and twelve took 106 seconds, more than the default time. In an earlier trial, on a more loaded computer and with other programs, ten did not finish in 60 seconds. With `a !== b` in `requires`, ten took 2 to 3 seconds.
+- **Record variables that a loop can make one object** are tried case by case. Variables that a loop only passes on and gives new objects, so that no two ever hold one object, are fast: 32 were proved in 13 seconds in one trial. With `if (p) { c = d; }` steps that pass objects in a circle, 4 variables were proved in 8 seconds and 5 did not finish in 200 seconds. In a function with more than 256 record variables, Viper-TS compares them with the record parameters only, and about 8 of them in one loop can run out of time.
 - What helps: `a !== b` in `requires` when that is meant, a function split in two, a longer `--timeout-ms`.
 - **TypeScript does not see that two names can be one object.** After `a.flag = true; b.flag = false;`, it reports TS2367 for `a.flag === false`, and the run ends with `TYPE_ERROR`. Write `!a.flag`. It also reports TS2367 for `a === b` when the two types have different required fields. Such a comparison works in a clause but not in the function.
 - **Records have limits.** Records are not results, fields hold only `bigint`, `boolean` and `number`, and a target with records says nothing about frozen objects, getters, proxies and inherited fields.

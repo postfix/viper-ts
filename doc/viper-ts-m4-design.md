@@ -36,7 +36,7 @@ A user can prove contracts of functions that loop and that call other functions 
 | Code | Reason code |
 |---|---|
 | `break`, `continue` or `return` inside a loop, and labels | `UNSUPPORTED_SYNTAX` |
-| `do`, `for...in`, `for...of`, `for (;;)`, `var`, `i++`, `i += 1n`, the comma operator | `UNSUPPORTED_SYNTAX` |
+| `do`, `for...in`, `for...of`, `for (;;)`, `var`, the comma operator. `i++`, `i += 1n` and the like are accepted as statements and updates: see [viper-ts-updates-design.md](viper-ts-updates-design.md) | `UNSUPPORTED_SYNTAX` |
 | Recursion, direct or through other functions | `UNSUPPORTED_CALL` |
 | A callee that is not a target, is in a package or in a file outside the project folder, is declared with `declare`, or has several declarations | `UNSUPPORTED_CALL` |
 | A constant of the module that holds a function: `const k = g;`, then `k(n)` | `UNSUPPORTED_CALL` |
@@ -172,10 +172,13 @@ What an inner loop does counts for every loop around it: the fields that are tou
 3.  **Read check.** For each different field read of a local or an assigned parameter in the user's clauses, the condition of the M3 check of a read: `invariant (c == r1 || (c != p1 && c != p2))`. It stands before the user's clauses, so a clause that reads `c.f` always has the permission.
 
 4.  **Reference.** For each record variable in scope at the loop that the loop assigns and that has no modeled field, `invariant c != null`. Such a variable has no permission line, which alone says that it is an object, and a call asks for that.
+5.  **Distinct objects.** For each record variable in scope at the loop that the loop assigns and that has a modeled field, `invariant !(c == o1 || c == o2)`, where the `o` are the record parameters and the other record variables with a common modeled field that `c` cannot be at this loop. A pair of two assigned variables stands in one of their two lines. These lines stand before all other automatic lines. Without the parameters in them, nothing says at the start of a round which objects such a variable is not, and a read or write through it asks for an effect on a parameter. Without the variables in them, the prover tries for the permission lines which variables are one object, and from about eight variables the run ends without an answer. A variable without such an object has no line.
+
+**Which variables can be one object.** A record comes only from a parameter, a variable, a conditional of these, or an object literal; no function returns one. The lowering walks the function in the order of its statements and keeps the pairs of record variables and parameters that can be one object. Every two record parameters can. A literal gives an object that is in no pair. An assignment gives the target the pairs of its source, and the source itself; a conditional gives those of both sides. After an `if`, the pairs of both branches count. At a loop, the pairs are those at its start and those after any round, repeated until none is new. The pairs are per place: a parameter assigned after a loop takes nothing from the lines of that loop, and two variables that pass objects in a circle stay apart. A pair that is not listed is two objects in every run, and the walk uses nothing that the prover does not have there, so each line of 5 holds at the start and after each round. It is checked like every other line. Where two variables really can be one object, no line says otherwise. The walk copies all pairs at each branch and round, so it runs only for a function with at most 256 record locals. A larger function compares its variables with the record parameters only: a variable differs from them when no assignment anywhere in the function gives it a parameter, directly or through other variables. That takes time linear in the assignments.
 
 The user's clauses follow in their order.
 
-**What each part is for.** Without line 2, the value of a field that only another record had written was lost (T17, `bad_touched`). Without the condition in line 2, the line was rejected, because both can be one object (T03, `bad_label_frame`). A label inside an outer loop means the last time it was passed (T04).
+**What each part is for.** Without line 5, a loop that passes new objects from one variable to another was not proved without a clause about a parameter, or with eight of them not at all. Without line 2, the value of a field that only another record had written was lost (T17, `bad_touched`). Without the condition in line 2, the line was rejected, because both can be one object (T03, `bad_label_frame`). A label inside an outer loop means the last time it was passed (T04).
 
 **Invariant clauses.** A clause of an invariant has the grammar of `ensures`, with these differences:
 
@@ -443,7 +446,7 @@ Every walk over the typed form names each node, so a new node does not compile u
 | `invariant_entry` | Invariant clause | `invariants[i].clauses[j]` | The clause | `invariant.not.established`, `assertion.false` |
 | `invariant_kept` | Invariant clause | The same | The clause | `invariant.not.preserved`, `assertion.false` |
 | `loop_permission_entry`, `loop_permission_kept` | Automatic permission line | None | The loop | The same two errors, `insufficient.permission` |
-| `loop_frame_entry`, `loop_frame_kept` | Automatic frame line and read check | None | The loop | The same two errors, `assertion.false` |
+| `loop_frame_entry`, `loop_frame_kept` | Automatic frame line, read check, reference line and distinct-objects line | None | The loop | The same two errors, `assertion.false` |
 | `call_effect` | Effect of the callee at each call | None | The argument | `assert.failed`, `assertion.false` |
 | `call_requires` | `requires` clause of the callee at each call | None | The call | `assert.failed`, `assertion.false` |
 | `call_transfer` | Call | None | The call | `call.precondition`, every reason |
@@ -1052,7 +1055,7 @@ In a `false` case of the category `call`, the last target has the false claim, a
 | `reject-loop-for-in`, `reject-loop-for-of` | `for (const k in a) { }` with `a: Cell`; `for (const x of [n]) { }` | `UNSUPPORTED_SYNTAX` |
 | `reject-loop-no-condition` | `for (let i = 0n; ; i = i + 1n) { }` | `UNSUPPORTED_SYNTAX` |
 | `reject-loop-var` | `for (var i = 0n; i < n; i = i + 1n) { }` | `UNSUPPORTED_SYNTAX` |
-| `reject-loop-increment`, `reject-loop-compound` | `i++` and `i += 1n` as the update | `UNSUPPORTED_SYNTAX` |
+| `reject-loop-increment`, `reject-loop-compound` | `j = i++` and `i **= 2n` as the update. Until [viper-ts-updates-design.md](viper-ts-updates-design.md): `i++` and `i += 1n` | `UNSUPPORTED_SYNTAX` |
 | `reject-loop-comma` | `for (; i < n; i = i + 1n, j = j + 1n) { }` | `UNSUPPORTED_SYNTAX` |
 | `reject-call-recursive` | `return n > 0n ? f(n - 1n) : 0n;` | `UNSUPPORTED_CALL` |
 | `reject-call-cycle` | `g` and `h` call each other, `f` calls `g` | `UNSUPPORTED_CALL` for all three |
@@ -1124,7 +1127,7 @@ The run of each case is `UNSUPPORTED` / `UNSUPPORTED_SYNTAX`. The origin of a ca
 
 `corpus/real-world.md` records the 306 functions that `verify` was given: project, version, licence, path, function, and `accepted` or the reason code and the construct. It does not list the 19,621. The files are not a random sample: each was chosen because it has a function that looked acceptable. So the share of accepted functions says nothing about TypeScript in general.
 
-**No loop of these projects fits M4.** 110 of the 1,283 functions have a `for` or `while`. All but 11 use `i++` or an operator such as `+=`, and those 11 need other refused syntax. These figures come from the scanner and this document, not from `verify`.
+**No loop of these projects fits M4.** 110 of the 1,283 functions have a `for` or `while`. All but 11 use `i++` or an operator such as `+=`, and those 11 need other refused syntax. These figures come from the scanner and this document, not from `verify`. [viper-ts-updates-design.md](viper-ts-updates-design.md) has since added these forms.
 
 `README.md` states the result in numbers, with the most frequent reasons for a refusal.
 
@@ -1191,7 +1194,7 @@ All units go to one branch, which goes to `main` only after unit 7. Unit 1 comes
 *   The four rules are qualified, and the gates `control.loop` and `call.closed` are open.
 *   Each `INVARIANT_FALSE` of the corpus comes from the trace, and the independent reviewer has confirmed it by hand.
 *   The corpus has at least 5 functions of other projects with their licence, and the record of the search. The counts of all floors of the spec are printed by the manifest check.
-*   **The corpus is frozen:** `corpus/frozen.json` has the hash of the manifest and of each case, and a test compares them. A later change of a case needs a new entry with a reason.
+*   **The corpus is frozen:** `corpus/frozen.json` has the hash of the manifest and of each case, and a test compares them. A later change of a case needs a new entry with a reason, which `node tests/unit/helpers/frozen.ts "<reason>"` adds; no entry is written over.
 *   **The command line stands alone:** the package from `npm pack`, installed in an empty folder outside the repository, runs `check-env`, `verify` and `reproduce` on the example. Nothing is published.
 *   **Soundness review:** a reviewer who wrote none of the code tries to get a false `PROVED`, and checks the lowering of loops and calls and the header of a callee against the ECMAScript text. The findings are in `doc/m4-review.md`.
 *   **Traceability:** `traceability.test.ts` passes, and `node tests/report.ts --check` finds the report complete.

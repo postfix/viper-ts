@@ -188,3 +188,51 @@ for (const [name, inner, returned, truth, lie] of [
     }
   });
 }
+
+// Records that the loop passes from one variable to another. None of them can be `a`, on which `f` has no
+// effect, and no clause says so. The invariant names no record: a clause that reads one would bring the check
+// of its read, which says the same for that variable.
+const SET = 'export function set(p: Cell): bigint { p.value = 7n; return 0n; }\n';
+const SET_CONTRACT: Controlled = { symbol: 'set', effects: ['w p.value'], ensures: ['p.value === 7n'] };
+const HEAD = 'export function f(a: Cell, n: bigint): bigint';
+const rounds = (i: string, body: string) => `for (let ${i} = 0n; ${i} < n; ${i} = ${i} + 1n) { ${body} }`;
+const PAIR = 'let d: Cell = { value: 1n }; let c: Cell = d;';
+const SWAP = 'const x = c.value; c = d; d = { value: x };';
+for (const [name, body, loops] of [
+  ['swapped', `${PAIR} ${rounds('i', SWAP)}`, ['i']],
+  ['of three', `let c: Cell = { value: 1n }; let d: Cell = { value: 2n }; let e: Cell = { value: 3n };
+    ${rounds('i', 'const x = c.value; const t = c; c = d; d = e; e = t;')}`, ['i']],
+  ['in a nested loop', `${PAIR} ${rounds('i', rounds('j', SWAP))}`, ['i', 'j']],
+  ['under a hidden name', `${PAIR} { const c: bigint = 3n; ${rounds('i', 'const x = d.value; d = { value: x + c };')} }`, ['i']],
+  ['written by a callee', `${PAIR} ${rounds('i', 'set(c); c = d; d = { value: 7n };')}`, ['i']],
+] as const) {
+  test(`records that a loop passes on are no record parameter: ${name}`, LIMIT, async () => {
+    const invariants = loops.map((i) => [`0n <= ${i}`]);
+    for (const [claim, rejected] of [['result === n', []], ['result === n + 1n', ['postcondition ensures[0]']]] as const) {
+      const { text, obligations } = await emitted(`${CELL}${SET}${HEAD} { ${body} return n; }`,
+        [SET_CONTRACT, { symbol: 'f', ensures: [claim], invariants }]);
+      assert.deepEqual(await prove(text, obligations), rejected, text);
+    }
+  });
+}
+
+// Without the lines that say which of them are distinct, the prover tries for eight variables which are one
+// object, and gives no answer. Two of the eight have a second field, and one of the six takes from them.
+test('eight records that a loop passes in a circle are proved, and a false claim is not', LIMIT, async () => {
+  const names = Array.from({ length: 8 }, (_, i) => `c${i}`);
+  const body = `${names.map((c) => `let ${c}: Cell = { value: 1n };`).join(' ')}
+    ${rounds('i', `const t = c0; ${names.slice(1).map((c, i) => `${names[i]} = ${c};`).join(' ')} c7 = t;`)}`;
+  for (const [claim, rejected] of [['result === n', []], ['result === n + 1n', ['postcondition ensures[0]']]] as const) {
+    const { text, obligations } = await emitted(`${CELL}${HEAD} { ${body} return n; }`,
+      [{ symbol: 'f', ensures: [claim], invariants: [['0n <= i']] }]);
+    assert.deepEqual(await prove(text, obligations), rejected, text);
+  }
+});
+
+test('a record that can be a parameter gets no line that says otherwise', LIMIT, async () => {
+  const source = `${CELL}${HEAD} { let d: Cell = { value: 1n }; let c: Cell = d;
+    for (let i = 0n; i < n; i = i + 1n) { c = d; d = a; } return 0n; }`;
+  const { text, obligations } = await emitted(source, [{ symbol: 'f', ensures: ['result === 0n'], invariants: [['true']] }]);
+  assert.doesNotMatch(text, /invariant !\(/);
+  assert.deepEqual(await prove(text, obligations), []);
+});

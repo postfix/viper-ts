@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { openProject } from "../../src/frontend/project.ts";
 import { readBundle } from "../../src/evidence/bundle.ts";
 import { assumptionsOf, explained, obligationsFile } from "../../src/evidence/receipt.ts";
 import type { HostEnvironment } from "../../src/process.ts";
@@ -101,6 +102,10 @@ async function repeats(s: ReturnType<typeof setup>, expected: object, options: P
 
 const mismatch = (item: string, target: number | null = null) => ({ result: "mismatch", differences: [{ target, item }] });
 const undecided = (item: string, target: number | null = null) => ({ result: "undecided", differences: [{ target, item }] });
+// A run that ended before any proof: the output says so and names its reason.
+const nothing = (reasonCode: string) => ({
+  ...mismatch("bundle"), message: `the run of this bundle ended before any proof, with ${reasonCode}, so there is nothing to repeat`,
+});
 const corrupt = { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", ...mismatch("bundle") };
 
 // Changes the bundle as someone would who also corrects the hashes that the receipt lists, and what
@@ -208,6 +213,44 @@ test("a false contract repeats with its replayed violation, and is undecided wit
   // A witness that breaks nothing does not stand.
   rewitness(s.at("out"), (witness) => { witness[0].value = "5"; });
   await repeats(s, mismatch("receipt", 0));
+});
+
+// The bundle of a function that its file does not export, and each way to claim or to hide the added export.
+test("an added export repeats, and a bundle that claims or omits it differs", LIMIT, async (t) => {
+  const hidden = `${ABS.replace("export ", "")}\nexport {};\n`;
+  const targets = [contract("src/abs.ts", "abs", ["result > 0n"])];
+  const changed = (folder: string, change: (identity: any) => void) => {
+    const recorded = JSON.parse(readFileSync(join(folder, "targets/0/replay.json"), "utf8"));
+    change(recorded.executionIdentity);
+    edit(folder, (r) => change(r.targets[0].replay.executionIdentity), { "targets/0/replay.json": JSON.stringify(recorded) });
+  };
+  const identityOf = async (s: ReturnType<typeof setup>) => (await readBundle(s.at("out"))).receipt.targets[0]!.replay!.executionIdentity!;
+
+  await t.test("with the field", async (t) => {
+    const s = setup(t, { files: { "src/abs.ts": hidden }, targets });
+    await roundTrip(s, "VIOLATION");
+    const { addedExport, moduleSha256 } = await identityOf(s);
+    assert.equal(addedExport, "abs");
+    // What ran is the JavaScript of the compiler with the one line behind it.
+    const project = await openProject({ projectFile: s.verified.projectFile, projectCompiler: "skip" });
+    const { javascript } = await project.target("src/abs.ts", "abs").finally(() => project.close());
+    assert.equal(moduleSha256, sha(`${javascript}\nexport { abs };\n`));
+    const pristine = s.at("pristine");
+    cpSync(s.at("out"), pristine, { recursive: true });
+    changed(s.at("out"), (identity) => delete identity.addedExport);
+    await repeats(s, mismatch("receipt", 0));
+    rmSync(s.at("out"), { recursive: true });
+    cpSync(pristine, s.at("out"), { recursive: true });
+    changed(s.at("out"), (identity) => { identity.addedExport = "other"; });
+    await repeats(s, corrupt);
+  });
+  await t.test("without the field", async (t) => {
+    const s = setup(t, { targets });
+    await roundTrip(s, "VIOLATION");
+    assert.equal((await identityOf(s)).addedExport, undefined);
+    changed(s.at("out"), (identity) => { identity.addedExport = "abs"; });
+    await repeats(s, mismatch("receipt", 0));
+  });
 });
 
 const NUMBER_ABS = "export function abs(x: number): number {\n  return x < 0 ? -x : x;\n}\n";
@@ -398,7 +441,7 @@ test("projects of other shapes repeat", { ...LIMIT, concurrency: 2 }, async (t) 
     const s = setup(t);
     s.write("outside.ts", "export {};\n");
     symlinkSync(s.at("outside.ts"), s.at("app/src/linked.ts"));
-    await roundTrip(s, "INPUT_ERROR", mismatch("bundle"));
+    await roundTrip(s, "INPUT_ERROR", nothing("INVALID_PROJECT"));
   });
   await t.test("a second verify in a project that holds an earlier bundle", async (t) => {
     const s = setup(t);
@@ -411,7 +454,7 @@ test("projects of other shapes repeat", { ...LIMIT, concurrency: 2 }, async (t) 
   });
   await t.test("strict turned off", async (t) => {
     const s = setup(t, { files: { "tsconfig.json": '{ "compilerOptions": { "strict": false } }' } });
-    await roundTrip(s, "UNSUPPORTED", mismatch("bundle"));
+    await roundTrip(s, "UNSUPPORTED", nothing("UNSUPPORTED_COMPILER_OPTIONS"));
   });
 });
 

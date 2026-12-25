@@ -8,7 +8,9 @@
 # image of each engine. It uploads nothing. The files of the example are the code blocks of doc/support.md.
 #
 # The commands run in a network namespace of their own, as the user who started the script, so that rootless
-# Podman knows itself. VIPER_TS_ISOLATE replaces the command that makes it; the default needs sudo.
+# Podman knows itself, and in a mount namespace that hides the socket of systemd-resolved: names resolve
+# through it also where there is no network. VIPER_TS_ISOLATE replaces the command that makes the network
+# namespace; it must give root in it, or in a user namespace. The default needs sudo.
 # VIPER_TS_CONTAINER_PATH names another program in place of the engine found on PATH.
 # Without sudo, VIPER_TS_ISOLATE="podman unshare unshare --net --" works for Podman. There the program to name
 # is a script that sets _CONTAINERS_USERNS_CONFIGURED=done and _CONTAINERS_ROOTLESS_UID and _GID to yours
@@ -17,6 +19,15 @@ set -euo pipefail
 
 if [ "${1:-}" != --inside ]; then
   repository=$(cd "$(dirname "$0")/.." && pwd)
+  # Without an engine nothing would be checked.
+  if [ $# -lt 2 ]; then echo "usage: $0 <new work folder> <podman|docker>..." >&2; exit 1; fi
+  for engine in "${@:2}"; do
+    case "$engine" in podman | docker) ;; *) echo "unknown engine: $engine: podman or docker" >&2; exit 1 ;; esac
+    if [ -z "${VIPER_TS_CONTAINER_PATH:-}" ] && [ -z "$(command -v "$engine")" ]; then
+      echo "$engine is not on PATH" >&2
+      exit 1
+    fi
+  done
   work=$(mkdir "$1" && cd "$1" && pwd)
   shift
   case "$work/" in "$repository"/*) echo "the work folder is inside the checkout" >&2; exit 1 ;; esac
@@ -24,7 +35,7 @@ if [ "${1:-}" != --inside ]; then
   # What needs the network is done before it is cut: the package and its dependencies.
   (cd "$repository" && npm run build && npm pack --pack-destination "$work")
   mkdir "$work/install" "$work/project" "$work/project/src"
-  (cd "$work/install" && npm install --no-audit --no-fund "$work"/viper-ts-*.tgz)
+  (cd "$work/install" && npm install --prefix . --no-audit --no-fund "$work"/viper-ts-*.tgz)
 
   # The blocks of "## Example", in their order: the source, the contract, tsconfig.json, the installation
   # of TypeScript in the project, and the command.
@@ -39,19 +50,27 @@ for (const [i, file] of files.entries()) writeFileSync(`${work}/${file}`, blocks
 NODE
   (cd "$work/project" && bash -e "$work/typescript.sh")
 
-  isolate=${VIPER_TS_ISOLATE-"sudo --preserve-env unshare --net -- setpriv --reuid=$(id -u) --regid=$(id -g) --init-groups env PATH=$PATH HOME=$HOME"}
-  # The words of the command are meant to be split.
-  # shellcheck disable=SC2086
-  exec $isolate bash "$repository/.github/offline-example.sh" --inside "$work" "$@"
+  # Only the words of a command that the caller gives are split: PATH and HOME can have spaces.
+  if [ -n "${VIPER_TS_ISOLATE+set}" ]; then
+    read -r -a isolate <<<"$VIPER_TS_ISOLATE"
+    user=()
+  else
+    isolate=(sudo --preserve-env unshare --net --)
+    user=(setpriv "--reuid=$(id -u)" "--regid=$(id -g)" --init-groups env "PATH=$PATH" "HOME=$HOME")
+  fi
+  # As root, before the user is taken: a folder of its own over the socket, seen by these commands only.
+  hide=(unshare --mount -- sh -c 'if [ -d /run/systemd/resolve ]; then mount -t tmpfs tmpfs /run/systemd/resolve || exit; fi; exec "$@"' sh)
+  exec "${isolate[@]}" "${hide[@]}" "${user[@]}" bash "$repository/.github/offline-example.sh" --inside "$work" "$@"
 fi
 
 work=$2
 shift 2
 
-# No other interface than loopback, and a connection to an address outside fails.
+# No other interface than loopback, a connection to an address outside fails, and so does a name lookup.
 interfaces=$(awk -F: 'NR > 2 { gsub(/ /, "", $1); print $1 }' /proc/net/dev)
 if [ "$interfaces" != lo ]; then echo "there is a network: $interfaces" >&2; exit 1; fi
 if timeout 10 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' 2>/dev/null; then echo "a connection works" >&2; exit 1; fi
+if timeout 10 getent hosts github.com >/dev/null; then echo "a name lookup works" >&2; exit 1; fi
 
 # expect <exit code> <key=value,...> <command>: the command ends with that code and prints these values.
 expect() {

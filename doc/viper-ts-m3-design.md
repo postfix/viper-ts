@@ -593,8 +593,9 @@ The arithmetic:
 *   100 such targets would not fit `receipt.json`, and a run without a receipt loses every result. So before the first proof of a target, `verify` estimates what the target adds: the bytes of its claim and of its obligations, each at its longest, and an upper bound of the rest, which is the members that run, two witnesses, and the heap, accesses and returned value of a replay, all of the shape that `inputDomain` and the return type give. A target over 16 MiB ends, and so does one that does not fit what the targets before it have left of 80 MiB. A target that ends keeps nothing of its program or obligations.
 *   What decides about a target depends only on the input: project, contracts and options. The targets before it count with their estimates and not with what their proofs and replays gave, which can differ in `reproduce`. The 80 MiB leave out the long `bigint` values of the results, at most 512 KiB for a target: counted for each target, about 85 small targets would fill a limit that 100 of them pass. For each target that is still to come, 64 KiB are kept, because it can end with its diagnostics alone.
 *   16 MiB: a target of the largest sizes that are proved has less than 1 MiB. A function of 262,144 units can have 40,000 obligations, which are about 30 MiB, far above the sizes that are proved. 80 MiB for the targets and 75 MiB for the long values of 100 targets leave 30 MiB of the 185 for what the run has beside its targets.
-*   The last 8 MiB of the 48 are for targets of at most 1 MiB, and the same holds for the 256 MiB of programs. So large targets that stand before a small one cannot take its place: a small target is lost only when the targets before it have more than 40 MiB and the small ones among them filled the rest.
+*   The last 8 MiB of the 80 are for targets of at most 1 MiB, and the same holds for the 256 MiB of programs. So large targets that stand before a small one cannot take its place: a small target is lost only when the targets before it have more than 72 MiB and the small ones among them filled the rest.
 *   Each clause is parsed as a file of its own. 50,000 clauses took 26 seconds and 0.9 GB, and 250,000 ended without a receipt at 2.9 GB. A contract of one function has a few clauses.
+*   The output escapes the characters that could control a terminal as `\uXXXX`, so one byte of a message can print as six. Six times what the limits above allow (100 targets × 40 KiB of diagnostics, 1 MiB of the run's, and the names of a contract file of 1 MiB) is under 40 MB. 100 targets with messages of DEL characters gave about 20 MB. Nothing that Viper-TS does reads the output back, so it needs no smaller limit.
 *   `replay.json` is written without spaces. `contracts.json` and `witnesses.json` have 1 MiB at most, and `links.json` depends on the project only.
 *   One field list is kept for each record type and not one for each parameter, and each record type is looked at once. The work of the checks then grows with the declarations, not with their number times that of the fields.
 *   The check of an access names every record parameter and every root of its field, at most 256 of each. A function of 262,144 units can hold about 40,000 accesses, so the text can still reach gigabytes, which is why the program is counted while it is written.
@@ -615,7 +616,7 @@ Every part of the bundle and of the output of `verify`, with who decides how lon
 | `diagnostics` of the run | The compiler, paths of the project | | 303 entries, 1 MiB | `verify.test.ts`: the diagnostics of one target have a limit |
 | `inputs.dependencyDigests`, `artifacts` | The number and names of the source files | 8 files | 100,000 files, paths of 4,096 bytes; `receipt.json` 185 MiB | `bundle.test.ts`: paths |
 | `inputs`, `options`, `toolchain`, `confinement`, the run's `absent` | Host and lock file | | Some KiB | `receipt.test.ts` |
-| Output on standard output | Contract file, and the diagnostics of the run and of each target | | 100 targets, each with its diagnostics as in the receipt, and the run's diagnostics | `verify.test.ts`: a very long name |
+| Output on standard output | Contract file, and the diagnostics of the run and of each target | | Under 40 MB: 100 targets, each with its diagnostics as in the receipt, and the run's diagnostics | `verify.test.ts`: a very long name |
 | `contracts.json`, `witnesses.json` | The user | | 1 MiB each | `verify.test.ts`: a contract file that breaks its size |
 | `source/`, `links.json` | The project | | 64 MiB of source; `links.json` 64 MiB | `snapshot.test.ts`, `bundle.test.ts` |
 | `toolchain.json` | Lock file | | Some KiB | `verify.test.ts` |
@@ -826,7 +827,7 @@ In `false-heap-three`, the effect on `c` is `r c.value`: the claim is false beca
 | `reject-heap-returned` | `(a: Cell): Cell` `return a;`, no effects, `result === a` | `UNSUPPORTED_TYPE` |
 | `reject-heap-condition` | `return a ? 1n : 0n;`, no effects, `result === 1n` | `UNSUPPORTED_TYPE` |
 | `reject-heap-element-access` | `return a["value"];` | `UNSUPPORTED_SYNTAX` |
-| `reject-heap-compound` | `a.value += 1n; return a.value;`, `w a.value` | `UNSUPPORTED_SYNTAX` |
+| `reject-heap-compound` | `return a.value += 1n;`, `w a.value`. Until [viper-ts-updates-design.md](viper-ts-updates-design.md): `a.value += 1n;` as a statement | `UNSUPPORTED_SYNTAX` |
 | `reject-heap-spread` | `const c = { ...a }; return c.value;` | `UNSUPPORTED_SYNTAX` |
 | `reject-heap-computed-name` | `const c = { ["value"]: 1n }; return c.value;`, `result === 1n` | `UNSUPPORTED_SYNTAX` |
 | `reject-heap-getter` | `const c = { get value() { return 1n; } }; return c.value;`, `result === 1n` | `UNSUPPORTED_SYNTAX` |

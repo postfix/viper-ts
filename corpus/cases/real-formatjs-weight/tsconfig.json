@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "ES2022",
+    "module": "esnext",
+    "moduleResolution": "bundler"
+  },
+  "files": [
+    "packages/intl-collator/scripts/parse-uca.ts"
+  ]
+}

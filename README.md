@@ -76,6 +76,7 @@ The result bundle contains a generated Viper program, original-source mappings, 
 ### New in M4
 
 - **Loops:** `while` and `for` loops are proved with an invariant that you write. `verify` prints the position of a loop that has none, in the `diagnostics` of its target. The proof does not show that a loop ends.
+- **Updates:** `i++`, `i--` and `+=`, `-=`, `*=`, `/=`, `%=`, `&&=`, `||=` are accepted as statements of their own and as the last part of a `for`, not as values.
 - **Calls:** a function can call other functions of the project, also in other files. Each needs its own contract and is proved first in the same run; the caller knows only that contract. Recursion is refused.
 - **False invariants:** when a proof is rejected, Viper-TS looks for an input for which an invariant, or `requires` at a call, is false, and names it.
 
@@ -85,7 +86,7 @@ The result bundle contains a generated Viper program, original-source mappings, 
 
 A search in 58 open-source projects gave 306 functions to `verify`, in the version before M4. 156 could be judged; the files of the other 150 do not compile under `strict` or need packages that were not downloaded. 41 were accepted without a change of their source, and 36 of these were `PROVED`. The corpus has 8 of them, with contracts of our own, and 7 more functions that are refused. The most frequent first reasons for a refusal were a call (49), an expression statement that is not a plain assignment (11), an operator that is not supported (9), destructuring (8) and an object literal in a place where it is not allowed (7). The files were chosen because they looked suitable, so these numbers say nothing about TypeScript in general.
 
-**No loop of these projects is accepted yet.** Of the 1,283 functions on plain values that the search listed, 110 have a `for` or `while` loop. All but 11 use `i++` or an operator such as `+=`, which Viper-TS refuses, and those 11 need other refused syntax. These figures come from a scan of the syntax, not from `verify`. [corpus/real-world.md](corpus/real-world.md) has the details.
+**Loops.** Of the 1,283 functions on plain values that the search listed, 110 have a `for` or `while` loop, and all but 11 of them use `i++` or an operator such as `+=`. Viper-TS now accepts these forms, and three of the functions with a loop are in the corpus: `countTrailingZeros` and `getHashCapacity` of math.gl, and `isUCAVariableWeight` of FormatJS. Most of the others need further syntax that is refused, such as arrays, method calls and module constants. These figures come from a scan of the syntax, not from `verify`. [corpus/real-world.md](corpus/real-world.md) has the details.
 
 ## Intended semantics
 
@@ -144,7 +145,7 @@ An item is checked when it is implemented and qualified. None is yet. M1 impleme
 
 ## Development specification
 
-[doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) defines the supported language, contract format, semantics, trust boundaries, receipt format, milestone tests and release acceptance gates. [doc/viper-ts-design.md](doc/viper-ts-design.md) replaces parts of it, lists them, and describes M0 and M1. [doc/viper-ts-m2-design.md](doc/viper-ts-m2-design.md) adds `number`, [doc/viper-ts-m3-design.md](doc/viper-ts-m3-design.md) adds records, and [doc/viper-ts-m4-design.md](doc/viper-ts-m4-design.md) adds loops and calls. The [Gobra audit](doc/gobra-audit.md) records, for a pinned Gobra commit, what is reused and what is rejected. [doc/toolchain.md](doc/toolchain.md) gives the toolchain versions and installation commands; this configuration is not qualified yet. Repository ownership and licensing, including notices for adapted code, are to be reviewed before the initial public release.
+[doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) defines the supported language, contract format, semantics, trust boundaries, receipt format, milestone tests and release acceptance gates. [doc/viper-ts-design.md](doc/viper-ts-design.md) replaces parts of it, lists them, and describes M0 and M1. [doc/viper-ts-m2-design.md](doc/viper-ts-m2-design.md) adds `number`, [doc/viper-ts-m3-design.md](doc/viper-ts-m3-design.md) adds records, and [doc/viper-ts-m4-design.md](doc/viper-ts-m4-design.md) adds loops and calls, and [doc/viper-ts-updates-design.md](doc/viper-ts-updates-design.md) adds `++`, `--` and compound assignments. The [Gobra audit](doc/gobra-audit.md) records, for a pinned Gobra commit, what is reused and what is rejected. [doc/toolchain.md](doc/toolchain.md) gives the toolchain versions and installation commands; this configuration is not qualified yet. Repository ownership and licensing, including notices for adapted code, are to be reviewed before the initial public release.
 
 ## Related projects
 

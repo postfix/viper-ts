@@ -29,8 +29,8 @@
   }
  ],
  "evidence": {
-  "commit": "211b6ab7a29d8608b7eacf17b04e132d2ed9a1086627113f30132036db8c2d94",
-  "tested": "bd5fe40ce3a8f204f3fe6919ea499940f29d730afebc35c6653a9af202171af2",
+  "commit": "4c49c59f9319cea0ab21c1fbdeeaa4762763f75f34fa936d9bd42bd249ca7026",
+  "tested": "a43892f4ef3a30ad2004f7d207f93e754df49d02c118fb7307972ea5e7926a41",
   "toolchain": {
    "parser": {
     "version": "7.1.2",
@@ -75,32 +75,32 @@
    },
    {
     "command": "npm run test:unit",
-    "tests": 1886,
-    "passed": 1886,
+    "tests": 1973,
+    "passed": 1973,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
    },
    {
     "command": "npm run test:backend",
-    "tests": 239,
-    "passed": 239,
+    "tests": 256,
+    "passed": 256,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
    },
    {
     "command": "npm run test:corpus",
-    "tests": 375,
-    "passed": 375,
+    "tests": 392,
+    "passed": 392,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
    },
    {
     "command": "npm run test:replay",
-    "tests": 121,
-    "passed": 120,
+    "tests": 126,
+    "passed": 125,
     "failed": 0,
     "skipped": 1,
     "skippedTests": [
@@ -371,10 +371,10 @@
    }
   ],
   "corpus": {
-   "cases": 341,
+   "cases": 358,
    "byMark": {
-    "prove": 138,
-    "counterexample": 93,
+    "prove": 148,
+    "counterexample": 99,
     "UNSUPPORTED_SYNTAX": 42,
     "UNSUPPORTED_CALL": 16,
     "MISSING_INVARIANT": 4,
@@ -385,19 +385,19 @@
     "TYPE_ERROR": 3,
     "INVALID_CONTRACT": 11,
     "VACUOUS_CONTRACT": 3,
-    "not_proved": 11,
+    "not_proved": 12,
     "INVALID_PROJECT": 1
    },
    "byStatus": {
-    "PROVED": 138,
-    "VIOLATION": 93,
+    "PROVED": 148,
+    "VIOLATION": 99,
     "UNSUPPORTED": 77,
     "INPUT_ERROR": 22,
-    "NOT_PROVED": 8,
+    "NOT_PROVED": 9,
     "INCONCLUSIVE": 3
    },
    "byOrigin": {
-    "written": 261,
+    "written": 275,
     "review finding security-m1-3-1": 1,
     "test262 3bdf15a6e251": 70,
     "material-foundation/material-color-utilities e7dd2e6b54aa: typescript/utils/math_utils.ts": 1,
@@ -408,7 +408,10 @@
     "recharts/recharts a8a554a48485: src/util/zoom/viewport.ts": 1,
     "motiondivision/motion 95c12c662daf: packages/framer-motion/src/animation/sequence/utils/calc-repeat-duration.ts": 1,
     "microsoft/vscode 1.95.0: src/vs/base/common/numbers.ts": 1,
-    "paulmillr/noble-curves 1.6.0: src/abstract/modular.ts": 1
+    "paulmillr/noble-curves 1.6.0: src/abstract/modular.ts": 1,
+    "visgl/math.gl fef167e1eb75: modules/dggs/src/s2-geometry/s2-token.ts": 1,
+    "visgl/math.gl fef167e1eb75: modules/geospatial/src/line-network/build-line-network.ts": 1,
+    "formatjs/formatjs 518311caca19: packages/intl-collator/scripts/parse-uca.ts": 1
    },
    "allowed": {
     "open-number-commutative": "INCONCLUSIVE",

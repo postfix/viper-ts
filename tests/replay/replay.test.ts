@@ -43,7 +43,8 @@ function silentZ3(t: TestContext) {
 const COUNT = "export function count(n: bigint): bigint { let i = 0n; while (i < n) { i = i + 1n; } return i; }";
 
 // A project with one file for each case, and a run of verify over all of them.
-async function run(t: TestContext, cases: Record<string, Case>, more: { z3Path?: string; timeoutMs?: number; witnesses?: object[] } = {}) {
+// `files` are sources that no target is in.
+async function run(t: TestContext, cases: Record<string, Case>, more: { z3Path?: string; timeoutMs?: number; witnesses?: object[]; files?: Record<string, string> } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-replay-test-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const write = (path: string, content: string) => {
@@ -54,6 +55,7 @@ async function run(t: TestContext, cases: Record<string, Case>, more: { z3Path?:
   write("app/tsconfig.json", "{}");
   write("app/src/types.ts", "export type T = bigint;\n");
   for (const [name, { source }] of Object.entries(cases)) write(`app/src/${name}.ts`, `${source}\n`);
+  for (const [name, source] of Object.entries(more.files ?? {})) write(`app/src/${name}.ts`, `${source}\n`);
   // Where the one loop stands, as a contract names it.
   const invariants = (source: string, clauses: string[] | undefined) => {
     if (!clauses) return [];
@@ -167,6 +169,70 @@ test("replay runs violations after a loop and through a callee in another file, 
   assert.deepEqual([early.status, early.reasonCode], ["NOT_PROVED", "INVARIANT_FALSE"]);
   assert.notEqual(early.replay?.status, "violation_found");
   assert.equal(results.get("proved")!.status, "PROVED");
+});
+
+// Design "Replay eligibility": the module gets one more export, of the function that was proved.
+test("a function that its file does not export is replayed, and only when the file cannot give another one", LIMIT, async (t) => {
+  const hidden = ABS.replace("export ", "");
+  const loop = "function f(n: bigint): bigint { let i = 0n; while (i < n) { i = i + 1n; } return i; }";
+  const requires = ["n >= 0n"];
+  const positive = (source: string) => ({ source, ensures: ["result > 0n"] });
+  const cases: Record<string, Case> = {
+    hidden: positive(`${hidden}\nexport {};`),
+    // A local variable of the same name hides the function only where it stands.
+    shadowed: positive(`${hidden}\nexport function g(): bigint { const f = 1n; return f; }`),
+    exported: positive(ABS),
+    looped: { source: `${loop}\nexport {};`, requires, ensures: ["result === n + 1n"], loop: ["i <= n"] },
+    across: {
+      source: 'import { count } from "./count.js";\nfunction f(n: bigint): bigint { return count(n); }\nexport {};',
+      requires, ensures: ["result === n + 1n"],
+    },
+    script: positive(hidden),
+    assigned: positive(`${hidden}\n(f as any) = 1n;\nexport {};`),
+    evaluated: positive(`${hidden}\nexport function g(): unknown { return eval("f = null"); }`),
+    taken: positive(`${hidden}\nfunction g(x: bigint): bigint { return 1n; }\nexport { g as f };`),
+  };
+  const { results, replayed } = await run(t, cases);
+  const violation = ["VIOLATION", "POSTCONDITION_VIOLATED", "violation_found", ["0"], "ensures[0]"];
+  const refused = ["UNSUPPORTED", "UNSUPPORTED_SYNTAX", undefined, undefined, undefined];
+  assert.deepEqual(Object.fromEntries([...results].filter(([name]) => name !== "count").map(([name, target]) => [name, ended(target)])), {
+    hidden: violation, shadowed: violation, exported: violation, looped: violation, across: violation,
+    script: refused, assigned: refused, evaluated: refused, taken: refused,
+  });
+  const added = (name: string) => results.get(name)!.replay!.executionIdentity!.addedExport;
+  assert.deepEqual(["hidden", "shadowed", "exported", "looped", "across"].map(added), ["f", "f", undefined, "f", "f"]);
+  for (const name of ["script", "assigned", "evaluated", "taken"]) assert.equal(replayed(name), undefined);
+});
+
+// The added export must not let a project load that Node refuses, and a type is no other export under the name.
+test("an added export is refused where another file imports the name, and a type under the name leaves it", LIMIT, async (t) => {
+  // `f` calls nothing, but its file imports a file, which leads to the file that asks for `name`.
+  const source = (other: string) =>
+    `import { g } from "./${other}.js";\nfunction f(x: bigint): bigint { return x < 0n ? -x : x; }\nexport function h(): bigint { return g(); }`;
+  const imported = (line: string) => `// @ts-ignore\n${line}\nexport function g(): bigint { return 1n; }`;
+  const positive = (text: string) => ({ source: text, ensures: ["result > 0n"] });
+  const cases: Record<string, Case> = {
+    imported: positive(source("asks")),
+    passedOn: positive(source("passes")),
+    harmless: positive(source("fine")),
+    typed: positive(`interface T { x: bigint }\n${ABS.replace("export ", "")}\nexport { T as f };`),
+  };
+  const { results } = await run(t, cases, {
+    files: {
+      asks: `${imported('import { f } from "./imported.js";')}\nexport function k(): bigint { return f(1n); }`,
+      passes: imported('export { f as z } from "./passedOn.js";'),
+      fine: imported('import { h } from "./harmless.js";') + "\nexport function k(): bigint { return h(); }",
+    },
+  });
+  const violation = ["VIOLATION", "POSTCONDITION_VIOLATED", "violation_found", ["0"], "ensures[0]"];
+  const unavailable = ["NOT_PROVED", "OBLIGATION_REJECTED", "unavailable", undefined, undefined];
+  assert.deepEqual(Object.fromEntries([...results].map(([name, target]) => [name, ended(target)])),
+    { imported: unavailable, passedOn: unavailable, harmless: violation, typed: violation });
+  for (const [name, file] of [["imported", "asks"], ["passedOn", "passes"]] as const) {
+    assert.match(results.get(name)!.diagnostics.map(({ message }) => message).join("\n"),
+      new RegExp(`src/${file}\\.ts imports that name from its file, which Node refuses`));
+  }
+  assert.equal(results.get("typed")!.replay!.executionIdentity!.addedExport, "f");
 });
 
 test("a false contract whose proof runs out of time is still replayed", LIMIT, async (t) => {

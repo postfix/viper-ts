@@ -17,6 +17,7 @@ const loopsIn = (list: Statement[]): Loop[] => list.flatMap((s) =>
 function described(fn: FunctionIr, loop: Loop): string[] {
   return [...loopLines(fn, loop)].map((line) => {
     if (line.kind === 'reference') return `reference ${viperName(line.variable)}`;
+    if (line.kind === 'distinct') return `distinct ${viperName(line.variable)} not ${line.others.map(viperName).join(' ')}`;
     const cell = `${viperName(line.variable)}.${line.field}`;
     if (line.kind === 'read') return `read ${cell}`;
     const unless = line.unless.map(viperName).join(' ');
@@ -134,4 +135,114 @@ test('an assigned variable without a modeled field gets a line that says that it
   const bare = (await lowerControl(`export function g(t: { tag: bigint }, p: boolean): bigint {
     let c = t; while (p) { c = t; } return 0n; }`, [{ symbol: 'g', invariants: [['true']] }])).at(-1)!;
   assert.deepEqual(described(bare, loopsIn(bare.body)[0]!), ['reference v2_c']);
+});
+
+const distinct = async (parameters: string, body: string, effects: string[] = []) =>
+  (await lines(parameters, body, { effects }, [['true'], ['true']]))
+    .map((loop) => loop.filter((line) => line.startsWith('distinct')));
+const one = async (parameters: string, body: string) =>
+  (await lines(parameters, body, {}, [['true']]))[0]!.filter((line) => line.startsWith('distinct'));
+
+test('an assigned variable differs from the parameters and the variables that it can never be', LIMIT, async () => {
+  const parameters = 'a: Cell, b: Cell, p: boolean';
+  const locals = 'let d = { value: 1n }; let c = { value: 1n }; let e = { value: 1n };';
+  // Passed on in a circle: after every round the three are three objects again.
+  assert.deepEqual(await one(parameters, `${locals} while (p) { const t = d; d = c; c = e; e = t; }`),
+    ['distinct v3_d not v0_a v1_b', 'distinct v4_c not v0_a v1_b v3_d', 'distinct v5_e not v0_a v1_b v3_d v4_c']);
+  // `c` takes the object of `d`, and `d` gets a new one before the round ends.
+  assert.deepEqual(await one(parameters, `${locals} while (p) { c = d; d = { value: 2n }; }`),
+    ['distinct v3_d not v0_a v1_b v5_e', 'distinct v4_c not v0_a v1_b v3_d v5_e']);
+  // Without a record parameter the variables still differ from each other.
+  assert.deepEqual(await one('p: boolean', `${locals} while (p) { c = { value: 2n }; }`),
+    ['distinct v2_c not v1_d v3_e']);
+});
+
+test('two variables that can be one object get no such line for each other', LIMIT, async () => {
+  const locals = 'let d = { value: 1n }; let c = { value: 1n }; let e = { value: 1n };';
+  for (const assigned of ['c = d;', 'if (p) { c = d; }', 'c = p ? d : c;', 'const t = d; c = t;',
+    'for (let i = 0n; i < 1n; i = i + 1n) { c = d; }']) {
+    const got = await lines('a: Cell, p: boolean', `${locals} while (p) { ${assigned} }`, {},
+      assigned.startsWith('for') ? [['true'], ['true']] : [['true']]);
+    assert.ok(got[0]!.includes('distinct v3_c not v0_a v4_e'), `${assigned} ${got[0]}`);
+  }
+  // Also when it is the next round that brings them together: after two rounds all three are the object of `d`.
+  assert.deepEqual(await one('a: Cell, p: boolean', `${locals} while (p) { e = c; c = d; }`),
+    ['distinct v3_c not v0_a', 'distinct v4_e not v0_a']);
+});
+
+test('an inner loop assigns for the outer one, and a hidden variable has the line too', LIMIT, async () => {
+  assert.deepEqual(await distinct('a: Cell, p: boolean',
+    'let c = { value: 1n }; let d = c; { const d = 1n; while (p) { while (p) { c = { value: d }; } } }'),
+  [['distinct v2_c not v0_a'], ['distinct v2_c not v0_a']]);
+  assert.deepEqual(await one('a: Cell, p: boolean',
+    'let d = { value: 1n }; let c = d; { const c = 1n; while (p) { d = { value: c }; } }'), ['distinct v2_d not v0_a']);
+});
+
+test('a variable that can be a record parameter at the loop gets no line that says otherwise', LIMIT, async () => {
+  const parameters = 'a: Cell, b: Cell, p: boolean';
+  const start = 'let c = { value: 1n, other: 1n }; let d = { value: 1n, other: 1n };';
+  // Parameters can be one object, so a variable that can be `b` can be `a`.
+  for (const assigned of ['c = a;', 'c = b;', 'if (p) { c = a; }']) {
+    assert.deepEqual(await one(parameters, `${start} while (p) { ${assigned} }`), ['distinct v3_c not v4_d'], assigned);
+  }
+  assert.deepEqual(await one(parameters, `${start} while (p) { c = p ? d : a; }`), []);
+  // Given one before the loop, also through a loop before it.
+  assert.deepEqual(await one(parameters, `${start} c = a; while (p) { d = c; }`), []);
+  assert.deepEqual((await distinct(parameters, `${start} while (p) { c = a; } while (p) { d = c; }`))[1], []);
+  // Given one only after the loop.
+  assert.deepEqual(await one(parameters, `${start} while (p) { c = { value: 2n, other: 2n }; } c = a;`),
+    ['distinct v3_c not v0_a v1_b v4_d']);
+  // The copy of an assigned parameter starts as that parameter.
+  assert.deepEqual(await one(parameters, `${start} while (p) { d = a; a = c; }`), []);
+});
+
+// A function with `aliases` variables that all hold the object of `c`, then `copies` times `d = c`, and a loop
+// that assigns `c`. It is built by hand: the front end takes longer than the lines that are measured here.
+function large(aliases: number, copies: number): { fn: FunctionIr; loop: Loop } {
+  const record = (kind: 'parameter' | 'local', index: number) =>
+    ({ kind, index, name: `v${index}`, type: 'record' as const, fields: ['value'] });
+  const [a, c, d] = [record('parameter', 0), record('local', 1), record('local', 2)];
+  const others = Array.from({ length: aliases }, (_, i) => record('local', 3 + i));
+  const span = undefined as never;
+  const assign = (variable: typeof c, value: typeof c): Statement =>
+    ({ kind: 'assign', variable, value: { kind: 'variable', variable: value, span }, span } as unknown as Statement);
+  const fresh: Statement = { kind: 'assign', variable: c, span,
+    value: { kind: 'allocate', type: 'record', fields: [], span } } as unknown as Statement;
+  const loop = { kind: 'loop', index: 0, form: 'while', test: [], body: [assign(c, d)], update: [], invariants: [],
+    condition: { kind: 'literal', type: 'boolean', value: true, span }, scope: [c, d], span } as unknown as Loop;
+  const body = [fresh, ...others.map((other) => assign(other, c)),
+    ...Array.from({ length: copies }, () => assign(d, c)), loop];
+  const fn = { parameters: [a], locals: [c, d, ...others], fields: [{ name: 'value', type: 'bigint' }],
+    effects: [], callees: [], body } as unknown as FunctionIr;
+  return { fn, loop };
+}
+
+// The least time of three runs, so that a pause of the computer does not count.
+function time(aliases: number, copies: number): number {
+  return Math.min(...[0, 1, 2].map(() => {
+    const { fn, loop } = large(aliases, copies);
+    const start = performance.now();
+    assert.equal([...loopLines(fn, loop)].filter((line) => line.kind === 'distinct').length, 1);
+    return performance.now() - start;
+  }));
+}
+
+test('the time of the lines grows with the size of a function, not with its square', { timeout: 60_000 }, () => {
+  // Four times the size: a linear walk takes four times as long, a quadratic one sixteen times.
+  const sizes: [[number, number], [number, number]][] = [[[10_000, 0], [40_000, 0]], [[200, 10_000], [200, 40_000]]];
+  for (const [small, big] of sizes) {
+    const [one, four] = [time(...small), time(...big)];
+    assert.ok(four < 10 * Math.max(one, 5), `${big}: ${four.toFixed(0)} ms after ${one.toFixed(0)} ms`);
+  }
+});
+
+test('a function with more than 256 record variables compares them with the parameters only', LIMIT, () => {
+  for (const [aliases, others] of [[254, 'v0 v2'], [255, 'v0']] as const) {
+    const { fn, loop } = large(aliases, 0);
+    // Nothing but `c = new` in the loop: `c` is then not `d`, which the parameters alone do not say.
+    fn.body.splice(1, fn.body.length - 2);
+    loop.body.splice(0, 1, fn.body[0]!);
+    const [line] = [...loopLines(fn, loop)].filter((found) => found.kind === 'distinct');
+    assert.equal(line?.kind === 'distinct' && line.others.map((other) => other.name).join(' '), others, `${aliases}`);
+  }
 });

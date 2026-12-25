@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "a === b ? result === old(a.value) + 3n : result === old(a.value) + 1n",
+        "a === b || b.value === old(b.value) + 2n"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "field": "value",
+          "mode": "write"
+        },
+        {
+          "root": "b",
+          "field": "value",
+          "mode": "write"
+        }
+      ],
+      "invariants": []
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "modules/geospatial/src/line-network/build-line-network.ts",
+      "symbol": "getHashCapacity",
+      "requires": [
+        "count === count"
+      ],
+      "ensures": [
+        "result >= 16 && result >= count",
+        "!(count <= 8.98846567431158e307) || result === 16 || result < 2 * count"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 6214,
+            "endByte": 6253
+          },
+          "clauses": [
+            "capacity >= 16",
+            "!(count <= 8.98846567431158e307) || capacity === 16 || capacity < 2 * count"
+          ]
+        }
+      ]
+    }
+  ]
+}

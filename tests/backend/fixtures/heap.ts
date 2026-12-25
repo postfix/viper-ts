@@ -67,6 +67,10 @@ export const TRUE_CASES: HeapCase[] = [
     effects: ['w a.value'], ensures: ['result === 5n', 'a.value === (p ? old(a.value) : 5n)'] },
   { id: 'true-heap-tagged-types', source: fn(TAGGED, 'a: Metres, b: Feet', 'a.value = 1n; return b.value;'),
     effects: ['w a.value', 'r b.value'], requires: ['a !== b'], ensures: ['result === old(b.value)'] },
+  { id: 'true-update-alias', source: fn(CELL, AB, 'a.value++; b.value += 2n; return a.value;'),
+    effects: ['w a.value', 'w b.value'],
+    ensures: ['a === b ? result === old(a.value) + 3n : result === old(a.value) + 1n',
+      'a === b || b.value === old(b.value) + 2n'] },
 ];
 
 const falseCase = (id: string, source: string, effects: string[], ensures: string[], requires: string[] = []): HeapCase =>

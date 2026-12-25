@@ -120,13 +120,13 @@ const lowered = (async () => {
 })();
 
 test('every true case with one to three record parameters is here', () => {
-  assert.equal(CASES.length, 17);
+  assert.equal(CASES.length, 18);
 });
 
 test('Silicon proves what Node computes, in every alias case', LIMIT, async () => {
   const programs = (await lowered).flatMap(({ right }) => right);
-  // 17 cases, each alias case that their preconditions allow, two sets of values and both values of `p`.
-  assert.equal(programs.length, 68);
+  // 18 cases, each alias case that their preconditions allow, two sets of values and both values of `p`.
+  assert.equal(programs.length, 72);
   for (const [i, group] of compatible(programs).entries()) {
     const { text, obligations } = together(group);
     const got = await run(folder, `right${i}`, text);
