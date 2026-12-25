@@ -500,6 +500,8 @@ An update that writes a field is counted already, by its `write_effect`. `textPr
 | Two entries for one loop | `INVALID_CONTRACT` | None. The message names both entries. |
 | A clause breaks a rule of "Invariant clauses" | `INVALID_CONTRACT` | The clause |
 
+These messages and spans reach the user twice: in the receipt, and in the printed output of `verify`, where each target that has diagnostics has them in `diagnostics`, as the receipt cuts and limits them.
+
 No message is a list: the run limits cut the middle of a message over 500 UTF-16 units, and keep 101 diagnostics or 40 KiB for one target. With more loops than that, the first ones are reported and the last diagnostic says how many are left out.
 
 `MISSING_INVARIANT` is reported after the checks of syntax and types, and before the effects and clauses, for all loops of the target at once. A target without loops needs an empty list.

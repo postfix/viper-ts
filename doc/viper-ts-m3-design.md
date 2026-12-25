@@ -615,7 +615,7 @@ Every part of the bundle and of the output of `verify`, with who decides how lon
 | `diagnostics` of the run | The compiler, paths of the project | | 303 entries, 1 MiB | `verify.test.ts`: the diagnostics of one target have a limit |
 | `inputs.dependencyDigests`, `artifacts` | The number and names of the source files | 8 files | 100,000 files, paths of 4,096 bytes; `receipt.json` 185 MiB | `bundle.test.ts`: paths |
 | `inputs`, `options`, `toolchain`, `confinement`, the run's `absent` | Host and lock file | | Some KiB | `receipt.test.ts` |
-| Output on standard output | Contract file, and the diagnostics of the run | | 100 targets and the run's diagnostics | `verify.test.ts`: a very long name |
+| Output on standard output | Contract file, and the diagnostics of the run and of each target | | 100 targets, each with its diagnostics as in the receipt, and the run's diagnostics | `verify.test.ts`: a very long name |
 | `contracts.json`, `witnesses.json` | The user | | 1 MiB each | `verify.test.ts`: a contract file that breaks its size |
 | `source/`, `links.json` | The project | | 64 MiB of source; `links.json` 64 MiB | `snapshot.test.ts`, `bundle.test.ts` |
 | `toolchain.json` | Lock file | | Some KiB | `verify.test.ts` |

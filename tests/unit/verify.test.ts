@@ -414,6 +414,33 @@ export function fall(x: bigint): bigint { if (true) { return x; } }
   assert.deepEqual(clause!.diagnostics.map(({ span }) => span!.file), ["contracts.json", "contracts.json"]);
 });
 
+// The printed result alone tells where each target was rejected: what receipt.json has, and no key without any.
+test("each printed target has the diagnostics of the receipt, and no list when it has none", LIMIT, async (t) => {
+  const source = `${ABS}export function loop(x: bigint): bigint { while (x > 0n) { x = x - 1n; } return x; }
+export function caller(x: bigint): bigint { return loop(x); }
+export function other(x: bigint): bigint { do { x = x - 1n; } while (x > 0n); return x; }
+`;
+  const symbols = ["abs", "loop", "caller", "other"];
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: symbols.map((symbol) => ({ symbol, ensures: [] })) });
+  const { output, receipt } = await run(s.options);
+  assert.deepEqual(output.targets.map((one) => String(one.reasonCode)), ["null", "MISSING_INVARIANT", "INVALID_CALLEE", "UNSUPPORTED_SYNTAX"]);
+  const [proved, ...rejected] = output.targets;
+  assert.ok(!("diagnostics" in proved!), JSON.stringify(proved));
+  assert.deepEqual(rejected.map((one) => one.diagnostics), receipt!.targets.slice(1).map((one) => one.diagnostics));
+  const [{ message, span }] = rejected[0]!.diagnostics as [Diagnostic];
+  assert.match(message, /the loop has no invariant.*"startByte": \d+, "endByte": \d+/);
+  assert.equal(source.slice(span!.startUtf16, span!.endUtf16), "while (x > 0n) { x = x - 1n; }");
+});
+
+test("a type error is printed with its position, among the diagnostics of the run", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/abs.ts": "export function abs(x: bigint): bigint {\n  return true;\n}\n" } });
+  const { output, receipt } = await run(s.options);
+  assert.equal(output.reasonCode, "TYPE_ERROR");
+  assert.deepEqual(output.diagnostics, receipt!.diagnostics);
+  assert.equal(output.diagnostics[0]!.span!.file, "src/abs.ts");
+  assert.deepEqual(output.targets.map((one) => one.diagnostics), receipt!.targets.map((one) => one.diagnostics.length ? one.diagnostics : undefined));
+});
+
 test("witness values are judged for each target, after its clauses", LIMIT, async (t) => {
   const s = setup(t, { files: TWO, targets: two });
   const witnesses = s.write("witnesses.json", JSON.stringify({
@@ -1355,6 +1382,7 @@ test("a message with a very long name of the project is cut, and the receipt is 
   const messages = receipt.targets[0]!.diagnostics.map((one) => one.message);
   assert.ok(messages.length > 0 && messages.every((message) => message.length <= 500), `${messages.map((m) => m.length)}`);
   assert.match(messages.join(), /characters left out/);
+  assert.deepEqual(output.targets[0]!.diagnostics, receipt.targets[0]!.diagnostics);
 });
 
 test("the diagnostics of one target have a limit, and the last one says how many are left out", () => {
