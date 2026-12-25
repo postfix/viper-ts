@@ -169,6 +169,10 @@ export function evaluate(expression: Expression, environment: Environment, work:
       return sized(typeof expression.value === "bigint" ? bounded(expression.value) : expression.value);
     case "wrap":
       return value(expression.operand);
+    case "length": {
+      const found = value(expression.operand);
+      return found === undefined ? undefined : (found as string).length;
+    }
     case "narrow": {
       const found = value(expression.operand);
       // The program proves that there is a value here; without one nothing is said.

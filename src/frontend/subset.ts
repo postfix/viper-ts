@@ -327,6 +327,27 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     context.checks.count += 1;
     context.used.add('narrow', node);
   };
+  // `a.f`, or `.length` of a string, which may be any expression.
+  function propertyOf(access: PropertyAccessExpression): ExpressionType | undefined {
+    const { expression, name } = access;
+    if (name.kind === SyntaxKind.Identifier && (name as Identifier).text === 'length') {
+      only(context, access, [expression, name]);
+      const object = checkExpression(context, expression, depth + 1);
+      if (!object) return undefined;
+      const kind = kindOf(object);
+      if (kind !== 'record') {
+        const base = kind !== 'nullish' && isTagged(kind) ? baseOf(kind) : kind;
+        if (base !== 'string') {
+          context.reject(name, `a ${kind} has no fields`);
+          return undefined;
+        }
+        if (base !== kind) narrow();
+        context.used.add('length-string', access);
+        return 'number';
+      }
+    }
+    return accessOfName(context, access) ? context.property(access) : undefined;
+  }
   // `===`, `!==` and `? :` on a tagged value, `null` or `undefined`; null for every other operation.
   const taggedOperation = (
     syntax: string | null, operands: Node[], kinds: (ScalarType | 'record')[], checkedInside: boolean,
@@ -400,8 +421,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
         context.reject(node, `more than ${MAX_DEPTH} nested levels`);
         return undefined;
       }
-      return accessOfName(context, node as PropertyAccessExpression)
-        ? context.property(node as PropertyAccessExpression) : undefined;
+      return propertyOf(node as PropertyAccessExpression);
     case SyntaxKind.PrefixUnaryExpression: {
       const { operator, operand } = node as PrefixUnaryExpression;
       only(context, node, [operand]);
@@ -450,10 +470,6 @@ function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): Valu
   const object = resolve(walk, objectName(node), scope)?.type;
   if (!object) return undefined;
   const { text } = node.name as Identifier;
-  if (object === 'string' && text === 'length') {
-    walk.reject(node.name, 'the length of a string is not supported');
-    return undefined;
-  }
   if (typeof object === 'string') {
     walk.rejectType(node.name, `a ${object} has no fields`);
     return undefined;

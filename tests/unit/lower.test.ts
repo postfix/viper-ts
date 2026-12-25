@@ -18,6 +18,7 @@ function expression(e: Expression): string {
     case 'unary': return `(${e.operator} ${expression(e.operand)}):${e.type}`;
     case 'wrap': return `wrap(${expression(e.operand)}):${e.type}`;
     case 'narrow': return `narrow(${expression(e.operand)}):${e.type}`;
+    case 'length': return `length(${expression(e.operand)})`;
     case 'binary': return `(${e.operator} ${expression(e.left)} ${expression(e.right)}):${e.type}`;
     case 'conditional':
       return `(? ${expression(e.condition)} ${expression(e.whenTrue)} ${expression(e.whenFalse)}):${e.type}`;

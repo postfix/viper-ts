@@ -494,6 +494,7 @@ function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Need
     case "variable": return [];
     case "unary":
     case "wrap":
+    case "length":
     case "narrow": return all(e.operand);
     case "binary": return all(e.left, e.right);
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
@@ -545,7 +546,8 @@ function dividing(e: Expression, clauseId?: string): Division[] {
     case "variable":
     case "field": return [];
     case "unary":
-    case "wrap": return all(e.operand);
+    case "wrap":
+    case "length": return all(e.operand);
     case "narrow": {
       const found = { kind: "narrowing" as const, ...(clauseId !== undefined && { clauseId }), sourceSpan: e.span };
       return [...all(e.operand), found];

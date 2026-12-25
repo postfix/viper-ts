@@ -482,6 +482,23 @@ Only the proof time is a setting.
 
 The limit of work counts operations, not seconds, so it ends at the same place on every computer. Only very large contracts, or clauses that compute with numbers of many thousand digits, reach it. When the search for an input stops there, the target is `INCONCLUSIVE` / `PRECONDITION_INHABITATION_UNKNOWN`; make the preconditions smaller, or give an input in the witness file. A witness that needs more work than the limit is not used, and a message names it. A replay that cannot check all its inputs or results, and finds no violation, is `failed`. A result that is too much work for its postconditions is no violation of them; an access that the effects do not allow still is one. A bundle made before these limits existed can give `mismatch` in `reproduce` when its witness needs more work.
 
+### The length of a string
+
+This holds when `scalar.string` is open; it is closed in this version.
+
+`.length` is a `number`. The solver keeps the length as an integer, and Viper-TS converts it to a `number` where the number is needed. `===`, `!==`, `<`, `<=`, `>` and `>=` between two lengths, or between a length and a whole number written as a constant (`s.length > 0`, `a.length === b.length`), need no conversion and are proved fast.
+
+Everything else converts: arithmetic on a length, a length that you store, pass or return, and a comparison with a number variable or a fraction. Such a claim can end with `TIMEOUT` although it is true, because Z3 has to decide it bit by bit, through the conversion of a 64-bit integer to binary64. Measured with 40 seconds:
+
+| Claim about `return s.length` or `return s.length + 1` | Result |
+|---|---|
+| `result >= 0`, `result > 0` for `s.length + 1`, `result === s.length` for a stored length | proved in about 4 s |
+| `s === "" \|\| result > 0` | proved in about 14 s |
+| `result > s.length` for `s.length + 1` | not proved |
+| `result <= 9007199254740991` | not proved |
+
+So write a bound or an order of lengths with `.length` itself in the clause (`s.length <= 9007199254740991`), not with the converted result.
+
 ## Before you share a bundle
 
 **A bundle contains your source code.** Look through it before you send it to anyone. It reveals:

@@ -180,7 +180,8 @@ Hex keeps every code unit: no escape, no UTF-8 encoding, no normalization, no ch
 
 ## `.length` and concatenation (steps 7 and 8)
 
-- `.length` is the binary64 value of the integer length. Inputs require `js_str_len(s) <= 2^53 - 1`. The conversion is a new function of `number.vpr`, `js_num_u(b: JSBits64): JSNumber interpretation "(_ to_fp_unsigned 11 53) RNE"`, used as `js_num_u(js_bits64(js_str_len(s)))`. Needs `scalar.number`.
+- `.length` is the binary64 value of the integer length, of any string expression. The typed form has a node `length`; a record field named `length` stays a field. The conversion is `js_num_u(b: JSBits64): JSNumber interpretation "(_ to_fp_unsigned 11 53) RNE"`, used as `js_num_u(js_bits64(js_str_len(s)))`. It stands in its own file, `semantics/length.vpr`, so that no number rule changes. Needs `scalar.number`.
+- No string has more than 2^53 - 1 code units (ECMA-262). A program of a function that reads `.length` states `js_str_len(x) <= 9007199254740991` for each string input, and the receipt says so. The header that stands for a callee does not state it, so no caller has to prove it.
 - `a + b` on two strings is `js_str_cat(a, b)`. JavaScript throws `RangeError` over its engine's maximum length; that is a resource failure (§1.1) and is recorded as an assumption.
 
 **What stops the solver.** One claim in each probe, Silicon with the options of a run:

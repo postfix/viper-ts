@@ -213,6 +213,14 @@ function expression(node: Node, names: Names): Expression {
       return { kind: 'variable', type: variable.type, variable, span };
     }
     case SyntaxKind.PropertyAccessExpression: {
+      const property = node as PropertyAccessExpression;
+      if (identifier(property.name).text === 'length') {
+        // A record with a field of this name is read as any field is.
+        const value = unwrapped(property.expression);
+        const found = value.kind === SyntaxKind.Identifier && (value as Identifier).text !== 'undefined'
+          && names.variable(value as Identifier).type === 'record' ? undefined : operand(value);
+        if (found) return { kind: 'length', type: 'number', operand: based(found), span };
+      }
       const { object, field } = access(node as PropertyAccessExpression, names);
       return { kind: 'field', object, field: field.name, type: field.type, state: names.state, span };
     }

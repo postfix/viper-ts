@@ -42,7 +42,6 @@ const fn = (body: string, result = 'boolean') => `export function f(x: string, y
 const REFUSED: Record<string, [string, string, string]> = {
   'addition': [fn('return x + y;', 'string'), 'UNSUPPORTED_TYPE', 'add does not accept string and string'],
   'order': [fn('return x < y;'), 'UNSUPPORTED_TYPE', 'less does not accept string and string'],
-  'the length': [fn('return x.length === y.length;'), 'UNSUPPORTED_SYNTAX', 'the length of a string is not supported'],
   'another property': [fn('const v = x.constructor; return x === y;'), 'UNSUPPORTED_TYPE', 'a string has no fields'],
   'a method': [fn('return x.charAt(0) === y;'), 'UNSUPPORTED_SYNTAX', 'only a call name(...) of a function is supported'],
   'a template': [fn('return x === `a`;'), 'UNSUPPORTED_SYNTAX', 'FirstTemplateToken is not supported'],

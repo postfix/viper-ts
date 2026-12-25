@@ -10,6 +10,7 @@ import { MAX_FILE_BYTES } from '../evidence/bundle.ts';
 import type { ViperPosition } from '../evidence/receipt.ts';
 import type { ModelParameter } from '../evidence/model.ts';
 import type { Effect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
+import { comparesLengths, integralConstant } from '../lower/lengths.ts';
 import { loopLines, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
@@ -43,6 +44,9 @@ const semantics = readFileSync(new URL('../../semantics/bigint.vpr', import.meta
 const PRELUDE = readFileSync(new URL('../../semantics/number.vpr', import.meta.url), 'utf8');
 // Those of string, in the same way.
 const STRING_PRELUDE = readFileSync(new URL('../../semantics/string.vpr', import.meta.url), 'utf8');
+const LENGTH_PRELUDE = readFileSync(new URL('../../semantics/length.vpr', import.meta.url), 'utf8');
+// ECMA-262, "The String Type": no string is longer.
+const MAX_STRING_LENGTH = 2n ** 53n - 1n;
 const NARROWING = readFileSync(new URL('../../semantics/tagged.vpr', import.meta.url), 'utf8');
 const HELPERS = new Map([...`${semantics}${NARROWING}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
 
@@ -125,7 +129,8 @@ function operandsOf(e: Operation, field: string): (Expression | string)[] {
     case 'literal': return [e.value === null || e.value === undefined ? tagOf(e.value)
       : typeof e.value === 'number' ? numberLiteral(numberBits(e.value))
       : typeof e.value === 'string' ? stringLiteral(e.value) : String(e.value)];
-    case 'unary': return [e.operand];
+    case 'unary':
+    case 'length': return [e.operand];
     case 'binary': return [e.left, e.right];
     case 'conditional': return [e.condition, e.whenTrue, e.whenFalse];
     case 'field': return [{ kind: 'variable', type: 'record', variable: e.object, span: e.span }, field];
@@ -191,6 +196,7 @@ function withArguments(e: Expression, args: Expression[]): Expression {
     case 'variable': return argument(e.variable);
     case 'unary':
     case 'wrap':
+    case 'length':
     case 'narrow': return { ...e, operand: put(e.operand) };
     case 'binary': return { ...e, left: put(e.left), right: put(e.right) };
     case 'conditional':
@@ -223,6 +229,7 @@ class Writer {
   // Set while writing, never found by reading the text: a name can hold any of the prelude's words.
   usesNumber = false;
   usesString = false;
+  usesLength = false;
   /** The function whose text is written: the target, or the callee whose header is written. */
   fn: FunctionIr;
   private readonly fields: string;
@@ -351,6 +358,27 @@ class Writer {
     } else throw new TypeError(`${e.kind} is no tagged value`);
   }
 
+  // A comparison of lengths on the integers, without the conversion to numbers.
+  private lengthComparison({ operator, left, right }: Equality, clauseId?: string): number {
+    this.write('(');
+    const start = this.text.length;
+    for (const [i, side] of [left, right].entries()) {
+      if (i === 1) this.write(` ${operator === '===' ? '==' : operator === '!==' ? '!=' : operator} `);
+      if (side.kind === 'length') {
+        this.write('js_str_len(');
+        this.expression(side.operand, clauseId);
+        this.write(')');
+      } else {
+        const found = integralConstant(side)!;
+        this.write(found < 0n ? `(${found})` : String(found));
+      }
+    }
+    this.write(')');
+    // A negative constant on the left has brackets of its own, which such an operator leaves out.
+    const negative = (integralConstant(left) ?? 0n) < 0n;
+    return negative && STARTS_AT_LEFT_OPERAND.has(operator) ? start + 1 : start;
+  }
+
   // A tagged value used as its base type, with an obligation as a division has one.
   private narrow(e: Extract<Expression, { kind: 'narrow' }>, clauseId?: string): number {
     const helper = `js_narrow_${{ Int: 'int', Bool: 'bool', JSNumber: 'number', JSString: 'string' }[this.type(e.type) as 'Int']}`;
@@ -427,6 +455,8 @@ class Writer {
     if (e.kind === 'call') throw new TypeError('a call is not the whole value of a temporary');
     if (e.kind === 'wrap') throw new TypeError('a tagged value stands only in an equality or a statement');
     if (e.kind === 'narrow') return this.narrow(e, clauseId);
+    if (comparesLengths(e)) return this.lengthComparison(e as Equality, clauseId);
+    this.usesLength ||= e.kind === 'length';
     if (isTaggedEquality(e)) return this.equality(e as Equality, clauseId);
     if (e.kind === 'field') {
       // In the body a field is read only by its own assignment, behind its check.
@@ -644,7 +674,7 @@ class Writer {
   // bracket of `e`'s form. The form tells whether there is one: reading the text back would copy it.
   mark(found: Omit<Site, 'silverSpan'>, start: number, e: Expression): void {
     const form = e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
-      : isTaggedEquality(e) ? '()' : ruleOf(e).viper!;
+      : isTaggedEquality(e) || comparesLengths(e) ? '()' : ruleOf(e).viper!;
     const inner = form.startsWith('(') && form.endsWith(')') ? 1 : 0;
     this.record({ ...found, start, end: this.text.length - inner });
   }
@@ -722,7 +752,9 @@ class Writer {
   // The prelude, the helpers and the fields in front of the method, the helpers in the order of their file.
   program(method: string): Program & { offset: number } {
     const used = [...HELPERS].filter(([name]) => this.helpers.has(name));
-    const prefix = (this.usesNumber ? `${PRELUDE}\n` : '') + (this.usesString ? `${STRING_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
+    // The conversion takes a string's length as a number, so it needs both.
+    const prefix = (this.usesNumber || this.usesLength ? `${PRELUDE}\n` : '')
+      + (this.usesString || this.usesLength ? `${STRING_PRELUDE}\n` : '') + (this.usesLength ? `${LENGTH_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
     const members = [...used.map(([name]) => name), method];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
     // Domain functions are not members: Silicon does not report them as checked.
@@ -754,7 +786,9 @@ const header = (out: Writer, name: string) =>
   `method ${name}(${out.fn.parameters.flatMap((p) => out.declarations(p)).join(', ')})`;
 
 // What the method assumes: the records, one permission for each location, then the user's preconditions.
-function requires(out: Writer): void {
+// `bounded` says that the method is proved: it then states how long each string input can be. A header that
+// stands for a callee does not, so that no caller has to prove what the language already says.
+function requires(out: Writer, bounded: boolean): void {
   for (const parameter of layout(out.fn).records) out.write(`\n  requires ${viperName(parameter)} != null`);
   for (const { text } of permissions(out)) out.write(`\n  requires ${text}`);
   for (const parameter of out.fn.parameters) {
@@ -764,9 +798,31 @@ function requires(out: Writer): void {
     const { literals } = out.fn.fields[fieldIndex(out.fn, effect.field)]!;
     if (literals) out.write(`\n  requires ${out.domain(out.cell(effect), literals)}`);
   }
+  if (bounded && measures(out.fn)) lengthBounds(out);
   for (const clause of out.fn.requires) {
     out.write('\n  requires ');
     out.expression(clause.expression, clause.id);
+  }
+}
+
+// Whether the function reads `.length` anywhere.
+function measures({ requires, ensures, body }: FunctionIr): boolean {
+  const found = (node: unknown): boolean => typeof node === 'object' && node !== null
+    && ((node as { kind?: unknown }).kind === 'length' || Object.values(node).some(found));
+  return [requires, ensures, body].some(found);
+}
+
+// The payload of a tagged string without a value is arbitrary and never read, so its bound needs no tag.
+function lengthBounds(out: Writer): void {
+  const strings = [
+    ...out.fn.parameters.filter(({ type }) => type !== 'record' && type !== 'nullish' && baseOf(type as ScalarType) === 'string')
+      .map(viperName),
+    ...layout(out.fn).effects.filter((effect) => out.fn.fields[fieldIndex(out.fn, effect.field)]!.type === 'string')
+      .map((effect) => out.cell(effect)),
+  ];
+  for (const value of strings) {
+    out.usesString = true;
+    out.write(`\n  requires js_str_len(${value}) <= ${MAX_STRING_LENGTH}`);
   }
 }
 
@@ -793,11 +849,11 @@ function returned(out: Writer): void {
 }
 
 // The header of a method and its contract: of the target, and of each callee in the program of its caller.
-function signature(out: Writer, name: string): void {
+function signature(out: Writer, name: string, bounded = false): void {
   const { returnType, returnLiterals, returnNullable } = out.fn;
   const result: Variable = { kind: 'result', index: -1, name: 'result', type: returnType };
   out.write(`${header(out, name)} returns (${out.declarations(result).join(', ')})`);
-  requires(out);
+  requires(out, bounded);
   returned(out);
   // The domains that the caller relies on: of the result, and of each field that can be written.
   // The type in the source states them, so the obligation is of the source.
@@ -830,7 +886,7 @@ export function emitProgram(
 ): Program & { obligations: Listed[] } {
   const out = new Writer(fn, maxBytes);
   out.callees();
-  signature(out, `m_${plain(fn.name)}`);
+  signature(out, `m_${plain(fn.name)}`, true);
   out.write('\n{\n');
   const { temporaries, body } = inTemporaries(fn.body);
   const entry = out.entryValues('  ');
@@ -852,7 +908,7 @@ export function emitProgram(
 export function emitPrecondition(fn: FunctionIr): Program {
   const out = new Writer(fn, MAX_PROGRAM_LENGTH);
   out.write(header(out, `m_${plain(fn.name)}`));
-  requires(out);
+  requires(out, true);
   const entry = out.entryValues('  ');
   out.write(`\n{\n${entry.declarations}${entry.assignments}  assert false\n}\n`);
   const { text, members } = out.program(`m_${plain(fn.name)}`);

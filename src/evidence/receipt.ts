@@ -221,7 +221,7 @@ export const ASSUMPTIONS: readonly Assumption[] = [
 ].map(([id, text]) => ({ id: id!, text: text!, source: "viper-ts", origin: "verifier" }));
 
 // Added to trusted-tools for a target with a string.
-const TRUSTED_STRINGS = "The same holds for the meaning of semantics/string.vpr and Z3's sequence theory";
+const TRUSTED_STRINGS = "The same holds for the meaning of semantics/string.vpr and Z3's sequence theory. No string has more than 2^53 - 1 code units (ECMA-262), which a proof of a target with .length assumes of its inputs";
 
 // The texts of a target with a record parameter (M3 design "Assumptions"). A target without one keeps all
 // its texts, because a stored receipt is compared with the texts of the running version.

@@ -11,6 +11,10 @@ import { hostTools } from '../helpers/tools.ts';
 const semantics = readFileSync(new URL('../../../semantics/bigint.vpr', import.meta.url), 'utf8');
 const prelude = readFileSync(new URL('../../../semantics/number.vpr', import.meta.url), 'utf8');
 const strings = readFileSync(new URL('../../../semantics/string.vpr', import.meta.url), 'utf8');
+const lengths = readFileSync(new URL('../../../semantics/length.vpr', import.meta.url), 'utf8');
+// The narrowing functions, each of which a program has only if it uses it.
+const narrowing = [...readFileSync(new URL('../../../semantics/tagged.vpr', import.meta.url), 'utf8')
+  .matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]] as const);
 
 export interface Together {
   /** The preludes when a method has a number or a string, the division helpers, the fields, then every method. */
@@ -28,8 +32,9 @@ const fieldsOf = (text: string) => [...text.matchAll(/^field (\w+): \w+$/gm)].ma
  */
 export function together(programs: FunctionIr[], edit = (method: string, _fn: FunctionIr) => method): Together {
   const emitted = programs.map((fn) => emitProgram(fn));
-  const front = [prelude, strings].filter((one) => emitted.some((program) => program.text.includes(one)));
-  let text = `${front.map((one) => `${one}\n`).join('')}${semantics}\n`;
+  const front = [prelude, strings, lengths].filter((one) => emitted.some((program) => program.text.includes(one)));
+  const used = narrowing.filter(([name]) => emitted.some((program) => program.text.includes(`${name}(`)));
+  let text = `${front.map((one) => `${one}\n`).join('')}${semantics}\n${used.map(([, body]) => `${body}\n`).join('')}`;
   const fields = new Map<string, string>();
   for (const [name, line] of emitted.flatMap((program) => fieldsOf(program.text))) {
     if (fields.has(name) && fields.get(name) !== line) throw new Error(`two types for the field ${name}`);
