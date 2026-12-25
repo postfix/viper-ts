@@ -43,7 +43,15 @@ At commit 086c693 an agent that wrote neither the code nor the guide followed `d
 
 CI now also runs the example of `doc/support.md` from the package of `npm pack`, without network, with Podman and with Docker (`.github/offline-example.sh`). `tests/unit/docs.test.ts` holds the other places that show the same text to it.
 
-The corrected guide was not followed again from the start: only this CI step and single commands ran after the corrections. Without a network, Docker ran only in CI.
+**Second walk,** at commit 6573bc4: the same agent ran every block of the corrected guide and the commands of `README.md` and `doc/support.md` as written, without `java`, `node` or `npm` on `PATH` before. The 12 corrections hold. One new error: `npm install` in a folder without a `package.json` installs into a parent folder that has one, and changes it. The commands now have `--prefix .`. `check-env` stood before the configuration existed, and now comes after it. Without a network, Docker ran only in CI.
+
+## Review of the last changes
+
+Another reviewer read the changes from c7ad951 to ac10bb2: the frame line of a local or copy, the printed diagnostics, the report and the offline script. The reasoning for the frame line is right, and nothing blocks. Three small findings, fixed after M4 because each changes tested content:
+
+- When `verify` ends without a receipt, its own messages print the full path of the home folder instead of `~`.
+- `offline-example.sh` without an engine name checks nothing and succeeds. CI always names both.
+- The script does not work with a space in `PATH` or `HOME`.
 
 ## Security review
 
