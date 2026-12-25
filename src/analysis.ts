@@ -865,6 +865,7 @@ async function proveTarget(
     // From the lowered body itself, before the temporaries and the program that makes the obligations.
     needed: neededOf(ir),
     ...(map && { added: addedOf(ir, program.members.length) }),
+    ...(options.receiptVersion && { receiptVersion: options.receiptVersion }),
     calls: calls.map(({ span }) => span),
     loops: check.loops,
     lowered: loweredLoops(ir.body),
@@ -902,7 +903,7 @@ async function proveTarget(
   }
 
   const main = await prove("program.vpr", "runner-result.json", "log.txt", { ...program, text: written.program });
-  const proof = readMainProof(main, obligations);
+  const proof = readMainProof(main, obligations, options.receiptVersion);
   let replay: Replay = { status: "not_needed" };
   let confinementFailure: string | undefined;
   if (proof.replayDue) {

@@ -45,7 +45,7 @@
         "type": "object",
         "properties": {
           "reasonCode": {
-            "enum": [null, "UNSUPPORTED_COMPILER_OPTIONS", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_TYPE", "MISSING_RETURN", "INVALID_CONTRACT", "INVALID_WITNESS_FILE", "TARGET_NOT_FOUND", "VACUOUS_CONTRACT", "PATH_NOT_ALLOWED", "RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "EFFECT_VIOLATED", "CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "TIMEOUT", "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN", "RUNNER_FAILED", "RESULT_INCONSISTENT", "CONFINEMENT_FAILED", "MISSING_INVARIANT", "UNSUPPORTED_CALL", "INVALID_CALLEE", "CALLEE_FAILED", "CALLEE_NOT_PROVED", "CALLEE_INCONCLUSIVE", "INVARIANT_FALSE", "CALL_PRECONDITION_FALSE"]
+            "enum": [null, "UNSUPPORTED_COMPILER_OPTIONS", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_TYPE", "MISSING_RETURN", "INVALID_CONTRACT", "INVALID_WITNESS_FILE", "TARGET_NOT_FOUND", "VACUOUS_CONTRACT", "PATH_NOT_ALLOWED", "RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "EFFECT_VIOLATED", "CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "TIMEOUT", "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN", "SOLVER_UNKNOWN", "RUNNER_FAILED", "RESULT_INCONSISTENT", "CONFINEMENT_FAILED", "MISSING_INVARIANT", "UNSUPPORTED_CALL", "INVALID_CALLEE", "CALLEE_FAILED", "CALLEE_NOT_PROVED", "CALLEE_INCONCLUSIVE", "INVARIANT_FALSE", "CALL_PRECONDITION_FALSE"]
           },
           "targets": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/targetEnded" } }
         }
@@ -77,7 +77,7 @@
         { "type": "object", "properties": { "status": { "const": "PROVED" }, "reasonCode": { "const": null } } },
         { "type": "object", "properties": { "status": { "const": "VIOLATION" }, "reasonCode": { "enum": ["RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "EFFECT_VIOLATED"] } } },
         { "type": "object", "properties": { "status": { "const": "NOT_PROVED" }, "reasonCode": { "enum": ["CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "CALLEE_NOT_PROVED", "INVARIANT_FALSE", "CALL_PRECONDITION_FALSE"] } } },
-        { "type": "object", "properties": { "status": { "const": "INCONCLUSIVE" }, "reasonCode": { "enum": ["TIMEOUT", "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN", "CALLEE_INCONCLUSIVE"] } } },
+        { "type": "object", "properties": { "status": { "const": "INCONCLUSIVE" }, "reasonCode": { "enum": ["TIMEOUT", "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN", "CALLEE_INCONCLUSIVE", "SOLVER_UNKNOWN"] } } },
         { "type": "object", "properties": { "status": { "const": "UNSUPPORTED" }, "reasonCode": { "enum": ["UNSUPPORTED_PLATFORM", "UNSUPPORTED_COMPILER_VERSION", "UNSUPPORTED_COMPILER_OPTIONS", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_TYPE", "MISSING_RETURN", "UNSUPPORTED_CALL"] } } },
         { "type": "object", "properties": { "status": { "const": "INPUT_ERROR" }, "reasonCode": { "enum": ["INVALID_ARGUMENTS", "INVALID_PROJECT", "INVALID_CONTRACT", "INVALID_WITNESS_FILE", "TARGET_NOT_FOUND", "TYPE_ERROR", "VACUOUS_CONTRACT", "PATH_NOT_ALLOWED", "SOURCE_CHANGED", "INPUT_TOO_LARGE", "OUTPUT_EXISTS", "MISSING_INVARIANT", "INVALID_CALLEE"] } } },
         { "type": "object", "properties": { "status": { "const": "TOOL_ERROR" }, "reasonCode": { "enum": ["INVALID_HOST_CONFIG", "INVALID_LOCK_FILE", "TOOL_MISSING", "TOOL_HASH_MISMATCH", "COMPILER_FAILED", "INTERNAL_ERROR", "RUNNER_FAILED", "RESULT_INCONSISTENT", "EVIDENCE_WRITE_FAILED", "CONFINEMENT_FAILED", "CALLEE_FAILED"] } } }
@@ -416,6 +416,7 @@
         "silverSpan": { "$ref": "#/definitions/viperPosition" },
         "state": { "enum": ["PROVED", "REJECTED", "UNKNOWN", "NOT_RUN", "UNSUPPORTED"] },
         "diagnostic": { "type": "string", "minLength": 1 },
+        "gaveUp": { "const": true },
         "origin": { "enum": ["source", "contract"] },
         "sourceSha256": { "$ref": "#/definitions/sha256" },
         "nodeId": { "type": "string", "pattern": "^program\\.vpr:[0-9a-z]+$" },
@@ -448,6 +449,10 @@
           "if": { "type": "object", "properties": { "state": { "enum": ["PROVED", "NOT_RUN"] } } },
           "then": { "type": "object", "not": { "type": "object", "required": ["diagnostic"] } },
           "else": { "type": "object", "required": ["diagnostic"] }
+        },
+        {
+          "if": { "type": "object", "required": ["gaveUp"] },
+          "then": { "type": "object", "properties": { "state": { "const": "UNKNOWN" } } }
         }
       ]
     },
@@ -779,6 +784,16 @@
                 "type": "array",
                 "contains": { "type": "object", "properties": { "state": { "const": "REJECTED" }, "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer"] } } }
               }
+            }
+          }
+        },
+        {
+          "if": { "type": "object", "properties": { "reasonCode": { "const": "SOLVER_UNKNOWN" } } },
+          "then": {
+            "type": "object",
+            "properties": {
+              "backend": { "type": "object", "properties": { "decision": { "const": "verification_failure" } } },
+              "obligations": { "type": "array", "contains": { "type": "object", "properties": { "state": { "const": "UNKNOWN" } } } }
             }
           }
         },

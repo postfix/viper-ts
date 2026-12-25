@@ -240,13 +240,14 @@ Each target gets its own status. Checks that fail before a proof starts give `UN
 | 2a | A replay was due, and the configured container program could not run it confined (see "Replay container") | `TOOL_ERROR` |
 | 3 | Replay found an input that satisfies the preconditions and breaks the contract, divides by zero or uses a field that `effects` does not allow | `VIOLATION` |
 | 4 | An obligation was rejected | `NOT_PROVED` |
+| 4a | No obligation was rejected, and one is `UNKNOWN` because Z3 gave up (see below) | `INCONCLUSIVE` |
 | 5 | The main proof ran out of time or memory | `INCONCLUSIVE` |
 | 6 | No input that satisfies the preconditions is known | `INCONCLUSIVE` |
 | 7 | Every obligation belongs to a checked method; there is one for each `ensures` clause, for each effect, for each field read and write and for each `bigint` division and remainder of the body and the clauses; the runner reported success, and every rule used is in `semantics/rules.json` | `PROVED` |
 | 8 | Anything else | `TOOL_ERROR` |
 
 *   Success is read from the runner's JSON result. An exit code or log text is not enough.
-*   Silicon gives the same message when an assertion is false and when Z3 gives up on it. In a trial, Silicon's `--reportReasonUnknown` option printed a reason for plainly false assertions too, so it does not separate the cases. Both give `NOT_PROVED`.
+*   Silicon gives the same message when an assertion is false and when Z3 gives up on it, and Z3 answers `unknown` in both cases, as the program has quantifiers. With `--reportReasonUnknown` the result has the reason of that answer. `(incomplete (theory arithmetic))` and `canceled` say that Z3 stopped looking: it has no method for the arithmetic, or it used up its resources. An obligation whose errors all have one of these two reasons is `UNKNOWN` and has `gaveUp: true`, a field that only version 3 has and only such an obligation; no rule reads its diagnostic; one error with another reason or without one makes it `REJECTED`. A target with a rejected obligation has the status of row 4; a target whose failed obligations are all `UNKNOWN` is `INCONCLUSIVE` / `SOLVER_UNKNOWN`, and a caller of it is `INCONCLUSIVE` / `CALLEE_INCONCLUSIVE`. Both reasons appear for false claims too, so this status says nothing about the claim. Every other reason, above all `(incomplete quantifiers)`, and an error without a reason give `NOT_PROVED`: plainly false claims get that reason, so a claim on which Z3 gives up with it cannot be told apart from them. The runner leaves the reason out for a missing permission, which Silicon can report without asking Z3. Replay runs for such an obligation as for a rejected one, so a failing input still gives `VIOLATION`, and a clause that the trace finds false still gives its `NOT_PROVED`. Receipt version 2 has no such judgement: the repeat of a version 2 bundle judges as before, and `validateReceipt` refuses `SOLVER_UNKNOWN` in version 2. A run sets no limit on a single query (`--assertTimeout`), so Z3 often does not give up at all on nonlinear arithmetic and runs into the time limit of the run, `INCONCLUSIVE` / `TIMEOUT`; `canceled` is listed for a limit that Z3 sets itself or that a later version of the options sets.
 *   If replay is unavailable, or fails in a working container, row 4 or 5 still applies, and the receipt records the replay problem.
 *   A clause that divides by zero for some input is a fault in the contract, not in the function. It never gives `VIOLATION`.
 *   When one obligation is rejected, the others are recorded as `UNKNOWN` unless Silicon rejected them too. In a trial, Silicon did not report every false clause.
@@ -813,12 +814,12 @@ The work folder holds only the harness, the compiled module, a `package.json` wi
 
 #### Obligations
 
-`obligations.json` has `schemaVersion` 2 and an `obligations` list, the same as in the receipt. Each entry has `id` (`<kind>:<n>`, counted from 0 for each kind in the order of `silverSpan` start positions, with the outer expression first when two start at the same place), `kind`, `clauseId` (for contract clauses), `sourceSpan`, `silverSpan`, `state`, `diagnostic`, `origin` (`contract` with a `clauseId`, otherwise `source`), `sourceSha256` (of the file that `sourceSpan` is in) and `absent`. The kinds are `postcondition`, `frame`, `permission_return`, `read_effect`, `write_effect`, `source_division` and `contract_division`. The M3 design describes the second to the fifth. The last one covers every `/` and `%` on `bigint` inside a `requires` or `ensures` clause. Dividing numbers gives no obligation. The list has the kinds in this order.
+`obligations.json` has `schemaVersion` 2 and an `obligations` list, the same as in the receipt. Each entry has `id` (`<kind>:<n>`, counted from 0 for each kind in the order of `silverSpan` start positions, with the outer expression first when two start at the same place), `kind`, `clauseId` (for contract clauses), `sourceSpan`, `silverSpan`, `state`, `diagnostic`, `origin` (`contract` with a `clauseId`, otherwise `source`), `sourceSha256` (of the file that `sourceSpan` is in) and `absent`. In version 3, an obligation that Z3 gave up on also has `gaveUp` ("How a status is chosen"). The kinds are `postcondition`, `frame`, `permission_return`, `read_effect`, `write_effect`, `source_division` and `contract_division`. The M3 design describes the second to the fifth. The last one covers every `/` and `%` on `bigint` inside a `requires` or `ensures` clause. Dividing numbers gives no obligation. The list has the kinds in this order.
 
 | What happened to the main proof | State of the obligations |
 |---|---|
 | Runner outcome `success` | All `PROVED` |
-| `verification_failure` | Each one that Silicon rejected is `REJECTED`, the others `UNKNOWN` |
+| `verification_failure` | Each one that Silicon rejected is `REJECTED`, the others `UNKNOWN`. One whose checks Z3 gave up on is `UNKNOWN` with `gaveUp` ("How a status is chosen") |
 | `timeout`, `out_of_memory`, `internal_error`, `input_error` or no valid result | All `UNKNOWN` |
 | Not run, for example after `VACUOUS_CONTRACT` | All `NOT_RUN`, and the receipt has no `backend` part. If the target was rejected before the Viper program was written, the list is empty. |
 
@@ -960,6 +961,7 @@ Each target has its own Viper program and Silicon run. A rejected target stops o
 | | `CALLEE_NOT_PROVED` | Target | A called function is a `VIOLATION` or `NOT_PROVED` |
 | | `OBLIGATION_REJECTED` | Target | Row 4, all other cases |
 | `INCONCLUSIVE` | `TIMEOUT`, `OUT_OF_MEMORY`, `PRECONDITION_INHABITATION_UNKNOWN` | Target | Row 5, by the limit that was reached; row 6, also when the precondition program ran out of time or memory |
+| | `SOLVER_UNKNOWN` | Target | Row 4a |
 | | `CALLEE_INCONCLUSIVE` | Target | A called function is `INCONCLUSIVE` |
 | `TOOL_ERROR` | `INVALID_HOST_CONFIG` | Run | The host configuration is missing or invalid, or names a tool inside the project (`verify` only) |
 | | `INVALID_LOCK_FILE` | Run | `toolchain.lock.json` is missing or invalid |
@@ -1019,6 +1021,15 @@ It uses the saved source, contracts, witnesses and options, and works in a tempo
 *   The recorded compiler and tools must match the lock file and the installed tools. This includes the Viper-TS version, `semanticsDigest`, the Silicon and Silver commits and the replay image. Otherwise there is a `toolchain` difference. A missing or invalid host configuration also gives one.
 *   The added export ("Replay eligibility") changes the receipt. A bundle that an older build wrote for a false claim about a target that its file does not export repeats as `undecided` with a `replay` difference only when that build had the same `semanticsDigest`; otherwise as `undecided` with a `toolchain` difference. An older build cannot read a bundle that has `addedExport`, because its schema refuses the field. No release exists, so no bundle of a released version is affected.
 *   The saved source has no `typescript` package, so `reproduce` calls `verify.ts` with a parameter that skips the project compiler check.
+
+**A target on which Z3 gave up in one of the two runs.** `SOLVER_UNKNOWN` needs no rule of its own: it is a finished proof, so what a proof says on either side is compared. A proof or a violation that changes is never hidden.
+
+| The other run | `result` | Differences |
+|---|---|---|
+| `PROVED` | `mismatch` | `obligations`, `status`, `reasonCode`, `receipt` |
+| `NOT_PROVED` | `mismatch` | `obligations`, `status`, `reasonCode`, `receipt` |
+| `VIOLATION` | `mismatch` | `status`, `reasonCode`, and what else differs. When replay ran to its end in only one of the two runs, the `replay` rule applies as for every target |
+| Out of time or memory | `undecided` when nothing that is compared without regard to time differs | `resource_limit` |
 
 **A recorded `TOOL_ERROR`.** A bundle with a `TOOL_ERROR` proves nothing about that target. It gives `match` only when the tool fails in the same way again. Otherwise it gives `mismatch`, or `undecided` beside a `resource_limit` difference alone, and neither means that the bundle is false.
 

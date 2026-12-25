@@ -72,6 +72,10 @@ function inside({ start, end }: RunnerError, span: ViperPosition): boolean {
     before(end.line, end.column, span.endLine, span.endColumn);
 }
 
+// The reasons with which Z3 says that it stopped looking: it has no method for the arithmetic, or it used up
+// its resources. It gives them for true and for false claims. "(incomplete quantifiers)" is not one of them,
+// as plainly false claims get it too.
+const GIVE_UPS = new Set(['(incomplete (theory arithmetic))', 'canceled']);
 /**
  * The obligations after the main proof ran. An error in `unmatched` cannot be assigned, which makes
  * the target's result inconsistent.
@@ -80,13 +84,16 @@ export function judgeProof<T extends Listed>(obligations: T[], run: Pick<RunnerR
   { obligations: T[]; unmatched: RunnerError[] } {
   const { outcome, result } = run;
   const failed = outcome === 'verification_failure' && result ? result.errors : [];
-  // The kinds and reasons of the errors at each rejected obligation. No message text, which can differ between runs.
+  // The kinds and reasons of the errors at each failed obligation. No message text, which can differ between runs.
   const rejected = new Map<T, Set<string>>();
+  // Those with a failed check that Z3 did not give up on.
+  const refuted = new Set<T>();
   const unmatched = failed.filter((error) => {
     const found = obligations.filter((o) => rejects(error, o.kind) &&
       (o.kind === 'well_formed' ? inside(error, o.silverSpan) : atPosition(error, o.silverSpan)));
     for (const obligation of found) {
       rejected.set(obligation, (rejected.get(obligation) ?? new Set()).add(`${error.kind} (${error.reason})`));
+      if (!GIVE_UPS.has(error.reasonUnknown!)) refuted.add(obligation);
     }
     return found.length === 0;
   });
@@ -96,9 +103,10 @@ export function judgeProof<T extends Listed>(obligations: T[], run: Pick<RunnerR
   const judged = (o: T): T => {
     if (outcome === 'success' && result) return { ...o, state: 'PROVED' };
     const errors = rejected.get(o);
-    return errors
-      ? { ...o, state: 'REJECTED', diagnostic: `Silicon: ${[...errors].sort().join('; ')}` }
-      : { ...o, state: 'UNKNOWN', diagnostic: unknown };
+    if (!errors) return { ...o, state: 'UNKNOWN', diagnostic: unknown };
+    const found = `Silicon: ${[...errors].sort().join('; ')}`;
+    return refuted.has(o) ? { ...o, state: 'REJECTED', diagnostic: found }
+      : { ...o, state: 'UNKNOWN', gaveUp: true, diagnostic: `${found}; Z3 gave up on it` };
   };
   return { obligations: obligations.map(judged), unmatched };
 }
