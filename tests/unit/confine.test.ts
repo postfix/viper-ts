@@ -378,6 +378,8 @@ test("a compiler that is ending is not one whose memory /proc does not show, how
   for (const given of [[exiting], [exiting, exiting], [ended, exiting], [exiting, killed]]) {
     assert.equal(unseen(...given), undefined, JSON.stringify(given));
   }
+  // A list with no thread tells of no thread that is ending.
+  assert.equal(unseen(), "the proc file system does not show its memory");
   assert.equal(unseen(running), "the proc file system does not show its memory");
   assert.equal(unseen(ended, running), "the proc file system does not show its memory");
   // SIGTERM pending ends no thread that handles it.

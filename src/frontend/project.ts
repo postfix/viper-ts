@@ -647,7 +647,9 @@ const SIGKILL_PENDING = 1n << 8n;
 // however long that takes on a loaded computer. No, where the threads cannot be looked at.
 function ending(pid: number): boolean {
   try {
-    return readdirSync(`/proc/${pid}/task`).every((task) => {
+    const tasks = readdirSync(`/proc/${pid}/task`);
+    // A list with no thread tells nothing.
+    return tasks.length > 0 && tasks.every((task) => {
       const stat = readFileSync(`/proc/${pid}/task/${task}/stat`, "utf8");
       // The state follows the name, which is in parentheses and can hold any character. The flags are 6 fields on.
       const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
