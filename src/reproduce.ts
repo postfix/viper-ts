@@ -487,6 +487,8 @@ const checkRedacted = loadSchema("redacted-report");
 // A report says less of each target than its receipt, so it is not longer than the longest receipt and has no
 // more values.
 const MAX_REDACTED_BYTES = MAX_RECEIPT_BYTES;
+// Its schema names each key that it may have, some tens of them, however long it is.
+const MAX_REDACTED_KEY_NAMES = 1_000;
 
 // Whether `path` is a redacted report, which has nothing to repeat (R-EVD-01). Anything else is left to the
 // reader of a bundle.
@@ -495,8 +497,10 @@ async function isRedacted(path: string): Promise<boolean> {
     const found = await lstat(path);
     if (!found.isFile() || found.size > MAX_REDACTED_BYTES) return false;
     const bytes = await readFile(path);
-    // Before it is parsed: what parsing costs grows with the values, not with the bytes alone.
-    if (structureOf(bytes).marks > MAX_RECEIPT_MARKS) return false;
+    // Before it is parsed, which no signal stops: what it costs grows with the values, and most of all with
+    // different key names, not with the bytes alone.
+    const names = new Set<string>();
+    if (structureOf(bytes, names, MAX_REDACTED_KEY_NAMES).marks > MAX_RECEIPT_MARKS || names.size > MAX_REDACTED_KEY_NAMES) return false;
     parsePlainJson(bytes, { maxBytes: MAX_REDACTED_BYTES, validate: checkRedacted });
     return true;
   } catch {
