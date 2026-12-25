@@ -390,6 +390,29 @@ test('each permission line and frame line of a loop is rejected at its position'
   }
 });
 
+// The line of a variable that only holds new objects: false once the variable is given a parameter.
+test('the line that a variable is no record parameter is rejected at its position, at the start and in the round', LIMIT, async () => {
+  const fns = await lowerControl(`interface Cell { value: bigint }
+    export function f(a: Cell, b: Cell, p: boolean): bigint { let c: Cell = { value: 1n }; while (p) { c = { value: 2n }; } return 0n; }`,
+  [{ symbol: 'f', effects: ['w a.value', 'w b.value'], invariants: [['true']] }]);
+  const { text, obligations } = emitProgram(fns[0]!);
+  for (const [kind, before] of [['loop_frame_entry', '  label l_loop0\n'], ['loop_frame_kept', '  }\n  label l_exit0\n']] as const) {
+    for (const parameter of ['v0_a', 'v1_b']) {
+      assert.ok(text.includes(before), text);
+      const faulty = text.replace(before, `  v3_c := ${parameter}\n${before}`);
+      const line = text.slice(0, text.indexOf(before)).split('\n').length;
+      const shifted = obligations.map((o) => (o.silverSpan.startLine < line ? o : {
+        ...o, silverSpan: { ...o.silverSpan, startLine: o.silverSpan.startLine + 1, endLine: o.silverSpan.endLine + 1 },
+      }));
+      const run = await prove(faulty);
+      assert.equal(run.outcome, 'verification_failure', `${run.log}\n${faulty}`);
+      const judged = judgeProof(shifted, run);
+      assert.deepEqual(judged.unmatched, [], faulty);
+      assert.deepEqual(judged.obligations.filter((o) => o.state === 'REJECTED').map((o) => o.kind), [kind], faulty);
+    }
+  }
+});
+
 test('a call whose checks were taken away is rejected at its call', LIMIT, async () => {
   const fns = await lowerControl(`${CELLS}export function f(a: Cell, b: Cell): bigint { return zero(b); }`,
     [HALF, ZERO, { symbol: 'f', effects: ['w a.value'] }]);
