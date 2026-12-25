@@ -1,7 +1,7 @@
 # Viper-TS: strings and tagged values
 
-**Status:** draft for review, 25 December 2026. No product code. No Silver probe was run; see "Probes".
-**Base:** commit 400662a. This document states only what is added or changed. It builds the open part of R-SEM-03: "`===` on strings and on tagged values".
+**Status:** approved with changes, 25 December 2026; the changes are in. No product code of this design yet.
+**Base:** commit 661438c, which has one operand representation per rule ID. This document states only what is added or changed. It builds the open part of R-SEM-03: "`===` on strings and on tagged values".
 
 "The spec" is `doc/SPEC-DRAFT.md`. A **tagged value** is a value whose kind is known only at run time: here a value of one base type, `null` or `undefined`. A **literal union** is a type such as `"on" | "off"`.
 
@@ -9,14 +9,14 @@
 
 | Spec text | What it means here | In this design |
 |---|---|---|
-| §2: `scalar.string`, `scalar.tagged`, M5, "UTF-16 sequence subset; constrained tagged alternatives including null/undefined where explicitly modeled" | two capabilities with gates | steps 1 to 7 |
+| §2: `scalar.string`, `scalar.tagged`, M5, "UTF-16 sequence subset; constrained tagged alternatives including null/undefined where explicitly modeled" | two capabilities with gates | steps 1 to 10 |
 | §2: "M5–M6 may be deferred from v1 with an explicit support matrix" | v1 can be released without them, if the matrix says so | `doc/support.md` states what is built and what is not |
 | §5: "An unsupported rule must reject before emitting a proof" | every form not listed here is refused | "Refused forms" |
-| §5: "Track separate capability IDs for token, operand representation, typing and effect combinations" | see "Capability IDs" | new rules comply; old rules do not all |
+| §5: "Track separate capability IDs for token, operand representation, typing and effect combinations" | see "Capability IDs" | every rule ID has one representation |
 | §5.1 string: "Sequence of integers constrained to `0..65535`, or a qualified equivalent" | the representation | "Strings" |
-| §5.1 string: "`.length` returns JS `number` derived from length with bounds for the admitted domain" | required meaning of `.length` in M5 | step 8 |
+| §5.1 string: "`.length` returns JS `number` derived from length with bounds for the admitted domain" | required meaning of `.length` in M5 | step 7 |
 | §5.1 string: "equality compares code units" | `===`, `!==`: no normalization, lone surrogates differ | steps 1 to 3 |
-| §5.1 string: "Concatenation preserves order and surrogates" | required meaning of `+` on two strings in M5 | step 9 |
+| §5.1 string: "Concatenation preserves order and surrogates" | required meaning of `+` on two strings in M5 | step 8 |
 | §5.1 string: "`charAt`/indexing and conversions are deferred" | later | refused |
 | §5.1 null: "Explicit discriminant and payload/representation relation, preserving distinct values" | a tag variable and a payload variable; `null`, `undefined` and every value differ | "Tagged values" |
 | §5.1 null: "No conflation with Viper `null` or an arbitrary uninitialized local" | JavaScript `null` is a tag number, never Viper `null` | "Tagged values" |
@@ -27,12 +27,12 @@
 | R-SEM-05: "Void/undefined returns require qualified representation" | `T \| undefined` as a result is qualified here; `void` is not | `return;` and `: void` stay refused |
 | §6.1: record fields hold "primitive values initially" | a string is primitive | string fields are accepted |
 | §8.1: "code-unit arrays or lossless string encoding, explicit null/undefined tags" | the file format | "Values in files" |
-| §11: "Lone surrogates, surrogate pairs length 2, concatenation, null vs undefined, invalid tag, legitimate narrowing, malformed UTF-16 serialization" | corpus and tests | "Tests"; length and concatenation cases come with steps 8 and 9 |
-| §12: "Unsupported until full corresponding rule matrix, source-case tests and independent review pass" | a gate opens only after all of it | step 7 |
+| §11: "Lone surrogates, surrogate pairs length 2, concatenation, null vs undefined, invalid tag, legitimate narrowing, malformed UTF-16 serialization" | corpus and tests | "Tests"; length and concatenation cases come with steps 7 and 8 |
+| §12: "Unsupported until full corresponding rule matrix, source-case tests and independent review pass" | a gate opens only after all of it | step 10 |
 
 The spec does not name discriminated unions of object types, unions of two base types, or unions with a record type. It does not name literal types; a literal union is accepted here because it is the constrained form of a tag that TypeScript code uses most.
 
-`===` alone does not complete `scalar.string`: `.length` and concatenation have a required meaning in M5. Steps 8 and 9 build them.
+`===` alone does not complete `scalar.string`: `.length` and concatenation have a required meaning in M5. Steps 7 and 8 build them.
 
 ## Accepted forms
 
@@ -53,9 +53,9 @@ In a clause each gives `INVALID_CONTRACT`.
 
 | Form | Reason code | Message |
 |---|---|---|
-| `a + b` with a string (until step 9, and always with a non-string) | `UNSUPPORTED_TYPE` | `add does not accept string and string` (existing form, with the real types) |
+| `a + b` with a string (until step 8, and always with a non-string) | `UNSUPPORTED_TYPE` | `add does not accept string and string` (existing form, with the real types) |
 | `<`, `<=`, `>`, `>=` with a string | `UNSUPPORTED_TYPE` | `less does not accept string and string` |
-| `s.length` (until step 8) | `UNSUPPORTED_SYNTAX` | `the length of a string is not supported` |
+| `s.length` (until step 7) | `UNSUPPORTED_SYNTAX` | `the length of a string is not supported` |
 | Another property of a string | `UNSUPPORTED_TYPE` | `a string has no fields` (existing) |
 | A method call, `s.charAt(0)` | `UNSUPPORTED_SYNTAX` | `only a call name(...) of a function is supported` (existing) |
 | A template, `s[0]`, `typeof x` | `UNSUPPORTED_SYNTAX` | `<SyntaxKind> is not supported` (existing) |
@@ -63,18 +63,26 @@ In a clause each gives `INVALID_CONTRACT`.
 | A string, `null` or `undefined` as a condition | `UNSUPPORTED_TYPE` | `expected boolean, not string` (existing form) |
 | A union of two base types; `null` or `undefined` alone as a type; number, bigint or boolean literal types; template literal types | `UNSUPPORTED_TYPE` | `a union type holds one of bigint, boolean, number, string or string literals, and null or undefined` |
 | A union with a record type, such as `Cell \| null` | `UNSUPPORTED_TYPE` | `a record type cannot be in a union` |
-| A field that can be `null` or `undefined` | `UNSUPPORTED_TYPE` | `the field k can be null or undefined, which is not supported` |
+| A field that can be `null` or `undefined` (until step 9) | `UNSUPPORTED_TYPE` | `the field k can be null or undefined, which is not supported` |
 | One field name with two different string types in two record types | `UNSUPPORTED_TYPE` | the existing conflict message |
 | `x?: T`, `return;`, `: void`, `?.` | unchanged | unchanged |
 | A string literal over 1,000 code units; a literal union over 100 members | `UNSUPPORTED_SYNTAX` | states the limit |
 
-A field with a nullable type is primitive too; it stays refused in this work because each such field doubles its permissions and loop lines. Numeric and boolean literal types, unions of two base types (they need `typeof`), discriminated unions of object types and records in unions stay refused; the spec asks for none of them by name.
+A field with a nullable type is primitive too. It is refused until step 9, because each such field doubles its permissions and loop lines. Numeric and boolean literal types, unions of two base types (they need `typeof`), discriminated unions of object types and records in unions stay refused; the spec asks for none of them by name.
 
 ## Strings
 
 **Representation.** A string is a Viper `Seq[Int]` of its UTF-16 code units. A literal is `Seq(104, 105)`, the empty string `Seq[Int]()`. `===` is Viper's `==` on the sequences, `!==` its negation. Lone surrogates and pairs need no special case: `"\uD800"` is `Seq(55296)`, `"😀"` is `Seq(55357, 56832)`.
 
-**Range.** The program states no `0..65535` for a string input. Every JavaScript string is such a sequence, so a proof over all sequences holds for all strings. No admitted rule reads one unit, so no claim can depend on the range. A quantifier would only add timeouts. Values in files are limited to the range by their format. A rule that reads a unit (`charAt`, later) must add the range.
+**Range.** The program states no `0..65535` for a string. The spec allows a "qualified equivalent" (§5.1) of a sequence with that range, and this is the argument that makes it one. No admitted rule, clause form or `.length` can tell the two apart.
+
+- The admitted operations on a string are: a literal, whose units come from the source and are in the range; `==` and `!=`; `? :`; a copy (declaration, assignment, `return`, call, field read and write); a literal union, which is equality with literals; `.length`; and `++`. None reads one unit. Each uses only the equality of whole sequences, their length and the order of concatenation.
+- No false `PROVED`: every JavaScript string is a sequence of the program, so a proof over all sequences holds for all strings.
+- No claim that is true of strings is false of the program: take values that break a claim, with units outside the range. Replace units one by one by a function that keeps every unit in the range. For each of the finitely many pairs of unequal strings of one length, the function keeps the two units at one place where they differ unequal; 65,536 units are enough for that. Lengths and concatenations commute with such a replacement, literals do not change, and unequal strings stay unequal. So strings in the range break the claim too.
+
+A quantifier for the range would only add timeouts. Values in files are limited to the range by their format.
+
+The argument holds only while no rule reads a unit. A unit test lists every rule whose representation or signature has `string`, and fails on any other: a later rule that reads a unit (`charAt`) fails it until the range is added to the program and to this section.
 
 **Literal values.** The value is decoded from the source text by the ECMAScript escape grammar, in the body and in clauses, and compared with the compiler's `text`, as number literals are. A difference is refused. So no transport through the compiler process can turn two lone surrogates into one value. (A trial: the TypeScript 7.1.2 client kept `\uD800` and `\uDC00`, and its JavaScript kept the escapes.)
 
@@ -130,18 +138,16 @@ The other direction, a false `VIOLATION`: an input outside a declared domain mus
 
 ## Capability IDs
 
-**Exists:** a gate per capability (`scalar.*`, `heap.record`, `control.loop`, `call.closed`), and a rule ID per token and operand representation with typed signatures. Read and write effects have their own rule IDs.
+A gate exists per capability, and a rule ID per token and operand representation (`semantics/rules.json`, field `representation`; the bare ID is that of `bigint`). Statements, fields and calls have an ID per representation too, so the new types need theirs.
 
-**Missing:** `equal`, `not-equal` and `conditional` cover `bigint` and `boolean` under one ID; `read-field` and `write-field` cover three field types; `declare`, `assign`, `return` cover every representation. `semantics/traceability.json` does not track the sentence of §5. Splitting the old IDs changes old receipts and is not part of this work.
-
-**New gates:** `scalar.string`, `scalar.tagged`. **New rules**, each with one representation:
+**New gates:** `scalar.string`, `scalar.tagged`. **New representations:** `string`, `tagged`.
 
 | Capability | Rules |
 |---|---|
-| `scalar.string` | `literal-string`, `equal-string`, `not-equal-string`, `conditional-string`, `read-field-string`, `write-field-string`; step 8 `length-string`; step 9 `add-string` |
-| `scalar.tagged` | `literal-null`, `literal-undefined`, `equal-tagged`, `not-equal-tagged`, `conditional-tagged`, `wrap-tagged` (a value used as a tagged value), `narrow` |
+| `scalar.string` | `literal-string`, `equal-string`, `not-equal-string`, `conditional-string`, `declare-string`, `assign-string`, `return-string`, `call-string`, `read-field-string`, `write-field-string`; step 7 `length-string`; step 8 `add-string` |
+| `scalar.tagged` | `literal-null`, `literal-undefined`, `equal-tagged`, `not-equal-tagged`, `conditional-tagged`, `declare-tagged`, `assign-tagged`, `return-tagged`, `call-tagged`, `wrap-tagged` (a value used as a tagged value), `narrow`; step 9 `read-field-tagged`, `write-field-tagged` |
 
-A string field needs `heap.record` and `scalar.string`. A nullable string needs both new gates. `rules.schema.json` gets the new type names; `qualification.schema.json` gets eight capabilities instead of six.
+A string field needs `heap.record` and `scalar.string`. A nullable string needs both new gates. `rules.schema.json` gets the new type names; `qualification.schema.json` gets eight capabilities instead of six. Both gates stay closed until step 10, so everything new is refused for users until then.
 
 ## Values in files
 
@@ -162,7 +168,7 @@ Hex keeps every code unit: no escape, no UTF-8 encoding, no normalization, no ch
 - **Silicon counterexamples:** a sequence value is not decoded; such a model gives no input. Candidates remain.
 - **Corpus harness:** `tests/corpus/harness.ts` encodes the new values.
 
-## `.length` and concatenation (steps 8 and 9)
+## `.length` and concatenation (steps 7 and 8)
 
 - `.length` is the binary64 value of `|s|`. Inputs require `|s| <= 2^53 - 1`. The conversion is a new function of `number.vpr` (`(_ to_fp_unsigned 11 53) RNE` on the 64 bits of the length). Needs `scalar.number` and a probe.
 - `a + b` on two strings is Viper's `a ++ b`. JavaScript throws `RangeError` over its engine's maximum length; that is a resource failure (§1.1) and is recorded as an assumption.
@@ -188,9 +194,13 @@ For each rule: a true and a false corpus case with independent review, a refused
 - **Malformed:** odd hex length, uppercase, a value outside a declared domain in a witness file.
 - **Changed tests:** none of the present refusal tests changes its verdict; `return "a"` in a `bigint` function gets a type message.
 
+## Fields that can be `null` or `undefined` (step 9)
+
+A field `f: T | null` is two Viper fields, the tag and the payload, each with the permission of `f`. The domain of the tag is assumed and proved as for a field with a literal union. Before the step is done, measure and report the cost: the lines and the proof time of one program with 1, 4 and 8 such fields on two records, in a loop, against the same program with base fields. Until then such a field is refused.
+
 ## Order of work
 
-Small commits, each with its RED and GREEN run. Gates stay closed until step 7.
+Small commits, each with its RED and GREEN run. Gates stay closed until step 10.
 
 1. Probes. Types and values: `string` in `values.ts`, schemas, `evaluate.ts`, input checks, harness, witness candidates.
 2. `records.ts`, `subset.ts`, `lower.ts`: `string`, literals with the source decoding, `===`, `!==`, `?:`, string fields, gates from all types.
@@ -198,9 +208,10 @@ Small commits, each with its RED and GREEN run. Gates stay closed until step 7.
 4. Literal unions: domains, assumptions, `declared_type` obligations, loop lines.
 5. Nullable types: tags, equality, `wrap-tagged`.
 6. `narrow`.
-7. Corpus, Test262, support matrix, traceability, qualification runs, gates open.
-8. `.length`.
-9. Concatenation.
+7. `.length`.
+8. Concatenation.
+9. Fields that can be `null` or `undefined`, with the measured cost.
+10. All corpus cases and their reviews, Test262, support matrix, traceability, qualification runs; then the gates open.
 
 ## Where this meets other work
 
