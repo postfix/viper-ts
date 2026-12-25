@@ -629,6 +629,11 @@
    "id": "t262-false-update-bigint",
    "sha256": "4bb80c6aa2e8e7e0bd38ee6fe720f1c486183c576a23bd7c8346f70cf7630489",
    "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "96ba46679cb233dc9df17a60f1eaa6e4e97a3a41669416de812725ebfc4de259",
+   "reason": "update rule IDs that three rule lists missed; review records of 192 cases"
   }
  ]
 }
