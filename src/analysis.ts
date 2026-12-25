@@ -795,7 +795,7 @@ async function proveTarget(
   save("program.vpr", Buffer.from(program.text));
   let trace: Facts["trace"];
   const ended = (decision: Decision): TargetResult => {
-    save("obligations.json", obligationsFile(decision.obligations));
+    save("obligations.json", obligationsFile(decision.obligations, options.receiptVersion));
     const { status, reasonCode, diagnostics } = decision;
     return {
       target, status, reasonCode, diagnostics, claim, obligations: decision.obligations, nonVacuity: search.nonVacuity,

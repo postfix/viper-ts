@@ -485,6 +485,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       ...(options.runner && { runner: options.runner }),
       ...(options.replay && { replay: options.replay }),
       skipProjectCompiler: true,
+      ...(receipt.schemaVersion === 2 && { receiptVersion: 2 as const }),
       saved: {
         projectPath,
         files: [...recorded.source].map(([path, bytes]) => ({ path, bytes })),

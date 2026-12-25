@@ -402,7 +402,7 @@ export async function readBundle(folder: string): Promise<Bundle> {
       },
     }).catch((error: unknown) => {
       if (!older) throw error;
-      throw new BundleError("version", `the bundle has receipt schema version 1 and this version of Viper-TS reads version ${
+      throw new BundleError("version", `the bundle has receipt schema version 1 and this version of Viper-TS reads versions 2 and ${
         RECEIPT_VERSION}: repeat it with the version that made it`);
     });
     const bundle: Bundle = { receipt, files: new Map(), source: new Map() };

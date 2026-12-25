@@ -447,6 +447,10 @@ test("a wrong verify command line gives INVALID_ARGUMENTS and writes nothing", L
     [["verify", "--project", "app", ...VERIFY.slice(3)], "--project must name a file that ends in .json"],
     ...["999", "3600001", "1000.5", "1e4", "-1", "x"].map((value): [string[], string] => [[...VERIFY, `--timeout-ms=${value}`], range]),
   ];
+  // The version of the receipt is chosen by reproduce alone, for a bundle of version 2.
+  for (const option of ["--receipt-version", "--receiptVersion"]) {
+    lines.push([[...VERIFY, option, "2"], `Unknown option: ${option}`], [[...VERIFY, `${option}=2`], `Unknown option: ${option}`]);
+  }
   await Promise.all(
     lines.map(async ([args, message]) => {
       assert.deepEqual(await output(args, { TMPDIR: f.at("tmp") }, undefined, f.dir), {

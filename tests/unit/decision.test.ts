@@ -381,7 +381,7 @@ test("every decision can be written to a receipt", () => {
     const inputDomain = claimed.length > 0 ? domain : [{ name: "x", type: "bigint" as const }];
     const { status, reasonCode, obligations, diagnostics } = decide(given);
     const receipt: Receipt = {
-      schemaVersion: 2, requestId: "00000000-0000-4000-8000-000000000000", status, reasonCode, diagnostics: [], scope: "targets",
+      schemaVersion: 3, requestId: "00000000-0000-4000-8000-000000000000", status, reasonCode, diagnostics: [], scope: "targets",
       inputs: {
         snapshotDigest: fileListDigest([{ path: "src/f.ts", sha256: sha }, { path: "tsconfig.json", sha256: sha }]),
         contractDigest: sha, effectiveConfigDigest: sha, dependencyDigests: [], projectPath: ".", projectFile: "tsconfig.json", externalRoots: [],
