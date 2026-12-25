@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import fs, { existsSync, statSync } from "node:fs";
+import fs, { cpSync, existsSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { stripNodes } from "../../src/silver/map.ts";
@@ -19,6 +19,7 @@ import { loadSchema } from "../../src/json.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 import type { ReplayRequest, ReplayResult } from "../../src/evidence/container.ts";
 import { replayTarget } from "../../src/evidence/replay.ts";
+import { ENGINE } from "./helpers/engine.ts";
 import type { Value } from "../../src/values.ts";
 import { differences, reproduce, resultOf, type Difference, type ReproduceOptions } from "../../src/reproduce.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
@@ -119,14 +120,39 @@ const copy = (bundle: Bundle = made): Bundle => ({
 const item = (target: number | null, name: Difference["item"]): Difference => ({ target, item: name });
 
 // The differences after changes to the recorded bundle, the repeated one, or both.
-async function found(recorded: (bundle: Bundle) => void = () => {}, repeated: (bundle: Bundle) => void = () => {}) {
+// Without `starts`, only the receipt and the files are changed, and invocations.json is left as it was.
+async function found(recorded: (bundle: Bundle) => void = () => {}, repeated: (bundle: Bundle) => void = () => {}, starts = true) {
   const a = copy();
   const b = copy();
   recorded(a);
   repeated(b);
+  if (starts) [a, b].forEach(listStarts);
   return differences(a, b);
 }
 const target = (bundle: Bundle, index = 0) => bundle.receipt.targets[index]!;
+
+// The starts that a run with these targets lists: a proof for each target with a claim, and for each replay the
+// compiler, and the container where it started. The inputs of a repeat are in another order, as the recorded
+// witness is tried first, so its container got another input.
+let inputsSent = 0;
+function listStarts(bundle: Bundle) {
+  const saved = bundle.files.get("invocations.json");
+  if (!saved) return;
+  const value = JSON.parse(saved.toString());
+  value.runs = value.runs.filter((one: { target: number | null }) => one.target === null || bundle.receipt.targets[one.target]?.claim);
+  for (const [index, { replay, claim }] of bundle.receipt.targets.entries()) {
+    if (claim && index > 0 && !value.runs.some((one: { target: number; tool: string }) => one.target === index && one.tool === "runner")) {
+      value.runs.push({ ...value.runs.find((one: { tool: string }) => one.tool === "runner"), target: index });
+    }
+    if (!replay || replay.status === "not_needed") continue;
+    value.runs.push({ target: index, tool: "compiler", program: "<compiler>", arguments: ["--api"], environment: {} });
+    if (replay.executionIdentity) {
+      value.runs.push({ target: index, tool: "container", program: "<container program>", arguments: ["run"], environment: {},
+        export: "abs", inputSha256: h(`${inputsSent++}`) });
+    }
+  }
+  bundle.files.set("invocations.json", json(value));
+}
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
 
 test("a repeat compares what was started, and not the time limit", async () => {
@@ -200,7 +226,8 @@ test("each changed field of the receipt is a difference", async () => {
     ["witness", (b) => { target(b).nonVacuity!.witness = [{ type: "bigint", value: "7" }]; }, item(0, "receipt")],
     ["replay", (b) => { target(b).replay = { status: "no_violation_found" }; }, item(0, "receipt")],
   ];
-  for (const [name, change, expected] of cases) assert.deepEqual(await found(change), [expected], name);
+  // A replay that only the receipt has also leaves its start out, which is a difference of its own.
+  for (const [name, change, expected] of cases) assert.deepEqual(await found(change, undefined, name !== "replay"), [expected], name);
 });
 
 test("a witness that is the recorded one may have another method and limit", async () => {
@@ -371,7 +398,7 @@ test("an input without a result in one run, and replay.json of replays that did 
 test("replay.json is compared: its form, what ran, and what an input of both runs did", async () => {
   const good = replayFile([ran("1"), ran("2")]);
   const differs = async (file?: Buffer) =>
-    assert.deepEqual(await found(replayed(NONE, good), replayed(NONE, file)), [item(0, "receipt")], String(file));
+    assert.deepEqual(await found(replayed(NONE, good), replayed(NONE, file), false), [item(0, "receipt")], String(file));
   await differs();
   await differs(json({}));
   await differs(json({ schemaVersion: 2, executionIdentity: IDENTITY }));
@@ -605,6 +632,11 @@ test("a removed precondition program of a witness from Silicon is noticed", { ti
   receipt.artifacts = receipt.artifacts.filter((entry: { relativePath: string }) => entry.relativePath !== "targets/0/precondition.vpr");
   rmSync(join(out, "targets/0/precondition.vpr"));
   writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
+  // Its start stays, so the files of the bundle contradict each other. With the start gone too, only a repeat sees it.
+  assert.equal(((await reproduce(repeat)).output as { reasonCode?: string }).reasonCode, "CORRUPT_EVIDENCE");
+  const started = JSON.parse(readFileSync(join(out, "invocations.json"), "utf8"));
+  started.runs = started.runs.filter((one: { tool: string }) => one.tool !== "precondition");
+  resave(out, "invocations.json", JSON.stringify(started));
   assert.deepEqual((await reproduce(repeat)).output, { result: "mismatch", differences: [{ target: 0, item: "program" }] });
 });
 
@@ -1572,6 +1604,7 @@ async function between(graph: Graph, recorded: (bundle: Bundle) => void = () => 
       if (made.length > 0) claim.callees = made.map((one) => ({ file: "src/abs.ts", symbol: "g", target: one.index, contractSha256: "0".repeat(64) }));
     }
     change(bundle);
+    listStarts(bundle);
   }
   return differences(a, b, graph);
 }
@@ -1900,4 +1933,66 @@ test("a redacted report over 16 MiB is still answered as one", { timeout: 600_00
   const { lockPath, host, configPath } = options;
   const { output } = await reproduce({ bundle: large, lockPath, host, configPath, workDir: at("work") });
   assert.equal("reasonCode" in output && output.reasonCode, "REDACTED_REPORT");
+});
+
+// R-EVD-01: a start that nothing in the bundle stands for is not accepted.
+test("an untouched violation repeats, and an invented or edited start does not pass", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [contract("abs", ["result >= 0n"]), { ...contract("abs2", ["result === x"]), file: "src/other.ts" }]);
+  writeFileSync(at("app/src/other.ts"), "export function abs2(x: bigint): bigint {\n  return x;\n}\n");
+  writeFileSync(at("engine"), ENGINE, { mode: 0o755 });
+  const config = JSON.parse(readFileSync(options.configPath!, "utf8"));
+  writeFileSync(options.configPath!, JSON.stringify({ ...config, containerPath: at("engine"), containerEngine: "podman" }));
+  const runner = standIn((program) => (program.includes("assert false") || !program.includes(">= 0") ? {} : { outcome: "timeout" }));
+  const { output } = await verify({ ...options, runner });
+  const { out, lockPath, host, workDir, configPath } = options;
+  const [first] = (await readBundle(out)).receipt.targets;
+  assert.equal(first!.replay?.status, "violation_found", JSON.stringify(output));
+  const again = (bundle: string) =>
+    reproduce({ bundle, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner });
+  assert.deepEqual((await again(out)).output, { result: "match", differences: [] });
+
+  let copies = 0;
+  // A copy with `change` in invocations.json, and the container engine `engine` where one is given.
+  const forged = (change: (value: any) => void, engine?: string) => {
+    const bundle = at(`forged-${copies++}`);
+    cpSync(out, bundle, { recursive: true });
+    if (engine) {
+      const tools = JSON.parse(readFileSync(join(bundle, "toolchain.json"), "utf8"));
+      tools.containerEngine = { name: engine, version: "1" };
+      resave(bundle, "toolchain.json", JSON.stringify(tools));
+      const receipt = JSON.parse(readFileSync(join(bundle, "receipt.json"), "utf8"));
+      receipt.toolchain.containerEngine = tools.containerEngine;
+      writeFileSync(join(bundle, "receipt.json"), JSON.stringify(receipt));
+    }
+    const value = JSON.parse(readFileSync(join(bundle, "invocations.json"), "utf8"));
+    change(value);
+    resave(bundle, "invocations.json", JSON.stringify(value));
+    return bundle;
+  };
+  const of = (value: any, tool: string, target = 0) => value.runs.find((one: any) => one.tool === tool && one.target === target);
+  const compiler = (target: number) => ({ target, tool: "compiler", program: "<compiler>", arguments: ["--api"], environment: {} });
+  const refused: Record<string, (value: any) => void> = {
+    "another input of the container": (v) => (of(v, "container").inputSha256 = "0".repeat(64)),
+    "another export": (v) => (of(v, "container").export = "other"),
+    "a privileged container": (v) => of(v, "container").arguments.splice(1, 0, "--privileged"),
+    "another container program": (v) => (of(v, "container").program = "/bin/evil"),
+    "a value in the environment of the container": (v) => (of(v, "container").environment = { HOME: "/home/x" }),
+    "another program as the precondition program": (v) => v.runs.push({ ...of(v, "runner"), tool: "precondition", program: "/bin/evil" }),
+    "a precondition program that left no log": (v) => v.runs.push({ ...of(v, "runner"), tool: "precondition" }),
+    "a compiler start of a target without a replay": (v) => v.runs.push(compiler(1)),
+    "a container start of a target without a replay": (v) => v.runs.push({ ...of(v, "container"), target: 1 }),
+    "a start of no target": (v) => v.runs.push(compiler(7)),
+    "a second proof of one target": (v) => v.runs.push(of(v, "runner")),
+    "a proof without its input": (v) => delete of(v, "runner").inputSha256,
+  };
+  for (const [name, change] of Object.entries(refused)) {
+    assert.equal(((await again(forged(change))).output as { reasonCode?: string }).reasonCode, "CORRUPT_EVIDENCE", name);
+  }
+  // With another container engine only the container is not compared, and the answer says so.
+  const other = (await again(forged(() => {}, "docker"))).output as { result: string; message?: string };
+  assert.equal(other.result, "match");
+  assert.match(other.message ?? "nothing", /^Not compared: the container starts/);
+  const added = (await again(forged((v) => v.runs.push(compiler(0)), "docker"))).output as { result: string };
+  assert.equal(added.result, "mismatch");
 });

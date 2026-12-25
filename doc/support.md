@@ -93,6 +93,8 @@ A bundle made before receipt schema version 2 cannot be checked by this version:
 
 `match` does not confirm message texts, logs, the solver's counterexamples, or inputs in `replay.json` that only one of the two runs has. It holds for the saved files only. It does not show that the sender's project, or yours, has no other file that the compiler would take first, or that a path which the bundle shows as an ordinary file or folder is not a link there.
 
+A start in `invocations.json` must have its counterpart in the bundle: the program that a proof was given and its log, and a replay for each start of the compiler and the container. Some things cannot be compared, and the answer then names them in `message`, which begins `Not compared:`: the container starts when your computer has another container engine than the sender's (their arguments are still checked against those of Podman and Docker), the input of a container whose `replay.json` is absent or cut, and the start of a precondition program when the repeat started no proof. Never compared are the time limits of the starts, the temporary names, the values of the container's environment, and, in a `resource_limit` or `replay` difference, the compiler and container starts of that target. A variable that the sender added to the container's environment is not found.
+
 The bundle sets the proof time, up to an hour for each solver run. To stop sooner, press Ctrl+C or give `--timeout-ms`.
 
 Only standard output and the exit code give the result.

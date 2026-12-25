@@ -343,12 +343,33 @@ function readLines(stdout: Buffer, count: number): { outcomes: (Outcome | null)[
   return { outcomes, valid: refused === 0 && start === stdout.length };
 }
 
+// What the harness reads: the export to call, and the inputs.
+export const containerInput = (exportName: string, inputs: readonly unknown[]) =>
+  Buffer.from(JSON.stringify({ schemaVersion: 1, export: exportName, inputs }));
+
+const secondsInside = (timeoutMs: number) => Math.ceil(timeoutMs / 1000) + EXTRA_SECONDS;
+
+// A start of replay as invocations.json has it, with a placeholder for each path and name of this computer.
+// A reader of a bundle makes it again and compares, so nothing else can stand there.
+export function recordedStart(
+  engine: ContainerEngine, image: string, exportName: string, timeoutMs = TIME_LIMIT_MS, engineTimeoutMs = ENGINE_LIMIT_MS,
+): Start {
+  const clientTimeoutMs = engineTimeoutMs + timeoutMs;
+  return {
+    program: "<container program>",
+    arguments: containerArguments(engine, image, "<temporary folder>", "<container>", secondsInside(timeoutMs),
+      Math.ceil(clientTimeoutMs / 1000) + EXTRA_SECONDS),
+    environment: Object.fromEntries(Object.keys(engine.env ?? {}).map((key) => [key, `<${key}>`])),
+    export: exportName, timeoutMs: clientTimeoutMs,
+  };
+}
+
 export async function replayInContainer(engine: ContainerEngine, image: string, request: ReplayRequest): Promise<ReplayResult> {
   const { folder, module, inputs, timeoutMs = TIME_LIMIT_MS, engineTimeoutMs = ENGINE_LIMIT_MS } = request;
   const written = writeWorkFolder(folder, module, request.modules);
   const name = `viper-ts-${randomUUID()}`;
-  const stdin = Buffer.from(JSON.stringify({ schemaVersion: 1, export: request.export, inputs }));
-  const seconds = Math.ceil(timeoutMs / 1000) + EXTRA_SECONDS;
+  const stdin = containerInput(request.export, inputs);
+  const seconds = secondsInside(timeoutMs);
   // The client also creates, starts and, with --rm, removes the container.
   const clientTimeoutMs = engineTimeoutMs + timeoutMs;
   const outside = Math.ceil(clientTimeoutMs / 1000) + EXTRA_SECONDS;
@@ -370,12 +391,7 @@ export async function replayInContainer(engine: ContainerEngine, image: string, 
     await Promise.all([removal, remove(engine, folder, name, run)]);
     forget();
   }
-  const start: Start = {
-    program: "<container program>",
-    arguments: containerArguments(engine, image, "<temporary folder>", "<container>", seconds, outside),
-    environment: Object.fromEntries(Object.keys(engine.env ?? {}).map((key) => [key, `<${key}>`])),
-    inputSha256: sha256(stdin), timeoutMs: clientTimeoutMs,
-  };
+  const start: Start = { ...recordedStart(engine, image, request.export, timeoutMs, engineTimeoutMs), inputSha256: sha256(stdin) };
   // The limit inside the container can come first, when the engine was slow to say that it runs.
   const overran = removal !== undefined || (result.exitCode === 137 && result.elapsedMs >= seconds * 1000);
   const { outcomes, valid } = readLines(result.stdout, inputs.length);

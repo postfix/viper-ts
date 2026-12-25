@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { ENGINE } from "./helpers/engine.ts";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -506,22 +507,6 @@ const refuseEnsures = (program: string): RunnerError[] => program.split("\n").fl
     }]
   : []));
 const refusing = standIn((program) => (program.includes("assert false") ? {} : { errors: refuseEnsures(program) }));
-
-// A container program that runs the module of the work folder with this process's Node.
-const ENGINE = `#!${process.execPath}
-const args = process.argv.slice(2);
-if (args[0] === "--version") console.log("podman version 5.0.0");
-if (args[0] === "run") {
-  const folder = args.find((one) => one.startsWith("--mount=")).match(/src=([^,]+)/)[1];
-  const request = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-  // The test run of replay: this stand-in runs on the host and answers it as a confined container would.
-  if (request.export === "id") return console.log(JSON.stringify({ index: 0, returned: request.inputs[0][0] }));
-  import(folder + "/module.mjs").then((module) => request.inputs.forEach((input, index) => {
-    const value = module[request.export](...input.map((one) => (one.type === "bigint" ? BigInt(one.value) : one.value)));
-    console.log(JSON.stringify({ index, returned: { type: typeof value, value: typeof value === "bigint" ? String(value) : value } }));
-  }));
-}
-`;
 
 function withEngine(t: TestContext, targets: Target[] = [{ ensures: ["result > 0n"] }]) {
   const s = setup(t, { targets });

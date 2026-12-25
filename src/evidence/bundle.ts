@@ -10,6 +10,7 @@ import { loadSchema, parseProjectJson, structureOf } from "../json.ts";
 import { commentBytes, mapProblem, PROGRAM_NAMES, type MapFile } from "../silver/map.ts";
 import { contractProblem, type ResolvedContract } from "./contract.ts";
 import { invocationProblem, type InvocationFile } from "./invocations.ts";
+import { containerInput, recordedStart } from "./container.ts";
 import { interrupted, isInterrupted, onInterrupt } from "../process.ts";
 import { contractDigestOf, RECEIPT_VERSION, validateReceipt, type Artifact, type Claim, type Receipt } from "./receipt.ts";
 
@@ -456,6 +457,38 @@ async function checkMaps({ targets, inputs }: Receipt, { files, source }: Bundle
 const checkInvocations = loadSchema("invocations");
 const MAX_INVOCATIONS_BYTES = 4 * 1024 * 1024;
 
+const checkReplay = loadSchema("replay");
+const ENGINES = ["podman", "docker"] as const;
+
+// A container start is the one that replay makes with this image, and its input is the export and the inputs of
+// replay.json, where that file has them all. So nothing else can stand there. A repeat does not compare the input.
+async function containerProblem(
+  { runs }: InvocationFile, { toolchain }: Receipt, files: ReadonlyMap<string, Buffer>,
+): Promise<string | null> {
+  // invocationProblem has refused a second one of a target.
+  for (const { target, tool, ...given } of runs) {
+    if (tool !== "container") continue;
+    const what = `the container of target ${target}`;
+    const { replayImage } = toolchain;
+    const environment = Object.keys(given.environment);
+    const made = replayImage !== undefined && ENGINES.some((name) => {
+      const env = Object.fromEntries(environment.map((key) => [key, ""]));
+      const start = recordedStart({ name, version: "", path: "", env }, replayImage, given.export ?? "");
+      const { inputSha256: _, ...said } = given;
+      return isDeepStrictEqual(said, start);
+    });
+    if (!made) return `${what} was not started as replay starts one`;
+    const saved = files.get(`targets/${target}/replay.json`);
+    if (!saved) continue;
+    const record = await parseProjectJson<{ cut?: true; runs: { input: unknown }[] }>(saved, { maxBytes: MAX_FILE_BYTES, validate: checkReplay });
+    if (!record.cut && given.inputSha256 !== sha256(containerInput(given.export!, record.runs.map(({ input }) => input)))) {
+      return `inputSha256 of ${what} is not that of the inputs in replay.json`;
+    }
+    await turn();
+  }
+  return null;
+}
+
 // A bundle of a run that started the prover says with what, and each proof was given the saved program.
 async function checkStarts({ receipt, files }: Bundle): Promise<void> {
   const bytes = files.get("invocations.json");
@@ -468,7 +501,8 @@ async function checkStarts({ receipt, files }: Bundle): Promise<void> {
   const invocations = await parseProjectJson<InvocationFile>(bytes, { maxBytes: MAX_INVOCATIONS_BYTES, validate: checkInvocations });
   // Those of the receipt, which readBundle has compared with each file: a program is not hashed for each start.
   const hashes = new Map(receipt.artifacts.map((one) => [one.relativePath, one.sha256]));
-  const problem = invocationProblem(invocations, (path) => (files.has(path) ? hashes.get(path) : undefined));
+  const problem = invocationProblem(invocations, receipt, (path) => (files.has(path) ? hashes.get(path) : undefined)) ??
+    await containerProblem(invocations, receipt, files);
   if (problem !== null) throw new BundleError("bundle", `invocations.json: ${problem}`);
 }
 

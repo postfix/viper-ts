@@ -21,7 +21,7 @@ import {
   toolchainUsed, type LockFile,
 } from "./toolchain.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
-import { invocationsDiffer, type InvocationFile } from "./evidence/invocations.ts";
+import { invocationsDiffer, proofFor, type InvocationFile, type Repeat } from "./evidence/invocations.ts";
 import { verify, type Recorded, type VerifyOptions } from "./verify.ts";
 
 export interface Difference {
@@ -314,10 +314,42 @@ function confinementDifference(recorded: Bundle["receipt"]["confinement"], repea
   return isDeepStrictEqual(recorded, repeated) ? null : "confinement";
 }
 
-async function startsDiffer(recorded: Bundle, repeated: Bundle, replayDiffers: ReadonlySet<number>): Promise<boolean> {
-  const [a, b] = [recorded, repeated].map(({ files }) => files.get("invocations.json"));
+// The targets whose replay finished in neither run: whether it got as far as its container depends on each computer.
+const unfinishedIn = (a: Bundle["receipt"], b: Bundle["receipt"]) => new Set(a.targets.flatMap(({ replay }, index) =>
+  (lacking(replay?.status) && lacking(b.targets[index]?.replay?.status) ? [index] : [])));
+
+const startsOf = ({ files }: Bundle) => readStrict<InvocationFile>(files.get("invocations.json"));
+
+async function startsDiffer(recorded: Bundle, repeated: Bundle, repeat: Repeat): Promise<boolean> {
+  const [a, b] = [recorded, repeated].map(({ files }) => files.has("invocations.json"));
   if (!a || !b) return a !== b;
-  return invocationsDiffer(await readStrict(a) as InvocationFile, await readStrict(b) as InvocationFile, replayDiffers);
+  return invocationsDiffer((await startsOf(recorded))!, (await startsOf(repeated))!, repeat);
+}
+
+const otherEngine = (a: Bundle, b: Bundle) =>
+  !isDeepStrictEqual(a.receipt.toolchain.containerEngine, b.receipt.toolchain.containerEngine);
+
+// What no comparison of two runs covers, and no reader of the bundle could check against its own files. The
+// answer says it (doc/support.md).
+async function notCompared(recorded: Bundle, repeated: Bundle): Promise<string | undefined> {
+  const [a, b] = [await startsOf(recorded), await startsOf(repeated)];
+  if (!a || !b) return undefined;
+  const left = new Set<string>();
+  for (const { target, tool } of a.runs) {
+    if (tool === "container") {
+      const has = b.runs.some((one) => one.tool === tool && one.target === target);
+      if (!has && unfinishedIn(recorded.receipt, repeated.receipt).has(target!)) {
+        left.add(`the container start of targets/${target}, whose replay finished in neither run`);
+      }
+      if (otherEngine(recorded, repeated)) left.add("the container starts, as this computer has another container engine");
+      const record = read<{ cut?: true }>(recorded.files.get(`targets/${target}/replay.json`));
+      if (!record || record.cut) left.add(`the input of the container of targets/${target}, which is not saved whole`);
+    }
+    if (tool === "precondition" && !proofFor(b, target)) {
+      left.add(`the precondition start of targets/${target}, as this computer started no proof`);
+    }
+  }
+  return left.size > 0 ? `Not compared: ${[...left].join("; ")}` : undefined;
 }
 
 // Every difference between the recorded bundle and that of the repeated run.
@@ -356,17 +388,20 @@ export async function differences(recorded: Bundle, repeated: Bundle, calls: Cal
     return known;
   };
   const replayDiffers = new Set<number>();
+  const limited = new Set<number>();
   for (let index = 0; index < count; index++) {
     // A signal is handled from the event loop, so each target waits for one turn of it.
     await turn();
     for (const item of await items(index)) {
       found.push({ target: index, item });
-      // Another container engine is given other arguments, and the toolchain says that it is another one.
       if (item === "replay") replayDiffers.add(index);
+      if (item === "resource_limit") limited.add(index);
     }
-    if (!isDeepStrictEqual(a.toolchain.containerEngine, b.toolchain.containerEngine)) replayDiffers.add(index);
+    // Which proofs and replays a caller has that its callees ended in one run follows from the callees.
+    if ([a, b].some(({ targets }) => endedByCallees(targets[index]!))) limited.add(index);
   }
-  if (a.schemaVersion !== 2 && !run.has("receipt") && await startsDiffer(recorded, repeated, replayDiffers)) {
+  const repeat = { replayDiffers, limited, unfinished: unfinishedIn(a, b), otherEngine: otherEngine(recorded, repeated) };
+  if (a.schemaVersion !== 2 && !run.has("receipt") && await startsDiffer(recorded, repeated, repeat)) {
     found.splice(run.size, 0, { target: null, item: "receipt" });
   }
   return found;
@@ -401,12 +436,12 @@ export type ReproduceOutput =
 
 interface Reproduced { output: ReproduceOutput; exitCode: 0 | 2 | 3 }
 
-function ended(found: Difference[]): Reproduced {
+function ended(found: Difference[], message?: string): Reproduced {
   const { result, exitCode } = resultOf(found);
   if (found.some(({ item }) => item === "bundle")) {
     return { output: { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: found }, exitCode: 3 };
   }
-  return { output: { result, differences: found }, exitCode };
+  return { output: { result, differences: found, ...(message !== undefined && { message }) }, exitCode };
 }
 const only = (item: Item) => ended([{ target: null, item }]);
 const failure = (reasonCode: ReasonCode): Reproduced => statusOf(reasonCode) === "UNSUPPORTED"
@@ -557,7 +592,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       status === "TOOL_ERROR" && receipt.targets[index]?.status !== "TOOL_ERROR");
     if (broke) return failure(broke.reasonCode!);
     if (repeated.receipt.scope === "run" && repeated.receipt.status === "TOOL_ERROR") return failure(repeated.receipt.reasonCode!);
-    return ended(await differences(recorded, repeated, calls));
+    return ended(await differences(recorded, repeated, calls), await notCompared(recorded, repeated));
   } finally {
     // On a signal, the caller removes the folder around it.
     if (work !== undefined) removeFolderOrName(work);
