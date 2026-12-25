@@ -41,6 +41,8 @@ export interface LockFile {
     // No address while nothing is published.
     runner?: Pin & { url?: string };
     z3: Pin & { url: string };
+    // viper-confine, built from confine/ (R-SEC-03).
+    confine?: Pin;
   };
   sources: { silicon: string; silver: string };
   replayImage: string;
@@ -51,6 +53,7 @@ export interface HostConfig {
   javaPath: string;
   runnerJarPath: string;
   z3Path: string;
+  confinePath?: string;
   containerPath?: string;
   containerEngine?: "podman" | "docker";
   // Approved roots outside the project (R-SEC-02). The schema allows none yet.
@@ -146,7 +149,7 @@ export function loadHostConfig(path: string, projectRoot?: string): HostConfig {
   const config = load<HostConfig>(path, "host-config", "INVALID_HOST_CONFIG", "The host configuration viper-ts/config.json");
   if (projectRoot === undefined) return config;
   const root = realpathSync.native(projectRoot);
-  for (const name of ["javaPath", "runnerJarPath", "z3Path", "containerPath"] as const) {
+  for (const name of ["javaPath", "runnerJarPath", "z3Path", "confinePath", "containerPath"] as const) {
     const tool = config[name];
     if (tool === undefined) continue;
     // A path that only passes through the project is refused too: the project decides where it leads.
