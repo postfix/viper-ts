@@ -9,12 +9,14 @@ export type Loop = Extract<Statement, { kind: 'loop' }>;
  * One line, without the text of its condition:
  * - `permission` and `frame` hold when `variable` is none of `unless`;
  * - `read` is the check of a read of `variable.field`, which a clause of the user needs;
- * - `reference` says that a variable is an object.
+ * - `reference` says that a variable is an object;
+ * - `fresh` says that a variable is none of `parameters`: it holds only objects that the function created.
  */
 export type LoopLine =
   | { kind: 'permission' | 'frame'; field: string; variable: Variable; unless: Variable[] }
   | { kind: 'read'; field: string; variable: Variable }
-  | { kind: 'reference'; variable: Variable };
+  | { kind: 'reference'; variable: Variable }
+  | { kind: 'fresh'; variable: Variable; parameters: Variable[] };
 
 // What a loop does, with the loops inside it.
 interface Use {
@@ -111,6 +113,44 @@ function useOf(fn: FunctionIr, loop: Loop): Use {
   return found;
 }
 
+// The variables that can hold a record parameter: those that some assignment gives one, directly or through
+// another such variable. All assignments of the function count, so what this leaves out holds at every place.
+// A record comes only from a parameter, a variable, a conditional of these or a new object: no call returns one.
+const held = new WeakMap<FunctionIr, Set<Variable>>();
+
+function mayHoldParameter(fn: FunctionIr): Set<Variable> {
+  let found = held.get(fn);
+  if (found) return found;
+  const holding = new Set<Variable>(fn.parameters);
+  // For each variable, those that get its object.
+  const into = new Map<Variable, Variable[]>();
+  const assign = (target: Variable, value: Expression): void => {
+    switch (value.kind) {
+      case 'allocate': return;
+      case 'variable':
+        into.set(value.variable, [...into.get(value.variable) ?? [], target]);
+        return;
+      case 'conditional':
+        assign(target, value.whenTrue);
+        assign(target, value.whenFalse);
+        return;
+      default: throw new TypeError(`${value.kind} gives a record`);
+    }
+  };
+  const walk = (list: Statement[]): void => {
+    for (const s of list) {
+      if (s.kind === 'assign' && s.variable.type === 'record') assign(s.variable, s.value);
+      else if (s.kind === 'if') [s.thenBody, s.elseBody].forEach(walk);
+      else if (s.kind === 'loop') [s.test, s.body, s.update].forEach(walk);
+    }
+  };
+  walk(fn.body);
+  // A set also gives what is added to it while it is read.
+  for (const variable of holding) for (const target of into.get(variable) ?? []) holding.add(target);
+  held.set(fn, holding);
+  return holding;
+}
+
 // The fields that the clauses read of a local or of an assigned parameter, each once.
 function clauseReads(loop: Loop): Map<string, Set<Variable>> {
   const reads = new Map<string, Set<Variable>>();
@@ -140,6 +180,15 @@ export function* loopLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
   const { touched, writers, assigned } = useOf(fn, loop);
   const records = fn.parameters.filter((parameter) => parameter.type === 'record');
   const reads = clauseReads(loop);
+  // The loop can give such a variable another object, and then nothing but this line says which objects it is
+  // not. Without it a read or a write through the variable asks for an effect on a parameter. They stand first,
+  // as the conditions of the lines behind them depend on them.
+  if (records.length > 0) {
+    for (const variable of loop.scope) {
+      if (!assigned.has(variable) || !variable.fields?.length || mayHoldParameter(fn).has(variable)) continue;
+      yield { kind: 'fresh', variable, parameters: records };
+    }
+  }
   for (const { name: field } of fn.fields) {
     if (!touched.has(field)) continue;
     const roots = fn.effects.filter((effect) => effect.field === field).map(({ parameter }) => parameter)

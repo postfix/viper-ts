@@ -172,10 +172,13 @@ What an inner loop does counts for every loop around it: the fields that are tou
 3.  **Read check.** For each different field read of a local or an assigned parameter in the user's clauses, the condition of the M3 check of a read: `invariant (c == r1 || (c != p1 && c != p2))`. It stands before the user's clauses, so a clause that reads `c.f` always has the permission.
 
 4.  **Reference.** For each record variable in scope at the loop that the loop assigns and that has no modeled field, `invariant c != null`. Such a variable has no permission line, which alone says that it is an object, and a call asks for that.
+5.  **New object.** For each record variable in scope at the loop that the loop assigns, that has a modeled field and that can hold no record parameter, `invariant !(c == p1 || c == p2)` with every record parameter. These lines stand before all other automatic lines. Without them, nothing says at the start of a round which objects such a variable is not, and a read or write through it asks for an effect on a parameter. A function without record parameters has none.
+
+**Which variables can hold a record parameter.** A record comes only from a parameter, a variable, a conditional of these, or an object literal; no function returns one. A variable can hold a parameter when some assignment anywhere in the function gives it a parameter or a variable that can, also in one side of a conditional. The copy of an assigned parameter starts as that parameter. Every other record variable only ever holds objects that the function created, at every point of every run, so line 5 holds at the start of each loop and after each round. It is checked like every other line. A variable that can hold any one record parameter gets no line: two parameters can be one object. A variable that holds a parameter only outside the loop gets none either; the user then says in an invariant which objects it is not.
 
 The user's clauses follow in their order.
 
-**What each part is for.** Without line 2, the value of a field that only another record had written was lost (T17, `bad_touched`). Without the condition in line 2, the line was rejected, because both can be one object (T03, `bad_label_frame`). A label inside an outer loop means the last time it was passed (T04).
+**What each part is for.** Without line 5, a loop that passes new objects from one variable to another was not proved without a clause about a parameter. Without line 2, the value of a field that only another record had written was lost (T17, `bad_touched`). Without the condition in line 2, the line was rejected, because both can be one object (T03, `bad_label_frame`). A label inside an outer loop means the last time it was passed (T04).
 
 **Invariant clauses.** A clause of an invariant has the grammar of `ensures`, with these differences:
 
@@ -443,7 +446,7 @@ Every walk over the typed form names each node, so a new node does not compile u
 | `invariant_entry` | Invariant clause | `invariants[i].clauses[j]` | The clause | `invariant.not.established`, `assertion.false` |
 | `invariant_kept` | Invariant clause | The same | The clause | `invariant.not.preserved`, `assertion.false` |
 | `loop_permission_entry`, `loop_permission_kept` | Automatic permission line | None | The loop | The same two errors, `insufficient.permission` |
-| `loop_frame_entry`, `loop_frame_kept` | Automatic frame line and read check | None | The loop | The same two errors, `assertion.false` |
+| `loop_frame_entry`, `loop_frame_kept` | Automatic frame line, read check, reference line and new-object line | None | The loop | The same two errors, `assertion.false` |
 | `call_effect` | Effect of the callee at each call | None | The argument | `assert.failed`, `assertion.false` |
 | `call_requires` | `requires` clause of the callee at each call | None | The call | `assert.failed`, `assertion.false` |
 | `call_transfer` | Call | None | The call | `call.precondition`, every reason |

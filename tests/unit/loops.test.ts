@@ -17,6 +17,7 @@ const loopsIn = (list: Statement[]): Loop[] => list.flatMap((s) =>
 function described(fn: FunctionIr, loop: Loop): string[] {
   return [...loopLines(fn, loop)].map((line) => {
     if (line.kind === 'reference') return `reference ${viperName(line.variable)}`;
+    if (line.kind === 'fresh') return `fresh ${viperName(line.variable)} not ${line.parameters.map(viperName).join(' ')}`;
     const cell = `${viperName(line.variable)}.${line.field}`;
     if (line.kind === 'read') return `read ${cell}`;
     const unless = line.unless.map(viperName).join(' ');
@@ -134,4 +135,45 @@ test('an assigned variable without a modeled field gets a line that says that it
   const bare = (await lowerControl(`export function g(t: { tag: bigint }, p: boolean): bigint {
     let c = t; while (p) { c = t; } return 0n; }`, [{ symbol: 'g', invariants: [['true']] }])).at(-1)!;
   assert.deepEqual(described(bare, loopsIn(bare.body)[0]!), ['reference v2_c']);
+});
+
+const fresh = async (parameters: string, body: string, effects: string[] = []) =>
+  (await lines(parameters, body, { effects }, [['true'], ['true']])).map((loop) => loop.filter((line) => line.startsWith('fresh')));
+const one = async (parameters: string, body: string) =>
+  (await lines(parameters, body, {}, [['true']]))[0]!.filter((line) => line.startsWith('fresh'));
+
+test('an assigned variable that can only hold new objects is no record parameter', LIMIT, async () => {
+  const parameters = 'a: Cell, b: Cell, p: boolean';
+  const locals = 'let d: Cell = { value: 1n, other: 1n }; let c: Cell = d; let e = c; const k = d;';
+  assert.deepEqual(await one(parameters, `${locals} while (p) { c = d; d = e; e = { value: 2n, other: 2n }; }`),
+    ['fresh v3_d not v0_a v1_b', 'fresh v4_c not v0_a v1_b', 'fresh v5_e not v0_a v1_b']);
+  // Also with a conditional, which temporaries.ts takes apart only later.
+  assert.deepEqual(await one(parameters, `${locals} while (p) { c = p ? d : e; }`),
+    ['fresh v4_c not v0_a v1_b']);
+  // Without a record parameter there is nothing to differ from.
+  assert.deepEqual(await one('p: boolean', `${locals} while (p) { c = d; }`), []);
+});
+
+test('an inner loop assigns for the outer one, and a hidden variable has the line too', LIMIT, async () => {
+  assert.deepEqual(await fresh('a: Cell, p: boolean',
+    'let c = { value: 1n }; let d = c; { const d = 1n; while (p) { while (p) { c = { value: d }; } } }'),
+  [['fresh v2_c not v0_a'], ['fresh v2_c not v0_a']]);
+  assert.deepEqual(await one('a: Cell, p: boolean',
+    'let d = { value: 1n }; let c = d; { const c = 1n; while (p) { d = { value: c }; } }'), ['fresh v2_d not v0_a']);
+});
+
+test('a variable that can hold a record parameter, also through others or later, gets no such line', LIMIT, async () => {
+  const parameters = 'a: Cell, b: Cell, p: boolean';
+  const start = 'let c = { value: 1n, other: 1n }; let d = c; let e = d;';
+  // Parameters can be one object, so a variable that can hold `b` can hold `a`.
+  for (const assigned of ['c = a;', 'c = b;', 'c = p ? d : a;', 'if (p) { c = a; }']) {
+    assert.deepEqual(await one(parameters, `${start} while (p) { e = d; d = c; ${assigned} }`), [], assigned);
+  }
+  // Assigned before the loop, or after it: the analysis takes all assignments together.
+  // `g` is given new objects only.
+  assert.deepEqual(await one(parameters, `${start} let g = { value: 1n, other: 1n }; c = a; while (p) { d = c; g = { value: 2n, other: 2n }; }`),
+    ['fresh v6_g not v0_a v1_b']);
+  assert.deepEqual(await one(parameters, `${start} while (p) { c = d; } d = a;`), []);
+  // The copy of an assigned parameter starts as that parameter.
+  assert.deepEqual(await one(parameters, `${start} a = c; while (p) { a = c; d = a; }`), []);
 });
