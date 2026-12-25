@@ -2103,6 +2103,27 @@ for (const [name, source, target, status, reasonCode, invariant] of NARROWED) {
   });
 }
 
+// R-SEM-03: a concatenation is not rejected for what a side can be by its type; the proof has to show that it is a
+// string. Where it cannot, the message says what the model leaves out, for that obligation only.
+test("a rejected narrowing of a side of + or += says that JavaScript would convert it", LIMIT, async (t) => {
+  const source = `export function abs(x: string | undefined, y: bigint | null): string {
+  let t: string = "a";
+  t += x;
+  let n: bigint = 0n;
+  if (y !== null) n = y;
+  return t + x;
+}
+`;
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["true"] }] });
+  s.options.runner = refuseNarrowing;
+  const { receipt } = await run(s.options);
+  const [target] = receipt!.targets;
+  assert.deepEqual([target!.status, target!.reasonCode], ["NOT_PROVED", "OBLIGATION_REJECTED"], JSON.stringify(target));
+  const said = target!.obligations.filter(({ kind }) => kind === "narrowing")
+    .map(({ diagnostic }) => /may be null or undefined.*does not model the conversion to "null" or "undefined".*guard it or require it/.test(diagnostic!));
+  assert.deepEqual(said.sort(), [false, true, true]);
+});
+
 // At 7d58c69 both were PROVED: the narrowing of the local stood under the tag of `z`, which `requires` sets to
 // null, so no obligation judged it. No precondition may name x or s: a trial input with a value would hide that.
 test("a clause cannot use a nullable result of a call as its base type inside such a comparison", LIMIT, async (t) => {

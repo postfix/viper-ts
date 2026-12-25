@@ -212,6 +212,8 @@ export interface Facts {
   trace?: TraceReport | { inconsistent: string };
   // Of the body and the clauses, found in the same way.
   divisions: readonly Division[];
+  // The sides of concatenations that a proof has to show to be strings, see convertedOf in analysis.ts.
+  converted?: readonly SourcePosition[];
   // The rules that the function and its clauses use, and the rules in semantics/rules.json.
   rules: string[];
   enabledRules: ReadonlySet<string>;
@@ -301,6 +303,16 @@ function weakInvariant({ status }: TraceReport, refused: readonly Obligation[]):
   return [{ message, span: rejected.sourceSpan }];
 }
 
+const CONVERTED = '. The operand of + may be null or undefined, and Viper-TS does not model the conversion to "null" or ' +
+  '"undefined": guard it or require it';
+
+// What a rejected obligation of a side of a concatenation says beside the error of Silicon.
+function byConversion(obligation: Obligation, { converted }: Facts): Obligation {
+  const { kind, state, sourceSpan, diagnostic } = obligation;
+  if (kind !== "narrowing" || state !== "REJECTED" || !converted?.some((span) => isDeepStrictEqual(span, sourceSpan))) return obligation;
+  return { ...obligation, diagnostic: `${diagnostic}${CONVERTED}` };
+}
+
 // The obligations that no error of Silicon judges.
 function byFacts(obligation: Obligation, { nonVacuity, callees, main }: Facts): Obligation {
   const { diagnostic: _, ...bare } = obligation;
@@ -329,7 +341,7 @@ export function decide(facts: Facts): Decision {
   const precondition = facts.precondition && readPrecondition(facts.precondition);
   const main = facts.main && readMainProof(facts.main, facts.obligations, facts.receiptVersion);
   const obligations = (main?.obligations ?? facts.obligations.map((obligation): Obligation => ({ ...obligation, state: "NOT_RUN" })))
-    .map((obligation) => explainObligation(byFacts(obligation, facts)));
+    .map((obligation) => explainObligation(byConversion(byFacts(obligation, facts), facts)));
   const end = (reasonCode: ReasonCode | null): Decision => ({ ...because(reasonCode), obligations, diagnostics: [] });
   // The message says that the tool failed, so that it does not read as a statement about the code.
   const broken = ({ reasonCode, message }: ToolFailure): Decision => ({

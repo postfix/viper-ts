@@ -1,7 +1,7 @@
 // The list of allowed syntax. A node passes only when a case below names its kind and every
 // one of its children; anything else is rejected.
 import { dirname, relative } from 'node:path';
-import { isUnionType, TypeFlags, type Checker, type Type } from 'typescript/async';
+import type { Checker } from 'typescript/async';
 import { otherUndefineds, undefinedIsHidden } from './global-undefined.ts';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
@@ -146,11 +146,6 @@ export interface ExpressionContext {
   sameRecords: boolean;
   /** The two sides of `? :` have a field of this name with types that only a use of the field tells apart. */
   differs(name: string, node: Node): void;
-  /**
-   * A side of a concatenation whose declared type has `null` or `undefined`. A body notes it, to ask TypeScript for
-   * its type at that place; a clause, which is not compiled, has the narrowing obligation instead.
-   */
-  concatenates(operand: Node): void;
   /** See numberLiteralProblem. */
   printsSeparatedLiterals: boolean;
   /** `old` in a clause, and a call of a function in a body. */
@@ -184,8 +179,6 @@ interface Visible { variable: Variable; hidden: boolean }
 interface Scope { parent?: Scope; variables: Map<string, Variable> }
 
 interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' | 'printsSeparatedLiterals'> {
-  /** The sides of concatenations that are declared to be able to be `null` or `undefined`. */
-  concatenated: Node[];
   /** The positions of the identifiers `undefined` of the target that are not the global one. */
   otherUndefineds: ReadonlySet<number>;
   rejectName: Reject;
@@ -233,20 +226,6 @@ function resolve(walk: Walk, node: Identifier, scope: Scope): Variable | undefin
   else if (!variable.declared) walk.rejectName(node, `${node.text} is used before its declaration`);
   else return variable;
   return undefined;
-}
-
-// JavaScript converts `null` and `undefined` to text in a concatenation, and the subset has no implicit coercion
-// (doc/SPEC-DRAFT.md). A guard or an assignment in the source, which TypeScript follows, rules them out. This is
-// the one question about a type: of values that are declared to be strings, so the client converts no number.
-async function rejectCoerced(checker: Checker, operands: Node[], reject: Reject): Promise<void> {
-  if (operands.length === 0) return;
-  const nullish = async (type: Type): Promise<boolean> => (isUnionType(type)
-    ? (await Promise.all((await type.getTypes()).map(nullish))).includes(true)
-    : (type.flags & (TypeFlags.Null | TypeFlags.Undefined)) !== 0);
-  const found = await Promise.all((await checker.getTypeAtLocation(operands)).map(nullish));
-  for (const [i, operand] of operands.entries()) {
-    if (found[i]) reject(operand, 'a side of a concatenation can be null or undefined, which JavaScript would convert to text');
-  }
 }
 
 // Rejects every child that the caller does not read, so that no part of a node goes unexamined.
@@ -333,9 +312,6 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     // A tagged operand is used as its base type.
     const bases = kinds.map((kind) => (kind !== 'record' && kind !== 'nullish' && isTagged(kind) ? baseOf(kind) : kind));
     const found = ruleFor(syntax, bases);
-    if (syntax === '+' && found?.signature.result === 'string') {
-      operands.forEach((operand, i) => { if (bases[i] !== kinds[i]) context.concatenates(operand); });
-    }
     if (found && bases.some((base, i) => base !== kinds[i])) narrow();
     if (!found) {
       context.rejectType(node, `${first.id} does not accept ${kinds.join(' and ')}`);
@@ -529,9 +505,7 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
   const { reject, rejectType, used, printsSeparatedLiterals } = walk;
   const checks = { count: 0 };
   const globalUndefined = (node: Identifier) => !walk.otherUndefineds.has(node.pos);
-  const concatenates = (operand: Node) => { walk.concatenated.push(operand); };
   const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined,
-    concatenates,
     differs: (name: string, node: Node) => { walk.differing.push({ name, node }); } };
   return checkExpression(context, node, depth);
 }
@@ -904,9 +878,6 @@ function checkUpdate(
   }
   const kinds = [type, other].map(baseKind);
   const found = ruleFor(operator, kinds);
-  if (right && operator === '+' && found?.signature.result === 'string') {
-    [target, right].forEach((operand, i) => { if (kinds[i] !== kindOf([type, other][i]!)) walk.concatenated.push(operand); });
-  }
   if (found && [type, other].some((of) => kindOf(of) !== baseKind(of))) walk.used.add('narrow', expression);
   if (!found) {
     const first = rules.find((rule) => rule.syntax === operator && rule.signatures.some((s) => s.operands.length === 2))!;
@@ -1092,7 +1063,6 @@ export async function checkFunction(
   };
   const walk: Walk = {
     otherUndefineds: await otherUndefineds(checker, fn),
-    concatenated: [],
     reject: reject(1, 'UNSUPPORTED_SYNTAX'),
     rejectName: reject(2, 'UNSUPPORTED_SYNTAX'),
     rejectType: reject(3, 'UNSUPPORTED_TYPE'),
@@ -1209,7 +1179,6 @@ export async function checkFunction(
     // Not left to the compiler, which accepts `{ if (true) { return x; } }`.
     if (!returns((body as Block).statements)) reject(4, 'MISSING_RETURN')(fn, 'a path can reach the end without a value');
   } else walk.reject(fn, 'a function without a body is not supported');
-  await rejectCoerced(checker, walk.concatenated, walk.rejectType);
 
   // An effect makes a field modeled when its root is a record parameter that declares it with a value type.
   for (const { root, field } of contract.effects) {

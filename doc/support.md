@@ -504,7 +504,7 @@ The limit of work counts operations, not seconds, so it ends at the same place o
 
 ### Strings: concatenation
 
-`a + b` and `a += b` on two strings are proved as the concatenation of their code units. A side that can be `null` or `undefined` is not supported (`UNSUPPORTED_TYPE`), because JavaScript would convert it to text: guard it or assign it in the source first. A precondition alone is not enough. JavaScript throws `RangeError` for a string longer than the engine allows; a proof does not cover that, and the receipt says so.
+`a + b` and `a += b` on two strings are proved as the concatenation of their code units. A side that can be `null` or `undefined` by its type is proved only where the proof shows that it is a string there, by a guard or a precondition. Otherwise the target is `NOT_PROVED`: JavaScript would convert the value to the text `"null"` or `"undefined"`, which Viper-TS does not model. JavaScript throws `RangeError` for a string longer than the engine allows; a proof does not cover that, and the receipt says so.
 
 ### The length of a string
 

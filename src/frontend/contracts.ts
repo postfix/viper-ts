@@ -271,7 +271,6 @@ export function checkClauses(
       printsSeparatedLiterals: false,
       sameRecords: false,
       differs: () => {},
-      concatenates: () => {},
       reject: (_, message) => reject(message),
       rejectType: (_, message) => reject(message),
       identifier(node: Identifier) {
