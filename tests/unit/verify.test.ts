@@ -1857,3 +1857,45 @@ for (const [name, body, ensures, before, after] of NULLABLE_FIELD) {
     assert.match(claim!.assumptions.find(({ id }) => id === "domain[0].v")!.text, /a value of type bigint, or null, not a getter/);
   });
 }
+
+// A rejected narrowing, in the body and in a clause, up to the written receipt.
+const refuseNarrowing = standIn((program) => (program.includes("assert false") ? {} : {
+  errors: program.split("\n").flatMap((line, n): RunnerError[] => [...line.matchAll(/(?<!function )js_narrow_\w+\([^()]*\)/g)].map((found) => ({
+    kind: "application.precondition", reason: "assertion.false", member: "m_abs", message: "",
+    start: { line: n + 1, column: found.index + 1 }, end: { line: n + 1, column: found.index + found[0].length + 1 },
+  }))),
+}));
+const NARROWED: [name: string, source: string, target: Target, status: string, reasonCode: string, invariant?: string][] = [
+  ["in a clause", "export function abs(x: bigint | null): boolean { return true; }\n", { ensures: ["x > 0n || true"] },
+    "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED"],
+  ["in the body", `export function abs(k: bigint): bigint {
+  let y: bigint | null = 1n;
+  while (k > 0n) { y = 2n; k = k - 1n; }
+  return y + 1n;
+}
+`, { ensures: ["result > 0n"] }, "NOT_PROVED", "OBLIGATION_REJECTED", "true"],
+];
+
+for (const [name, source, target, status, reasonCode, invariant] of NARROWED) {
+  test(`a rejected narrowing ${name} is written as its verdict`, LIMIT, async (t) => {
+    const invariants = invariant === undefined ? []
+      : [{ loop: { startByte: source.indexOf("while"), endByte: source.indexOf("\n  return y") }, clauses: [invariant] }];
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ...target, invariants }] });
+    const { output, receipt } = await run({ ...s.options, runner: refuseNarrowing });
+    const found = receipt?.targets[0];
+    assert.deepEqual([output.status, found?.reasonCode], [status, reasonCode], JSON.stringify(found ?? output));
+    assert.ok(found!.obligations.some(({ kind, state }) => kind === "narrowing" && state === "REJECTED"));
+  });
+}
+
+test("a clause cannot compare a nullable result of a call inside a boolean", LIMIT, async (t) => {
+  const source = `export function g(x: boolean | null): boolean | null { return x; }
+export function abs(y: bigint | null, n: bigint): boolean { const z = g(null); let i = 0n; while (i < n) { i++; } return true; }
+`;
+  const loop = { startByte: source.indexOf("while"), endByte: source.indexOf(" return true") };
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [
+    { ensures: ["true"], invariants: [{ loop, clauses: ["(z === (y > 0n)) === false"] }] }, { symbol: "g", ensures: ["true"] },
+  ] });
+  const { output, receipt } = await run(s.options);
+  assert.equal(receipt?.targets[0]!.reasonCode, "INVALID_CONTRACT", JSON.stringify(receipt?.targets[0] ?? output));
+});

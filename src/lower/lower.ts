@@ -93,7 +93,12 @@ function typeOfRule(syntax: string | null, operands: Expression[]): Type {
 function coerce(e: Expression, to: Type): Expression {
   if (to === e.type || to === 'record' || e.type === 'record') return e;
   if (!isTagged(to)) return isTagged(e.type) ? { kind: 'narrow', type: to as ValueType, operand: e, span: e.span } : e;
-  if (e.type === 'nullish') return { ...e, type: to };
+  // A conditional of only `null` and `undefined` has the type at every depth.
+  if (e.type === 'nullish') {
+    return e.kind === 'conditional'
+      ? { ...e, whenTrue: coerce(e.whenTrue, to), whenFalse: coerce(e.whenFalse, to), type: to }
+      : { ...e, type: to };
+  }
   return { kind: 'wrap', type: to as Nullable, operand: e, span: e.span };
 }
 
@@ -139,7 +144,7 @@ export function updateOf(node: Node): Update | undefined {
 
 // What differs between an expression in the body and one in a clause.
 interface Names {
-  /** In the body: whether this `undefined` is another value than the global one. */
+  /** Whether this `undefined` is another value than the global one: a parameter or a local. */
   otherUndefined?(name: Identifier): boolean;
   variable(node: Identifier): Variable;
   span(node: Node): SourcePosition;
@@ -204,9 +209,7 @@ function expression(node: Node, names: Names): Expression {
     case SyntaxKind.NullKeyword:
       return { kind: 'literal', type: 'nullish', value: null, span };
     case SyntaxKind.Identifier: {
-      // No variable has this name: subset.ts refuses it.
-      if ((node as Identifier).text === 'undefined') {
-        if (names.otherUndefined?.(node as Identifier)) throw new TypeError('cannot lower an undefined that is not the global one');
+      if ((node as Identifier).text === 'undefined' && !names.otherUndefined?.(node as Identifier)) {
         return { kind: 'literal', type: 'nullish', value: undefined, span };
       }
       const variable = names.variable(node as Identifier);
@@ -217,7 +220,8 @@ function expression(node: Node, names: Names): Expression {
       if (identifier(property.name).text === 'length') {
         // A record with a field of this name is read as any field is.
         const value = unwrapped(property.expression);
-        const found = value.kind === SyntaxKind.Identifier && (value as Identifier).text !== 'undefined'
+        const found = value.kind === SyntaxKind.Identifier
+          && !((value as Identifier).text === 'undefined' && !names.otherUndefined?.(value as Identifier))
           && names.variable(value as Identifier).type === 'record' ? undefined : operand(value);
         if (found) return { kind: 'length', type: 'number', operand: based(found), span };
       }
@@ -569,6 +573,7 @@ export async function lowerFunction(
         span: () => clause.span,
         state: 'current',
         fields,
+        otherUndefined: () => inScope.has('undefined'),
         variable({ text }) {
           const variable = inScope.has(text) ? named(text) : undefined;
           if (!variable) throw new TypeError(`${text} is not allowed in ${clause.id}`);
@@ -687,6 +692,7 @@ export async function lowerFunction(
       span: () => clause.span,
       state: 'current',
       fields,
+      otherUndefined: () => parameters.some((parameter) => parameter.name === 'undefined'),
       variable({ text }) {
         const variable = text === 'result' && allowResult ? result : parameters.find((p) => p.name === text);
         if (!variable) throw new TypeError(`${text} is not allowed in ${clause.id}`);

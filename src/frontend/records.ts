@@ -275,11 +275,21 @@ export const domainType = (type: string, literals?: readonly string[], nullable?
   `${type}${literals ? `:${literals.join()}` : ''}${nullable ? `|${nullable.join()}` : ''}`;
 const typeOf = (member: Member) => (member.kind === 'value' ? domainType(member.type, member.literals, member.nullable) : member.kind);
 
-/** The same declaration, or equal names and value types. `readonly` is no difference. */
-export function sameRecordType(a: RecordType, b: RecordType): boolean {
+// The types of a field that every function could use before there were strings and `null`. Each other value
+// type was one kind then.
+const plainTypeOf = (member: Member) =>
+  (member.kind !== 'value' ? member.kind : member.type === 'string' || member.nullable ? 'other' : member.type);
+
+/**
+ * The same declaration, or equal names and plain types. `readonly` is no difference. `differs` gets each field
+ * whose full types differ, which the caller refuses when the field is used: nothing else reads its value.
+ */
+export function sameRecordType(a: RecordType, b: RecordType, differs: (name: string) => void): boolean {
   return a === b || (a.members.size === b.members.size && [...a.members].every(([name, member]) => {
     const other = b.members.get(name);
-    return other !== undefined && typeOf(member) === typeOf(other);
+    if (other === undefined || plainTypeOf(member) !== plainTypeOf(other)) return false;
+    if (typeOf(member) !== typeOf(other)) differs(name);
+    return true;
   }));
 }
 

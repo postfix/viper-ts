@@ -45,6 +45,7 @@ export type Parameter =
 export interface Declared { type: ScalarType; literals?: readonly string[] | undefined; nullable?: readonly Nullish[] | undefined }
 
 /** The static type of a parameter, result or variable with this base type. */
+const DIFFERENT_RECORDS = 'the two sides of ? : have different record types';
 export const staticType = (type: ValueType, nullable?: readonly Nullish[]): ScalarType => (nullable ? `${type}?` : type);
 export interface FunctionCheck {
   reasonCode: ReasonCode | null;
@@ -143,6 +144,8 @@ export interface ExpressionContext {
   property(node: PropertyAccessExpression): ExpressionType | undefined;
   /** Both sides of `? :` need one record type: in a function body, not in a clause. */
   sameRecords: boolean;
+  /** The two sides of `? :` have a field of this name with types that only a use of the field tells apart. */
+  differs(name: string, node: Node): void;
   /** See numberLiteralProblem. */
   printsSeparatedLiterals: boolean;
   /** `old` in a clause, and a call of a function in a body. */
@@ -191,6 +194,8 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   modeled: Set<string>;
   /** The record types of the parameters and then of the variables, each with what a rejection points at. */
   declared: { type: RecordType; at: Node }[];
+  /** The fields whose types differ between two sides of `? :`, which is refused for a field that is used. */
+  differing: { name: string; node: Node }[];
   /** The fields of a type that have a rejection of their own. */
   reported: Map<RecordType, Set<string>>;
   callees: ReadonlyMap<CallExpression, CalleeEntry>;
@@ -318,8 +323,8 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     if (result !== 'record') return result;
     // Only `? :` has a record as its result.
     const [, whenTrue, whenFalse] = types as RecordType[];
-    if (context.sameRecords && !sameRecordType(whenTrue!, whenFalse!)) {
-      context.rejectType(node, 'the two sides of ? : have different record types');
+    if (context.sameRecords && !sameRecordType(whenTrue!, whenFalse!, (name) => context.differs(name, node))) {
+      context.rejectType(node, DIFFERENT_RECORDS);
       return undefined;
     }
     return whenTrue;
@@ -407,11 +412,8 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       context.used.add('literal-null', node);
       return 'nullish';
     case SyntaxKind.Identifier:
-      if ((node as Identifier).text === 'undefined') {
-        if (!context.globalUndefined(node as Identifier)) {
-          context.reject(node, 'undefined here is not the global undefined');
-          return undefined;
-        }
+      // A parameter or a local of this name is a variable as any other, never the value.
+      if ((node as Identifier).text === 'undefined' && context.globalUndefined(node as Identifier)) {
         context.used.add('literal-undefined', node);
         return 'nullish';
       }
@@ -503,7 +505,8 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
   const { reject, rejectType, used, printsSeparatedLiterals } = walk;
   const checks = { count: 0 };
   const globalUndefined = (node: Identifier) => !walk.otherUndefineds.has(node.pos);
-  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined };
+  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined,
+    differs: (name: string, node: Node) => { walk.differing.push({ name, node }); } };
   return checkExpression(context, node, depth);
 }
 
@@ -588,8 +591,8 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
     }
   }
   if (!complete) return undefined;
-  walk.typed(check.returnType!, node);
-  return check.returnType!;
+  walk.typed(resultType!, node);
+  return resultType;
 }
 
 // A field that a call brings has one value type for all called functions and record types of the function. A
@@ -783,7 +786,7 @@ async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarati
 function declare(walk: Walk, name: Node, scope: Scope, kind: Variable['kind']): void {
   if (name.kind !== SyntaxKind.Identifier) return walk.reject(name, 'destructuring is not supported');
   const { text } = name as Identifier;
-  if (text === 'arguments' || text === 'this' || text === 'await' || text === 'undefined') walk.reject(name, `the name ${text} is not supported`);
+  if (text === 'arguments' || text === 'this' || text === 'await') walk.reject(name, `the name ${text} is not supported`);
   if (scope.variables.has(text)) walk.reject(name, `${text} is declared twice`);
   else scope.variables.set(text, { kind, declared: kind === 'parameter', at: name as Identifier });
 }
@@ -1088,6 +1091,7 @@ export async function checkFunction(
     localDomains: new Map(),
     modeled: new Set(),
     declared: [],
+    differing: [],
     reported: new Map(),
     used: {
       add: (rule, node) => {
@@ -1185,6 +1189,10 @@ export async function checkFunction(
   }
   checkBrought(walk);
   if (walk.modeled.size > MAX_MODELED_FIELDS) return overLimit(`the function has more than ${MAX_MODELED_FIELDS} modeled fields`);
+  // Which fields are used is known only now.
+  for (const node of new Set(walk.differing.flatMap(({ name, node }) => (walk.modeled.has(name) ? [node] : [])))) {
+    walk.rejectType(node, DIFFERENT_RECORDS);
+  }
   const { fields, conflicts, declaredAt } = modeledFields(walk.modeled, walk.declared, walk.reported);
   for (const { at, message } of conflicts) walk.rejectType(at, message);
   for (const { name } of fields) {

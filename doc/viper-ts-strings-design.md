@@ -234,6 +234,7 @@ For each rule: a true and a false corpus case with independent review, a refused
 - **Replay:** a violation that needs a lone surrogate, one that needs `undefined`, and none from an input outside a literal union.
 - **Malformed:** odd hex length, uppercase, a value outside a declared domain in a witness file.
 - **Changed tests:** none of the present refusal tests changes its verdict; `return "a"` in a `bigint` function gets a type message.
+- **With the gates closed:** nothing that was proved before is refused. A refused program can get another reason code, since its new types now pass the type check before the gate refuses them. A parameter or a local named `undefined` is a variable as any other, by its symbol, and is never the value. The two sides of `? :` can be records that differ in the types of a field, unless the function uses that field.
 
 ## Fields that can be `null` or `undefined` (step 9)
 

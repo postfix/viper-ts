@@ -5,6 +5,7 @@ import { checkInput } from '../../src/evidence/input.ts';
 import { candidates } from '../../src/evidence/witness.ts';
 import type { FunctionIr } from '../../src/lower/ir.ts';
 import { emitProgram } from '../../src/silver/emit.ts';
+import { lowerControl } from './fixtures/controlled.ts';
 import { lower } from './fixtures/lowered.ts';
 import { checked } from './helpers/loops.ts';
 
@@ -114,4 +115,41 @@ export function f(x: number | null, n: number, s: string): number {
   for (const id of ['argument-string', 'argument-tagged', 'argument-number', 'initial-field-string', 'initial-field-tagged',
     'add-assign-number', 'narrow']) assert.ok(found.rules.includes(id), `${id} in ${found.rules.join()}`);
   assert.ok(!found.rules.includes('add-assign'), found.rules.join());
+});
+
+test('a conditional of only null and undefined is tagged at every depth', LIMIT, async () => {
+  const [f] = await lowerControl('export function f(p: boolean, q: boolean): boolean | null | undefined { return p ? (q ? null : undefined) : null; }',
+    [{ symbol: 'f', ensures: ['result === null || result === undefined'] }]) as FunctionIr[];
+  const { text } = emitProgram(f!);
+  // A payload of another type than that of the result would make the program ill-typed.
+  assert.doesNotMatch(text, /: Int\n {2}var t\d+: Int\n/);
+  assert.match(text, /var t0: Bool\n/);
+  assert.match(text, /var t1: Bool\n/);
+});
+
+// A field that the function does not use may differ between the two sides of `? :`, as before strings.
+for (const [left, right] of [['string', 'string | null'], ['string', 'string[] | string'], ['"a"', 'string'], ['bigint', 'bigint']]) {
+  test(`records of two sides of ? : may differ in an unused field: ${left} and ${right}`, LIMIT, async (t) => {
+    const found = await checked(t, `export function f(a: { v: bigint; n: ${left} }, b: { v: bigint; n: ${right} }, p: boolean): bigint { const c = p ? a : b; return c.v; }`);
+    assert.equal(found.reasonCode, null, JSON.stringify(found.rejections));
+  });
+}
+
+test('records of two sides of ? : agree in each field that is used', LIMIT, async (t) => {
+  const found = await checked(t, 'export function f(a: { n: string }, b: { n: string | null }, p: boolean): boolean { const c = p ? a : b; return c.n === "a"; }');
+  assert.equal(found.reasonCode, 'UNSUPPORTED_TYPE', JSON.stringify(found.rejections));
+});
+
+test('a parameter or a local named undefined is a name as any other', LIMIT, async (t) => {
+  for (const source of [
+    'export function f(undefined: bigint): bigint { return undefined; }',
+    'export function f(x: bigint): bigint { const undefined = x; return undefined + 1n; }',
+    'export function f(x: bigint | null, p: boolean): boolean { if (p) { const undefined = 1n; return undefined > 0n; } return x === undefined; }',
+  ]) {
+    const found = await checked(t, source);
+    assert.equal(found.reasonCode, null, `${source}: ${JSON.stringify(found.rejections)}`);
+  }
+  const [f] = await lowerControl('export function f(undefined: bigint): bigint { return undefined; }',
+    [{ symbol: 'f', ensures: ['result === undefined'] }]) as FunctionIr[];
+  assert.match(emitProgram(f!).text, /ensures \(r_result == v0_undefined\)/);
 });

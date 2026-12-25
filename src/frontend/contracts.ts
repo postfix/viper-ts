@@ -262,10 +262,12 @@ export function checkClauses(
     const context = (insideOld: boolean): ExpressionContext => ({
       used,
       checks,
-      globalUndefined: () => !undefinedHidden,
+      // A parameter or a local of the name is what the clause means by it.
+      globalUndefined: () => !undefinedHidden && names.type('undefined', insideOld) === undefined,
       // A clause is not compiled, so no name of the compiler's can change it.
       printsSeparatedLiterals: false,
       sameRecords: false,
+      differs: () => {},
       reject: (_, message) => reject(message),
       rejectType: (_, message) => reject(message),
       identifier(node: Identifier) {

@@ -643,7 +643,11 @@
     "rejectedDivision": {
       "type": "object",
       "required": ["kind", "state"],
-      "properties": { "kind": { "const": "contract_division" }, "state": { "const": "REJECTED" } }
+      "properties": { "state": { "const": "REJECTED" } },
+      "anyOf": [
+        { "type": "object", "properties": { "kind": { "const": "contract_division" } } },
+        { "type": "object", "required": ["clauseId"], "properties": { "kind": { "const": "narrowing" } } }
+      ]
     },
     "targetEnded": {
       "type": "object",
@@ -759,7 +763,10 @@
             "properties": {
               "obligations": {
                 "type": "array",
-                "contains": { "type": "object", "properties": { "state": { "const": "REJECTED" }, "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept"] } } }
+                "contains": { "type": "object", "properties": { "state": { "const": "REJECTED" } }, "anyOf": [
+                  { "type": "object", "properties": { "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept"] } } },
+                  { "type": "object", "properties": { "kind": { "const": "narrowing" } }, "not": { "type": "object", "required": ["clauseId"] } }
+                ] }
               }
             }
           }
