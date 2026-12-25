@@ -822,7 +822,11 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       const { message, config, options, option } = refusal;
       // The span is only extra information: no failure of the search, not even of the compiler, replaces the reason.
       const span = await compiler.run(() => optionSpan(api, snapshot, config, options, option)).catch(() => null);
-      throw new ProjectError("UNSUPPORTED_COMPILER_OPTIONS", message, { diagnostics: [{ message, span }] });
+      // A receipt has no span in a file outside the project: the message then names the file that sets the option.
+      const diagnostic = span !== null && span.file.split(sep)[0] === ".."
+        ? { message: `${span.file}: ${message}`, span: null }
+        : { message, span };
+      throw new ProjectError("UNSUPPORTED_COMPILER_OPTIONS", message, { diagnostics: [diagnostic] });
     }
   } catch (error) {
     await close();
@@ -1249,6 +1253,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       }
       const problem = await wayProblem(own, walked.declaration, walked.way);
       if (problem) return say(problem);
+      // No entry of contracts.json has "..".
+      if (outside(snapshot.root, file)) return say("its file is outside the project folder, and contracts.json cannot name it");
       return {
         file: walked.way.length === 1 ? from.relativePath : relative(snapshot.root, file).split(sep).join("/"),
         symbol: declaration.name!.text,
