@@ -4,7 +4,7 @@ import { GCProfiler } from "node:v8";
 import type { Value } from "../../src/values.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "../../src/lower/ir.ts";
 import {
-  brokenClause as brokenOfInput, CLAUSE_WORK, evaluate, isDivisionByZero, OutOfWork, satisfies as satisfiesInput, Work, clauseEnvironment, type Concrete, type Environment,
+  brokenClause as brokenOfInput, CLAUSE_WORK, evaluate, isDivisionByZero, OutOfWork, satisfies as satisfiesInput, Work, clauseEnvironment, type Concrete, type Environment, type RecordObject,
 } from "../../src/evaluate.ts";
 import { numberText } from "../../src/values.ts";
 
@@ -400,4 +400,75 @@ test("evaluate asks its environment for each variable", () => {
   const environment: Environment = { variable: (variable) => (asked.push(variable.name), 3n) };
   assert.equal(evaluate(bin("+", X, Y), environment), 6n);
   assert.deepEqual(asked, [(X as Extract<Expression, { kind: "variable" }>).variable.name, (Y as Extract<Expression, { kind: "variable" }>).variable.name]);
+});
+
+// What a body can do that a clause cannot (M4 design "What a rejected invariant means").
+const call = (callee: number, ...args: Expression[]): Expression => ({ kind: "call", callee, arguments: args, type: "bigint", span });
+const literal = (...fields: [string, Expression][]): Expression =>
+  ({ kind: "allocate", fields: fields.map(([name, value]) => ({ name, value })), type: "record", span });
+
+// Every variable is asked, and every call and new object is noted, in the order in which they happen.
+function recording(values: readonly (Concrete | undefined)[] = []) {
+  const seen: unknown[] = [];
+  const environment: Environment = {
+    variable: ({ index }) => (seen.push(`read ${index}`), values[index]),
+    call: (callee, args) => (seen.push([`call ${callee}`, ...args]), 100n + BigInt(callee)),
+    allocate: (fields) => (seen.push(["new", ...fields]), { entry: new Map(), current: new Map(fields) }),
+  };
+  return { seen, environment };
+}
+
+test("the arguments of a call are computed from left to right, each once, before the call", () => {
+  const { seen, environment } = recording([5n, 7n]);
+  const expression = bin("+", call(0, X, call(1, Y)), call(2));
+  assert.equal(evaluate(expression, environment), 202n);
+  assert.deepEqual(seen, ["read 0", "read 1", ["call 1", 7n], ["call 0", 5n, 101n], ["call 2"]]);
+});
+
+test("the values of a literal are computed in source order before the object is made", () => {
+  const { seen, environment } = recording([5n]);
+  const made = evaluate(literal(["b", call(0)], ["a", X]), environment);
+  assert.deepEqual(seen, [["call 0"], "read 0", ["new", ["b", 100n], ["a", 5n]]]);
+  assert.deepEqual([...(made as RecordObject).current], [["b", 100n], ["a", 5n]]);
+});
+
+test("a call behind a false && or in the other branch is not made", () => {
+  const { seen, environment } = recording();
+  const no = lit(false);
+  assert.equal(evaluate(bin("&&", no, call(0)), environment), false);
+  assert.equal(evaluate(choose(no, call(1), call(2)), environment), 102n);
+  assert.deepEqual(seen, [["call 2"]]);
+});
+
+test("a clause with a call or a new object throws", () => {
+  assert.throws(() => evaluate(call(0), NONE), TypeError);
+  assert.throws(() => evaluate(literal(["a", lit(1n)]), NONE), TypeError);
+});
+
+class Why extends Error {}
+const telling = (values: readonly (Concrete | undefined)[] = []): Environment => ({
+  variable: ({ index }) => values[index],
+  noValue: (why) => { throw new Why(why); },
+});
+
+test("noValue is told why: a division by zero, or a bigint over the size limit", () => {
+  const huge = lit(1n << 1_048_576n);
+  const half = lit(1n << 524_288n);
+  const why = (expression: Expression, values?: readonly (Concrete | undefined)[]) => {
+    try {
+      evaluate(expression, telling(values));
+    } catch (error) {
+      if (error instanceof Why) return error.message;
+      throw error;
+    }
+    return "a value";
+  };
+  assert.equal(why(bin("/", lit(1n), lit(0n))), "division-by-zero");
+  assert.equal(why(bin("%", lit(1n), lit(0n))), "division-by-zero");
+  assert.equal(why(huge), "too-large");
+  assert.equal(why(X, [undefined]), "too-large");
+  assert.equal(why(bin("*", half, half)), "too-large");
+  assert.equal(why(bin("+", not(bin("===", bin("/", lit(1n), lit(0n)), lit(1n))), lit(1n))), "division-by-zero");
+  // A side that JavaScript does not reach has no fault.
+  assert.equal(why(bin("||", lit(true), bin("===", bin("/", lit(1n), lit(0n)), lit(1n)))), "a value");
 });

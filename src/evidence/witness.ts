@@ -82,19 +82,42 @@ function literals(expression: Expression, found: (bigint | number)[]): void {
       for (const { value } of expression.fields) literals(value, found);
       return;
     case "call":
-      throw new TypeError("loops and calls are not built yet");
+      for (const argument of expression.arguments) literals(argument, found);
+      return;
   }
 }
 
 function bodyLiterals(statements: readonly Statement[], found: (bigint | number)[]): void {
   for (const statement of statements) {
-    if (statement.kind === "loop" || statement.kind === "evaluate") throw new TypeError("loops and calls are not built yet");
-    if (statement.kind === "if") {
+    if (statement.kind === "loop") {
+      bodyLiterals(statement.test, found);
+      literals(statement.condition, found);
+      bodyLiterals(statement.body, found);
+      bodyLiterals(statement.update, found);
+    } else if (statement.kind === "if") {
       literals(statement.condition, found);
       bodyLiterals(statement.thenBody, found);
       bodyLiterals(statement.elseBody, found);
     } else literals(statement.value, found);
   }
+}
+
+// The loops of a body, also those inside others, in the order of their numbers, which is that of the source.
+function loopsOf(body: readonly Statement[]): Extract<Statement, { kind: "loop" }>[] {
+  const found: Extract<Statement, { kind: "loop" }>[] = [];
+  const walk = (statements: readonly Statement[]): void => {
+    for (const statement of statements) {
+      if (statement.kind === "loop") {
+        found.push(statement);
+        walk(statement.body);
+      } else if (statement.kind === "if") {
+        walk(statement.thenBody);
+        walk(statement.elseBody);
+      }
+    }
+  };
+  walk(body);
+  return found.sort((a, b) => a.index - b.index);
 }
 
 const FIXED = [0n, ...[1n, 2n, 2n ** 31n, 2n ** 53n, 2n ** 64n].flatMap((n) => [n, -n])];
@@ -123,9 +146,14 @@ function numberValues(found: readonly (bigint | number)[]): Value[] {
 const BOOLEANS: Value[] = [{ type: "boolean", value: true }, { type: "boolean", value: false }];
 
 // The values that a parameter of each type takes, in their order.
-function valueLists({ requires, ensures, body }: FunctionIr): Record<Type, Value[]> {
+function valueLists({ requires, ensures, body, callees }: FunctionIr): Record<Type, Value[]> {
   const found: (bigint | number)[] = [];
-  for (const { expression } of [...requires, ...ensures]) literals(expression, found);
+  // The invariants have the bounds of the loops, and the callees' preconditions what their arguments need.
+  const clauses = [
+    ...requires, ...ensures, ...loopsOf(body).flatMap(({ invariants }) => invariants),
+    ...callees.flatMap(({ fn }) => fn.requires),
+  ];
+  for (const { expression } of clauses) literals(expression, found);
   bodyLiterals(body, found);
   // A record has no list: its slots are its fields, see candidates().
   return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found), record: [] };

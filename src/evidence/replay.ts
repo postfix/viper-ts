@@ -5,7 +5,7 @@ import { API } from "typescript/async";
 import {
   ModifierFlags, SyntaxKind,
   type ExportDeclaration, type FunctionDeclaration, type ImportDeclaration, type MetaProperty, type NamedExports, type Node,
-  type SourceFile,
+  type SourceFile, type StringLiteral,
 } from "typescript/ast";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
 import { argumentsOf, clauseValue, isDivisionByZero, OutOfWork, resultOf, Work } from "../evaluate.ts";
@@ -14,7 +14,7 @@ import { watched, type ProjectTarget } from "../frontend/project.ts";
 import { sha256 } from "../hash.ts";
 import { canonicalInput, heapText, inputText, isTooLarge, toFile, type FileInput, type Input, type Reference } from "./input.ts";
 import { portableMessage } from "../terminal.ts";
-import type { FunctionIr } from "../lower/ir.ts";
+import type { FunctionIr, Statement } from "../lower/ir.ts";
 import type { Effects, Outcome, ReplayModules, ReplayRequest, ReplayResult } from "./container.ts";
 import { readCounterexample, type ModelParameter } from "./model.ts";
 import type { Access, Replay, Value } from "./receipt.ts";
@@ -51,6 +51,27 @@ function imports(root: Node): boolean {
   return false;
 }
 
+// Whether a statement brings in or passes on functions of another file by name: the one kind of import that a
+// file may have when the other files are replayed with it (M4 design "Replay across files"). `path` says whether
+// its specifier is allowed.
+function named(statement: Node, path: (specifier: string) => boolean): boolean {
+  const allowed = ({ moduleSpecifier, attributes }: ImportDeclaration | ExportDeclaration) =>
+    moduleSpecifier !== undefined && !attributes && path((moduleSpecifier as StringLiteral).text);
+  if (statement.kind === SyntaxKind.ImportDeclaration) {
+    const { importClause } = statement as ImportDeclaration;
+    return importClause !== undefined && !importClause.name && importClause.phaseModifier === undefined &&
+      importClause.namedBindings?.kind === SyntaxKind.NamedImports && allowed(statement as ImportDeclaration);
+  }
+  return statement.kind === SyntaxKind.ExportDeclaration &&
+    (statement as ExportDeclaration).exportClause?.kind === SyntaxKind.NamedExports && allowed(statement as ExportDeclaration);
+}
+
+const relative = (specifier: string) => specifier.startsWith("./") || specifier.startsWith("../");
+
+// Whether the file has an import or a re-export that is there when it runs.
+const importsFiles = ({ statements }: SourceFile) => statements.some((statement) =>
+  (statement.kind === SyntaxKind.ImportDeclaration || statement.kind === SyntaxKind.ExportDeclaration) && !loadsNothing(statement));
+
 // The first name under which the source exports the target, without the exports that only name its type.
 // `target` is the one declaration of `symbol` in its file.
 function exportOf(target: FunctionDeclaration, symbol: string): string | undefined {
@@ -58,7 +79,9 @@ function exportOf(target: FunctionDeclaration, symbol: string): string | undefin
     if (statement.pos === target.pos) {
       const flags = target.modifierFlags;
       if (flags & ModifierFlags.Export) return flags & ModifierFlags.Default ? "default" : symbol;
-    } else if (statement.kind === SyntaxKind.ExportDeclaration && !(statement as ExportDeclaration).isTypeOnly) {
+    } else if (statement.kind === SyntaxKind.ExportDeclaration && !(statement as ExportDeclaration).isTypeOnly &&
+      // A re-export names what another file declares.
+      (statement as ExportDeclaration).moduleSpecifier === undefined) {
       const list = (statement as ExportDeclaration).exportClause as NamedExports | undefined;
       const found = list?.elements?.find((element) => !element.isTypeOnly && (element.propertyName ?? element.name).text === symbol);
       if (found) return found.name.text;
@@ -68,20 +91,23 @@ function exportOf(target: FunctionDeclaration, symbol: string): string | undefin
 }
 
 // A folder that exists only for the compiler.
-const MODULE = "/viper-ts-replay/module.ts";
+const FOLDER = "/viper-ts-replay";
 
-// What the compiler itself added, such as an import of its helpers or a helper at the top of the file. The
+// What the compiler itself added, such as an import of its helpers or a helper at the top of a file. The
 // JavaScript is parsed as TypeScript, which can read it in another way than Node does: a project can use
 // that inside a function body. So this check can only refuse, and what the project wrote is judged from
-// its source. The additions of the compiler stand before any code of the project.
-async function addedByCompiler(javascript: string, { analysisLimitMs, compiler }: CheckOptions): Promise<string | undefined> {
+// its source. The additions of the compiler stand before any code of the project. `paths` has the specifiers
+// that a file may import by name or re-export: those that lead to a file which is loaded with it.
+async function addedByCompiler(
+  files: readonly { javascript: string; paths: ReadonlySet<string> }[], { analysisLimitMs, compiler }: CheckOptions,
+): Promise<string | undefined> {
   // Without type annotations a number literal stands nearer to the start than in the source, so the text
   // gets padding against the compiler's crash. Behind it, a shebang line would be a syntax error.
-  const text = PADDING + javascript.replace(/^#!.*/, "");
+  const texts = new Map(files.map(({ javascript }, i) => [`${FOLDER}/module${i}.ts`, PADDING + javascript.replace(/^#!.*/, "")]));
   const fs: FileSystemCallbacks = {
-    readFile: (path) => (path === MODULE ? text : undefined),
-    fileExists: (path) => path === MODULE,
-    directoryExists: (path) => path === "/viper-ts-replay",
+    readFile: (path) => texts.get(path),
+    fileExists: (path) => texts.has(path),
+    directoryExists: (path) => path === FOLDER,
     getAccessibleEntries: () => ({ files: [], directories: [], symlinks: [] }),
     realpath: serverFS.identity,
     stat: serverFS.fakeStat,
@@ -90,13 +116,18 @@ async function addedByCompiler(javascript: string, { analysisLimitMs, compiler }
   };
   const api = new API({ cwd: "/", fs, runExternalCode: false, ...(compiler && { tsserverPath: compiler }) });
   return watched(api, async () => {
-    const program = await api.createProgram([MODULE], { noLib: true, noResolve: true });
-    const file = (await program.getSourceFile(MODULE))!;
-    if ((await program.getSyntacticDiagnostics(MODULE)).length > 0) return "the compiled JavaScript cannot be read";
-    if (imports(file)) return "the compiled JavaScript contains an import";
-    const other = file.statements.some((statement) => statement.kind !== SyntaxKind.FunctionDeclaration &&
-      !(statement.kind === SyntaxKind.ExportDeclaration && loadsNothing(statement)));
-    return other ? "the compiled JavaScript runs code when it is loaded" : undefined;
+    const program = await api.createProgram([...texts.keys()], { noLib: true, noResolve: true });
+    for (const [i, path] of [...texts.keys()].entries()) {
+      const file = (await program.getSourceFile(path))!;
+      if ((await program.getSyntacticDiagnostics(path)).length > 0) return "the compiled JavaScript cannot be read";
+      const linked = (statement: Node) => named(statement, (specifier) => files[i]!.paths.has(specifier));
+      const rest = file.statements.filter((statement) => !linked(statement));
+      if (rest.some(imports)) return "the compiled JavaScript contains an import";
+      const other = rest.some((statement) => statement.kind !== SyntaxKind.FunctionDeclaration &&
+        !(statement.kind === SyntaxKind.ExportDeclaration && loadsNothing(statement)));
+      if (other) return "the compiled JavaScript runs code when it is loaded";
+    }
+    return undefined;
   }, analysisLimitMs);
 }
 
@@ -110,24 +141,39 @@ export interface CheckOptions {
 // The checks below walk the whole file on the main thread without a pause, and at this length they take seconds.
 const MAX_FILE_LENGTH = 1024 * 1024;
 
+// Design "Replay across files": the files that replay loads, with the target's.
+const MAX_FILES = 100;
+const TOO_LONG = "the file is longer than 1,048,576 UTF-16 units";
+
 // Whether loading the target's file runs no code of the project, and how the harness can call the target.
 // The source tree, from which the compiler writes the JavaScript, decides what the project wrote and which
-// name the target has. A compiler that fails gives a ProjectError with COMPILER_FAILED.
+// name the target has. A compiler that fails gives a ProjectError with COMPILER_FAILED. With `modules`, the
+// files that the target's file imports, named imports and re-exports by relative paths are allowed. Their
+// sources are the matter of modulesOf, which gave them.
 export async function eligibility(
   { node, javascript, symbol }: Pick<ProjectTarget, "node" | "javascript" | "symbol">,
-  options: CheckOptions = {},
+  options: CheckOptions & { modules?: ReplayModules } = {},
 ): Promise<Eligibility> {
+  const { modules } = options;
   const { statements, text } = node.getSourceFile();
-  if (text.length > MAX_FILE_LENGTH) return { reason: "the file is longer than 1,048,576 UTF-16 units" };
-  if (!statements.every(loadsNothing)) return { reason: "the file has more than functions and types" };
-  // An `import type` declaration runs nothing; every other statement is searched.
+  if (text.length > MAX_FILE_LENGTH) return { reason: TOO_LONG };
+  if (!statements.every((statement) => loadsNothing(statement) || (modules !== undefined && named(statement, relative)))) {
+    return { reason: "the file has more than functions and types" };
+  }
+  // An import declaration was judged above; every other statement is searched.
   if (statements.some((statement) => statement.kind !== SyntaxKind.ImportDeclaration && imports(statement))) {
     return { reason: "the file uses import() or import.meta" };
   }
   const exportName = exportOf(node, symbol);
   if (exportName === undefined) return { reason: `${symbol} is not exported` };
   if (javascript === undefined) return { reason: "the compiler wrote no JavaScript" };
-  const added = await addedByCompiler(javascript, options);
+  if (modules && modules.files.length >= MAX_FILES) return { reason: `it needs more than ${MAX_FILES} files` };
+  const files = [{ name: "module.mjs", javascript }, ...(modules?.files ?? [])];
+  if (files.some((file) => file.javascript.length > MAX_FILE_LENGTH)) return { reason: TOO_LONG };
+  const added = await addedByCompiler(files.map((file) => ({
+    javascript: file.javascript,
+    paths: new Set(modules?.links.flatMap(([from, specifier]) => (from === file.name ? [specifier] : []))),
+  })), options);
   return added === undefined ? { exportName } : { reason: added };
 }
 
@@ -170,8 +216,8 @@ type ExecutionIdentity = NonNullable<Replay["executionIdentity"]>;
 
 export interface ReplayReport {
   replay: Replay;
-  // The inputs that replay chose, and what each did: null where nothing usable came back. Empty when replay
-  // ended before it chose them.
+  // The inputs that replay chose, also when nothing ran them, and what each did: null where nothing usable
+  // came back.
   inputs: Input[];
   outcomes: (Outcome | null)[];
   // The content of replay.json, when a container ran.
@@ -288,16 +334,24 @@ const RESULT_BUDGET = 500_000;
 // effect allows.
 interface Judged { violates: string | null; effect?: Access; pastLimit?: true }
 
+// Whether a line says enough to judge what one input did, and to compare it with its trace: everything about
+// its objects, and a returned value of the result type that a receipt can hold.
+export function judgeable(fn: FunctionIr, input: Input, outcome: Outcome): boolean {
+  if (!completeEffects(input, outcome)) return false;
+  if ("threw" in outcome) return true;
+  const { returned } = outcome;
+  // Design "Limits": a longer value is not written into the receipt.
+  return returned.type === fn.returnType && String((returned as Value).value).length <= MAX_RETURNED_TEXT;
+}
+
 // What one input did, or undefined when it cannot be judged.
 async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work): Promise<Judged | undefined> {
-  if (!completeEffects(input, outcome)) return undefined;
+  if (!judgeable(fn, input, outcome)) return undefined;
   if ("threw" in outcome) {
     // Any other error is one that the proof does not model.
     return isDivisionByZero(outcome.threw) ? { violates: "division-by-zero" } : undefined;
   }
   const { returned } = outcome;
-  // Design "Limits": a longer value is not written into the receipt.
-  if (returned.type !== fn.returnType || String((returned as Value).value).length > MAX_RETURNED_TEXT) return undefined;
   // Clause by clause, each after a turn of the event loop, as in the search. Past the limit of work the clauses
   // say nothing, but an access that the effects do not allow is still one.
   let pastLimit: true | undefined;
@@ -319,20 +373,37 @@ async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work)
   return effect ? { violates: "undeclared-access", effect, ...limited } : { violates: null, ...limited };
 }
 
+// Whether the target has a loop or a call: then its claim has the profile m4, whose receipt names every file
+// that a replay wrote.
+function hasLoopOrCall({ body, callees }: FunctionIr): boolean {
+  const loops = (statements: readonly Statement[]): boolean => statements.some((statement) => statement.kind === "loop" ||
+    (statement.kind === "if" && (loops(statement.thenBody) || loops(statement.elseBody))));
+  return callees.length > 0 || loops(body);
+}
+
 export async function replayTarget(options: ReplayOptions): Promise<ReplayReport> {
   const { fn, run, folder } = options;
-  const unavailable = (problem: string): ReplayReport => ({ replay: { status: "unavailable" }, inputs: [], outcomes: [], problem });
-  let inputs: Input[] = [];
-  let outcomes: (Outcome | null)[] = [];
+  // Chosen first: the trace of a target with a loop or a call needs them also when nothing runs.
+  const { inputs, notes, unchecked } = await inputsOf(options);
+  let outcomes: (Outcome | null)[] = inputs.map(() => null);
+  const unavailable = (problem: string): ReplayReport => ({ replay: { status: "unavailable" }, inputs, outcomes, problem });
   const failed = (problem: string): ReplayReport => ({ replay: { status: "failed" }, inputs, outcomes, problem });
   const unconfined = (problem: string) => ({ ...failed(problem), confinementFailure: problem });
   if (!run && !options.broken) return unavailable("Replay needs a container program and its image");
-  const eligible = await eligibility(options.target, options);
-  if ("reason" in eligible) return unavailable(`Replay does not run this file: ${eligible.reason}`);
-  const chosen = await inputsOf(options);
-  const { notes, unchecked } = chosen;
-  inputs = chosen.inputs;
-  outcomes = inputs.map(() => null);
+  // M3 knows neither of the two. A run of another target without an imported file stays as it was.
+  const inM4 = hasLoopOrCall(fn);
+  const notEligible = (reason: string) => unavailable(`Replay does not run this file: ${reason}`);
+  let modules: ReplayModules | undefined;
+  let eligible: Eligibility | undefined;
+  if (options.modules && importsFiles(options.target.node.getSourceFile())) {
+    const found = await options.modules();
+    const across = "reason" in found ? found : await eligibility(options.target, { ...options, modules: found });
+    if (!("reason" in across)) [modules, eligible] = [found as ReplayModules, across];
+    // A target with a loop or a call is told why its files cannot be loaded. For another one a refusal is as in M3.
+    else if (inM4) return notEligible(across.reason);
+  }
+  eligible ??= await eligibility(options.target, { ...options, modules: undefined });
+  if ("reason" in eligible) return notEligible(eligible.reason);
   const noted = (report: ReplayReport): ReplayReport => {
     const problem = [report.problem, ...notes].filter(Boolean).join(". ");
     return problem ? { ...report, problem } : report;
@@ -344,7 +415,7 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   let ran: ReplayResult;
   try {
     const module = Buffer.from(options.target.javascript!);
-    ran = await run({ folder, module, export: eligible.exportName, inputs: inputs.map(toFile) });
+    ran = await run({ folder, module, export: eligible.exportName, inputs: inputs.map(toFile), ...(modules && { modules }) });
   } catch (error) {
     // The container program is the only one that replay starts.
     const started = (error as NodeJS.ErrnoException).syscall?.startsWith("spawn");
@@ -359,9 +430,10 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   }
 
   outcomes = inputs.map((_, i) => ran.outcomes[i] ?? null);
-  // Without other files the identity is what it was before there could be any.
+  // The files are named for a loop, a call or a file of the project that is loaded. Else the identity is what
+  // it was in M3. A stand-in can give an empty list.
   const { files, ...plain } = ran.identity;
-  const identity: ExecutionIdentity = files.length > 0 ? ran.identity : plain;
+  const identity: ExecutionIdentity = (inM4 || modules?.files.length) && files.length > 0 ? ran.identity : plain;
 
   let unjudged = 0;
   const runs: ReplayRun[] = [];
