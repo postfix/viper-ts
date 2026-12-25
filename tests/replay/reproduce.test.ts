@@ -101,6 +101,10 @@ async function repeats(s: ReturnType<typeof setup>, expected: object, options: P
 
 const mismatch = (item: string, target: number | null = null) => ({ result: "mismatch", differences: [{ target, item }] });
 const undecided = (item: string, target: number | null = null) => ({ result: "undecided", differences: [{ target, item }] });
+// A run that ended before any proof: the output says so and names its reason.
+const nothing = (reasonCode: string) => ({
+  ...mismatch("bundle"), message: `the run of this bundle ended before any proof, with ${reasonCode}, so there is nothing to repeat`,
+});
 const corrupt = { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", ...mismatch("bundle") };
 
 // Changes the bundle as someone would who also corrects the hashes that the receipt lists, and what
@@ -398,7 +402,7 @@ test("projects of other shapes repeat", { ...LIMIT, concurrency: 2 }, async (t) 
     const s = setup(t);
     s.write("outside.ts", "export {};\n");
     symlinkSync(s.at("outside.ts"), s.at("app/src/linked.ts"));
-    await roundTrip(s, "INPUT_ERROR", mismatch("bundle"));
+    await roundTrip(s, "INPUT_ERROR", nothing("INVALID_PROJECT"));
   });
   await t.test("a second verify in a project that holds an earlier bundle", async (t) => {
     const s = setup(t);
@@ -411,7 +415,7 @@ test("projects of other shapes repeat", { ...LIMIT, concurrency: 2 }, async (t) 
   });
   await t.test("strict turned off", async (t) => {
     const s = setup(t, { files: { "tsconfig.json": '{ "compilerOptions": { "strict": false } }' } });
-    await roundTrip(s, "UNSUPPORTED", mismatch("bundle"));
+    await roundTrip(s, "UNSUPPORTED", nothing("UNSUPPORTED_COMPILER_OPTIONS"));
   });
 });
 
