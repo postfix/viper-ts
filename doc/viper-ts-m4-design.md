@@ -423,6 +423,8 @@ Both programs were proved, in 3.6 s and 3.8 s. With `result === old(b.value) + 3
 | `call` | `call.closed` | A call, used or dropped | `sec-function-calls` |
 | `import-function` | `call.closed` | A callee from another file | `sec-imports` |
 
+Each rule ID has one operand representation since then. `call` is the call with a `bigint` result; `call-boolean` and `call-number` are the others. Passing an argument has rules of its own, `argument`, `argument-boolean`, `argument-number` and `argument-record`, of `call.closed`, by the type of the argument.
+
 **Names.** Everything is numbered. No source name can give one of these: a source name always follows a letter, a number and `_`, or `m_`.
 
 | Part | Name |
@@ -666,7 +668,7 @@ A missing `claim.invariants`, `claim.callees` or `trace` has a reason in `absent
 `validateReceipt` checks in addition:
 
 *   Each invariant clause has exactly one `invariant_entry` and one `invariant_kept`. `claim.invariants` is there exactly when `features` has `while` or `for`, and no two entries have one loop. Each loop lies inside `target.byteSpan`, and two loops are apart or one is inside the other.
-*   `claim.callees` is there exactly when `features` has `call`, and names no function twice. Each `target` is another target of this receipt with the same file and symbol, status `PROVED` and the same `contractSha256`. The callees have no cycle. With scope `run`, where the status of the run replaces the target's own, the status of the callee is not compared.
+*   `claim.callees` is there exactly when `features` has `call`, `call-boolean` or `call-number`, and names no function twice. Each `target` is another target of this receipt with the same file and symbol, status `PROVED` and the same `contractSha256`. The callees have no cycle. With scope `run`, where the status of the run replaces the target's own, the status of the callee is not compared.
 *   For each callee, the numbers of `call_effect` and `call_requires` are the number of its `call_transfer` times the number of its effects and of its preconditions. Each callee has at least one `call_transfer`.
 *   `INVARIANT_FALSE` and `CALL_PRECONDITION_FALSE` come with `trace.status` `clause_false`, the fitting `kind`, and a clause whose obligation is `REJECTED` or `UNKNOWN`. The input passes `checkInput`. `trace.first.span` is the loop of that clause or, for a call, the span of a `call_requires` obligation of that callee and clause.
 *   A target with a `CALLEE_*` reason, `INVALID_CALLEE` or `UNSUPPORTED_CALL` has no claim.
@@ -691,7 +693,7 @@ A missing `claim.invariants`, `claim.callees` or `trace` has a reason in `absent
 
 `control.loop` and `call.closed` are closed until their rules are qualified, by the procedure of M2. `CapabilityId`, `rules.schema.json`, `qualification.schema.json` (six capabilities), `FOLDERS` and `references` in `tests/unit/helpers/qualification.ts`, and `ALL_CAPABILITIES` in `helpers/gates.ts` learn them. While a gate is closed, a target that needs it ends with `UNSUPPORTED_SYNTAX`, at the first loop or call. It shows no reason that only an open gate can give: no `MISSING_INVARIANT`, no `UNSUPPORTED_CALL` and no `INVALID_CONTRACT` of an invariant. Other refused syntax is still listed behind the message of the gate. An entry in `invariants` needs the gate of loops too. While `call.closed` is closed, no name of a callee is looked up. Both gates are independent: a loop needs only the first.
 
-`FOLDERS`: `while` has `statements/while`; `for` has `statements/for`; `call` has `expressions/call` and `statements/function`; `import-function` has `module-code`.
+`FOLDERS`: `while` has `statements/while`; `for` has `statements/for`; `call` has `expressions/call` and `statements/function`; `argument` has `expressions/call`; `import-function` has `module-code`.
 
 Every change to `src/` needs the recorded runs of all rules again.
 

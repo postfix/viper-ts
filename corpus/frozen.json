@@ -474,6 +474,21 @@
    "id": "false-call-number",
    "sha256": "f96ec83daa9f1cd18a25258ad98b6ded520bfdeecd83948138033b18115d9d03",
    "reason": "new case for a rule ID of the split; not reviewed yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "0db0d4d3f495ed39a957aa1f476390d98730267e1ac0508c62b1baf2f84adcc0",
+   "reason": "argument and initial field have rule IDs of their own"
+  },
+  {
+   "id": "true-call-flag",
+   "sha256": "c537e6642d798af30374280c334debb8c2e0d304f7b0d2c8a9b65ce7a7424ed5",
+   "reason": "new case for a rule ID of an argument; not reviewed yet"
+  },
+  {
+   "id": "false-heap-initial-boolean",
+   "sha256": "9a4a045bc4539345e0a0840f6638b8d1d2ab1064c46916d179352510e3bf973c",
+   "reason": "new case for a rule ID of an initial field; not reviewed yet"
   }
  ]
 }

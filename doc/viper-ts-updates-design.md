@@ -28,6 +28,8 @@ A scan of real projects found 110 functions on plain values with a loop. 99 of t
 - a parameter. It gets the copy that any assigned parameter gets. The rule is `assign`.
 - a field `a.f`, where `a` is a parameter or a local variable. The rules are `read-field` and `write-field`.
 
+These three rules, and those of the column "Rules" above, stand for the ID of the type: `assign-number`, `read-field-boolean` and so on (`semantics/rules.json`).
+
 **Place.** A statement of its own, or the update of a `for`. Brackets around the whole update of a `for` are accepted, as around an assignment there.
 
 ## Refused

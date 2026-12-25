@@ -156,7 +156,7 @@ const GATED = [
   { closed: "scalar.bool", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: ["result === !x"], at: "boolean",
     source: "export function abs(x: boolean): boolean {\n  return !x;\n}\n" },
   { closed: "scalar.bool", by: "a statement rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "return x;",
-    source: "export function abs(x: number): number {\n  return x;\n}\n" },
+    source: "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
   { closed: "scalar.bigint", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: ["result >= 0n"], at: "bigint", source: ABS },
   { closed: "scalar.number", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: [], at: "number",
     source: "export function abs(x: number): number {\n  return x;\n}\n" },

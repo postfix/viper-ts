@@ -118,7 +118,7 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 |---|---|
 | R-SEC-03: confinement of the compiler, harness and emitted code, with a report of it | Only the replay container confines code, and `check-env` reports what it observed there. The receipt has the field `confinement`, which no run fills; `absent` says so. |
 | R-SEM-05, R-VIP-02: origin for every statement, obligations for contract checks and completeness | Only the obligations of the proof are mapped, each with its origin and source hash. The program has no node IDs, so `nodeId` is absent. |
-| §5: separate capability IDs for token, operand representation, typing and effect combinations | Each rule is one token with its operand types. The capabilities are six of §2: `scalar.bool`, `scalar.bigint`, `scalar.number`, `heap.record`, `control.loop` and `call.closed`. |
+| §5: separate capability IDs for token, operand representation, typing and effect combinations | Each rule ID is one token or operation with one operand representation, see `rules.json` under "Lowering". The capabilities are six of §2: `scalar.bool`, `scalar.bigint`, `scalar.number`, `heap.record`, `control.loop` and `call.closed`. |
 | R-EVD-01: resolved contract and invocation manifest in the bundle; a redacted report is labelled as not independently reproducible | The bundle has the original contracts and the options. The assumptions are in the receipt. Viper-TS makes no redacted report. |
 | R-HEAP-01: the chosen permission policy is recorded | The receipt lists the effects of a target. It has no line for the policy, which only this document states. |
 | R-SEM-03: `===` on strings and tagged values | Both types are refused. |
@@ -279,7 +279,7 @@ A container program that is configured and there, and cannot start a container o
 
 ### Capability gates and qualification
 
-A backend pass is not enough to enable a rule (spec §2 and §11). `semantics/rules.json` gives each rule one capability, `scalar.bool`, `scalar.bigint`, `scalar.number`, `heap.record`, `control.loop` or `call.closed`, and a digest of its definition: the rule without its links to cases, and the hash of the Viper file that its forms call, if any. A rule that works on more than one type belongs to `scalar.bool`; the types of its operands ask for their own capability.
+A backend pass is not enough to enable a rule (spec §2 and §11). `semantics/rules.json` gives each rule one capability, `scalar.bool`, `scalar.bigint`, `scalar.number`, `heap.record`, `control.loop` or `call.closed`, and a digest of its definition: the rule without its links to cases, and the hash of the Viper file that its forms call, if any. A rule of `number` belongs to `scalar.number`, or to the capability of its construct (`heap.record`, `control.loop`, `call.closed`), and so does a rule of a record. `block`, `if` and the rules of `bigint` and `boolean` for `conditional`, `equal`, `not-equal`, `declare`, `assign` and `return` belong to `scalar.bool`. The types of the values ask for their own capability.
 
 `semantics/qualification.json` holds, for each capability, a gate, `open` or `closed`, and for each rule:
 
@@ -625,7 +625,8 @@ JavaScript reads one of the two sides of `c ? a : b`, and the right side of `&&`
 ```
 
 *   `{0}`, `{1}` and `{2}` stand for the operands in source order. For a literal, `{0}` is its converted value.
-*   `signatures` lists every accepted combination of types. `conditional` has two: a `boolean` condition with two `bigint` or two `boolean` values.
+*   `signatures` lists the accepted types.
+*   A rule ID has one operand representation, `representation` (spec §5): the type of the value that it works on. Where a construct works on more than one type, the bare ID is that of `bigint` and the others end in `-boolean`, `-number` or `-record`, such as `conditional` and `conditional-boolean`. A rule that reads no value (`block`, `if`, `while`, `for`, `import-function`) has `null`. Passing an argument (`argument`) and setting the initial value of a field (`initial-field`) are operations of their own, so `call` names the type of the result alone and `allocate-record` none of its fields.
 *   `helper` is `null` or the function from `semantics/bigint.vpr` that the form needs.
 *   A rule is enabled when it is in this file and the gate of its capability is open, see "Capability gates and qualification". The file is qualified only for the versions in `toolchain.lock.json`.
 *   `capability` and `digest`, which the examples above leave out, are those of "Capability gates and qualification".
@@ -1301,6 +1302,8 @@ In `rules.json`, `syntax` is the operator for unary and binary operators and `nu
 | `block` | `{ ... }` | `true-shadow` | `false-inner-variable` | A labeled block |
 | `if` | `if (c) { ... } else { ... }` | `true-clamp` | `false-clamp-unordered` | `switch` |
 | `return` | `return x;` | `true-sign` | `false-early-return` | `return;` |
+
+The table has the rules of M1. `conditional`, `equal`, `not-equal`, `declare`, `assign` and `return` have a second ID for `boolean` since then, with the suffix `-boolean`. `rules.json` has the cases of every rule.
 
 #### Documents
 

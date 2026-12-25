@@ -412,6 +412,8 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
   if (!walk.declaresFunction(text)) walk.used.add('import-function', node);
   const types = [...args].map((argument) => {
     const type = typeOf(walk, argument, scope, depth + 1);
+    // Passing an argument is an operation of its own, with a rule for each type.
+    useOn(walk, 'argument', type, argument);
     // A variable, so that the checks of the call and the callee name one object.
     if (type && typeof type !== 'string' && unbracketed(argument).kind !== SyntaxKind.Identifier) {
       walk.reject(argument, 'a record argument must be a variable: give it a name first');
@@ -552,6 +554,8 @@ function checkLiteral(
     names.add(text);
     walk.modeled.add(text);
     const type = typeOf(walk, value, scope, depth + 1);
+    // Setting an initial field is an operation of its own. A record is no value of a field.
+    if (!type || typeof type === 'string') useOn(walk, 'initial-field', type, member);
     if (!type) {
       complete = false;
       continue;
