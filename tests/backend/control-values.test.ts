@@ -77,11 +77,17 @@ async function programs(one: Case): Promise<{ id: string; right: Program; wrong:
 
 const all = (async () => (await Promise.all(CASES.map(programs))).flat())();
 
+// Whether a case of one file calls a function with a result of this type.
+const calls = ({ callees, files }: Case, type: string) => callees.length > 0 && Object.keys(files).length === 1 &&
+  callees.some(({ symbol }) => new RegExp(`function ${symbol}\\([^)]*\\): ${type}\\b`).test(Object.values(files).join('\n')));
+
 // The cases of each rule of loops and calls, which are the names of these tests (semantics/qualification.json).
 const RULES: Record<string, (one: Case) => boolean> = {
   while: (one) => Object.values(one.files).some((source) => /\bwhile \(/.test(source)),
   for: (one) => Object.values(one.files).some((source) => /\bfor \(/.test(source)),
-  call: (one) => one.callees.length > 0 && Object.keys(one.files).length === 1,
+  call: (one) => calls(one, 'bigint'),
+  'call-boolean': (one) => calls(one, 'boolean'),
+  'call-number': (one) => calls(one, 'number'),
   'import-function': (one) => Object.keys(one.files).length > 1,
 };
 
@@ -110,4 +116,6 @@ async function provedByRule(rule: string): Promise<void> {
 test("Node's result is proved and a wrong one rejected, for while", LIMIT, () => provedByRule('while'));
 test("Node's result is proved and a wrong one rejected, for for", LIMIT, () => provedByRule('for'));
 test("Node's result is proved and a wrong one rejected, for call", LIMIT, () => provedByRule('call'));
+test("Node's result is proved and a wrong one rejected, for call-boolean", LIMIT, () => provedByRule('call-boolean'));
+test("Node's result is proved and a wrong one rejected, for call-number", LIMIT, () => provedByRule('call-number'));
 test("Node's result is proved and a wrong one rejected, for import-function", LIMIT, () => provedByRule('import-function'));

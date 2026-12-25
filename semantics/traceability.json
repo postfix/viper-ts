@@ -593,7 +593,9 @@
         "greater",
         "greater-equal",
         "equal",
+        "equal-boolean",
         "not-equal",
+        "not-equal-boolean",
         "add-number",
         "subtract-number",
         "multiply-number",
@@ -657,6 +659,7 @@
         "and",
         "or",
         "conditional",
+        "conditional-boolean",
         "conditional-number",
         "conditional-record"
       ],
@@ -782,8 +785,16 @@
       "id": "R-SEM-05",
       "rules": [
         "return",
+        "return-boolean",
+        "return-number",
         "declare",
-        "assign"
+        "declare-boolean",
+        "declare-number",
+        "declare-record",
+        "assign",
+        "assign-boolean",
+        "assign-number",
+        "assign-record"
       ],
       "cases": [
         "reject-missing-return"
@@ -905,6 +916,8 @@
       "id": "R-SEM-07",
       "rules": [
         "call",
+        "call-boolean",
+        "call-number",
         "import-function"
       ],
       "cases": [
@@ -988,7 +1001,11 @@
       "id": "R-HEAP-01",
       "rules": [
         "read-field",
-        "write-field"
+        "read-field-boolean",
+        "read-field-number",
+        "write-field",
+        "write-field-boolean",
+        "write-field-number"
       ],
       "cases": [
         "reject-heap-readonly-write"
@@ -1759,6 +1776,22 @@
           "test": "a rejected obligation without a container program is NOT_PROVED, with replay unavailable"
         }
       ]
+    }
+  ],
+  "sentences": [
+    {
+      "sentence": "Track separate capability IDs for token, operand representation, typing and effect combinations.",
+      "tests": [
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "each rule ID has one operand representation"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "a declaration, an assignment, a return and a field have the rule of the type of their value"
+        }
+      ],
+      "open": "An update such as += or ++ counts under the IDs of its operator, of the assignment and of the field, and has no ID of its own token."
     }
   ]
 }

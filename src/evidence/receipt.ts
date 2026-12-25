@@ -409,8 +409,11 @@ function digested<T extends NonVacuity | Replay>({ witnessDigest: _, ...part }: 
 
 const traceLacks = ownReason((code) => (code === null ? "no trace ran: the proof succeeded" : `no trace ran: the target ended with ${code}`));
 
+// A construct with a rule for each representation is used under any of their IDs (semantics/rules.json).
+const usesAny = ({ features }: Claim, base: string) =>
+  [base, `${base}-boolean`, `${base}-number`].some((id) => features.includes(id));
 const hasLoop = ({ features }: Claim) => features.includes("while") || features.includes("for");
-const hasCall = ({ features }: Claim) => features.includes("call");
+const hasCall = (claim: Claim) => usesAny(claim, "call");
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;
 
 export function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"] = "targets"): TargetResult {
@@ -935,8 +938,8 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (!effectObligationsFit(obligations, claim.effects)) return "not one frame or permission_return obligation for each effect that needs one";
   // The body is not here. The features say whether it writes a field, and whether it or a clause reads one.
   const has = (kind: ObligationKind) => obligations.some((o) => o.kind === kind);
-  if (has("write_effect") !== claim.features.includes("write-field")) return "write_effect obligations and the feature write-field come together";
-  if (has("read_effect") && !claim.features.includes("read-field")) return "a read_effect obligation without the feature read-field";
+  if (has("write_effect") !== usesAny(claim, "write-field")) return "write_effect obligations and the feature write-field come together";
+  if (has("read_effect") && !usesAny(claim, "read-field")) return "a read_effect obligation without the feature read-field";
   if (sharedPosition(obligations)) return "two obligations of one kind are at one place in the Viper program";
 
   const fits = (witness: FileInput) => checkInput(fromFile(witness), claim.inputDomain) === null;

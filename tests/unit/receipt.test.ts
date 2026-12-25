@@ -874,6 +874,15 @@ test("a receipt has a write_effect exactly with the feature write-field, and a r
   accepted(updated((t) => { without("write_effect")(t); without("read_effect")(t); features("heap.record", "read-field")(t); }));
 });
 
+test("the rules for a field of a boolean or a number are those of a write and of a read too", () => {
+  const features = (...list: string[]) => (t: any) => (t.claim.features = list);
+  for (const type of ["boolean", "number"]) {
+    accepted(updated(features("heap.record", `read-field-${type}`, `write-field-${type}`)));
+    refused(updated(features("heap.record", `read-field-${type}`)), "a write_effect without a write", /write-field/);
+    refused(updated(features("heap.record", `write-field-${type}`)), "a read_effect without a read", /read-field/);
+  }
+});
+
 test("a receipt with two obligations of one kind at one place in the Viper program is refused", () => {
   const at = (from: number, to: number) => (t: any) => (t.obligations[to].silverSpan = { ...t.obligations[from].silverSpan });
   refused(updated(at(2, 3)), "both permission_return at one place", /one place/);

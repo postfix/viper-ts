@@ -10,7 +10,7 @@ import {
   type ForStatement, type VariableDeclarationList, type WhileStatement,
 } from 'typescript/ast';
 import type { SourcePosition } from '../evidence/receipt.ts';
-import { ruleFor, rules, updateOf, type Update } from '../lower/lower.ts';
+import { ruleFor, ruleOn, rules, updateOf, type Update } from '../lower/lower.ts';
 import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ValueType } from '../values.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import type { ProjectTarget } from './project.ts';
@@ -367,12 +367,18 @@ function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): Valu
   return undefined;
 }
 
+// Notes the rule of a statement, a field write or a call on a value of this type. A value whose type is not
+// known has been refused; the construct then counts under the bare ID, so that a closed gate still names it.
+function useOn(walk: Walk, base: string, type: ExpressionType | undefined, at: Node): void {
+  walk.used.add(ruleOn(base, type ? kindOf(type) : 'bigint'), at);
+}
+
 // An expression in a function body, where names are the parameters and local variables.
 function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): ExpressionType | undefined {
   const identifier = (name: Identifier) => resolve(walk, name, scope)?.type;
   const property = (access: PropertyAccessExpression) => {
     const type = fieldOf(walk, access, scope);
-    if (type) walk.used.add('read-field', access);
+    if (type) useOn(walk, 'read-field', type, access);
     return type;
   };
   const call = (node: CallExpression, depth: number) => checkCall(walk, node, scope, depth);
@@ -401,7 +407,8 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
   }
   const entry = walk.callees.get(node);
   if (!entry) throw new TypeError(`the call of ${text} has no entry for its callee`);
-  walk.used.add('call', node);
+  // The result type of the callee names the rule.
+  useOn(walk, 'call', 'signature' in entry ? entry.signature.check.returnType ?? undefined : undefined, node);
   if (!walk.declaresFunction(text)) walk.used.add('import-function', node);
   const types = [...args].map((argument) => {
     const type = typeOf(walk, argument, scope, depth + 1);
@@ -580,7 +587,6 @@ async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarati
   // `var` has none of these flags, and `await using` has two of them.
   const kind = list.flags & (NodeFlags.Let | NodeFlags.Const | NodeFlags.Using);
   if (kind !== NodeFlags.Let && kind !== NodeFlags.Const) return walk.reject(node, 'only const and let are supported');
-  walk.used.add('declare', node);
   only(walk, list, list.declarations);
   for (const declaration of list.declarations) {
     const { name, type, initializer } = declaration;
@@ -599,6 +605,7 @@ async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarati
     const variable = scope.variables.get((name as Identifier).text)!;
     variable.declared = true;
     variable.type = type ? written : value;
+    useOn(walk, 'declare', variable.type, node);
   }
 }
 
@@ -646,14 +653,14 @@ function checkAssignment(walk: Walk, at: Node, expression: Node, scope: Scope, d
   }
   only(walk, expression, [left, operatorToken, right]);
   if (left.kind === SyntaxKind.PropertyAccessExpression) {
-    walk.used.add('write-field', at);
     const access = left as PropertyAccessExpression;
     // A write is no level of nesting of its own; the check of the form does not recurse.
     const field = accessOfName(walk, access) ? fieldOf(walk, access, scope) : undefined;
+    useOn(walk, 'write-field', field, at);
     return checkValue(walk, right, scope, depth, field);
   }
-  walk.used.add('assign', at);
   const variable = resolve(walk, left as Identifier, scope);
+  useOn(walk, 'assign', variable?.type, at);
   if (variable?.kind === 'const') walk.rejectName(left, 'a const cannot be assigned');
   if (variable) variable.assigned = true;
   mismatch(walk, right, assigned(walk, right, scope, depth, variable?.type), variable?.type);
@@ -671,16 +678,16 @@ function checkUpdate(
   if (depth >= MAX_DEPTH) return walk.reject(at, `more than ${MAX_DEPTH} nested levels`);
   let type: ExpressionType | undefined;
   if (target.kind === SyntaxKind.PropertyAccessExpression) {
-    walk.used.add('write-field', at);
     const access = target as PropertyAccessExpression;
     type = accessOfName(walk, access) ? fieldOf(walk, access, scope) : undefined;
-    if (type) walk.used.add('read-field', access);
+    useOn(walk, 'write-field', type, at);
+    if (type) useOn(walk, 'read-field', type, access);
   } else {
-    walk.used.add('assign', at);
     const variable = resolve(walk, target as Identifier, scope);
     if (variable?.kind === 'const') walk.rejectName(target, 'a const cannot be assigned');
     if (variable) variable.assigned = true;
     type = variable?.type;
+    useOn(walk, 'assign', type, at);
   }
   const other = right ? typeOf(walk, right, scope, depth + 1) : type;
   if (!type || !other) return;
@@ -799,7 +806,7 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
     case SyntaxKind.ReturnStatement: {
       const { expression } = node as ReturnStatement;
       only(walk, node, [expression]);
-      walk.used.add('return', node);
+      useOn(walk, 'return', walk.returnType, node);
       if (walk.inLoop > 0) return walk.reject(node, 'return is not supported inside a loop');
       if (!expression) return walk.reject(node, 'return needs a value');
       return checkValue(walk, expression, scope, depth, walk.returnType);

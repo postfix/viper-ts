@@ -54,7 +54,8 @@ export function ruleDigest({ id, capability, syntax, ecmascript, signatures, vip
   return sha256(Buffer.from(stableStringify(definition)));
 }
 
-// The folders of Test262 that are about a rule, below test/language/. `-number` rules share them.
+// The folders of Test262 that are about a rule, below test/language/. A rule of another representation shares
+// those of the bare ID.
 const FOLDERS: Record<string, string[]> = {
   "literal-bigint": ["literals/bigint"], "literal-boolean": ["literals/boolean", "types/boolean"], "literal-number": ["literals/numeric", "types/number"],
   not: ["expressions/logical-not", "types/boolean"], and: ["expressions/logical-and"], or: ["expressions/logical-or"],
@@ -76,6 +77,8 @@ const RULES_OF_LOOPS_AND_CALLS: Record<string, string[]> = {
   while: ["the exit of a loop without its ! proves a false claim"],
   for: ["the update of a for left out proves a false claim"],
   call: ["a call without the check of an effect proves a caller", "a field read moved behind a call proves a false claim"],
+  "call-boolean": ["a call without the check of an effect proves a caller", "a field read moved behind a call proves a false claim"],
+  "call-number": ["a call without the check of an effect proves a caller", "a field read moved behind a call proves a false claim"],
   "import-function": ["a call bound to a function of the same name in another file proves a false claim"],
 };
 
@@ -108,14 +111,12 @@ export function references(rule: Rule) {
       unsupportedNeighbor: neighbor,
     };
   }
-  const adversarial = [at("backend/rule-values.test.ts", "Silicon rejects a wrong rule in the place of each rule")];
-  // A number field has its wrong rule with the other tests of number.
-  if (rule.id === "read-field") {
-    adversarial.push(at("backend/number-values.test.ts", "read-field has the value of its number field, and not that of another"));
-  }
+  // The read of a number field has its values and its wrong rule with the other tests of number.
+  const field = at("backend/number-values.test.ts", "read-field has the value of its number field, and not that of another");
+  if (rule.id === "read-field-number") return { differential: [field], adversarial: [field], unsupportedNeighbor: neighbor };
   return {
     differential: [at("backend/rule-values.test.ts", "Silicon proves what Node computes, for every rule")],
-    adversarial,
+    adversarial: [at("backend/rule-values.test.ts", "Silicon rejects a wrong rule in the place of each rule")],
     unsupportedNeighbor: neighbor,
   };
 }
@@ -178,7 +179,7 @@ function evidenceGaps({ cases, files, qualification: { evidence } }: Inputs): st
 /** The entry of one rule, as the rules, the corpus and the recorded runs have it now. */
 export function entryOf(rule: Rule, found: Inputs): Entry {
   const { cases, test262, files: tree, qualification } = found;
-  const folders = (FOLDERS[rule.id] ?? FOLDERS[rule.id.replace(/-(number|record)$/, "")]!).map((folder) => `test/language/${folder}`);
+  const folders = (FOLDERS[rule.id] ?? FOLDERS[rule.id.replace(/-(boolean|number|record)$/, "")]!).map((folder) => `test/language/${folder}`);
   const uses = cases.filter((one) => one.rules.includes(rule.id));
   const used = new Set(uses.map((one) => one.id));
   const files = test262.files.filter(({ file, cases }) =>

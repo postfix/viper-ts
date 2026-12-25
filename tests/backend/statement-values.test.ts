@@ -42,29 +42,49 @@ const VALUES = [-7n, -3n, -1n, 0n, 1n, 2n, 3n, 7n];
 
 const literal = (value: number) => `js_num(js_bits64(${numberBits(value)}))`;
 const NUMBER_CASES: typeof CASES = [
-  ['declare', 'let y = x; return y;', replace('v1_y := v0_x', `v1_y := ${literal(0)}`)],
-  ['assign', 'let y = 0; y = x; return y;', replace('  v1_y := v0_x\n', '')],
+  ['declare_number', 'let y = x; return y;', replace('v1_y := v0_x', `v1_y := ${literal(0)}`)],
+  ['assign_number', 'let y = 0; y = x; return y;', replace('  v1_y := v0_x\n', '')],
   ['block', 'let y = x; { let y = 5; } return y;',
     (method) => method.replace('  var v2_y: JSNumber\n', '').replaceAll('v2_y', 'v1_y')],
   ['if', 'if (x > 0) { return 1; } else { return 2; }', (method) => method.replace(`:= ${literal(1)}\n`, ':= ONE\n')
     .replace(`:= ${literal(2)}\n`, `:= ${literal(1)}\n`).replace(':= ONE\n', `:= ${literal(2)}\n`)],
-  ['return', 'if (x > 0) { return 1; } return 2;', replace(/ *goto l_end\n/, '')],
+  ['return_number', 'if (x > 0) { return 1; } return 2;', replace(/ *goto l_end\n/, '')],
   ['assigned_parameter', 'x = x + 1; return x;', replace('  c0_x := v0_x\n', '')],
-  ['write_field', 'const c = { n: 0 }; c.n = x; return c.n;', replace('  v1_c.f0_n := v0_x\n', '')],
+  ['write_field_number', 'const c = { n: 0 }; c.n = x; return c.n;', replace('  v1_c.f0_n := v0_x\n', '')],
   ['allocate_record', 'const c = { n: x, o: 7 }; return c.o;',
     replace(/(\.f0_n := )(\w+)\n(.*\.f1_o := )(.+)\n/, '$1$4\n$3$2\n')],
 ];
 const NUMBER_VALUES = [0.1, -0, NaN, Infinity, -5e-324];
 
-// A rule can have several cases: `allocate_record_shared` is one of allocate-record.
-const covers = (name: string, id: string) => name === id.replaceAll('-', '_') || name.startsWith(`${id.replaceAll('-', '_')}_`);
+const BOOLEAN_CASES: typeof CASES = [
+  ['declare_boolean', 'let y = x; return y;', replace('v1_y := v0_x', 'v1_y := false')],
+  ['assign_boolean', 'let y = false; y = x; return y;', replace('  v1_y := v0_x\n', '')],
+  ['return_boolean', 'if (x) { return true; } return false;', replace(/ *goto l_end\n/, '')],
+  ['write_field_boolean', 'const c = { u: false }; c.u = x; return c.u;', replace('  v1_c.f0_u := v0_x\n', '')],
+];
+// A variable of a record: the other object in the place of the one that the program names.
+const RECORD_CASES: typeof CASES = [
+  ['declare_record', 'const c = { u: x }; const d = { u: x + 1n }; const e = c; return e.u;', replace('v3_e := v1_c', 'v3_e := v2_d')],
+  ['assign_record', 'const c = { u: x }; const d = { u: x + 1n }; let e = d; e = c; return e.u;', replace('v3_e := v1_c', 'v3_e := v2_d')],
+];
 
-const functions = CASES.flatMap(([rule, body]) => VALUES.map((x, i) => ({
+// A rule can have several cases: `allocate_record_shared` is one of allocate-record.
+const covers = (name: string, id: string) => name === id.replaceAll('-', '_') ||
+  (name.startsWith(`${id.replaceAll('-', '_')}_`) && !/_(boolean|number|record)$/.test(name));
+
+const functions = [...CASES, ...RECORD_CASES].flatMap(([rule, body]) => VALUES.map((x, i) => ({
   rule,
   symbol: `${rule}_${i}`,
   source: `export function ${rule}_${i}(x: bigint): bigint { ${body} }`,
   requires: [`x === ${x}n`],
   ensures: [`result === ${new Function('x', body)(x) as bigint}n`],
+})));
+const booleanFunctions = BOOLEAN_CASES.flatMap(([rule, body]) => [true, false].map((x, i) => ({
+  rule,
+  symbol: `${rule}_${i}`,
+  source: `export function ${rule}_${i}(x: boolean): boolean { ${body} }`,
+  requires: [`x === ${x}`],
+  ensures: [`result === ${new Function('x', body)(x) as boolean}`],
 })));
 const numberFunctions = NUMBER_CASES.flatMap(([rule, body]) => NUMBER_VALUES.map((x, i) => ({
   rule,
@@ -75,22 +95,29 @@ const numberFunctions = NUMBER_CASES.flatMap(([rule, body]) => NUMBER_VALUES.map
 })));
 const lowered = lower(functions.map((f) => f.source).join('\n'), functions);
 const loweredNumbers = lower(numberFunctions.map((f) => f.source).join('\n'), numberFunctions);
+const loweredBooleans = lower(booleanFunctions.map((f) => f.source).join('\n'), booleanFunctions);
 const ruleOf = (member: string) => member.slice('m_'.length, member.lastIndexOf('_'));
 
-// The two types have the same names of functions, so each has its own programs.
+// The types have some of the same names of functions, so each has its own programs.
 const TYPES = [
-  { type: 'bigint', cases: CASES, functions, lowered, suffix: '' },
+  { type: 'bigint', cases: [...CASES, ...RECORD_CASES], functions, lowered, suffix: '' },
+  { type: 'boolean', cases: BOOLEAN_CASES, functions: booleanFunctions, lowered: loweredBooleans, suffix: '_boolean' },
   { type: 'number', cases: NUMBER_CASES, functions: numberFunctions, lowered: loweredNumbers, suffix: '_number' },
 ];
 
 test('the cases cover every statement rule', () => {
   const { rules } = JSON.parse(readFileSync(new URL('../../semantics/rules.json', import.meta.url), 'utf8'));
   // The rules of loops and calls have their cases in control-values.test.ts.
-  const statements = rules.filter((r: { signatures: unknown[]; capability: string }) =>
-    r.signatures.length === 0 && r.capability !== 'control.loop' && r.capability !== 'call.closed').map((r: { id: string }) => r.id);
-  for (const { type, cases } of TYPES) {
-    assert.deepEqual(statements.filter((id: string) => !cases.some(([rule]) => covers(rule, id))), [], type);
-  }
+  const statements: { id: string; representation: string | null }[] = rules.filter(
+    (r: { signatures: unknown[]; capability: string }) =>
+      r.signatures.length === 0 && r.capability !== 'control.loop' && r.capability !== 'call.closed');
+  // A rule of boolean or number has its cases in the programs of that type; every other in those of bigint.
+  const listed = (id: string, cases: typeof CASES) => cases.some(([rule]) => covers(rule, id));
+  const needed = (of: string | null) => TYPES.find(({ type }) => type === (of === 'boolean' || of === 'number' ? of : 'bigint'))!;
+  assert.deepEqual(statements.filter(({ id, representation }) => !listed(id, needed(representation).cases)).map(({ id }) => id), []);
+  // The statements that read no value of their own also stand in the programs on number.
+  const plain = statements.filter(({ representation }) => representation === null);
+  assert.deepEqual(plain.filter(({ id }) => !listed(id, NUMBER_CASES)).map(({ id }) => id), []);
 });
 
 for (const { type, cases, functions, lowered, suffix } of TYPES) {

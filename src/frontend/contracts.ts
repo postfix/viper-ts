@@ -5,6 +5,7 @@ import {
   type PropertyAccessExpression, type SourceFile,
 } from 'typescript/ast';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
+import { ruleOn } from '../lower/lower.ts';
 import { JsonInputError, loadSchema, parseProjectJson } from '../json.ts';
 import type { ValueType } from '../values.ts';
 import { covers } from './effects.ts';
@@ -293,7 +294,7 @@ export function checkClauses(
           reject(`${root} has no field ${field}`);
           return undefined;
         }
-        used.add('read-field');
+        used.add(ruleOn('read-field', member.type));
         return member.type;
       },
       call(node: CallExpression, depth: number) {

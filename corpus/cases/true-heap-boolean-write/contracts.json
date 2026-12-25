@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "result !== old(a.on)",
+        "a.on === result"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "field": "on",
+          "mode": "write"
+        }
+      ],
+      "invariants": []
+    }
+  ]
+}

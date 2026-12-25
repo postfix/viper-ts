@@ -126,8 +126,8 @@ test('accepts boolean expressions over parameters, result and old, and gives the
     ['result >= 0n', 'result === x || result === -x', 'old(x + 1n) === x + 1n', 'result === (p ? old(x) : -x)', 'p === old(p)'],
   );
   assert.deepEqual(found.rejections, []);
-  assert.deepEqual(found.rules, ['add', 'conditional', 'divide', 'equal', 'greater', 'greater-equal', 'literal-bigint',
-    'literal-boolean', 'negate', 'not', 'or', 'remainder']);
+  assert.deepEqual(found.rules, ['add', 'conditional', 'divide', 'equal', 'equal-boolean', 'greater', 'greater-equal',
+    'literal-bigint', 'literal-boolean', 'negate', 'not', 'or', 'remainder']);
   const last = found.parsed.get(found.contract.ensures[4]!)!;
   assert.ok('expression' in last && last.expression.kind === SyntaxKind.BinaryExpression);
 });
@@ -275,7 +275,7 @@ test('accepts fields with an effect, old, and identity of records', LIMIT, async
   );
   assert.deepEqual(found.rejections, []);
   assert.deepEqual(found.rules, ['add', 'and', 'conditional-record', 'equal', 'equal-record', 'greater', 'literal-bigint',
-    'not-equal-record', 'or', 'read-field']);
+    'not-equal-record', 'or', 'read-field', 'read-field-boolean']);
 });
 
 test('a field without an effect names the effect that it needs', LIMIT, async () => {

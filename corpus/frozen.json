@@ -449,6 +449,31 @@
    "id": "false-hidden-abs",
    "sha256": "51c044c2ab1fcacf322342d67393313334d7d3421f2333549a8577ebf25e310a",
    "reason": "a false claim about a function that its file does not export, which replay now runs"
+  },
+  {
+   "id": "manifest",
+   "sha256": "08849d577f54ff195d73866b26c17d3c807785c6149321897e72d0b35f1cd5bf",
+   "reason": "one operand representation per rule ID (SPEC-DRAFT section 5): 152 cases list other rules, and four cases are new; only rules changed in an existing entry, and the 152 need a new review"
+  },
+  {
+   "id": "true-heap-boolean-write",
+   "sha256": "fbb1b2ad142d5694c57d54385b9f615bd47c210589c3b097f4c1d0f8703cc086",
+   "reason": "new case for a rule ID of the split; not reviewed yet"
+  },
+  {
+   "id": "false-heap-boolean-write",
+   "sha256": "eec6a17fffa7f80dddb5423b13e3108173c3e86aa913d63552ec0014daac8e00",
+   "reason": "new case for a rule ID of the split; not reviewed yet"
+  },
+  {
+   "id": "false-call-boolean",
+   "sha256": "c2dc3b58231687c5dcb39df76106c5f76490ee4160154745aa80c8e9df4170d9",
+   "reason": "new case for a rule ID of the split; not reviewed yet"
+  },
+  {
+   "id": "false-call-number",
+   "sha256": "f96ec83daa9f1cd18a25258ad98b6ded520bfdeecd83948138033b18115d9d03",
+   "reason": "new case for a rule ID of the split; not reviewed yet"
   }
  ]
 }

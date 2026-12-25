@@ -60,6 +60,11 @@ test("a requirement that the design lists as not built needs open", () => {
   assert.match(changed((copy) => (copy.design = "no table")), /the design has no table/);
 });
 
+test("a sentence that the spec does not have and a link of a sentence that leads nowhere are found", () => {
+  assert.match(changed((copy) => (copy.traceability.sentences[0]!.sentence += " Also.")), /the spec has no sentence/);
+  assert.match(changed((copy) => (copy.traceability.sentences[0]!.tests[0]!.test = "no test has this name")), /no test "no test has this name"/);
+});
+
 test("a link of a requirement counts only when its test ran and passed", () => {
   const links = [
     { file: "tests/a.test.ts", test: "rejected syntax: for" },

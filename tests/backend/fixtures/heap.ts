@@ -40,6 +40,8 @@ export const TRUE_CASES: HeapCase[] = [
   { id: 'true-heap-fresh-identity',
     source: fn(CELL, 'a: Cell', 'const c: Cell = { value: 1n }; const d: Cell = { value: 1n }; return c !== d && c !== a;', 'boolean'),
     effects: [], ensures: ['result'] },
+  { id: 'true-heap-boolean-write', source: fn('interface Flag { on: boolean }\n', 'a: Flag', 'a.on = !a.on; return a.on;', 'boolean'),
+    effects: ['w a.on'], ensures: ['result !== old(a.on)', 'a.on === result'] },
   { id: 'true-heap-two-fields',
     source: fn(ACCOUNT, 'a: Account, n: bigint', 'if (a.open && n > 0n) { a.balance = a.balance + n; } return a.balance;'),
     effects: ['w a.balance', 'r a.open'],

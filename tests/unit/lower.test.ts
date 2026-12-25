@@ -236,10 +236,10 @@ test('the syntax and the operand types select a rule and its signature', () => {
   assert.deepEqual(selected('-', ['number']), ['negate-number', 'number']);
   assert.deepEqual(selected('-', ['bigint']), ['negate', 'bigint']);
   assert.deepEqual(selected('-', ['number', 'number']), ['subtract-number', 'number']);
-  assert.deepEqual(selected('===', ['boolean', 'boolean']), ['equal', 'boolean']);
+  assert.deepEqual(selected('===', ['boolean', 'boolean']), ['equal-boolean', 'boolean']);
   assert.deepEqual(selected('===', ['number', 'number']), ['equal-number', 'boolean']);
   assert.deepEqual(selected(null, ['boolean', 'number', 'number']), ['conditional-number', 'number']);
-  assert.deepEqual(selected(null, ['boolean', 'boolean', 'boolean']), ['conditional', 'boolean']);
+  assert.deepEqual(selected(null, ['boolean', 'boolean', 'boolean']), ['conditional-boolean', 'boolean']);
   for (const type of ['bigint', 'boolean', 'number'] as const) {
     assert.deepEqual(selected(null, [], type), [`literal-${type}`, type]);
   }
