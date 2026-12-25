@@ -15,12 +15,9 @@ import { loadSchema } from "../../src/json.ts";
 import { installedPrograms } from "../../src/toolchain.ts";
 import { fitBundle } from "../../src/evidence/fit.ts";
 import { structureOf } from "../../src/json.ts";
-import "./helpers/container-files.ts";
-import type { VerifyOptions } from "../../src/verify.ts";
+import { receiptDiagnostics, verify, withoutHome, type VerifyOptions } from "../../src/verify.ts";
 import { ALL_CAPABILITIES, WITHOUT_RECORDS } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
-
-const { receiptDiagnostics, verify, withoutHome } = await import("../../src/verify.ts");
 
 // Each run starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: 600_000 };
@@ -143,7 +140,8 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   assert.deepEqual(target!.claim!.features, [
     "conditional", "greater-equal", "less", "literal-bigint", "negate", "return", "scalar.bigint", "scalar.bool",
   ]);
-  assert.deepEqual([target!.claim!.profile, target!.claim!.effects], ["m4", []]);
+  // A target without a loop or a call keeps the profile of M3.
+  assert.deepEqual([target!.claim!.profile, target!.claim!.effects], ["m3", []]);
   assert.deepEqual(target!.claim!.postconditions, [{ id: "ensures[0]", text: "result >= 0n" }]);
   assert.deepEqual(target!.claim!.inputDomain, [{ name: "x", type: "bigint" }]);
   assert.deepEqual(target!.obligations.map((o) => [o.id, o.state]), [["postcondition:0", "PROVED"]]);
@@ -1370,7 +1368,7 @@ test("the diagnostics of one target have a limit, and the last one says how many
   assert.deepEqual(receiptDiagnostics(short, "/home/nobody"), short);
 });
 
-const IDENTITY = { image: `docker.io/library/node@sha256:${"a".repeat(64)}`, moduleSha256: "b".repeat(64), harnessSha256: "c".repeat(64), files: [{ name: "modules.json", sha256: "c".repeat(64) }] };
+const IDENTITY = { image: `docker.io/library/node@sha256:${"a".repeat(64)}`, moduleSha256: "b".repeat(64), harnessSha256: "c".repeat(64) };
 const bigint = (value: string) => ({ type: "bigint" as const, value });
 // A replay of abs with `count` runs, of which the second is a violation when asked for.
 const recorded = (count: number, violation: boolean, returned = "-1") => async () => {

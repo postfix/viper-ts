@@ -16,12 +16,8 @@ import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 import type { ReplayRequest, ReplayResult } from "../../src/evidence/container.ts";
 import { replayTarget } from "../../src/evidence/replay.ts";
 import type { Value } from "../../src/values.ts";
-import "./helpers/container-files.ts";
-import type { Difference, ReproduceOptions } from "../../src/reproduce.ts";
-import type { VerifyOptions } from "../../src/verify.ts";
-
-const { differences, reproduce, resultOf } = await import("../../src/reproduce.ts");
-const { verify } = await import("../../src/verify.ts");
+import { differences, reproduce, resultOf, type Difference, type ReproduceOptions } from "../../src/reproduce.ts";
+import { verify, type VerifyOptions } from "../../src/verify.ts";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -209,7 +205,7 @@ test("each changed, added or missing file is a difference", async () => {
   assert.deepEqual(await found(set("targets/0/replay.json", "{}")), [item(0, "bundle"), item(0, "receipt")]);
 });
 
-const IDENTITY = { image: `docker.io/library/node@sha256:${"0".repeat(64)}`, moduleSha256: "0".repeat(64), harnessSha256: "0".repeat(64), files: [{ name: "modules.json", sha256: "0".repeat(64) }] };
+const IDENTITY = { image: `docker.io/library/node@sha256:${"0".repeat(64)}`, moduleSha256: "0".repeat(64), harnessSha256: "0".repeat(64) };
 // The run of replay that showed a violation: its witness, what it did and what it broke.
 const shown = (replay: TargetResult["replay"]) => replay?.status !== "violation_found" ? [] : [{
   input: replay.witness, ...replay.concreteOutcome, violates: replay.effect ? "undeclared-access" : replay.clauseId ?? "division-by-zero",
@@ -1458,7 +1454,7 @@ test("a bundle whose results are past the limit of work is matched by the repeat
   writeFileSync(at("app/witnesses.json"), JSON.stringify({ schemaVersion: 1, targets: [{ file: "src/abs.ts", symbol: "f", inputs }] }));
   // Stands for the container: what the function above does.
   const run = async ({ inputs }: ReplayRequest): Promise<ReplayResult> => ({
-    identity: IDENTITY, started: true, failure: null,
+    identity: { ...IDENTITY, files: [] }, started: true, failure: null,
     outcomes: (inputs as { arguments: Value[]; objects: typeof objects }[]).map(({ arguments: [, x, p], objects }): ReplayResult["outcomes"][number] =>
       (p!.value
         ? { returned: { type: "bigint", value: "7" }, heap: [{ id: "o0", fields: { v: { type: "bigint" as const, value: "5" } } }], accesses: [{ operation: "write", object: "o0", field: "v" }], agree: true }
@@ -1574,4 +1570,15 @@ test("a clause that a trace found false is found false again after the same roun
   assert.deepEqual(await differs(undefined, { status: "nothing_found" }), [item(0, "receipt")]);
   // A proof that ran out has no trace.
   assert.deepEqual(await found(traced(FALSE_CLAUSE), calleeRanOut), [item(0, "resource_limit")]);
+});
+
+// A target without a loop or a call whose file imports functions has profile m3 and names them.
+test("the files of an execution identity are compared also in profile m3", async () => {
+  const files = [{ name: "m1.mjs", sha256: "1".repeat(64), path: "src/g.ts" }];
+  const withFiles = (written: typeof files) => both(
+    replayed(NONE, replayFile([ran("1")], { ...IDENTITY, files: written } as typeof IDENTITY)),
+    (bundle) => void (target(bundle).claim!.profile = "m3"),
+  );
+  assert.deepEqual(await found(withFiles(files), withFiles(files)), []);
+  assert.deepEqual(await found(withFiles(files), withFiles([{ ...files[0]!, sha256: "2".repeat(64) }])), [item(0, "receipt")]);
 });

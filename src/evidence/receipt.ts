@@ -131,7 +131,7 @@ export interface Replay {
   clauseId?: string | null;
   // The access that no effect allows. clauseId is then null.
   effect?: Access;
-  // `files` has every other file of the work folder, from profile m4 on.
+  // `files` has every other file of the work folder: in profile m4, and in m3 when modules are imported.
   executionIdentity?: { image: string; moduleSha256: string; harnessSha256: string; files?: WorkFile[] };
 }
 
@@ -843,6 +843,17 @@ function traceProblem(result: TargetResult, targets: TargetResult[], scope: Rece
 
 export const MAX_TRACE_STATE = 128 * 1024;
 
+// The identity of profile m4 names every file that the container got. A target of profile m3, without a loop
+// and a call, names them when it imports files: an imported module has the path of its source.
+function filesProblem(files: WorkFile[] | undefined, profile: string): string | null {
+  if (!files) return profile === "m4" ? "executionIdentity of profile m4 names no files" : null;
+  if (profile !== "m4" && !(profile === "m3" && files.some(({ path }) => path !== undefined))) {
+    return "executionIdentity names files only in profile m4, and in profile m3 with those of imported modules";
+  }
+  return files.every(({ name }, i) => i === 0 || files[i - 1]!.name < name)
+    ? null : "the files of executionIdentity are not sorted by name, each once";
+}
+
 function checkTarget(result: TargetResult, index: number, receipt: Receipt): string | null {
   const { scope, options, inputs, targets } = receipt;
   const { target, status, diagnostics, claim, obligations, backend, nonVacuity, replay } = result;
@@ -918,11 +929,9 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt): str
   const witnesses = [nonVacuity?.witness, replay?.witness];
   if (witnesses.some((witness) => witness && isTooLarge(fromFile(witness)))) return "a witness is longer than 128 KiB";
   if (typeof replay?.clauseId === "string" && !ensures.includes(replay.clauseId)) return "replay names an unknown clause";
-  // From profile m4 on, the identity names every file that the container got.
   const identity = replay?.executionIdentity;
-  if (identity && (identity.files !== undefined) !== (claim.profile === "m4")) {
-    return "executionIdentity names its other files exactly in profile m4";
-  }
+  const wrongFiles = identity && filesProblem(identity.files, claim.profile);
+  if (wrongFiles) return wrongFiles;
   const access = accessProblem(result, scope) ?? heapProblem(result) ?? traceProblem(result, targets, scope);
   if (access !== null) return access;
 

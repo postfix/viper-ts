@@ -1587,13 +1587,40 @@ test("INVARIANT_FALSE and CALL_PRECONDITION_FALSE come with the clause that the 
   }), "a trace without a loop or a call", /trace|files/);
 });
 
-test("the replay of profile m4 names every file, and no earlier profile does", () => {
-  const files = [{ name: "harness-worker.mjs", sha256: hash }];
-  const replayed = (profile: string, identified: object) => changedClosed((r) => {
-    reject(r, 1, "call_requires");
-    r.targets[1].replay.executionIdentity = identified;
-  });
-  assert.equal(validateReceipt(replayed("m4", { ...identity, files })), null);
-  refused(replayed("m4", identity), "without files", /files/);
-  refused(endedAfter(violation(), (t) => (t.replay.executionIdentity = { ...identity, files })), "m2 with files", /files/);
+// The files that replay wrote beside the target's: an imported module has the path of its source.
+const WRITTEN = [{ name: "harness-worker.mjs", sha256: hash }, { name: "hooks.mjs", sha256: hash }];
+const IMPORTED = [...WRITTEN, { name: "m1.mjs", sha256: hash, path: "src/g.ts" }];
+// The receipt of a violation of a target without a loop and a call, with this profile and these files.
+const plainWith = (profile: string, files?: object[]) => endedAfter(violation(), (t) => {
+  t.claim.profile = profile;
+  if (files) t.replay.executionIdentity = { ...identity, files };
+});
+const closedWith = (files?: object[]) => changedClosed((r) => {
+  reject(r, 1, "call_requires");
+  r.targets[1].replay.executionIdentity = files ? { ...identity, files } : identity;
+});
+
+test("the replay of a target with profile m4 names the files that it wrote", () => {
+  assert.equal(validateReceipt(closedWith(WRITTEN)), null);
+  refused(closedWith(), "m4 without files", /files/);
+});
+
+test("the replay of profile m3 names files only when the target imports some", () => {
+  assert.equal(validateReceipt(plainWith("m3")), null);
+  assert.equal(validateReceipt(plainWith("m3", IMPORTED)), null);
+  refused(plainWith("m3", WRITTEN), "m3 with files and no imported one", /files/);
+});
+
+test("the replay of profile m1 and m2 names no other file", () => {
+  for (const profile of ["m1", "m2"]) {
+    assert.equal(validateReceipt(plainWith(profile)), null);
+    refused(plainWith(profile, IMPORTED), `${profile} with files`, /files/);
+  }
+});
+
+test("the files of an execution identity have each name once, in the order of their names", () => {
+  for (const files of [[...IMPORTED].reverse(), [...IMPORTED, IMPORTED.at(-1)!]]) {
+    refused(plainWith("m3", files), "m3", /sorted/);
+    refused(closedWith(files), "m4", /sorted/);
+  }
 });

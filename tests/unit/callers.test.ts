@@ -1,7 +1,6 @@
 // Whole runs of targets that call targets (M4 design "Order of a run" and "Status of a caller"), with the
 // stand-ins of helpers/callers.ts.
 import { lengths } from "./helpers/callers.ts";
-import "./helpers/container-files.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -125,7 +124,7 @@ test("a caller is proved after its callee, which the receipt links, and its repe
   assert.ok(f!.claim!.features.includes("call"));
   assert.deepEqual(f!.claim!.callees!.map(({ symbol, target }) => [symbol, target]), [["g", 1]]);
   assert.deepEqual(f!.obligations.filter(({ kind }) => kind === "call_transfer").length, 2);
-  assert.equal(g!.claim!.callees, undefined);
+  assert.deepEqual([g!.claim!.profile, g!.claim!.callees], ["m3", undefined]);
   assert.deepEqual((await repeat()).output, { result: "match", differences: [] });
 });
 
