@@ -13,7 +13,7 @@
 | §2: "M5–M6 may be deferred from v1 with an explicit support matrix" | v1 can be released without them, if the matrix says so | `doc/support.md` states what is built and what is not |
 | §5: "An unsupported rule must reject before emitting a proof" | every form not listed here is refused | "Refused forms" |
 | §5: "Track separate capability IDs for token, operand representation, typing and effect combinations" | see "Capability IDs" | every rule ID has one representation |
-| §5.1 string: "Sequence of integers constrained to `0..65535`, or a qualified equivalent" | the representation | "Strings" |
+| §5.1 string: "Sequence of integers constrained to `0..65535`, or a qualified equivalent" | Z3's sequences of 16-bit vectors: the same range, by the type | "Strings" |
 | §5.1 string: "`.length` returns JS `number` derived from length with bounds for the admitted domain" | required meaning of `.length` in M5 | step 7 |
 | §5.1 string: "equality compares code units" | `===`, `!==`: no normalization, lone surrogates differ | steps 1 to 3 |
 | §5.1 string: "Concatenation preserves order and surrogates" | required meaning of `+` on two strings in M5 | step 8 |
@@ -72,17 +72,23 @@ A field with a nullable type is primitive too. It is refused until step 9, becau
 
 ## Strings
 
-**Representation.** A string is a Viper `Seq[Int]` of its UTF-16 code units. A literal is `Seq(104, 105)`, the empty string `Seq[Int]()`. `===` is Viper's `==` on the sequences, `!==` its negation. Lone surrogates and pairs need no special case: `"\uD800"` is `Seq(55296)`, `"😀"` is `Seq(55357, 56832)`.
+**Representation.** A string is a value of the solver's own sequence theory over 16-bit vectors, reached through interpreted domains as `number.vpr` reaches Float64. They stand in `semantics/string.vpr`, which a program has only if it has a string:
 
-**Range.** The program states no `0..65535` for a string. The spec allows a "qualified equivalent" (§5.1) of a sequence with that range, and this is the argument that makes it one. No admitted rule, clause form or `.length` can tell the two apart.
+```
+domain JSUnit interpretation (SMTLIB: "(_ BitVec 16)") {
+  function js_unit(i: Int): JSUnit interpretation "(_ int2bv 16)"
+}
+domain JSString interpretation (SMTLIB: "(Seq (_ BitVec 16))") {
+  function js_str_one(u: JSUnit): JSString interpretation "seq.unit"
+  function js_str_cat(a: JSString, b: JSString): JSString interpretation "seq.++"
+  function js_str_len(a: JSString): Int interpretation "seq.len"
+  function js_str_empty(): JSString interpretation "(as seq.empty (Seq (_ BitVec 16)))"
+}
+```
 
-- The admitted operations on a string are: a literal, whose units come from the source and are in the range; `==` and `!=`; `? :`; a copy (declaration, assignment, `return`, call, field read and write); a literal union, which is equality with literals; `.length`; and `++`. None reads one unit. Each uses only the equality of whole sequences, their length and the order of concatenation.
-- No false `PROVED`: every JavaScript string is a sequence of the program, so a proof over all sequences holds for all strings.
-- No claim that is true of strings is false of the program: take values that break a claim, with units outside the range. Replace units one by one by a function that keeps every unit in the range. For each of the finitely many pairs of unequal strings of one length, the function keeps the two units at one place where they differ unequal; 65,536 units are enough for that. Lengths and concatenations commute with such a replacement, literals do not change, and unequal strings stay unequal. So strings in the range break the claim too.
+A literal is a balanced tree of `js_str_cat` over `js_str_one(js_unit(c))`, the empty string `js_str_empty()`. `===` is Viper's `==` on `JSString`, `!==` its negation. The values of the sort are exactly the sequences of UTF-16 code units, lone surrogates and pairs included, so no range is stated and none is assumed. The solver options are those of every run.
 
-A quantifier for the range would only add timeouts. Values in files are limited to the range by their format.
-
-The argument holds only while no rule reads a unit. A unit test lists every rule whose representation or signature has `string`, and fails on any other: a later rule that reads a unit (`charAt`) fails it until the range is added to the program and to this section.
+Rejected: Viper's `Seq[Int]`. With `smt.relevancy=0` it gave no answer on true claims about literals of 2 and 5 units (probes of 25 December 2026).
 
 **Literal values.** The value is decoded from the source text by the ECMAScript escape grammar, in the body and in clauses, and compared with the compiler's `text`, as number literals are. A difference is refused. So no transport through the compiler process can turn two lone surrogates into one value. (A trial: the TypeScript 7.1.2 client kept `\uD800` and `\uDC00`, and its JavaScript kept the escapes.)
 
@@ -111,7 +117,7 @@ The argument holds only while no rule reads a unit. A unit test lists every rule
 
 ## Assumptions and obligations
 
-The declared domain of an input is an assumption. It is a `requires` line: `xt == 0 || xt == 2` for `T | undefined`; `s == Seq(..) || s == Seq(..)` for a literal union, under the tag for a nullable one; the same for a field, after its permission. The receipt lists it in `inputDomain` with origin `type-annotation`. The precondition program has the same lines.
+The declared domain of an input is an assumption. It is a `requires` line: `xt == 0 || xt == 2` for `T | undefined`; `s == L1 || s == L2`, with the literals as sort values, for a literal union, under the tag for a nullable one; the same for a field, after its permission. The receipt lists it in `inputDomain` with origin `type-annotation`. The precondition program has the same lines.
 
 Two record types that declare one field name must declare the same domain. Otherwise two aliased roots would assume two different sets, and that alias case would be proved from a contradiction.
 
@@ -126,13 +132,13 @@ The domain must also be proved where it is relied on:
 
 ## Why no false `PROVED` can come from it
 
-1. Strings: the program quantifies over more sequences than there are strings, never fewer.
+1. Strings: the sort has one value for each sequence of code units, and no other.
 2. Literals come from the source bytes and must agree with the compiler.
 3. Tags: equality and narrowing never read a payload unless the tag is 0.
 4. A type assertion or TypeScript's narrowing is never an assumption. Only the declared types of inputs are, and the receipt lists them.
-5. No new `assume`, `inhale`, domain, axiom or function without a body.
+5. No new `assume`, `inhale` or axiom. The new domains are interpreted: their functions are the solver's own, as for Float64.
 6. Gates: the needed capabilities come from the rules and from the types of parameters, result, locals, temporaries and modeled fields. Today `analysis.ts` passes only parameters and result, so a record field could reach a rule of a closed capability.
-7. Silicon's sequence axioms are part of the trusted backend. Where they are incomplete the result is `NOT_PROVED`. False claims on sequences are backend tests.
+7. Z3's sequence theory and Silicon's passing of the interpretations to it are part of the trusted backend. Where the solver gives no answer the result is `NOT_PROVED` or a timeout. False claims on strings are backend tests.
 
 The other direction, a false `VIOLATION`: an input outside a declared domain must never count. `checkInput` refuses it, and witness search, Silicon's suggestions and replay all pass `checkInput`.
 
@@ -147,7 +153,7 @@ A gate exists per capability, and a rule ID per token and operand representation
 | `scalar.string` | `literal-string`, `equal-string`, `not-equal-string`, `conditional-string`, `declare-string`, `assign-string`, `return-string`, `call-string`, `read-field-string`, `write-field-string`; step 7 `length-string`; step 8 `add-string` |
 | `scalar.tagged` | `literal-null`, `literal-undefined`, `equal-tagged`, `not-equal-tagged`, `conditional-tagged`, `declare-tagged`, `assign-tagged`, `return-tagged`, `call-tagged`, `wrap-tagged` (a value used as a tagged value), `narrow`; step 9 `read-field-tagged`, `write-field-tagged` |
 
-A string field needs `heap.record` and `scalar.string`. A nullable string needs both new gates. `rules.schema.json` gets the new type names; `qualification.schema.json` gets eight capabilities instead of six. Both gates stay closed until step 10, so everything new is refused for users until then.
+The digest of a rule of `scalar.string` covers `semantics/string.vpr`, as that of a number rule covers `number.vpr`. A string field needs `heap.record` and `scalar.string`. A nullable string needs both new gates. `rules.schema.json` gets the new type names; `qualification.schema.json` gets eight capabilities instead of six. Both gates stay closed until step 10, so everything new is refused for users until then.
 
 ## Values in files
 
@@ -170,20 +176,30 @@ Hex keeps every code unit: no escape, no UTF-8 encoding, no normalization, no ch
 
 ## `.length` and concatenation (steps 7 and 8)
 
-- `.length` is the binary64 value of `|s|`. Inputs require `|s| <= 2^53 - 1`. The conversion is a new function of `number.vpr` (`(_ to_fp_unsigned 11 53) RNE` on the 64 bits of the length). Needs `scalar.number` and a probe.
-- `a + b` on two strings is Viper's `a ++ b`. JavaScript throws `RangeError` over its engine's maximum length; that is a resource failure (§1.1) and is recorded as an assumption.
+- `.length` is the binary64 value of the integer length. Inputs require `js_str_len(s) <= 2^53 - 1`. The conversion is a new function of `number.vpr`, `js_num_u(b: JSBits64): JSNumber interpretation "(_ to_fp_unsigned 11 53) RNE"`, used as `js_num_u(js_bits64(js_str_len(s)))`. Needs `scalar.number`.
+- `a + b` on two strings is `js_str_cat(a, b)`. JavaScript throws `RangeError` over its engine's maximum length; that is a resource failure (§1.1) and is recorded as an assumption.
 
-Each gets its own short review before code, with probes.
+**Open before step 7.** The conversion of a length that is not fixed is hard for Z3. Three true claims were not proved: a non-empty string has `.length > 0`; `.length === 0` means the string is empty; `(s + "a").length > s.length` for `.length <= 1000` (the last is proved for 1). Whether the solver stops at the sequence theory or at the conversion is not yet measured.
+
+Each of the two steps gets its own short review before code.
 
 ## Probes
 
-Run first, under the prover lock, each under 60 s. If 1 or 2 fails, stop and report.
+Run on 25 December 2026 with the unchanged options of every run, under the prover lock, at a load average of 45 to 150, so times vary by a factor of two. An empty program took 3 to 4 s.
 
-1. Silicon with the project's options (`smt.relevancy=0`): true and false `==` and `!=` on `Seq` literals and variables, also `"\uD800"` against `"\uDC00"`, a literal-union `requires`, and a sequence in a field with `old`.
-2. The longest literal whose proof stays under 5 s; lower the 1,000 limit to it.
-3. The position that Silicon reports for a failed `js_narrow_*` precondition.
+| Claims | Result | Time of one program |
+|---|---|---|
+| `==`, `!=`, variables and lengths of literals of 1, 2, 5, 100, 200, 500 and 1,000 units, `"\uD800"` against `"\uDC00"` | true ones proved, each false one rejected | to 100 units 3 to 5 s; 1,000 units 6 to 8 s balanced, 12 to 17 s nested |
+| A literal union in `requires`, a string field with `old` and framing (10 claims) | as expected | 6 s |
+| Concatenation: associativity, the empty string as unit, `"a" + s === "a"` exactly for the empty `s`, cancelling, lengths, a surrogate pair of length 2 (16 claims) | as expected | 5 s |
+| Numbers, a record with a number and a string field and a loop in one method | proved; two false variants rejected | 4 to 6 s |
+| The twelve number contracts of `number-values.test.ts` with the two domains and a string parameter added | the same outcomes | the same as without |
+| `.length` of a literal, of the empty string and of equal strings; false lengths | as expected | 8 to 25 s |
+| `.length` claims on a string that is not fixed | three true claims not proved, see above | 20 s to timeout |
 
-**Result of probe 1, 25 December 2026: failed.** With `smt.relevancy=0`, Silicon reaches no answer within 15 s for two true claims: `a == Seq(111, 110)` implies `a != Seq(111, 102, 102)`, and a precondition `a == Seq(1, 2, 3, 4, 5)` implies the same as postcondition. Without the option it proves them in 4 s and 6 s, start of Java included. One-unit literals, variables and the false claims tried gave the expected answer with and without it. Probes 2 and 3 are open. The representation or the options must be decided before step 1.
+Silicon hands the sort and the function names to Z3 as written (read from the solver's input). A literal is balanced, and the limit of 1,000 units stays. A rejected claim on a `JSString` variable is reported with `--counterexample=variables` as any other.
+
+Open: the position that Silicon reports for a failed `js_narrow_*` precondition (before step 6).
 
 ## Tests
 
@@ -202,9 +218,9 @@ A field `f: T | null` is two Viper fields, the tag and the payload, each with th
 
 ## Order of work
 
-Small commits, each with its RED and GREEN run. Gates stay closed until step 10.
+Small commits, each with its RED and GREEN run. The probes of the representation are done. Gates stay closed until step 10.
 
-1. Probes. Types and values: `string` in `values.ts`, schemas, `evaluate.ts`, input checks, harness, witness candidates.
+1. Types and values: `string` in `values.ts`, schemas, `evaluate.ts`, input checks, harness, witness candidates.
 2. `records.ts`, `subset.ts`, `lower.ts`: `string`, literals with the source decoding, `===`, `!==`, `?:`, string fields, gates from all types.
 3. `emit.ts`, model, trace, receipt: strings end to end.
 4. Literal unions: domains, assumptions, `declared_type` obligations, loop lines.
