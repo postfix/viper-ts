@@ -246,3 +246,28 @@ test('a function with more than 256 record variables compares them with the para
     assert.equal(line?.kind === 'distinct' && line.others.map((other) => other.name).join(' '), others, `${aliases}`);
   }
 });
+
+// Copying the pairs one by one at each `if` took minutes, and no time limit stops the lowering. The steps are
+// counted as additions to sets and maps, which the load of the computer does not change.
+test('the pairs of a function with many branches are not copied one by one', LIMIT, () => {
+  const variables = 255;
+  const branches = 400;
+  const { fn, loop } = large(variables - 2, 0);
+  const statement: Statement = { kind: 'if', condition: loop.condition, thenBody: [fn.body[1]!], elseBody: [], span: loop.span };
+  loop.body.push(...Array.from({ length: branches }, () => statement));
+  // The mocks of the test runner keep every call, which is too much memory here.
+  const { add } = Set.prototype;
+  const { set } = Map.prototype;
+  let steps = 0;
+  // A few for each variable and statement, far below one for each pair and branch (26 million).
+  const most = 20 * (variables + branches);
+  const counted = () => { if (++steps > most) throw new Error(`more than ${most} steps`); };
+  Set.prototype.add = function (value) { counted(); return add.call(this, value); };
+  Map.prototype.set = function (key, value) { counted(); return set.call(this, key, value); };
+  try {
+    assert.ok([...loopLines(fn, loop)].length > 0);
+  } finally {
+    Set.prototype.add = add;
+    Map.prototype.set = set;
+  }
+});
