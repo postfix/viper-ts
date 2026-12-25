@@ -1237,7 +1237,7 @@ test("a record target has its effects, objects and assumptions in the claim, and
   const [ensures] = resolved.clauses;
   assert.ok(at(ensures.span).includes(ensures.text), at(ensures.span));
   assert.equal(ensures.expression,
-    "(if (=== a:record b:record) (=== result:bigint (+ entry:b.value:bigint 1:bigint)) (=== result:bigint entry:b.value:bigint))");
+    "(if (=== a:record b:record) (=== result:bigint (+ entry:(b).value:bigint 1:bigint)) (=== result:bigint entry:(b).value:bigint))");
 });
 
 // A copy of the program that loses an obligation of one access: its own emitter is not the only witness that
