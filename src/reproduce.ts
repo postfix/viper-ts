@@ -472,7 +472,7 @@ async function installedToolchain(lock: LockFile, options: ReproduceOptions): Pr
   }
 }
 
-function recordedOf({ nonVacuity, replay, trace }: TargetResult, index: number, bundle: Bundle): Recorded {
+function recordedOf({ nonVacuity, replay, trace, reasonCode }: TargetResult, index: number, bundle: Bundle): Recorded {
   const witness = nonVacuity?.status === "witness_found" ? fromFile(nonVacuity.witness!) : undefined;
   const replayWitness = replay?.witness && fromFile(replay.witness);
   const traceInput = trace?.input && fromFile(trace.input);
@@ -482,6 +482,7 @@ function recordedOf({ nonVacuity, replay, trace }: TargetResult, index: number, 
     ...(traceInput && { traceInput }),
     // An input from Silicon says that the program ran, so a bundle without it shows as a difference.
     precondition: nonVacuity?.method === "silicon" || bundle.files.has(`targets/${index}/precondition.vpr`),
+    toolFailed: reasonCode === "CONFINEMENT_FAILED",
   };
 }
 

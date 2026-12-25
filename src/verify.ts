@@ -40,6 +40,8 @@ export interface Recorded {
   traceInput?: Input;
   // The precondition program is saved also when the witness makes its run needless.
   precondition?: boolean;
+  // The recorded run ended this target because the container program failed.
+  toolFailed?: boolean;
 }
 
 export interface VerifyOptions {
@@ -295,7 +297,8 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered, work: 
 }
 
 export type Container = () => Promise<
-  | { run: (request: ReplayRequest) => Promise<ReplayResult> }
+  // `late`: there in a repeat, where an engine that runs out of time during a replay is a matter of this computer.
+  | { run: (request: ReplayRequest) => Promise<ReplayResult>; late?: () => void }
   // `local`: the reason says only something about this computer, so it is not a failure of the container program.
   | { reason: ReplayReason; detail?: string; local?: boolean }
 >;
@@ -317,7 +320,9 @@ function containerFor(
     probed ??= probeReplay(engine, image, undefined, undefined, (what) => (detail = what))
       .catch((): ReplayReason => "test_run_failed");
     const reason = await probed;
-    if (reason === undefined) return { run: (request) => replayInContainer(engine, image, request) };
+    if (reason === undefined) {
+      return { run: (request) => replayInContainer(engine, image, request), ...(saved && { late: () => onSlowEngine?.() }) };
+    }
     if (local(reason)) onSlowEngine?.();
     return { reason, detail, local: local(reason) };
   };

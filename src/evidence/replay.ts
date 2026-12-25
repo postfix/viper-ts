@@ -241,6 +241,9 @@ export interface ReplayOptions extends CheckOptions {
   modules?: () => Promise<ReplayModules | { reason: string }>;
   // There is a container program, and it cannot start a container or cannot confine one.
   broken?: boolean;
+  // Set in a repeat, and told when the engine ran out of time before the container started. That is then no
+  // failure of the container program, as a time limit of this computer says nothing about the bundle.
+  late?: () => void;
   // The work that each source of inputs has, and that the judging of each result has. Only tests pass them.
   workBudget?: number;
   resultBudget?: number;
@@ -475,7 +478,9 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
 
   // Nothing is known to have run, so there is no execution to identify and nothing to record.
   if (!ran.started) {
-    const report = ran.engineFailed ? unconfined : failed;
+    const late = ran.engineFailed && ran.failure === "timeout" ? options.late : undefined;
+    late?.();
+    const report = ran.engineFailed && !late ? unconfined : failed;
     return noted(report(`Replay did not finish: ${ran.failure}, and it is not confirmed that the container started`));
   }
 

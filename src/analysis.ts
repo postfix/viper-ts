@@ -923,7 +923,9 @@ async function proveTarget(
       analysisLimitMs: project.analysisLeftMs(),
       compiler,
       start,
-      ...("run" in available ? { run: available.run } : BROKEN.has(available.reason) && !available.local && { broken: true }),
+      // Where the tool failed in the recorded run too, a time limit here counts as that failure.
+      ...("run" in available ? { run: available.run, ...(!recorded?.toolFailed && { late: available.late }) }
+        : BROKEN.has(available.reason) && (!available.local || recorded?.toolFailed) && { broken: true }),
     });
     replay = report.replay;
     if (report.start) invocations.add("container", report.start);

@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, test, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { MAX_RECEIPT_MARKS, readBundle, type Bundle } from "../../src/evidence/bundle.ts";
@@ -2135,6 +2135,78 @@ for (const [slow, answers] of Object.entries(SLOW_ENGINES)) test(`a repeat where
   assert.ok(output.differences!.some(({ item }) => item === "replay"), JSON.stringify(output));
   assert.equal(output.message, "Not compared: the container starts, as the container engine of this computer did not answer in time");
 });
+
+// The engine of the tests, which does not answer when the replay itself asks it to run the container, or ends
+// there with `exit`. The test run of check-env and the replay probe it does like the engine itself.
+const failsReplay = (real: string, exit?: number) => `#!/bin/sh
+case "$1" in run) case "$*" in *viper-ts-probe-*) ;; *) ${exit === undefined ? "HANG" : `exit ${exit}`};; esac;; inspect) exit 1;; esac
+exec '${real}' "$@"
+`;
+
+// verify or reproduce of one false claim, with the container engine that the computer then has. "slow" does not
+// say its version before the time limit, which the test passes; "wrong" is another program; a script stands in
+// for itself.
+function falseClaim(t: TestContext) {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [contract("abs", ["result >= 0n"])]);
+  const runner = standIn((program) => (program.includes("assert false") || !program.includes(">= 0") ? {} : { outcome: "timeout" }));
+  const config = JSON.parse(readFileSync(options.configPath!, "utf8"));
+  const pause = setImmediate;
+  const on = async <T>(engine: string, action: () => Promise<T>): Promise<T> => {
+    const found = engine === "none" ? {} : { containerPath: at("engine"), containerEngine: "podman" };
+    writeFileSync(options.configPath!, JSON.stringify({ ...config, ...found }));
+    rmSync(at("asleep"), { force: true });
+    const hang = `: >'${at("asleep")}'; exec sleep 600`;
+    writeFileSync(at("real"), ENGINE, { mode: 0o755 });
+    const script = engine === "late" ? failsReplay(at("real")).replace("HANG", hang)
+      : engine === "broken" ? failsReplay(at("real"), 125)
+      : engine === "normal" ? ENGINE : engine === "wrong" ? "#!/bin/sh\necho hello\n"
+      : engine === "slow" ? `#!/bin/sh\n${hang}\n` : engine.replaceAll("HANG", hang);
+    if (engine !== "none") writeFileSync(at("engine"), script, { mode: 0o755 });
+    if (!script.includes(at("asleep"))) return action();
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let ended = false;
+    const answer = action().finally(() => (ended = true));
+    while (!existsSync(at("asleep")) && !ended) await new Promise<void>((done) => pause(done));
+    t.mock.timers.tick(150_000);
+    t.mock.timers.reset();
+    return answer;
+  };
+  const { out, lockPath, host, workDir, configPath } = options;
+  const recorded = (engine: string) => on(engine, () => verify({ ...options, runner }));
+  const repeated = async (engine: string) => (await on(engine, () =>
+    reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner })))
+    .output as { result?: string; differences?: { item: string }[]; reasonCode?: string; message?: string };
+  return { at, out, recorded, repeated };
+}
+
+// A tool that failed in the recorded run and fails in the same way again gives a match, also where the clock of
+// this computer is what ends it now. One that did not fail then says nothing about the bundle.
+for (const [then, now, result] of [
+  ["slow", "slow", "match"], ["wrong", "slow", "match"], ["normal", "slow", "undecided"], ["none", "slow", "match"],
+  ["slow", "normal", "undecided"],
+] as const) {
+  test(`recorded engine ${then}, repeated engine ${now}: ${result}`, { timeout: HANG_MS }, async (t) => {
+    const claim = falseClaim(t);
+    await claim.recorded(then);
+    const output = await claim.repeated(now);
+    assert.equal(output.result, result, JSON.stringify(output));
+  });
+}
+
+// An engine can pass its test run and then be too slow for the replay. That too is a time limit of this computer.
+// An engine that fails there at once is broken, and a test run that saw no confinement stays refused.
+for (const [then, now, result] of [
+  ["normal", "late", "undecided"], ["late", "late", "match"], ["normal", "broken", "CONFINEMENT_FAILED"],
+] as const) {
+  test(`recorded engine ${then}, repeated engine ${now}: ${result}`, { timeout: HANG_MS }, async (t) => {
+    const claim = falseClaim(t);
+    await claim.recorded(then);
+    const output = await claim.repeated(now);
+    assert.equal(output.result ?? output.reasonCode, result, JSON.stringify(output));
+    if (result === "undecided") assert.match(output.message ?? "nothing", /did not answer in time$/);
+  });
+}
 
 // R-EVD-01: a start that nothing in the bundle stands for is not accepted.
 test("an untouched violation repeats, and an invented or edited start does not pass", { timeout: 600_000 }, async () => {

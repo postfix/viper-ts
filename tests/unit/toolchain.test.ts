@@ -340,6 +340,17 @@ test("the replay probe says that the engine did not answer in time, whichever ca
     t.mock.timers.reset();
     assert.equal(await probed, "engine_timeout", name);
   }
+  // A test run that saw from inside that nothing confines it, and was then stopped by the clock, is refused all the
+  // same: what it saw does not depend on the clock.
+  const seen = JSON.stringify({ index: 0, returned: { type: "bigint", value: "-1" } });
+  rmSync(s.at("asleep"), { force: true });
+  const open = s.write("engine", `#!/bin/sh\ncase "$1" in run) echo '${seen}'; ${hang};; inspect) exit 1;; esac\n`, 0o755);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const probed = probeReplay({ name: "podman", version: "1", path: open, env: {} }, "image");
+  while (!existsSync(s.at("asleep"))) await new Promise<void>((done) => pause(done));
+  t.mock.timers.tick(150_000);
+  t.mock.timers.reset();
+  assert.equal(await probed, "not_confined");
   // A test run that fails at once is not a matter of time.
   const path = s.write("engine", `#!/bin/sh\ncase "$1" in run) exit 125;; inspect) exit 1;; esac\n`, 0o755);
   assert.equal(await probeReplay({ name: "podman", version: "1", path, env: {} }, "image"), "test_run_failed");
