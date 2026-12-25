@@ -826,7 +826,7 @@ In `false-heap-three`, the effect on `c` is `r c.value`: the claim is false beca
 | `reject-heap-returned` | `(a: Cell): Cell` `return a;`, no effects, `result === a` | `UNSUPPORTED_TYPE` |
 | `reject-heap-condition` | `return a ? 1n : 0n;`, no effects, `result === 1n` | `UNSUPPORTED_TYPE` |
 | `reject-heap-element-access` | `return a["value"];` | `UNSUPPORTED_SYNTAX` |
-| `reject-heap-compound` | `a.value += 1n; return a.value;`, `w a.value` | `UNSUPPORTED_SYNTAX` |
+| `reject-heap-compound` | `return a.value += 1n;`, `w a.value`. Until [viper-ts-updates-design.md](viper-ts-updates-design.md): `a.value += 1n;` as a statement | `UNSUPPORTED_SYNTAX` |
 | `reject-heap-spread` | `const c = { ...a }; return c.value;` | `UNSUPPORTED_SYNTAX` |
 | `reject-heap-computed-name` | `const c = { ["value"]: 1n }; return c.value;`, `result === 1n` | `UNSUPPORTED_SYNTAX` |
 | `reject-heap-getter` | `const c = { get value() { return 1n; } }; return c.value;`, `result === 1n` | `UNSUPPORTED_SYNTAX` |

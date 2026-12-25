@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "result === (x > 0n && y > 0n || x === y)"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

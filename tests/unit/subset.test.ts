@@ -232,7 +232,7 @@ const SYNTAX: Record<string, string> = {
   'assignment in condition': fn('if (x = y) return x; return y;'),
   'comma': fn('return (x, y);'),
   'unary plus': fn('return +x;'),
-  increment: fn('++x; return x;'),
+  increment: fn('return ++x;'),
   typeof: fn('return typeof x;'),
   'nullish coalescing': fn('return x ?? y;'),
   'bitwise and': fn('return x & y;'),
@@ -304,11 +304,11 @@ const NEIGHBORS: Record<string, string> = {
   or: fn('return x || y;'),
   conditional: fn('return x ? x : y;'),
   negate: fn('return ~x;'),
-  add: fn('x += y; return x;'),
-  subtract: fn('x--; return x;'),
+  add: fn('return x += y;'),
+  subtract: fn('return x--;'),
   multiply: fn('return x ** y;'),
-  divide: fn('x /= y; return x;'),
-  remainder: fn('x %= y; return x;'),
+  divide: fn('return x /= y;'),
+  remainder: fn('return x %= y;'),
   less: fn('return x < 5;', 'boolean'),
   'less-equal': fn('return x <= 5;', 'boolean'),
   greater: fn('return x > 5;', 'boolean'),
@@ -324,7 +324,7 @@ const NEIGHBORS: Record<string, string> = {
   'conditional-number': num('return x ? x : y;'),
   'negate-number': num('return +x;'),
   'add-number': num('return x + 1n;'),
-  'subtract-number': num('x -= y; return x;'),
+  'subtract-number': num('return x -= y;'),
   'multiply-number': num('return x ** y;'),
   'divide-number': num('return x % y;'),
   'less-number': num('return x < 5n;', 'boolean'),
@@ -334,7 +334,7 @@ const NEIGHBORS: Record<string, string> = {
   'equal-number': num('return x == y;', 'boolean'),
   'not-equal-number': num('return x != y;', 'boolean'),
   'read-field': cell('return a["value"];'),
-  'write-field': cell('a.value += 1n; return 0n;'),
+  'write-field': cell('return a.value += 1n;'),
   'allocate-record': cell('const c = { ...a }; return 0n;'),
   'equal-record': cell('return a == b;', 'boolean'),
   'not-equal-record': cell('return a != b;', 'boolean'),
@@ -715,8 +715,8 @@ const RECORD_REFUSALS: Record<string, [body: string, reasonCode: string, span: s
   delete: ['return delete a.value;', 'UNSUPPORTED_SYNTAX', 'delete a.value', 'boolean'],
   in: ["return 'value' in a;", 'UNSUPPORTED_SYNTAX', "'value' in a", 'boolean'],
   new: ['const c = new Cell(); return 0n;', 'UNSUPPORTED_SYNTAX', 'new Cell()'],
-  compound: ['a.value += 1n; return 0n;', 'UNSUPPORTED_SYNTAX', 'a.value += 1n;'],
-  increment: ['a.value++; return 0n;', 'UNSUPPORTED_SYNTAX', 'a.value++;'],
+  compound: ['return a.value += 1n;', 'UNSUPPORTED_SYNTAX', 'a.value += 1n'],
+  increment: ['return a.value++;', 'UNSUPPORTED_SYNTAX', 'a.value++'],
   'chained write': ['a.value = b.value = 1n; return 0n;', 'UNSUPPORTED_SYNTAX', 'b.value = 1n'],
   'optional write': ['a?.value = 1n; return 0n;', 'UNSUPPORTED_SYNTAX', '?.'],
   'field of a choice': ['return (a.open ? a : b).value;', 'UNSUPPORTED_SYNTAX', '(a.open ? a : b).value'],
@@ -764,17 +764,39 @@ for (const [name, [body, reasonCode, span, result]] of Object.entries(RECORD_REF
 }
 
 // What the user has to write instead is in the message.
-test('a refused compound write or a misplaced literal says what is supported', LIMIT, async () => {
-  const statement = 'the only supported expression statements are calls and assignments with = to a variable or a field';
+test('a refused statement or a misplaced literal says what is supported', LIMIT, async () => {
+  const statement = 'the only supported expression statements are calls, assignments with = to a variable or a field, ' +
+    'and ++, --, +=, -=, *=, /=, %=, &&= and ||= on them';
   const literal = 'an object literal may only be the whole value of a variable or of an assignment to a variable';
   for (const [body, message] of [
-    ['a.value += 1n; return 0n;', statement], ['a.value++; return 0n;', statement],
+    ['a.value **= 2n; return 0n;', statement], ['(a.value++); return 0n;', statement],
     ['return { value: 1n };', literal], ['a.value = { value: 1n }; return 0n;', literal],
   ] as const) {
     const found = await rejected(cell(body), 'UNSUPPORTED_SYNTAX');
     assert.equal(found.rejections[0]!.message, message, body);
   }
 });
+
+// `++`, `--` and compound assignments on a type that their operator does not take, and on a const. TypeScript
+// reports most of these too: this check keeps its own refusal (doc/viper-ts-updates-design.md).
+const UPDATE_REFUSALS: [body: string, reasonCode: string, span: string, message: string][] = [
+  ['let q = a.open; q++; return 0n;', 'UNSUPPORTED_TYPE', 'q++', '++ needs a bigint or a number, not a boolean'],
+  ['a.open--; return 0n;', 'UNSUPPORTED_TYPE', 'a.open--', '-- needs a bigint or a number, not a boolean'],
+  ['let c = a; c++; return 0n;', 'UNSUPPORTED_TYPE', 'c++', '++ needs a bigint or a number, not a record'],
+  ['let y = 1; y %= 2; return 0n;', 'UNSUPPORTED_TYPE', 'y %= 2', 'remainder does not accept number and number'],
+  ['let x = 1n; x &&= a.open; return x;', 'UNSUPPORTED_TYPE', 'x &&= a.open', 'and does not accept bigint and boolean'],
+  ['let q = a.open; q += q; return 0n;', 'UNSUPPORTED_TYPE', 'q += q', 'add does not accept boolean and boolean'],
+  ['a.value += 1; return 0n;', 'UNSUPPORTED_TYPE', 'a.value += 1', 'add does not accept bigint and number'],
+  ['const c = 1n; c++; return c;', 'UNSUPPORTED_SYNTAX', 'c', 'a const cannot be assigned'],
+  ['const c = 1n; c += 1n; return c;', 'UNSUPPORTED_SYNTAX', 'c', 'a const cannot be assigned'],
+];
+for (const [body, reasonCode, span, message] of UPDATE_REFUSALS) {
+  test(`refused update: ${body}`, LIMIT, async () => {
+    const source = cell(body);
+    const [first, ...more] = (await rejected(source, reasonCode)).rejections;
+    assert.deepEqual([first!.message, source.slice(first!.range!.start, first!.range!.end), more.length], [message, span, 0]);
+  });
+}
 
 test('a write to a const record is a write, not an assignment of the const', LIMIT, async () => {
   await accepted(cell('const c = a; c.value = 1n; return 0n;'));
@@ -895,8 +917,11 @@ const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'UNSUPPORTED
   ...['x ** y', '+x', '++x', '--x', 'x++', 'x--', 'x == y', 'x != y', 'x & y', 'x | y', 'x ^ y', '~x', 'x << y', 'x >> y', 'x >>> y',
     'Object.is(x, y)', 'Number.isNaN(x)', 'Number.MAX_VALUE', 'Math.abs(x)', 'parseFloat("1")', 'NaN', 'Infinity']
     .map((e): [string, 'UNSUPPORTED_SYNTAX', string] => [e, 'UNSUPPORTED_SYNTAX', num(`const a = ${e}; return x;`)]),
-  ...['+=', '-=', '*=', '/=', '%=', '**=']
-    .map((o): [string, 'UNSUPPORTED_SYNTAX', string] => [o, 'UNSUPPORTED_SYNTAX', num(`x ${o} y; return x;`)]),
+  // As a value: as a statement of its own, `x += y` is accepted (doc/viper-ts-updates-design.md).
+  ...['+=', '-=', '*=', '/=', '%=']
+    .map((o): [string, 'UNSUPPORTED_SYNTAX', string] => [o, 'UNSUPPORTED_SYNTAX', num(`const a = (x ${o} y); return x;`)]),
+  ['**=', 'UNSUPPORTED_SYNTAX', num('x **= y; return x;')],
+  ['%= on number', 'UNSUPPORTED_TYPE', num('x %= y; return x;')],
   ['a call of a global', 'UNSUPPORTED_CALL', num('const a = parseFloat(x); return x;')],
   ['a literal type', 'UNSUPPORTED_TYPE', 'export function f(x: 0 | 1): number { return x; }'],
   ['a union', 'UNSUPPORTED_TYPE', 'export function f(x: number | bigint): number { return 0; }'],
@@ -994,8 +1019,8 @@ const IN_LOOPS: Record<string, [body: string, span: string]> = {
   'for of': ['for (const k of [n]) { } return n;', 'for (const k of [n]) { }'],
   'no condition': ['for (let i = 0n; ; i = i + 1n) { } return n;', 'for (let i = 0n; ; i = i + 1n) { }'],
   var: ['for (var i = 0n; q; ) { } return n;', 'var i = 0n'],
-  increment: ['for (let i = 0n; q; i++) { } return n;', 'i++'],
-  compound: ['for (let i = 0n; q; i += 1n) { } return n;', 'i += 1n'],
+  increment: ['for (let i = 0n; q; n = i++) { } return n;', 'i++'],
+  compound: ['for (let i = 0n; q; i **= 2n) { } return n;', 'i **= 2n'],
   comma: ['for (let i = 0n; q; i = i + 1n, i = i + 1n) { } return n;', 'i = i + 1n, i = i + 1n'],
   'a call as the update': ['for (; q; g(n)) { } return n;', 'g(n)'],
   'a call as the init': ['for (g(n); q; ) { } return n;', 'g(n)'],

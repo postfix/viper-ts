@@ -344,5 +344,106 @@
   "t262-true-call-import": "b1f3ab5b1cd224737b98569c5aaaf3090603830e9e511475d3dbf7f36f284b8b",
   "t262-true-call-results": "a4710cb3b2799a3b45aff113a0fb3d3964328694e37d0b19712f125c419d75c3"
  },
- "changes": []
+ "changes": [
+  {
+   "id": "reject-heap-compound",
+   "sha256": "b3116cd4bbc8219fe8e3cffc5224be1f1d5deadc83c38323b5e5fe314d87868f",
+   "reason": "a.value += 1n is now accepted as a statement; the case keeps it as a value (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "reject-loop-increment",
+   "sha256": "8b3c59ddef78714800fea1f6f9c4d96cd47afa84a4be46585bc5ca0df3e074a6",
+   "reason": "++ and -- are now accepted as an update; the case keeps the form that is still refused, i++ as a value (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "reject-loop-compound",
+   "sha256": "e55bbf952dabde8ace0012bbd4c2bb63ed72983ac7ae58d93d15a593eeef349a",
+   "reason": "+= is now accepted as an update; the case keeps a compound assignment that is still refused, **= (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "true-update-loop",
+   "sha256": "d309dd5bd9ab19455983dab2d8cd27beee14177ac17346aad1f9250e1261720d",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "true-update-countdown",
+   "sha256": "820c49a067c2b9acb446707ac85482b951ea5d40aa3a38b5f24c2472484fda3c",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "true-update-number",
+   "sha256": "a772488292c8036acc0d59cd4c83ec9345eed6af129063924886d629cf842bca",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "true-update-division",
+   "sha256": "b480c99b867ba085783cd58265c225515ff5270b1a6435abc54d1bfb9d7a2130",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "true-update-logical",
+   "sha256": "b2fb187c84b8efec8b5e93f6fe25bc7c428f918ef31f0eac87a3f53f11bcdac9",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "true-update-alias",
+   "sha256": "b6ac3f67c627c507e7ba1cca9b0a9dcaa5f11737fd49070af0a94f6c91eff08e",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "true-update-order",
+   "sha256": "8ee8c898af3702b48927ad037cfb9dc56007ee60a03c6b45edcb670b473ce325",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "false-update-loop",
+   "sha256": "ddb0296bb7d19aafcbeb31b07e7253d4d703b97e5b8d8e0c03cf24e37b448647",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "false-update-alias",
+   "sha256": "0d44307b842008e25f2f566accdacc9eb7f1e4b418c8af96f7e2e205806ff0c2",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "false-update-number",
+   "sha256": "ed99f2f533e0f70da84687e58195b5612b32dcb21851a7fff5a4792c48366257",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "false-update-division",
+   "sha256": "e68944f0d647ad461fba5e258817737f27415b92717d6e60844bcddbbb9ea657",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "false-update-order",
+   "sha256": "db81e621a6c89496fd6f2ca0925f84b247fe01d50c4262a40e513230ad9d8b83",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "open-update-loop",
+   "sha256": "4e957804211eb1be6e84c79124e4eb0c9ad74cdb58c425ac7f852c57e159ecb2",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "real-mathgl-zeros",
+   "sha256": "5b10877c8bac50913fd5f4c348fc46546ff069ab6dff2ee8040f1bcd8fc90db0",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "real-mathgl-capacity",
+   "sha256": "431d0ca0db8092485091cc01ec765a5e54986f62332843dc635232a2562c1648",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "real-formatjs-weight",
+   "sha256": "a070a8b13f367dd44806522f0e8e10cf75dfbfd0bbbd9e181ceac52137ddd850",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "manifest",
+   "sha256": "dfd49b39e7f36b59e6c0bdd768aeefd8ca64b72dd468ba80a2c19bfe8beb51ce",
+   "reason": "the cases for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  }
+ ]
 }

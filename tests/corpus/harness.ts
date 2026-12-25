@@ -1,14 +1,14 @@
 // Runs one corpus case with a given command and lists everything that is not as expected.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { runInNewContext } from "node:vm";
-import type { CallExpression } from "typescript/ast";
+import { SyntaxKind, type CallExpression } from "typescript/ast";
 import { statusOf } from "../../src/decision.ts";
 import { Work } from "../../src/evaluate.ts";
 import type { Input } from "../../src/evidence/input.ts";
@@ -386,6 +386,12 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
         { file: contracts[call.index]!.file, symbol: contracts[call.index]!.symbol, target: call.index, fn: judged[call.index]!.fn }]));
       const fn = await project.analyze(() => lowerFunction(found, contract, signature, parsed, check.loops, callees));
       judged[index] = { check, fn };
+      // Verify takes a target that its file does not export. The copy then exports it, so that Node can run it.
+      const source = found.node.getSourceFile().text;
+      if (!found.node.modifiers?.some((modifier) => modifier.kind === SyntaxKind.ExportKeyword) &&
+        !new RegExp(`export\\s*\\{[^}]*\\b${contract.symbol}\\b`).test(source)) {
+        appendFileSync(join(folder, contract.file), `\nexport { ${contract.symbol} };\n`);
+      }
       const run = (await import(pathToFileURL(join(folder, contract.file)).href))[contract.symbol];
       let compared = 0;
       for (const input of candidates(fn)) {

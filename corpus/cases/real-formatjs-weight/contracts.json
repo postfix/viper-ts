@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "packages/intl-collator/scripts/parse-uca.ts",
+      "symbol": "isUCAVariableWeight",
+      "requires": [
+        "variableTop === variableTop"
+      ],
+      "ensures": [
+        "!result || (primary > 0 && primary <= variableTop)"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 6964,
+            "endByte": 7008
+          },
+          "clauses": [
+            "(primary !== primary && aligned !== aligned) || (primary > 0 && aligned >= primary)"
+          ]
+        }
+      ]
+    }
+  ]
+}

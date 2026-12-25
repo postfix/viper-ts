@@ -1,0 +1,185 @@
+// `++`, `--` and the compound assignments (doc/viper-ts-updates-design.md): the accepted and the refused forms,
+// their lowering to the form with `=`, and Node, the typed form and the trace on random functions.
+import assert from 'node:assert/strict';
+import { stripTypeScriptTypes } from 'node:module';
+import { test } from 'node:test';
+import { Work } from '../../src/evaluate.ts';
+import type { Input } from '../../src/evidence/input.ts';
+import type { Value } from '../../src/evidence/receipt.ts';
+import { traceFunction } from '../../src/evidence/trace.ts';
+import type { FunctionIr } from '../../src/lower/ir.ts';
+import { emitProgram } from '../../src/silver/emit.ts';
+import { numberText } from '../../src/values.ts';
+import { lowerControl, type Controlled } from './fixtures/controlled.ts';
+import { randomFunctions, type Argument } from './fixtures/updates.ts';
+import { checked } from './helpers/loops.ts';
+
+const LIMIT = { timeout: 600_000 };
+const HEAD = 'interface Cell { value: bigint; open: boolean; size: number }\n';
+const f = (body: string, result = 'bigint') => `${HEAD}export function f(a: Cell, x: bigint, y: number, q: boolean): ${result} {
+${body}
+}
+`;
+
+const ACCEPTED: [body: string, rules: string[]][] = [
+  ['x++; return x;', ['add', 'assign', 'literal-bigint', 'return']],
+  ['++x; return x;', ['add', 'assign', 'literal-bigint', 'return']],
+  ['x--; return x;', ['assign', 'literal-bigint', 'return', 'subtract']],
+  ['--x; return x;', ['assign', 'literal-bigint', 'return', 'subtract']],
+  ['y++; return x;', ['add-number', 'assign', 'literal-number', 'return']],
+  ['--y; return x;', ['assign', 'literal-number', 'return', 'subtract-number']],
+  ['a.value++; return x;', ['add', 'literal-bigint', 'read-field', 'return', 'write-field']],
+  ['--a.size; return x;', ['literal-number', 'read-field', 'return', 'subtract-number', 'write-field']],
+  ['x += x; return x;', ['add', 'assign', 'return']],
+  ['x -= x; return x;', ['assign', 'return', 'subtract']],
+  ['x *= x; return x;', ['assign', 'multiply', 'return']],
+  ['x /= x; return x;', ['assign', 'divide', 'return']],
+  ['x %= x; return x;', ['assign', 'remainder', 'return']],
+  ['y += y; return x;', ['add-number', 'assign', 'return']],
+  ['y -= y; return x;', ['assign', 'return', 'subtract-number']],
+  ['y *= y; return x;', ['assign', 'multiply-number', 'return']],
+  ['y /= y; return x;', ['assign', 'divide-number', 'return']],
+  ['q &&= x > x; return x;', ['and', 'assign', 'greater', 'return']],
+  ['q ||= q; return x;', ['assign', 'or', 'return']],
+  ['a.value += x; return x;', ['add', 'read-field', 'return', 'write-field']],
+  ['a.open ||= q; return x;', ['or', 'read-field', 'return', 'write-field']],
+  ['for (let i = 0n; i < x; i++) { } return x;', ['add', 'assign', 'declare', 'for', 'less', 'literal-bigint', 'return']],
+  ['for (let i = 0; i < y; (i += 2)) { } return x;', ['add-number', 'assign', 'declare', 'for', 'less-number', 'literal-number', 'return']],
+];
+for (const [body, rules] of ACCEPTED) {
+  test(`an accepted update: ${body}`, LIMIT, async (t) => {
+    const found = await checked(t, f(body));
+    assert.deepEqual(found.rejections, []);
+    assert.deepEqual(found.rules, rules);
+  });
+}
+
+const asValue = (operator: string) =>
+  `${operator} is supported only as a statement of its own or as the update of a for, not as a value`;
+const STATEMENTS = 'the only supported expression statements are calls, assignments with = to a variable or a field, ' +
+  'and ++, --, +=, -=, *=, /=, %=, &&= and ||= on them';
+const FOR = 'init of a for is one assignment with = to a variable or a field, and its update can also be ++, -- or ' +
+  'a compound assignment';
+
+// The expected text is that of the first rejection. The refusals of a type and of a const, which TypeScript
+// reports too, are in subset.test.ts, whose check keeps the type errors.
+const REFUSED: [body: string, span: string, message: string][] = [
+  ['return x++;', 'x++', asValue('++')],
+  ['return --x;', '--x', asValue('--')],
+  ['return (x += 1n);', 'x += 1n', asValue('+=')],
+  ['let z = 0n; z = x++; return z;', 'x++', asValue('++')],
+  ['let z = 0n; z += x++; return z;', 'x++', asValue('++')],
+  ['while (x-- > 0n) { } return x;', 'x--', asValue('--')],
+  ['for (; q; x = x++) { } return x;', 'x++', asValue('++')],
+  ['x **= 2n; return x;', 'x **= 2n;', STATEMENTS],
+  ['x <<= 1n; return x;', 'x <<= 1n;', STATEMENTS],
+  ['x >>= 1n; return x;', 'x >>= 1n;', STATEMENTS],
+  ['x &= 1n; return x;', 'x &= 1n;', STATEMENTS],
+  ['x |= 1n; return x;', 'x |= 1n;', STATEMENTS],
+  ['x ^= 1n; return x;', 'x ^= 1n;', STATEMENTS],
+  ['q ??= q; return x;', 'q ??= q;', STATEMENTS],
+  ['(x++); return x;', '(x++);', STATEMENTS],
+  ['(x) += 1n; return x;', '(x) += 1n;', STATEMENTS],
+  ['(a.value)++; return x;', '(a.value)++;', STATEMENTS],
+  ['for (x++; q; ) { } return x;', 'x++', FOR],
+  ['for (; q; x++, x++) { } return x;', 'x++, x++', FOR],
+];
+for (const [body, span, message] of REFUSED) {
+  test(`a refused update: ${body}`, LIMIT, async (t) => {
+    const source = f(body);
+    const found = await checked(t, source);
+    const [first] = found.rejections;
+    assert.ok(first, 'accepted');
+    assert.deepEqual([found.reasonCode, first.message, source.slice(first.range!.start, first.range!.end)],
+      ['UNSUPPORTED_SYNTAX', message, span]);
+  });
+}
+
+// Lowers `f` of two sources that differ only in how they write their updates.
+async function both(sources: string[], contracts: Controlled[]): Promise<{ text: string; obligations: unknown[] }[]> {
+  return Promise.all(sources.map(async (source) => {
+    const fn = (await lowerControl(source, contracts)).at(-1)!;
+    const { text, obligations } = emitProgram(fn);
+    return { text, obligations: obligations.map(({ kind, silverSpan }) => [kind, silverSpan]) };
+  }));
+}
+
+const BUMP = 'export function bump(p: Cell): bigint { p.value = p.value + 1n; return p.value; }\n';
+const EQUIVALENT: Record<string, [short: string, long: string]> = {
+  'a parameter that is only incremented gets its copy': ['x++; return x;', 'x = x + 1n; return x;'],
+  'the field is read before the call on the right': ['a.value += bump(a); return a.value;', 'a.value = a.value + bump(a); return a.value;'],
+  'a number field': ['a.size--; return x;', 'a.size = a.size - 1; return x;'],
+  'a division keeps its obligation': ['x /= x; x %= x + 1n; return x;', 'x = x / x; x = x % (x + 1n); return x;'],
+  'a right side that is skipped': ['a.open &&= 1n / x > 0n; return x;', 'a.open = a.open && 1n / x > 0n; return x;'],
+  'the update of a for': ['let s = 0n; for (let i = 0n; i < x; ++i) { s += i; } return s;',
+    'let s = 0n; for (let i = 0n; i < x; i = i + 1n) { s = s + i; } return s;'],
+};
+for (const [name, [short, long]] of Object.entries(EQUIVALENT)) {
+  test(`an update gives the program of the long form: ${name}`, LIMIT, async () => {
+    const contracts: Controlled[] = [{ symbol: 'bump', effects: ['w p.value'] }, {
+      symbol: 'f', effects: ['w a.value', 'w a.open', 'w a.size'], ensures: ['result === result'],
+      ...(short.includes('for (') && { invariants: [['true']] }),
+    }];
+    const [found, expected] = await both([short, long].map((body) => HEAD + BUMP + f(body).slice(HEAD.length)), contracts);
+    assert.deepEqual(found, expected);
+  });
+}
+
+const encode = (value: bigint | number | boolean): Value =>
+  typeof value === 'number' ? { type: 'number', value: numberText(value) }
+    : typeof value === 'bigint' ? { type: 'bigint', value: String(value) } : { type: 'boolean', value };
+
+// The arguments as an input; two arguments that are one object are one object of it.
+function inputOf(args: Argument[]): Input {
+  const refs = new Map<object, string>();
+  const values = args.map((value): Input['arguments'][number] => {
+    if (typeof value !== 'object') return encode(value);
+    if (!refs.has(value)) refs.set(value, `o${refs.size}`);
+    return { type: 'record', ref: refs.get(value)! };
+  });
+  const objects = [...refs].map(([object, id]) =>
+    ({ id, fields: Object.fromEntries(Object.entries(object).map(([name, value]) => [name, encode(value)])) }));
+  return { arguments: values, objects };
+}
+
+function inNode(source: string, name: string): (...args: Argument[]) => bigint | number {
+  const code = stripTypeScriptTypes(source.replaceAll('export function', 'function'));
+  return new Function(`${code}\nreturn ${name};`)() as (...args: Argument[]) => bigint | number;
+}
+
+function compare(fn: FunctionIr, source: string, args: Argument[], name: string): void {
+  const input = inputOf(args);
+  // The same aliases on a copy that Node writes to.
+  const copies = new Map<object, object>();
+  const own = args.map((value) => {
+    if (typeof value !== 'object') return value;
+    if (!copies.has(value)) copies.set(value, { ...value });
+    return copies.get(value) as typeof value;
+  });
+  const trace = traceFunction(fn, input, new Work(1_000_000));
+  let result: bigint | number;
+  try {
+    result = inNode(source, fn.name)(...own);
+  } catch (error) {
+    assert.equal((error as Error).message, 'Division by zero', name);
+    assert.equal(trace.end, 'division-by-zero', name);
+    return;
+  }
+  assert.equal(trace.end, 'returned', name);
+  if (trace.end !== 'returned') return;
+  assert.deepEqual(trace.value, encode(result), name);
+  assert.deepEqual(trace.heap, inputOf(own).objects, name);
+}
+
+for (const type of ['bigint', 'number'] as const) {
+  test(`Node, the trace and the long form agree on random functions with updates on ${type}`, LIMIT, async () => {
+    const { short, long, contracts, functions } = randomFunctions(type, 40, 20261225);
+    const lowered = await lowerControl(short, contracts);
+    const expected = await lowerControl(long, contracts);
+    for (const { name, inputs } of functions) {
+      const at = lowered.findIndex((fn) => fn.name === name);
+      assert.equal(emitProgram(lowered[at]!).text, emitProgram(expected[at]!).text, name);
+      for (const [i, args] of inputs.entries()) compare(lowered[at]!, short, args, `${name} input ${i}`);
+    }
+  });
+}

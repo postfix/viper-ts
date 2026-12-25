@@ -662,12 +662,72 @@
       ],
       "cases": [
         "reject-heap-compound",
+        "true-update-loop",
+        "true-update-countdown",
+        "true-update-number",
+        "true-update-division",
+        "true-update-logical",
+        "true-update-alias",
+        "true-update-order",
+        "false-update-loop",
+        "false-update-alias",
+        "false-update-number",
+        "false-update-division",
+        "false-update-order",
+        "open-update-loop",
+        "real-mathgl-zeros",
+        "real-mathgl-capacity",
+        "real-formatjs-weight",
         "reject-heap-spread",
         "reject-heap-computed-name",
         "reject-heap-element-access",
         "reject-heap-condition"
       ],
       "tests": [
+        {
+          "file": "tests/unit/updates.test.ts",
+          "test": "an update gives the program of the long form: the field is read before the call on the right"
+        },
+        {
+          "file": "tests/unit/updates.test.ts",
+          "test": "an update gives the program of the long form: a parameter that is only incremented gets its copy"
+        },
+        {
+          "file": "tests/unit/updates.test.ts",
+          "test": "Node, the trace and the long form agree on random functions with updates on bigint"
+        },
+        {
+          "file": "tests/unit/updates.test.ts",
+          "test": "Node, the trace and the long form agree on random functions with updates on number"
+        },
+        {
+          "file": "tests/unit/updates.test.ts",
+          "test": "a refused update: return x++;"
+        },
+        {
+          "file": "tests/backend/update-values.test.ts",
+          "test": "an update on bigint: Node's result is proved and a wrong one rejected"
+        },
+        {
+          "file": "tests/backend/update-values.test.ts",
+          "test": "an update on number: Node's result is proved and a wrong one rejected"
+        },
+        {
+          "file": "tests/backend/update-values.test.ts",
+          "test": "a logical assignment: Node's result is proved and a wrong one rejected"
+        },
+        {
+          "file": "tests/backend/update-values.test.ts",
+          "test": "the field of an update is read before the call on the right, also for one object"
+        },
+        {
+          "file": "tests/backend/update-values.test.ts",
+          "test": "the emitted program agrees with Node on random functions with updates on bigint"
+        },
+        {
+          "file": "tests/backend/update-values.test.ts",
+          "test": "the emitted program agrees with Node on random functions with updates on number"
+        },
         {
           "file": "tests/unit/emit.test.ts",
           "test": "each operation of the body is assigned to a typed temporary, left operand first"

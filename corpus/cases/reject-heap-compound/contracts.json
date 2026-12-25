@@ -9,7 +9,11 @@
         "result === a.value"
       ],
       "effects": [
-        { "root": "a", "field": "value", "mode": "write" }
+        {
+          "root": "a",
+          "field": "value",
+          "mode": "write"
+        }
       ],
       "invariants": []
     }

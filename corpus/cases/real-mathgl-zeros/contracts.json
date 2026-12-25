@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "modules/dggs/src/s2-geometry/s2-token.ts",
+      "symbol": "countTrailingZeros",
+      "requires": [
+        "n > 0n"
+      ],
+      "ensures": [
+        "result >= 0"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 4529,
+            "endByte": 4582
+          },
+          "clauses": [
+            "n > 0n",
+            "count >= 0"
+          ]
+        }
+      ]
+    }
+  ]
+}

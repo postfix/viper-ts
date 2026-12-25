@@ -36,7 +36,7 @@ A user can prove contracts of functions that loop and that call other functions 
 | Code | Reason code |
 |---|---|
 | `break`, `continue` or `return` inside a loop, and labels | `UNSUPPORTED_SYNTAX` |
-| `do`, `for...in`, `for...of`, `for (;;)`, `var`, `i++`, `i += 1n`, the comma operator | `UNSUPPORTED_SYNTAX` |
+| `do`, `for...in`, `for...of`, `for (;;)`, `var`, the comma operator. `i++`, `i += 1n` and the like are accepted as statements and updates: see [viper-ts-updates-design.md](viper-ts-updates-design.md) | `UNSUPPORTED_SYNTAX` |
 | Recursion, direct or through other functions | `UNSUPPORTED_CALL` |
 | A callee that is not a target, is in a package or in a file outside the project folder, is declared with `declare`, or has several declarations | `UNSUPPORTED_CALL` |
 | A constant of the module that holds a function: `const k = g;`, then `k(n)` | `UNSUPPORTED_CALL` |
@@ -1050,7 +1050,7 @@ In a `false` case of the category `call`, the last target has the false claim, a
 | `reject-loop-for-in`, `reject-loop-for-of` | `for (const k in a) { }` with `a: Cell`; `for (const x of [n]) { }` | `UNSUPPORTED_SYNTAX` |
 | `reject-loop-no-condition` | `for (let i = 0n; ; i = i + 1n) { }` | `UNSUPPORTED_SYNTAX` |
 | `reject-loop-var` | `for (var i = 0n; i < n; i = i + 1n) { }` | `UNSUPPORTED_SYNTAX` |
-| `reject-loop-increment`, `reject-loop-compound` | `i++` and `i += 1n` as the update | `UNSUPPORTED_SYNTAX` |
+| `reject-loop-increment`, `reject-loop-compound` | `j = i++` and `i **= 2n` as the update. Until [viper-ts-updates-design.md](viper-ts-updates-design.md): `i++` and `i += 1n` | `UNSUPPORTED_SYNTAX` |
 | `reject-loop-comma` | `for (; i < n; i = i + 1n, j = j + 1n) { }` | `UNSUPPORTED_SYNTAX` |
 | `reject-call-recursive` | `return n > 0n ? f(n - 1n) : 0n;` | `UNSUPPORTED_CALL` |
 | `reject-call-cycle` | `g` and `h` call each other, `f` calls `g` | `UNSUPPORTED_CALL` for all three |
@@ -1122,7 +1122,7 @@ The run of each case is `UNSUPPORTED` / `UNSUPPORTED_SYNTAX`. The origin of a ca
 
 `corpus/real-world.md` records the 306 functions that `verify` was given: project, version, licence, path, function, and `accepted` or the reason code and the construct. It does not list the 19,621. The files are not a random sample: each was chosen because it has a function that looked acceptable. So the share of accepted functions says nothing about TypeScript in general.
 
-**No loop of these projects fits M4.** 110 of the 1,283 functions have a `for` or `while`. All but 11 use `i++` or an operator such as `+=`, and those 11 need other refused syntax. These figures come from the scanner and this document, not from `verify`.
+**No loop of these projects fits M4.** 110 of the 1,283 functions have a `for` or `while`. All but 11 use `i++` or an operator such as `+=`, and those 11 need other refused syntax. These figures come from the scanner and this document, not from `verify`. [viper-ts-updates-design.md](viper-ts-updates-design.md) has since added these forms.
 
 `README.md` states the result in numbers, with the most frequent reasons for a refusal.
 
