@@ -60,7 +60,7 @@ function func(types: ValueType[], extra: { requires?: Expression[]; ensures?: Ex
 const big = (value: bigint): Value => ({ type: "bigint", value: String(value) });
 const bool = (value: boolean): Value => ({ type: "boolean", value });
 // A number stays its 16 digits, which tell -0 from 0.
-const plain = (input: Value[]) => input.map((v) => (v.type === "bigint" ? BigInt(v.value) : v.value));
+const plain = (input: Value[]) => input.map((v) => (v.type === "bigint" ? BigInt(v.value) : (v as { value: unknown }).value));
 const all = (fn: FunctionIr) => [...candidates(fn)].map(plain);
 
 const FIXED = [0n, 1n, -1n, 2n, -2n, 2n ** 31n, -(2n ** 31n), 2n ** 53n, -(2n ** 53n), 2n ** 64n, -(2n ** 64n)];
@@ -247,7 +247,7 @@ test("the witness schema refuses a wrong object ID and the field __proto__", () 
 });
 
 test("values are checked against the parameters of one target", () => {
-  const types = [parameter(0), parameter(1, "boolean")];
+  const types = [parameter(0), parameter(1, "boolean")] as unknown as Parameters<typeof checkWitnesses>[1];
   assert.equal(checkWitnesses([], types), null);
   assert.equal(checkWitnesses([[big(1n), bool(true)], [big(2n), bool(false)]], types), null);
   assert.match(checkWitnesses([[big(1n)]], types)!, /inputs\[0\]/);

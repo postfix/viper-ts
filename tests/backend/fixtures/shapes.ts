@@ -71,7 +71,7 @@ export const NUMBER_FORMS: Form[] = [
 
 // `a.f` or `old(a.f)` of a new record parameter with that one field.
 const fieldName = { bigint: 'i', boolean: 'b', number: 'n' } as const;
-const field = (type: ValueType, state: State): Form => leaf(`${state} ${type} field`, type, (made) => {
+const field = (type: keyof typeof fieldName, state: State): Form => leaf(`${state} ${type} field`, type, (made) => {
   const name = fieldName[type];
   const object: Variable = { kind: 'parameter', index: made.parameters.length, name: 'r', type: 'record', fields: [name] };
   made.parameters.push(object);

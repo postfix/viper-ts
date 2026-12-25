@@ -5,11 +5,15 @@ import { readFileSync } from 'node:fs';
 import { rules } from '../lower/lower.ts';
 import { loadSchema, parseJson } from '../json.ts';
 import type { Type } from '../lower/ir.ts';
+import { baseOf, isTagged } from '../values.ts';
 
-export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'heap.record' | 'control.loop' | 'call.closed';
+export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'scalar.string' | 'scalar.tagged' | 'heap.record' | 'control.loop' | 'call.closed';
 
 const OF_TYPE: Record<Type, CapabilityId> = {
-  boolean: 'scalar.bool', bigint: 'scalar.bigint', number: 'scalar.number', record: 'heap.record',
+  boolean: 'scalar.bool', bigint: 'scalar.bigint', number: 'scalar.number', string: 'scalar.string',
+  record: 'heap.record',
+  nullish: 'scalar.tagged', 'bigint?': 'scalar.tagged', 'boolean?': 'scalar.tagged', 'number?': 'scalar.tagged',
+  'string?': 'scalar.tagged',
 };
 
 /** The gates as the installed program states them. */
@@ -35,7 +39,9 @@ export interface Needs {
 }
 
 export function capabilitiesOf(used: readonly string[], types: readonly Type[]): Needs {
-  const byType = new Set(types.map((type) => OF_TYPE[type]));
+  // A tagged type needs the capability of its base type too.
+  const byType = new Set(types.flatMap((type) => (type !== 'record' && type !== 'nullish' && isTagged(type)
+    ? [OF_TYPE[type], OF_TYPE[baseOf(type)]] : [OF_TYPE[type]])));
   const byRule = rules.filter((rule) => used.includes(rule.id)).map((rule) => rule.capability);
   return { capabilities: [...new Set([...byType, ...byRule])].sort(), byType };
 }

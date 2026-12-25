@@ -1,0 +1,10 @@
+domain JSUnit interpretation (SMTLIB: "(_ BitVec 16)") {
+  function js_unit(i: Int): JSUnit interpretation "(_ int2bv 16)"
+}
+
+domain JSString interpretation (SMTLIB: "(Seq (_ BitVec 16))") {
+  function js_str_one(u: JSUnit): JSString interpretation "seq.unit"
+  function js_str_cat(a: JSString, b: JSString): JSString interpretation "seq.++"
+  function js_str_len(a: JSString): Int interpretation "seq.len"
+  function js_str_empty(): JSString interpretation "(as seq.empty (Seq (_ BitVec 16)))"
+}

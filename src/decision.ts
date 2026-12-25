@@ -16,7 +16,11 @@ import type { LoopCheck } from "./frontend/subset.ts";
 import { judgeProof, preconditionErrors } from "./silver/obligations.ts";
 import { withoutFolders } from "./terminal.ts";
 import { stableStringify } from "./json.ts";
-import { VALUE_TYPES, type Value, type ValueType } from "./values.ts";
+import { isNullish, VALUE_TYPES, type Value, type ValueType } from "./values.ts";
+
+// A value that a function of the subset can return.
+const isReturned = (value: Value | undefined) =>
+  value !== undefined && (VALUE_TYPES.includes(value.type as ValueType) || isNullish(value.type));
 
 const STATUSES: Record<ReasonCode, Status> = {
   RUNTIME_ERROR: "VIOLATION", POSTCONDITION_VIOLATED: "VIOLATION",
@@ -359,11 +363,11 @@ export function decide(facts: Facts): Decision {
     const complete = main.replayDue && witness && executionIdentity && Object.keys(result).length === 1;
     if (complete && effect !== undefined) {
       // Judged only after the result and every clause, so there is a returned value and no clause.
-      if ("returned" in result && VALUE_TYPES.includes((result.returned as Value | undefined)?.type as ValueType) &&
+      if ("returned" in result && isReturned(result.returned as Value | undefined) &&
         clauseId === null && heap && accesses?.some((access) => isDeepStrictEqual(access, effect))) return end("EFFECT_VIOLATED");
     } else if (complete && "threw" in result) {
       if (isDivisionByZero(result.threw as { name: string; message: string }) && clauseId === null) return end("RUNTIME_ERROR");
-    } else if (complete && "returned" in result && VALUE_TYPES.includes((result.returned as Value | undefined)?.type as ValueType) &&
+    } else if (complete && "returned" in result && isReturned(result.returned as Value | undefined) &&
       facts.postconditions.includes(clauseId!)) {
       return end("POSTCONDITION_VIOLATED");
     }
@@ -383,7 +387,9 @@ export function decide(facts: Facts): Decision {
   }
   const refused = obligations.filter(({ kind, state }) => state === "REJECTED" && kind !== "precondition_admission");
   if (refused.length > 0) {
-    if (refused.every(({ kind }) => kind === "contract_division" || kind === "well_formed")) return end("CONTRACT_NOT_WELL_DEFINED");
+    const ofClause = ({ kind, clauseId }: Obligation) =>
+      kind === "contract_division" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
+    if (refused.every(ofClause)) return end("CONTRACT_NOT_WELL_DEFINED");
     return { ...end("OBLIGATION_REJECTED"), diagnostics: trace ? weakInvariant(trace, refused) : [] };
   }
   const limits: Partial<Record<Outcome, ReasonCode>> = { timeout: "TIMEOUT", out_of_memory: "OUT_OF_MEMORY" };
@@ -404,7 +410,7 @@ export function decide(facts: Facts): Decision {
   // The entries of the contract and the callees are all named, so this runs also for a target without either.
   const closure = closureProblem(facts, obligations);
   if (closure !== undefined) return disagree(closure);
-  const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division");
+  const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division" || kind === "narrowing");
   if (!isDeepStrictEqual(sorted(divided), sorted(facts.divisions))) {
     return disagree("The obligations are not one for each division and remainder of the body and the clauses");
   }
