@@ -44,6 +44,41 @@ for (const [name, [body, message]] of Object.entries(REFUSED)) {
   });
 }
 
+// JavaScript would convert `null` or `undefined` to text, and the subset has no implicit coercion (doc/SPEC-DRAFT.md).
+const COERCED: Record<string, string> = {
+  '+= on such a variable': 'let t = x; t += "b"; return s;',
+  '+= on such a parameter': 'x += "a"; return s;',
+  '+= of such a value': 'let t = s; t += x; return t;',
+  'the left operand': 'return x + "b";',
+  'the right operand': 'return s + x;',
+  'a ? : with such a side': 'return s + (s === "a" ? x : "b");',
+  'a field': 'return c.u + "a";',
+  '+= on a field': 'c.u += "a"; return s;',
+  'behind a guard of another variable': 'return y === null ? s : s + x;',
+};
+
+test('concatenation is refused as unsupported code where a side can be null or undefined', LIMIT, async (t) => {
+  for (const [name, body] of Object.entries(COERCED)) {
+    const found = await checked(t, `export interface C { u: string | null }
+export function f(s: string, x: string | undefined, y: string | null, c: C): string { ${body} }`,
+    { f: { effects: [{ root: 'c', field: 'u', mode: 'write' }], invariants: [] } });
+    assert.equal(found.reasonCode, 'UNSUPPORTED_TYPE', `${name}: ${JSON.stringify(found.rejections)}`);
+    assert.match(found.rejections[0]!.message, /can be null or undefined/, name);
+  }
+});
+
+test('a guard or an assignment in the source lets a value that can be null or undefined be concatenated', LIMIT, async (t) => {
+  const found = await checked(t, `export function f(s: string, x: string | undefined, y: string | null): string {
+  let t = s;
+  if (x !== undefined) t += x;
+  let u = y;
+  u = "a";
+  u += "b";
+  return y === null ? t + u : y + t;
+}`);
+  assert.deepEqual(found.rejections, []);
+});
+
 test('the evaluation concatenates, up to a length', () => {
   const literal = (value: string): Expression => ({ kind: 'literal', type: 'string', value } as Expression);
   const add = (left: Expression, right: Expression): Expression => ({ kind: 'binary', operator: '+', type: 'string', left, right } as Expression);

@@ -2102,6 +2102,23 @@ for (const [name, source, target, status, reasonCode, invariant] of NARROWED) {
   });
 }
 
+// At 7d58c69 both were PROVED: the narrowing of the local stood under the tag of `z`, which `requires` sets to
+// null, so no obligation judged it. No precondition may name x or s: a trial input with a value would hide that.
+test("a clause cannot use a nullable result of a call as its base type inside such a comparison", LIMIT, async (t) => {
+  for (const [type, use] of [["bigint", "y + 1n > 0n"], ["string", "y.length > 0"]]) {
+    const source = `export function opt(x: ${type} | null): ${type} | null { return x; }
+export function abs(x: ${type} | null, z: boolean | null, n: bigint): boolean { const y = opt(x); let i = 0n; while (i < n) { i++; } return true; }
+`;
+    const loop = { startByte: source.indexOf("while"), endByte: source.indexOf(" return true") };
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [
+      { requires: ["z === null"], ensures: ["true"], invariants: [{ loop, clauses: [`(z === (${use})) === false`] }] },
+      { symbol: "opt", ensures: ["true"] },
+    ] });
+    const { output, receipt } = await run(s.options);
+    assert.equal(receipt?.targets[0]!.reasonCode, "INVALID_CONTRACT", `${type}: ${JSON.stringify(receipt?.targets[0] ?? output)}`);
+  }
+});
+
 test("a clause cannot compare a nullable result of a call inside a boolean", LIMIT, async (t) => {
   const source = `export function g(x: boolean | null): boolean | null { return x; }
 export function abs(y: bigint | null, n: bigint): boolean { const z = g(null); let i = 0n; while (i < n) { i++; } return true; }
