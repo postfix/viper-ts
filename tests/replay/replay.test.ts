@@ -123,9 +123,9 @@ test("replay confirms a false contract on the compiled function, or says why it 
     division: ["VIOLATION", "RUNTIME_ERROR", "violation_found", ["0"], null],
     vacuous: ["INPUT_ERROR", "VACUOUS_CONTRACT", undefined, undefined, undefined],
     variable: unavailable,
-    // The compiled JavaScript of these two has no import: the rule for the source refuses them.
-    reexport: unavailable,
-    typed: unavailable,
+    // These two import only types: Node loads no other file for them, so replay runs them.
+    reexport: violation("0"),
+    typed: violation("0"),
   });
   assert.deepEqual(results.get("positive")!.replay!.concreteOutcome, { returned: big(0n) });
   assert.equal(replayed("both")![0]!.violates, "ensures[0]");
