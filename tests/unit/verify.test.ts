@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { ENGINE } from "./helpers/engine.ts";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -20,6 +20,7 @@ import { structureOf } from "../../src/json.ts";
 import { receiptDiagnostics, verify, withoutHome, type VerifyOptions } from "../../src/verify.ts";
 import { ALL_CAPABILITIES, WITHOUT_RECORDS } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
+import { withStart } from "./helpers/started.ts";
 import { launcher } from "./launcher.ts";
 
 // Each run starts a compiler, which on a busy machine takes long.
@@ -1427,10 +1428,11 @@ test("a replay record whose indented text is over the file limit is written with
     replay: { status: "unavailable" as const }, inputs: [], outcomes: [],
     record: { runs: Array<number>(10_000_000).fill(1) } as never,
   });
-  const { receipt, bundle } = await run({ ...s.options, runner, replay });
-  assert.ok(receipt, "no receipt");
-  assert.equal(receipt.targets[0]!.reasonCode, "TIMEOUT");
-  assert.equal(bundle!.files.get("targets/0/replay.json")!.length, 20_000_011);
+  // Without readBundle: the record is no replay record, and no container started for it.
+  const { output } = await verify({ ...s.options, runner, replay });
+  assert.ok(output.receipt !== null, JSON.stringify(output));
+  assert.equal(JSON.parse(readFileSync(output.receipt, "utf8")).targets[0].reasonCode, "TIMEOUT");
+  assert.equal(statSync(join(s.options.out, "targets/0/replay.json")).size, 20_000_011);
 });
 
 // The evaluation of clauses has a limit of work. What it left untried is said, also when no main proof runs.
@@ -1485,7 +1487,7 @@ test("the diagnostics of one target have a limit, and the last one says how many
 const IDENTITY = { image: `docker.io/library/node@sha256:${"a".repeat(64)}`, moduleSha256: "b".repeat(64), harnessSha256: "c".repeat(64) };
 const bigint = (value: string) => ({ type: "bigint" as const, value });
 // A replay of abs with `count` runs, of which the second is a violation when asked for.
-const recorded = (count: number, violation: boolean, returned = "-1") => async () => {
+const recorded = (count: number, violation: boolean, returned = "-1") => withStart(async () => {
   const runs = Array.from({ length: count }, (_, i) => ({
     input: [bigint(`${i + 1}`)], returned: bigint(returned), violates: violation && i === 1 ? "ensures[0]" : null,
   }));
@@ -1493,7 +1495,7 @@ const recorded = (count: number, violation: boolean, returned = "-1") => async (
     ? { status: "violation_found" as const, witness: runs[1]!.input, concreteOutcome: { returned: runs[1]!.returned }, clauseId: "ensures[0]", executionIdentity: IDENTITY }
     : { status: "no_violation_found" as const, executionIdentity: IDENTITY };
   return { replay, inputs: [], outcomes: [], record: { schemaVersion: 2 as const, executionIdentity: IDENTITY, runs } };
-};
+});
 const timingOut = standIn((program) => (program.includes("assert false") ? {} : { outcome: "timeout" }));
 const replayFile = (bundle: { files: Map<string, Buffer> }, target = 0) =>
   bundle.files.get(`targets/${target}/replay.json`)!.toString();

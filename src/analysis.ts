@@ -923,15 +923,10 @@ async function proveTarget(
       analysisLimitMs: project.analysisLeftMs(),
       compiler,
       start,
-      ...("run" in available ? {
-        run: async (request: ReplayRequest) => {
-          const ran = await available.run(request);
-          if (ran.start) invocations.add("container", ran.start);
-          return ran;
-        },
-      } : BROKEN.has(available.reason) && { broken: true }),
+      ...("run" in available ? { run: available.run } : BROKEN.has(available.reason) && { broken: true }),
     });
     replay = report.replay;
+    if (report.start) invocations.add("container", report.start);
     if (report.record) save("replay.json", recordBytes(report.record));
     if (report.problem !== undefined) {
       const why = "reason" in available ? ` (${[available.reason, available.detail].filter(Boolean).join(": ")})` : "";
