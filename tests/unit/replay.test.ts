@@ -948,15 +948,28 @@ const looping: FunctionIr = {
   }],
 };
 
-test("the identity names the other files of the run for a target with a loop or a call, and for no other", LIMIT, async () => {
+test("the identity names the other files of the run for a loop, a call or an imported file, and else not", LIMIT, async (t) => {
+  // The compiler drops the import of a type, so Node loads no file for it.
+  const types = `import { T } from "./types.ts";\nexport function f(x: bigint): T { return x; }\n`;
+  const { found, close } = await targets([CALLS, types]);
+  t.after(close);
   const files = [{ name: "package.json", sha256: "d".repeat(64) }];
   const run = (request: ReplayRequest): Promise<ReplayResult> => Promise.resolve({
     identity: { ...identity, files }, started: true, failure: null, outcomes: scalars(request).map(([value]) => ({ returned: value! })),
   });
-  for (const [target, expected] of [[fn, identity], [calling, { ...identity, files }], [looping, { ...identity, files }]] as const) {
-    const got = await replay({ run, fn: { ...target, ensures: [] } });
-    assert.deepEqual(got.replay.executionIdentity, expected);
-    assert.deepEqual(got.record!.executionIdentity, expected);
+  const none: ReplayModules = { files: [], links: [] };
+  const rows: [string, Extra, object][] = [
+    ["neither", { fn }, identity],
+    ["a call", { fn: calling }, { ...identity, files }],
+    ["a loop", { fn: looping }, { ...identity, files }],
+    ["an imported file", { fn, target: found[0]!, modules: () => Promise.resolve(oneFile()) }, { ...identity, files }],
+    // Only an import of types: Node loads nothing for it, so the run has no file of the project to name.
+    ["an import that Node does not load", { fn, target: found[1]!, modules: () => Promise.resolve(none) }, identity],
+  ];
+  for (const [what, extra, expected] of rows) {
+    const got = await replay({ run, ...extra, fn: { ...extra.fn!, ensures: [] } });
+    assert.deepEqual(got.replay.executionIdentity, expected, what);
+    assert.deepEqual(got.record!.executionIdentity, expected, what);
   }
 });
 
@@ -966,19 +979,29 @@ test("the modules are asked for only when the file imports, and go to the contai
   let asked = 0;
   const modules = () => (asked++, Promise.resolve(oneFile()));
   const stand = container();
-  await replay({ run: stand.run, fn: calling, target: found[0]!, modules });
-  assert.deepEqual([asked, stand.calls[0]!.modules], [1, oneFile()]);
-  await replay({ run: stand.run, fn: calling, target: found[1]!, modules });
-  assert.deepEqual([asked, "modules" in stand.calls[1]!], [1, false]);
-  // A target without a loop and without a call stays as it was: no other file runs, as its receipt names none.
-  const plain = await replay({ run: stand.run, target: found[0]!, modules });
-  assert.deepEqual([asked, plain.problem], [1, "Replay does not run this file: the file has more than functions and types"]);
-  const refused = await replay({
+  for (const target of [fn, calling]) await replay({ run: stand.run, fn: target, target: found[0]!, modules });
+  assert.deepEqual([asked, stand.calls[0]!.modules, stand.calls[1]!.modules], [2, oneFile(), oneFile()]);
+  await replay({ run: stand.run, target: found[1]!, modules });
+  assert.deepEqual([asked, "modules" in stand.calls[2]!], [2, false]);
+});
+
+test("a run that is refused before it loads anything is as in M3 for a target without a loop and a call", LIMIT, async (t) => {
+  const { found, close } = await targets([CALLS]);
+  t.after(close);
+  const stand = container();
+  const without = await replay({ run: stand.run, target: found[0]! });
+  assert.equal(without.problem, "Replay does not run this file: the file has more than functions and types");
+  const refusals: ReplayModules[] = [oneFile(`${LIB}g(1n);`), oneFile(LIB, { links: [] })];
+  for (const modules of [{ reason: "a path is not relative" }, ...refusals]) {
+    const got = await replay({ run: stand.run, target: found[0]!, modules: () => Promise.resolve(modules) });
+    assert.deepEqual(got, without);
+  }
+  // A target with a call is told why its files cannot be loaded.
+  const told = await replay({
     run: stand.run, fn: calling, target: found[0]!, modules: () => Promise.resolve({ reason: "a path is not relative" }),
   });
-  assert.deepEqual(refused.replay, { status: "unavailable" });
-  assert.equal(refused.problem, "Replay does not run this file: a path is not relative");
-  assert.equal(stand.calls.length, 2);
+  assert.equal(told.problem, "Replay does not run this file: a path is not relative");
+  assert.equal(stand.calls.length, 0);
 });
 
 test("the inputs are chosen also when no container runs", LIMIT, async () => {

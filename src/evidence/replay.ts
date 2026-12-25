@@ -374,8 +374,7 @@ async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work)
 }
 
 // Whether the target has a loop or a call: then its claim has the profile m4, whose receipt names every file
-// that a replay wrote. Any other target keeps the receipt of M3, which has no place for such a list, so it
-// runs with no other file of the project.
+// that a replay wrote.
 function hasLoopOrCall({ body, callees }: FunctionIr): boolean {
   const loops = (statements: readonly Statement[]): boolean => statements.some((statement) => statement.kind === "loop" ||
     (statement.kind === "if" && (loops(statement.thenBody) || loops(statement.elseBody))));
@@ -391,15 +390,19 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   const failed = (problem: string): ReplayReport => ({ replay: { status: "failed" }, inputs, outcomes, problem });
   const unconfined = (problem: string) => ({ ...failed(problem), confinementFailure: problem });
   if (!run && !options.broken) return unavailable("Replay needs a container program and its image");
-  const listsFiles = hasLoopOrCall(fn);
+  // M3 knows neither of the two. A run of another target without an imported file stays as it was.
+  const inM4 = hasLoopOrCall(fn);
   const notEligible = (reason: string) => unavailable(`Replay does not run this file: ${reason}`);
   let modules: ReplayModules | undefined;
-  if (listsFiles && options.modules && importsFiles(options.target.node.getSourceFile())) {
+  let eligible: Eligibility | undefined;
+  if (options.modules && importsFiles(options.target.node.getSourceFile())) {
     const found = await options.modules();
-    if ("reason" in found) return notEligible(found.reason);
-    modules = found;
+    const across = "reason" in found ? found : await eligibility(options.target, { ...options, modules: found });
+    if (!("reason" in across)) [modules, eligible] = [found as ReplayModules, across];
+    // A target with a loop or a call is told why its files cannot be loaded. For another one a refusal is as in M3.
+    else if (inM4) return notEligible(across.reason);
   }
-  const eligible = await eligibility(options.target, { ...options, modules });
+  eligible ??= await eligibility(options.target, { ...options, modules: undefined });
   if ("reason" in eligible) return notEligible(eligible.reason);
   const noted = (report: ReplayReport): ReplayReport => {
     const problem = [report.problem, ...notes].filter(Boolean).join(". ");
@@ -427,9 +430,10 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   }
 
   outcomes = inputs.map((_, i) => ran.outcomes[i] ?? null);
-  // Without a list of files the identity is what it was in M3. A stand-in can give an empty one.
+  // The files are named for a loop, a call or a file of the project that is loaded. Else the identity is what
+  // it was in M3. A stand-in can give an empty list.
   const { files, ...plain } = ran.identity;
-  const identity: ExecutionIdentity = listsFiles && files.length > 0 ? ran.identity : plain;
+  const identity: ExecutionIdentity = (inM4 || modules?.files.length) && files.length > 0 ? ran.identity : plain;
 
   let unjudged = 0;
   const runs: ReplayRun[] = [];
