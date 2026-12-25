@@ -1,6 +1,7 @@
 // Writes one Viper program for a target, and its precondition program (design "Lowering and Viper
 // output"). The forms of expressions come from semantics/rules.json. The program must never contain
-// `assume`, `inhale`, a domain other than the unchanged text of semantics/number.vpr, a function without a
+// `assume`, `inhale`, a domain other than the unchanged texts of semantics/number.vpr and
+// string.vpr, a function without a
 // body, or a call to the method that is checked: with any of these, Silicon can report success for a false
 // contract. A method without a body stands only for a callee in `fn.callees`, which `decide` wants proved in
 // the same run (M4 design "Calls").
@@ -40,6 +41,8 @@ export class ProgramLimitError extends Error {
 const semantics = readFileSync(new URL('../../semantics/bigint.vpr', import.meta.url), 'utf8');
 // The domains of number. A program holds this whole text or nothing of it.
 const PRELUDE = readFileSync(new URL('../../semantics/number.vpr', import.meta.url), 'utf8');
+// Those of string, in the same way.
+const STRING_PRELUDE = readFileSync(new URL('../../semantics/string.vpr', import.meta.url), 'utf8');
 const HELPERS = new Map([...semantics.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
 
 // The prefixes v, c, m_, r_ and l_ keep every name away from Viper's reserved words.
@@ -75,6 +78,17 @@ export function numberLiteral(bits: bigint): string {
   return String(bits);
 }
 
+// Halved, so that the term of a literal of n units is about log n deep.
+export function stringLiteral(value: string): string {
+  if (value === '') return 'js_str_empty()';
+  const units = (from: number, to: number): string => {
+    if (to - from === 1) return `js_str_one(js_unit(${value.charCodeAt(from)}))`;
+    const middle = (from + to) >> 1;
+    return `js_str_cat(${units(from, middle)}, ${units(middle, to)})`;
+  };
+  return units(0, value.length);
+}
+
 type Field = Extract<Expression, { kind: 'field' }>;
 // Every expression with a rule. An object literal and a call are no operands: they are written by their own
 // statements.
@@ -93,7 +107,8 @@ function ruleOf(e: Operation): Rule {
 // `field` is the Viper name of the field of a field read.
 function operandsOf(e: Operation, field: string): (Expression | string)[] {
   switch (e.kind) {
-    case 'literal': return [typeof e.value === 'number' ? numberLiteral(numberBits(e.value)) : String(e.value)];
+    case 'literal': return [typeof e.value === 'number' ? numberLiteral(numberBits(e.value))
+      : typeof e.value === 'string' ? stringLiteral(e.value) : String(e.value)];
     case 'unary': return [e.operand];
     case 'binary': return [e.left, e.right];
     case 'conditional': return [e.condition, e.whenTrue, e.whenFalse];
@@ -189,6 +204,7 @@ class Writer {
   helpers = new Set<string>();
   // Set while writing, never found by reading the text: a name can hold any of the prelude's words.
   usesNumber = false;
+  usesString = false;
   /** The function whose text is written: the target, or the callee whose header is written. */
   fn: FunctionIr;
   private readonly fields: string;
@@ -257,6 +273,7 @@ class Writer {
 
   type(type: Type): string {
     this.usesNumber ||= type === 'number';
+    this.usesString ||= type === 'string';
     return TYPE_NAMES[type];
   }
 
@@ -271,6 +288,7 @@ class Writer {
   expression(e: Expression, clauseId?: string): number {
     // Every number rule has a number operand or is a number literal, so the types alone show the need.
     this.usesNumber ||= e.type === 'number';
+    this.usesString ||= e.type === 'string';
     if (e.kind === 'variable') {
       const start = this.text.length;
       this.write(viperName(e.variable));
@@ -314,6 +332,7 @@ class Writer {
   // `a.f`, or `old(a.f)` for the value at entry. Returns where it starts.
   field(e: Field): number {
     this.usesNumber ||= e.type === 'number';
+    this.usesString ||= e.type === 'string';
     const start = this.text.length;
     const [object, name] = operandsOf(e, this.fieldName(e.field)) as [Expression, string];
     const read = ruleOf(e).viper!.split(/\{(\d)\}/);
@@ -526,7 +545,7 @@ class Writer {
   // The prelude, the helpers and the fields in front of the method, the helpers in the order of their file.
   program(method: string): Program & { offset: number } {
     const used = [...HELPERS].filter(([name]) => this.helpers.has(name));
-    const prefix = (this.usesNumber ? `${PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
+    const prefix = (this.usesNumber ? `${PRELUDE}\n` : '') + (this.usesString ? `${STRING_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
     const members = [...used.map(([name]) => name), method];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
     // Domain functions are not members: Silicon does not report them as checked.

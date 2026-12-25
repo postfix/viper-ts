@@ -1000,7 +1000,7 @@ const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'UNSUPPORTED
     .map((e): [string, 'UNSUPPORTED_TYPE', string] => [e, 'UNSUPPORTED_TYPE', num(`const a = ${e}; return x;`)]),
   ['a number condition', 'UNSUPPORTED_TYPE', num('if (x) { return x; } return y;')],
   ...['x ** y', '+x', '++x', '--x', 'x++', 'x--', 'x == y', 'x != y', 'x & y', 'x | y', 'x ^ y', '~x', 'x << y', 'x >> y', 'x >>> y',
-    'Object.is(x, y)', 'Number.isNaN(x)', 'Number.MAX_VALUE', 'Math.abs(x)', 'parseFloat(`1`)', 'NaN', 'Infinity']
+    'Object.is(x, y)', 'Number.isNaN(x)', 'Number.MAX_VALUE', 'Math.abs(x)', 'NaN', 'Infinity']
     .map((e): [string, 'UNSUPPORTED_SYNTAX', string] => [e, 'UNSUPPORTED_SYNTAX', num(`const a = ${e}; return x;`)]),
   // As a value: as a statement of its own, `x += y` is accepted (doc/viper-ts-updates-design.md).
   ...['+=', '-=', '*=', '/=', '%=']
@@ -1008,6 +1008,8 @@ const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'UNSUPPORTED
   ['**=', 'UNSUPPORTED_SYNTAX', num('x **= y; return x;')],
   ['%= on number', 'UNSUPPORTED_TYPE', num('x %= y; return x;')],
   ['a call of a global', 'UNSUPPORTED_CALL', num('const a = parseFloat(x); return x;')],
+  // A string literal is in the subset, so only the call is refused.
+  ['parseFloat("1")', 'UNSUPPORTED_CALL', num('const a = parseFloat("1"); return x;')],
   ['a literal type', 'UNSUPPORTED_TYPE', 'export function f(x: 0 | 1): number { return x; }'],
   ['a union', 'UNSUPPORTED_TYPE', 'export function f(x: number | bigint): number { return 0; }'],
   ['an optional parameter', 'UNSUPPORTED_TYPE', 'export function f(x?: number): number { return 0; }'],

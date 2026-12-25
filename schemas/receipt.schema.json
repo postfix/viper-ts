@@ -219,7 +219,7 @@
       "required": ["kind", "profile", "features", "inputDomain", "assumptions", "conditionalOn", "preconditions", "postconditions", "effects"],
       "properties": {
         "kind": { "enum": ["functional", "safety-only"] },
-        "profile": { "enum": ["m1", "m2", "m3", "m4"] },
+        "profile": { "enum": ["m1", "m2", "m3", "m4", "m5"] },
         "features": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/text" } },
         "inputDomain": {
           "type": "array",

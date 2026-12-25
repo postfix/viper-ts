@@ -682,12 +682,13 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     : { file: contracts[at]!.file, symbol: contracts[at]!.symbol, claim: judged[at]!.claim });
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
-    // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3.
-    profile: check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
+    // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
+    // string has m5 (doc/viper-ts-strings-design.md, "Values in files").
+    profile: needs.capabilities.includes("scalar.string") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
     // The rules and their capabilities.
     features: [...used, ...needs.capabilities].sort(),
     inputDomain: check.parameters,
-    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member)),
+    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string")),
     conditionalOn: "external-callers",
     preconditions: texts(contract.requires),
     postconditions: texts(contract.ensures),

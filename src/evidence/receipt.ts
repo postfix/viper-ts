@@ -41,7 +41,7 @@ export interface Assumption { id: string; text: string; source: string; origin: 
 
 export interface Claim {
   kind: "functional" | "safety-only";
-  profile: "m1" | "m2" | "m3" | "m4";
+  profile: "m1" | "m2" | "m3" | "m4" | "m5";
   features: string[];
   inputDomain: Parameter[];
   assumptions: Assumption[];
@@ -219,6 +219,9 @@ export const ASSUMPTIONS: readonly Assumption[] = [
   ["trusted-tools", "the Viper-TS translator and rules, with the conversion of number literals and the meaning of semantics/number.vpr, Z3's floating-point theory, Node's number arithmetic, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and, for replay, the container program are correct"],
 ].map(([id, text]) => ({ id: id!, text: text!, source: "viper-ts", origin: "verifier" }));
 
+// Added to trusted-tools for a target with a string.
+const TRUSTED_STRINGS = "The same holds for the meaning of semantics/string.vpr and Z3's sequence theory";
+
 // The texts of a target with a record parameter (M3 design "Assumptions"). A target without one keeps all
 // its texts, because a stored receipt is compared with the texts of the running version.
 const TYPED_RECORD_CALLERS = "for each parameter, every caller passes a value that inputDomain describes: a value of the listed type, or an object with the listed fields. Other fields of a declared record type are neither checked nor assumed, so two parameters count as possibly one object also when their types exclude it. The compiler does not check this for all callers";
@@ -317,13 +320,15 @@ function closureAssumptions({ loops, more = 0, imports }: Closure): Assumption[]
 // Everything that the claim of a target takes for granted.
 export function assumptionsOf(
   file: string, domain: Claim["inputDomain"], preconditions: Clause[], effects: Claim["effects"] = [],
-  closure: Closure = { loops: [], imports: false },
+  closure: Closure = { loops: [], imports: false }, strings = false,
 ): Assumption[] {
   const records = domain.some(({ type }) => type === "record");
   const written = new Set(effects.flatMap(({ root, field, mode }) => (mode === "write" ? [key(root, field)] : [])));
   return [
     ...ASSUMPTIONS.map((assumption) =>
-      (records && assumption.id === "typed-callers" ? { ...assumption, text: TYPED_RECORD_CALLERS } : assumption)),
+      (records && assumption.id === "typed-callers" ? { ...assumption, text: TYPED_RECORD_CALLERS }
+        : strings && assumption.id === "trusted-tools" ? { ...assumption, text: `${assumption.text}. ${TRUSTED_STRINGS}` }
+          : assumption)),
     ...domain.flatMap((parameter, i) => parameterAssumptions(file, parameter, i, written)),
     ...preconditions.map(({ id, text }): Assumption =>
       ({ id, text: `every caller satisfies: ${text}`, source: "contracts.json", origin: "contract" })),
@@ -414,6 +419,7 @@ const usesAny = ({ features }: Claim, base: string) =>
   [base, `${base}-boolean`, `${base}-number`].some((id) => features.includes(id));
 const hasLoop = ({ features }: Claim) => features.includes("while") || features.includes("for");
 const hasCall = (claim: Claim) => usesAny(claim, "call");
+const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;
 
 export function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"] = "targets"): TargetResult {
@@ -432,7 +438,7 @@ export function explainTarget({ absent: _, ...given }: TargetResult, scope: Rece
   }
   // Only a target with a loop or a call says why it lacks what only such a target has: a stored receipt of
   // another target has no such entry.
-  if (claim?.profile === "m4" && hasLoopOrCall(claim)) {
+  if ((claim?.profile === "m4" || claim?.profile === "m5") && hasLoopOrCall(claim)) {
     if (!claim.invariants) absent["claim.invariants"] = "the function has no loop";
     if (!claim.callees) absent["claim.callees"] = "the function has no call";
     if (!target.trace) absent.trace = traceLacks(target, scope);
@@ -635,7 +641,7 @@ function domainProblem({ profile, inputDomain }: Claim): string | null {
   let count = 0;
   for (const parameter of inputDomain) {
     if (parameter.type !== "record") continue;
-    if (profile !== "m3" && profile !== "m4") return "a target with a record parameter has profile m3 or m4";
+    if (profile !== "m3" && profile !== "m4" && profile !== "m5") return "a target with a record parameter has profile m3 or m4";
     if (++records > MAX_RECORD_PARAMETERS) return `inputDomain has more than ${MAX_RECORD_PARAMETERS} record parameters`;
     // reproduce reads all of them again for each recorded run of replay.
     count += parameter.fields.length;
@@ -864,7 +870,9 @@ export const MAX_TRACE_STATE = 128 * 1024;
 
 // The identity of profile m4 names every file that the container got. A target of profile m3, without a loop
 // and a call, names them when it imports files: an imported module has the path of its source.
-function filesProblem(files: WorkFile[] | undefined, profile: string): string | null {
+function filesProblem(files: WorkFile[] | undefined, claim: Claim): string | null {
+  // m5 is that of strings: with a loop or a call it names files as m4 does, and else as m3 does.
+  const profile = claim.profile !== "m5" ? claim.profile : hasLoopOrCall(claim) ? "m4" : "m3";
   if (!files) return profile === "m4" ? "executionIdentity of profile m4 names no files" : null;
   if (profile !== "m4" && !(profile === "m3" && files.some(({ path }) => path !== undefined))) {
     return "executionIdentity names files only in profile m4, and in profile m3 with those of imported modules";
@@ -884,11 +892,17 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (claim === undefined) return null;
   const numbered = (clauses: Clause[], list: string) => clauses.every((clause, i) => clause.id === `${list}[${i}]`);
   if (!numbered(claim.preconditions, "requires") || !numbered(claim.postconditions, "ensures")) return "clause IDs are not in order";
-  if (claim.profile !== "m4" && (hasLoopOrCall(claim) || result.trace !== undefined)) return "a target with a loop or a call has profile m4";
+  const strings = hasStrings(claim) || claim.inputDomain.some((parameter) => parameter.type === "string" ||
+    (parameter.type === "record" && parameter.fields.some(({ type }) => type === "string")));
+  if (strings !== (claim.profile === "m5") || strings !== hasStrings(claim)) return "a target with a string, and no other, has profile m5";
+  if (claim.profile !== "m4" && claim.profile !== "m5" && (hasLoopOrCall(claim) || result.trace !== undefined)) {
+    return "a target with a loop or a call has profile m4";
+  }
   const wrongClosure = invariantsProblem(result) ?? calleesProblem(result, index, receipt, digestOf);
   if (wrongClosure !== null) return wrongClosure;
   const closure = closureOf(index, (at) => targets[at] && { file: targets[at].target.relativePath, symbol: targets[at].target.symbol, claim: targets[at].claim });
-  const assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects, closure);
+  const assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects, closure,
+    hasStrings(claim));
   if (!isDeepStrictEqual(claim.assumptions, assumptions)) {
     return "the assumptions are not those of the claim";
   }
@@ -949,7 +963,7 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (witnesses.some((witness) => witness && isTooLarge(fromFile(witness)))) return "a witness is longer than 128 KiB";
   if (typeof replay?.clauseId === "string" && !ensures.includes(replay.clauseId)) return "replay names an unknown clause";
   const identity = replay?.executionIdentity;
-  const wrongFiles = identity && filesProblem(identity.files, claim.profile);
+  const wrongFiles = identity && filesProblem(identity.files, claim);
   if (wrongFiles) return wrongFiles;
   // The receipt has no source, so only reproduce can say whether the target needs the added export.
   if (identity?.addedExport !== undefined && identity.addedExport !== target.symbol) {

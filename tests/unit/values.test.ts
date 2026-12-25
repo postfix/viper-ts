@@ -85,7 +85,7 @@ test('the receipt schema has the same number value, the type number and all four
     value.oneOf.find((one) => one.properties.type.const === 'number');
   assert.deepEqual(number(schema.definitions.value), number(witnesses.definitions.value));
   const { properties } = schema.definitions.claim;
-  assert.deepEqual(properties.profile, { enum: ['m1', 'm2', 'm3', 'm4'] });
+  assert.deepEqual(properties.profile, { enum: ['m1', 'm2', 'm3', 'm4', 'm5'] });
   // A parameter is a value, or a record with fields that are values.
   assert.deepEqual(schema.definitions.field.properties.type, { enum: VALUE_TYPES });
   assert.deepEqual(properties.inputDomain.items, { anyOf: [{ $ref: '#/definitions/field' }, { $ref: '#/definitions/recordParameter' }] });

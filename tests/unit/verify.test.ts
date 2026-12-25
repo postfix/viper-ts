@@ -1604,3 +1604,38 @@ test("a file with more values than one file may have is made smaller, though the
   fitBundle(files, [{ diagnostics: [] }] as never[], { bytes: 512 * 1024 * 1024, marks: 80_000_000, fileMarks: 1000 });
   assert.equal((JSON.parse(files.get("targets/0/runner-result.json")!.toString()) as { cut?: boolean }).cut, true);
 });
+
+const TEXT = { "src/abs.ts": "export function abs(x: string): string { return x; }\n" };
+
+test("a target with a string has profile m5, and its receipt names the meaning of the strings", LIMIT, async (t) => {
+  const s = setup(t, { files: TEXT, targets: [{ ensures: ["result === x"] }] });
+  const { exitCode, output, receipt, bundle } = await run(s.options);
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  const { claim, nonVacuity } = receipt!.targets[0]!;
+  assert.equal(claim!.profile, "m5");
+  assert.deepEqual(claim!.inputDomain, [{ name: "x", type: "string" }]);
+  assert.ok(claim!.features.includes("scalar.string") && claim!.features.includes("return-string"), claim!.features.join());
+  assert.match(claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text, /semantics\/string\.vpr.*sequence theory/);
+  assert.deepEqual(nonVacuity!.witness, [{ type: "string", value: "" }]);
+  assert.match(bundle!.files.get("targets/0/program.vpr")!.toString(), /^domain JSUnit /);
+  // A stored receipt cannot have the one without the other.
+  const stored = JSON.parse(bundle!.files.get("receipt.json")?.toString() ?? readFileSync(join(s.options.out, "receipt.json"), "utf8"));
+  assert.equal(validateReceipt(stored), null);
+  const changed = (change: (claim: Record<string, unknown>) => void) => {
+    const copy = structuredClone(stored);
+    change(copy.targets[0].claim);
+    return validateReceipt(copy);
+  };
+  assert.match(changed((claim) => { claim["profile"] = "m3"; })!, /profile m5/);
+  assert.match(changed((claim) => { claim["features"] = (claim["features"] as string[]).filter((one) => one !== "scalar.string"); })!, /profile m5/);
+});
+
+test("a violation on a string is replayed with that string", LIMIT, async (t) => {
+  const s = setup(t, { files: TEXT, targets: [{ ensures: ["result !== \"a\""] }] });
+  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+  writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", ENGINE, 0o755), containerEngine: "podman" }));
+  const { exitCode, output, receipt } = await run({ ...s.options, runner: refusing });
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [1, "VIOLATION", "POSTCONDITION_VIOLATED"], JSON.stringify(receipt!.targets[0]));
+  const { replay, claim } = receipt!.targets[0]!;
+  assert.deepEqual([claim!.profile, replay!.witness], ["m5", [{ type: "string", value: "0061" }]]);
+});
