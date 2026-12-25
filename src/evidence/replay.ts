@@ -159,7 +159,7 @@ async function addedByCompiler(
       if (other) return { reason: "the compiled JavaScript runs code when it is loaded" };
     }
     return undefined;
-  }, analysisLimitMs);
+  }, analysisLimitMs, start.started);
 }
 
 export interface CheckOptions {

@@ -617,6 +617,15 @@ test("a failing input found by replay gives VIOLATION and replay.json", LIMIT, a
   assert.deepEqual(receipt!.toolchain.containerEngine, { name: "podman", version: "5.0.0" });
 });
 
+// Evidence design "Invocation manifest": the compiler that reads what replay will load judges a target.
+test("invocations.json lists the compiler start of replay under its target", LIMIT, async (t) => {
+  const s = withEngine(t);
+  const { bundle } = await run({ ...s.options, runner: refusing });
+  const { runs } = JSON.parse(bundle!.files.get("invocations.json")!.toString());
+  const started = runs.map(({ tool, target }: { tool: string; target: number | null }) => `${tool} ${target}`);
+  assert.ok(started.includes("compiler 0"), started.join(", "));
+});
+
 test("a main proof that runs out of time replays, and is INCONCLUSIVE without a violation", LIMIT, async (t) => {
   const s = withEngine(t, [{}]);
   const { output, exitCode, receipt } = await run({ ...s.options, runner: standIn(() => ({ outcome: "timeout" })) });
