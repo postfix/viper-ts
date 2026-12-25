@@ -40,7 +40,15 @@ export function abs(x: bigint): bigint {
 {"compilerOptions":{"strict":true,"target":"es2022","module":"es2022"},"include":["src"]}
 ```
 
-The project must have TypeScript 7.1.2 installed. Then run this in the project folder:
+The project needs its own `tsconfig.json`, as above, and TypeScript 7.1.2. In the project folder, install it:
+
+```sh
+npm install --prefix . --save-dev --save-exact typescript@7.1.2
+```
+
+Keep `--prefix .`: without it, npm installs into a parent folder that has a `package.json` when this folder has none.
+
+`viper-ts` below is the installed package, or `node "$VIPER_TS/dist/cli.js"` from a checkout: see [README.md](../README.md). Then run this in the project folder:
 
 ```sh
 viper-ts verify --project ./tsconfig.json --contracts ./contracts.json --out ./verification/run
@@ -55,6 +63,20 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 | `check-env` | Says whether the tools are installed and match the pinned versions, and whether Viper-TS can stop the programs that it starts. |
 | `verify --project <tsconfig.json> --contracts <file> --out <folder>` | Checks the targets. Optional: `--witnesses <file>`, `--timeout-ms <n>`. `--out` must not exist yet. |
 | `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), or `mismatch` or `undecided` (neither confirmed nor refuted) with exit code 3. When the bundle cannot be read or its own files contradict each other, it also prints `status` `TOOL_ERROR` with `reasonCode` `CORRUPT_EVIDENCE`. When a tool fails, it prints `status` and `reasonCode` without `result` and exits with 3. An unsupported platform or an old receipt version gives `UNSUPPORTED` and exit code 2. |
+
+`verify` prints one JSON object. A target that has diagnostics, such as a rejected one, has `diagnostics`: each entry has a `message` and, when it has a place, a `span` with the file and the position. A target without any has no `diagnostics` key. Diagnostics of the whole run, such as type errors, are in `diagnostics` beside `targets`.
+
+`check-env` answers `ready: true` and exits with 0 when proofs can run. **This does not cover replay**, without which no `VIOLATION` can be shown: look at `replay`, and when it is `unavailable`, at `replayReason`:
+
+| `replayReason` | Meaning | What to do |
+|---|---|---|
+| `not_configured` | The host configuration names no container program. | Add `containerPath` and `containerEngine`: see [toolchain.md](toolchain.md#host-configuration). |
+| `program_missing` | The program at `containerPath` cannot be started. | Correct the path, or install Podman or Docker. |
+| `wrong_engine` | The program did not answer as the engine that `containerEngine` names. | Set `containerEngine` to the engine that the program is, or name the right program. |
+| `engine_not_supported` | Reserved. This version does not print it. | |
+| `image_missing` | The engine has no copy of the replay image. | Pull it: see [toolchain.md](toolchain.md#replay-image). |
+| `test_run_failed` | The test run in a container failed or did not end. | Run the container program by hand, for example `podman run --rm` with the image, and repair what it reports. A comma in the path of `TMPDIR` also gives this. |
+| `not_confined` | The test run saw from inside that the container does not confine it. `replayDetail` names what it did not expect, when that was the cause. | Remove that setting, for example `env` or `volumes` in `containers.conf`. See "When a failing input can be shown". |
 
 Put `verify` or `reproduce` before its options. Give each option once. Write a value that starts with `-` as `--option=value`. Only `check-env` accepts `--json`. A wrong command line gives `INVALID_ARGUMENTS` and exit code 2.
 
@@ -207,11 +229,24 @@ List every field of a parameter that the function reads or writes. `write` inclu
 
 **What is assumed about each record.** It is an ordinary object, each used field is its own plain property with the declared type, written fields are writable, and nothing else changes it during the call. Nothing is assumed about the other fields of its type. TypeScript does not check this. It accepts, for example, `Object.freeze({ value: 1n })`, an object or class with a getter, a `Proxy`, `Object.create(other)`, and data from `JSON.parse`. A proof says nothing about calls with these, and a check of the object's fields does not make them safe.
 
-A witness for a function with records names each object once. Here both parameters are one object:
+For a function with records, one entry of `inputs` in the witness file is not a list. It has `arguments` and `objects`, and names each object once. This whole witness file gives `update` of `src/update.ts` one input, in which both parameters are one object:
 
 ```json
-{ "arguments": [{ "type": "record", "ref": "o0" }, { "type": "record", "ref": "o0" }],
-  "objects": [{ "id": "o0", "fields": { "value": { "type": "bigint", "value": "1" } } }] }
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src/update.ts",
+      "symbol": "update",
+      "inputs": [
+        {
+          "arguments": [{ "type": "record", "ref": "o0" }, { "type": "record", "ref": "o0" }],
+          "objects": [{ "id": "o0", "fields": { "value": { "type": "bigint", "value": "1" } } }]
+        }
+      ]
+    }
+  ]
+}
 ```
 
 ### Loops
@@ -258,7 +293,7 @@ export function twice(n: bigint): bigint {
 }
 ```
 
-`loop` is the place of the loop in the file, in bytes: from its keyword to behind its last character. You need not count. Leave `invariants` empty first: `verify` then answers `MISSING_INVARIANT`, and its message has the `loop` to copy. After the loop, Viper-TS knows only the invariant and that the condition is false: `i <= n` and not `i < n`, so `i === n`.
+`loop` is the place of the loop in the file, in bytes: from its keyword to behind its last character. You need not count. Leave `invariants` empty first: `verify` then answers `MISSING_INVARIANT`, and the `message` in the `diagnostics` of that target has the `loop` to copy. After the loop, Viper-TS knows only the invariant and that the condition is false: `i <= n` and not `i < n`, so `i === n`.
 
 - **A `for` loop** needs a condition. Its first part is a `let` or `const` declaration, one assignment with `=`, or nothing. Its last part is one assignment with `=`, one update such as `i++` or `i += 2n`, or nothing.
 - **Which names an invariant can use:** the parameters, the variables declared before the loop, and the variables of the `for` itself. Not `result`, and no variable that is declared inside or after the loop. For a field of a parameter that the function never assigns, `effects` must list the field.
@@ -319,7 +354,7 @@ Only `PROVED` is a proof. The messages that explain a result are in `diagnostics
 
 | Status | Reason code | Meaning |
 |---|---|---|
-| `INPUT_ERROR` | `MISSING_INVARIANT` | A loop has no entry in `invariants`, or one without a clause. The message has the position to copy. |
+| `INPUT_ERROR` | `MISSING_INVARIANT` | A loop has no entry in `invariants`, or one without a clause. The message in the target's `diagnostics` has the position to copy. |
 | `NOT_PROVED` | `INVARIANT_FALSE` | For an input that was tried, a clause of an invariant is false. `trace` in the receipt has the input, the round and the variables. The code can still be right. |
 | `NOT_PROVED` | `CALL_PRECONDITION_FALSE` | For an input that was tried, the function calls another one with arguments that break its `requires`. |
 | `UNSUPPORTED` | `UNSUPPORTED_CALL` | The call is refused, or the called function is `UNSUPPORTED`. |

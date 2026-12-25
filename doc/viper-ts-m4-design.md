@@ -4,7 +4,7 @@
 
 **Author:** Janis Vizulis
 **Date:** 2026-12-24
-**Status:** Approved for building by the coordinator, 2026-12-24, after two reviews. The first compared the design with the spec and the code and asked whether it can be built. The second looked for a way to a false `PROVED` and, after the fixes, found none in 42 more projects (`review-m4-sound/way/out.txt`), and its last points are in this version.
+**Status:** Built; "M4 is finished when" has the state. Approved for building by the coordinator, 2026-12-24, after two reviews. The first compared the design with the spec and the code and asked whether it can be built. The second looked for a way to a false `PROVED` and, after the fixes, found none in 42 more projects (`review-m4-sound/way/out.txt`), and its last points are in this version.
 **Base:** `doc/viper-ts-design.md` ("the M1 design"), `doc/viper-ts-m2-design.md` ("the M2 design") and `doc/viper-ts-m3-design.md` ("the M3 design") at commit 52fd249. This document states only what M4 adds or changes. Everything else in them stays in force. "The spec" is `doc/SPEC-DRAFT.md` at the same commit. `README.md` counts where it differs from the spec.
 
 The branch `fix/run-limits` (read at d8bf31a) is merged before M4 is built. "The run limits" in this document are its rules: "What a run writes and keeps" in the M3 design of that branch, and `src/evidence/fit.ts`.
@@ -499,6 +499,8 @@ An update that writes a field is counted already, by its `write_effect`. `textPr
 | An entry is no loop of the target | `INVALID_CONTRACT` | None, in a diagnostic that names the entry. After it comes one for each loop of the function, with the loop as its span and the same text to copy. |
 | Two entries for one loop | `INVALID_CONTRACT` | None. The message names both entries. |
 | A clause breaks a rule of "Invariant clauses" | `INVALID_CONTRACT` | The clause |
+
+These messages and spans reach the user twice: in the receipt, and in the printed output of `verify`, where each target that has diagnostics has them in `diagnostics`, as the receipt cuts and limits them.
 
 No message is a list: the run limits cut the middle of a message over 500 UTF-16 units, and keep 101 diagnostics or 40 KiB for one target. With more loops than that, the first ones are reported and the last diagnostic says how many are left out.
 
@@ -1198,9 +1200,16 @@ All units go to one branch, which goes to `main` only after unit 7. Unit 1 comes
 *   `m1-programs.test.ts` passes with the hashes of the start commit, and every sentence below is in the documents.
 *   Every row of the next table has its evidence.
 
+**State on 2026-12-25: not finished.** [m4-report.md](m4-report.md) has the evidence.
+
+*   **Waiting:** `node tests/report.ts --check` on the report of bb693b8 (traceability), the repetition of that report (reproducibility), and GitHub's run of the final commit.
+*   **Not fully shown:** two rows of the next table, the offline instructions and usability.
+*   **Not fully shown:** reproducibility on a second checkout covers the six cases that the corpus run reproduces (`abs` on `bigint` and on `number`, one update of a record). None has a loop or a call; `reproduce.test.ts` repeats those in one checkout.
+*   **Met:** the other bullets, with the campaign at 211b6ab and the reviews in `doc/m4-review.md`.
+
 ### The conditions of a v1 release
 
-They are the seven conditions of the spec (lines 356 to 364). M4 meets all of them. Only the tag and the publishing of the package and the runner wait for the author's word. `doc/m4-report.md` has one section for each row, with commands, commit, date and result.
+They are the seven conditions of the spec (lines 356 to 364). M4 has to meet all of them. Only the tag and the publishing of the package and the runner wait for the author's word. `doc/m4-report.md` has one section for each row, with commands, commit, date and result.
 
 | Condition | What shows it | Unit |
 |---|---|---|

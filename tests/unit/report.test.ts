@@ -8,7 +8,8 @@ const found = inputs();
 const ran = (): Ran[] => found.cases.map((c) => ({
   id: c.id, actual: c.expected, artifacts: {},
 }));
-const made = () => makeReport(found, "0".repeat(40), ran());
+// The names of commits have 64 digits in this repository, which uses SHA-256, and 40 in one that uses SHA-1.
+const made = (commit = "0".repeat(64)) => makeReport(found, commit, ran());
 const changed = (change: (report: Report) => void) => {
   const report = made();
   change(report);
@@ -18,6 +19,7 @@ const changed = (change: (report: Report) => void) => {
 test("a report has each case with its requirements and each requirement with its cases", () => {
   const report = made();
   assert.deepEqual(reportProblems(report, found), []);
+  assert.deepEqual(reportProblems(made("0".repeat(40)), found), []);
   assert.equal(report.cases.length, found.cases.length);
   const loop = report.cases.find((c) => c.id === "true-loop-while")!;
   assert.ok(loop.requirements.includes("R-SEM-06"), loop.requirements.join());

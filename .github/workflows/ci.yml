@@ -122,6 +122,9 @@ jobs:
       - name: Install the JDK, Z3 and the runner JAR, and write the host configuration
         run: .github/install-tools.sh
       - run: npm ci
+      # The package of `npm pack`, installed outside the checkout, in a network namespace of its own.
+      - name: Example of doc/support.md from the package, without network (podman, docker)
+        run: .github/offline-example.sh "$RUNNER_TEMP/offline" podman docker
       - run: npm run test:backend
       - run: npm run test:corpus
       # One Podman test stops PID 1 with ptrace and skips itself unless this is 0. Ubuntu sets 1.

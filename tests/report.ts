@@ -171,14 +171,17 @@ async function run(): Promise<void> {
   }
   const report = makeReport(found, git("rev-parse", "HEAD").trim(), ran);
   writeFileSync(join(root, REPORT), `${JSON.stringify(report, null, 2)}\n`);
-  for (const problem of reportProblems(report, found)) console.log(problem);
+  tell(reportProblems(report, found));
+}
+
+function tell(problems: string[]): void {
+  for (const problem of problems) console.log(problem);
+  process.exitCode = problems.length === 0 ? 0 : 1;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === "--check") {
-    const problems = reportProblems(parseJson<Report>(read(REPORT), { maxBytes: 8 << 20, validate: loadSchema("report") }), inputs());
-    for (const problem of problems) console.log(problem);
-    process.exitCode = problems.length === 0 ? 0 : 1;
+    tell(reportProblems(parseJson<Report>(read(REPORT), { maxBytes: 8 << 20, validate: loadSchema("report") }), inputs()));
   } else if (process.argv[2] === undefined) await run();
   else throw new Error("usage: node tests/report.ts [--check]");
 }

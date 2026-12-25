@@ -235,6 +235,23 @@ test("an existing --out directory gives OUTPUT_EXISTS and nothing is written", L
   assert.deepEqual(readdirSync(s.at("out/run")), ["keep"]);
 });
 
+// Without a receipt the run's diagnostics are all that is printed, and they name --out.
+test("an output without a receipt has the home folder as ~", LIMIT, async (t) => {
+  const s = setup(t);
+  const options = { ...s.options, host: { HOME: s.dir } };
+  s.write("out/run/keep", "kept");
+  for (const [out, message] of [[s.at("out/run"), "~/out/run exists"], [s.dir, "~ exists"]] as const) {
+    const { output } = await run({ ...options, out });
+    assert.deepEqual(output.diagnostics, [{ message, span: null }]);
+  }
+  // A file stands where a folder of --out has to be made.
+  s.write("blocked", "a file");
+  const { output } = await run({ ...options, out: s.at("blocked/run") });
+  assert.equal(output.reasonCode, "EVIDENCE_WRITE_FAILED");
+  assert.match(output.diagnostics[0]!.message, /~\/blocked/);
+  assert.ok(!JSON.stringify(output).includes(s.dir), JSON.stringify(output));
+});
+
 test("a bundle that cannot be written gives EVIDENCE_WRITE_FAILED without a receipt", LIMIT, async (t) => {
   const s = setup(t);
   s.write("out", "a file");
@@ -412,6 +429,33 @@ export function fall(x: bigint): bigint { if (true) { return x; } }
   assert.equal(rejection!.span!.file, "src/abs.ts");
   assert.match(rejection!.message, /the loop has no invariant/);
   assert.deepEqual(clause!.diagnostics.map(({ span }) => span!.file), ["contracts.json", "contracts.json"]);
+});
+
+// The printed result alone tells where each target was rejected: what receipt.json has, and no key without any.
+test("each printed target has the diagnostics of the receipt, and no list when it has none", LIMIT, async (t) => {
+  const source = `${ABS}export function loop(x: bigint): bigint { while (x > 0n) { x = x - 1n; } return x; }
+export function caller(x: bigint): bigint { return loop(x); }
+export function other(x: bigint): bigint { do { x = x - 1n; } while (x > 0n); return x; }
+`;
+  const symbols = ["abs", "loop", "caller", "other"];
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: symbols.map((symbol) => ({ symbol, ensures: [] })) });
+  const { output, receipt } = await run(s.options);
+  assert.deepEqual(output.targets.map((one) => String(one.reasonCode)), ["null", "MISSING_INVARIANT", "INVALID_CALLEE", "UNSUPPORTED_SYNTAX"]);
+  const [proved, ...rejected] = output.targets;
+  assert.ok(!("diagnostics" in proved!), JSON.stringify(proved));
+  assert.deepEqual(rejected.map((one) => one.diagnostics), receipt!.targets.slice(1).map((one) => one.diagnostics));
+  const [{ message, span }] = rejected[0]!.diagnostics as [Diagnostic];
+  assert.match(message, /the loop has no invariant.*"startByte": \d+, "endByte": \d+/);
+  assert.equal(source.slice(span!.startUtf16, span!.endUtf16), "while (x > 0n) { x = x - 1n; }");
+});
+
+test("a type error is printed with its position, among the diagnostics of the run", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/abs.ts": "export function abs(x: bigint): bigint {\n  return true;\n}\n" } });
+  const { output, receipt } = await run(s.options);
+  assert.equal(output.reasonCode, "TYPE_ERROR");
+  assert.deepEqual(output.diagnostics, receipt!.diagnostics);
+  assert.equal(output.diagnostics[0]!.span!.file, "src/abs.ts");
+  assert.deepEqual(output.targets.map((one) => one.diagnostics), receipt!.targets.map((one) => one.diagnostics.length ? one.diagnostics : undefined));
 });
 
 test("witness values are judged for each target, after its clauses", LIMIT, async (t) => {
@@ -858,6 +902,13 @@ test("the home folder is written as ~ also behind a link, and not at all when it
   assert.equal(withoutHome(`${s.at("real")}/a`, s.at("linked")), "~/a");
   assert.equal(withoutHome(`${s.at("linked")}/a`, s.at("linked")), "~/a");
   assert.equal(withoutHome("/etc/a", "/"), "/etc/a");
+  // The folder itself, where its name ends; another folder whose name begins with it stays.
+  const home = "/home/me";
+  assert.equal(withoutHome("mkdir '/home/me'", home), "mkdir '~'");
+  assert.equal(withoutHome("/home/me exists, not /home/me: see /home/me.", `${home}/`), "~ exists, not ~: see ~.");
+  for (const other of ["/home/me2/a", "/home/me2", "/home/me.bak/a", "/home/me-old", "/home/me_1"]) {
+    assert.equal(withoutHome(other, home), other);
+  }
 });
 
 // The process says that it is another computer, for as long as `work` runs.
@@ -1227,7 +1278,8 @@ test("targets that together would give too long a receipt end one by one, and th
   assert.ok(receipt, "no receipt");
   const reasons = receipt.targets.map((one) => one.reasonCode);
   const kept = reasons.indexOf("UNSUPPORTED_SYNTAX");
-  assert.ok(kept >= 6, `${kept} targets kept`);
+  // With what the targets ended with, so that a failure on another computer shows its cause.
+  assert.ok(kept >= 6, `${kept} targets kept: ${JSON.stringify(receipt.targets.map((one) => [one.reasonCode, one.diagnostics[0]?.message]))}`);
   assert.deepEqual(reasons, [...names.map((_, i) => (i < kept ? reasons[0] : "UNSUPPORTED_SYNTAX")), null]);
   assert.match(receipt.targets[kept]!.diagnostics[0]!.message, /more than 83886080 bytes in the receipt together/);
 });
@@ -1355,6 +1407,7 @@ test("a message with a very long name of the project is cut, and the receipt is 
   const messages = receipt.targets[0]!.diagnostics.map((one) => one.message);
   assert.ok(messages.length > 0 && messages.every((message) => message.length <= 500), `${messages.map((m) => m.length)}`);
   assert.match(messages.join(), /characters left out/);
+  assert.deepEqual(output.targets[0]!.diagnostics, receipt.targets[0]!.diagnostics);
 });
 
 test("the diagnostics of one target have a limit, and the last one says how many are left out", () => {

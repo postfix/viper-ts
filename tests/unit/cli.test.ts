@@ -182,7 +182,8 @@ test("NODE_PATH does not decide where the TypeScript package is found", LIMIT, a
     symlinkSync(join(REPOSITORY, "node_modules", name), join(root, "node_modules", name));
   }
   const { value } = await output(["check-env"], { ...s.env, NODE_PATH: join(REPOSITORY, "node_modules") }, root);
-  assert.equal(value.tools[0].state, "missing");
+  // With the answer in the message: without tools, the reason says what stopped the check.
+  assert.equal(value.tools?.[0].state, "missing", JSON.stringify(value));
 });
 
 // The engine writes what it got to a file, and then does what the test asks for.

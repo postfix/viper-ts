@@ -5,7 +5,7 @@ Viper-ts is a prototype verifier for TypeScript programs, based on the Viper ver
 
 Viper-TS is designed to make formal verification practical for ordinary TypeScript functions. It translates a supported subset of TypeScript into the [Viper](https://www.pm.inf.ethz.ch/research/viper.html) intermediate verification language, then uses [Silicon](https://github.com/viperproject/silicon) and Z3 to check preconditions, postconditions, loop invariants, and heap effects against the actual source implementation.
 
-> **Project status: M0 to M4 are implemented. There is no release and no published runner.** Apart from "Setup and use", the capabilities shown below describe the intended design; [doc/support.md](doc/support.md) says what M4 supports: functions on `boolean`, `bigint` and `number` values and on records of them, with loops that have written invariants and calls between verified functions. A target can use a capability only when its gate is open, and a gate is open only when its rules are qualified; [semantics/qualification.json](semantics/qualification.json) has the gates. Native TypeScript 7.1 and selected Gobra components are the implementation foundations; no working release or qualified proof backend is claimed yet. See [doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) for the requirements and release gates, and [doc/viper-ts-design.md](doc/viper-ts-design.md), which replaces parts of the spec and describes what is built.
+> **Project status: M0 to M4 are implemented. There is no release and no published runner.** [doc/m4-report.md](doc/m4-report.md) says which release conditions are shown and which are not. Apart from "Setup and use", the capabilities shown below describe the intended design; [doc/support.md](doc/support.md) says what M4 supports: functions on `boolean`, `bigint` and `number` values and on records of them, with loops that have written invariants and calls between verified functions. A target can use a capability only when its gate is open, and a gate is open only when its rules are qualified; [semantics/qualification.json](semantics/qualification.json) has the gates. Native TypeScript 7.1 and selected Gobra components are the implementation foundations; no working release or qualified proof backend is claimed yet. See [doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) for the requirements and release gates, and [doc/viper-ts-design.md](doc/viper-ts-design.md), which replaces parts of the spec and describes what is built.
 
 ## Why Viper-TS?
 
@@ -59,7 +59,8 @@ The commands came with milestone M1. Milestone M2 added `number`, milestone M3 r
 
 1. Install the pinned tools, build Viper-TS and the runner JAR, pull the replay image and write the host configuration, as [doc/toolchain.md](doc/toolchain.md) describes.
 2. The runner JAR is not published, so you build it yourself. It must have the SHA-256 in `toolchain.lock.json`. A mismatch is an error, not a reason to edit the lock file.
-3. Run the tool from your project folder, with the pinned Node. `VIPER_TS` is the folder where you built it:
+3. Your project needs a `tsconfig.json` and TypeScript 7.1.2. In the project folder, run `npm install --prefix . --save-dev --save-exact typescript@7.1.2`. Keep `--prefix .`: without it, npm installs into a parent folder that has a `package.json` when this folder has none.
+4. Run the tool from your project folder, with the pinned Node. `VIPER_TS` is the folder where you built it:
 
    ```sh
    node "$VIPER_TS/dist/cli.js" check-env
@@ -68,13 +69,13 @@ The commands came with milestone M1. Milestone M2 added `number`, milestone M3 r
    node "$VIPER_TS/dist/cli.js" reproduce --bundle ./verification/run
    ```
 
-   Where this README and doc/support.md write `viper-ts`, they mean `node "$VIPER_TS/dist/cli.js"`.
+   You can instead install the package in a folder outside your project and the checkout, as [doc/toolchain.md](doc/toolchain.md#build-viper-ts) describes. Where this README and doc/support.md write `viper-ts`, they mean the installed command, or `node "$VIPER_TS/dist/cli.js"` from a checkout.
 
 The result bundle contains a generated Viper program, original-source mappings, verification obligations and decisions, recorded assumptions, toolchain identities, and a JSON receipt that `reproduce` can check. When a counterexample can be concretely replayed, it also contains the witness and observed violation. The receipt has schema version 2: a proof in it is conditional on external callers keeping the listed assumptions, and every field that it lacks has a reason under `absent`. `reproduce` answers a bundle of version 1 with `UNSUPPORTED_RECEIPT_VERSION`.
 
 ### New in M4
 
-- **Loops:** `while` and `for` loops are proved with an invariant that you write. `verify` prints the position of a loop that has none. The proof does not show that a loop ends.
+- **Loops:** `while` and `for` loops are proved with an invariant that you write. `verify` prints the position of a loop that has none, in the `diagnostics` of its target. The proof does not show that a loop ends.
 - **Updates:** `i++`, `i--` and `+=`, `-=`, `*=`, `/=`, `%=`, `&&=`, `||=` are accepted as statements of their own and as the last part of a `for`, not as values.
 - **Calls:** a function can call other functions of the project, also in other files. Each needs its own contract and is proved first in the same run; the caller knows only that contract. Recursion is refused.
 - **False invariants:** when a proof is rejected, Viper-TS looks for an input for which an invariant, or `requires` at a call, is false, and names it.
@@ -132,7 +133,7 @@ Proofs have explicit runtime input domains, environmental assumptions, and effec
 
 ## Roadmap
 
-An item is checked when it is implemented and qualified. None is yet. M1 implements the Boolean/BigInt item, M2 the binary64 item, M3 the item about records and M4 the item about loops and calls. `semantics/qualification.json` records which rules are qualified. The boxes stay open because the toolchain as a whole is not qualified, and some parts of the spec are not built yet; the design lists them.
+An item is checked when it is implemented and qualified. None is yet. M1 implements the Boolean/BigInt item, M2 the binary64 item, M3 the item about records and M4 the item about loops and calls. `semantics/qualification.json` records which rules are qualified. The boxes stay open because the toolchain as a whole is not qualified, and some parts of the spec are not built yet; the design lists them. The corpus is frozen with 341 cases (`corpus/frozen.json`). The reproducibility report and its repetition are recorded in [doc/m4-report.md](doc/m4-report.md).
 
 - [ ] Pin and qualify the native TypeScript 7.1 API, Silver, Silicon, Z3 and the small adapted Gobra runner/error dispatch.
 - [ ] Implement deterministic Boolean/BigInt lowering, qualified Gobra-derived signed division/remainder, contracts and source mapping.

@@ -76,7 +76,8 @@ export interface VerifyOutput {
   reasonCode: ReasonCode | null;
   diagnostics: Receipt["diagnostics"];
   receipt: string | null;
-  targets: { file: string; symbol: string; status: Status; reasonCode: ReasonCode | null }[];
+  // `diagnostics` is left out of a target that has none.
+  targets: { file: string; symbol: string; status: Status; reasonCode: ReasonCode | null; diagnostics?: Diagnostic[] }[];
 }
 
 export const json = (value: unknown) => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
@@ -121,13 +122,19 @@ export function receiptDiagnostics(
   return [...kept, { message: `${left} more diagnostics are not listed`, span: null }];
 }
 
-// The last guard for what goes into the receipt, which is made to be passed on. No message names a tool by
-// its path, but a text can still name a file: the home folder is then written as ~.
+// What can follow a folder in a message: the rest of a path, or what ends it in a sentence. Before any other
+// character, such as in /home/me2 or /home/me.bak, the name is that of another folder.
+const NAME_END = "(?=$|[/'\"`\\s:,;()\\[\\]{}<>]|\\.(?:\\s|$))";
+
+// The last guard for what goes into the receipt, which is made to be passed on, and into the output. No message
+// names a tool by its path, but a text can still name a file: the home folder is then written as ~.
 export function withoutHome(text: string, home: string): string {
   let shortened = text;
   // As given, and as it is when its links are followed. "/" as a home folder would replace every separator.
   for (const folder of [home, projectRootOf(join(home, "x"))]) {
-    if (folder !== undefined && folder.length > 1) shortened = shortened.split(join(folder, "/")).join("~/");
+    if (folder === undefined || folder.length <= 1) continue;
+    const literal = join(folder, ".").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    shortened = shortened.replace(new RegExp(literal + NAME_END, "g"), "~");
   }
   return shortened;
 }
@@ -198,7 +205,7 @@ function requestedTargets(contracts: string): TargetResult[] {
 
 export async function verify(options: VerifyOptions): Promise<{ output: VerifyOutput; exitCode: 0 | 1 | 2 | 3 }> {
   if (exists(options.out)) {
-    return without({ reasonCode: "OUTPUT_EXISTS", diagnostics: [{ message: `${options.out} exists`, span: null }] }, []);
+    return without({ reasonCode: "OUTPUT_EXISTS", diagnostics: [{ message: `${options.out} exists`, span: null }] }, [], homeOf(options));
   }
   const gathered: Gathered = { files: new Map(), targets: [], toolchain: toolchainUsed({}), refused: [] };
   let failure: Failure | undefined;
@@ -280,14 +287,17 @@ function containerFor(answer: Awaited<ReturnType<typeof checkContainerEngine>>, 
   };
 }
 
-const summary = ({ target, status, reasonCode }: TargetResult) => ({ file: target.relativePath, symbol: target.symbol, status, reasonCode });
+// What is printed for a target. Its diagnostics are already cut and limited, as in receipt.json.
+const summary = ({ target, status, reasonCode, diagnostics }: TargetResult) => ({
+  file: target.relativePath, symbol: target.symbol, status, reasonCode, ...(diagnostics.length > 0 && { diagnostics }),
+});
 
 // The result when there is no receipt.
-function without({ reasonCode, diagnostics }: Failure, targets: TargetResult[]) {
+function without({ reasonCode, diagnostics }: Failure, targets: TargetResult[], home: string) {
   const status = statusOf(reasonCode);
   const output: VerifyOutput = {
-    status, reasonCode, diagnostics, receipt: null,
-    targets: targets.map((target) => summary({ ...target, status, reasonCode })),
+    status, reasonCode, diagnostics: receiptDiagnostics(diagnostics, home, ...RUN_DIAGNOSTICS), receipt: null,
+    targets: targets.map((target) => summary({ ...target, status, reasonCode, diagnostics: receiptDiagnostics(target.diagnostics, home) })),
   };
   return { output, exitCode: exitCode(status) };
 }
@@ -350,7 +360,7 @@ async function conclude(options: VerifyOptions, gathered: Gathered, failure: Fai
     return await write(options, gathered, failure);
   } catch (error) {
     if (error instanceof BundleError) {
-      return without({ reasonCode: error.reasonCode as ReasonCode, diagnostics: [{ message: error.message, span: null }] }, gathered.targets);
+      return without({ reasonCode: error.reasonCode as ReasonCode, diagnostics: [{ message: error.message, span: null }] }, gathered.targets, homeOf(options));
     }
     // A receipt that cannot be made is a fault of Viper-TS. Another one, without the results, can still say so.
     const bare: Gathered = {
@@ -364,7 +374,7 @@ async function conclude(options: VerifyOptions, gathered: Gathered, failure: Fai
     try {
       return await write(options, bare, internal);
     } catch {
-      return without(internal, bare.targets);
+      return without(internal, bare.targets, homeOf(options));
     }
   }
 }
