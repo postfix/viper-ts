@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "packages/preact/src/util/geom.ts",
+      "symbol": "pointInsideRect",
+      "requires": [],
+      "ensures": [
+        "!(rect.left >= rect.right || rect.top >= rect.bottom) || !result",
+        "!(point.left === rect.right || point.top === rect.bottom) || !result",
+        "!(point.left === rect.left && point.top === rect.top && rect.left < rect.right && rect.top < rect.bottom) || result"
+      ],
+      "effects": [
+        {
+          "root": "point",
+          "field": "left",
+          "mode": "read"
+        },
+        {
+          "root": "point",
+          "field": "top",
+          "mode": "read"
+        },
+        {
+          "root": "rect",
+          "field": "left",
+          "mode": "read"
+        },
+        {
+          "root": "rect",
+          "field": "right",
+          "mode": "read"
+        },
+        {
+          "root": "rect",
+          "field": "top",
+          "mode": "read"
+        },
+        {
+          "root": "rect",
+          "field": "bottom",
+          "mode": "read"
+        }
+      ],
+      "invariants": []
+    }
+  ]
+}

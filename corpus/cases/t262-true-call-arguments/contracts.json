@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "change",
+      "requires": [],
+      "ensures": [
+        "true"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "addFirst2Second",
+      "requires": [],
+      "ensures": [
+        "true"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

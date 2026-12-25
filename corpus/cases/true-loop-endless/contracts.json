@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "result === 1n"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 32,
+            "endByte": 48
+          },
+          "clauses": [
+            "true"
+          ]
+        }
+      ]
+    }
+  ]
+}

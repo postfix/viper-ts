@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "truth",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "next",
+      "requires": [
+        "arg === arg"
+      ],
+      "ensures": [
+        "result === arg + 1"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

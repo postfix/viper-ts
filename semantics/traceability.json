@@ -251,7 +251,8 @@
         "reject-heap-index-signature",
         "reject-heap-conflict",
         "reject-heap-getter",
-        "reject-heap-proto"
+        "reject-heap-proto",
+        "reject-clause-call"
       ],
       "tests": [
         {
@@ -743,7 +744,26 @@
         "for"
       ],
       "cases": [
-        "reject-loop"
+        "reject-loop",
+        "reject-loop-break",
+        "reject-loop-continue",
+        "reject-loop-return",
+        "reject-loop-label",
+        "reject-loop-do",
+        "reject-loop-for-in",
+        "reject-loop-for-of",
+        "reject-loop-no-condition",
+        "reject-loop-var",
+        "reject-loop-increment",
+        "reject-loop-compound",
+        "reject-loop-comma",
+        "reject-loop-empty-clauses",
+        "reject-invariant-no-loop",
+        "reject-invariant-twice",
+        "reject-invariant-result",
+        "reject-invariant-old-local",
+        "reject-invariant-inner-name",
+        "reject-invariant-later-name"
       ],
       "tests": [
         {
@@ -780,7 +800,40 @@
         "import-function"
       ],
       "cases": [
-        "reject-call"
+        "reject-call",
+        "reject-call-recursive",
+        "reject-call-cycle",
+        "reject-call-behind-return",
+        "reject-call-package",
+        "reject-call-declare",
+        "reject-call-overload",
+        "reject-call-default-import",
+        "reject-call-export-star",
+        "reject-call-paths",
+        "reject-call-root-dirs",
+        "reject-call-replaced",
+        "reject-call-commonjs-barrel",
+        "reject-call-url-path",
+        "reject-call-script",
+        "reject-call-other-js",
+        "reject-call-attributes",
+        "reject-call-eval",
+        "reject-call-unsupported-callee",
+        "reject-call-callee-invariant",
+        "reject-call-method",
+        "reject-call-namespace",
+        "reject-call-conditional",
+        "reject-call-optional",
+        "reject-call-new",
+        "reject-call-template",
+        "reject-call-variable",
+        "reject-call-function-argument",
+        "reject-call-literal-argument",
+        "reject-call-conditional-argument",
+        "reject-call-field-types",
+        "reject-call-reassigned",
+        "real-vscode-numbers",
+        "real-noble-modular"
       ],
       "tests": [
         {

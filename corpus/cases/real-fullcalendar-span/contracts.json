@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "packages/preact/src/seg-placement/span-math.ts",
+      "symbol": "doSpansIntersect",
+      "requires": [],
+      "ensures": [
+        "!(a.end <= b.start || b.end <= a.start) || !result",
+        "!(a.start < b.end && b.start < a.end) || result",
+        "!(a === b && a.start < a.end) || result"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "field": "start",
+          "mode": "read"
+        },
+        {
+          "root": "a",
+          "field": "end",
+          "mode": "read"
+        },
+        {
+          "root": "b",
+          "field": "start",
+          "mode": "read"
+        },
+        {
+          "root": "b",
+          "field": "end",
+          "mode": "read"
+        }
+      ],
+      "invariants": []
+    }
+  ]
+}

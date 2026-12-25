@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "typescript/utils/math_utils.ts",
+      "symbol": "signum",
+      "requires": [],
+      "ensures": [
+        "!(num > 0) || result === 1",
+        "!(num < 0) || result === -1",
+        "!(num === 0) || result === 0"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "typescript/utils/math_utils.ts",
+      "symbol": "clampInt",
+      "requires": [
+        "min <= max",
+        "input === input"
+      ],
+      "ensures": [
+        "result >= min && result <= max",
+        "!(input >= min && input <= max) || result === input",
+        "!(input < min) || result === min",
+        "!(input > max) || result === max"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

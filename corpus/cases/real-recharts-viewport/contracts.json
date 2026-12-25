@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src/util/zoom/viewport.ts",
+      "symbol": "getViewportWidth",
+      "requires": [
+        "viewport.start >= 0 && viewport.start <= viewport.end && viewport.end <= 1"
+      ],
+      "ensures": [
+        "result >= 0 && result <= 1",
+        "!(viewport.start === 0 && viewport.end === 1) || result === 1"
+      ],
+      "effects": [
+        {
+          "root": "viewport",
+          "field": "start",
+          "mode": "read"
+        },
+        {
+          "root": "viewport",
+          "field": "end",
+          "mode": "read"
+        }
+      ],
+      "invariants": []
+    }
+  ]
+}

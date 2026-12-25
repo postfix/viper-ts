@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "g",
+      "requires": [],
+      "ensures": [],
+      "effects": [
+        {
+          "root": "a",
+          "field": "value",
+          "mode": "write"
+        }
+      ],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "h",
+      "requires": [],
+      "ensures": [],
+      "effects": [
+        {
+          "root": "a",
+          "field": "value",
+          "mode": "read"
+        }
+      ],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [],
+      "effects": [
+        {
+          "root": "a",
+          "field": "value",
+          "mode": "write"
+        },
+        {
+          "root": "b",
+          "field": "value",
+          "mode": "read"
+        }
+      ],
+      "invariants": []
+    }
+  ]
+}

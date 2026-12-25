@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src/common/Math.ts",
+      "symbol": "clamp",
+      "requires": [
+        "min <= max",
+        "num === num"
+      ],
+      "ensures": [
+        "result >= min && result <= max",
+        "!(num >= min && num <= max) || result === num",
+        "!(num < min) || result === min",
+        "!(num > max) || result === max"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src/abstract/modular.ts",
+      "symbol": "mod",
+      "requires": [],
+      "ensures": [
+        "true"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src/abstract/modular.ts",
+      "symbol": "pow",
+      "requires": [],
+      "ensures": [
+        "true"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src/abstract/modular.ts",
+      "symbol": "pow2",
+      "requires": [],
+      "ensures": [
+        "true"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src/abstract/modular.ts",
+      "symbol": "invert",
+      "requires": [],
+      "ensures": [
+        "true"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}
