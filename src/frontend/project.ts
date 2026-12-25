@@ -259,8 +259,18 @@ function outputOf({ outDir, rootDir, jsx }: CompilerOptions, config: string, sou
 const folded = (path: string) => path.normalize("NFC").toUpperCase().toLowerCase();
 
 // A comment that hides errors: the directive stands behind the start of a comment or of a line, with only
-// slashes, stars and blanks before it. The compiler takes no other place for one.
-const DIRECTIVE = /(?:^|\/\/|\/\*)[\s/*]*@ts-(ignore|expect-error|nocheck)/im;
+// slashes, stars and blanks before it. The compiler takes no other place for one. Each directive is looked
+// at from its own place backwards, so the time grows with the length of the text: one expression for all of
+// this takes quadratic time on blank lines.
+export function hidingDirective(text: string): string | undefined {
+  for (const hit of text.matchAll(/@ts-(ignore|expect-error|nocheck)/gi)) {
+    // No directive has a character of this kind, so no two walks cross.
+    let start = hit.index;
+    while (start > 0 && /[\s/*]/.test(text[start - 1]!)) start -= 1;
+    if (start === 0 || /[\n\r\u2028\u2029]|\/[/*]/.test(text.slice(start, hit.index))) return hit[1];
+  }
+  return undefined;
+}
 
 // M4 design "Which function a name means": how many imports and re-exports lead from a name to its function.
 const MAX_STEPS = 100;
@@ -1162,13 +1172,14 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     if (installed(name) || installed(real)) return `${written} is in a package`;
     const format = await formatProblem(own, file, name, [name], real, packageType);
     if (format) return `${written}: ${format.why}`;
-    if (real !== name) return `${written} is reached through a link, and Node goes on from the real path`;
+    if (real !== name) return `${written} is reached through a link, and Node goes on from the real path: ` +
+      "write the file's real path in contracts.json";
     if (projects.slice(1).some((project) => project !== own &&
       (project.parsedCommandLine.fileNames as readonly string[]).some((entry) => realOf(entry) === real))) {
       return `${written} is listed by another referenced project`;
     }
-    const directive = DIRECTIVE.exec(file.text);
-    if (directive) return `${written} hides type errors with @ts-${directive[1]}`;
+    const directive = hidingDirective(file.text);
+    if (directive) return `${written} hides type errors with @ts-${directive}`;
     const clash = await collision(own, name, (await emitted(own.program, name, file)).output);
     if (clash) return clash;
     if (caller) return;
@@ -1303,6 +1314,10 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       }
     }
     snapshot.check();
+    // Each path under the name that the receipt and the folder source/ have for the file. They count from a
+    // folder that holds every file, so a file of an approved folder outside the project has no ".." in it.
+    const { projectPath } = snapshot.contents();
+    for (const one of modules.files) one.path = join(projectPath, one.path);
     return modules;
   }
 
