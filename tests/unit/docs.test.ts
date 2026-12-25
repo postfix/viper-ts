@@ -97,4 +97,19 @@ test("offline-example.sh keeps a PATH and a HOME with a space whole for the isol
   assert.equal(status, 0, stderr);
   const given = readFileSync(join(dir, "sudo.log"), "utf8").split("\n");
   assert.ok(given.includes(`PATH=${PATH}`) && given.includes(`HOME=${HOME}`), given.join("\n"));
+  // Names resolve through a socket of systemd-resolved, which an empty network does not take away.
+  assert.ok(given.includes("--mount") && given.some((word) => word.includes("mount -t tmpfs tmpfs /run/systemd/resolve")), given.join("\n"));
+});
+
+// A connection that fails does not show that names cannot be resolved. Stand-ins answer for the network.
+test("offline-example.sh refuses to run where a name lookup works", (t) => {
+  const bin = mkdtempSync(join(tmpdir(), "viper-ts-offline-"));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  // Only the loopback interface, a connection that fails, and a lookup that works.
+  for (const [name, script] of [["awk", "echo lo"], ["timeout", 'shift; [ "$1" = getent ] && exec "$@"; exit 1'], ["getent", "exit 0"]]) {
+    writeFileSync(join(bin, name!), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  }
+  const env = { PATH: [bin, "/usr/bin", "/bin"].join(delimiter), HOME: bin };
+  const { status, stderr } = spawnSync("bash", [SCRIPT, "--inside", "/nonexistent"], { encoding: "utf8", timeout: 60_000, env });
+  assert.deepEqual([status, stderr.trim()], [1, "a name lookup works"]);
 });

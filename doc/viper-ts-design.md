@@ -1014,7 +1014,7 @@ It uses the saved source, contracts, witnesses and options, and works in a tempo
 
 **Output.** One JSON object: `{"result": "mismatch", "differences": [{"target": 0, "item": "status"}]}`. `item` is `bundle`, `toolchain`, `replay`, `resource_limit`, `program`, `obligations`, `status`, `reasonCode` or `receipt`. `target` is `null` for the first two, and for `receipt` when the difference is outside `targets`.
 
-**Corrupt evidence.** A `bundle` difference means that the bundle cannot be read or that its own files contradict each other. The output then also has `"status": "TOOL_ERROR"` and `"reasonCode": "CORRUPT_EVIDENCE"` (§8 of the spec). Only `reproduce` has this reason: no receipt is made for it. One `bundle` difference comes without it, because it does not show that the bundle is damaged: a bundle whose `scope` is `run`, which has no proof to repeat.
+**Corrupt evidence.** A `bundle` difference means that the bundle cannot be read or that its own files contradict each other. The output then also has `"status": "TOOL_ERROR"` and `"reasonCode": "CORRUPT_EVIDENCE"` (§8 of the spec). Only `reproduce` has this reason: no receipt is made for it. One `bundle` difference comes without it, because it does not show that the bundle is damaged: a bundle whose `scope` is `run`, which has no proof to repeat. The output then has a `message` that says so and names the reason code of that run.
 
 **Checks before a proof.** Any difference here ends the command:
 

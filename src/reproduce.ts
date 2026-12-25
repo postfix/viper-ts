@@ -360,7 +360,8 @@ export interface ReproduceOptions {
 }
 
 export type ReproduceOutput =
-  | { result: "match" | "mismatch" | "undecided"; differences: Difference[] }
+  // `message` says why there was nothing to repeat.
+  | { result: "match" | "mismatch" | "undecided"; differences: Difference[]; message?: string }
   // The bundle cannot be read, or its own files contradict each other (§8 of the spec: corrupt evidence). Only
   // reproduce has this reason: no receipt is made for it.
   | { status: "TOOL_ERROR"; reasonCode: "CORRUPT_EVIDENCE"; result: "mismatch"; differences: Difference[] }
@@ -439,8 +440,10 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   const contracts = files.get("contracts.json");
   // Without a proof, or without what one needs, there is nothing to repeat.
   // A run that ended before any proof left sound evidence with nothing to repeat.
-  const nothing: Reproduced = { output: { result: "mismatch", differences: [{ target: null, item: "bundle" }] }, exitCode: 3 };
-  if (receipt.scope === "run") return nothing;
+  if (receipt.scope === "run") {
+    const message = `the run of this bundle ended before any proof, with ${receipt.reasonCode}, so there is nothing to repeat`;
+    return { output: { result: "mismatch", differences: [{ target: null, item: "bundle" }], message }, exitCode: 3 };
+  }
   if (!links || !contracts || projectPath === undefined || projectFile === undefined) return only("bundle");
   const twice = (paths: string[]) => new Set(paths).size !== paths.length;
   if (twice(links.links.map(({ path }) => path)) || twice([...links.unreadFiles, ...links.unreadFolders])) return only("bundle");
