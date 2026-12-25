@@ -363,6 +363,7 @@ test('with one gate closed at a time, a function is read unless it needs that ca
     'scalar.tagged': ['bigint', 'boolean', 'number', 'record', 'string'],
     'heap.record': ['bigint', 'boolean', 'number', 'string', 'tagged'],
     'control.loop': every,
+    'function.inferred-result': every,
     'call.closed': every,
   };
   assert.deepEqual(Object.keys(without).sort(), [...ALL_CAPABILITIES].sort());

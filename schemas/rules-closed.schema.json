@@ -55,11 +55,15 @@
               "scalar.tagged",
               "heap.record",
               "control.loop",
-              "call.closed"
+              "call.closed",
+              "function.inferred-result"
             ]
           },
           "representation": {
             "enum": [
+              "bigint",
+              "boolean",
+              "number",
               "string",
               "tagged"
             ]

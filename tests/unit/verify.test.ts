@@ -2197,3 +2197,17 @@ test("the new parts of the receipt cut no file that version 2 kept whole", LIMIT
   }
   assert.ok(await whole(high), `version 3 cuts at ${high} bytes`);
 });
+
+test("a target without a written result type has profile m5 and names its rule", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/abs.ts": "export function abs(x: bigint) { if (x < 0n) { return -x; } return x; }\n" } });
+  const { output, receipt } = await run({ ...s.options, runner: standIn() });
+  assert.equal(output.status, "PROVED", JSON.stringify(receipt?.targets[0] ?? output));
+  const { claim } = receipt!.targets[0]!;
+  assert.equal(claim!.profile, "m5");
+  assert.ok(claim!.features.includes("function.inferred-result") && claim!.features.includes("inferred-result-bigint"), claim!.features.join());
+  // With the gate closed the target is refused as before.
+  const closed = new Set([...ALL_CAPABILITIES].filter((id) => id !== "function.inferred-result"));
+  const second = await run({ ...s.options, runner: standIn(), openCapabilities: closed, out: s.at("out/closed") });
+  assert.deepEqual([second.receipt!.targets[0]!.reasonCode, second.receipt!.targets[0]!.diagnostics.map(({ message }) => message)],
+    ["UNSUPPORTED_TYPE", ["the result type must be written"]]);
+});

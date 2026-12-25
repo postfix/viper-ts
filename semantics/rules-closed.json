@@ -28,5 +28,9 @@
 {"id": "add-string", "syntax": "+", "ecmascript": "sec-addition-operator-plus", "capability": "scalar.string", "representation": "string", "signatures": [{"operands": ["string", "string"], "result": "string"}], "viper": "js_str_cat({0}, {1})", "helper": null},
 {"id": "add-assign-string", "syntax": "+=", "ecmascript": "sec-assignment-operators", "capability": "scalar.string", "representation": "string", "signatures": [], "viper": null, "helper": null},
 {"id": "read-field-tagged", "syntax": null, "ecmascript": "sec-property-accessors", "capability": "heap.record", "representation": "tagged", "signatures": [{"operands": ["record"], "result": "bigint?"}, {"operands": ["record"], "result": "boolean?"}, {"operands": ["record"], "result": "number?"}, {"operands": ["record"], "result": "string?"}], "viper": "{0}.{1}", "helper": null},
-{"id": "write-field-tagged", "syntax": null, "ecmascript": "sec-assignment-operators", "capability": "heap.record", "representation": "tagged", "signatures": [], "viper": null, "helper": null}
+{"id": "write-field-tagged", "syntax": null, "ecmascript": "sec-assignment-operators", "capability": "heap.record", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
+{"id": "inferred-result-bigint", "syntax": null, "ecmascript": "sec-return-statement", "capability": "function.inferred-result", "representation": "bigint", "signatures": [], "viper": null, "helper": null},
+{"id": "inferred-result-boolean", "syntax": null, "ecmascript": "sec-return-statement", "capability": "function.inferred-result", "representation": "boolean", "signatures": [], "viper": null, "helper": null},
+{"id": "inferred-result-number", "syntax": null, "ecmascript": "sec-return-statement", "capability": "function.inferred-result", "representation": "number", "signatures": [], "viper": null, "helper": null},
+{"id": "inferred-result-string", "syntax": null, "ecmascript": "sec-return-statement", "capability": "function.inferred-result", "representation": "string", "signatures": [], "viper": null, "helper": null}
 ] }

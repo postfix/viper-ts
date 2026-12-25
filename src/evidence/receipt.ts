@@ -453,8 +453,9 @@ const usesAny = ({ features }: Claim, base: string) => {
 const hasLoop = ({ features }: Claim) => features.includes("while") || features.includes("for");
 const hasCall = (claim: Claim) => usesAny(claim, "call");
 const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
-// Strings and tagged values, which the profile m5 brings.
-const isM5 = (claim: Claim) => hasStrings(claim) || claim.features.includes("scalar.tagged");
+// Strings, tagged values and the forms of M5, which the profile m5 brings.
+const isM5 = (claim: Claim) =>
+  hasStrings(claim) || claim.features.includes("scalar.tagged") || claim.features.includes("function.inferred-result");
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;
 
 export function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"] = "targets"): TargetResult {
@@ -1007,7 +1008,7 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   const strings = domain.some(({ type }) => type === "string");
   const tagged = claim.inputDomain.some((parameter) => parameter.type !== "record" && parameter.nullable !== undefined);
   if ((strings && !hasStrings(claim)) || (tagged && !claim.features.includes("scalar.tagged")) || isM5(claim) !== (claim.profile === "m5")) {
-    return "a target with a string or a tagged value, and no other, has profile m5";
+    return "a target with a string, a tagged value or another form of M5, and no other, has profile m5";
   }
   if (claim.profile !== "m4" && claim.profile !== "m5" && (hasLoopOrCall(claim) || result.trace !== undefined)) {
     return "a target with a loop or a call has profile m4";

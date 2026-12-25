@@ -190,6 +190,8 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   nullables: Map<TypeNode, readonly Nullish[]>;
   localDomains: Map<number, Declared>;
   returnType?: ScalarType | undefined;
+  /** The type of each returned value of a function whose result type is not written, when such a result is read. */
+  returned?: ExpressionType[];
   /** The names of the fields that are read, written or created. */
   modeled: Set<string>;
   /** The record types of the parameters and then of the variables, each with what a rejection points at. */
@@ -989,9 +991,13 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
     case SyntaxKind.ReturnStatement: {
       const { expression } = node as ReturnStatement;
       only(walk, node, [expression]);
-      useOn(walk, 'return', walk.returnType, node);
+      // Without a written type, the value names the rule of the return.
+      const inferred = walk.returned && expression && walk.inLoop === 0 ? typeOf(walk, expression, scope, depth) : undefined;
+      if (inferred) walk.returned!.push(inferred);
+      useOn(walk, 'return', walk.returned ? inferred : walk.returnType, node);
       if (walk.inLoop > 0) return walk.reject(node, 'return is not supported inside a loop');
       if (!expression) return walk.reject(node, 'return needs a value');
+      if (walk.returned) return;
       return checkValue(walk, expression, scope, depth, walk.returnType);
     }
     case SyntaxKind.ExpressionStatement: {
@@ -1027,6 +1033,14 @@ function returns(statements: Iterable<Statement>, depth = 0): boolean {
   });
 }
 
+/** The forms that are read only while their gate is open. */
+export interface Extensions {
+  /** A result type that is not written. */
+  inferResult?: boolean;
+}
+
+const UNWRITTEN = 'the result type must be written';
+
 export async function checkFunction(
   file: SourceFile, fn: FunctionDeclaration, checker: Checker,
   contract: { effects: readonly { root: string; field: string }[]; invariants: readonly Pick<InvariantEntry, 'loop' | 'clauses'>[] },
@@ -1034,6 +1048,7 @@ export async function checkFunction(
   target: Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals' | 'runsAsScript' | 'runsAsCommonJs' | 'packageOf'> &
     Partial<Pick<ProjectTarget, 'position'>>,
   callees: ReadonlyMap<CallExpression, CalleeEntry> = new Map(),
+  extensions: Extensions = {},
 ): Promise<FunctionCheck> {
   const { readable, printsSeparatedLiterals } = target;
   // `check` is the position in the design's order of checks: the first that fails gives the reason.
@@ -1172,13 +1187,25 @@ export async function checkFunction(
       returnNullable = walk.nullables.get(type);
       placeType(result, type);
     }
-  } else walk.rejectType(fn, 'the result type must be written');
+  } else if (extensions.inferResult && body) walk.returned = [];
+  else walk.rejectType(fn, UNWRITTEN);
   if (body) {
     only(walk, body, (body as Block).statements);
     await checkList(walk, (body as Block).statements, scope, 0);
     // Not left to the compiler, which accepts `{ if (true) { return x; } }`.
     if (!returns((body as Block).statements)) reject(4, 'MISSING_RETURN')(fn, 'a path can reach the end without a value');
   } else walk.reject(fn, 'a function without a body is not supported');
+  if (walk.returned) {
+    // One base type for every return: the compiler is not asked what it infers, and it can infer more, such as a
+    // type predicate. The body proves the result, so nothing is assumed.
+    const kinds = new Set(walk.returned.map(kindOf));
+    const [only] = kinds;
+    if (kinds.size === 1 && (only === 'bigint' || only === 'boolean' || only === 'number' || only === 'string')) {
+      walk.returnType = only;
+      walk.used.add(`inferred-result-${only}`, fn);
+      place(only, fn);
+    } else if (!found.some((one) => one.check < 3)) walk.rejectType(fn, UNWRITTEN);
+  }
 
   // An effect makes a field modeled when its root is a record parameter that declares it with a value type.
   for (const { root, field } of contract.effects) {
