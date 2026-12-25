@@ -66,7 +66,7 @@ function inputs(one: HeapCase, fn: FunctionIr): Input[] {
         let boolean = 0;
         const args = fn.parameters.map((p) => {
           if (p.type === 'record') return objects[alias[records.indexOf(p)]!]!;
-          return p.type === 'boolean' ? Boolean((bits >> boolean++) & 1) : value(p.type);
+          return p.type === 'boolean' ? Boolean((bits >> boolean++) & 1) : value(p.type as ValueType);
         });
         const requires = fn.parameters.flatMap((p, i) => (p.type === 'record' ? [] : [claim(p.name, args[i] as Value)]));
         for (const [i, a] of records.entries()) {

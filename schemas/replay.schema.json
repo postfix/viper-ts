@@ -83,7 +83,8 @@
           "additionalProperties": false,
           "required": ["type", "value"],
           "properties": { "type": { "const": "string" }, "value": { "type": "string", "pattern": "^([0-9a-f]{4})*$" } }
-        }
+        },
+        { "type": "object", "additionalProperties": false, "required": ["type"], "properties": { "type": { "enum": ["null", "undefined"] } } }
       ]
     },
     "arguments": { "anyOf": [{ "type": "array", "items": { "$ref": "#/definitions/value" } }, { "$ref": "#/definitions/input" }] },

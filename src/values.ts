@@ -9,12 +9,26 @@ export const MAX_RECORD_FIELDS = 4096;
 export const VALUE_TYPES = ['bigint', 'boolean', 'number', 'string'] as const;
 export type ValueType = (typeof VALUE_TYPES)[number];
 
+/** A value that is of no base type. */
+export type Nullish = 'null' | 'undefined';
+/** The static type of a value that is of a base type, `null` or `undefined`. */
+export type Nullable = `${ValueType}?`;
+/** The static type of a variable or an expression that is no record; `nullish` is that of `null` and `undefined`. */
+export type ScalarType = ValueType | Nullable | 'nullish';
+
+export const isNullish = (type: string): type is Nullish => type === 'null' || type === 'undefined';
+export const isTagged = (type: string): boolean => type === 'nullish' || type.endsWith('?');
+/** The base type of a nullable type, or the type itself. */
+export const baseOf = (type: ScalarType): ValueType | 'nullish' => type.replace('?', '') as ValueType | 'nullish';
+
 /** A value as every file holds it. A number is the 16 lowercase hex digits of its bits, big-endian. */
 export type Value =
   | { type: 'bigint'; value: string }
   | { type: 'boolean'; value: boolean }
   | { type: 'number'; value: string }
-  | { type: 'string'; value: string };
+  | { type: 'string'; value: string }
+  | { type: 'null' }
+  | { type: 'undefined' };
 
 // The only NaN in any file: JavaScript cannot tell one NaN from another.
 const NAN_BITS = 0x7ff8_0000_0000_0000n;

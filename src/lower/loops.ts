@@ -1,6 +1,7 @@
 // The automatic lines of a loop (M4 design "Loops"): which fields it touches, the heads of each field and the
 // variables through which it writes. Silicon checks each line like one of the user, so a wrong line can lose a
 // proof and cannot make one.
+import type { Nullish } from '../values.ts';
 import type { Expression, FunctionIr, Statement, Variable } from './ir.ts';
 
 export type Loop = Extract<Statement, { kind: 'loop' }>;
@@ -19,7 +20,7 @@ export type LoopLine =
   | { kind: 'fresh'; variable: Variable; parameters: Variable[] }
   // The domain of a literal union, which the loop must keep: of a variable that it assigns, and of a field of a
   // parameter that it writes.
-  | { kind: 'domain'; variable: Variable; field?: string; literals: readonly string[] };
+  | { kind: 'domain'; variable: Variable; field?: string; literals?: readonly string[]; nullable?: readonly Nullish[] };
 
 // What a loop does, with the loops inside it.
 interface Use {
@@ -52,7 +53,8 @@ function useOf(fn: FunctionIr, loop: Loop): Use {
     switch (e.kind) {
       case 'literal':
       case 'variable': return;
-      case 'unary': return expression(e.operand);
+      case 'unary':
+      case 'wrap': return expression(e.operand);
       case 'binary': return [e.left, e.right].forEach(expression);
       case 'conditional': return [e.condition, e.whenTrue, e.whenFalse].forEach(expression);
       case 'field':
@@ -81,7 +83,7 @@ function useOf(fn: FunctionIr, loop: Loop): Use {
       case 'assign':
         expression(s.value);
         if (s.variable.type === 'record' && s.variable.kind !== 'temporary') assigned.add(s.variable);
-        if (s.variable.literals) narrow.add(s.variable);
+        if (s.variable.literals || s.variable.nullable) narrow.add(s.variable);
         return true;
       case 'write':
         expression(s.value);
@@ -166,7 +168,8 @@ function clauseReads(loop: Loop): Map<string, Set<Variable>> {
     switch (e.kind) {
       case 'literal':
       case 'variable': return;
-      case 'unary': return expression(e.operand);
+      case 'unary':
+      case 'wrap': return expression(e.operand);
       case 'binary': return [e.left, e.right].forEach(expression);
       case 'conditional': return [e.condition, e.whenTrue, e.whenFalse].forEach(expression);
       case 'field':
@@ -229,7 +232,9 @@ export function* loopLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
     if (assigned.has(variable) && !variable.fields?.length) yield { kind: 'reference', variable };
   }
   for (const variable of loop.literal ?? []) {
-    if (narrow.has(variable)) yield { kind: 'domain', variable, literals: variable.literals! };
+    if (!narrow.has(variable)) continue;
+    const { literals, nullable } = variable;
+    yield { kind: 'domain', variable, ...(literals && { literals }), ...(nullable && { nullable }) };
   }
   for (const { name: field, literals } of fn.fields) {
     if (!literals || !touched.has(field)) continue;

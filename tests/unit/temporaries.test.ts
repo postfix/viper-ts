@@ -22,7 +22,7 @@ const OPERATIONS: Record<string, (a: any, b: any) => Value> = {
 function run(body: Statement[], parameters: Value[]): Value {
   const store = new Map<Variable, Value>();
   const atom = (e: Expression): Value => {
-    if (e.kind === 'literal') return e.value;
+    if (e.kind === 'literal') return e.value as Value;
     assert.equal(e.kind, 'variable', 'an operand that is not a variable or a literal');
     const { variable } = e as Extract<Expression, { kind: 'variable' }>;
     const value = variable.kind === 'parameter' ? parameters[variable.index] : store.get(variable);
@@ -170,7 +170,7 @@ function noted(name: string, raw: { value: bigint }, log: string[]) {
 function traced(body: Statement[], parameters: Value[], call: (callee: number, args: Value[]) => Value, log: string[]) {
   const store = new Map<Variable, Value>();
   const read = (variable: Variable) => (variable.kind === 'parameter' ? parameters[variable.index] : store.get(variable))!;
-  const atom = (e: Expression): Value => (e.kind === 'literal' ? e.value : read((e as { variable: Variable }).variable));
+  const atom = (e: Expression): Value => (e.kind === 'literal' ? e.value as Value : read((e as { variable: Variable }).variable));
   const operation = (e: Expression): Value => {
     switch (e.kind) {
       case 'unary': return e.operator === '!' ? !atom(e.operand) : -(atom(e.operand) as number);

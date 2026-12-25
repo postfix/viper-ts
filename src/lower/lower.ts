@@ -2,6 +2,7 @@
 // contracts.ts accepted, and throws on anything else, so that no part of the source is left out.
 // What it throws is a TypeError: analyze() passes that on as a fault of this program, while another
 // error would count as a failure of the compiler.
+import { baseOf, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
 import { readFileSync } from 'node:fs';
 import {
   NodeFlags, SyntaxKind, tokenToString, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
@@ -17,7 +18,7 @@ import type { Clause as ContractClause, ParsedClause, TargetContract } from '../
 import { numberLiteralValue } from '../frontend/number-literal.ts';
 import { stringLiteralValue } from '../frontend/string-literal.ts';
 import type { ProjectTarget } from '../frontend/project.ts';
-import type { Field, LoopCheck, Parameter } from '../frontend/subset.ts';
+import { staticType, type Declared, type Field, type LoopCheck, type Parameter } from '../frontend/subset.ts';
 import { loadSchema, parseJson } from '../json.ts';
 import { numberBits } from '../values.ts';
 import type {
@@ -77,13 +78,27 @@ export function ruleFor(
  * The ID of the rule of a statement, a field or a call on a value of this type. The rule has no signature
  * that selects it. The bare ID is that of bigint.
  */
-export const ruleOn = (base: string, type: Type): string => (type === 'bigint' ? base : `${base}-${type}`);
+export const ruleOn = (base: string, type: Type): string =>
+  (type === 'bigint' ? base : `${base}-${isTagged(type) ? 'tagged' : type}`);
 
 function typeOfRule(syntax: string | null, operands: Expression[]): Type {
   const types = operands.map((operand) => operand.type);
   const found = ruleFor(syntax, types);
   if (!found) throw new TypeError(`no rule for ${syntax ?? 'conditional'} on ${types.join(' and ')}`);
   return found.signature.result;
+}
+
+// `e` as a value of `to`: a base value is wrapped, and `null` and `undefined` take the type.
+function coerce(e: Expression, to: Type): Expression {
+  if (to === e.type || to === 'record' || !isTagged(to)) return e;
+  if (e.type === 'nullish') return { ...e, type: to };
+  return { kind: 'wrap', type: to as Nullable, operand: e, span: e.span };
+}
+
+// The one type of the two sides of `===`, `!==` or `? :` on tagged values, `null` or `undefined`.
+function joint(a: Expression, b: Expression): Type {
+  const base = [a, b].map((side) => baseOf(side.type as ScalarType)).find((found) => found !== 'nullish');
+  return base === undefined ? 'nullish' : `${base as ValueType}?`;
 }
 
 // The compound assignments whose binary operator has a rule, each with that operator.
@@ -178,7 +193,11 @@ function expression(node: Node, names: Names): Expression {
       const value = stringLiteralValue(file.text.slice(node.getStart(file), node.end));
       return { kind: 'literal', type: 'string', value, span };
     }
+    case SyntaxKind.NullKeyword:
+      return { kind: 'literal', type: 'nullish', value: null, span };
     case SyntaxKind.Identifier: {
+      // No variable has this name: subset.ts refuses it.
+      if ((node as Identifier).text === 'undefined') return { kind: 'literal', type: 'nullish', value: undefined, span };
       const variable = names.variable(node as Identifier);
       return { kind: 'variable', type: variable.type, variable, span };
     }
@@ -199,12 +218,20 @@ function expression(node: Node, names: Names): Expression {
       const right = operand(binary.right);
       // Assignment has no rule, so it is refused here.
       const operator = tokenToString(binary.operatorToken.kind) as Extract<Expression, { kind: 'binary' }>['operator'];
+      if ((operator === '===' || operator === '!==') && [left, right].some((side) => isTagged(side.type))) {
+        const to = joint(left, right);
+        return { kind: 'binary', operator, left: coerce(left, to), right: coerce(right, to), type: 'boolean', span };
+      }
       return { kind: 'binary', operator, left, right, type: typeOfRule(operator, [left, right]), span };
     }
     case SyntaxKind.ConditionalExpression: {
       const conditional = node as ConditionalExpression;
       const parts = [conditional.condition, conditional.whenTrue, conditional.whenFalse].map(operand);
       const [condition, whenTrue, whenFalse] = parts as [Expression, Expression, Expression];
+      if ([whenTrue, whenFalse].some((side) => isTagged(side.type))) {
+        const to = joint(whenTrue, whenFalse);
+        return { kind: 'conditional', condition, whenTrue: coerce(whenTrue, to), whenFalse: coerce(whenFalse, to), type: to, span };
+      }
       const type = typeOfRule(null, parts);
       return { kind: 'conditional', condition, whenTrue, whenFalse, type, span };
     }
@@ -250,7 +277,10 @@ export async function lowerFunction(
   target: Pick<ProjectTarget, 'node' | 'checker' | 'position' | 'span' | 'symbol'>,
   contract: Pick<TargetContract, 'requires' | 'ensures'> &
     Partial<Pick<TargetContract, 'effects' | 'effectSpans' | 'invariants'>>,
-  signature: { parameters: Parameter[]; returnType: ValueType; fields?: Field[]; returnLiterals?: readonly string[]; localDomains?: ReadonlyMap<number, readonly string[]> },
+  signature: {
+    parameters: Parameter[]; returnType: ValueType; fields?: Field[]; returnLiterals?: readonly string[];
+    returnNullable?: readonly Nullish[]; localDomains?: ReadonlyMap<number, Declared>;
+  },
   parsed: Map<ContractClause, ParsedClause>,
   loops: readonly LoopCheck[] = [],
   callees: ReadonlyMap<CallExpression, Callee> = new Map(),
@@ -258,10 +288,13 @@ export async function lowerFunction(
   const { node: fn, checker, position } = target;
   const fields = signature.fields ?? [];
   const parameters: Variable[] = signature.parameters.map((parameter, index) => ({
-    kind: 'parameter', index, name: parameter.name, type: parameter.type,
+    kind: 'parameter', index, name: parameter.name,
+    type: parameter.type === 'record' ? parameter.type : staticType(parameter.type, parameter.nullable),
+    ...(parameter.type !== 'record' && parameter.nullable && { nullable: parameter.nullable }),
     ...(parameter.type === 'record' && { fields: parameter.fields.map(({ name }) => name) }),
     ...(parameter.type !== 'record' && parameter.literals && { literals: parameter.literals }),
   }));
+  const returnType = staticType(signature.returnType, signature.returnNullable);
   const effects = (contract.effects ?? []).map(({ root, field, mode }, n): Effect => {
     const parameter = parameters.findIndex(({ name }) => name === root);
     const span = contract.effectSpans?.[n]?.field;
@@ -344,8 +377,9 @@ export async function lowerFunction(
     const { symbol, fn: callee } = called[index]!;
     const args = [...node.arguments].map((argument) => expression(argument, inBody));
     if (args.length !== callee.parameters.length) throw new TypeError(`cannot lower ${args.length} arguments for ${symbol}`);
-    for (const [i, argument] of args.entries()) {
+    for (const [i, given] of args.entries()) {
       const { name, type } = callee.parameters[i]!;
+      const argument = (args[i] = coerce(given, type));
       // A record is passed by its name: the effects of the callee are checked on a variable.
       if (argument.type !== type || (type === 'record' && argument.kind !== 'variable')) {
         throw new TypeError(`cannot lower the argument ${name} of ${symbol}`);
@@ -422,12 +456,16 @@ export async function lowerFunction(
     for (const declaration of declarationList.declarations) {
       const name = identifier(declaration.name);
       const value = assignedValue(declaration.initializer!);
-      const literals = signature.localDomains?.get(name.pos);
-      const variable: Variable = { kind: 'local', index: next++, name: name.text, type: value.type, ...(literals && { literals }) };
+      const declared = signature.localDomains?.get(name.pos);
+      const { literals, nullable } = declared ?? {};
+      const type = declared?.type ?? value.type;
+      const variable: Variable = {
+        kind: 'local', index: next++, name: name.text, type, ...(literals && { literals }), ...(nullable && { nullable }),
+      };
       variables.set(symbolOf(name), variable);
       visible.names.set(name.text, variable);
       locals.push(variable);
-      out.push({ kind: 'assign', variable, value, span: position(declaration) });
+      out.push({ kind: 'assign', variable, value: coerce(value, type), span: position(declaration) });
     }
   }
 
@@ -468,15 +506,15 @@ export async function lowerFunction(
       return;
     }
     const variable = inBody.variable(identifier(assignment.left));
-    out.push({ kind: 'assign', variable, value: assignedValue(assignment.right), span });
+    out.push({ kind: 'assign', variable, value: coerce(assignedValue(assignment.right), variable.type), span });
   }
 
   // The variables of a literal union that the body can assign.
   function literalScope(check: LoopCheck): Variable[] {
     return check.scope.flatMap(({ name, type, assigned, hidden }) => {
-      if (type !== 'string' || !assigned) return [];
+      if (typeof type !== 'string' || !assigned) return [];
       const variable = hidden ? variables.get(symbolOf(hidden)) : named(name);
-      return variable?.literals ? [variable] : [];
+      return variable?.literals || variable?.nullable ? [variable] : [];
     }).sort((a, b) => a.index - b.index);
   }
 
@@ -580,7 +618,8 @@ export async function lowerFunction(
         loop(node, out);
         return;
       case SyntaxKind.ReturnStatement:
-        out.push({ kind: 'return', value: expression((node as ReturnStatement).expression!, inBody), span: span() });
+        const value = coerce(expression((node as ReturnStatement).expression!, inBody), returnType);
+        out.push({ kind: 'return', value, span: span() });
         return;
       case SyntaxKind.ExpressionStatement: {
         const { expression: written } = node as ExpressionStatement;
@@ -606,7 +645,7 @@ export async function lowerFunction(
   }
   if (lowered.size !== callees.size) throw new TypeError('a call of the target was not lowered');
 
-  const result: Variable = { kind: 'result', index: -1, name: 'result', type: signature.returnType };
+  const result: Variable = { kind: 'result', index: -1, name: 'result', type: returnType };
   function clauseOf(clause: ContractClause, names: Names): Clause {
     const found = parsed.get(clause);
     if (!found || 'problem' in found) throw new TypeError(`${clause.id} was not parsed`);
@@ -633,7 +672,8 @@ export async function lowerFunction(
     span: target.span,
     parameters,
     locals,
-    returnType: signature.returnType,
+    returnType,
+    ...(signature.returnNullable && { returnNullable: signature.returnNullable }),
     ...(signature.returnLiterals && { returnLiterals: signature.returnLiterals }),
     requires: clauses(contract.requires, false),
     ensures: clauses(contract.ensures, true),

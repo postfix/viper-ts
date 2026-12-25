@@ -3,7 +3,7 @@
 // An expression over numbers always has a value.
 import type { Input, InputObject } from "./evidence/input.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "./lower/ir.ts";
-import { numberOf, stringOf, type Value } from "./values.ts";
+import { baseOf, isTagged, numberOf, stringOf, type ScalarType, type Value } from "./values.ts";
 
 // An object of an input: its fields at entry, and those that "current" means, which are the same in requires
 // and the final ones in ensures. Two references to one object of an input are one RecordObject, so === on them
@@ -12,8 +12,13 @@ export interface RecordObject {
   entry: ReadonlyMap<string, Concrete>;
   current: ReadonlyMap<string, Concrete>;
 }
+// `null` and `undefined` of the program. `undefined` alone means here that there is no value, and typeof gives
+// "object" for `null`, so both have markers of their own.
+export const JS_NULL: unique symbol = Symbol("null");
+export const JS_UNDEFINED: unique symbol = Symbol("undefined");
+
 // A scalar, and what a variable or an expression can be.
-export type Concrete = bigint | boolean | number | string;
+export type Concrete = bigint | boolean | number | string | typeof JS_NULL | typeof JS_UNDEFINED;
 export type Operand = Concrete | RecordObject;
 
 // Of the errors that a replayed function can throw, only this one is a violation (design "Replay"):
@@ -159,7 +164,11 @@ export function evaluate(expression: Expression, environment: Environment, work:
   work.charge(1);
   switch (expression.kind) {
     case "literal":
+      if (expression.value === null) return JS_NULL;
+      if (expression.value === undefined) return JS_UNDEFINED;
       return sized(typeof expression.value === "bigint" ? bounded(expression.value) : expression.value);
+    case "wrap":
+      return value(expression.operand);
     case "variable":
       return sized(environment.variable(expression.variable));
     case "unary": {
@@ -182,9 +191,9 @@ export function evaluate(expression: Expression, environment: Environment, work:
       if (operator === "||") return left ? true : value(expression.right);
       const right = value(expression.right);
       if (right === undefined) return undefined;
-      if (typeof left === "bigint") work.charge(operationWork(operator, left, right as bigint));
+      if (typeof left === "bigint" && typeof right === "bigint") work.charge(operationWork(operator, left, right));
       // Comparing reads at most the shorter string.
-      if (typeof left === "string") work.charge(Math.floor(Math.min(left.length, (right as string).length) / 64));
+      if (typeof left === "string" && typeof right === "string") work.charge(Math.floor(Math.min(left.length, right.length) / 64));
       const found = binary(operator, left, right);
       if (found !== undefined) return found;
       return none((operator === "/" || operator === "%") && right === 0n ? "division-by-zero" : "too-large");
@@ -228,7 +237,9 @@ export function evaluate(expression: Expression, environment: Environment, work:
 function lookup({ kind, index, type }: Variable, inputs: readonly Operand[], result: Concrete | undefined): Operand | undefined {
   const value = kind === "parameter" ? inputs[index] : kind === "result" ? result : undefined;
   // The names of the value types are those that typeof gives.
-  if ((typeof value === "object" ? "record" : typeof value) !== type) throw new Error(`No ${type} value for a ${kind} in a clause`);
+  const found = typeof value === "object" ? "record" : typeof value;
+  const fits = isTagged(type) ? found === "symbol" || found === baseOf(type as ScalarType) : found === type;
+  if (value === undefined || !fits) throw new Error(`No ${type} value for a ${kind} in a clause`);
   return typeof value === "bigint" ? bounded(value) : value;
 }
 
@@ -242,6 +253,8 @@ const MAX_DIGITS = Math.ceil(MAX_BITS * Math.log10(2));
 
 function concrete(value: Value): Concrete {
   switch (value.type) {
+    case "null": return JS_NULL;
+    case "undefined": return JS_UNDEFINED;
     case "boolean": return value.value;
     case "number": return numberOf(value.value);
     case "string": {
@@ -263,7 +276,7 @@ function concrete(value: Value): Concrete {
 }
 
 const concreteFields = (fields: InputObject["fields"]) =>
-  new Map(Object.entries(fields).map(([name, value]) => [name, concrete(value)]));
+  new Map<string, Concrete>(Object.entries(fields).map(([name, value]) => [name, concrete(value)]));
 
 // The arguments as JavaScript values, with one object for each object of the input. `heap` is the final heap;
 // without one, "current" means the state at entry. An object that the heap lacks has no current fields, so that

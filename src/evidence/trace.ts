@@ -5,8 +5,7 @@
 import { setImmediate } from "node:timers/promises";
 import {
   argumentsOf, CLAUSE_WORK, clauseEnvironment, evaluate, isDivisionByZero, OutOfWork, Work,
-  type Concrete, type Environment, type Operand, type RecordObject,
-} from "../evaluate.ts";
+  type Concrete, type Environment, type Operand, type RecordObject, JS_NULL, JS_UNDEFINED } from "../evaluate.ts";
 import { stableStringify } from "../json.ts";
 import type { Clause, Expression, FunctionIr, Statement, Variable } from "../lower/ir.ts";
 import { numberText, stringText } from "../values.ts";
@@ -69,7 +68,8 @@ function prepared(root: Expression): Prepared {
       case "literal":
       case "variable":
       case "field": return node;
-      case "unary": return { ...node, operand: inner(node.operand) };
+      case "unary":
+      case "wrap": return { ...node, operand: inner(node.operand) };
       case "binary": return { ...node, left: inner(node.left), right: inner(node.right) };
       case "conditional":
         return { ...node, condition: inner(node.condition), whenTrue: inner(node.whenTrue), whenFalse: inner(node.whenFalse) };
@@ -86,11 +86,14 @@ function prepared(root: Expression): Prepared {
 }
 
 function encode(value: Concrete): Value {
+  if (value === JS_NULL) return { type: "null" };
+  if (value === JS_UNDEFINED) return { type: "undefined" };
   switch (typeof value) {
     case "bigint": return { type: "bigint", value: String(value) };
     case "boolean": return { type: "boolean", value };
     case "number": return { type: "number", value: numberText(value) };
     case "string": return { type: "string", value: stringText(value) };
+    default: throw new TypeError("a marker that is neither null nor undefined");
   }
 }
 

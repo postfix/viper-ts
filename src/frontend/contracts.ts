@@ -7,14 +7,14 @@ import {
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { ruleOn } from '../lower/lower.ts';
 import { JsonInputError, loadSchema, parseProjectJson } from '../json.ts';
-import type { ValueType } from '../values.ts';
+import type { Nullish, ValueType } from '../values.ts';
 import { covers } from './effects.ts';
 import { PADDING } from './precheck.ts';
 import { watched } from './project.ts';
 import type { SourcePosition } from './snapshot.ts';
 import type { RecordType } from './records.ts';
 import {
-  checkExpression, listed, objectName, only, type ExpressionContext, type ExpressionType, type LoopCheck, type Parameter,
+  checkExpression, listed, staticType, objectName, only, type ExpressionContext, type ExpressionType, type LoopCheck, type Parameter,
 } from './subset.ts';
 
 export type ContractReasonCode = 'INVALID_CONTRACT' | 'INPUT_TOO_LARGE';
@@ -197,7 +197,7 @@ interface Names {
 /** The content rules. Every rejection is INVALID_CONTRACT for the target. checkEffects comes first. */
 export function checkClauses(
   contract: TargetContract,
-  { parameters, returnType }: { parameters: Parameter[]; returnType: ValueType },
+  { parameters, returnType, returnNullable }: { parameters: Parameter[]; returnType: ValueType; returnNullable?: readonly Nullish[] },
   parsed: Map<Clause, ParsedClause>,
   loops: readonly LoopCheck[] = [],
 ): { rejections: ClauseRejection[]; rules: string[]; places: ReadonlyMap<string, SourcePosition> } {
@@ -207,7 +207,7 @@ export function checkClauses(
   const places = new Map<string, SourcePosition>();
   // A record has the fields that its parameter lists; clauses compare records of any two types.
   const types = new Map(parameters.map((parameter): [string, ExpressionType] => [parameter.name,
-    parameter.type !== 'record' ? parameter.type : recordOf(parameter.fields)]));
+    parameter.type !== 'record' ? staticType(parameter.type, parameter.nullable) : recordOf(parameter.fields)]));
   // With such a parameter the two words are ambiguous, so no clause is read.
   const reserved = ['result', 'old'].find((name) => types.has(name));
   if (reserved) return { rejections: [{ clause: null, message: `a parameter cannot be named ${reserved}` }], rules: [], places };
@@ -266,7 +266,7 @@ export function checkClauses(
       identifier(node: Identifier) {
         const { text } = node;
         if (text === 'result') {
-          if (names.result && !insideOld) return returnType;
+          if (names.result && !insideOld) return staticType(returnType, returnNullable);
           reject('result is not allowed here');
           return undefined;
         }

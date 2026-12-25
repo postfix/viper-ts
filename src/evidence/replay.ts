@@ -1,5 +1,7 @@
 // Runs the compiled function on inputs that satisfy the preconditions and compares what it did with the
 // contract (design "Replay eligibility" and "Replay").
+import { isDeepStrictEqual } from "node:util";
+import { baseOf, type Nullish } from "../values.ts";
 import { setImmediate } from "node:timers/promises";
 import { API } from "typescript/async";
 import {
@@ -334,7 +336,7 @@ function completeEffects({ objects }: Input, { heap, accesses, agree }: Outcome)
       if (!Object.hasOwn(fields, name)) return false;
       const [was, is] = [before.fields[name]!, fields[name]!];
       // A field that changed without a write that was seen: the accesses are not complete.
-      return is.type === was.type && (is.value === was.value || written.has(JSON.stringify([id, name])));
+      return is.type === was.type && (isDeepStrictEqual(is, was) || written.has(JSON.stringify([id, name])));
     });
   });
 }
@@ -362,7 +364,7 @@ export function judgeable(fn: FunctionIr, input: Input, outcome: Outcome): boole
   if ("threw" in outcome) return true;
   const { returned } = outcome;
   // Design "Limits": a longer value is not written into the receipt.
-  return returned.type === fn.returnType && String((returned as Value).value).length <= MAX_RETURNED_TEXT;
+  return (returned.type === baseOf(fn.returnType) || fn.returnNullable?.includes(returned.type as Nullish) === true) && String(("value" in returned ? returned.value : "")).length <= MAX_RETURNED_TEXT;
 }
 
 // What one input did, or undefined when it cannot be judged.

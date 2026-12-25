@@ -8,5 +8,15 @@
 {"id": "return-string", "syntax": null, "ecmascript": "sec-return-statement", "capability": "scalar.string", "representation": "string", "signatures": [], "viper": null, "helper": null},
 {"id": "call-string", "syntax": null, "ecmascript": "sec-function-calls", "capability": "call.closed", "representation": "string", "signatures": [], "viper": null, "helper": null},
 {"id": "read-field-string", "syntax": null, "ecmascript": "sec-property-accessors", "capability": "heap.record", "representation": "string", "signatures": [{"operands": ["record"], "result": "string"}], "viper": "{0}.{1}", "helper": null},
-{"id": "write-field-string", "syntax": null, "ecmascript": "sec-assignment-operators", "capability": "heap.record", "representation": "string", "signatures": [], "viper": null, "helper": null}
+{"id": "write-field-string", "syntax": null, "ecmascript": "sec-assignment-operators", "capability": "heap.record", "representation": "string", "signatures": [], "viper": null, "helper": null},
+{"id": "literal-null", "syntax": null, "ecmascript": "sec-null-literals", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
+{"id": "literal-undefined", "syntax": null, "ecmascript": "sec-undefined", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
+{"id": "equal-tagged", "syntax": "===", "ecmascript": "sec-equality-operators", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
+{"id": "not-equal-tagged", "syntax": "!==", "ecmascript": "sec-equality-operators", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
+{"id": "conditional-tagged", "syntax": null, "ecmascript": "sec-conditional-operator", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
+{"id": "declare-tagged", "syntax": null, "ecmascript": "sec-let-and-const-declarations", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
+{"id": "assign-tagged", "syntax": null, "ecmascript": "sec-assignment-operators", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
+{"id": "return-tagged", "syntax": null, "ecmascript": "sec-return-statement", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
+{"id": "call-tagged", "syntax": null, "ecmascript": "sec-function-calls", "capability": "call.closed", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
+{"id": "wrap-tagged", "syntax": null, "ecmascript": "sec-ecmascript-language-types", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null}
 ] }

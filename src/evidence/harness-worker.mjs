@@ -32,6 +32,10 @@ function decode({ type, value }) {
       for (let i = 0; i < value.length; i += 4) text += fromCharCode(Number(`0x${value.slice(i, i + 4)}`));
       return text;
     }
+    case "null":
+      return null;
+    case "undefined":
+      return undefined;
     default:
       throw new Error(`Unknown type of an input: ${type}`);
   }
@@ -56,6 +60,8 @@ function encode(value) {
   if (typeof value === "boolean") return { type: "boolean", value };
   if (typeof value === "number") return { type: "number", value: numberDigits(value) };
   if (typeof value === "string") return { type: "string", value: stringDigits(value) };
+  if (value === null) return { type: "null" };
+  if (value === undefined) return { type: "undefined" };
   return { type: "other" };
 }
 

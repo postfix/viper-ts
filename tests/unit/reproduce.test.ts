@@ -1464,7 +1464,7 @@ test("a bundle whose results are past the limit of work is matched by the repeat
   const run = async ({ inputs }: ReplayRequest): Promise<ReplayResult> => ({
     identity: { ...IDENTITY, files: [] }, started: true, failure: null,
     outcomes: (inputs as { arguments: Value[]; objects: typeof objects }[]).map(({ arguments: [, x, p], objects }): ReplayResult["outcomes"][number] =>
-      (p!.value
+      ((p as { value: unknown }).value
         ? { returned: { type: "bigint", value: "7" }, heap: [{ id: "o0", fields: { v: { type: "bigint" as const, value: "5" } } }], accesses: [{ operation: "write", object: "o0", field: "v" }], agree: true }
         : { returned: x as Value, heap: objects, accesses: [], agree: true })),
   });

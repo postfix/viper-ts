@@ -16,7 +16,11 @@ import type { LoopCheck } from "./frontend/subset.ts";
 import { judgeProof, preconditionErrors } from "./silver/obligations.ts";
 import { withoutFolders } from "./terminal.ts";
 import { stableStringify } from "./json.ts";
-import { VALUE_TYPES, type Value, type ValueType } from "./values.ts";
+import { isNullish, VALUE_TYPES, type Value, type ValueType } from "./values.ts";
+
+// A value that a function of the subset can return.
+const isReturned = (value: Value | undefined) =>
+  value !== undefined && (VALUE_TYPES.includes(value.type as ValueType) || isNullish(value.type));
 
 const STATUSES: Record<ReasonCode, Status> = {
   RUNTIME_ERROR: "VIOLATION", POSTCONDITION_VIOLATED: "VIOLATION",
@@ -333,11 +337,11 @@ export function decide(facts: Facts): Decision {
     const complete = main.replayDue && witness && executionIdentity && Object.keys(result).length === 1;
     if (complete && effect !== undefined) {
       // Judged only after the result and every clause, so there is a returned value and no clause.
-      if ("returned" in result && VALUE_TYPES.includes((result.returned as Value | undefined)?.type as ValueType) &&
+      if ("returned" in result && isReturned(result.returned as Value | undefined) &&
         clauseId === null && heap && accesses?.some((access) => isDeepStrictEqual(access, effect))) return end("EFFECT_VIOLATED");
     } else if (complete && "threw" in result) {
       if (isDivisionByZero(result.threw as { name: string; message: string }) && clauseId === null) return end("RUNTIME_ERROR");
-    } else if (complete && "returned" in result && VALUE_TYPES.includes((result.returned as Value | undefined)?.type as ValueType) &&
+    } else if (complete && "returned" in result && isReturned(result.returned as Value | undefined) &&
       facts.postconditions.includes(clauseId!)) {
       return end("POSTCONDITION_VIOLATED");
     }

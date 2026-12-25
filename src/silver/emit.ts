@@ -13,7 +13,7 @@ import type { Effect, Expression, FunctionIr, Statement, Type, ValueType, Variab
 import { loopLines, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
-import { numberBits, stringOf } from '../values.ts';
+import { baseOf, isTagged, numberBits, stringOf, type Nullish, type ScalarType } from '../values.ts';
 import { listObligations, type Listed, type Site } from './obligations.ts';
 
 export interface Program {
@@ -50,7 +50,16 @@ const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
 /** The name in the program, under which Silicon also lists the value in a counterexample. */
 export const viperName = ({ kind, index, name }: Variable) =>
   kind === 'result' ? 'r_result' : kind === 'temporary' ? `t${index}` : `${kind === 'copy' ? 'c' : 'v'}${index}_${plain(name)}`;
-const TYPE_NAMES: Record<Type, string> = { bigint: 'Int', boolean: 'Bool', number: 'JSNumber', string: 'JSString', record: 'Ref' };
+// `null` and `undefined` alone have no payload; a variable for one is an Int that nothing reads.
+const TYPE_NAMES: Record<ValueType | 'nullish' | 'record', string> = {
+  bigint: 'Int', boolean: 'Bool', number: 'JSNumber', string: 'JSString', nullish: 'Int', record: 'Ref',
+};
+// The type of the payload of a tagged type, or the type itself.
+const payload = (type: Type) => (type === 'record' ? type : baseOf(type));
+// The second Viper variable of a tagged variable: 0 for a value, else as below.
+const tagName = (variable: Variable) => `${viperName(variable)}_t`;
+const TAGS: Record<Nullish, number> = { null: 1, undefined: 2 };
+const tagOf = (value: unknown) => String(TAGS[value === null ? 'null' : 'undefined']);
 
 /** The name of the value at entry of a modeled field of a parameter, both by their numbers. */
 export const entryName = (parameter: number, field: number) => `s${parameter}_${field}`;
@@ -92,7 +101,12 @@ export function stringLiteral(value: string): string {
 type Field = Extract<Expression, { kind: 'field' }>;
 // Every expression with a rule. An object literal and a call are no operands: they are written by their own
 // statements.
-type Operation = Exclude<Expression, { kind: 'variable' | 'allocate' | 'call' }>;
+type Operation = Exclude<Expression, { kind: 'variable' | 'allocate' | 'call' | 'wrap' }>;
+
+type Equality = Extract<Expression, { kind: 'binary' }>;
+// `===` or `!==` on tagged values, which no rule writes: it compares the tags, and the payloads of two values.
+const isTaggedEquality = (e: Expression): boolean =>
+  e.kind === 'binary' && (e.operator === '===' || e.operator === '!==') && isTagged(e.left.type);
 
 function ruleOf(e: Operation): Rule {
   const syntax = e.kind === 'unary' || e.kind === 'binary' ? e.operator : null;
@@ -107,7 +121,8 @@ function ruleOf(e: Operation): Rule {
 // `field` is the Viper name of the field of a field read.
 function operandsOf(e: Operation, field: string): (Expression | string)[] {
   switch (e.kind) {
-    case 'literal': return [typeof e.value === 'number' ? numberLiteral(numberBits(e.value))
+    case 'literal': return [e.value === null || e.value === undefined ? tagOf(e.value)
+      : typeof e.value === 'number' ? numberLiteral(numberBits(e.value))
       : typeof e.value === 'string' ? stringLiteral(e.value) : String(e.value)];
     case 'unary': return [e.operand];
     case 'binary': return [e.left, e.right];
@@ -173,7 +188,8 @@ function withArguments(e: Expression, args: Expression[]): Expression {
   switch (e.kind) {
     case 'literal': return e;
     case 'variable': return argument(e.variable);
-    case 'unary': return { ...e, operand: put(e.operand) };
+    case 'unary':
+    case 'wrap': return { ...e, operand: put(e.operand) };
     case 'binary': return { ...e, left: put(e.left), right: put(e.right) };
     case 'conditional':
       return { ...e, condition: put(e.condition), whenTrue: put(e.whenTrue), whenFalse: put(e.whenFalse) };
@@ -271,20 +287,111 @@ class Writer {
     this.text += text;
   }
 
+  // The Viper type of a variable, of a tagged one that of its payload.
   type(type: Type): string {
-    this.usesNumber ||= type === 'number';
-    this.usesString ||= type === 'string';
-    return TYPE_NAMES[type];
+    const base = payload(type);
+    this.usesNumber ||= base === 'number';
+    this.usesString ||= base === 'string';
+    return TYPE_NAMES[base];
   }
 
-  // That `value` is one of the strings of a literal union.
-  domain(value: string, literals: readonly string[]): string {
-    this.usesString = true;
-    return `(${literals.map((literal) => `${value} == ${stringLiteral(stringOf(literal))}`).join(' || ')})`;
+  // That a value is one of a declared domain: a string of a literal union, or for a tagged value, `tag`, also
+  // one of its `nullable`. A disjunction, so that it is one obligation.
+  domain(value: string, literals?: readonly string[], nullable?: readonly Nullish[], tag?: string): string {
+    this.usesString ||= literals !== undefined;
+    const isOne = (literals ?? []).map((literal) => `${value} == ${stringLiteral(stringOf(literal))}`);
+    if (tag === undefined) return `(${isOne.join(' || ')})`;
+    const isValue = literals ? isOne.map((one) => `(${tag} == 0 && ${one})`) : [`${tag} == 0`];
+    return `(${[...isValue, ...(nullable ?? []).map((nullish) => `${tag} == ${TAGS[nullish]}`)].join(' || ')})`;
   }
 
-  declaration(variable: Variable): string {
-    return `${viperName(variable)}: ${this.type(variable.type)}`;
+  // The domain of a variable.
+  domainOf(variable: Variable): string {
+    const tag = isTagged(variable.type) ? tagName(variable) : undefined;
+    return this.domain(viperName(variable), variable.literals, variable.nullable, tag);
+  }
+
+  // The names of the Viper variables of a variable: of a tagged one, the tag and then the payload.
+  names(variable: Variable): string[] {
+    return isTagged(variable.type) ? [tagName(variable), viperName(variable)] : [viperName(variable)];
+  }
+
+  declarations(variable: Variable): string[] {
+    const own = `${viperName(variable)}: ${this.type(variable.type)}`;
+    return isTagged(variable.type) ? [`${tagName(variable)}: Int`, own] : [own];
+  }
+
+  // Any payload of this type, where a tagged value needs one and has none.
+  private anyValue(type: Type): string {
+    switch (this.type(type)) {
+      case 'Bool': return 'false';
+      case 'JSNumber': return ruleFor(null, [], 'number')!.rule.viper!.replace('{0}', numberLiteral(0n));
+      case 'JSString': return stringLiteral('');
+      default: return '0';
+    }
+  }
+
+  // Writes the tag or the payload of a tagged value of the type `type`.
+  part(e: Expression, tag: boolean, type: Type, clauseId?: string): void {
+    if (e.kind === 'variable') this.write(tag ? tagName(e.variable) : viperName(e.variable));
+    else if (e.kind === 'literal') this.write(tag ? tagOf(e.value) : this.anyValue(type));
+    else if (e.kind === 'wrap') {
+      if (tag) this.write('0');
+      else this.expression(e.operand, clauseId);
+    } else if (e.kind === 'conditional') {
+      this.write('(');
+      this.expression(e.condition, clauseId);
+      this.write(' ? ');
+      this.part(e.whenTrue, tag, type, clauseId);
+      this.write(' : ');
+      this.part(e.whenFalse, tag, type, clauseId);
+      this.write(')');
+    } else throw new TypeError(`${e.kind} is no tagged value`);
+  }
+
+  // Equal tags, and of two values also equal payloads. Written as `? :`: Silicon reports a part of a
+  // conjunction, which is no obligation. A clause has no bigint division in it, see subset.ts.
+  private equality({ operator, left, right }: Equality, clauseId?: string): number {
+    const equal = operator === '===';
+    const type = left.type;
+    this.write('(');
+    const start = this.text.length;
+    this.part(left, true, type, clauseId);
+    if (type === 'nullish') {
+      this.write(equal ? ' == ' : ' != ');
+      this.part(right, true, type, clauseId);
+    } else {
+      this.write(' == ');
+      this.part(right, true, type, clauseId);
+      this.write(' ? (');
+      this.part(left, true, type, clauseId);
+      this.write(` != 0 ? ${equal} : `);
+      const base = payload(type) as ValueType;
+      const { rule } = ruleFor(operator, [base, base])!;
+      if (rule.helper !== null) this.helpers.add(rule.helper);
+      for (const [i, piece] of rule.viper!.split(/\{(\d)\}/).entries()) {
+        if (i % 2 === 0) this.write(piece);
+        else this.part(piece === '0' ? left : right, false, type, clauseId);
+      }
+      this.write(`) : ${!equal}`);
+    }
+    this.write(')');
+    return start;
+  }
+
+  // The text of a variable or a literal of a base type.
+  private atom(e: Expression): string {
+    if (e.kind === 'variable') return viperName(e.variable);
+    if (e.kind !== 'literal') throw new TypeError(`${e.kind} is no atom`);
+    return ruleOf(e).viper!.replace('{0}', String(operandsOf(e, '')[0]));
+  }
+
+  // The tag and the payload of a variable, a literal or a wrapped atom of a tagged type.
+  private pair(e: Expression, type: Type): [string, string] {
+    if (e.kind === 'variable') return [tagName(e.variable), viperName(e.variable)];
+    if (e.kind === 'literal') return [tagOf(e.value), this.anyValue(type)];
+    if (e.kind === 'wrap') return ['0', this.atom(e.operand)];
+    throw new TypeError(`${e.kind} is no tagged atom`);
   }
 
   /**
@@ -302,6 +409,8 @@ class Writer {
     }
     if (e.kind === 'allocate') throw new TypeError('an object literal is not the whole value of a variable');
     if (e.kind === 'call') throw new TypeError('a call is not the whole value of a temporary');
+    if (e.kind === 'wrap') throw new TypeError('a tagged value stands only in an equality or a statement');
+    if (isTaggedEquality(e)) return this.equality(e as Equality, clauseId);
     if (e.kind === 'field') {
       // In the body a field is read only by its own assignment, behind its check.
       if (clauseId === undefined) throw new TypeError('a field read without a check');
@@ -386,17 +495,12 @@ class Writer {
   call(target: Variable, { callee: index, arguments: args, span }: Extract<Expression, { kind: 'call' }>, indent: string): void {
     const { fn: callee } = this.fn.callees[index]!;
     // The callee assumes the domains of its parameters and of their fields.
-    const inDomain = (value: string, literals: readonly string[], id: string) => {
+    const inDomain = (condition: string, id: string) => {
       this.write('assert ');
       const start = this.text.length;
-      this.write(this.domain(value, literals));
+      this.write(condition);
       this.record({ kind: 'call_requires', callee: { index, id }, sourceSpan: span, start: start + 1, end: this.text.length - 1 });
       this.write(`\n${indent}`);
-    };
-    const atom = (argument: Expression) => {
-      if (argument.kind === 'variable') return viperName(argument.variable);
-      if (argument.kind !== 'literal' || typeof argument.value !== 'string') throw new TypeError('not a string atom');
-      return stringLiteral(argument.value);
     };
     for (const effect of callee.effects) {
       const argument = args[effect.parameter]!;
@@ -404,12 +508,17 @@ class Writer {
       this.check(argument.variable, effect.field, effect.mode,
         { kind: 'call_effect', callee: { index, id: effect.id }, sourceSpan: argument.span }, indent);
     }
-    for (const [i, { literals }] of callee.parameters.entries()) {
-      if (literals) inDomain(atom(args[i]!), literals, `domain[${i}]`);
+    for (const [i, { type, literals, nullable }] of callee.parameters.entries()) {
+      if (!literals && !nullable) continue;
+      const [tag, value] = isTagged(type) ? this.pair(args[i]!, type) : [undefined, this.atom(args[i]!)];
+      inDomain(this.domain(value, literals, nullable, tag), `domain[${i}]`);
     }
     for (const effect of callee.effects) {
       const literals = callee.fields.find(({ name }) => name === effect.field)!.literals;
-      if (literals) inDomain(`${atom(args[effect.parameter]!)}.${this.fieldName(effect.field)}`, literals, `domain[${effect.parameter}].${effect.field}`);
+      if (literals) {
+        const cell = `${this.atom(args[effect.parameter]!)}.${this.fieldName(effect.field)}`;
+        inDomain(this.domain(cell, literals), `domain[${effect.parameter}].${effect.field}`);
+      }
     }
     for (const clause of callee.requires) {
       const put = withArguments(clause.expression, args);
@@ -420,10 +529,14 @@ class Writer {
       this.write(`\n${indent}`);
     }
     const start = this.text.length;
-    this.write(`${viperName(target)} := m${index}_${plain(callee.name)}(`);
+    this.write(`${this.names(target).join(', ')} := m${index}_${plain(callee.name)}(`);
     for (const [i, argument] of args.entries()) {
       if (i > 0) this.write(', ');
-      this.expression(argument);
+      const { type } = callee.parameters[i]!;
+      if (isTagged(type)) {
+        const [tag, value] = this.pair(argument, type);
+        this.write(`${tag}, ${value}`);
+      } else this.expression(argument);
     }
     this.write(')');
     this.record({ kind: 'call_transfer', callee: { index }, sourceSpan: span, start, end: this.text.length });
@@ -444,8 +557,9 @@ class Writer {
   private automatic(line: LoopLine, { index, span }: Loop, indent: string): void {
     const name = viperName(line.variable);
     if (line.kind === 'domain') {
-      const value = line.field === undefined ? name : `${name}.${this.fieldName(line.field)}`;
-      this.line('declared_type', span, this.domain(value, line.literals), 1, indent);
+      const condition = line.field === undefined ? this.domainOf(line.variable)
+        : this.domain(`${name}.${this.fieldName(line.field)}`, line.literals);
+      this.line('declared_type', span, condition, 1, indent);
       return;
     }
     if (line.kind === 'fresh') {
@@ -512,9 +626,18 @@ class Writer {
   // Marks from where Silicon says that `e` starts to the end of the text written last, without the
   // bracket of `e`'s form. The form tells whether there is one: reading the text back would copy it.
   mark(found: Omit<Site, 'silverSpan'>, start: number, e: Expression): void {
-    const form = e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'call' ? '' : ruleOf(e).viper!;
+    const form = e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'call' || e.kind === 'wrap' ? ''
+      : isTaggedEquality(e) ? '()' : ruleOf(e).viper!;
     const inner = form.startsWith('(') && form.endsWith(')') ? 1 : 0;
     this.record({ ...found, start, end: this.text.length - inner });
+  }
+
+  // The assignment of a tagged value: its tag, then its payload.
+  private tagged(value: string, tag: string, e: Expression, type: Type, indent: string): void {
+    this.write(`${tag} := `);
+    this.part(e, true, type);
+    this.write(`\n${indent}${value} := `);
+    this.part(e, false, type);
   }
 
   statements(list: Statement[], indent: string): void {
@@ -531,13 +654,19 @@ class Writer {
           this.check(s.value.object, s.value.field, 'read', { kind: 'read_effect', sourceSpan: s.value.span }, indent);
           this.write(`${viperName(s.variable)} := `);
           this.field(s.value);
+        } else if (isTagged(s.variable.type)) {
+          this.tagged(viperName(s.variable), tagName(s.variable), s.value, s.variable.type, indent);
         } else {
           this.write(`${viperName(s.variable)} := `);
           this.expression(s.value);
         }
       } else if (s.kind === 'return') {
-        this.write('r_result := ');
-        this.expression(s.value);
+        const type = this.fn.returnType;
+        if (isTagged(type)) this.tagged('r_result', 'r_result_t', s.value, type, indent);
+        else {
+          this.write('r_result := ');
+          this.expression(s.value);
+        }
         this.write(`\n${indent}goto l_end`);
       } else if (s.kind === 'loop') {
         this.loop(s, indent);
@@ -605,14 +734,14 @@ function positions(text: string): (start: number, end: number) => ViperPosition 
 }
 
 const header = (out: Writer, name: string) =>
-  `method ${name}(${out.fn.parameters.map((p) => out.declaration(p)).join(', ')})`;
+  `method ${name}(${out.fn.parameters.flatMap((p) => out.declarations(p)).join(', ')})`;
 
 // What the method assumes: the records, one permission for each location, then the user's preconditions.
 function requires(out: Writer): void {
   for (const parameter of layout(out.fn).records) out.write(`\n  requires ${viperName(parameter)} != null`);
   for (const { text } of permissions(out)) out.write(`\n  requires ${text}`);
-  for (const { name, literals } of out.fn.parameters) {
-    if (literals) out.write(`\n  requires ${out.domain(viperName(out.fn.parameters.find((p) => p.name === name)!), literals)}`);
+  for (const parameter of out.fn.parameters) {
+    if (parameter.literals || parameter.nullable) out.write(`\n  requires ${out.domainOf(parameter)}`);
   }
   for (const effect of layout(out.fn).effects) {
     const { literals } = out.fn.fields[fieldIndex(out.fn, effect.field)]!;
@@ -648,21 +777,25 @@ function returned(out: Writer): void {
 
 // The header of a method and its contract: of the target, and of each callee in the program of its caller.
 function signature(out: Writer, name: string): void {
-  out.write(`${header(out, name)} returns (r_result: ${out.type(out.fn.returnType)})`);
+  const { returnType, returnLiterals, returnNullable } = out.fn;
+  const result: Variable = { kind: 'result', index: -1, name: 'result', type: returnType };
+  out.write(`${header(out, name)} returns (${out.declarations(result).join(', ')})`);
   requires(out);
   returned(out);
   // The domains that the caller relies on: of the result, and of each field that can be written.
   // The type in the source states them, so the obligation is of the source.
-  const declared = (value: string, literals: readonly string[]) => {
+  const declared = (condition: string) => {
     out.write('\n  ensures ');
     const start = out.text.length;
-    out.write(out.domain(value, literals));
+    out.write(condition);
     out.record({ kind: 'declared_type', sourceSpan: out.fn.span, start: start + 1, end: out.text.length - 1 });
   };
-  if (out.fn.returnLiterals) declared('r_result', out.fn.returnLiterals);
+  if (returnLiterals || returnNullable) {
+    declared(out.domain('r_result', returnLiterals, returnNullable, isTagged(returnType) ? 'r_result_t' : undefined));
+  }
   for (const effect of layout(out.fn).effects) {
     const { literals } = out.fn.fields[fieldIndex(out.fn, effect.field)]!;
-    if (literals && effect.mode === 'write') declared(out.cell(effect), literals);
+    if (literals && effect.mode === 'write') declared(out.domain(out.cell(effect), literals));
   }
   for (const clause of out.fn.ensures) {
     out.write('\n  ensures ');
@@ -685,7 +818,9 @@ export function emitProgram(
   const { temporaries, body } = inTemporaries(fn.body);
   const entry = out.entryValues('  ');
   out.write(entry.declarations);
-  for (const local of [...fn.locals, ...temporaries]) out.write(`  var ${out.declaration(local)}\n`);
+  for (const local of [...fn.locals, ...temporaries]) {
+    for (const declaration of out.declarations(local)) out.write(`  var ${declaration}\n`);
+  }
   out.write(entry.assignments);
   out.statements(body, '  ');
   out.write('  label l_end\n}\n');

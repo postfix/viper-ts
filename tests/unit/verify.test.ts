@@ -1681,3 +1681,55 @@ export function abs(c: C, y: Mode, n: bigint): Mode { while (n > 0n) { c.mode = 
   const of = (kind: string) => receipt!.targets[0]!.obligations.filter((o) => o.kind === kind).length;
   assert.deepEqual([of("declared_type_entry"), of("declared_type_kept"), of("declared_type")], [2, 2, 2]);
 });
+
+test("the receipt of a target with nullable types lists what they allow, also in a loop", LIMIT, async (t) => {
+  const source = `export function abs(a: bigint | undefined, n: bigint): bigint | undefined {
+  let y: bigint | undefined = a;
+  while (n > 0n) { y = a; n = n - 1n; }
+  return y;
+}
+`;
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["result === a"], invariants: [{ loop: { startByte: source.indexOf("while"), endByte: source.indexOf("\n  return y") }, clauses: ["y === a"] }] }] });
+  const { exitCode, output, receipt } = await run(s.options);
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  const { claim, obligations } = receipt!.targets[0]!;
+  assert.equal(claim!.profile, "m5");
+  assert.deepEqual(claim!.inputDomain[0], { name: "a", type: "bigint", nullable: ["undefined"] });
+  assert.match(claim!.assumptions.find(({ id }) => id === "domain[0]")!.text, /a is a value of type bigint, or undefined/);
+  const of = (kind: string) => obligations.filter((o) => o.kind === kind).length;
+  assert.deepEqual([of("declared_type_entry"), of("declared_type_kept"), of("declared_type")], [1, 1, 1]);
+});
+
+test("a violation that needs undefined is replayed", LIMIT, async (t) => {
+  const source = "export function abs(x: bigint | undefined): boolean { return x === undefined; }\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ requires: ["x === undefined"], ensures: ["result === false"] }] });
+  const refusing = standIn((program) => {
+    const start = program.indexOf("r_result == false");
+    return program.includes("assert false") ? {} : { errors: [{ kind: "postcondition.violated", reason: "assertion.false", member: "m_abs", start: null, end: null, message: "" }] };
+  });
+  const { receipt } = await run({ ...s.options, runner: refusing });
+  const { claim } = receipt!.targets[0]!;
+  assert.equal(claim!.profile, "m5");
+});
+
+test("a call passes tagged values as a tag and a payload and checks the callee's domain", LIMIT, async (t) => {
+  const source = `export function pick(a: bigint | undefined, p: boolean): bigint | undefined { let y = a; if (p) y = 1n; return y; }
+export function abs(a: bigint | undefined): bigint | undefined { return pick(a, a === undefined); }
+`;
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["true"] }, { symbol: "pick", ensures: ["true"] }] });
+  let program = "";
+  const runner = standIn();
+  const { exitCode, output, receipt } = await run({ ...s.options, runner: async (input) => {
+    const text = readFileSync(input.programPath, "utf8");
+    if (text.includes(":= m0_pick(")) program = text;
+    const answer = await runner(input);
+    const headers = new Set([...text.matchAll(/^method (m\d+_\w+)/gm)].map((found) => found[1]));
+    const result = answer.result && { ...answer.result, checkedMembers: answer.result.checkedMembers.filter((name) => !headers.has(name)) };
+    return { ...answer, result, resultBytes: result && Buffer.from(JSON.stringify(result)) };
+  } });
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  assert.ok(program.includes("returns (r_result_t: Int, r_result: Int)"), program);
+  assert.ok(program.includes("assert (v0_a_t == 0 || v0_a_t == 2)"), program);
+  assert.match(program, /t\d+_t, t\d+ := m0_pick\(v0_a_t, v0_a, t\d+\)/);
+  assert.deepEqual(receipt!.targets[0]!.obligations.filter((o) => o.kind === "call_requires").map((o) => o.callee!.id), ["domain[0]"]);
+});

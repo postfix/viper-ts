@@ -1,4 +1,5 @@
 // Finds an input that satisfies the preconditions (design "Witness search" and "Witness file").
+import { baseOf, type Nullish, type ValueType } from "../values.ts";
 import { setImmediate } from "node:timers/promises";
 import { readPrecondition, type ProgramRun } from "../decision.ts";
 import { argumentsOf, clauseValue, OutOfWork, Work, WORK_BUDGET } from "../evaluate.ts";
@@ -60,7 +61,7 @@ const MAX_CANDIDATES = 1000;
 function literals(expression: Expression, found: (bigint | number | string)[]): void {
   switch (expression.kind) {
     case "literal":
-      if (typeof expression.value !== "boolean") found.push(expression.value);
+      if (typeof expression.value !== "boolean" && expression.value !== null && expression.value !== undefined) found.push(expression.value);
       return;
     // A field that is read has no literal.
     case "variable":
@@ -155,7 +156,9 @@ function stringValues(found: readonly (bigint | number | string)[]): Value[] {
 const BOOLEANS: Value[] = [{ type: "boolean", value: true }, { type: "boolean", value: false }];
 
 // The values that a parameter of each type takes, in their order.
-function valueLists({ requires, ensures, body, callees }: FunctionIr): Record<Type, Value[]> {
+// The types that have a list of their own.
+type Listed = ValueType | "record";
+function valueLists({ requires, ensures, body, callees }: FunctionIr): Record<Listed, Value[]> {
   const found: (bigint | number | string)[] = [];
   // The invariants have the bounds of the loops, and the callees' preconditions what their arguments need.
   const clauses = [
@@ -169,14 +172,18 @@ function valueLists({ requires, ensures, body, callees }: FunctionIr): Record<Ty
 }
 
 // The list of a parameter or field: that of its type, or the strings of its literal union, one list for one union.
-function listsOf(fn: FunctionIr): (type: Type, literals?: readonly string[]) => Value[] {
+function listsOf(fn: FunctionIr): (type: Type, literals?: readonly string[], nullable?: readonly Nullish[]) => Value[] {
   const values = valueLists(fn);
   const domains = new Map<string, Value[]>();
-  return (type, literals) => {
-    if (!literals) return values[type];
-    const key = literals.join();
+  return (type, literals, nullable) => {
+    const base = type === "record" || type === "nullish" ? type : baseOf(type) as ValueType;
+    if (!literals && !nullable) return values[base as Listed];
+    const key = `${base} ${literals?.join() ?? "*"} ${nullable?.join() ?? ""}`;
     let list = domains.get(key);
-    if (!list) domains.set(key, (list = literals.map((value): Value => ({ type: "string", value }))));
+    if (!list) {
+      const own = literals ? literals.map((value): Value => ({ type: "string", value })) : values[base as Listed];
+      domains.set(key, (list = [...own, ...(nullable ?? []).map((nullish): Value => ({ type: nullish }))]));
+    }
     return list;
   };
 }
@@ -235,8 +242,8 @@ function* aliasCases(count: number): Generator<readonly number[]> {
 function* recordCandidates(fn: FunctionIr): Generator<Input> {
   const listOf = listsOf(fn);
   const declared = new Map(fn.fields.map((field) => [field.name, field]));
-  const lists = fn.parameters.flatMap(({ type, fields, literals }) => (type === "record"
-    ? fields!.map((name) => listOf(declared.get(name)!.type, declared.get(name)!.literals)) : [listOf(type, literals)]));
+  const lists = fn.parameters.flatMap(({ type, fields, literals, nullable }) => (type === "record"
+    ? fields!.map((name) => listOf(declared.get(name)!.type, declared.get(name)!.literals)) : [listOf(type, literals, nullable)]));
   const count = fn.parameters.filter(({ type }) => type === "record").length;
   const given = new Set<string>();
 
@@ -286,7 +293,7 @@ function* recordCandidates(fn: FunctionIr): Generator<Input> {
 
 function* scalarCandidates(fn: FunctionIr): Generator<Input> {
   const listOf = listsOf(fn);
-  const lists = fn.parameters.map(({ type, literals }) => listOf(type, literals));
+  const lists = fn.parameters.map(({ type, literals, nullable }) => listOf(type, literals, nullable));
   for (const at of choices(lists.map((list) => list.length))) {
     yield { arguments: lists.map((list, i) => list[at[i]!]!), objects: [] };
   }

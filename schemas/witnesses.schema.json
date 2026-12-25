@@ -78,7 +78,8 @@
           "additionalProperties": false,
           "required": ["type", "value"],
           "properties": { "type": { "const": "string" }, "value": { "type": "string", "maxLength": 40000, "pattern": "^([0-9a-f]{4})*$" } }
-        }
+        },
+        { "type": "object", "additionalProperties": false, "required": ["type"], "properties": { "type": { "enum": ["null", "undefined"] } } }
       ]
     }
   }

@@ -6,7 +6,7 @@ import {
   type ParenthesizedTypeNode, type PropertySignatureDeclaration, type TypeAliasDeclaration, type TypeElement,
   type TypeLiteralNode, type TypeNode, type TypeReferenceNode,
 } from 'typescript/ast';
-import { stringText, type ValueType } from '../values.ts';
+import { stringText, type Nullish, type ValueType } from '../values.ts';
 import { MAX_STRING_LITERAL, stringLiteralValue } from './string-literal.ts';
 import type { ProjectTarget } from './project.ts';
 
@@ -17,7 +17,8 @@ export const MAX_LITERALS = 100;
 export type Member =
   // `literals`: the only strings that a literal union allows, sorted, in the form of a file.
   | { kind: 'value'; type: ValueType; readonly: boolean; literals?: readonly string[] }
-  | { kind: 'optional' | 'other' | 'method' };
+  // `nullable`: a field that can be `null` or `undefined`, which is not supported yet.
+  | { kind: 'optional' | 'other' | 'method' | 'nullable' };
 
 export interface RecordType {
   /** The interface, type literal or object literal that declares it. */
@@ -29,7 +30,8 @@ export interface RecordType {
 export interface Field { name: string; type: ValueType; literals?: readonly string[] }
 
 type End =
-  | { kind: 'value'; type: ValueType; literals?: readonly string[] }
+  // `nullable`: what the type allows beside its base type, sorted.
+  | { kind: 'value'; type: ValueType; literals?: readonly string[]; nullable?: readonly Nullish[] }
   | { kind: 'members'; declaration: TypeLiteralNode | InterfaceDeclaration }
   // `cause` says why a named type is not accepted.
   | { kind: 'refused'; cause?: string }
@@ -142,22 +144,53 @@ export async function followType(
   return end && aliases <= MAX_ALIASES ? { ...end, aliases } : undefined;
 }
 
-// A literal union: every member gives strings. Undefined as for followType.
+const UNION = 'a union type holds one of bigint, boolean, number, string or string literals, and null or undefined';
+
+// The `null` or `undefined` that a member of a union is, if it is one.
+function nullishMember(part: TypeNode): Nullish | undefined {
+  if (part.kind === SyntaxKind.UndefinedKeyword) return 'undefined';
+  return part.kind === SyntaxKind.LiteralType && (part as LiteralTypeNode).literal.kind === SyntaxKind.NullKeyword
+    ? 'null' : undefined;
+}
+
+// A union of one base type, as itself or as literals of strings, with `null`, `undefined`, both or neither.
+// Undefined as for followType.
 async function unionOf(
   node: UnionTypeNode, checker: Checker, known: Known, readable: ProjectTarget['readable'], depth: number,
 ): Promise<Followed | undefined> {
-  const all = new Set<string>();
+  const literals = new Set<string>();
+  const nullable = new Set<Nullish>();
+  const bases = new Set<ValueType>();
+  // Whether a member gives its base type without literals, and whether one gives literals.
+  let whole = false;
+  let listed = false;
   let aliases = 0;
+  const refused = (cause: string): Followed => ({ kind: 'refused', cause, aliases: 0 });
   for (const part of node.types) {
+    const nullish = nullishMember(part);
+    if (nullish) {
+      nullable.add(nullish);
+      continue;
+    }
     const found = depth < MAX_ALIASES ? await followType(part, checker, known, readable, depth + 1) : undefined;
     if (!found) return undefined;
     if (found.kind === 'unreadable') return found;
-    if (found.kind !== 'value' || !found.literals) return { kind: 'refused', aliases: 0 };
+    if (found.kind === 'members') return refused('a record type cannot be in a union');
+    if (found.kind === 'refused') return refused(found.cause ?? UNION);
+    bases.add(found.type);
+    if (found.literals) listed = true;
+    else whole = true;
     // One over the limit is enough to say that there are too many.
-    for (const literal of found.literals) if (all.size <= MAX_LITERALS) all.add(literal);
+    for (const literal of found.literals ?? []) if (literals.size <= MAX_LITERALS) literals.add(literal);
+    for (const other of found.nullable ?? []) nullable.add(other);
     aliases = Math.max(aliases, found.aliases);
   }
-  return { kind: 'value', type: 'string', literals: [...all].sort(), aliases };
+  const [type, other] = [...bases];
+  if (type === undefined || other !== undefined || (whole && listed)) return refused(UNION);
+  return {
+    kind: 'value', type, aliases,
+    ...(listed && { literals: [...literals].sort() }), ...(nullable.size > 0 && { nullable: [...nullable].sort() }),
+  };
 }
 
 // Why a member refuses its type, or its name.
@@ -227,8 +260,10 @@ async function readMembers(
     const { type, postfixToken, modifiers } = member as PropertySignatureDeclaration;
     const written = type && await followType(type, checker, known, readable);
     members.set(named.name, postfixToken?.kind === SyntaxKind.QuestionToken ? { kind: 'optional' }
+
       : written?.kind === 'value'
-        ? { kind: 'value', type: written.type, ...(written.literals && { literals: written.literals }), readonly: [...modifiers ?? []].some((m) => m.kind === SyntaxKind.ReadonlyKeyword) }
+        ? written.nullable ? { kind: 'nullable' }
+        : { kind: 'value', type: written.type, ...(written.literals && { literals: written.literals }), readonly: [...modifiers ?? []].some((m) => m.kind === SyntaxKind.ReadonlyKeyword) }
         : { kind: 'other' });
   }
   // TypeScript accepts the value 1n for a type without a property.
@@ -278,7 +313,7 @@ export function modeledFields<At>(
       if (!field || typeOf(member) === domainType(field.type, field.literals) || reported.get(type)?.has(name)) continue;
       const found = field.literals ? 'a literal union' : field.type;
       const what = member.kind === 'value' || member.kind === 'other' ? `of another type than ${found}`
-        : member.kind === 'method' ? 'a method' : 'optional';
+        : member.kind === 'method' ? 'a method' : member.kind === 'nullable' ? 'one that can be null or undefined' : 'optional';
       conflicts.push({ at, name, message: `the field ${name} is ${found} in one record type and ${what} in this one` });
     }
   }

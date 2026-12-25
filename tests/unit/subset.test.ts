@@ -427,7 +427,7 @@ const NEIGHBORS: Record<string, string> = {
   'call-number': num('return f(x, y);'),
   'import-function': `import * as m from './m.js';\n${fn('return m.count(x);')}`,
 };
-const TYPE_NEIGHBORS = ['not', 'and', 'or', 'conditional', 'conditional-boolean', 'literal-bigint', 'less', 'less-equal', 'greater', 'greater-equal',
+const TYPE_NEIGHBORS = ['literal-boolean', 'not', 'and', 'or', 'conditional', 'conditional-boolean', 'literal-bigint', 'less', 'less-equal', 'greater', 'greater-equal',
   'conditional-record', 'conditional-number', 'add-number', 'divide-number', 'less-number', 'less-equal-number', 'greater-number', 'greater-equal-number'];
 
 for (const { id } of rulesFile().rules) {
@@ -468,7 +468,8 @@ const NAMES: Record<string, string> = {
 
 for (const [name, source] of Object.entries(NAMES)) {
   test(`rejected name: ${name}`, LIMIT, async () => {
-    assert.equal((await rejected(source, 'UNSUPPORTED_SYNTAX')).rejections.length, 1);
+    // The global `undefined` is an expression, so what refuses it is its type.
+    assert.equal((await rejected(source, name === 'global' ? 'UNSUPPORTED_TYPE' : 'UNSUPPORTED_SYNTAX')).rejections.length, 1);
   });
 }
 
@@ -1318,7 +1319,7 @@ const BAD_CALLS: Record<string, [body: string, reasonCode: string, span: string,
   'a later variable': ['const c = g(n); const g = 1n; return c;', 'UNSUPPORTED_SYNTAX', 'g'],
   'a function as an argument': ['return g(g);', 'UNSUPPORTED_SYNTAX', 'g'],
   'a spread': ['return g(...[n]);', 'UNSUPPORTED_SYNTAX', '...[n]'],
-  undefined: ['return g(undefined);', 'UNSUPPORTED_SYNTAX', 'undefined'],
+  undefined: ['return g(undefined);', 'UNSUPPORTED_TYPE', 'undefined'],
   'too few arguments': ['return g();', 'UNSUPPORTED_SYNTAX', 'g()'],
   'another type': ['return g(q);', 'UNSUPPORTED_TYPE', 'q'],
   'a boolean from a callee where a bigint stands': ['return p(q);', 'UNSUPPORTED_TYPE', 'p(q)'],

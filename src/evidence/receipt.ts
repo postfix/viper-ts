@@ -256,7 +256,10 @@ function parameterAssumptions(
   const annotated = (id: string, text: string): Assumption => ({ id, text, source: file, origin: "type-annotation" });
   const one = (literals?: readonly string[]) =>
     (literals ? `, one of ${literals.map((text) => JSON.stringify(stringOf(text))).join(", ")}` : "");
-  if (parameter.type !== "record") return [annotated(`domain[${i}]`, `${name} is a value of type ${type}${one(parameter.literals)}`)];
+  if (parameter.type !== "record") {
+    const also = (parameter.nullable ?? []).map((nullish) => `, or ${nullish}`).join("");
+    return [annotated(`domain[${i}]`, `${name} is a value of type ${type}${one(parameter.literals)}${also}`)];
+  }
   return [
     annotated(`domain[${i}]`, `${name} is an ordinary object: not null, an array, a function, a proxy or another exotic object. It may be the same object as another parameter`),
     ...parameter.fields.flatMap((field): Assumption[] => {
@@ -420,12 +423,14 @@ const traceLacks = ownReason((code) => (code === null ? "no trace ran: the proof
 // A construct with a rule for each representation is used under any of their IDs (semantics/rules.json).
 // One pass over the features, however many IDs the construct has.
 const usesAny = ({ features }: Claim, base: string) => {
-  const ids = new Set([base, `${base}-boolean`, `${base}-number`, `${base}-string`]);
+  const ids = new Set([base, `${base}-boolean`, `${base}-number`, `${base}-string`, `${base}-tagged`]);
   return features.some((feature) => ids.has(feature));
 };
 const hasLoop = ({ features }: Claim) => features.includes("while") || features.includes("for");
 const hasCall = (claim: Claim) => usesAny(claim, "call");
 const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
+// Strings and tagged values, which the profile m5 brings.
+const isM5 = (claim: Claim) => hasStrings(claim) || claim.features.includes("scalar.tagged");
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;
 
 export function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"] = "targets"): TargetResult {
@@ -694,8 +699,8 @@ function heapProblem({ claim, replay }: TargetResult): string | null {
     if (!fields || !Object.hasOwn(fields, field)) return "an access of replay names no field of an object of the witness";
     if (operation === "write") written.add(JSON.stringify([object, field]));
   }
-  const unseen = objects.some(({ id, fields }, n) => Object.entries(fields).some(([name, { value }]) =>
-    heap[n]!.fields[name]!.value !== value && !written.has(JSON.stringify([id, name]))));
+  const unseen = objects.some(({ id, fields }, n) => Object.entries(fields).some(([name, value]) =>
+    !isDeepStrictEqual(heap[n]!.fields[name], value) && !written.has(JSON.stringify([id, name]))));
   return unseen ? "a field of replay's final heap changed without a write in the accesses" : null;
 }
 
@@ -843,7 +848,8 @@ function loopsAndCallsProblem({ claim, obligations }: TargetResult, targets: Tar
 // them on which it has an effect.
 function domainsOf({ inputDomain, effects }: Claim): string[] {
   return [
-    ...inputDomain.flatMap((parameter, i) => (parameter.type !== "record" && parameter.literals ? [`domain[${i}]`] : [])),
+    ...inputDomain.flatMap((parameter, i) =>
+      (parameter.type !== "record" && (parameter.literals || parameter.nullable) ? [`domain[${i}]`] : [])),
     ...effects.flatMap(({ root, field }) => {
       const i = inputDomain.findIndex(({ name }) => name === root);
       const parameter = inputDomain[i];
@@ -914,9 +920,12 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (claim === undefined) return null;
   const numbered = (clauses: Clause[], list: string) => clauses.every((clause, i) => clause.id === `${list}[${i}]`);
   if (!numbered(claim.preconditions, "requires") || !numbered(claim.postconditions, "ensures")) return "clause IDs are not in order";
-  const strings = hasStrings(claim) || claim.inputDomain.some((parameter) => parameter.type === "string" ||
-    (parameter.type === "record" && parameter.fields.some(({ type }) => type === "string")));
-  if (strings !== (claim.profile === "m5") || strings !== claim.features.includes("scalar.string")) return "a target with a string, and no other, has profile m5";
+  const domain = claim.inputDomain.flatMap((parameter) => (parameter.type === "record" ? parameter.fields : [parameter]));
+  const strings = domain.some(({ type }) => type === "string");
+  const tagged = claim.inputDomain.some((parameter) => parameter.type !== "record" && parameter.nullable !== undefined);
+  if ((strings && !hasStrings(claim)) || (tagged && !claim.features.includes("scalar.tagged")) || isM5(claim) !== (claim.profile === "m5")) {
+    return "a target with a string or a tagged value, and no other, has profile m5";
+  }
   if (claim.profile !== "m4" && claim.profile !== "m5" && (hasLoopOrCall(claim) || result.trace !== undefined)) {
     return "a target with a loop or a call has profile m4";
   }

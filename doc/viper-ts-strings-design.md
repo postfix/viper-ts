@@ -111,6 +111,8 @@ Rejected: Viper's `Seq[Int]`. With `smt.relevancy=0` it gave no answer on true c
 
 `eq` is the equality of the base: `==` for `bigint`, `boolean`, `string`; `js_num_eq` for `number`, so `NaN !== NaN` and `0 === -0` also inside a tagged value. `!==` is the negation.
 
+The program writes the comparison of two tagged values as `(at == bt ? (at != 0 ? true : eq(av, bv)) : false)`, and `!==` with the results exchanged: Silicon reports a failed part of a conjunction, which is no obligation. A clause in which a `/` or `%` on bigints stands inside such a comparison is refused (`INVALID_CONTRACT`), because its check would stand under the tag, where the program cannot state it.
+
 **Narrowing.** Where a base type is needed, the typed form has a node `narrow`. It is a Viper function with a body and one precondition, one for each base type, for example `function js_narrow_int(t: Int, v: Int): Int requires t == 0 { v }`. Silicon checks the precondition at each use, in bodies and in clauses, also behind `&&`, `||` and `?:`, the same way as a `bigint` division. `temporaries.ts` treats `narrow` as an operation that must be skipped where JavaScript does not read it.
 
 **Records in unions (not built).** If they are added: `p: Cell | null` is a tag and a `Ref`. The permission is `ptag == 0 ==> acc(p.f)`, the alias condition of two roots is `ptag == 0 && qtag == 0 && p == q`, and Viper `null` never stands for JavaScript `null`.

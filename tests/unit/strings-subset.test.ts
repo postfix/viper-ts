@@ -105,9 +105,10 @@ test('a rule outside semantics/rules.json is one of a closed type', () => {
   assert.equal(new Set(rules.map(({ id }) => id)).size, rules.length);
   // Its value comes from a literal, a signature, a modeled field or a call, and each of these asks for the
   // capability of the type.
+  // `null` and `undefined` are literals of no base type, so their IDs name the value.
   for (const { id, representation } of staged) {
-    assert.ok(id.endsWith(`-${representation}`), id);
-    assert.equal(openCapabilities().has(capabilityOf(representation)!), false, id);
+    assert.ok(id.endsWith(`-${representation}`) || id === 'literal-null' || id === 'literal-undefined', id);
+    assert.equal(openCapabilities().has(capabilityOf(representation === 'tagged' ? 'nullish' : representation)!), false, id);
   }
   assert.equal(ruleFor('===', ['string', 'string'])?.rule.id, 'equal-string');
 });

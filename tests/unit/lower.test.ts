@@ -16,6 +16,7 @@ function expression(e: Expression): string {
     case 'literal': return `${e.value}:${e.type}`;
     case 'variable': return `${e.variable.kind[0]}${e.variable.index}_${e.variable.name}`;
     case 'unary': return `(${e.operator} ${expression(e.operand)}):${e.type}`;
+    case 'wrap': return `wrap(${expression(e.operand)}):${e.type}`;
     case 'binary': return `(${e.operator} ${expression(e.left)} ${expression(e.right)}):${e.type}`;
     case 'conditional':
       return `(? ${expression(e.condition)} ${expression(e.whenTrue)} ${expression(e.whenFalse)}):${e.type}`;

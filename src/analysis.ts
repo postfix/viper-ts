@@ -478,7 +478,7 @@ const BROKEN: ReadonlySet<ReplayReason> = new Set(["wrong_engine", "engine_not_s
 // Not by the emitter's own walk, so that a fault there does not hide a missing obligation.
 function domainIds({ parameters, fields, effects }: FunctionIr): string[] {
   return [
-    ...parameters.flatMap(({ literals }, i) => (literals ? [`domain[${i}]`] : [])),
+    ...parameters.flatMap(({ literals, nullable }, i) => (literals || nullable ? [`domain[${i}]`] : [])),
     ...effects.flatMap(({ parameter, field }) =>
       (fields.some(({ name, literals }) => name === field && literals) ? [`domain[${parameter}].${field}`] : [])),
   ];
@@ -492,7 +492,8 @@ function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Need
   switch (e.kind) {
     case "literal":
     case "variable": return [];
-    case "unary": return all(e.operand);
+    case "unary":
+    case "wrap": return all(e.operand);
     case "binary": return all(e.left, e.right);
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
     case "field": return [{ kind: "read_effect", sourceSpan: e.span }];
@@ -542,7 +543,8 @@ function dividing(e: Expression, clauseId?: string): Division[] {
     case "literal":
     case "variable":
     case "field": return [];
-    case "unary": return all(e.operand);
+    case "unary":
+    case "wrap": return all(e.operand);
     case "binary": {
       const inside = all(e.left, e.right);
       if (e.type !== "bigint" || (e.operator !== "/" && e.operator !== "%")) return inside;
@@ -627,7 +629,8 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
     return { ended: rejected(target, "INVALID_CONTRACT", effects.map(({ span, message }) => ({ message, span }))) };
   }
   const parsed = await parse();
-  const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType! }, parsed, check.loops);
+  const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType!,
+    ...(check.returnNullable && { returnNullable: check.returnNullable }) }, parsed, check.loops);
   if (clauseCheck.rejections.length > 0) {
     return { ended: rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
       ({ message, span: clause?.span ?? null }))) };
@@ -667,6 +670,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   const { file, symbol } = contract;
   const signature = {
       parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
+      ...(check.returnNullable && { returnNullable: check.returnNullable }),
       ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
       ...(check.localDomains && { localDomains: check.localDomains }),
     };
@@ -698,7 +702,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
     // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
     // string has m5 (doc/viper-ts-strings-design.md, "Values in files").
-    profile: needs.capabilities.includes("scalar.string") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
+    profile: needs.capabilities.includes("scalar.string") || needs.capabilities.includes("scalar.tagged") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
     // The rules and their capabilities.
     features: [...used, ...needs.capabilities].sort(),
     inputDomain: check.parameters,

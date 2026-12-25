@@ -52,6 +52,7 @@
               "scalar.bigint",
               "scalar.number",
               "scalar.string",
+              "scalar.tagged",
               "heap.record",
               "control.loop",
               "call.closed"
@@ -59,7 +60,8 @@
           },
           "representation": {
             "enum": [
-              "string"
+              "string",
+              "tagged"
             ]
           },
           "signatures": {

@@ -71,7 +71,7 @@ test('a candidate and an input hold only the strings of the domain', LIMIT, asyn
   const [set] = await lower(SOURCE, [{ symbol: 'set', effects: ['w c.mode'] }]) as FunctionIr[];
   const found = [...candidates(set!)];
   const values = new Set(found.flatMap(({ arguments: [, x], objects }) => [String((x as { value: string }).value),
-    ...objects.map(({ fields }) => String(Object.values(fields)[0]!.value))]));
+    ...objects.map(({ fields }) => String((Object.values(fields)[0] as { value: unknown }).value))]));
   assert.deepEqual([...values].sort(), [OFF, ON].sort());
   const parameters = [{ name: 'x', type: 'string' as const, literals: [ON] }];
   const input = (value: string) => ({ arguments: [{ type: 'string' as const, value }], objects: [] });

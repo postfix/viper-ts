@@ -95,6 +95,7 @@ export async function lowerControl(source: string | Record<string, string>, cont
           checks[i] = check;
           const signature = {
       parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
+      ...(check.returnNullable && { returnNullable: check.returnNullable }),
       ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
       ...(check.localDomains && { localDomains: check.localDomains }),
     };

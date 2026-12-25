@@ -3,11 +3,12 @@
 // the state `entry`.
 import type { SourcePosition } from '../evidence/receipt.ts';
 import type { ValueType } from '../frontend/subset.ts';
+import type { Nullable, Nullish, ScalarType } from '../values.ts';
 import type { Callee } from './lower.ts';
 
 export type { ValueType };
 /** Of a variable or an expression. A record is a reference to an object. */
-export type Type = ValueType | 'record';
+export type Type = ScalarType | 'record';
 
 export type UnaryOperator = '!' | '-';
 export type BinaryOperator = '+' | '-' | '*' | '/' | '%' | '<' | '<=' | '>' | '>=' | '===' | '!==' | '&&' | '||';
@@ -31,6 +32,8 @@ export interface Variable {
   fields?: string[];
   /** A parameter of a literal union: the only strings that it has at entry, sorted, in the form of a file. */
   literals?: readonly string[];
+  /** Of a tagged type: what it can be beside its base type. */
+  nullable?: readonly Nullish[];
 }
 
 /** In a clause, `span` is the clause's whole JSON string in contracts.json. */
@@ -40,7 +43,9 @@ interface Node { span: SourcePosition }
 export type State = 'entry' | 'current';
 
 export type Expression = Node & { type: Type } & (
-  | { kind: 'literal'; value: bigint | boolean | number | string }
+  | { kind: 'literal'; value: bigint | boolean | number | string | null | undefined }
+  /** A value of the base type where a tagged value is wanted. */
+  | { kind: 'wrap'; type: Nullable; operand: Expression }
   | { kind: 'variable'; variable: Variable }
   | { kind: 'unary'; operator: UnaryOperator; operand: Expression }
   | { kind: 'binary'; operator: BinaryOperator; left: Expression; right: Expression }
@@ -93,8 +98,9 @@ export interface FunctionIr extends Node {
   parameters: Variable[];
   /** The `local` and `copy` variables, in the order in which they are declared in the program. */
   locals: Variable[];
-  returnType: ValueType;
+  returnType: ScalarType;
   returnLiterals?: readonly string[];
+  returnNullable?: readonly Nullish[];
   requires: Clause[];
   ensures: Clause[];
   /** The modeled fields, in their order. */

@@ -145,7 +145,7 @@ test('a text that is not exactly one expression is refused', LIMIT, async () => 
 });
 
 test('names and calls', LIMIT, async () => {
-  await refusedClauses('ensures', ['y > 0n', 'undefined === undefined', 'f(x) > 0n', 'old(result) === x', 'old(old(x)) === x',
+  await refusedClauses('ensures', ['y > 0n', 'f(x) > 0n', 'old(result) === x', 'old(old(x)) === x',
     'old() === x', 'old(x, x) === x', 'old(...x) === x', 'old<bigint>(x) === x', 'old?.(x) === x', '(old)(x) === x',
     'new old(x) === x', 'old === old', 'abs(x) === x', 'x.toString() === x', 'arguments === x']);
   await refusedClauses('requires', ['result > 0n', 'old(x) > 0n', 'old(p)']);
