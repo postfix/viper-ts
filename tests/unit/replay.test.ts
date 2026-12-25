@@ -1145,6 +1145,11 @@ test("a stopped input runs again with more time, and an endless one takes nothin
   assert.deepEqual(lines, [line(0, 0n), line(5, 1n), line(1, 500n), line(2, 2000n), line(3, 5000n)]);
 });
 
+test("an endless input takes nothing from one behind it that needs two seconds", LIMIT, async () => {
+  const { lines } = await harness(WAITS, [[big(1n)], [big(-1n)], [big(2000n)], [big(3n)]]);
+  assert.deepEqual(lines, [line(0, 1n), line(3, 3n), line(2, 2000n)]);
+});
+
 test("a worker that ends by itself leaves its input without a line, and the next inputs run", LIMIT, async () => {
   const module = `export function f(n) {
     if (n === 1n) process.exit(3);
