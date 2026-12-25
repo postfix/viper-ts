@@ -132,7 +132,7 @@ export interface Replay {
   // The access that no effect allows. clauseId is then null.
   effect?: Access;
   // `files` has every other file of the work folder: in profile m4, and in m3 when modules are imported.
-  executionIdentity?: { image: string; moduleSha256: string; harnessSha256: string; files?: WorkFile[] };
+  executionIdentity?: { image: string; moduleSha256: string; harnessSha256: string; files?: WorkFile[]; addedExport?: string };
 }
 
 // `path` is the source file of an imported module.
@@ -948,6 +948,10 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   const identity = replay?.executionIdentity;
   const wrongFiles = identity && filesProblem(identity.files, claim.profile);
   if (wrongFiles) return wrongFiles;
+  // The receipt has no source, so only reproduce can say whether the target needs the added export.
+  if (identity?.addedExport !== undefined && identity.addedExport !== target.symbol) {
+    return "executionIdentity has an addedExport that is not the name of the target";
+  }
   const access = accessProblem(result, scope) ?? heapProblem(result) ?? traceProblem(result, targets, scope);
   if (access !== null) return access;
 

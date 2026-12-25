@@ -506,6 +506,7 @@
           "properties": {
             "image": { "$ref": "#/definitions/image" },
             "moduleSha256": { "$ref": "#/definitions/sha256" },
+            "addedExport": { "type": "string", "minLength": 1 },
             "harnessSha256": { "$ref": "#/definitions/sha256" },
             "files": {
               "type": "array",

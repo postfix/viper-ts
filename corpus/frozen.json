@@ -442,8 +442,13 @@
   },
   {
    "id": "manifest",
-   "sha256": "5d3c5526ecaa6f1112ef2725cc2496471d25df12a252db26845acc0180f89e16",
-   "reason": "the cases for ++, -- and compound assignments (doc/viper-ts-updates-design.md), with the stronger contracts that their review asked for, and the category floating-point for each real case that uses number rules, and the review records of the 19 cases"
+   "sha256": "622d8d3ac4eebb4a398266808ea2c2daa67150788cdb49a2a589142431fe8108",
+   "reason": "the cases for ++, -- and compound assignments (doc/viper-ts-updates-design.md), with the stronger contracts that their review asked for, and the category floating-point for each real case that uses number rules, and the review records of the 19 cases, and the case false-hidden-abs"
+  },
+  {
+   "id": "false-hidden-abs",
+   "sha256": "51c044c2ab1fcacf322342d67393313334d7d3421f2333549a8577ebf25e310a",
+   "reason": "a false claim about a function that its file does not export, which replay now runs"
   }
  ]
 }

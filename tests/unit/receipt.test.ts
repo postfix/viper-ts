@@ -1653,3 +1653,11 @@ test("a callee with many callers is read for its hash once", () => {
   };
   assert.equal(reads(5), reads(1));
 });
+
+// Design "Replay eligibility": the added export is under the name of the target.
+test("an added export names the target", () => {
+  const added = (name: unknown) => endedAfter(violation(), (t) => (t.replay.executionIdentity = { ...identity, addedExport: name }));
+  accepted(added(violation().target.symbol));
+  refused(added("other"), "another name", /addedExport/);
+  refused(added(true), "not a name", /addedExport/);
+});

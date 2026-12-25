@@ -169,6 +169,39 @@ test("replay runs violations after a loop and through a callee in another file, 
   assert.equal(results.get("proved")!.status, "PROVED");
 });
 
+// Design "Replay eligibility": the module gets one more export, of the function that was proved.
+test("a function that its file does not export is replayed, and only when the file cannot give another one", LIMIT, async (t) => {
+  const hidden = ABS.replace("export ", "");
+  const loop = "function f(n: bigint): bigint { let i = 0n; while (i < n) { i = i + 1n; } return i; }";
+  const requires = ["n >= 0n"];
+  const positive = (source: string) => ({ source, ensures: ["result > 0n"] });
+  const cases: Record<string, Case> = {
+    hidden: positive(`${hidden}\nexport {};`),
+    // A local variable of the same name hides the function only where it stands.
+    shadowed: positive(`${hidden}\nexport function g(): bigint { const f = 1n; return f; }`),
+    exported: positive(ABS),
+    looped: { source: `${loop}\nexport {};`, requires, ensures: ["result === n + 1n"], loop: ["i <= n"] },
+    across: {
+      source: 'import { count } from "./count.js";\nfunction f(n: bigint): bigint { return count(n); }\nexport {};',
+      requires, ensures: ["result === n + 1n"],
+    },
+    script: positive(hidden),
+    assigned: positive(`${hidden}\n(f as any) = 1n;\nexport {};`),
+    evaluated: positive(`${hidden}\nexport function g(): unknown { return eval("f = null"); }`),
+    taken: positive(`${hidden}\nfunction g(x: bigint): bigint { return 1n; }\nexport { g as f };`),
+  };
+  const { results, replayed } = await run(t, cases);
+  const violation = ["VIOLATION", "POSTCONDITION_VIOLATED", "violation_found", ["0"], "ensures[0]"];
+  const refused = ["UNSUPPORTED", "UNSUPPORTED_SYNTAX", undefined, undefined, undefined];
+  assert.deepEqual(Object.fromEntries([...results].filter(([name]) => name !== "count").map(([name, target]) => [name, ended(target)])), {
+    hidden: violation, shadowed: violation, exported: violation, looped: violation, across: violation,
+    script: refused, assigned: refused, evaluated: refused, taken: refused,
+  });
+  const added = (name: string) => results.get(name)!.replay!.executionIdentity!.addedExport;
+  assert.deepEqual(["hidden", "shadowed", "exported", "looped", "across"].map(added), ["f", "f", undefined, "f", "f"]);
+  for (const name of ["script", "assigned", "evaluated", "taken"]) assert.equal(replayed(name), undefined);
+});
+
 test("a false contract whose proof runs out of time is still replayed", LIMIT, async (t) => {
   const { results } = await run(t, { positive: { source: ABS, ensures: ["result > 0n"] } }, { z3Path: silentZ3(t), timeoutMs: 1000 });
   const target = results.get("positive")!;

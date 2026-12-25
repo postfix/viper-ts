@@ -373,7 +373,7 @@ To report `VIOLATION`, Viper-TS compiles the function and runs it in a container
 
 - a container program and the pinned image are set up;
 - the path of the temporary folder (`TMPDIR`) has no comma; with one, `check-env` reports `test_run_failed`;
-- the target is exported;
+- the file exports nothing else under the name of the target. A target that its file does not export is run too: the module then gets the line `export { name };` behind the compiled JavaScript, and the receipt names it in `replay.executionIdentity.addedExport`;
 - its file holds only functions, type declarations, `import type`, named imports and `export { ... }`, also with `from`, and no `import(...)` or `import.meta`;
 - each import that is left in the compiled file has a relative path that names a file of the project, under the path that the source has, and that file meets the same rules, at most 100 files in all. A path that `rewriteRelativeImportExtensions` changes, a file of a package and a file behind a link do not fit;
 - each file is at most 1,048,576 UTF-16 units long.

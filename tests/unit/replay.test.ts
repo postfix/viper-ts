@@ -38,7 +38,6 @@ const FILES: [string, string | null][] = [
   [`${EXPORTED}export {};`, "f"],
   [`export default ${F}`, "default"],
   [`${EXPORTED}// import "./types.ts"\nexport function g() { return 'import x from "y"'; }`, "f"],
-  [F, null],
   [`${EXPORTED}const y = 1n;`, null],
   [`${EXPORTED}let y;`, null],
   [`${EXPORTED}f(1n);`, null],
@@ -56,8 +55,6 @@ const FILES: [string, string | null][] = [
   [`import { type T } from "./types.ts";\n${EXPORTED}`, null],
   [`${EXPORTED}export function g() { return import("./values.ts"); }`, null],
   [`${EXPORTED}export function g() { return import.meta.url; }`, null],
-  [`${F}export type { f };`, null],
-  [`${F}export { type f };`, null],
   [`${F}export type { f as t };\nexport { type f as u, f as h };`, "h"],
   [`${EXPORTED}export function g(a: import("./types.ts").T): typeof import("./values.ts") { throw a; }`, "f"],
   // JavaScript reads a comparison with a regular expression where TypeScript reads type arguments.
@@ -100,6 +97,70 @@ async function targets(files: string[], options: object = {}) {
   }
   return { found, close };
 }
+
+// A target that the file does not export gets a line behind the compiled JavaScript.
+const NOT_EXPORTED = [
+  `${F}export {};`,
+  `${F}export function g() { return 1n; }`,
+  `${F}export type { f };`,
+  `${F}export { type f };`,
+  // A type export is not in the compiled file, so the name is free there.
+  `${F}function g() {}\nexport type { g as f };`,
+];
+
+test("a target that its file does not export is eligible under its own name, with an added export", LIMIT, async (t) => {
+  const taken = [`${F}function g() {}\nexport { g as f };`, `${F}function g() {}\nexport { g as "f" };`];
+  const other = [`${F}const y = 1n;\nexport {};`, `${F}f(1n);\nexport {};`, `${F}export function g() { return import("./values.ts"); }`];
+  // A file with no import and no export runs as a script, where an added export would make it a module.
+  other.push(F);
+  const { found, close } = await targets([...NOT_EXPORTED, ...taken, ...other]);
+  t.after(close);
+  const got = await Promise.all(found.map((target) => eligibility(target)));
+  assert.deepEqual(got.slice(0, NOT_EXPORTED.length), NOT_EXPORTED.map(() => ({ exportName: "f", addedExport: "f" })));
+  assert.deepEqual(got.slice(NOT_EXPORTED.length, NOT_EXPORTED.length + taken.length),
+    taken.map(() => ({ reason: "f is not exported, and the file exports something else under that name" })));
+  for (const one of got.slice(NOT_EXPORTED.length + taken.length)) assert.ok("reason" in one, JSON.stringify(one));
+});
+
+test("the added export is a line of its own behind the unchanged JavaScript of the compiler", LIMIT, async (t) => {
+  const { found, close } = await targets([`${F}export {};`]);
+  t.after(close);
+  const dir = mkdtempSync(join(tmpdir(), "viper-ts-replay-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const code = "function f(x) { return x; }";
+  const endings = [`${code}\n`, code, `${code} // a comment`, `${code}\n//# sourceMappingURL=t0.js.map`, `${code}\r\n`];
+  for (const [i, javascript] of endings.entries()) {
+    const stand = container();
+    await replayTarget({
+      fn, target: { ...found[0]!, javascript }, counterexamples: [], folder: "/work", userInputs: [],
+      model: [{ name: "v0_x", type: "bigint" }], run: stand.run,
+    });
+    const [request] = stand.calls;
+    const module = Buffer.from(request!.module).toString();
+    assert.equal(module, `${javascript}\nexport { f };\n`);
+    assert.equal(request!.export, "f");
+    writeFileSync(join(dir, `m${i}.mjs`), module);
+    const loaded = await import(pathToFileURL(join(dir, `m${i}.mjs`)).href);
+    assert.equal(loaded.f(7n), 7n, module);
+  }
+});
+
+test("the identity names the added export, and only that of a target that needs one", LIMIT, async (t) => {
+  const { found, close } = await targets([`${F}export {};`, `${F}export { f as positive };`, EXPORTED]);
+  t.after(close);
+  for (const [i, added] of ["f", undefined, undefined].entries()) {
+    const stand = container((value) => returned(value + 1n));
+    const got = await replayTarget({
+      fn, target: found[i]!, counterexamples: [], folder: "/work", userInputs: [],
+      model: [{ name: "v0_x", type: "bigint" }], run: stand.run,
+    });
+    assert.equal(got.replay.status, "violation_found");
+    assert.deepEqual(got.replay.executionIdentity, { ...identity, ...(added && { addedExport: added }) });
+    assert.deepEqual(got.record!.executionIdentity, got.replay.executionIdentity);
+    assert.equal(valid(got.record), null);
+    if (!added) assert.deepEqual(Buffer.from(stand.calls[0]!.module).toString(), found[i]!.javascript);
+  }
+});
 
 test("only a file that runs nothing when it loads is eligible", LIMIT, async (t) => {
   const { found, close } = await targets(FILES.map(([source]) => source));
@@ -1122,4 +1183,12 @@ test("lines are taken in any order, and at most one for each input", LIMIT, asyn
   assert.deepEqual(await printed(line(1, 1n), line(0, 0n)), { outcomes: [returned(0n), returned(1n)], failure: null });
   assert.deepEqual(await printed(line(1, 1n), line(1, 5n), line(0, 0n)), { outcomes: [returned(0n), returned(1n)], failure: "invalid_output" });
   assert.deepEqual(await printed(line(2, 2n), line(0, 0n)), { outcomes: [returned(0n), null], failure: "invalid_output" });
+});
+
+test("an added export is only written for a name that is an identifier", LIMIT, async (t) => {
+  const { found, close } = await targets([`${F}export {};`]);
+  t.after(close);
+  const { node, javascript, runsAsScript } = found[0]!;
+  const got = await eligibility({ node, javascript, runsAsScript, symbol: "f }; globalThis.x = 1; export { f" });
+  assert.ok("reason" in got);
 });
