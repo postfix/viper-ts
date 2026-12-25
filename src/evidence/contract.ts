@@ -41,7 +41,8 @@ export function resolvedExpression(e: Expression, assigned: ReadonlySet<number> 
     case "unary": return `(${e.operator} ${of(e.operand)})`;
     case "binary": return `(${e.operator} ${of(e.left)} ${of(e.right)})`;
     case "conditional": return `(if ${of(e.condition)} ${of(e.whenTrue)} ${of(e.whenFalse)})`;
-    case "field": return `${e.state === "entry" ? "entry:" : ""}${e.object.name}.${e.field}:${e.type}`;
+    // The object is named as anywhere else, in brackets: its name alone can stand for two.
+    case "field": return `${e.state === "entry" ? "entry:" : ""}(${named(e.object)}).${e.field}:${e.type}`;
     case "allocate":
     case "call": throw new TypeError(`a clause cannot have a ${e.kind}`);
   }

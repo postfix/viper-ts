@@ -104,7 +104,7 @@ Version 3 has `claim.permissionPolicy` for every target with a claim. It is one 
   "features": [ ], "assumptions": [ ], "callees": [ ] }
 ```
 
-*   `expression` is the normalized clause: fully bracketed, each leaf with its type, the value at entry of a field or of an assigned parameter (`old(...)`) as `entry:`, a local with its index as `i#1`, a number as its 16 hex digits. It is a string, so 200 levels of nesting add no JSON depth. The printer switches over every node of the IR.
+*   `expression` is the normalized clause: fully bracketed, each leaf with its type, the value at entry of a field or of an assigned parameter (`old(...)`) as `entry:`, a local with its index as `i#1`, a field as `(a).value` with its object named in the same way inside the brackets, a number as its 16 hex digits. It is a string, so 200 levels of nesting add no JSON depth. The printer switches over every node of the IR.
 *   `readBundle` checks that texts, IDs, domain, effects, features, assumptions and callees equal those of `claim`, and that the hashes equal those of the saved files.
 
 ## Invocation manifest (R-EVD-01)
@@ -169,7 +169,7 @@ The answer of `reproduce` names what was not compared although `replay` and `res
 3.  A `sources` hash differs from the saved source, from `contracts.json` or from the file in `semantics/` with the same name in this installation, or a span ends outside its file.
 4.  An `obligations[].nodeId` names no node, or a node whose line is not the start of `silverSpan`, or whose origin has another `clauseId` or hash.
 5.  An `inputSha256` in `invocations.json` is not the hash of the saved program, or for the container that of its `export` and the inputs of `replay.json` (not checked when `replay.json` is `cut` or absent).
-6.  A start has another program than its tool; a target has a second proof, precondition program or container start; a start is of no target of the receipt; a proof lacks its program or its log; a compiler or container start stands beside no replay; a container start lacks `replay.json` although its replay is neither `unavailable` nor `failed`; or its arguments, environment, time limit and program are not those that replay makes with the image of the receipt. A target with `TOOL_ERROR` and a run that failed as a whole can lack these files.
+6.  A start has another program than its tool; a target has a second proof, precondition program or container start; a start is of no target of the receipt; a proof lacks its program or its log; a compiler or container start stands beside no replay; a container start lacks `replay.json` although its replay is neither `unavailable` nor `failed`; a target has a `log.txt`, `precondition-log.txt` or `replay.json` without the start of its runner, precondition program or container; or its arguments, environment, time limit and program are not those that replay makes with the image of the receipt. A target with `TOOL_ERROR` and a run that failed as a whole can lack these files.
 
 A forged origin that passes these (another span inside the same file) is found by `reproduce`, which writes the map again and compares bytes. A reader that does not run `reproduce` cannot find it; `doc/support.md` says so.
 

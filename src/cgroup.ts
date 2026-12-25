@@ -30,6 +30,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { sendSignal } from "./signal.ts";
 
 export interface Tree {
   // "cgroup-only": the group is stopped, and what has left it is not searched for.
@@ -238,7 +239,7 @@ function cgroupTree(root: string, memoryLimitBytes: number | undefined, searchab
     if (pid !== undefined) {
       began(pid);
       search.kill();
-      attempt(() => process.kill(-pid, "SIGKILL"));
+      attempt(() => void sendSignal(pid, "SIGKILL", true));
     }
     const own = join(root, `viper-ts-${process.pid}-self`);
     attempt(() => mkdirSync(own));
@@ -502,8 +503,7 @@ function procSearch() {
     if (!ownUser(one.pid) || entry(one.pid)?.start !== one.start || (one.byIdOnly && !marked(one.pid))) return false;
     if (one.bySession && ownSession() === undefined) return false;
     try {
-      process.kill(one.pid, name);
-      return true;
+      return sendSignal(one.pid, name);
     } catch {
       return false; // It has ended.
     }
@@ -591,7 +591,7 @@ function procTree(): Tree {
         // its group until Node has collected it, which it cannot have done yet.
         search.byMark(child.pid!);
         search.kill();
-        attempt(() => process.kill(-child.pid!, "SIGKILL"));
+        attempt(() => void sendSignal(child.pid, "SIGKILL", true));
         throw error;
       }
       return child;

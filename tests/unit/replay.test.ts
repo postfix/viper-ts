@@ -267,6 +267,14 @@ async function replay({ viperNames = ["v0_x"], witness, recorded, userInputs = [
   });
 }
 const valid = loadSchema("replay");
+
+test("replay returns the container start, also of a container that did not run", LIMIT, async () => {
+  const start = { program: "<container program>", arguments: ["run"], environment: {} };
+  const { run } = container();
+  const ran = await replay({ run: async (request) => ({ ...await run(request), start }) });
+  const failed = await replay({ run: async (request) => ({ ...await run(request), start, started: false, engineFailed: true }) });
+  assert.deepEqual([ran.start, failed.start, failed.record], [start, start, undefined]);
+});
 const values = (request: ReplayRequest) => scalars(request).map((input) => BigInt((input[0] as { value: string }).value));
 
 test("the inputs run in order, once each, and only those that satisfy the preconditions", LIMIT, async () => {

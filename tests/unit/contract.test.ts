@@ -19,7 +19,21 @@ export function g(a: C): bigint { a.value = 1n; return 0n; }`, [
     "(>= result:bigint 0:bigint)",
     "(|| (! p:boolean) (!== (- x:bigint) (if p:boolean x:bigint 1:bigint)))",
     "(=== n:number 3ff8000000000000:number)",
-    "(=== a.value:bigint entry:a.value:bigint)",
+    "(=== (a).value:bigint entry:(a).value:bigint)",
+  ]);
+});
+
+test("a resolved clause says strings, their length and each use of a value that can be null or undefined", LIMIT, async () => {
+  const [fn] = await lower(`export function f(s: string, x: bigint | undefined, t: string | null): number { return s.length; }`, [{
+    symbol: "f",
+    requires: ['s === "a\\"b\\ud800"', "s.length === 1", "t !== null", "x === undefined || x > 0n", "x === 1n"],
+  }]);
+  assert.deepEqual(fn!.requires.map(({ expression }) => resolvedExpression(expression)), [
+    "(=== s:string 006100220062d800:string)",
+    "(=== (length s:string) 3ff0000000000000:number)",
+    "(!== t:string? null:string?)",
+    "(|| (=== x:bigint? undefined:bigint?) (> (narrow x:bigint?):bigint 0:bigint))",
+    "(=== x:bigint? (wrap 1:bigint):bigint?)",
   ]);
 });
 
@@ -62,4 +76,25 @@ test("a resolved clause tells the value at entry from the present one, and two l
   const local = (index: number) =>
     ({ kind: "variable" as const, span, type: "bigint" as const, variable: { kind: "local" as const, index, name: "i", type: "bigint" as const } });
   assert.deepEqual([2, 3].map((index) => resolvedExpression(local(index), assigned)), ["i#2:bigint", "i#3:bigint"]);
+});
+
+// A field read names its object as any other read does, so that two clauses of one text stay two.
+test("a resolved field tells which object it reads: at entry or present, parameter or local", LIMIT, async () => {
+  const functions = await lowerControl(`export interface C { value: bigint }
+export function k(a: C, b: C, n: bigint): bigint { while (n > 0n) { a = b; n = n - 1n; } return 0n; }
+export function m(c: C, n: bigint): bigint { if (n > 0n) { const c = { value: 5n }; while (n > 0n) { n = n - 1n; } } return n; }`, [
+    { symbol: "k", effects: ["r a.value", "r b.value"], ensures: ["a.value > 0n", "old(a.value) > 0n"], invariants: [["a.value > 0n"]] },
+    { symbol: "m", effects: ["r c.value"], ensures: ["c.value > 0n"], invariants: [["c.value > 0n"]] },
+  ]);
+  const printed = functions.map((fn) => {
+    const find = (statements: typeof fn.body): Extract<(typeof fn.body)[number], { kind: "loop" }> | undefined => statements
+      .flatMap((one) => (one.kind === "loop" ? [one] : one.kind === "if" ? [find(one.thenBody)] : [])).find((one) => one !== undefined);
+    const assigned = new Set(fn.name === "k" ? [0, 2] : [1]);
+    return [...fn.ensures, ...find(fn.body)!.invariants].map(({ expression }) => resolvedExpression(expression, assigned));
+  });
+  assert.deepEqual(printed[0], [
+    "(> (entry:a).value:bigint 0:bigint)", "(> entry:(entry:a).value:bigint 0:bigint)", "(> (a).value:bigint 0:bigint)",
+  ]);
+  assert.equal(printed[1]![0], "(> (c).value:bigint 0:bigint)");
+  assert.match(printed[1]![1]!, /^\(> \(c#\d+\)\.value:bigint 0:bigint\)$/);
 });

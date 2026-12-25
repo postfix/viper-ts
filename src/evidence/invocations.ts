@@ -53,10 +53,13 @@ const PROOF_FILES: Partial<Record<Tool, [program: string, log: string]>> = {
   runner: ["program.vpr", "log.txt"], precondition: ["precondition.vpr", "precondition-log.txt"],
 };
 
+// The files of a target that only a started program writes.
+const WRITTEN = [["log.txt", "runner"], ["precondition-log.txt", "precondition"], ["replay.json", "container"]] as const;
+
 // Every start must be one that the receipt and the files of the bundle account for: its program is that of the
 // tool, a target has one proof, one precondition program and one container at most, each proof was given the
-// saved program and left its log, and a replay stands behind each start of it. A run that failed as a whole, or a
-// target whose tool failed, can lack a file.
+// saved program and left its log, a replay stands behind each start of it, and each file that a program wrote has
+// the start of that program. A run that failed as a whole, or a target whose tool failed, can lack a file.
 export function invocationProblem(
   { runs }: InvocationFile, { scope, targets }: Pick<Receipt, "scope" | "targets">, hashOf: (path: string) => string | undefined,
 ): string | null {
@@ -87,6 +90,14 @@ export function invocationProblem(
     const [saved, log] = files.map((name) => hashOf(`targets/${target}/${name}`));
     if (settled && (saved === undefined || log === undefined)) return `${what} has not its ${files.join(" and ")}`;
     if (saved !== undefined && inputSha256 !== saved) return `inputSha256 of ${what} is not the hash of ${files[0]}`;
+  }
+  for (const [target, { status }] of targets.entries()) {
+    if (scope !== "targets" || status === "TOOL_ERROR") continue;
+    for (const [name, tool] of WRITTEN) {
+      if (hashOf(`targets/${target}/${name}`) !== undefined && !seen.has(`${tool} ${target}`)) {
+        return `targets/${target} has ${name} and no ${tool} start`;
+      }
+    }
   }
   return null;
 }
