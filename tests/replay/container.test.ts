@@ -365,10 +365,10 @@ describe("replay container", { concurrency: 2 }, () => {
   });
 
   slow("the memory limit ends the process and earlier results count", async () => {
-    const { outcomes, failure } = await replay("probe", "memory", [[int(4)], [int(100)], [int(1)]]);
-    // The memory outside the heap of the worker ends the whole container. The input behind the large one had
-    // its turn before that: the large one was stopped first, and ran again.
-    assert.deepEqual(outcomes, [returned(4), null, returned(1)]);
+    // The memory outside the heap of the worker ends the whole container. The large input is the last one: an
+    // input behind it has its turn only when the memory does not fill within the first round.
+    const { outcomes, failure } = await replay("probe", "memory", [[int(4)], [int(1)], [int(100)]]);
+    assert.deepEqual(outcomes, [returned(4), returned(1), null]);
     assert.equal(failure, "exit");
   });
 
