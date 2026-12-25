@@ -132,3 +132,6 @@ jobs:
         run: npm run test:replay
         env:
           VIPER_TS_CONTAINER_ENGINE: docker
+      # The package of `npm pack`, installed outside the checkout, in a network namespace of its own.
+      - name: Example of doc/support.md from the package, without network (podman, docker)
+        run: .github/offline-example.sh "$RUNNER_TEMP/offline" podman docker
