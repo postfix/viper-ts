@@ -43,8 +43,10 @@ export function abs(x: bigint): bigint {
 The project needs its own `tsconfig.json`, as above, and TypeScript 7.1.2. In the project folder, install it:
 
 ```sh
-npm install --save-dev --save-exact typescript@7.1.2
+npm install --prefix . --save-dev --save-exact typescript@7.1.2
 ```
+
+Keep `--prefix .`: without it, npm installs into a parent folder that has a `package.json` when this folder has none.
 
 `viper-ts` below is the installed package, or `node "$VIPER_TS/dist/cli.js"` from a checkout: see [README.md](../README.md). Then run this in the project folder:
 
