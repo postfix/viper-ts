@@ -343,11 +343,11 @@ async function notCompared(recorded: Bundle, repeated: Bundle, slowEngine: boole
       if (!has && unfinishedIn(recorded.receipt, repeated.receipt).has(target!)) {
         left.add(`the container start of targets/${target}, whose replay finished in neither run`);
       }
-      if (otherEngine(recorded, repeated)) {
+      if (slowEngine) {
+        left.add("the container starts, as the container engine of this computer did not answer in time");
+      } else if (otherEngine(recorded, repeated)) {
         const none = repeated.receipt.toolchain.containerEngine === undefined;
-        const why = slowEngine ? "the container engine of this computer did not answer in time"
-          : `${none ? "this repeat has no" : "this computer has another"} container engine`;
-        left.add(`the container starts, as ${why}`);
+        left.add(`the container starts, as ${none ? "this repeat has no" : "this computer has another"} container engine`);
       }
       const record = read<{ cut?: true }>(recorded.files.get(`targets/${target}/replay.json`));
       if (!record || record.cut) left.add(`the input of the container of targets/${target}, which is not saved whole`);

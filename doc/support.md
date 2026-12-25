@@ -74,10 +74,10 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 | `not_configured` | The host configuration names no container program. | Add `containerPath` and `containerEngine`: see [toolchain.md](toolchain.md#host-configuration). |
 | `program_missing` | The program at `containerPath` cannot be started. | Correct the path, or install Podman or Docker. |
 | `wrong_engine` | The program did not answer as the engine that `containerEngine` names. | Set `containerEngine` to the engine that the program is, or name the right program. |
-| `engine_timeout` | The program did not say its version within 120 seconds, as on a very busy computer. | Run the command again when the computer is less busy. If it stays, run the program with `--version` by hand. `reproduce` then repeats as without an engine, and its `message` says so. |
+| `engine_timeout` | The program did not answer in time, as on a very busy computer: it was asked for its version or for the image, or ran the test run in a container. | Run the command again when the computer is less busy. If it stays, run the program by hand, with `--version` and `run --rm` with the image. `reproduce` then repeats as without an engine, and its `message` says so. |
 | `engine_not_supported` | Reserved. This version does not print it. | |
 | `image_missing` | The engine has no copy of the replay image. | Pull it: see [toolchain.md](toolchain.md#replay-image). |
-| `test_run_failed` | The test run in a container failed or did not end. | Run the container program by hand, for example `podman run --rm` with the image, and repair what it reports. A comma in the path of `TMPDIR` also gives this. |
+| `test_run_failed` | The test run in a container failed. | Run the container program by hand, for example `podman run --rm` with the image, and repair what it reports. A comma in the path of `TMPDIR` also gives this. |
 | `not_confined` | The test run saw from inside that the container does not confine it. `replayDetail` names what it did not expect, when that was the cause. | Remove that setting, for example `env` or `volumes` in `containers.conf`. See "When a failing input can be shown". |
 
 Put `verify` or `reproduce` before its options. Give each option once. Write a value that starts with `-` as `--option=value`. Only `check-env` accepts `--json`. A wrong command line gives `INVALID_ARGUMENTS` and exit code 2.

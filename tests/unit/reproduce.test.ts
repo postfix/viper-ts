@@ -2108,7 +2108,12 @@ test("the bundle of a run whose container engine fails at every command is read 
 });
 
 // A time limit of this computer says nothing about the bundle.
-test("a repeat on a computer whose container engine does not answer in time is undecided", { timeout: HANG_MS }, async (t) => {
+const SLOW_ENGINES = {
+  "does not say its version": "",
+  "does not say whether it has the image": `case "$1" in --version) echo "podman version 5.0.0"; exit;; esac`,
+  "does not end the test run": `case "$1" in --version) echo "podman version 5.0.0"; exit;; image) exit 0;; inspect) exit 1;; rm) exit;; esac`,
+};
+for (const [slow, answers] of Object.entries(SLOW_ENGINES)) test(`a repeat where the container engine ${slow} in time is undecided`, { timeout: HANG_MS }, async (t) => {
   const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
     [contract("abs", ["result >= 0n"])]);
   writeFileSync(at("engine"), ENGINE, { mode: 0o755 });
@@ -2118,12 +2123,12 @@ test("a repeat on a computer whose container engine does not answer in time is u
   await verify({ ...options, runner });
   const { out, lockPath, host, workDir, configPath } = options;
   assert.equal((await readBundle(out)).receipt.targets[0]!.replay?.status, "violation_found");
-  writeFileSync(at("engine"), `#!/bin/sh\n: >'${at("asleep")}'\nexec sleep 600\n`, { mode: 0o755 });
+  writeFileSync(at("engine"), `#!/bin/sh\n${answers}\n: >'${at("asleep")}'\nexec sleep 600\n`, { mode: 0o755 });
   const pause = setImmediate;
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const answer = reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner });
   while (!existsSync(at("asleep"))) await new Promise<void>((done) => pause(done));
-  t.mock.timers.tick(120_000);
+  t.mock.timers.tick(150_000);
   t.mock.timers.reset();
   const output = (await answer).output as { result?: string; differences?: { item: string }[]; message?: string };
   assert.equal(output.result, "undecided", JSON.stringify(output));

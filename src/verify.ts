@@ -275,7 +275,6 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered, work: 
   requireTools(found);
   // Recorded also when nothing is replayed. It does not affect a proof.
   const answer = await checkContainerEngine(config, options.host);
-  if (options.saved && "reason" in answer && answer.reason === "engine_timeout") options.onSlowEngine?.();
   if ("engine" in answer) gathered.toolchain = toolchainUsed({ lock, tools: found, engine: answer.engine, semanticsDigest });
   const launcher = found.find((tool) => tool.name === "confine")!;
   // Before anything starts the compiler.
@@ -289,7 +288,7 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered, work: 
     environment: environment(start.program === undefined ? {} : { VIPER_TS_COMPILER: "<compiler>" }),
   });
   return {
-    lock, tools, container: containerFor(answer, lock.replayImage, options.saved !== undefined), externalRoots: config.externalRoots ?? [],
+    lock, tools, container: containerFor(answer, lock.replayImage, options), externalRoots: config.externalRoots ?? [],
     start: { ...start, started },
   };
 }
@@ -301,18 +300,25 @@ export type Container = () => Promise<
 >;
 
 // Looks at the image and tries it only when the first replay needs it.
-function containerFor(answer: Awaited<ReturnType<typeof checkContainerEngine>>, image: string, repeat: boolean): Container {
+function containerFor(
+  answer: Awaited<ReturnType<typeof checkContainerEngine>>, image: string, { saved, onSlowEngine }: VerifyOptions,
+): Container {
   let probed: Promise<ReplayReason | undefined> | undefined;
   let detail: string | undefined;
+  // In a repeat, an engine that is too slow counts as none: a time limit here says nothing about the bundle.
+  const local = (reason: ReplayReason) => saved !== undefined && reason === "engine_timeout";
+  // Told also where the run replays nothing.
+  if ("reason" in answer && local(answer.reason)) onSlowEngine?.();
   return async () => {
-    // In a repeat, an engine that is too slow counts as none: a time limit here says nothing about the bundle.
-    if ("reason" in answer) return { ...answer, local: repeat && answer.reason === "engine_timeout" };
+    if ("reason" in answer) return { ...answer, local: local(answer.reason) };
     const { engine } = answer;
     // Replay never decides whether proofs can run.
     probed ??= probeReplay(engine, image, undefined, undefined, (what) => (detail = what))
       .catch((): ReplayReason => "test_run_failed");
     const reason = await probed;
-    return reason === undefined ? { run: (request) => replayInContainer(engine, image, request) } : { reason, detail };
+    if (reason === undefined) return { run: (request) => replayInContainer(engine, image, request) };
+    if (local(reason)) onSlowEngine?.();
+    return { reason, detail, local: local(reason) };
   };
 }
 

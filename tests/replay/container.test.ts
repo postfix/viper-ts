@@ -491,10 +491,10 @@ process.exit(spawnSync(${JSON.stringify(engine.path)}, args, { stdio: "inherit" 
     const started = performance.now();
     const reason = await probeReplay(engine, noImage, LIMIT);
     // The inspection always has 120 seconds. Past them it has given no answer.
-    const unanswered = reason === "test_run_failed" && performance.now() - started >= 120_000;
+    const unanswered = reason === "engine_timeout" && performance.now() - started >= 120_000;
     assert.ok(reason === "image_missing" || unanswered, `${reason}`);
     // No container starts within a millisecond.
-    assert.equal(await probeReplay(engine, image, 1, 1), "test_run_failed");
+    assert.equal(await probeReplay(engine, image, 1, 1), "engine_timeout");
   });
 
   slow("a replay does not download a missing image", async () => {
