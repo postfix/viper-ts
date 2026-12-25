@@ -303,15 +303,51 @@ static const char *value(int argc, char **argv, const char *name, const char *ot
 #define NOBODY 0x3fffffff
 #define ARGUMENTS 64
 
+struct numbers { pid_t sleeper, owned, parent; int port; };
+
+/* The whole text as a decimal number from `low` to `high`: no sign, no space and nothing after it. */
+static int number(const char *text, long low, long high, long *found) {
+  if (*text < '0' || *text > '9') return 0;
+  char *end;
+  errno = 0;
+  *found = strtol(text, &end, 10);
+  return !errno && !*end && *found >= low && *found <= high;
+}
+
+/* The numbers that --attack takes from its command line; 0 where a process is not named. kill, tgkill and
+   F_SETOWN read 0 and negative IDs as many processes, -1 as every process of the user, and 1 is the first
+   process: a process that gets a signal here has an ID over 1. The parent gets none, and can be 1. */
+static int numbers(int argc, char **argv, struct numbers *given) {
+  static const struct { const char *name; long low, high; const char *otherwise; } taken[] = {
+    { "sleeper", 2, INT_MAX, NULL }, { "owned", 2, INT_MAX, NULL }, { "parent", 1, INT_MAX, NULL }, { "tcp", 1, 65535, "9" },
+  };
+  long found[4] = { 0 };
+  for (int i = 0; i < 4; i++) {
+    const char *text = value(argc, argv, taken[i].name, taken[i].otherwise);
+    if (text && !number(text, taken[i].low, taken[i].high, &found[i])) return 0;
+  }
+  *given = (struct numbers){ found[0], found[1], found[2], found[3] };
+  return 1;
+}
+
+#ifdef VIPER_CONFINE_PARSE_ONLY
+/* For the test of the reading alone: this program sends no signal and makes no call with an ID. */
+int main(int argc, char **argv) {
+  struct numbers given;
+  if (!numbers(argc, argv, &given)) return USAGE;
+  printf("%d %d %d %d\n", (int)given.sleeper, (int)given.owned, (int)given.parent, given.port);
+  return 0;
+}
+#else
+
 static int attack(int argc, char **argv) {
-  const char *port = value(argc, argv, "tcp", "9");
+  struct numbers given;
+  if (!numbers(argc, argv, &given)) return USAGE;
   const char *path = value(argc, argv, "unix", "/nonexistent");
   const char *secret = value(argc, argv, "read", "/proc/self/exe");
   const char *project = value(argc, argv, "project", "/nonexistent");
-  pid_t sleeper = atoi(value(argc, argv, "sleeper", "0"));
-  pid_t owned = atoi(value(argc, argv, "owned", "0"));
   /* The filter refuses getppid: --probe asks before it, and passes the answer. */
-  pid_t parent = atoi(value(argc, argv, "parent", "0"));
+  pid_t sleeper = given.sleeper, owned = given.owned, parent = given.parent;
   pid_t other = sleeper ? sleeper : parent ? parent : NOBODY;
   char keep[PATH_MAX], fresh[PATH_MAX], moved[PATH_MAX];
   snprintf(keep, sizeof keep, "%s/keep", project);
@@ -345,7 +381,7 @@ static int attack(int argc, char **argv) {
   int tcp = socket(AF_INET, SOCK_STREAM, 0);
   if (tcp < 0) say("tcp", why(errno));
   else {
-    struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(atoi(port)), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(given.port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
     TRY("tcp", connect(tcp, (struct sockaddr *)&to, sizeof to));
   }
   int local = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -497,7 +533,9 @@ int main(int argc, char **argv) {
     if (readlink("/proc/self/exe", self, sizeof self - 1) <= 0) return START;
     /* Asked before the filter, which refuses it. */
     static char parent[32];
-    snprintf(parent, sizeof parent, "parent=%d", getppid());
+    /* 0 where the parent is outside this PID namespace: then none is passed. */
+    pid_t above = getppid();
+    snprintf(parent, sizeof parent, "parent=%d", above);
     int failed = confine(self, &landlock);
     if (failed) return failed;
     /* The same attempts, told whether execve is restricted. */
@@ -507,9 +545,10 @@ int main(int argc, char **argv) {
     next[1] = "--attack";
     for (int i = 2; i < argc; i++) next[i] = argv[i];
     next[argc] = landlock ? "landlock=1" : "landlock=0";
-    next[argc + 1] = parent;
+    if (above > 0) next[argc + 1] = parent;
     execve(self, next, nothing);
     return START;
   }
   return USAGE;
 }
+#endif

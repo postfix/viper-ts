@@ -10,7 +10,7 @@
   "files": ["dist", "schemas", "semantics", "toolchain.lock.json", "NOTICE"],
   "scripts": {
     "build": "tsc -p tsconfig.test.json && tsc -p tsconfig.json && cp src/evidence/*.mjs dist/evidence/",
-    "test:unit": "node --test --test-timeout=60000 tests/unit/*.test.ts",
+    "test:unit": "node --test --test-timeout=600000 tests/unit/*.test.ts",
     "test:backend": "node --test --test-concurrency=2 --test-timeout=900000 tests/backend/*.test.ts",
     "test:replay": "node --test --test-timeout=2800000 tests/replay/*.test.ts",
     "test:corpus": "node --test --test-timeout=3600000 tests/corpus/*.test.ts"

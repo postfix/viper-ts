@@ -18,6 +18,7 @@ import {
 import { probeCompiler } from "../../src/compiler-probe.ts";
 import type { CheckEnvOptions, HostConfig, LockFile } from "../../src/toolchain.ts";
 import { launcher } from "./launcher.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
 // Stand-in tools: small files whose hashes are written here by hand or with the rule of the design.
 function folder(t: TestContext) {
@@ -527,7 +528,7 @@ for (const [cgroup, name] of [["none", "is not ready"], ["group", "is ready"]] a
     const configPath = s.write("traced.json", JSON.stringify({ ...s.config, containerPath: program }));
     const fixture = fileURLToPath(new URL("fixtures/checkenv.ts", import.meta.url));
     const output = JSON.parse(execFileSync(
-      process.execPath, [fixture, cgroup, JSON.stringify(s.options({ configPath }))], { encoding: "utf8", timeout: 60_000 }));
+      process.execPath, [fixture, cgroup, JSON.stringify(s.options({ configPath }))], { encoding: "utf8", timeout: HANG_MS }));
     assert.equal(loadSchema("command-output")(output.report), null, JSON.stringify(output.report));
     if (cgroup === "group") {
       assert.deepEqual([output.exitCode, output.report.ready, output.report.replay, output.probed], [0, true, "available", true]);
@@ -678,7 +679,7 @@ test("loadLockFile and loadHostConfig do not open a named pipe", (t) => {
     for (const load of [loadLockFile, loadHostConfig]) {
       try { load(process.argv[1]); } catch (error) { console.log(error.reasonCode); }
     }`;
-  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script, f.at("pipe")], { timeout: 10_000 });
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script, f.at("pipe")], { timeout: HANG_MS });
   assert.equal(out.toString(), "INVALID_LOCK_FILE\nINVALID_HOST_CONFIG\n");
 });
 
@@ -792,7 +793,7 @@ echo past >&2`,
   writeFileSync(s.at("go"), "");
   const nothing = new Int32Array(new SharedArrayBuffer(4));
   // The limit only keeps a defect from hanging the test.
-  for (const end = Date.now() + 30_000; !/\) Z /.test(readFileSync(stat, "utf8")) && Date.now() < end; ) {
+  for (const end = Date.now() + HANG_MS; !/\) Z /.test(readFileSync(stat, "utf8")) && Date.now() < end; ) {
     Atomics.wait(nothing, 0, 0, 10);
   }
   assert.deepEqual(await result, { reason: "wrong_engine" });

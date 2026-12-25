@@ -202,13 +202,16 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
   }
 }
 
+// Only a hang reaches this: a shorter limit would report, on a loaded computer, tools that a run could use.
+const PROBE_LIMIT_MS = 10 * 60_000;
+
 // For check-env: Java with the runner JAR, and Z3, are started once as a run starts them, and nothing is
 // proved. Without arguments the runner loads, says how it is called and ends with exit code 1.
 // Returns why one of them would not work here, or undefined.
 export async function probeRunner(
   input: Pick<RunnerInput, "javaPath" | "runnerJarPath" | "z3Path" | "workDir"> & { timeoutMs?: number },
 ): Promise<string | undefined> {
-  const { javaPath, runnerJarPath, z3Path, timeoutMs = STOP_AFTER_MS } = input;
+  const { javaPath, runnerJarPath, z3Path, timeoutMs = PROBE_LIMIT_MS } = input;
   const folder = await mkdtemp(join(resolve(input.workDir), "probe-"));
   try {
     const why = async (name: string, program: string, args: string[], good: (ran: RunResult) => boolean) => {

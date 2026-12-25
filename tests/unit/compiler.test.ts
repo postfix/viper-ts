@@ -6,6 +6,7 @@ import { dirname, join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 import { checkProjectCompiler, loaderPath } from "../../src/frontend/compiler.ts";
 import { loadLockFile, LOCK_PATH, typescriptDigest, type Pin } from "../../src/toolchain.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
 function folder(t: TestContext, files: Record<string, string> = {}): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-compiler-")));
@@ -96,7 +97,7 @@ function inChild(root: string, pin: Pin) {
   const check = `import { checkProjectCompiler } from ${JSON.stringify(join(import.meta.dirname, "../../src/frontend/compiler.ts"))};
     await checkProjectCompiler(process.argv[1], ${JSON.stringify(pin)}).then(() => console.log("accepted"), (e) => console.log(e.reasonCode, e.message));`;
   return spawnSync(process.execPath, ["--input-type=module-typescript", "-e", check, root],
-    { encoding: "utf8", timeout: 120_000, killSignal: "SIGKILL" });
+    { encoding: "utf8", timeout: HANG_MS, killSignal: "SIGKILL" });
 }
 
 for (const [place, name] of [["the project", "package.json"], ["TypeScript", `${TS}/package.json`], ["the platform package", `${PLATFORM}/package.json`]] as const) {

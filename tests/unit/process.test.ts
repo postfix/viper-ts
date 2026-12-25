@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { replayInContainer } from "../../src/evidence/container.ts";
 import { run } from "../../src/process.ts";
 import { checkContainerEngine, type HostConfig } from "../../src/toolchain.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
 // Whether a group can be made below the own cgroup, found without the code under test.
 const ownGroup = join("/sys/fs/cgroup", /^0::(.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1] ?? "none");
@@ -44,7 +45,7 @@ afterEach(() => {
 
 // Makes a defect that would hang a child program fail its test. SIGKILL, because
 // the programs that use process.ts handle SIGTERM themselves.
-const guard = { timeout: 60000, killSignal: "SIGKILL" } as const;
+const guard = { timeout: HANG_MS, killSignal: "SIGKILL" } as const;
 
 // Real, as a process names its working folder: TMPDIR can lead through a link.
 const folder = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-process-")));
@@ -124,7 +125,7 @@ function running(pid: number): boolean {
 
 async function until(condition: () => boolean, what: string): Promise<void> {
   // Only a guard against a test that would never end.
-  const deadline = Date.now() + 60000;
+  const deadline = Date.now() + HANG_MS;
   while (!condition()) {
     assert.ok(Date.now() < deadline, `timed out: ${what}`);
     await new Promise((resolve) => realSetTimeout(resolve, 10));
@@ -167,7 +168,7 @@ function blockUntilEnded(pidFile: string): void {
   const pause = new Int32Array(new SharedArrayBuffer(4));
   const ended = () =>
     existsSync(pidFile) && /\) Z /.test(readFileSync(`/proc/${readFileSync(pidFile, "utf8").trim()}/stat`, "utf8"));
-  for (const deadline = Date.now() + 60000; !ended(); Atomics.wait(pause, 0, 0, 5)) assert.ok(Date.now() < deadline);
+  for (const deadline = Date.now() + HANG_MS; !ended(); Atomics.wait(pause, 0, 0, 5)) assert.ok(Date.now() < deadline);
 }
 
 test("run reports a program that ended before the limit was handled as exit", async () => {
@@ -244,6 +245,18 @@ test("run keeps output that arrives shortly after the program has ended", async 
   mock.timers.tick(999);
   await new Promise((resolve) => setImmediate(resolve));
   writeFileSync(`${pidFile}.go`, "");
+  assert.equal((await done).stdout.toString(), "started\nlate\n");
+});
+
+// A blocked main thread runs a timer that is due before it reads what has arrived in the meantime.
+test("run keeps output that arrived while the event loop was blocked past the drain time", async () => {
+  const { done, pids, pidFile } = await tree("late", { contain: "group" });
+  await reaped(pids[0]!);
+  writeFileSync(`${pidFile}.go`, "");
+  // No await: the child writes and ends, and nothing is read until the drain time has passed.
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (const deadline = Date.now() + HANG_MS; running(pids[1]!); Atomics.wait(pause, 0, 0, 5)) assert.ok(Date.now() < deadline);
+  mock.timers.tick(1000);
   assert.equal((await done).stdout.toString(), "started\nlate\n");
 });
 
@@ -501,7 +514,7 @@ const delegated = spawnSync("systemd-run", [...scope, "true"]).status === 0;
 test("a memory limit stops the whole tree and says that it was reached", {
   skip: !delegated && "systemd-run cannot make a cgroup of its own here",
 }, () => {
-  const output = execFileSync("systemd-run", [...scope, process.execPath, fixture("memory.ts")], { ...guard, timeout: 180000, encoding: "utf8" });
+  const output = execFileSync("systemd-run", [...scope, process.execPath, fixture("memory.ts")], { ...guard, timeout: HANG_MS, encoding: "utf8" });
   const common = { ended: "exit", containment: "cgroup" };
   assert.deepEqual(JSON.parse(output), {
     over: { ...common, memory: { enforced: true, reached: true }, signal: "SIGKILL", exitCode: null },
@@ -518,7 +531,7 @@ test("a kill for a limit around Viper-TS is not reported as the program's limit"
   // The last -p of a name holds. Without swap, and without systemd ending the whole scope.
   const low = [...scope.slice(0, -1), "-p", "MemoryMax=384M", "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "--"];
   const output = execFileSync(
-    "systemd-run", [...low, process.execPath, fixture("memory.ts"), "outer"], { ...guard, timeout: 180000, encoding: "utf8" });
+    "systemd-run", [...low, process.execPath, fixture("memory.ts"), "outer"], { ...guard, timeout: HANG_MS, encoding: "utf8" });
   assert.deepEqual(JSON.parse(output), { memory: { enforced: true, reached: false }, signal: "SIGKILL" });
 });
 

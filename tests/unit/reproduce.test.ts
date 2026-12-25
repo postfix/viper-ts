@@ -28,6 +28,7 @@ import { launcher } from "./launcher.ts";
 
 import { report } from "../../src/report.ts";
 import { withStart } from "./helpers/started.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-reproduce-")));
@@ -1853,6 +1854,26 @@ test("an origin of the map that the repeated run does not have is a difference",
   assert.deepEqual(await found(forge), [item(0, "program")]);
 });
 
+// The resolved contract follows from the claim, and the input of a proof from its program. So a bundle whose files
+// agree on another claim or program differs by that item alone.
+test("what follows from another claim or program is not a second difference", async () => {
+  const claimed = (bundle: Bundle) => {
+    target(bundle).claim!.inputDomain[0]!.type = "boolean";
+    const resolved = JSON.parse(bundle.files.get("targets/0/resolved-contract.json")!.toString());
+    resolved.inputDomain[0].type = "boolean";
+    bundle.files.set("targets/0/resolved-contract.json", json(resolved));
+  };
+  assert.deepEqual(await found(claimed), [item(0, "receipt")]);
+  const programmed = (bundle: Bundle) => {
+    const program = Buffer.from("method m()\n");
+    bundle.files.set("targets/0/program.vpr", program);
+    const value = JSON.parse(bundle.files.get("invocations.json")!.toString());
+    value.runs.find((one: { tool: string }) => one.tool === "runner").inputSha256 = h(program.toString());
+    bundle.files.set("invocations.json", json(value));
+  };
+  assert.deepEqual(await found(programmed), [item(0, "program")]);
+});
+
 // R-EVD-01: the redacted report is the only export, and nothing of the sentinel project is in it.
 test("the redacted report of a bundle holds nothing of the project, and is not repeated", { timeout: 600_000 }, async () => {
   const sentinel = "export function zsecretName(zsecretValue: bigint): bigint {\n  return zsecretValue + 987654321n;\n}\n";
@@ -1975,7 +1996,7 @@ test("a signal during the write of a report leaves no half of it", { timeout: 60
     setTimeout(() => {}, 1000);
   `);
   const before = readdirSync(at("out")).sort();
-  const { status, signal, stderr } = spawnSync(process.execPath, [at("child.mjs")], { timeout: 60_000 });
+  const { status, signal, stderr } = spawnSync(process.execPath, [at("child.mjs")], { timeout: HANG_MS });
   assert.ok(status === 130 || signal === "SIGINT", `${status} ${signal} ${stderr}`);
   const left = readdirSync(at("out")).sort().filter((name) => !before.includes(name));
   // Nothing, or the whole report: never a part of it, and no temporary file.
@@ -2025,6 +2046,32 @@ test("a file with more values than a receipt may have is not parsed as a redacte
     writeFileSync(padded, JSON.stringify({ ...value, omitted: [...value.omitted, ...new Array<string>(added).fill("")] }));
     const { output } = await reproduce({ bundle: padded, lockPath, host, configPath, workDir: at("work") });
     assert.equal("reasonCode" in output && output.reasonCode, reasonCode, String(added));
+  }
+});
+
+// Parsing costs the most for many different key names, and no signal stops it. The schema of a report names each
+// key that it may have, so a file with many more names is no report.
+test("a file with many different key names is not parsed as a redacted report", { timeout: 600_000 }, async (t) => {
+  const { at, ...options } = await reported();
+  assert.equal((await report(options)).output.status, "WRITTEN");
+  const value = JSON.parse(readFileSync(options.out, "utf8"));
+  const names = new Set<string>();
+  structureOf(readFileSync(options.out), names);
+  assert.ok(names.size < 100, String(names.size));
+  const { lockPath, host, configPath } = options;
+  const { parse } = JSON;
+  let parsed = false;
+  t.mock.method(JSON, "parse", (...given: Parameters<typeof parse>) => {
+    parsed ||= given[0] === '"unknown0"';
+    return parse(...given);
+  });
+  for (const [count, read] of [[500, true], [1_000, false]] as const) {
+    const many = at(`names-${count}.json`);
+    writeFileSync(many, JSON.stringify({ ...value, ...Object.fromEntries(Array.from({ length: count }, (_, n) => [`unknown${n}`, 0])) }));
+    parsed = false;
+    const { output } = await reproduce({ bundle: many, lockPath, host, configPath, workDir: at("work") });
+    assert.equal("reasonCode" in output && output.reasonCode, "CORRUPT_EVIDENCE");
+    assert.equal(parsed, read, String(count));
   }
 });
 
@@ -2116,6 +2163,14 @@ test("an untouched violation repeats, and an invented or edited start does not p
   for (const [name, change] of Object.entries(refused)) {
     assert.equal(((await again(forged(change))).output as { reasonCode?: string }).reasonCode, "CORRUPT_EVIDENCE", name);
   }
+  // The receipt has the digest of a log, so the runner ran, also where the log is gone with its start.
+  const silent = forged((v) => v.runs.splice(v.runs.indexOf(of(v, "runner")), 1));
+  const listed = JSON.parse(readFileSync(join(silent, "receipt.json"), "utf8"));
+  assert.ok(listed.targets[0].backend.logDigests.length > 0);
+  listed.artifacts = listed.artifacts.filter((entry: { relativePath: string }) => entry.relativePath !== "targets/0/log.txt");
+  rmSync(join(silent, "targets/0/log.txt"));
+  writeFileSync(join(silent, "receipt.json"), JSON.stringify(listed));
+  assert.equal(((await again(silent)).output as { reasonCode?: string }).reasonCode, "CORRUPT_EVIDENCE");
   // Another engine leaves the containers out of the comparison, not out of the bundle.
   const gone = forged(refused["a container start left out beside its replay.json"]!, "docker");
   assert.equal(((await again(gone)).output as { reasonCode?: string }).reasonCode, "CORRUPT_EVIDENCE");
@@ -2125,4 +2180,9 @@ test("an untouched violation repeats, and an invented or edited start does not p
   assert.match(other.message ?? "nothing", /^Not compared: the container starts/);
   const added = (await again(forged((v) => v.runs.push(compiler(0)), "docker"))).output as { result: string };
   assert.equal(added.result, "mismatch");
+  // Without any container engine the answer says that, and not that there is another one.
+  const { containerPath: _, containerEngine: __, ...bare } = JSON.parse(readFileSync(configPath!, "utf8"));
+  writeFileSync(at("bare.json"), JSON.stringify(bare));
+  const without = (await reproduce({ bundle: out, lockPath, host, workDir, configPath: at("bare.json"), openCapabilities: ALL_CAPABILITIES, runner })).output;
+  assert.equal((without as { message?: string }).message, "Not compared: the container starts, as this repeat has no container engine");
 });

@@ -257,6 +257,7 @@ function start(options: RunOptions): Promise<RunResult> {
       stop(job);
     }, options.timeoutMs);
     let drain: NodeJS.Timeout | undefined;
+    let last: NodeJS.Immediate | undefined;
     // Something still held the output open when the drain time was over.
     let heldOpen = false;
     child.on("exit", () => {
@@ -266,9 +267,13 @@ function start(options: RunOptions): Promise<RunResult> {
       job.tree?.ended();
       stop(job);
       drain = setTimeout(() => {
-        heldOpen = true;
-        child.stdout!.destroy();
-        child.stderr!.destroy();
+        // After one more turn of the event loop, which reads what has arrived: a timer that is due runs before
+        // the reading, also where the loop was blocked past it, as on a loaded computer.
+        last = setImmediate(() => {
+          heldOpen = true;
+          child.stdout!.destroy();
+          child.stderr!.destroy();
+        });
       }, DRAIN_MS);
     });
     // A program may exit without reading all of its input.
@@ -277,6 +282,7 @@ function start(options: RunOptions): Promise<RunResult> {
     child.on("close", (exitCode, signal) => {
       clearTimeout(timer);
       clearTimeout(drain);
+      clearImmediate(last);
       const reached = job.tree?.close(heldOpen).memoryLimitReached;
       jobs.delete(job);
       close();

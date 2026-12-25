@@ -25,7 +25,7 @@ const changed = (edit: (value: InvocationFile) => void) => {
   return value;
 };
 type Repeat = Parameters<typeof invocationsDiffer>[2];
-const repeat = (more: Partial<Repeat> = {}): Repeat => ({ replayDiffers: new Set(), limited: new Set(), unfinished: new Set(), otherEngine: false, ...more });
+const repeat = (more: Partial<Repeat> = {}): Repeat => ({ replayDiffers: new Set(), limited: new Set(), programDiffers: new Set(), unfinished: new Set(), otherEngine: false, ...more });
 const differ = (edit: (value: InvocationFile) => void, more?: Partial<Repeat>) => invocationsDiffer(file(), changed(edit), repeat(more));
 
 test("a repeat does not compare the time limit, a container's environment or what its replay changes", () => {
@@ -63,6 +63,15 @@ test("a file that a program wrote is accepted only with its start", () => {
     assert.equal(invocationProblem(without, judged({ replay: { status: "failed" } }), only), `targets/0 has ${name} and no ${tool} start`);
     assert.equal(invocationProblem(without, judged({ status: "TOOL_ERROR" }), only), null, name);
   }
+});
+
+test("a target with a backend needs the start of its runner, also without its log", () => {
+  const without = changed((v) => (v.runs = v.runs.filter((one) => one.tool !== "runner")));
+  assert.equal(invocationProblem(without, judged({ backend: {} }), () => undefined),
+    "the container of target 0 has no replay.json");
+  assert.equal(invocationProblem(without, judged({ backend: {}, replay: { status: "failed" } }), () => undefined),
+    "targets/0 has a backend and no runner start");
+  assert.equal(invocationProblem(without, judged({ backend: {}, status: "TOOL_ERROR", replay: undefined }), () => undefined), null);
 });
 
 test("a start is accepted only with what stands for it", () => {
@@ -163,4 +172,12 @@ test("where replay finished in neither run, only the container is left out", () 
   const unfinished = { unfinished: new Set([0]) };
   assert.equal(differ((v) => v.runs.pop(), unfinished), false);
   assert.equal(differ((v) => v.runs.push({ ...v.runs[0]!, target: 0 }), unfinished), true);
+});
+
+// A bundle whose files agree has the hash of its saved program here, so another program changes both.
+test("the input of a proof whose program differs is not reported a second time", () => {
+  const program = { programDiffers: new Set([0]) };
+  assert.equal(differ((v) => (v.runs[1]!.inputSha256 = "b".repeat(64)), program), false);
+  assert.equal(differ((v) => v.runs[1]!.arguments.push("-Xmx1g"), program), true);
+  assert.equal(differ((v) => v.runs.splice(1, 1), program), true);
 });
