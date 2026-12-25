@@ -131,9 +131,10 @@ function* lookups(path: string, name: keyof HostConfig): Generator<string> {
 }
 
 // The real folder of an approved root. As for a tool, not one that the project decides where it leads.
-function externalRoot(path: string, projectRoot: string): string {
+// Without a project, as for check-env, only what does not depend on one is checked.
+function externalRoot(path: string, projectRoot?: string): string {
   const name = "externalRoots";
-  if ([...lookups(path, name)].some((found) => found === projectRoot || found.startsWith(join(projectRoot, sep)))) {
+  if (projectRoot !== undefined && [...lookups(path, name)].some((found) => found === projectRoot || found.startsWith(join(projectRoot, sep)))) {
     throw new ToolError("INVALID_HOST_CONFIG", `${setting(name)} names a folder inside the project`);
   }
   let real;
@@ -441,6 +442,8 @@ export interface CheckEnvOptions {
   configPath?: string;
   installed?: Installed;
   platform?: string;
+  // Starts the compiler as a run does. Returns why a run could not, or undefined.
+  probeCompiler: (use: { tool: ToolState; consent: boolean }) => Promise<string | undefined>;
 }
 
 export type CheckEnvReport =
@@ -464,6 +467,8 @@ export type CheckEnvReport =
       replayReason?: ReplayReason;
       // The variables, mount points and folders that the test run did not expect, by name.
       replayDetail?: string;
+      // Why verify could not start the compiler here, where the fields above do not say it.
+      compilerFailure?: string;
       tools: Omit<ToolState, "path">[];
     }
   | { ready: false; reasonCode: ToolReasonCode | "PROC_NOT_OWN_PID_NAMESPACE" | "INTERNAL_ERROR" };
@@ -472,8 +477,7 @@ export function checkPlatform(platform = `${process.platform}-${process.arch}`):
   if (platform !== "linux-x64") throw new ToolError("UNSUPPORTED_PLATFORM", `${platform} is not linux-x64`);
 }
 
-async function checkReplay(config: HostConfig, image: string, options: CheckEnvOptions) {
-  const found = await checkContainerEngine(config, options.host);
+async function checkReplay(found: Awaited<ReturnType<typeof checkContainerEngine>>, image: string, options: CheckEnvOptions) {
   if ("reason" in found) return { reason: found.reason };
   const { engine } = found;
   let detail: string | undefined;
@@ -506,10 +510,19 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
     const config = loadHostConfig(options.configPath ?? hostConfigPath(options.host));
     // Where no program could be stopped, verify starts none, so nothing is probed. Exit code 3.
     if (!canStopPrograms()) return { exitCode: 3, report: { ready: false, reasonCode: "PROC_NOT_OWN_PID_NAMESPACE" } };
+    // verify refuses these for every project.
+    for (const root of config.externalRoots ?? []) externalRoot(root);
     const tools = await checkTools(lock, config, options.installed);
-    const { engine, reason, detail } = await checkReplay(config, lock.replayImage, options);
-    const compiler = await compilerConfinement(tools.find((tool) => tool.name === "confine")!, config);
-    const ready = compiler !== "unavailable" && tools.every((tool) => tool.state === "ok" || tool.name === "confine");
+    const found = await checkContainerEngine(config, options.host);
+    const launcher = tools.find((tool) => tool.name === "confine")!;
+    const compiler = await compilerConfinement(launcher, config);
+    const startable = compiler !== "unavailable" && tools.every((tool) => tool.state === "ok" || tool.name === "confine");
+    // As verify does, before anything of replay runs: what the engine leaves behind must not count.
+    const compilerFailure = startable
+      ? await options.probeCompiler({ tool: launcher, consent: config.allowUnconfinedCompiler === true })
+      : undefined;
+    const ready = startable && compilerFailure === undefined;
+    const { engine, reason, detail } = await checkReplay(found, lock.replayImage, options);
     return {
       exitCode: ready ? 0 : 3,
       report: {
@@ -525,6 +538,7 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
         capabilities: openCapabilityIds(),
         ...(reason === undefined ? { replay: "available" } : { replay: "unavailable", replayReason: reason }),
         ...(detail !== undefined && { replayDetail: detail }),
+        ...(compilerFailure !== undefined && { compilerFailure }),
         tools: tools.map(({ path: _, ...tool }) => tool),
       },
     };

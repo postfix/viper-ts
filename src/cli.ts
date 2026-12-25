@@ -42,9 +42,11 @@ function prepare() {
 }
 
 async function checkEnvironment(): Promise<void> {
-  const { host } = prepare();
+  const { folder, host } = prepare();
   const { report, exitCode } = await checkEnv({
     lockPath: LOCK_PATH, host, probeReplay: (engine, image, found) => probeReplay(engine, image, undefined, undefined, found),
+    // Loaded here only, as for verify below.
+    probeCompiler: async (use) => (await import("./compiler-probe.ts")).probeCompiler({ ...use, folder }),
   });
   removeFolder();
   await finish(report, exitCode);

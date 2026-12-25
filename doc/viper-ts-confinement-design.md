@@ -150,7 +150,7 @@ The report is part of receipt version 3 (next/evidence, commit 7d17bab, design c
 
 `invocations.json` of that branch is made from the argument list that each call returns, with placeholders for local paths. A launcher around the compiler appears there by itself.
 
-**`check-env`.** `confinement.mode`, `engine`, `version` and `imageDigest` keep their meaning (replay). `confinement.compiler` becomes `confined`, `unconfined` (consent in use) or `unavailable`. `tools` gets the entry `confine`. `ready` is `false`, exit code 3, when the compiler is `unavailable`.
+**`check-env`.** `confinement.mode`, `engine`, `version` and `imageDigest` keep their meaning (replay). `confinement.compiler` becomes `confined`, `unconfined` (consent in use) or `unavailable`. `tools` gets the entry `confine`. `ready` is `false`, exit code 3, when the compiler is `unavailable`. Where the tools are in order, `check-env` also starts the compiler on a file of its own, by the function that `verify` uses and before anything of replay runs. A compiler that does not start, or is ended, gives `ready: false`, exit code 3, with `verify`'s message in `compilerFailure`. It also gives `INVALID_HOST_CONFIG` for an approved root that `verify` refuses for every project.
 
 ## `reproduce`
 

@@ -38,6 +38,7 @@
           "enum": ["not_configured", "program_missing", "wrong_engine", "engine_not_supported", "image_missing", "test_run_failed", "not_confined"]
         },
         "replayDetail": { "type": "string", "minLength": 1 },
+        "compilerFailure": { "type": "string", "minLength": 1 },
         "tools": {
           "type": "array",
           "minItems": 6,
@@ -61,6 +62,7 @@
           "if": { "type": "object", "properties": { "ready": { "const": true } } },
           "then": {
             "type": "object",
+            "not": { "type": "object", "required": ["compilerFailure"] },
             "properties": {
               "confinement": { "type": "object", "properties": { "compiler": { "enum": ["confined", "unconfined"] } } },
               "tools": {
@@ -77,6 +79,7 @@
           "else": {
             "type": "object",
             "anyOf": [
+              { "type": "object", "required": ["compilerFailure"] },
               { "type": "object", "properties": { "confinement": { "type": "object", "properties": { "compiler": { "const": "unavailable" } } } } },
               {
                 "type": "object",

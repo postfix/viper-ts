@@ -331,6 +331,7 @@ function environment(t: TestContext) {
     host: { XDG_CONFIG_HOME: s.at("xdg") },
     installed: s.installed,
     probeReplay: async () => undefined,
+    probeCompiler: async () => undefined,
     platform: "linux-x64",
     ...more,
   });
@@ -408,6 +409,41 @@ test("checkEnv refuses a program that is not the configured engine, without prob
   assert.equal(exitCode, 0);
   assert.ok("replay" in report);
   assert.deepEqual([report.replay, report.replayReason], ["unavailable", "wrong_engine"]);
+});
+
+test("checkEnv is not ready, with the cause, when the compiler would not start", async (t) => {
+  const s = environment(t);
+  const asked: unknown[] = [];
+  const cause = "TypeScript failed: the compiler process was not started: hidden";
+  const { report, exitCode } = await checkEnv(s.options({ probeCompiler: async (use) => (asked.push(use), cause) }));
+  assert.equal(exitCode, 3);
+  assert.ok("tools" in report);
+  assert.deepEqual([report.ready, report.compilerFailure, report.confinement.compiler], [false, cause, "confined"]);
+  assert.equal(loadSchema("command-output")(report), null);
+  // The launcher as a run finds it, and the consent of the host configuration.
+  assert.equal(asked.length, 1);
+  const { tool, consent } = asked[0] as { tool: { name: string; state: string }; consent: boolean };
+  assert.deepEqual([tool.name, tool.state, consent], ["confine", "ok", false]);
+});
+
+test("checkEnv starts no compiler where verify would start none", async (t) => {
+  const s = environment(t);
+  rmSync(s.config.z3Path);
+  const { report } = await checkEnv(s.options({ probeCompiler: async () => assert.fail("started") }));
+  assert.equal(report.ready, false);
+  assert.ok("tools" in report && report.compilerFailure === undefined);
+});
+
+// verify refuses such a root for every project (R-SEC-02).
+test("checkEnv refuses an approved root that verify would refuse", async (t) => {
+  const s = environment(t);
+  for (const [i, root] of [s.at("no-such-folder"), s.config.z3Path].entries()) {
+    const configPath = s.write(`roots-${i}.json`, JSON.stringify({ ...s.config, externalRoots: [root] }));
+    assert.deepEqual(await checkEnv(s.options({ configPath })),
+      { exitCode: 3, report: { ready: false, reasonCode: "INVALID_HOST_CONFIG" } }, root);
+  }
+  const configPath = s.write("roots-ok.json", JSON.stringify({ ...s.config, externalRoots: [s.at("xdg")] }));
+  assert.equal((await checkEnv(s.options({ configPath }))).exitCode, 0);
 });
 
 test("checkEnv gives only the reason code when it cannot check the tools", async (t) => {
