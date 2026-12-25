@@ -2028,6 +2028,32 @@ test("a file with more values than a receipt may have is not parsed as a redacte
   }
 });
 
+// Parsing costs the most for many different key names, and no signal stops it. The schema of a report names each
+// key that it may have, so a file with many more names is no report.
+test("a file with many different key names is not parsed as a redacted report", { timeout: 600_000 }, async (t) => {
+  const { at, ...options } = await reported();
+  assert.equal((await report(options)).output.status, "WRITTEN");
+  const value = JSON.parse(readFileSync(options.out, "utf8"));
+  const names = new Set<string>();
+  structureOf(readFileSync(options.out), names);
+  assert.ok(names.size < 100, String(names.size));
+  const { lockPath, host, configPath } = options;
+  const { parse } = JSON;
+  let parsed = false;
+  t.mock.method(JSON, "parse", (...given: Parameters<typeof parse>) => {
+    parsed ||= given[0] === '"unknown0"';
+    return parse(...given);
+  });
+  for (const [count, read] of [[500, true], [1_000, false]] as const) {
+    const many = at(`names-${count}.json`);
+    writeFileSync(many, JSON.stringify({ ...value, ...Object.fromEntries(Array.from({ length: count }, (_, n) => [`unknown${n}`, 0])) }));
+    parsed = false;
+    const { output } = await reproduce({ bundle: many, lockPath, host, configPath, workDir: at("work") });
+    assert.equal("reasonCode" in output && output.reasonCode, "CORRUPT_EVIDENCE");
+    assert.equal(parsed, read, String(count));
+  }
+});
+
 // R-EVD-01: each file that a program wrote needs the start of that program.
 test("a precondition start that is left out is noticed", { timeout: 600_000 }, async () => {
   const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function f(x: bigint): bigint {\n  return x;\n}\n" },
