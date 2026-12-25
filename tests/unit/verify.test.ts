@@ -1850,3 +1850,31 @@ test("a bundle of a target that was not proved without its map or resolved contr
     }
   }
 });
+
+test("the resolved contract says that ensures reads an assigned parameter at entry", LIMIT, async (t) => {
+  const source = "export function abs(x: bigint): bigint {\n  x = x + 1n;\n  return x;\n}\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["x >= old(x)", "result === x"] }] });
+  const { bundle } = await run({ ...s.options, runner: standIn() });
+  const { clauses } = JSON.parse(bundle!.files.get("targets/0/resolved-contract.json")!.toString());
+  assert.deepEqual(clauses.map((one: { expression: string }) => one.expression),
+    ["(>= entry:x:bigint entry:x:bigint)", "(=== result:bigint entry:x:bigint)"]);
+});
+
+// Evidence design "Limits": what version 3 adds takes no room of a limit that version 2 had, so nothing is cut
+// earlier. The smallest limit at which version 2 keeps the whole replay record keeps it in version 3 too.
+test("the new parts of the receipt cut no file that version 2 kept whole", LIMIT, async (t) => {
+  const s = setup(t);
+  let runs = 0;
+  const whole = async (maxBundleBytes: number, more: Partial<VerifyOptions> = {}) => {
+    const options = { ...s.options, out: s.at(`out/${runs++}`), runner: timingOut, replay: recorded(200, false), maxBundleBytes, ...more };
+    const { output } = await verify(options);
+    return output.receipt !== null && !replayFile(await readBundle(options.out)).includes('"cut":true');
+  };
+  let [low, high] = [0, 250_000];
+  while (high - low > 1) {
+    const middle = (low + high) >> 1;
+    if (await whole(middle, { receiptVersion: 2 })) high = middle;
+    else low = middle;
+  }
+  assert.ok(await whole(high), `version 3 cuts at ${high} bytes`);
+});

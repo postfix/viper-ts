@@ -61,7 +61,7 @@ export const MAX_RECEIPT_BYTES = 200 * 1024 * 1024;
 // What a bundle holds beside what version 3 adds: no run is refused for the map or the node IDs (evidence design
 // "Limits"). The new files and the comments have their own room on top of it, and receipt.json too.
 export const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
-const MAX_ADDED_RECEIPT_BYTES = 15 * 1024 * 1024;
+export const MAX_ADDED_RECEIPT_BYTES = 15 * 1024 * 1024;
 const MAX_ALL_BYTES = 1792 * 1024 * 1024;
 const MAX_PROGRAM_FILE_BYTES = 3 * MAX_FILE_BYTES;
 const MAX_MAP_BYTES = 3 * MAX_FILE_BYTES;

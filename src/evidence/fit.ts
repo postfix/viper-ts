@@ -2,9 +2,9 @@
 // would be over a limit: of their bytes, or of the values of the JSON files. Without this, such a run would have no bundle at all.
 import { sha256 } from "../hash.ts";
 import { structureOf } from "../json.ts";
-import { contentBytes, isAdded } from "./bundle.ts";
+import { contentBytes, isAdded, MAX_ADDED_RECEIPT_BYTES } from "./bundle.ts";
 import { shortened } from "../terminal.ts";
-import { leftOutNote, type TargetResult } from "./receipt.ts";
+import { ADDED_KINDS, leftOutNote, obligationsFile, type Obligation, type TargetResult } from "./receipt.ts";
 
 // What stays of a log or of the result of a proof that failed.
 const KEPT = 64 * 1024;
@@ -132,12 +132,19 @@ function fitNames(files: Map<string, Uint8Array>, targets: TargetResult[], most:
   }
 }
 
+/** The obligations as version 2 has them. */
+export const olderObligations = (obligations: Obligation[]): Obligation[] =>
+  obligations.filter(({ kind }) => !ADDED_KINDS.has(kind)).map(({ nodeId: _, ...obligation }) => obligation);
+
 // Makes files smaller until all of them have at most `limit` bytes and values, the largest first, and changes the
 // targets to match. When `fileMarks` is given, one with more values is made smaller first. When `keys` is given, the
 // different key names of each JSON file also add up to at most so many. What cannot be
 // made smaller stays: writeBundle then refuses the bundle.
+// What version 3 adds to obligations.json, and `added` bytes of it in the receipt, have room of their own
+// (evidence design "Limits"): counted against the limit of version 2, they would have files cut earlier.
 export function fitBundle(
-  files: Map<string, Uint8Array>, targets: TargetResult[], limit: { bytes: number; marks: number; fileMarks?: number; keys?: number },
+  files: Map<string, Uint8Array>, targets: TargetResult[],
+  limit: { bytes: number; added?: number; marks: number; fileMarks?: number; keys?: number },
 ): void {
   const fileMarks = limit.fileMarks ?? Infinity;
   for (const step of STEPS) {
@@ -158,14 +165,17 @@ export function fitBundle(
     total.bytes += contentBytes(path, bytes);
     total.marks += marksOf(path, bytes);
   }
-  const fits = () => total.bytes <= limit.bytes && total.marks <= limit.marks;
+  const grown = targets.reduce((sum, { obligations }, index) => (!files.has(`targets/${index}/obligations.json`) ? sum
+    : sum + obligationsFile(obligations).length - obligationsFile(olderObligations(obligations)).length), limit.added ?? 0);
+  const bytesLimit = limit.bytes + Math.min(grown, MAX_ADDED_RECEIPT_BYTES);
+  const fits = () => total.bytes <= bytesLimit && total.marks <= limit.marks;
   for (const step of STEPS) {
     if (fits()) return;
     const found = targets.flatMap((_, index) => step.flatMap(([name, smaller]) => {
       const path = `targets/${index}/${name}`;
       const bytes = files.get(path);
       // A log has no values, so a smaller one helps only the bytes.
-      return bytes && (total.bytes > limit.bytes || name.endsWith(".json")) ? [{ index, path, bytes, smaller }] : [];
+      return bytes && (total.bytes > bytesLimit || name.endsWith(".json")) ? [{ index, path, bytes, smaller }] : [];
     })).sort((a, b) => b.bytes.length - a.bytes.length);
     for (const { index, path, bytes, smaller } of found) {
       if (fits()) return;

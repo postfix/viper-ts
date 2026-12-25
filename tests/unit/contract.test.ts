@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { contractProblem, resolvedExpression, type ResolvedContract } from "../../src/evidence/contract.ts";
 import type { Claim } from "../../src/evidence/receipt.ts";
+import { lowerControl } from "./fixtures/controlled.ts";
 import { lower } from "./fixtures/lowered.ts";
 
 const LIMIT = { timeout: 600_000 };
@@ -45,4 +46,20 @@ test("a resolved contract that says something else than the claim is refused, fi
   for (const wrong of [{ file: "src/abs.ts" }, { startByte: 3 }, { endByte: 11 }]) {
     assert.equal(of({ clauses: [{ ...clause("requires[0]"), span: { ...span, ...wrong } }] }), "a span is not a part of contracts.json");
   }
+});
+
+// A parameter that the body assigns has two values, and two loops can each have a local of one name.
+test("a resolved clause tells the value at entry from the present one, and two locals of a name apart", LIMIT, async () => {
+  const [fn] = await lowerControl("export function h(n: bigint, m: bigint): bigint { while (n < m) { n = n + 1n; } return n; }",
+    [{ symbol: "h", ensures: ["result >= n"], invariants: [["n >= old(n)", "m === old(m)"]] }]);
+  const assigned = new Set([0]);
+  const loop = fn!.body.find((statement) => statement.kind === "loop")!;
+  const printed = [...loop.invariants, ...fn!.ensures].map(({ expression }) => resolvedExpression(expression, assigned));
+  // In ensures a parameter is its value at entry.
+  assert.deepEqual(printed,
+    ["(>= n:bigint entry:n:bigint)", "(=== m:bigint m:bigint)", "(>= result:bigint entry:n:bigint)"]);
+  const span = fn!.ensures[0]!.span;
+  const local = (index: number) =>
+    ({ kind: "variable" as const, span, type: "bigint" as const, variable: { kind: "local" as const, index, name: "i", type: "bigint" as const } });
+  assert.deepEqual([2, 3].map((index) => resolvedExpression(local(index), assigned)), ["i#2:bigint", "i#3:bigint"]);
 });

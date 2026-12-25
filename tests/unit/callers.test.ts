@@ -347,3 +347,14 @@ test("a callee or a replayed target that ran out of time in one run is undecided
   assert.equal(resultOf((await replayed.repeat()).output), "undecided");
   assert.equal(resultOf((await (await single()).repeat(standIn(times("f")))).output), "undecided");
 });
+
+// R-SEM-05: an obligation that no node of the program states must not reach a receipt.
+test("an obligation on a line without a node ends the target with INTERNAL_ERROR", LIMIT, async (t) => {
+  t.after(() => delete fault.program);
+  const run = setup({ f: "return x;" });
+  fault.program = (program) => ({ ...program, obligations: program.obligations.map((one) =>
+    ({ ...one, silverSpan: { ...one.silverSpan, startLine: 100_000, endLine: 100_000 } })) });
+  const { targets, bundle } = await run();
+  assert.deepEqual([targets[0]!.status, targets[0]!.reasonCode], ["TOOL_ERROR", "INTERNAL_ERROR"]);
+  assert.match(JSON.stringify(bundle.receipt.diagnostics), /on a line without a node/);
+});
