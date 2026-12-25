@@ -649,6 +649,231 @@
    "id": "manifest",
    "sha256": "0cd3e17a78c665cdd145d554aaff6f78f3be2db01727e0bdeeccb64ce85a8458",
    "reason": "review record of open-solver-gives-up (independent review)"
+  },
+  {
+   "id": "manifest",
+   "sha256": "00af31bd469eb584747d890bcd46ee5e657c0b8fe24c1e3f883873df89578634",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-flow",
+   "sha256": "67ced784ce19dd3ff132555805c70aa8b006472cde1ed2d6e1bf94494270a530",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-flow",
+   "sha256": "e0fa8f8cb1b32abcc609ceb51e0ebb0c9b646ddc2efbe0d1745be18958cc7f24",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-call",
+   "sha256": "9175d4758c4ce90fd60f406a3fee5225e9f11e80085037baaf34160bccce4bfc",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-call",
+   "sha256": "215224ac3caa41cf04b3de3d031eda80a50f89aec715c7b46bcebdd58c1ba522",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-concat",
+   "sha256": "0ddbc16483eb58fb12555ce73ff5ccf39f45c358d8c16b3341ed61029f340822",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-concat",
+   "sha256": "36aa6ea7671d8c54d9691cf291aa5d791a44f8496eb69a5bc1e6b3edf1e57709",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-length",
+   "sha256": "081e4f6641489be9222d24dd8db5b99b7f5b73d01241f4966b747656e2c55846",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-length",
+   "sha256": "b1da331bef9a477442925aa371d9ebca294162b57f4b21fee88ce10d922c9ebb",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-tagged-flow",
+   "sha256": "1a7547474b9a5dd87c86256b4f17c72428f9c42aba1bc9518ab50fb67e70d853",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-tagged-flow",
+   "sha256": "8c4f639d5001cc646b0bacc7b5d24dd044aeb1f1bc62c92dd01d63cdf19eb6ef",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-tagged-field",
+   "sha256": "8959bb88e7bdc922d6f1cf159eb8e0929fc8e97fd206006d567029516cbc5b2c",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-tagged-field",
+   "sha256": "980f3dda59e7d65fd26d7da180edf4bc06dbd9b7ccdb0f0e18be371eeb47c1aa",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-emoji",
+   "sha256": "e1305eb0c292cea2d54456344fc6df8ee72e5827485d95d96f2471627317e7bb",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-literal-union",
+   "sha256": "09855026f0d774d973b048c3d484e87717fbd006b8de39e02907e44b2857fbaf",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-literal-union",
+   "sha256": "dd9923a3d0d988b556a78ff32ef45906f38dcaafb415a245569288a54cd1442a",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-precomposed",
+   "sha256": "68c2fa04cb68d6c6d294077138c44942a4f2391265510bce65c9c6a970df2936",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-surrogates",
+   "sha256": "090184e66af2c5b3a51a08c4b00f906993e98f29acb8db32bd0d0c75ef292fcc",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-lone-surrogate",
+   "sha256": "4f8553da543b665bbec122730fb9bb0e8052943f5d124f1c708bc8e1d903ffb2",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-tagged-undefined",
+   "sha256": "21bfa534ea54b2a5710244992d68aadb1902f47d6d4053c4117c1f139971a95d",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-tagged-null-undefined",
+   "sha256": "a971af58ce58b250e7fefeaef150e97ad02eab5f593d96ebcb0029d1ea3d951c",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-tagged-nan",
+   "sha256": "4d75058458cf56c1d32345fc25b80ab3f43aab662b8b10fc5b44ee516d54789f",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "open-tagged-narrowing",
+   "sha256": "85d5ddacd386f0aac19986a563972f72ef92028a72868832034dbe94941206bb",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-string-order",
+   "sha256": "3d7f45019631fe9169efd13913ba2e218efae47a4b3778771816ce13ee0e6a60",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-string-loose-equality",
+   "sha256": "a095a3741f1359ea52114f60dbe47b4f928d6668eadda0804c8cd94721c69b1b",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-string-index",
+   "sha256": "5a66cc89572afab3416b9578b8f32ad674cde4d87ec30efb4eed1c5515537430",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-string-template",
+   "sha256": "d5f728a8a6f812feacc001ee2bb79092bc7c4d42071fea070da7aba7ba12a100",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-string-method",
+   "sha256": "107c65c2fdeb32d36fce8582243f931e5f79bdf10a7ea06eefd67607ca395fed",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-string-condition",
+   "sha256": "4d3823f2dd90c7b37b65d352aa85be974607390609b203be1203d87be08b4358",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-string-plus-number",
+   "sha256": "3d75f6d6d21db4d9a5fb076d8efcf3934a197b7623b7c82038bd642549cfa37c",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "open-string-concat-undefined",
+   "sha256": "e7f8a6c3840702c83c74752f68f850a133b388d32b54ecc260f9773137e7b157",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-concat-required",
+   "sha256": "64f5d74240696b8e7b4aba446fe3c61edd78d3f1745381031ae507e2e60e6fa7",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-length-astral",
+   "sha256": "99dd16772e5c315fa48be163239a0bfeaca28fd8b4192a4ebf6823e81a48662a",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-tagged-narrow",
+   "sha256": "2a571a0d96c3d5c48a47f0a8bc256d792ae0866eb15b318894e9f9736dc7f5ac",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-tagged-undefined-not-null",
+   "sha256": "0ae1d2caca1a60249925547c78ee95e8555baf3ad4b94ac8093d3e9b22e0c47f",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-nullable-union-loop",
+   "sha256": "c60e96725ea2fb8991bb57ae0e23e7259e7ebd1c3cdac4585448a58fb3c86634",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-union-argument",
+   "sha256": "26f0e56d763be8883d938ae5fbde88ba743c04f5b7b3876bb9bd274626d285cc",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-length-values",
+   "sha256": "f6e850f6b32acdeb26aed242f956c32b214ccfd73a79a1aa2c9f12232b9b6c9a",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-tagged-null-and-undefined",
+   "sha256": "c3f4efe396ae096912577d43b47eb37075314def3a44a4eeee2929d1691b8011",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-tagged-boolean-null",
+   "sha256": "00e8c431349c81a387282011fbd41a8b6967e5e75b2c0b71ccf6d26ba615dfb4",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-union-nullable",
+   "sha256": "cd2e2448daa3383612196c8bec3c0fe0d1da805e46a7f7edcca26d12a72048b5",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-tagged-coalescing",
+   "sha256": "b2c8a3f0a9d69ef50fc06b8aaf32be40dc57fee78edf333da4e1b9549ecc8e53",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-union-two-types",
+   "sha256": "81e5c5f62d3e2728e4753f1296ac1a24c6c718c477ee91852061e6fb02723f77",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-union-record",
+   "sha256": "c6133900487fd13b65d10f2caff9e8da52064ab0b66edfb613a41600bc498b5d",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "open-string-loop",
+   "sha256": "86104af34f16d0a62fc5ec9bd27902a45706bfa5548d57ce894e8b2adbc5511c",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
   }
  ]
 }
