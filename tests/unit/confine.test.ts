@@ -369,3 +369,12 @@ test("the compiler probe of check-env gives the refusal that a run would give", 
   t.after(() => { fs.readFileSync = read; syncBuiltinESMExports(); });
   assert.match((await probe())!, /^TypeScript failed: the compiler process was not started: .*proc file system.*/);
 });
+
+// The probe compiles one line: it has the time of the other tools of check-env, not that of an analysis.
+test("the compiler probe of check-env ends a compiler that does not answer", LIMIT, async (t) => {
+  const dir = folder(t);
+  const compiler = join(dir, "compiler");
+  writeFileSync(compiler, "#!/bin/sh\nexec sleep 100\n", { mode: 0o755 });
+  const answer = await probeCompiler({ tool: { name: "confine", state: "missing" }, consent: true, folder: folder(t), compiler });
+  assert.equal(answer, "TypeScript failed: the analysis time limit was reached");
+});

@@ -81,7 +81,9 @@ async function unobserved(program: string): Promise<string | undefined> {
 }
 
 // The launcher as a run finds it: its mechanism, or why the compiler cannot be confined with it.
-export async function probeConfinement(tool: ToolState): Promise<{ mechanism: string } | { reason: string }> {
+export type Probed = { mechanism: string } | { reason: string };
+
+export async function probeConfinement(tool: ToolState): Promise<Probed> {
   if (tool.state === "mismatch") throw new ToolError("TOOL_HASH_MISMATCH", `Tool ${tool.name}: ${tool.state}`);
   if (tool.state === "missing") return { reason: "confinePath is not set in the host configuration, or there is no such tool" };
   const reason = await unobserved(tool.path!);
@@ -94,11 +96,12 @@ export async function probeConfinement(tool: ToolState): Promise<{ mechanism: st
 const UNCONFINED = '#!/bin/sh\nexec "$VIPER_TS_COMPILER" "$@" 2>/dev/null\n';
 
 // The one decision of a run, before the compiler starts for the first time. `consent` is
-// allowUnconfinedCompiler of the host configuration. `folder` is a temporary folder of the run.
+// allowUnconfinedCompiler of the host configuration. `folder` is a temporary folder of the run. `probed` is
+// for a caller that has asked the launcher already.
 export async function decideConfinement(
-  { tool, consent, folder }: { tool: ToolState; consent: boolean; folder: string },
+  { tool, consent, folder, probed: known }: { tool: ToolState; consent: boolean; folder: string; probed?: Probed },
 ): Promise<Confinement> {
-  const probed = await probeConfinement(tool);
+  const probed = known ?? await probeConfinement(tool);
   if ("mechanism" in probed) return { start: { program: tool.path! }, mode: "confined", mechanism: probed.mechanism };
   if (!consent) {
     throw new ToolError("CONFINEMENT_FAILED", `The TypeScript compiler cannot be confined: ${probed.reason}. ` +

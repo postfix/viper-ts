@@ -12,9 +12,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { test, type TestContext } from "node:test";
 import { loadSchema } from "../../src/json.ts";
 import {
-  checkContainerEngine, checkEnv, checkPlatform, checkTools, containerEnvironment, hostConfigPath, installedPrograms,
+  checkContainerEngine, checkEnv as check, checkPlatform, checkTools, containerEnvironment, hostConfigPath, installedPrograms,
   loadHostConfig, loadLockFile, LOCK_PATH, requireTools, toolchainUsed, typescriptDigest,
 } from "../../src/toolchain.ts";
+import { probeCompiler } from "../../src/compiler-probe.ts";
 import type { CheckEnvOptions, HostConfig, LockFile } from "../../src/toolchain.ts";
 import { launcher } from "./launcher.ts";
 
@@ -323,6 +324,13 @@ test("containerEnvironment passes DOCKER_HOST to Docker only", async (t) => {
   });
 });
 
+// Every answer of check-env in these tests has the form that its schema gives.
+async function checkEnv(options: CheckEnvOptions) {
+  const result = await check(options);
+  assert.equal(loadSchema("command-output")(result.report), null, JSON.stringify(result.report));
+  return result;
+}
+
 function environment(t: TestContext) {
   const s = installation(t);
   const config = { ...s.config, ...engine(s, "podman version 5.4.2") };
@@ -456,6 +464,27 @@ test("checkEnv starts no proof tool where a hash is not right", async (t) => {
   assert.ok("tools" in report && report.toolFailure === undefined);
 });
 
+// The launcher is asked once, so that the compiler probe cannot answer otherwise than the report.
+test("checkEnv decides the confinement once and starts the compiler by that decision", async (t) => {
+  const s = environment(t);
+  const [good] = execFileSync(s.config.confinePath!, ["--probe"], { encoding: "utf8", env: {} }).trim().split("\n");
+  // Gives a good report to its first probe only, and then starts the compiler.
+  const asked = s.at("asked");
+  const script = `#!/bin/sh
+case "$1" in --probe) echo >>'${asked}'; [ "$(wc -l <'${asked}')" -eq 1 ] && echo '${good}' || echo '{}'; exit 0;; esac
+exec "$VIPER_TS_COMPILER" "$@"
+`;
+  s.lock.tools.confine = { ...s.lock.tools.confine!, sha256: h(script) };
+  const configPath = s.write("once.json", JSON.stringify({ ...s.config, confinePath: s.write("launcher", script, 0o755) }));
+  mkdirSync(s.at("probe"));
+  const { report, exitCode } = await checkEnv(s.options({
+    configPath, probeCompiler: (use) => probeCompiler({ ...use, folder: s.at("probe") }),
+  }));
+  assert.ok("tools" in report);
+  assert.deepEqual([exitCode, report.ready, report.confinement.compiler, report.compilerFailure], [0, true, "confined", undefined]);
+  assert.equal(readFileSync(asked, "utf8"), "\n");
+});
+
 // verify refuses such a root for every project (R-SEC-02).
 test("checkEnv refuses an approved root that verify would refuse", async (t) => {
   const s = environment(t);
@@ -499,6 +528,7 @@ for (const [cgroup, name] of [["none", "is not ready"], ["group", "is ready"]] a
     const fixture = fileURLToPath(new URL("fixtures/checkenv.ts", import.meta.url));
     const output = JSON.parse(execFileSync(
       process.execPath, [fixture, cgroup, JSON.stringify(s.options({ configPath }))], { encoding: "utf8", timeout: 60_000 }));
+    assert.equal(loadSchema("command-output")(output.report), null, JSON.stringify(output.report));
     if (cgroup === "group") {
       assert.deepEqual([output.exitCode, output.report.ready, output.report.replay, output.probed], [0, true, "available", true]);
       return;

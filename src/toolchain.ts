@@ -9,7 +9,7 @@ import { JsonInputError, loadSchema, parseJson } from "./json.ts";
 import { canStopPrograms } from "./cgroup.ts";
 import { run, type HostEnvironment } from "./process.ts";
 import { portableMessage } from "./terminal.ts";
-import { probeConfinement } from "./confine.ts";
+import { probeConfinement, type Probed } from "./confine.ts";
 
 export type ToolReasonCode =
   | "UNSUPPORTED_PLATFORM"
@@ -442,8 +442,8 @@ export interface CheckEnvOptions {
   configPath?: string;
   installed?: Installed;
   platform?: string;
-  // Starts the compiler as a run does. Returns why a run could not, or undefined.
-  probeCompiler: (use: { tool: ToolState; consent: boolean }) => Promise<string | undefined>;
+  // Starts the compiler as a run does, by what the launcher answered. Returns why a run could not, or undefined.
+  probeCompiler: (use: { tool: ToolState; consent: boolean; probed: Probed }) => Promise<string | undefined>;
   // Starts Java with the runner JAR, and Z3. Returns why one does not start, or undefined.
   probeTools: (paths: { javaPath: string; runnerJarPath: string; z3Path: string }) => Promise<string | undefined>;
 }
@@ -494,11 +494,13 @@ async function checkReplay(found: Awaited<ReturnType<typeof checkContainerEngine
   }
 }
 
-// What a run on this computer would do with the compiler.
-async function compilerConfinement(tool: ToolState, config: HostConfig): Promise<"confined" | "unconfined" | "unavailable"> {
-  if (tool.state === "mismatch") return "unavailable";
-  if ("mechanism" in await probeConfinement(tool)) return "confined";
-  return config.allowUnconfinedCompiler ? "unconfined" : "unavailable";
+// What a run on this computer would do with the compiler, and what the launcher answered, where it was asked.
+async function compilerConfinement(tool: ToolState, config: HostConfig) {
+  if (tool.state === "mismatch") return { compiler: "unavailable" as const };
+  const probed = await probeConfinement(tool);
+  const compiler = "mechanism" in probed ? "confined" as const
+    : config.allowUnconfinedCompiler ? "unconfined" as const : "unavailable" as const;
+  return { compiler, probed };
 }
 
 // Read here and not through capabilities.ts, which needs a package of the analysis.
@@ -519,11 +521,11 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
     const tools = await checkTools(lock, config, options.installed);
     const found = await checkContainerEngine(config, options.host);
     const launcher = tools.find((tool) => tool.name === "confine")!;
-    const compiler = await compilerConfinement(launcher, config);
+    const { compiler, probed } = await compilerConfinement(launcher, config);
     const startable = compiler !== "unavailable" && tools.every((tool) => tool.state === "ok" || tool.name === "confine");
     // As verify does, before anything of replay runs: what the engine leaves behind must not count.
     const compilerFailure = startable
-      ? await options.probeCompiler({ tool: launcher, consent: config.allowUnconfinedCompiler === true })
+      ? await options.probeCompiler({ tool: launcher, consent: config.allowUnconfinedCompiler === true, probed: probed! })
       : undefined;
     const path = (name: ToolName) => tools.find((tool) => tool.name === name)!.path!;
     const toolFailure = tools.every((tool) => tool.state === "ok" || tool.name === "confine")
