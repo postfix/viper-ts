@@ -181,7 +181,25 @@ Hex keeps every code unit: no escape, no UTF-8 encoding, no normalization, no ch
 - `.length` is the binary64 value of the integer length. Inputs require `js_str_len(s) <= 2^53 - 1`. The conversion is a new function of `number.vpr`, `js_num_u(b: JSBits64): JSNumber interpretation "(_ to_fp_unsigned 11 53) RNE"`, used as `js_num_u(js_bits64(js_str_len(s)))`. Needs `scalar.number`.
 - `a + b` on two strings is `js_str_cat(a, b)`. JavaScript throws `RangeError` over its engine's maximum length; that is a resource failure (§1.1) and is recorded as an assumption.
 
-**Open before step 7.** The conversion of a length that is not fixed is hard for Z3. Three true claims were not proved: a non-empty string has `.length > 0`; `.length === 0` means the string is empty; `(s + "a").length > s.length` for `.length <= 1000` (the last is proved for 1). Whether the solver stops at the sequence theory or at the conversion is not yet measured.
+**What stops the solver.** One claim in each probe, Silicon with the options of a run:
+
+| Probe | Result |
+|---|---|
+| Sequence theory alone, length facts on `Int`: a non-empty string has a positive length, length 0 means empty, an appended string is longer | all proved, about 2 s; the false claim rejected |
+| Conversion alone, on an `Int` from 0 to 2^53 - 1, as `int2bv` and `to_fp_unsigned`: three lengths, never negative, positive above 0 | proved in 2 s, 4 s and 9 s; a false claim rejected in 7 s |
+| The same, strictly monotone | timeout after 40 s |
+| Conversion through `to_real` | cannot be stated: Silicon has no snapshot wrapper for a domain interpreted as `Real`, and the run ends with an internal error |
+
+So the sequence theory is not the obstacle. The conversion is: a claim that needs that it keeps the order does not end.
+
+**Comparisons stay on `Int`.** `===`, `!==`, `<`, `<=`, `>` and `>=` of two lengths, or of a length and a finite integral number constant, are written on `js_str_len` without the conversion. This is an equivalence and needs no axiom:
+
+- A JavaScript length is at most 2^53 - 1, and inputs require it.
+- Every integer from 0 to 2^53 is exactly one binary64 value. So the conversion is injective and strictly increasing there, and it gives no NaN and no -0.
+- Therefore a comparison of two converted lengths has the value of the same comparison of the integers. For an integral constant, compare with its exact integer; -0 is compared as 0.
+- A sequence of the solver can be longer than 2^53 - 1. A proof then covers more values than a program has, so `PROVED` stays true. A violation is replayed before it is reported.
+
+Arithmetic on a length, a length that is stored or passed, and a comparison with a value that is not such a constant still use the conversion. Node agrees on 306,916 pairs of 554 integers up to 2^53; step 7 adds these cases as tests.
 
 Each of the two steps gets its own short review before code.
 
