@@ -644,6 +644,11 @@
    "id": "open-solver-gives-up",
    "sha256": "a5f344c2a3751bb515628753acc8681d4d724968586fa3608864f01189e1c130",
    "reason": "open case of a proof on which Z3 gives up (SOLVER_UNKNOWN); not reviewed yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "0cd3e17a78c665cdd145d554aaff6f78f3be2db01727e0bdeeccb64ce85a8458",
+   "reason": "review record of open-solver-gives-up (independent review)"
   }
  ]
 }
