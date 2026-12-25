@@ -258,6 +258,28 @@ const violation: TargetResult["replay"] = {
   concreteOutcome: { returned: { type: "bigint", value: "1" } }, executionIdentity: IDENTITY,
 };
 
+// M1 design "`reproduce`", "A target on which Z3 gave up in one of the two runs".
+test("a give-up in one run and a violation in the other is a status difference", async () => {
+  const gaveUp = (bundle: Bundle) => {
+    rejected(bundle, NONE);
+    const of = target(bundle);
+    Object.assign(of.obligations[0]!, { state: "UNKNOWN", gaveUp: true });
+    bundle.files.set("targets/0/obligations.json", json({ schemaVersion: 2, obligations: of.obligations }));
+    of.status = "INCONCLUSIVE";
+    of.reasonCode = "SOLVER_UNKNOWN";
+  };
+  const violated = (bundle: Bundle) => {
+    rejected(bundle, violation);
+    target(bundle).status = "VIOLATION";
+    target(bundle).reasonCode = "POSTCONDITION_VIOLATED";
+  };
+  for (const [recorded, repeated] of [[gaveUp, violated], [violated, gaveUp]] as const) {
+    const items = (await found(recorded, repeated)).map(({ item }) => item);
+    assert.ok(items.includes("status") && items.includes("reasonCode"), items.join());
+    assert.equal(resultOf(await found(recorded, repeated)).result, "mismatch");
+  }
+});
+
 test("replay that ran in only one of the two runs is a replay difference", async () => {
   const lacking = (status: "unavailable" | "failed") => (bundle: Bundle) => {
     rejected(bundle, { status });

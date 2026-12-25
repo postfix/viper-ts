@@ -353,7 +353,9 @@ Each target gets its own status and reason code.
 
 Only `PROVED` is a proof. The messages that explain a result are in `diagnostics`, in the printed object or in the receipt under the target.
 
-`SOLVER_UNKNOWN` means that the solver stopped looking: it has no method for the arithmetic, for example a claim about cubes of `bigint` variables, or it used up its resources. It does this for true claims and for false ones, and a longer `--timeout-ms` does not help. A solver that gives up does not always say so. Such a case is `NOT_PROVED`, like a false claim.
+`SOLVER_UNKNOWN` means that the solver stopped looking: it has no method for the arithmetic, for example a claim about cubes of `bigint` variables, or it used up its resources. It does this for true claims and for false ones, and a longer `--timeout-ms` does not help. On such arithmetic it also often does not give up, and runs into `TIMEOUT`. A solver that gives up does not always say so: one that gives up with the reason `(incomplete quantifiers)` cannot be told from one that found the claim false, because plainly false claims get that reason too. Such a case is `NOT_PROVED`, like a false claim.
+
+A plainly false claim can also be `SOLVER_UNKNOWN`: for `return x;` on `(x, y, z)`, with a `requires` about the cubes, the claim `result !== 987654321n` gets the reason of the arithmetic. With a container, replay runs the function on the inputs that the solver suggests and the answer is `VIOLATION`; without one it is `INCONCLUSIVE`.
 
 ### Reasons for loops and calls
 

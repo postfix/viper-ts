@@ -149,6 +149,15 @@ function notProved(): TargetResult {
   return { ...violation(), status: "NOT_PROVED", reasonCode: "OBLIGATION_REJECTED", replay: { status: "no_violation_found" } };
 }
 
+// Z3 gave up on the one obligation that failed.
+function gaveUpOn(): TargetResult {
+  const target = notProved();
+  return {
+    ...target, status: "INCONCLUSIVE", reasonCode: "SOLVER_UNKNOWN",
+    obligations: [{ ...target.obligations[0]!, state: "UNKNOWN", gaveUp: true, diagnostic: "d" }],
+  };
+}
+
 function timeout(): TargetResult {
   const target = notProved();
   return {
@@ -370,7 +379,8 @@ const targetRows: Record<string, TargetResult> = {
   notWellDefined: as("NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED", notProved, (t) =>
     (t.obligations = [{ ...t.obligations[0], state: "UNKNOWN" }, division("contract_division", "REJECTED")])),
   rejected: notProved(),
-  gaveUp: as("INCONCLUSIVE", "SOLVER_UNKNOWN", notProved, () => {}),
+  gaveUp: gaveUpOn(),
+  violationAfterGivingUp: as("VIOLATION", "POSTCONDITION_VIOLATED", violation, (t) => (t.obligations = gaveUpOn().obligations)),
   timeout: timeout(),
   memory: inconclusive("OUT_OF_MEMORY", "out_of_memory"),
   inhabitation: as("INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN", abs, (t) => (t.nonVacuity = unknownWitness)),
@@ -615,7 +625,17 @@ test("guards of single rules", () => {
     ["UTF-16 span of the function backwards", targetRows.rejected!, (t) => (t.target.utf16Span = { start: 2, end: 1 }), /span ends before/],
     ["postcondition reason for a throw", targetRows.runtime!, (t) => (t.reasonCode = "POSTCONDITION_VIOLATED"), /returned/],
     ["only a contract division rejected", targetRows.notWellDefined!, (t) => (t.reasonCode = "OBLIGATION_REJECTED"), /obligations must contain/],
-    ["SOLVER_UNKNOWN with nothing rejected", targetRows.gaveUp!, (t) => (t.obligations[0].state = "UNKNOWN"), /obligations must contain/],
+    ["SOLVER_UNKNOWN beside a rejected obligation", targetRows.gaveUp!, (t) => {
+      delete t.obligations[0].gaveUp;
+      t.obligations[0].state = "REJECTED";
+    }, /SOLVER_UNKNOWN/],
+    // The field says it, and no text of a message does.
+    ["SOLVER_UNKNOWN without a give-up", targetRows.gaveUp!, (t) => {
+      delete t.obligations[0].gaveUp;
+      t.obligations[0].diagnostic = "Silicon: postcondition.violated (assertion.false); Z3 gave up on it";
+    }, /SOLVER_UNKNOWN/],
+    ["a give-up of a rejected obligation", targetRows.rejected!, (t) => (t.obligations[0].gaveUp = true), /state must be equal to constant/],
+    ["no replay after a give-up", targetRows.gaveUp!, (t) => (t.replay = { status: "not_needed" }), /replay follows/],
     ["SOLVER_UNKNOWN after a time limit", targetRows.gaveUp!, (t) => (t.backend.decision = "timeout"), /decision must be equal to constant/],
     ["NOT_PROVED with nothing rejected", targetRows.notWellDefined!, (t) => (t.obligations[1].state = "UNKNOWN"), /obligations must contain/],
     ["impossible without VACUOUS_CONTRACT", targetRows.inconsistentEarly!, (t) => (t.nonVacuity = vacuous().nonVacuity), /reasonCode must be equal to constant/],
@@ -1165,21 +1185,42 @@ test("a violation with one shared object keeps the assumptions of a proof, with 
   }
 });
 
+function listObligations(receipt: any): void {
+  const listed = receipt.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json");
+  listed.sha256 = sha(obligationsFile(receipt.targets[0].obligations, receipt.schemaVersion));
+}
+
+// Takes from a receipt of one target what version 3 added.
+function toVersion2(receipt: any): void {
+  receipt.schemaVersion = 2;
+  delete receipt.targets[0].claim.permissionPolicy;
+  receipt.targets[0].obligations.length = 1;
+  const [obligation] = receipt.targets[0].obligations;
+  delete obligation.nodeId;
+  obligation.absent = { ...obligation.absent, nodeId: "the Viper program carries no node IDs yet" };
+  delete receipt.confinement;
+  receipt.absent = { ...receipt.absent, confinement: "no confinement report is made yet, and no confinement is claimed" };
+  listObligations(receipt);
+}
+
+test("a receipt of version 2 has no SOLVER_UNKNOWN", () => {
+  const rejected: any = ended(notProved());
+  toVersion2(rejected);
+  accepted(rejected);
+  const gaveUp: any = ended(gaveUpOn());
+  toVersion2(gaveUp);
+  refused(gaveUp, "version 2", /SOLVER_UNKNOWN/);
+  const violated: any = ended(targetRows.violationAfterGivingUp!);
+  toVersion2(violated);
+  refused(violated, "version 2", /gaveUp/);
+});
+
 test("a receipt of version 2 or 3 is accepted, and of no other version", () => {
   for (const version of [2, 3] as const) {
     const receipt: any = proved();
     receipt.schemaVersion = version;
-    if (version === 2) {
-      delete receipt.targets[0].claim.permissionPolicy;
-      receipt.targets[0].obligations.length = 1;
-      const [obligation] = receipt.targets[0].obligations;
-      delete obligation.nodeId;
-      obligation.absent.nodeId = "the Viper program carries no node IDs yet";
-      delete receipt.confinement;
-      receipt.absent.confinement = "no confinement report is made yet, and no confinement is claimed";
-    }
-    const listed = receipt.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json");
-    listed.sha256 = sha(obligationsFile(receipt.targets[0].obligations, version));
+    if (version === 2) toVersion2(receipt);
+    else listObligations(receipt);
     accepted(receipt);
   }
   for (const version of [1, 4]) refused(change(proved, (r) => (r.schemaVersion = version)), `version ${version}`);

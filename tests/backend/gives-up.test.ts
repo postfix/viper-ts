@@ -12,11 +12,11 @@ import { temporaryFolder } from './helpers/tools.ts';
 const folder = temporaryFolder();
 
 // name, body, the ensures clause, the states that are not PROVED and whether Z3 gave up on them.
-// name, the ensures clause, whether a state is REJECTED and whether Z3 gave up.
+// name, the ensures clause, whether a state is REJECTED and whether one is UNKNOWN because Z3 gave up.
 const CASES: [string, string, boolean, boolean][] = [
   ['holds', 'result === x', false, false],
   ['fails', 'result !== x', true, false],
-  ['fermat', 'x * x * x + y * y * y !== z * z * z', true, true],
+  ['fermat', 'x * x * x + y * y * y !== z * z * z', false, true],
 ];
 
 test('a failed check says that Z3 gave up only when it did', { timeout: 900_000 }, async () => {
@@ -25,7 +25,7 @@ test('a failed check says that Z3 gave up only when it did', { timeout: 900_000 
   const contracts = CASES.map(([symbol, clause]) =>
     ({ symbol, requires: ['x > 0n && y > 0n && z > 0n'], ensures: [clause] }));
   const functions = await lower(source, contracts);
-  for (const [name, , rejected, gaveUp] of CASES) {
+  for (const [name, , rejected, givesUp] of CASES) {
     const fn = functions.find((found) => found.name === name)!;
     const { text, obligations } = emitProgram(fn);
     const got = await run(folder, name, text);
@@ -36,6 +36,6 @@ test('a failed check says that Z3 gave up only when it did', { timeout: 900_000 
     const why = got.log.toString() + JSON.stringify(got.result?.errors);
     assert.equal(proof.failure, null, why);
     assert.equal(proof.obligations.some(({ state }) => state === 'REJECTED'), rejected, why);
-    assert.equal(proof.gaveUp, gaveUp, why);
+    assert.equal(proof.obligations.some(({ gaveUp }) => gaveUp === true), givesUp, why);
   }
 });

@@ -139,37 +139,31 @@ export function readPrecondition(program: ProgramRun): Precondition {
 
 export type UnjudgedObligation = Omit<Obligation, "state" | "diagnostic" | "absent">;
 
-// The reasons with which Z3 says that it stopped looking: it has no method for the arithmetic, or it used up
-// its resources. It gives them for true and for false claims. "(incomplete quantifiers)" is not one of them,
-// as plainly false claims get it too.
-const GAVE_UP = new Set(["(incomplete (theory arithmetic))", "canceled"]);
-
 export interface MainProof {
   obligations: Obligation[];
   failure: ToolFailure | null;
   // Whether replay must run, and with which of Silicon's suggestions first.
   replayDue: boolean;
-  // Whether Z3 gave up on every check that failed, so no error says that the clause can be false.
-  gaveUp: boolean;
   counterexamples: Record<string, string>[];
 }
 
-export function readMainProof(program: ProgramRun, obligations: readonly UnjudgedObligation[]): MainProof {
+// A bundle of version 2 repeats as the run that made it judged it, which did not look at why Z3 failed.
+export function readMainProof(program: ProgramRun, obligations: readonly UnjudgedObligation[], receiptVersion?: 2): MainProof {
   const unfit = unusable(program);
   const { outcome, result } = program.run;
   const errors = outcome === "verification_failure" ? (result?.errors ?? []) : [];
   // obligations.ts matches by position. An error of a member that the program does not have matches nothing.
   const own = ({ member }: RunnerError) => member === null || program.members.includes(member);
+  const read = receiptVersion === 2 ? errors.map(({ reasonUnknown: _, ...error }): RunnerError => error) : errors;
   const judged = judgeProof(obligations.map((obligation): Obligation => ({ ...obligation, state: "NOT_RUN" })),
-    { outcome, result: result && { ...result, errors: errors.filter(own) } });
-  const stray = errors.find((error) => !own(error) || judged.unmatched.includes(error));
+    { outcome, result: result && { ...result, errors: read.filter(own) } });
+  const stray = read.find((error) => !own(error) || judged.unmatched.includes(error));
   const failure = unfit ?? (stray ? inconsistent(`The error ${stray.kind} belongs to no obligation`) : null);
-  const rejected = judged.obligations.some(({ state }) => state === "REJECTED");
+  const failed = judged.obligations.some(({ state, gaveUp }) => state === "REJECTED" || gaveUp);
   return {
     obligations: judged.obligations,
     failure,
-    replayDue: failure === null && (rejected || outcome === "timeout" || outcome === "out_of_memory"),
-    gaveUp: errors.length > 0 && errors.every(({ reasonUnknown }) => GAVE_UP.has(reasonUnknown!)),
+    replayDue: failure === null && (failed || outcome === "timeout" || outcome === "out_of_memory"),
     counterexamples: counterexamplesOf(errors),
   };
 }
@@ -206,6 +200,8 @@ export interface Facts {
   added?: readonly Needed[];
   // What textProblem found in the program.
   text?: string;
+  // Only for the repeat of a bundle of version 2.
+  receiptVersion?: 2;
   // Each callee of the target, with the status that it has in this run.
   callees: readonly { symbol: string; status: Status }[];
   // Of a rejected proof, or how the trace and Node disagreed.
@@ -327,7 +323,7 @@ function byFacts(obligation: Obligation, { nonVacuity, callees, main }: Facts): 
 export function decide(facts: Facts): Decision {
   const { nonVacuity, replay } = facts;
   const precondition = facts.precondition && readPrecondition(facts.precondition);
-  const main = facts.main && readMainProof(facts.main, facts.obligations);
+  const main = facts.main && readMainProof(facts.main, facts.obligations, facts.receiptVersion);
   const obligations = (main?.obligations ?? facts.obligations.map((obligation): Obligation => ({ ...obligation, state: "NOT_RUN" })))
     .map((obligation) => explainObligation(byFacts(obligation, facts)));
   const end = (reasonCode: ReasonCode | null): Decision => ({ ...because(reasonCode), obligations, diagnostics: [] });
@@ -392,13 +388,14 @@ export function decide(facts: Facts): Decision {
   }
   const refused = obligations.filter(({ kind, state }) => state === "REJECTED" && kind !== "precondition_admission");
   if (refused.length > 0) {
-    if (main.gaveUp) {
-      const message = "Z3 gave up on the proof, so this says neither that the clause holds nor that it can be false";
-      const weak = trace ? weakInvariant(trace, refused) : [];
-      return { ...end("SOLVER_UNKNOWN"), diagnostics: [{ message, span: refused[0]!.sourceSpan }, ...weak] };
-    }
     if (refused.every(({ kind }) => kind === "contract_division" || kind === "well_formed")) return end("CONTRACT_NOT_WELL_DEFINED");
     return { ...end("OBLIGATION_REJECTED"), diagnostics: trace ? weakInvariant(trace, refused) : [] };
+  }
+  const undecided = obligations.filter(({ gaveUp }) => gaveUp);
+  if (undecided.length > 0) {
+    const message = "Z3 gave up on the proof, so this says neither that the clause holds nor that it can be false";
+    const weak = trace ? weakInvariant(trace, undecided) : [];
+    return { ...end("SOLVER_UNKNOWN"), diagnostics: [{ message, span: undecided[0]!.sourceSpan }, ...weak] };
   }
   const limits: Partial<Record<Outcome, ReasonCode>> = { timeout: "TIMEOUT", out_of_memory: "OUT_OF_MEMORY" };
   const limit = limits[run.outcome];

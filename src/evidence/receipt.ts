@@ -108,6 +108,9 @@ export interface Obligation {
   state: "PROVED" | "REJECTED" | "UNKNOWN" | "NOT_RUN" | "UNSUPPORTED";
   // Why it is not proved. Left out for PROVED and NOT_RUN.
   diagnostic?: string;
+  // Of an UNKNOWN obligation in version 3: Z3 gave up on every check of it that failed, so none says that it
+  // can be false.
+  gaveUp?: true;
   // Whether the source or a contract clause asks for it.
   origin: "source" | "contract";
   // Of the file that sourceSpan is in.
@@ -500,7 +503,9 @@ function first<T>(items: T[], check: (item: T, index: number) => string | null):
   return null;
 }
 
-function checkVersion({ claim, obligations }: TargetResult, { schemaVersion }: Receipt): string | null {
+function checkVersion({ claim, obligations, reasonCode }: TargetResult, { schemaVersion }: Receipt): string | null {
+  if (schemaVersion === 2 && reasonCode === "SOLVER_UNKNOWN") return "version 2 has no SOLVER_UNKNOWN";
+  if (schemaVersion === 2 && obligations.some(({ gaveUp }) => gaveUp)) return "an obligation of version 2 has no gaveUp";
   if (claim !== undefined && (claim.permissionPolicy !== undefined) !== (schemaVersion !== 2)) {
     return "claim.permissionPolicy is there exactly in version 3";
   }
@@ -625,14 +630,17 @@ function checkParts({ target, status, reasonCode, claim, obligations, backend, n
   if ((claim !== undefined && backend === undefined && nonVacuity?.status === "witness_found") || (backend !== undefined && replay === undefined)) {
     return "a target that had not finished keeps only its target, status, reason and diagnostics";
   }
-  if (status === "VIOLATION" && backend?.decision === "verification_failure" && !obligations.some(refutes)) {
-    return "VIOLATION after a verification failure needs a rejected obligation";
+  const failed = obligations.some((obligation) => refutes(obligation) || obligation.gaveUp);
+  if (status === "VIOLATION" && backend?.decision === "verification_failure" && !failed) {
+    return "VIOLATION after a verification failure needs a rejected obligation, or one that Z3 gave up on";
   }
   // With scope run the status no longer says how the target ended.
-  const replayDue =
-    backend?.decision === "timeout" || backend?.decision === "out_of_memory" || obligations.some(refutes);
+  if (reasonCode === "SOLVER_UNKNOWN" && (obligations.some(refutes) || !obligations.some(({ gaveUp }) => gaveUp))) {
+    return "SOLVER_UNKNOWN is for obligations that Z3 gave up on, without a rejected one";
+  }
+  const replayDue = backend?.decision === "timeout" || backend?.decision === "out_of_memory" || failed;
   if (scope === "targets" && status !== "TOOL_ERROR" && replayDue && replay?.status === "not_needed") {
-    return "replay follows a rejected obligation, a timeout and out of memory";
+    return "replay follows a rejected obligation, one that Z3 gave up on, a timeout and out of memory";
   }
   return null;
 }

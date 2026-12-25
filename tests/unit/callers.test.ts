@@ -26,7 +26,9 @@ after(() => rmSync(root, { recursive: true, force: true }));
 const LIMIT = { timeout: 600_000 };
 
 // A runner that answers as Silicon would, with the outcome that `decide` gives for the member of a program.
-function standIn(decide: (member: string) => Outcome | undefined = () => undefined) {
+// "gave_up" and "canceled" stand for a failed proof on which Z3 gave up, and one that reached a resource limit.
+type Answer = Outcome | "gave_up";
+function standIn(decide: (member: string) => Answer | undefined = () => undefined) {
   // An error at the postcondition, at the position that Silicon gives: without the outermost parentheses. The
   // headers of the callees stand before the checked method.
   const refused = (program: string, member: string): RunnerError[] => program.split("\n").flatMap((line, n, all) =>
@@ -39,10 +41,12 @@ function standIn(decide: (member: string) => Outcome | undefined = () => undefin
     // Silicon does not check a method without a body, which is the header of a callee, `m<number>_<name>`.
     const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d/.test(name));
     const precondition = program.includes("assert false");
-    const given = members.map(decide).find((one) => one !== undefined);
+    const answer = members.map(decide).find((one) => one !== undefined);
+    const given = answer === "gave_up" ? "verification_failure" : answer;
     const errors: RunnerError[] = precondition && given === undefined
       ? [{ kind: "assert.failed", reason: "assertion.false", member: members.at(-1)!, start: null, end: null, message: "" }]
-      : given === "verification_failure" && !precondition ? refused(program, members.at(-1)!) : [];
+      : given === "verification_failure" && !precondition ? refused(program, members.at(-1)!).map((error) =>
+        (answer === "gave_up" ? { ...error, reasonUnknown: "(incomplete (theory arithmetic))" } : error)) : [];
     const outcome = given ?? (errors.length > 0 ? "verification_failure" : "success");
     const budget = Math.ceil(input.timeoutMs / 1000);
     const options = ["--exhaleMode=1"];
@@ -169,6 +173,50 @@ test("a callee that runs out of time in one run only leaves the repeat undecided
   const differences = [{ target: 0, item: "resource_limit" }, { target: 1, item: "resource_limit" }];
   assert.deepEqual((await (await run()).repeat(late)).output, { result: "undecided", differences });
   assert.deepEqual((await (await run({ runner: late })).repeat()).output, { result: "undecided", differences });
+});
+
+const gaveUp = (name: string) => () => standIn((member) => (member === `m_${name}` ? "gave_up" : undefined));
+const endsAs = (name: string, answer: Answer) => () => standIn((member) => (member === `m_${name}` ? answer : undefined));
+
+test("a callee on which Z3 gave up makes its caller CALLEE_INCONCLUSIVE, and its repeat matches", LIMIT, async () => {
+  const run = setup(TWICE);
+  const { targets, repeat } = await run({ runner: gaveUp("g")() });
+  assert.deepEqual(reasons(targets), ["CALLEE_INCONCLUSIVE", "SOLVER_UNKNOWN", "PROVED"]);
+  const g = targets[1]!;
+  assert.deepEqual(g.obligations.filter(({ kind }) => kind === "postcondition").map(({ state, gaveUp }) => [state, gaveUp]), [["UNKNOWN", true]]);
+  // Replay was due. Without a container program it is unavailable.
+  assert.equal(g.replay!.status, "unavailable");
+  assert.deepEqual((await repeat(gaveUp("g")())).output, { result: "match", differences: [] });
+});
+
+// A function with a loop or a call is traced also after a give-up.
+test("a caller on which Z3 gave up is traced, and its repeat matches", LIMIT, async () => {
+  const run = setup(TWICE);
+  const { targets, repeat } = await run({ runner: gaveUp("f")() });
+  const f = targets[0]!;
+  assert.deepEqual([f.status, f.reasonCode, f.trace], ["INCONCLUSIVE", "SOLVER_UNKNOWN", { status: "nothing_found" }]);
+  assert.deepEqual((await repeat(gaveUp("f")())).output, { result: "match", differences: [] });
+});
+
+// M1 design "`reproduce`", "A target on which Z3 gave up in one of the two runs".
+test("a give-up in one run only is a mismatch beside a verdict, and undecided beside a time limit", LIMIT, async () => {
+  const run = setup({ f: "return x;" });
+  const results = async (recorded: () => ReturnType<typeof standIn>, repeated: () => ReturnType<typeof standIn>) => {
+    const { output } = await (await run({ runner: recorded() })).repeat(repeated());
+    return "differences" in output ? [output.result, output.differences.map(({ item }) => item).join()] : [JSON.stringify(output)];
+  };
+  const proved = () => standIn();
+  const gaveUpRun = gaveUp("f");
+  const rejectedRun = endsAs("f", "verification_failure");
+  const lateRun = endsAs("f", "timeout");
+  const found: unknown[] = [];
+  for (const other of [proved, rejectedRun, lateRun]) {
+    found.push(await results(gaveUpRun, other), await results(other, gaveUpRun));
+  }
+  // The give-up has a diagnostic with a position, which is a difference of the receipt.
+  const verdict = ["mismatch", "obligations,status,reasonCode,receipt"];
+  const limit = ["undecided", "resource_limit"];
+  assert.deepEqual(found, [verdict, verdict, verdict, verdict, limit, limit]);
 });
 
 test("a target that is not listed and a cycle are refused as calls that are not supported", LIMIT, async () => {

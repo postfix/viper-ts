@@ -416,6 +416,7 @@
         "silverSpan": { "$ref": "#/definitions/viperPosition" },
         "state": { "enum": ["PROVED", "REJECTED", "UNKNOWN", "NOT_RUN", "UNSUPPORTED"] },
         "diagnostic": { "type": "string", "minLength": 1 },
+        "gaveUp": { "const": true },
         "origin": { "enum": ["source", "contract"] },
         "sourceSha256": { "$ref": "#/definitions/sha256" },
         "nodeId": { "type": "string", "pattern": "^program\\.vpr:[0-9a-z]+$" },
@@ -448,6 +449,10 @@
           "if": { "type": "object", "properties": { "state": { "enum": ["PROVED", "NOT_RUN"] } } },
           "then": { "type": "object", "not": { "type": "object", "required": ["diagnostic"] } },
           "else": { "type": "object", "required": ["diagnostic"] }
+        },
+        {
+          "if": { "type": "object", "required": ["gaveUp"] },
+          "then": { "type": "object", "properties": { "state": { "const": "UNKNOWN" } } }
         }
       ]
     },
@@ -788,7 +793,7 @@
             "type": "object",
             "properties": {
               "backend": { "type": "object", "properties": { "decision": { "const": "verification_failure" } } },
-              "obligations": { "type": "array", "contains": { "type": "object", "properties": { "state": { "const": "REJECTED" } } } }
+              "obligations": { "type": "array", "contains": { "type": "object", "properties": { "state": { "const": "UNKNOWN" } } } }
             }
           }
         },
