@@ -26,7 +26,7 @@ Confinement does not protect the answers of the compiler. A compiler under the c
 
 1. Take the compiler's path from `VIPER_TS_COMPILER`. Without it, exit 103.
 2. Close every descriptor above 2 (`close_range`, or a loop where the kernel has none). Point descriptor 2 at `/dev/null`, so that nothing of the compiler reaches the user's terminal (R-SEC-01).
-3. `prctl(PR_SET_NO_NEW_PRIVS)`, `prctl(PR_SET_PDEATHSIG, SIGKILL)`, `setrlimit(RLIMIT_DATA, 4 GiB)`, `setrlimit(RLIMIT_CORE, 0)`.
+3. `prctl(PR_SET_NO_NEW_PRIVS)`, `prctl(PR_SET_PDEATHSIG, SIGKILL)`, `setrlimit` for the limits under "Limits".
 4. Where the kernel has Landlock, allow `execute` for the compiler's file only.
 5. Set a seccomp filter. Another architecture or an x32 call kills the process. Every system call that is not listed returns `EPERM`.
 6. `execve` the compiler with an empty environment. Any failure of steps 2 to 5 ends the launcher with its own exit code before this step.
@@ -43,7 +43,8 @@ For each allowed call, the question is: which argument reaches another process, 
 | `write`, `writev`, `close` | | The same descriptors. Descriptor 0 and 1 lead to Viper-TS, which is meant |
 | `fcntl` | Only `F_GETFD`, `F_SETFD`, `F_GETFL`, and `F_SETFL` without `O_ASYNC` | Refused: `F_SETOWN`, `F_SETOWN_EX`, `F_SETSIG` and `O_ASYNC`, which make the kernel send any signal to another process of the user; `F_NOTIFY`, leases and locks |
 | `fstat`, `newfstatat`, `statx`, `readlinkat`, `getcwd` | | Metadata of files, also below `/proc/<pid>`; see "What stays open". Without `newfstatat` and `getcwd` the compiler panics at its start |
-| `mmap`, `munmap`, `mprotect`, `mremap`, `madvise`, `mincore` | | The own address space. No descriptor that can be mapped onto a file exists |
+| `mmap` | Protection within `PROT_READ` and `PROT_WRITE`; `MAP_PRIVATE` and `MAP_ANONYMOUS`, with `MAP_FIXED` or without | Own memory. Refused: shared mappings, `MAP_GROWSDOWN`, `MAP_LOCKED`, `MAP_HUGETLB`, file mappings and executable memory. A trace of the compiler showed `PROT_NONE` and read-write mappings with these three flags only |
+| `munmap`, `madvise`, `mincore` | | The own address space |
 | `futex` | Only `FUTEX_WAIT_PRIVATE` and `FUTEX_WAKE_PRIVATE` | Refused: the priority inheritance operations, which act on a thread ID read from memory |
 | `nanosleep`, `sched_yield`, `restart_syscall` | | The own thread |
 | `clock_gettime`, `clock_nanosleep` | Clock ID below 16 | Refused: the negative IDs, which name the CPU clock of another process |
@@ -56,7 +57,7 @@ For each allowed call, the question is: which argument reaches another process, 
 | `prctl` | Only `PR_SET_VMA` | A name for own memory |
 | `execve` | See "`execve`" | |
 
-So `open`, `openat`, `socket`, `connect`, `sendto`, `sendmsg`, `fork`, `kill`, `tkill`, `ptrace`, `ioctl` (`FIOSETOWN`, `FIOASYNC`, `TIOCSTI`), `timer_create`, `setitimer`, `io_uring_setup` and every call that changes the file system are refused.
+So `open`, `openat`, `socket`, `connect`, `sendto`, `sendmsg`, `fork`, `kill`, `tkill`, `ptrace`, `ioctl` (`FIOSETOWN`, `FIOASYNC`, `TIOCSTI`), `timer_create`, `setitimer`, `io_uring_setup` and every call that changes the file system are refused, and so are `mprotect` and `mremap`, which the compiler does not use.
 
 ### `execve`
 
@@ -93,7 +94,8 @@ Under the probe filter, all 358 folders of `corpus/cases` gave the same targets,
 
 * **File metadata.** A hostile compiler can learn whether a path exists and report it in a diagnostic, which ends up in the receipt.
 * **`execve`.** Without Landlock, as described above.
-* **Threads.** Their number has no limit of its own. Their memory counts against the memory limit.
+* **Memory between two looks.** Without a cgroup, a hostile compiler can hold more than 4 GiB until Viper-TS looks at it, 100 ms later at most while Viper-TS is not busy, and never more than the address space of 6 GiB.
+* **Threads as root.** The kernel does not apply the limit of tasks to root. Viper-TS still ends a compiler with more than 4096 threads.
 * **Crash text.** With standard error dropped, a compiler that crashes says only that its process ended.
 
 ## Limits
@@ -101,13 +103,22 @@ Under the probe filter, all 358 folders of `corpus/cases` gave the same targets,
 | Limit | How |
 |---|---|
 | Processes | One: the filter refuses a new one. |
-| Memory | The cgroup limit of 4 GiB as today (`src/cgroup.ts`), and `RLIMIT_DATA` 4 GiB where no cgroup exists. |
+| Memory | 4 GiB: the cgroup limit as today (`src/cgroup.ts`), and where no cgroup exists, `watch()` reads the compiler's `VmRSS` and `VmSwap` every 100 ms and ends it above the limit. |
+| Address space | `RLIMIT_AS` 6 GiB: no mapping of any kind goes beyond it. The compiler reserves about 1.2 GiB that it does not use, so a heap of 4 GiB still fits. |
+| Data | `RLIMIT_DATA` 4 GiB, which refuses one large mapping with `ENOMEM`. It is no bound by itself, see below. |
+| Stack | `RLIMIT_STACK` 8 MiB; the compiler uses 140 KiB. |
+| Descriptors | `RLIMIT_NOFILE` 1024. |
+| Threads | `RLIMIT_NPROC`: the tasks of the computer at the start and 4096 more, because the kernel counts all tasks of the user. `watch()` ends a compiler with more than 4096 threads. |
 | Time | The analysis limit of the run, as today. `PR_SET_PDEATHSIG` ends the compiler when Viper-TS is killed. |
 | Output | New: `watch()` counts the bytes on the client's `process.stdout` and ends the compiler above 1 GiB with `COMPILER_FAILED`. The client library sets no bound. |
 
+**Why `RLIMIT_DATA` is not enough.** It counts private writable mappings, not shared ones and not stacks. A `MAP_FIXED` mapping over a reservation also passes it (measured on kernel 7.1.13: 1 GiB mapped under a limit of 256 MiB), which is how the Go runtime takes its heap. The kernel counts only the growth of the address space there, and lets `mprotect` pass where the address space limit is reached too. So the bound that the kernel holds is `RLIMIT_AS`, and the bound of 4 GiB without a cgroup is that of `watch()`. A limit of 4 GiB on the address space would hold 4 GiB without it, and would refuse projects whose compiler now needs between 2.8 GiB and 4 GiB of heap.
+
+**Threads and memory of the kernel.** A thread can share a stack with every other one, so no memory limit of the process bounds their number, and each holds about 25 KiB of kernel memory (measured: 5043 threads, 128 MB, then `EAGAIN` from the limit of tasks).
+
 ## Observed confinement and hosts that cannot confine
 
-A flag that was passed shows nothing. Before the first compiler start, each `verify`, `reproduce` and `check-env` runs `viper-confine --probe` once. It confines itself by the code that confines the compiler, with its own file in the compiler's place, and starts itself again with `--attack`, which tries to open a TCP and a Unix socket, read a file, create a file, start a process, signal its parent with `kill` and with `fcntl`, make a folder and change a mode. It prints one JSON object. Confinement holds only when the launcher exits 0 and every attempt was refused.
+A flag that was passed shows nothing. Before the first compiler start, each `verify`, `reproduce` and `check-env` runs `viper-confine --probe` once. It confines itself by the code that confines the compiler, with its own file in the compiler's place, and starts itself again with `--attack`, which tries to open a TCP and a Unix socket, read a file, create a file, start a process, signal its parent with `kill` and with `fcntl`, make a folder, change a mode, and take memory that the filter or a limit refuses. It prints one JSON object. Confinement holds only when the launcher exits 0, every attempt was refused and every limit is set. A private mapping of 4 GiB and one of the address space limit must fail with `ENOMEM`, which also shows a kernel that only warns (`vm.ignore_rlimit_data`), and a shared one with `EPERM`.
 
 | Case | Result |
 |---|---|

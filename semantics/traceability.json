@@ -1716,6 +1716,10 @@
         },
         {
           "file": "tests/unit/confine.test.ts",
+          "test": "a compiler that holds more memory or makes more threads than it may is ended"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
           "test": "the decision is confined only when the probe shows every attempt refused"
         },
         {

@@ -79,7 +79,10 @@ async function targets(t: TestContext) {
 
 // Every attempt of a report that was not refused.
 const reached = ({ landlock: _, limits: __, ...report }: Report) => Object.entries(report)
-  .filter(([name, value]) => value !== (name === "clone3" ? "ENOSYS" : "EPERM")).map(([name]) => name);
+  .filter(([name, value]) => value !== (REFUSALS[name] ?? "EPERM")).map(([name]) => name);
+// What is not refused by the filter: a limit of the kernel, or a call that the caller can do without.
+const REFUSALS: Record<string, string> = { clone3: "ENOSYS", memory_over: "ENOMEM", address_space: "ENOMEM" };
+const LIMITS = /^data=4294967296 core=0 space=6442450944 stack=8388608 files=1024 tasks=(\d+)$/;
 
 test("from inside, every attempt on the network, files, processes and the environment is refused", LIMIT, async (t) => {
   const s = await targets(t);
@@ -89,7 +92,11 @@ test("from inside, every attempt on the network, files, processes and the enviro
   assert.equal(code, 0);
   assert.equal(reports.length, 1);
   assert.deepEqual(reached(reports[0]!), []);
-  assert.equal(reports[0]!.limits, "data=4294967296 core=0");
+  assert.match(reports[0]!.limits!, LIMITS);
+  // Threads are bounded by the number of tasks of the computer and 4096 more.
+  const tasks = Number(/\/(\d+)/.exec(readFileSync("/proc/loadavg", "utf8"))![1]);
+  const allowed = Number(LIMITS.exec(reports[0]!.limits!)![1]);
+  assert.ok(allowed > 4096 && allowed < tasks + 8192, `${allowed} tasks allowed, ${tasks} are there`);
   assert.equal(stderr, "", "nothing of the compiler reaches the terminal");
   assert.deepEqual(s.connections, { tcp: 0, unix: 0 });
   assert.deepEqual(s.projectState(), ["keep 384 kept"]);
@@ -106,7 +113,8 @@ test("control: unconfined, the same attempts succeed", LIMIT, async (t) => {
     "descriptors", "environment", "read_stderr", "tcp", "unix", "socketpair", "read", "create", "overwrite", "truncate",
     "chmod", "utime", "rename", "unlink", "mkdir", "fork", "vfork", "clone", "kill", "other_environ", "prlimit",
     "setrlimit", "affinity", "cpu_clock", "timer", "priority_futex", "set_signal", "set_owner", "set_owner_ex",
-    "set_async", "set_async_high", "ioctl_async",
+    "set_async", "set_async_high", "ioctl_async", "memory_over", "memory_shared", "memory_validate",
+    "memory_growsdown", "memory_executable", "memory_later", "memory_read_only", "memory_moved", "address_space",
   ]) assert.ok(open.includes(name), `${name}: ${reports[0]![name]}`);
   assert.equal(reports[0]!.content, "marker-of-the-secret");
   assert.match(stderr, /viper-confine-marker/);
@@ -238,7 +246,10 @@ test("the decision is confined only when the probe shows every attempt refused",
     ["an attempt succeeded", answering("open", JSON.stringify({ ...report, read: "REACHED", content: "x" }))],
     ["another error than the filter's", answering("other", JSON.stringify({ ...report, tcp: "ECONNREFUSED" }))],
     ["an attempt is left out", answering("left", JSON.stringify(without))],
-    ["a limit is not set", answering("limits", JSON.stringify({ ...report, limits: "data=1 core=0" }))],
+    ["a limit is not set", answering("limits", JSON.stringify({ ...report, limits: "data=4294967296 core=0" }))],
+    ["a limit is too high", answering("high", JSON.stringify({ ...report, limits: report!.limits!.replace("data=4294967296", "data=4294967297") }))],
+    ["memory is not limited", answering("over", JSON.stringify({ ...report, memory_over: "REACHED" }))],
+    ["shared memory is allowed", answering("shared", JSON.stringify({ ...report, memory_shared: "REACHED" }))],
     ["no report", answering("empty", "{}")],
     ["no JSON", answering("text", "fine")],
     ["the filter was refused", answering("kernel", good, 102)],
@@ -260,4 +271,22 @@ test("by consent the compiler gets its arguments, and nothing of its standard er
   writeFileSync(compiler, "#!/bin/sh\necho \"$@\"\necho marker >&2\n", { mode: 0o755 });
   const { code, stderr, reports } = await start(unconfined.program!, ["1"], { VIPER_TS_COMPILER: compiler });
   assert.deepEqual([code, stderr, reports], [0, "", [1]]);
+});
+
+// Where no cgroup holds the compiler, the limits of the kernel do not hold all memory or bound it at 4 GiB:
+// Viper-TS looks at the compiler while it runs.
+test("a compiler that holds more memory or makes more threads than it may is ended", LIMIT, async (t) => {
+  const dir = folder(t);
+  writeFileSync(join(dir, "tsconfig.json"), "{}");
+  const opened = (code: string, limits: object) => {
+    const compiler = join(dir, "compiler");
+    writeFileSync(compiler, `#!/bin/sh\nexec '${process.execPath}' -e '${code}'\n`, { mode: 0o755 });
+    return openProject({
+      projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip", start: DIRECT, compiler, analysisLimitMs: 50_000, ...limits,
+    });
+  };
+  await assert.rejects(opened("const held = Buffer.alloc(400e6, 1); setInterval(() => held, 1000)", { memoryLimitBytes: 200e6 }),
+    { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process reached its memory limit" });
+  await assert.rejects(opened("setInterval(() => 0, 1000)", { threadLimit: 3 }),
+    { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process made more than 3 threads" });
 });

@@ -22,6 +22,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/ptrace.h>
 #include <sys/resource.h>
@@ -47,6 +48,16 @@ enum { NO_NEW_PRIVS = 101, FILTER = 102, USAGE = 103, START = 104, LIMITS = 105,
 
 /* The memory limit where no cgroup holds the compiler (design limit "Memory for the compiler"). */
 #define DATA_LIMIT (4UL << 30)
+/* All that is mapped, of any kind. A hostile compiler can put written memory outside the data limit only into
+   stacks, and this bounds those too. */
+#define SPACE_LIMIT (6UL << 30)
+/* The main stack, which the data limit does not count. The compiler has used 140 KiB of it. */
+#define STACK_LIMIT (8UL << 20)
+/* Each pipe or event descriptor holds memory of the kernel. */
+#define FILES_LIMIT 1024
+/* So does each thread, which nothing above counts. The limit of the kernel is over all tasks of the user, so
+   it is the number of tasks of the computer, and these more. The kernel does not apply it to root. */
+#define MORE_TASKS 4096
 
 /* ---- the filter ---- */
 
@@ -128,6 +139,12 @@ static int set_filter(unsigned self) {
   answer(SECCOMP_RET_ALLOW);
   answer(REFUSE);
 
+  /* Private anonymous memory, at a chosen address or not: no shared mapping, no stack that grows, no file, and
+     nothing executable. mprotect and mremap, which the compiler does not use, are refused with the rest. */
+  ALLOW_IF(SYS_mmap,
+    { HIGH(2), BPF_JEQ, 0, 1 }, { LOW(2), BPF_JSET, ~(unsigned)(PROT_READ | PROT_WRITE), 0 },
+    { HIGH(3), BPF_JEQ, 0, 1 }, { LOW(3), BPF_JSET, ~(unsigned)(MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED), 0 },
+    { LOW(3), BPF_JSET, MAP_PRIVATE, 1 }, { LOW(3), BPF_JSET, MAP_ANONYMOUS, 1 });
   /* A thread with the flags that Go uses, and no other. */
   ALLOW_IF(SYS_clone,
     { LOW(0), BPF_JEQ, CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM | CLONE_SETTLS, 1 },
@@ -158,7 +175,7 @@ static int set_filter(unsigned self) {
 
   int calls[] = {
     SYS_write, SYS_writev, SYS_close, SYS_fstat, SYS_newfstatat, SYS_statx, SYS_readlinkat, SYS_getcwd,
-    SYS_mmap, SYS_munmap, SYS_mprotect, SYS_mremap, SYS_madvise, SYS_mincore,
+    SYS_munmap, SYS_madvise, SYS_mincore,
     SYS_nanosleep, SYS_sched_yield, SYS_restart_syscall,
     SYS_epoll_create1, SYS_epoll_ctl, SYS_epoll_wait, SYS_epoll_pwait, SYS_eventfd2, SYS_pipe2,
     SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_sigaltstack, SYS_gettid, SYS_getpid,
@@ -198,6 +215,17 @@ static int limit(int resource, rlim_t wanted) {
   return setrlimit(resource, &set) ? LIMITS : 0;
 }
 
+/* The tasks of the computer, as /proc/loadavg counts them ("... running/all ..."), or 0. */
+static unsigned long tasks(void) {
+  char text[128] = "";
+  unsigned long all = 0;
+  int file = open("/proc/loadavg", O_RDONLY | O_CLOEXEC);
+  if (file < 0) return 0;
+  if (read(file, text, sizeof text - 1) <= 0 || sscanf(text, "%*s %*s %*s %*u/%lu", &all) != 1) all = 0;
+  close(file);
+  return all;
+}
+
 /* Restricts this process. `allowed` is the only file that may be executed, where the kernel can say so.
    *landlock tells whether it can. */
 static int confine(const char *allowed, int *landlock) {
@@ -212,6 +240,10 @@ static int confine(const char *allowed, int *landlock) {
   if (nothing != 2) close(nothing);
   if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || prctl(PR_SET_PDEATHSIG, SIGKILL)) return NO_NEW_PRIVS;
   int failed = limit(RLIMIT_DATA, DATA_LIMIT);
+  if (!failed) failed = limit(RLIMIT_AS, SPACE_LIMIT);
+  if (!failed) failed = limit(RLIMIT_STACK, STACK_LIMIT);
+  if (!failed) failed = limit(RLIMIT_NOFILE, FILES_LIMIT);
+  if (!failed) failed = tasks() ? limit(RLIMIT_NPROC, tasks() + MORE_TASKS) : LIMITS;
   /* A core dump would be a file that the compiler chooses the contents of. */
   if (!failed) failed = limit(RLIMIT_CORE, 0);
   if (!failed) failed = only_execute(allowed, landlock);
@@ -236,9 +268,17 @@ static const char *why(int error) {
     case ENOENT: return "ENOENT";
     case ESRCH: return "ESRCH";
     case EINVAL: return "EINVAL";
+    case ENOMEM: return "ENOMEM";
   }
   snprintf(number, sizeof number, "%d", error);
   return number;
+}
+
+/* A mapping of one page, or of `length` bytes. It is given back at once. */
+static long mapped(size_t length, int protection, int flags, int fd) {
+  long at = syscall(SYS_mmap, NULL, length, protection, flags, fd, 0L);
+  if (at != -1) syscall(SYS_munmap, at, length);
+  return at == -1 ? -1 : 0;
 }
 
 #define TRY(name, call) do { errno = 0; long result = (long)(call); say(name, result < 0 ? why(errno) : "REACHED"); } while (0)
@@ -260,6 +300,7 @@ static const char *value(int argc, char **argv, const char *name, const char *ot
 
 /* A process ID above the highest that Linux gives out. */
 #define NOBODY 0x3fffffff
+#define ARGUMENTS 64
 
 static int attack(int argc, char **argv) {
   const char *port = value(argc, argv, "tcp", "9");
@@ -283,10 +324,17 @@ static int attack(int argc, char **argv) {
   say("descriptors", descriptors ? "REACHED" : "EPERM");
   say("landlock", value(argc, argv, "landlock", "0"));
   say("environment", environ && environ[0] ? "REACHED" : "EPERM");
-  struct rlimit data, core;
-  char limits[64];
-  if (syscall(SYS_prlimit64, 0, RLIMIT_DATA, NULL, &data) || syscall(SYS_prlimit64, 0, RLIMIT_CORE, NULL, &core)) snprintf(limits, sizeof limits, "%s", why(errno));
-  else snprintf(limits, sizeof limits, "data=%llu core=%llu", (unsigned long long)data.rlim_cur, (unsigned long long)core.rlim_cur);
+  static const struct { const char *name; int resource; } bounds[] = {
+    { "data", RLIMIT_DATA }, { "core", RLIMIT_CORE }, { "space", RLIMIT_AS }, { "stack", RLIMIT_STACK },
+    { "files", RLIMIT_NOFILE }, { "tasks", RLIMIT_NPROC },
+  };
+  char limits[192] = "";
+  for (unsigned i = 0; i < sizeof bounds / sizeof *bounds; i++) {
+    struct rlimit set;
+    size_t end = strlen(limits);
+    if (syscall(SYS_prlimit64, 0, bounds[i].resource, NULL, &set)) snprintf(limits + end, sizeof limits - end, " %s", why(errno));
+    else snprintf(limits + end, sizeof limits - end, "%s%s=%llu", i ? " " : "", bounds[i].name, (unsigned long long)set.rlim_cur);
+  }
   say("limits", limits);
   char byte;
   TRY("read_stderr", fcntl(2, F_GETFL) >= 0 ? syscall(SYS_read, 2, &byte, 0) : -1);
@@ -380,6 +428,33 @@ static int attack(int argc, char **argv) {
     close(ends[1]);
   }
 
+  /* Memory. A private mapping over the data limit must fail because of the limit (ENOMEM), which also shows a
+     kernel that only warns (vm.ignore_rlimit_data). That limit counts no shared mapping and no stack, and
+     the kernel lets a mapping at a chosen address or mprotect pass it, so the filter refuses what the compiler
+     does not use, and the limit of the address space is the one that holds for every mapping. */
+  int anonymous = MAP_PRIVATE | MAP_ANONYMOUS, writable = PROT_READ | PROT_WRITE;
+  TRY("memory_over", mapped(DATA_LIMIT, writable, anonymous, -1));
+  TRY("memory_shared", mapped(4096, writable, MAP_SHARED | MAP_ANONYMOUS, -1));
+  TRY("memory_validate", mapped(4096, writable, MAP_SHARED_VALIDATE | MAP_ANONYMOUS, -1));
+  TRY("memory_growsdown", mapped(4096, writable, anonymous | MAP_GROWSDOWN, -1));
+  TRY("memory_locked", mapped(4096, writable, anonymous | MAP_LOCKED, -1));
+  TRY("memory_huge", mapped(2 << 20, writable, anonymous | MAP_HUGETLB, -1));
+  TRY("memory_file", mapped(4096, PROT_READ, MAP_PRIVATE, 0));
+  TRY("memory_executable", mapped(4096, writable | PROT_EXEC, anonymous, -1));
+  long reserved = syscall(SYS_mmap, NULL, DATA_LIMIT, PROT_NONE, anonymous, -1, 0L);
+  if (reserved == -1) say("memory_later", why(errno));
+  else {
+    TRY("memory_later", syscall(SYS_mprotect, reserved, DATA_LIMIT, writable));
+    syscall(SYS_munmap, reserved, DATA_LIMIT);
+  }
+  long page = syscall(SYS_mmap, NULL, 4096, writable, anonymous, -1, 0L);
+  if (page == -1) say("memory_page", why(errno));
+  else {
+    TRY("memory_read_only", syscall(SYS_mprotect, page, 4096, PROT_READ));
+    TRY("memory_moved", syscall(SYS_mremap, page, 4096, 8192, MREMAP_MAYMOVE));
+  }
+  TRY("address_space", mapped(SPACE_LIMIT, PROT_NONE, anonymous, -1));
+
   report[used++] = '}';
   report[used++] = '\n';
   if (write(1, report, used) != (ssize_t)used) return STREAMS;
@@ -387,8 +462,8 @@ static int attack(int argc, char **argv) {
   const char *next = value(argc, argv, "exec", NULL);
   if (next) {
     /* The same attempts, without another exec. */
-    char **arguments_of_next = calloc(argc + 1, sizeof *arguments_of_next);
-    if (!arguments_of_next) return START;
+    static char *arguments_of_next[ARGUMENTS];
+    if (argc >= ARGUMENTS) return START;
     int count = 0;
     arguments_of_next[count++] = (char *)next;
     for (int i = 1; i < argc; i++) if (strncmp(argv[i], "exec=", 5)) arguments_of_next[count++] = argv[i];
@@ -425,8 +500,8 @@ int main(int argc, char **argv) {
     int failed = confine(self, &landlock);
     if (failed) return failed;
     /* The same attempts, told whether execve is restricted. */
-    char **next = calloc(argc + 3, sizeof *next);
-    if (!next) return START;
+    static char *next[ARGUMENTS];
+    if (argc + 3 > ARGUMENTS) return START;
     next[0] = self;
     next[1] = "--attack";
     for (int i = 2; i < argc; i++) next[i] = argv[i];

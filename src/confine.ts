@@ -35,8 +35,24 @@ const ATTEMPTS = [
   "chmod", "utime", "rename", "unlink", "mkdir", "fork", "vfork", "clone", "clone3", "kill", "tgkill", "ptrace",
   "other_environ", "prlimit", "setrlimit", "affinity", "cpu_clock", "timer", "priority_futex", "io_uring",
   "set_signal", "set_owner", "set_owner_ex", "set_async", "set_async_high", "ioctl_async", "lease",
+  "memory_over", "memory_shared", "memory_validate", "memory_growsdown", "memory_locked", "memory_huge", "memory_file",
+  "memory_executable", "memory_later", "memory_read_only", "memory_moved", "address_space",
 ];
-const refusal = (attempt: string) => (attempt === "clone3" ? "ENOSYS" : "EPERM");
+// The other attempts are refused by the filter (EPERM). ENOSYS makes the caller use another call, and
+// ENOMEM shows that a limit of the kernel works.
+const REFUSALS: Record<string, string> = { clone3: "ENOSYS", memory_over: "ENOMEM", address_space: "ENOMEM" };
+const refusal = (attempt: string) => REFUSALS[attempt] ?? "EPERM";
+
+// The limits that the probe must report, each at most this: a limit that already held stays. The number of
+// tasks depends on the computer, and only has to be there.
+const LIMITS: Record<string, number> = {
+  data: 4 * 1024 ** 3, core: 0, space: 6 * 1024 ** 3, stack: 8 * 1024 ** 2, files: 1024, tasks: Number.MAX_SAFE_INTEGER,
+};
+function limited(report: unknown): boolean {
+  if (typeof report !== "string") return false;
+  const set = new Map(report.split(" ").map((entry) => entry.split("=") as [string, string]));
+  return Object.entries(LIMITS).every(([name, most]) => /^\d+$/.test(set.get(name) ?? "") && Number(set.get(name)) <= most);
+}
 
 // Why the launcher at `program` does not confine, or undefined when its probe saw every attempt refused from
 // inside. A flag that was passed shows nothing.
@@ -57,7 +73,7 @@ async function unobserved(program: string): Promise<string | undefined> {
     return "the probe of viper-confine gave no report";
   }
   const { landlock: _, limits, ...attempts } = report;
-  if (limits !== "data=4294967296 core=0") return "the probe of viper-confine did not see its limits";
+  if (!limited(limits)) return "the probe of viper-confine did not see its limits";
   const open = [...ATTEMPTS, ...Object.keys(attempts)].find((name) => attempts[name] !== refusal(name));
   return open === undefined ? undefined : `the probe of viper-confine did not see ${open} refused`;
 }

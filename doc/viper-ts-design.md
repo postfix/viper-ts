@@ -336,7 +336,7 @@ If the M0 test shows that the 7.1 API lacks needed information, work on the fron
 | Project code is hostile | Host access or a faked replay | TypeScript may not start programs from the project; container limits; replay only for fully supported modules | A kernel or container flaw is outside the design. |
 | A project is very slow to analyze | The run takes long | Snapshot size limit, and 10 minutes for TypeScript analysis | A larger project may need a higher limit in a later version. |
 | Z3 uses too much memory | The proof ends without a result | Z3's own limit of 4 GiB for each process | A proof that needs more ends as `INCONCLUSIVE`. |
-| TypeScript uses too much memory | The computer runs short of memory | Source size limit, 10 minutes for the analysis, and 4 GiB of memory for the compiler where a cgroup of its own can hold it | Where the memory controller cannot be turned on for that group, as when another process shares the group of Viper-TS, there is no memory limit. A caller that needs one everywhere runs Viper-TS in a limited environment. |
+| TypeScript uses too much memory | The computer runs short of memory | Source size limit, 10 minutes for the analysis, and 4 GiB of memory for the compiler: a cgroup of its own holds it, and elsewhere Viper-TS looks every 100 ms ([confinement design](viper-ts-confinement-design.md#limits)) | Without a cgroup the compiler can pass 4 GiB between two looks, up to the 6 GiB of address space that `viper-confine` allows. |
 | A shared bundle reveals private code | The receiver sees source code, including dependencies | This document and `doc/support.md` say that a bundle holds every project and dependency file that the compiler read | A bundle without the source cannot be used with `reproduce`. |
 
 ## Alternatives Considered
@@ -479,7 +479,7 @@ These are constants, not settings, except the proof time.
 | Limit | Value | When exceeded |
 |---|---|---|
 | Proof time, for each Silicon run | `--timeout-ms`, default 60,000, allowed 1,000 to 3,600,000. Rounded up to whole seconds for Silicon's `--timeout`. | `INCONCLUSIVE` / `TIMEOUT` |
-| Memory for the compiler | 4 GiB for each TypeScript process, where its own cgroup can have a memory limit. The message of the failure names the limit. | `TOOL_ERROR` / `COMPILER_FAILED` |
+| Memory for the compiler | 4 GiB for each TypeScript process: the limit of its own cgroup, or else what Viper-TS sees every 100 ms. The message of the failure names the limit. | `TOOL_ERROR` / `COMPILER_FAILED` |
 | TypeScript analysis, for the whole run | 10 minutes (reading the JavaScript of one replay may take as long as is left, and this is not deducted), then the client is closed, which ends the compiler process. In a test, a request stayed open forever after the compiler process had died, so Viper-TS also checks once a second that this process still exists, and stops waiting when it does not. | `TOOL_ERROR` / `COMPILER_FAILED` |
 | Runner process | Proof time plus 30 seconds, then the runner and its processes are stopped, as "Stopping a program" describes | `INCONCLUSIVE` / `TIMEOUT` |
 | Memory for a proof | 4 GiB Java heap, and 4 GiB for each Z3 process with `-memory:4096`. Silicon starts two Z3 processes, so the most a proof can use is about 12 GiB. `doc/toolchain.md` states this. Java runs with `-XX:+ExitOnOutOfMemoryError`, which ends it with exit code 3. | `INCONCLUSIVE` / `OUT_OF_MEMORY` |

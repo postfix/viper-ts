@@ -1,4 +1,5 @@
 // Opens a project with the approved compiler and finds its targets (design "Scope" and "Compiler options and errors").
+import { readFileSync } from "node:fs";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ChildProcess } from "node:child_process";
@@ -117,8 +118,9 @@ export interface OpenOptions {
   projectCompiler: Pin | "skip";
   // How the compiler is started (R-SEC-03).
   start: CompilerStart;
-  // The limit on what the compiler writes. Only tests pass another.
+  // The limits on what the compiler writes and on its threads. Only tests pass others.
   outputLimitBytes?: number;
+  threadLimit?: number;
   // The roots outside the project that the host approved (R-SEC-02), as real paths. With `source`, those that the
   // bundle names count instead.
   externalRoots?: readonly string[];
@@ -620,6 +622,10 @@ const ANALYSIS_LIMIT_MS = 10 * 60_000;
 const POLL_MS = 1000;
 // Design limit "Memory for the compiler" (R-SEC-03).
 const COMPILER_MEMORY_BYTES = 4 * 1024 * 1024 * 1024;
+// Far more than the compiler makes. Each thread holds memory of the kernel.
+const COMPILER_THREADS = 4096;
+// How often its memory and threads are looked at. A compiler takes some hundred megabytes in that time.
+const INSPECT_MS = 100;
 // Design limit "Output of the compiler": the client sets none of its own.
 const COMPILER_OUTPUT_BYTES = 1024 * 1024 * 1024;
 
@@ -641,6 +647,7 @@ const hasReason = (error: unknown) => error instanceof Error && "reasonCode" in 
 // for its process and for the time limit too. Only the time inside run() counts.
 function watch(
   api: API, limitMs: number, quoted = true, memoryLimitBytes = COMPILER_MEMORY_BYTES, outputLimitBytes = COMPILER_OUTPUT_BYTES,
+  threadLimit = COMPILER_THREADS,
 ) {
   const client = (api as unknown as { client: Client }).client;
   let left = limitMs;
@@ -648,13 +655,34 @@ function watch(
   // The group that holds the compiler under its memory limit, where the computer allows one.
   let tree: Tree | undefined;
   let outOfMemory = false;
+  let tooManyThreads = false;
+  let watching: NodeJS.Timeout | undefined;
   let written = 0;
   // Ends the compiler at the output limit.
   const count = (data: Buffer) => {
     written += data.length;
     if (written > outputLimitBytes) client.process?.kill("SIGKILL");
   };
+  // Where no cgroup holds the compiler, no limit of the kernel keeps it to memoryLimitBytes: the one on its data
+  // lets memory that is mapped over a reservation pass, which is how the compiler takes its own.
+  const inspect = () => {
+    const child = client.process!;
+    let status: string;
+    try {
+      status = readFileSync(`/proc/${child.pid}/status`, "utf8");
+    } catch {
+      // It has ended, which the work reports.
+      return;
+    }
+    const value = (name: string) => Number(new RegExp(`^${name}:\\s*(\\d+)`, "m").exec(status)?.[1] ?? 0);
+    const over = (value("VmRSS") + value("VmSwap")) * 1024 > memoryLimitBytes;
+    const threads = value("Threads") > threadLimit;
+    outOfMemory ||= over;
+    tooManyThreads ||= threads;
+    if (over || threads) child.kill("SIGKILL");
+  };
   const release = () => {
+    clearInterval(watching);
     outOfMemory ||= tree?.close().memoryLimitReached === true;
     tree = undefined;
   };
@@ -667,6 +695,7 @@ function watch(
     await client.connect();
     client.process!.stdout!.on("data", count);
     const { pid } = client.process!;
+    watching = setInterval(inspect, INSPECT_MS).unref();
     if (tree === undefined || pid === undefined) return;
     try {
       made.adopt(pid);
@@ -687,6 +716,7 @@ function watch(
     if (ended()) release();
     failure ??= new ProjectError("COMPILER_FAILED",
       `TypeScript failed: ${outOfMemory ? "the compiler process reached its memory limit"
+        : tooManyThreads ? `the compiler process made more than ${threadLimit} threads`
         : written > outputLimitBytes ? `the compiler wrote more than ${outputLimitBytes} bytes` : why}`);
     void stop();
     return failure;
@@ -812,7 +842,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     // The project must not start programs through its configuration.
     runExternalCode: false,
   });
-  const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS, true, options.memoryLimitBytes, options.outputLimitBytes);
+  const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS, true, options.memoryLimitBytes, options.outputLimitBytes, options.threadLimit);
   // Once for each file of a project: a run asks again for each function that a caller calls in it.
   const emits = new Map<Project["program"], Map<string, Promise<Emitted>>>();
   const verdicts = new Map<string, Promise<string | undefined>>();
