@@ -137,6 +137,8 @@ New command, the only export: `viper-ts report --bundle <folder> --out <file>`. 
 
 *   The report is built field by field from this list, `toolchain` too: `frontend`; `version` and `sha256` of `parser`, `compiler`, `node`, `jvm`, `runner` and `z3`; `silicon`; `silver`; `replayImage`; `name` and `version` of `containerEngine`; `semanticsDigest`. A version of the container program that holds another character than letters, digits and `.+~-` is left out. No object of the receipt is copied whole.
 *   `requestId` stays. `verify.ts` makes it with `randomUUID()`, from nothing of the project.
+*   `confinement` is written as its mode alone, `confined` or `unconfined`: a reader of the report should know it, and the text of the mechanism is left out.
+*   The command prints `{"status":"WRITTEN","report":<file>}`; an existing `--out` is `INPUT_ERROR` / `OUTPUT_EXISTS`.
 *   No hash of project content is written: not of a source file, the contract, a clause, a program, a log, a witness, the configuration, a dependency or the receipt. A reader could confirm a guess of the content with such a hash. The receipt holds these hashes and other guessable fields, so its own hash is left out too. The hashes of `toolchain` are of the published tools and of the files of Viper-TS.
 *   `file` of a target is written only when it is a relative path without an empty, `.` or `..` part, otherwise it is `null`. `symbol` is written only when it is an identifier, otherwise `null`. No other text of the project is written, so no path of the computer is.
 *   File and symbol names of the targets stay. Field and parameter names do not appear.
