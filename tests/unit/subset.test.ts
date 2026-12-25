@@ -196,7 +196,7 @@ test('rules.json has the rules of the coverage table, with their cases and forms
 const api = new API({ cwd: tmpdir(), runExternalCode: false });
 after(() => api.close());
 
-const SYMBOL_QUESTIONS = ['getSymbolAtLocation', 'getAliasedSymbol', 'getShorthandAssignmentValueSymbol', 'getExportsOfModule'];
+const SYMBOL_QUESTIONS = ['getSymbolAtLocation', 'getAliasedSymbol', 'getShorthandAssignmentValueSymbol', 'getExportsOfModule', 'resolveName'];
 
 // Type errors are left in: project.ts stops on them, and the check must not rely on that.
 async function check(

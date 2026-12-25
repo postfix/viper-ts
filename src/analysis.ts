@@ -635,7 +635,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   }
   const parsed = await parse();
   const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType!,
-    ...(check.returnNullable && { returnNullable: check.returnNullable }) }, parsed, check.loops);
+    ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }) }, parsed, check.loops);
   if (clauseCheck.rejections.length > 0) {
     return { ended: rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
       ({ message, span: clause?.span ?? null }))) };
@@ -675,7 +675,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   const { file, symbol } = contract;
   const signature = {
       parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
-      ...(check.returnNullable && { returnNullable: check.returnNullable }),
+      ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }),
       ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
       ...(check.localDomains && { localDomains: check.localDomains }),
     };

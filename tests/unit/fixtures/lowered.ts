@@ -78,6 +78,7 @@ async function run(
           const signature = {
             parameters: check.parameters, returnType, fields: check.fields,
             ...(check.returnNullable && { returnNullable: check.returnNullable }),
+            ...(check.undefinedHidden && { undefinedHidden: true }),
             ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
             ...(check.localDomains && { localDomains: check.localDomains }),
           };

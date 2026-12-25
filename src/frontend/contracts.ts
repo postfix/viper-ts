@@ -197,7 +197,9 @@ interface Names {
 /** The content rules. Every rejection is INVALID_CONTRACT for the target. checkEffects comes first. */
 export function checkClauses(
   contract: TargetContract,
-  { parameters, returnType, returnNullable }: { parameters: Parameter[]; returnType: ValueType; returnNullable?: readonly Nullish[] },
+  { parameters, returnType, returnNullable, undefinedHidden }: {
+    parameters: Parameter[]; returnType: ValueType; returnNullable?: readonly Nullish[]; undefinedHidden?: boolean;
+  },
   parsed: Map<Clause, ParsedClause>,
   loops: readonly LoopCheck[] = [],
 ): { rejections: ClauseRejection[]; rules: string[]; places: ReadonlyMap<string, SourcePosition> } {
@@ -256,10 +258,11 @@ export function checkClauses(
   return { rejections: listed(rejections, last), rules: [...used].sort(), places };
 
   function checkClause(expression: Expression, names: Names, reject: (message: string) => void): void {
-    const narrows = { count: 0 };
+    const checks = { count: 0 };
     const context = (insideOld: boolean): ExpressionContext => ({
       used,
-      narrows,
+      checks,
+      globalUndefined: () => !undefinedHidden,
       // A clause is not compiled, so no name of the compiler's can change it.
       printsSeparatedLiterals: false,
       sameRecords: false,

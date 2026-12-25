@@ -2,6 +2,7 @@
 // one of its children; anything else is rejected.
 import { dirname, relative } from 'node:path';
 import type { Checker } from 'typescript/async';
+import { otherUndefineds, undefinedIsHidden } from './global-undefined.ts';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
   type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ObjectLiteralExpression, type ParenthesizedExpression,
@@ -56,6 +57,8 @@ export interface FunctionCheck {
   returnLiterals?: readonly string[];
   /** What the result can be beside `returnType`. */
   returnNullable?: readonly Nullish[];
+  /** Set when `undefined` in a clause would not be the global one. */
+  undefinedHidden?: true;
   /** By the position of its name, each local that is declared with a type that limits or widens its values. */
   localDomains?: ReadonlyMap<number, Declared>;
   /** The modeled fields of the target, in their order. */
@@ -144,8 +147,13 @@ export interface ExpressionContext {
   printsSeparatedLiterals: boolean;
   /** `old` in a clause, and a call of a function in a body. */
   call?(node: CallExpression, depth: number): ExpressionType | undefined;
-  /** How many uses of a tagged value as its base type were read. */
-  narrows: { count: number };
+  /**
+   * How many operations with a check of their own were read: a division of bigints, and a use of a tagged value
+   * as its base type. Whoever adds such an operation counts it here.
+   */
+  checks: { count: number };
+  /** Whether this `undefined` is the global one. */
+  globalUndefined(node: Identifier): boolean;
 }
 
 interface Variable {
@@ -168,6 +176,8 @@ interface Visible { variable: Variable; hidden: boolean }
 interface Scope { parent?: Scope; variables: Map<string, Variable> }
 
 interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' | 'printsSeparatedLiterals'> {
+  /** The positions of the identifiers `undefined` of the target that are not the global one. */
+  otherUndefineds: ReadonlySet<number>;
   rejectName: Reject;
   /** The written type, or undefined after rejecting it. */
   typeOf: (node: TypeNode) => Promise<ExpressionType | undefined>;
@@ -261,17 +271,6 @@ function unsupportedCompound(node: Node): string | undefined {
   return operator && `the operator ${operator} is not supported`;
 }
 
-// Whether a `/` or `%` stands in the expression.
-function divides(node: Node): boolean {
-  const todo: Node[] = [node];
-  for (let next = todo.pop(); next; next = todo.pop()) {
-    const operator = next.kind === SyntaxKind.BinaryExpression ? (next as BinaryExpression).operatorToken.kind : undefined;
-    if (operator === SyntaxKind.SlashToken || operator === SyntaxKind.PercentToken) return true;
-    next.forEachChild((child) => { todo.push(child); });
-  }
-  return false;
-}
-
 // The type of an accepted expression. Undefined means that it, or a part of it, was rejected.
 export function checkExpression(context: ExpressionContext, node: Node, depth: number): ExpressionType | undefined {
   node = unwrapped(context, node);
@@ -298,11 +297,11 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       context.reject(node, `more than ${MAX_DEPTH} nested levels`);
       return undefined;
     }
-    const narrowed = context.narrows.count;
+    const checked = context.checks.count;
     const types = operands.map((operand) => checkExpression(context, operand, depth + 1));
     if (types.includes(undefined)) return undefined;
     const kinds = (types as ExpressionType[]).map(kindOf);
-    const tagged = taggedOperation(syntax, operands, kinds, context.narrows.count > narrowed);
+    const tagged = taggedOperation(syntax, operands, kinds, context.checks.count > checked);
     if (tagged !== null) return tagged;
     // A tagged operand is used as its base type.
     const bases = kinds.map((kind) => (kind !== 'record' && kind !== 'nullish' && isTagged(kind) ? baseOf(kind) : kind));
@@ -313,6 +312,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       return undefined;
     }
     context.used.add(found.rule.id, node);
+    if ((syntax === '/' || syntax === '%') && found.signature.result === 'bigint') context.checks.count += 1;
     const { result } = found.signature;
     if (result !== 'record') return result;
     // Only `? :` has a record as its result.
@@ -324,12 +324,12 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     return whenTrue;
   };
   const narrow = () => {
-    context.narrows.count += 1;
+    context.checks.count += 1;
     context.used.add('narrow', node);
   };
   // `===`, `!==` and `? :` on a tagged value, `null` or `undefined`; null for every other operation.
   const taggedOperation = (
-    syntax: string | null, operands: Node[], kinds: (ScalarType | 'record')[], narrowedInside: boolean,
+    syntax: string | null, operands: Node[], kinds: (ScalarType | 'record')[], checkedInside: boolean,
   ): ExpressionType | undefined | null => {
     const equality = syntax === '===' || syntax === '!==';
     const values = syntax === null ? kinds.slice(1) : kinds;
@@ -349,9 +349,9 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       return refused();
     }
     const [base] = [...bases] as ValueType[];
-    // The check of a division or of a narrowing would stand under the tag of its value, where the program
-    // cannot state it.
-    if (!context.sameRecords && (narrowedInside || (base === 'bigint' && operands.some(divides)))) {
+    // In a clause the check of a division or of a narrowing anywhere inside would stand under the tag of its
+    // value, where the program cannot state it. That holds also for the condition of a tagged conditional.
+    if (!context.sameRecords && (checkedInside || (syntax === null && kinds[0] !== 'boolean'))) {
       context.reject(node, 'a division or a use of such a value as its base type is not supported where a value can be null or undefined');
       return undefined;
     }
@@ -385,8 +385,11 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       context.used.add('literal-null', node);
       return 'nullish';
     case SyntaxKind.Identifier:
-      // No variable can be named `undefined`: declare() refuses it.
       if ((node as Identifier).text === 'undefined') {
+        if (!context.globalUndefined(node as Identifier)) {
+          context.reject(node, 'undefined here is not the global undefined');
+          return undefined;
+        }
         context.used.add('literal-undefined', node);
         return 'nullish';
       }
@@ -481,8 +484,9 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
   };
   const call = (node: CallExpression, depth: number) => checkCall(walk, node, scope, depth);
   const { reject, rejectType, used, printsSeparatedLiterals } = walk;
-  const narrows = { count: 0 };
-  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals, narrows };
+  const checks = { count: 0 };
+  const globalUndefined = (node: Identifier) => !walk.otherUndefineds.has(node.pos);
+  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined };
   return checkExpression(context, node, depth);
 }
 
@@ -1032,6 +1036,7 @@ export async function checkFunction(
     if (!places.has(of)) places.set(of, { start: node.getStart(file), end: node.end });
   };
   const walk: Walk = {
+    otherUndefineds: await otherUndefineds(checker, fn),
     reject: reject(1, 'UNSUPPORTED_SYNTAX'),
     rejectName: reject(2, 'UNSUPPORTED_SYNTAX'),
     rejectType: reject(3, 'UNSUPPORTED_TYPE'),
@@ -1240,6 +1245,7 @@ export async function checkFunction(
       : { name, type: 'record', fields: listOf(type).fields })),
     returnType: walk.returnType ? baseOf(walk.returnType) as ValueType : null,
     ...(returnNullable && { returnNullable }),
+    ...(await undefinedIsHidden(checker, fn) && { undefinedHidden: true as const }),
     ...(returnLiterals && { returnLiterals }),
     ...(walk.localDomains.size > 0 && { localDomains: walk.localDomains }),
     fields,

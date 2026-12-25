@@ -1742,3 +1742,59 @@ test("the receipt of a narrowing lists an obligation for each, of the source and
   const found = receipt!.targets[0]!.obligations.filter((o) => o.kind === "narrowing");
   assert.deepEqual(found.map((o) => [o.clauseId ?? null, o.origin]), [["requires[1]", "contract"], [null, "source"]]);
 });
+
+// `undefined` is JavaScript's only where the compiler resolves it to the global of that name.
+const NULL_OR_NOT = (body: string, before = "") => `${before}export function abs(x: bigint | null): boolean { ${body} }\n`;
+const HIDDEN = "const undefined = null;\n";
+const UNDEFINED_CASES: [name: string, files: Record<string, string>, ensures: string, status: string][] = [
+  ["a constant of the file", { "src/abs.ts": NULL_OR_NOT("return x === undefined;", HIDDEN) }, "result === false", "UNSUPPORTED"],
+  ["an import", { "src/abs.ts": NULL_OR_NOT("return x === undefined;", "import { undefined } from \"./b.js\";\n"), "src/b.ts": `${HIDDEN}export { undefined };\n` },
+    "result === false", "UNSUPPORTED"],
+  ["a namespace", { "src/abs.ts": NULL_OR_NOT("return x === undefined;", "namespace undefined { export const one = 1; }\n") }, "result === false", "INPUT_ERROR"],
+  ["globalThis.undefined", { "src/abs.ts": NULL_OR_NOT("return x === globalThis.undefined;") }, "result === false", "UNSUPPORTED"],
+  ["a clause in a file with a constant of that name", { "src/abs.ts": NULL_OR_NOT("return x === null;", HIDDEN) }, "result === (x === undefined)", "INPUT_ERROR"],
+  ["a clause in a file with an import of that name",
+    { "src/abs.ts": NULL_OR_NOT("return x === null;", "import { undefined } from \"./b.js\";\n"), "src/b.ts": `${HIDDEN}export { undefined };\n` },
+    "result === (x === undefined)", "INPUT_ERROR"],
+  ["the global one, in the body and in a clause", { "src/abs.ts": NULL_OR_NOT("return x === undefined;") }, "result === (x === undefined)", "PROVED"],
+  ["the global one, beside a property of that name", { "src/abs.ts": NULL_OR_NOT("return x === undefined;", "export const other = { undefined: null };\n") },
+    "result === (x === undefined)", "PROVED"],
+  ["a clause without it, in a file that hides it", { "src/abs.ts": NULL_OR_NOT("return x === null;", HIDDEN) }, "result === (x === null)", "PROVED"],
+];
+
+for (const [name, files, ensures, status] of UNDEFINED_CASES) {
+  test(`undefined: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files, targets: [{ ensures: [ensures] }] });
+    const { output, receipt } = await run(s.options);
+    assert.equal(output.status, status, JSON.stringify(receipt?.targets[0] ?? output));
+  });
+}
+
+// A check inside a comparison of values that can be null or undefined, or inside such a conditional, would
+// stand under their tags: the clause is refused.
+const PARTIAL = "export function abs(b: boolean | null, p: boolean, x: bigint, y: bigint | null, n: number, s: string | null, a: bigint | null): boolean { return false; }\n";
+const PARTIAL_CASES: [name: string, clause: string, refused: boolean][] = [
+  ["a division in a boolean", "(b === (1n / x > 0n)) === false", true],
+  ["a remainder in a boolean, behind &&", "b === (p && 1n % x === 0n)", true],
+  ["a use of a nullable value in a boolean", "(b === (y > 0n)) === false", true],
+  ["a division behind || in a boolean", "b === (p || 1n / x > 0n) || true", true],
+  ["a division in a choice of strings", "s === (1n / x > 0n ? \"a\" : \"b\")", true],
+  ["a division in a branch of a tagged conditional", "(p ? 1n / x : null) === null", true],
+  ["a division in the condition of a tagged conditional", "(1n / x > 0n ? null : undefined) === null", true],
+  ["a nullable condition of a tagged conditional", "((b ? y : null) === null) === false", true],
+  ["a nullable condition of a tagged conditional that is used as a boolean", "(b ? b : null) && true", true],
+  ["a division two levels down", "((a === (p ? x / x : x)) === p) === p", true],
+  ["no division in the boolean", "(b === (x > 0n)) === false", false],
+  ["a number division, which never throws", "b === (1 / n > 0)", false],
+  ["a division beside the comparison", "x === 0n || 1n / x > 0n || b === null", false],
+  ["a use of a nullable value beside the comparison", "y !== null && y > 0n && b === null", false],
+];
+
+for (const [name, clause, refused] of PARTIAL_CASES) {
+  test(`tagged comparison: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "src/abs.ts": PARTIAL }, targets: [{ ensures: [clause] }] });
+    const { output, receipt } = await run(s.options);
+    const target = receipt?.targets[0];
+    assert.deepEqual([output.status, target?.reasonCode ?? null], refused ? ["INPUT_ERROR", "INVALID_CONTRACT"] : ["PROVED", null], JSON.stringify(target ?? output));
+  });
+}

@@ -2,6 +2,7 @@
 // contracts.ts accepted, and throws on anything else, so that no part of the source is left out.
 // What it throws is a TypeError: analyze() passes that on as a fault of this program, while another
 // error would count as a failure of the compiler.
+import { isGlobalUndefined } from '../frontend/global-undefined.ts';
 import { baseOf, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
 import { readFileSync } from 'node:fs';
 import {
@@ -138,6 +139,8 @@ export function updateOf(node: Node): Update | undefined {
 
 // What differs between an expression in the body and one in a clause.
 interface Names {
+  /** In the body: whether this `undefined` is another value than the global one. */
+  otherUndefined?(name: Identifier): boolean;
   variable(node: Identifier): Variable;
   span(node: Node): SourcePosition;
   /** The state in which a field is read. */
@@ -202,7 +205,10 @@ function expression(node: Node, names: Names): Expression {
       return { kind: 'literal', type: 'nullish', value: null, span };
     case SyntaxKind.Identifier: {
       // No variable has this name: subset.ts refuses it.
-      if ((node as Identifier).text === 'undefined') return { kind: 'literal', type: 'nullish', value: undefined, span };
+      if ((node as Identifier).text === 'undefined') {
+        if (names.otherUndefined?.(node as Identifier)) throw new TypeError('cannot lower an undefined that is not the global one');
+        return { kind: 'literal', type: 'nullish', value: undefined, span };
+      }
       const variable = names.variable(node as Identifier);
       return { kind: 'variable', type: variable.type, variable, span };
     }
@@ -324,6 +330,8 @@ export async function lowerFunction(
   const names = [...declared, ...identifiers];
   const symbols = await checker.getSymbolAtLocation(names);
   const symbolAt = new Map(names.map((name, i) => [name.pos, symbols[i]?.id]));
+  const otherUndefined = new Set(names.filter((name, i) => name.text === 'undefined' && !isGlobalUndefined(symbols[i]))
+    .map(({ pos }) => pos));
   const symbolOf = (name: Identifier) => {
     const id = symbolAt.get(name.pos);
     if (id === undefined) throw new TypeError(`no symbol for ${name.text}`);
@@ -360,6 +368,7 @@ export async function lowerFunction(
     state: 'current',
     fields,
     variable: (name) => meant(symbolOf(name), name.text),
+    otherUndefined: ({ pos }) => otherUndefined.has(pos),
     call,
   };
 

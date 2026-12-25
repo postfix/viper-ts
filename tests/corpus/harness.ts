@@ -384,6 +384,7 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
       const signature = {
       parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
       ...(check.returnNullable && { returnNullable: check.returnNullable }),
+      ...(check.undefinedHidden && { undefinedHidden: true }),
       ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
       ...(check.localDomains && { localDomains: check.localDomains }),
     };
