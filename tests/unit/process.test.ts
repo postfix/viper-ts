@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,7 +46,8 @@ afterEach(() => {
 // the programs that use process.ts handle SIGTERM themselves.
 const guard = { timeout: 60000, killSignal: "SIGKILL" } as const;
 
-const folder = mkdtempSync(join(tmpdir(), "viper-ts-process-"));
+// Real, as a process names its working folder: TMPDIR can lead through a link.
+const folder = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-process-")));
 after(() => rmSync(folder, { recursive: true }));
 
 const fixture = (name: string) => new URL(`fixtures/process/${name}`, import.meta.url).pathname;
