@@ -330,19 +330,22 @@ test("a caller has one obligation for its callee, and its resolved contract has 
     [["(|| (<= x:bigint 0:bigint) (> x:bigint 0:bigint))"]]);
 });
 
+// The outputs that have no result differ in their other fields.
+const resultOf = (output: object) => ("result" in output ? output.result : undefined);
+
 // A time limit in one run says nothing about the bundle: undecided, never a mismatch.
 test("a callee or a replayed target that ran out of time in one run is undecided", LIMIT, async () => {
   const pair = setup({ f: "return g(x);", g: "return x;" });
   const late = await pair({ runner: standIn(times("g")) });
   assert.deepEqual(reasons(late.targets), ["CALLEE_INCONCLUSIVE", "TIMEOUT"]);
-  assert.equal((await late.repeat()).output.result, "undecided");
-  assert.equal((await (await pair()).repeat(standIn(times("g")))).output.result, "undecided");
+  assert.equal(resultOf((await late.repeat()).output), "undecided");
+  assert.equal(resultOf((await (await pair()).repeat(standIn(times("g")))).output), "undecided");
 
   const single = setup({ f: "return x;" });
   const replayed = await single({ runner: standIn(times("f")) });
   assert.deepEqual(replayed.targets[0]!.replay, { status: "unavailable" });
-  assert.equal((await replayed.repeat()).output.result, "undecided");
-  assert.equal((await (await single()).repeat(standIn(times("f")))).output.result, "undecided");
+  assert.equal(resultOf((await replayed.repeat()).output), "undecided");
+  assert.equal(resultOf((await (await single()).repeat(standIn(times("f")))).output), "undecided");
 });
 
 // R-SEM-05: an obligation that no node of the program states must not reach a receipt.
