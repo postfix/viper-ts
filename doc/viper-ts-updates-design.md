@@ -84,3 +84,28 @@ Each node that the lowering makes for an update has the span of the whole update
 | Node, the typed form and the trace agree on random functions | `tests/unit/updates.test.ts` |
 | Silicon proves Node's result and rejects a wrong one, for each operator and type, with aliases and calls; the emitted program agrees with Node on random functions | `tests/backend/update-values.test.ts` |
 | Whole runs, with a replayed violation in a loop with `i++` | corpus cases `true-update-*`, `false-update-*`, `open-update-*` |
+
+## Proposed, not built: replay of a target that its file does not export
+
+**Today.** A false claim about a function that its file does not export, such as `countTrailingZeros` of math.gl, is not replayed: `NOT_PROVED`, "`countTrailingZeros` is not exported". [viper-ts-design.md](viper-ts-design.md) asks for this under "Replay eligibility". [SPEC-DRAFT.md](SPEC-DRAFT.md) does not: §8.1 asks for the compiler's output for the unchanged source and a trusted harness, and R-SEC-04 for a module that runs nothing when it is loaded.
+
+**Proposal.** For such a target, the bytes of `module.mjs` are the JavaScript that the compiler wrote, unchanged, and behind them one line:
+
+```js
+
+export { countTrailingZeros };
+```
+
+The harness then calls it by that name, as it does today with an exported name.
+
+- **When.** Only when `exportOf` finds no name, and every other rule of "Replay eligibility" holds, on the JavaScript without the line. If the file already exports something else under the name of the target (`export { g as f }`, `export { f } from "./x.js"`), the refusal stays: a second export of one name is a syntax error.
+- **Which name.** The name of the function declaration in the source, which is the contract's `symbol`. The line is built only from a name that is an identifier. The compiled JavaScript is still never read to choose a function. If it had no function of that name, Node would refuse to load the module, and the replay fails with no verdict.
+- **Only the target's file.** The other files of a replay across files are not changed. They import by name, so one more export changes none of their imports.
+
+**Receipt.** `replay.executionIdentity` gets the optional field `addedExport`, with the name, in `receipt.schema.json` and `replay.schema.json`. `moduleSha256` stays the hash of the bytes that ran. The compiler's own JavaScript is those bytes without the last line, which `addedExport` determines.
+
+**Reproduce.** It compiles the frozen source again, adds the line by the same rule and compares `executionIdentity`, with `addedExport`. A bundle that claims the field for an exported target, or omits it for one that is not, differs. A bundle without the field means what it means today.
+
+**Security.** The line declares no code and runs none. The name comes from the source tree, not from the compiled text or from the contract file as free text. The project cannot see the new export: the replayed files have no `export *`, no `import()` and no namespace import, and the harness alone imports the module by namespace. A target that no code of the project can call is judged as any other: the claim is about the function on every input that its contract allows.
+
+**Changes, if accepted.** "Replay eligibility" and the receipt fields in viper-ts-design.md; `eligibility` in `src/evidence/replay.ts`; the module bytes and identity in `src/evidence/container.ts`; the two schemas; `reproduce`. Tests: the line and the field for a target that is not exported, each kept refusal, an edited `addedExport` in a bundle, and a replayed violation of a function that is not exported, in a container.
