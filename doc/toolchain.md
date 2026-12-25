@@ -71,11 +71,11 @@ To use Viper-TS as an installed command, pack the built checkout and install the
 VIPER_TS=$PWD
 npm pack
 mkdir -p "$PREFIX/viper-ts"
-(cd "$PREFIX/viper-ts" && npm install "$VIPER_TS"/viper-ts-*.tgz)
-"$PREFIX/viper-ts/node_modules/.bin/viper-ts" check-env
+(cd "$PREFIX/viper-ts" && npm install --prefix . "$VIPER_TS"/viper-ts-*.tgz)
+export PATH="$PREFIX/viper-ts/node_modules/.bin:$PATH"
 ```
 
-`npm install` downloads the dependencies of the package. `check-env` needs the host configuration below.
+`npm install` downloads the dependencies of the package. Keep `--prefix .`: without it, npm installs into a parent folder that has a `package.json` when this folder has none. The last line makes `viper-ts` a command of this shell. It works once the host configuration below is written.
 
 ## Runner JAR
 
@@ -95,7 +95,7 @@ PATH="$PREFIX/jdk/bin:$PATH" java -version
   cp runner/target/scala-2.13/viper-ts-runner.jar "$PREFIX/"
 ```
 
-sbt takes `java` from `PATH` and does not read `JAVA_HOME`, so both are set. `java -version` must print `Temurin-21.0.13.1+2`. A successful build also prints warnings and a `scala.MatchError` stack trace. What counts is the line `All tests passed` and the hash below.
+sbt takes `java` from `PATH` and does not read `JAVA_HOME`, so both are set. `java -version` must print `Temurin-21.0.13.1+2`. A successful build also prints warnings and stack traces (`RuntimeException: boom`, `scala.MatchError`). What counts is the line `All tests passed` and the hash below.
 
 A build with Java 21.0.13.1, from a clean checkout in which the Silicon submodule is unchanged and detached, gives a JAR whose SHA-256 is the one in `toolchain.lock.json`. The build stops with another Java version, or when the submodule is on another commit or on a branch. Check the result:
 
@@ -166,6 +166,13 @@ Write `$XDG_CONFIG_HOME/viper-ts/config.json`, or `~/.config/viper-ts/config.jso
 ```
 
 Replace `/opt/viper-ts` in these paths by your `PREFIX`, written out: variables and `~` are not expanded. All paths are absolute and outside the verified project, and do not pass through it by a link. An empty `XDG_CONFIG_HOME` counts as not set. A relative one, or neither it nor `HOME`, gives `INVALID_HOST_CONFIG`. `javaPath` must lead to `bin/java` in the Java folder. `containerPath` and `containerEngine` (`podman` or `docker`) go together; leave out both when you have no container program.
+
+Then check everything. Use the first command from a checkout, and the second when you installed the package:
+
+```sh
+node dist/cli.js check-env
+viper-ts check-env
+```
 
 ## Replay tests
 
