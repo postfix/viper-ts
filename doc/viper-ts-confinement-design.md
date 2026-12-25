@@ -117,7 +117,9 @@ A flag that was passed shows nothing. Before the first compiler start, each `ver
 | By consent | `unconfined` | `TypeScript compiler: none; allowUnconfinedCompiler in the host configuration. It ran with all rights of the user.` |
 | Ended before the decision | absent | `absent.confinement`: `the run ended before the compiler's confinement was decided` |
 
-`validateReceipt` refuses `PROVED` without `confinement`.
+The report is part of receipt version 3 (next/evidence, commit 7d17bab, design corrections in f2209c0). This work adds no receipt version. `validateReceipt` refuses `PROVED` without `confinement` in version 3; version 2 is still read and repeated, so its `absent.confinement` text and its missing field stay valid.
+
+`invocations.json` of that branch is made from the argument list that each call returns, with placeholders for local paths. A launcher around the compiler appears there by itself.
 
 **`check-env`.** `confinement.mode`, `engine`, `version` and `imageDigest` keep their meaning (replay). `confinement.compiler` becomes `confined`, `unconfined` (consent in use) or `unavailable`. `tools` gets the entry `confine`. `ready` is `false`, exit code 3, when the compiler is `unavailable`.
 
@@ -188,11 +190,11 @@ Further tests: a wrong launcher that allows `openat`, built from a changed copy,
 
 ## Order of work
 
-Each step has a failing test first and ends with the unit tests passing.
+Before step 1, merge commit 7d17bab of next/evidence. Each step has a failing test first and ends with the unit tests passing.
 
 1. Launcher and probe with `confine.test.ts`; pinned zig, reproducible hash, lock and host configuration.
 2. `src/confine.ts`, the three compiler starts, the output bound.
 3. Fail-closed decision and consent in `verify`.
-4. Receipt, `check-env`, `reproduce`. Merge after next/evidence.
+4. Receipt (version 3), `check-env`, `reproduce`.
 5. CI, documents, `traceability.json` (`open` of R-SEC-03).
 6. Unit, backend, corpus and replay suites; timing on a quiet computer.
