@@ -19,6 +19,8 @@ import { replayTarget } from "../../src/evidence/replay.ts";
 import type { Value } from "../../src/values.ts";
 import { differences, reproduce, resultOf, type Difference, type ReproduceOptions } from "../../src/reproduce.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
+import { DIRECT } from "../../src/confine.ts";
+import { launcher } from "./launcher.ts";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -60,7 +62,7 @@ function setup(files: Record<string, string>, targets: object[], parent = root) 
   for (const [path, content] of Object.entries(files)) write(`app/${path}`, content);
   write("app/contracts.json", JSON.stringify({ schemaVersion: 1, targets }));
   symlinkSync(join(REPOSITORY, "node_modules"), at("node_modules"));
-  const host = { schemaVersion: 1, javaPath: write("jdk/bin/java", "java"), runnerJarPath: write("runner.jar", "runner"), z3Path: write("z3", "z3") };
+  const host = { schemaVersion: 1, javaPath: write("jdk/bin/java", "java"), runnerJarPath: write("runner.jar", "runner"), z3Path: write("z3", "z3"), confinePath: launcher() };
   write("jdk/lib/modules", "modules");
   const real = JSON.parse(readFileSync(join(REPOSITORY, "toolchain.lock.json"), "utf8"));
   const lock = {
@@ -122,9 +124,21 @@ async function found(recorded: (bundle: Bundle) => void = () => {}, repeated: (b
 const target = (bundle: Bundle, index = 0) => bundle.receipt.targets[index]!;
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
 
-test("a confinement report that the repeated run does not make is a difference", async () => {
-  const claimed = (bundle: Bundle) => void (bundle.receipt.confinement = { mode: "confined", mechanism: "claimed" });
-  assert.deepEqual(await found(claimed), [item(null, "receipt")]);
+test("a repeat compares how the compiler ran, and the sender's consent is not taken over", async () => {
+  const ran = (mode: "confined" | "unconfined", mechanism = "one") => (bundle: Bundle) =>
+    void (bundle.receipt.confinement = { mode, mechanism });
+  for (const [recorded, repeated, expected] of [
+    [ran("confined"), ran("confined"), []],
+    [ran("unconfined", "consent"), ran("confined"), []],
+    [ran("confined"), ran("unconfined", "consent"), [item(null, "confinement")]],
+    [ran("confined"), ran("confined", "another"), [item(null, "confinement")]],
+    [ran("unconfined"), ran("unconfined", "another"), [item(null, "confinement")]],
+  ] as const) assert.deepEqual(await found(recorded, repeated), expected);
+  // A report that only one side has.
+  const none = (bundle: Bundle) => void delete bundle.receipt.confinement;
+  assert.deepEqual(await found(ran("confined"), none), [item(null, "receipt")]);
+  assert.deepEqual(await found(none, ran("confined")), [item(null, "receipt")]);
+  assert.deepEqual(resultOf([item(null, "confinement")]), { result: "undecided", exitCode: 3 });
 });
 
 test("a bundle and its copy have no difference", async () => {
@@ -648,7 +662,7 @@ test("a target whose bytes under the contract's name and under the compiler's na
   const missed: string[] = [];
   const project = await openProject({
     projectFile: join(dir, "tsconfig.json"),
-    projectCompiler: "skip",
+    projectCompiler: "skip", start: DIRECT,
     source: {
       projectPath: ".",
       files: [
@@ -1164,7 +1178,7 @@ test("tools below a folder of the same name as the sender's project do not stop 
   renameSync(at("jdk"), at("app/tools/jdk"));
   renameSync(at("runner.jar"), at("app/tools/runner.jar"));
   renameSync(at("z3"), at("app/tools/z3"));
-  const host = { schemaVersion: 1, javaPath: at("app/tools/jdk/bin/java"), runnerJarPath: at("app/tools/runner.jar"), z3Path: at("app/tools/z3") };
+  const host = { schemaVersion: 1, javaPath: at("app/tools/jdk/bin/java"), runnerJarPath: at("app/tools/runner.jar"), z3Path: at("app/tools/z3"), confinePath: launcher() };
   writeFileSync(at("config.json"), JSON.stringify(host));
   const { lockPath, workDir, configPath, out } = options;
   const repeat: ReproduceOptions = { bundle: out, lockPath, host: {}, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };

@@ -7,6 +7,7 @@ import { callsOf } from '../../../src/frontend/calls.ts';
 import type { TargetContract } from '../../../src/frontend/contracts.ts';
 import { openProject, type OpenProject } from '../../../src/frontend/project.ts';
 import { checkFunction, type CalleeEntry, type FunctionCheck } from '../../../src/frontend/subset.ts';
+import { DIRECT } from '../../../src/confine.ts';
 
 export function folder(t: TestContext, files: Record<string, string>, links: Record<string, string> = {}): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'viper-ts-calls-')));
@@ -23,7 +24,7 @@ export function folder(t: TestContext, files: Record<string, string>, links: Rec
 }
 
 export async function opened(t: TestContext, root: string, config = 'tsconfig.json'): Promise<OpenProject> {
-  const project = await openProject({ projectFile: join(root, config), projectCompiler: 'skip' });
+  const project = await openProject({ projectFile: join(root, config), projectCompiler: 'skip', start: DIRECT });
   t.after(() => project.close());
   return project;
 }

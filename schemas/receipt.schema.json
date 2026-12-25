@@ -37,7 +37,7 @@
         "type": "object",
         "properties": {
           "reasonCode": {
-            "enum": ["UNSUPPORTED_COMPILER_VERSION", "UNSUPPORTED_COMPILER_OPTIONS", "INVALID_ARGUMENTS", "INVALID_PROJECT", "INVALID_CONTRACT", "INVALID_WITNESS_FILE", "TYPE_ERROR", "PATH_NOT_ALLOWED", "SOURCE_CHANGED", "INPUT_TOO_LARGE", "OUTPUT_EXISTS", "INVALID_HOST_CONFIG", "UNSUPPORTED_PLATFORM", "INVALID_LOCK_FILE", "TOOL_MISSING", "TOOL_HASH_MISMATCH", "COMPILER_FAILED", "INTERNAL_ERROR", "EVIDENCE_WRITE_FAILED"]
+            "enum": ["UNSUPPORTED_COMPILER_VERSION", "UNSUPPORTED_COMPILER_OPTIONS", "INVALID_ARGUMENTS", "INVALID_PROJECT", "INVALID_CONTRACT", "INVALID_WITNESS_FILE", "TYPE_ERROR", "PATH_NOT_ALLOWED", "SOURCE_CHANGED", "INPUT_TOO_LARGE", "OUTPUT_EXISTS", "INVALID_HOST_CONFIG", "UNSUPPORTED_PLATFORM", "INVALID_LOCK_FILE", "TOOL_MISSING", "TOOL_HASH_MISMATCH", "COMPILER_FAILED", "INTERNAL_ERROR", "EVIDENCE_WRITE_FAILED", "CONFINEMENT_FAILED"]
           }
         }
       },
@@ -60,6 +60,13 @@
           "toolchain": { "type": "object", "required": ["frontend", "parser", "compiler", "node", "jvm", "runner", "z3", "silicon", "silver", "replayImage", "semanticsDigest"] }
         }
       }
+    },
+    {
+      "if": {
+        "type": "object", "required": ["schemaVersion"],
+        "properties": { "schemaVersion": { "const": 3 }, "targets": { "type": "array", "contains": { "type": "object", "required": ["status"], "properties": { "status": { "const": "PROVED" } } } } }
+      },
+      "then": { "type": "object", "required": ["confinement"] }
     }
   ],
   "definitions": {

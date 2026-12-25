@@ -66,7 +66,7 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 
 `verify` prints one JSON object. A target that has diagnostics, such as a rejected one, has `diagnostics`: each entry has a `message` and, when it has a place, a `span` with the file and the position. A target without any has no `diagnostics` key. Diagnostics of the whole run, such as type errors, are in `diagnostics` beside `targets`.
 
-`check-env` answers `ready: true` and exits with 0 when proofs can run. **This does not cover replay**, without which no `VIOLATION` can be shown: look at `replay`, and when it is `unavailable`, at `replayReason`:
+`check-env` answers `ready: true` and exits with 0 when proofs can run. `confinement.compiler` says what a run would do with the TypeScript compiler: `confined`, `unconfined` (by your consent) or `unavailable`, which gives `ready: false`. **This does not cover replay**, without which no `VIOLATION` can be shown: look at `replay`, and when it is `unavailable`, at `replayReason`:
 
 | `replayReason` | Meaning | What to do |
 |---|---|---|
@@ -88,11 +88,13 @@ A bundle made before receipt schema version 2 cannot be checked by this version:
 
 `reproduce` proves the source that is inside the bundle, not yours. To know that the result is about your file, compare `sourceSha256` in the receipt (under the target) with the output of `sha256sum` for your file.
 
+`confinement` in a receipt from someone else is the sender's statement. A repeat confines the compiler by the rules of your computer and cannot show how the sender's ran: an edit of `unconfined` to `confined` is not found. A bundle recorded as `confined` and repeated `unconfined`, or with another `mechanism`, gives a `confinement` difference and the result `undecided`.
+
 `match` does not confirm message texts, logs, the solver's counterexamples, or inputs in `replay.json` that only one of the two runs has. It holds for the saved files only. It does not show that the sender's project, or yours, has no other file that the compiler would take first, or that a path which the bundle shows as an ordinary file or folder is not a link there.
 
 The bundle sets the proof time, up to an hour for each solver run. To stop sooner, press Ctrl+C or give `--timeout-ms`.
 
-If the compiler crashes, it can write unescaped text to the terminal. Only standard output and the exit code give the result. For a bundle or project that you do not trust, send standard error to a file (`2>errors.txt`) and do not print that file directly to the terminal.
+Only standard output and the exit code give the result.
 
 Every bundle records the folder where the project was on the computer that ran `verify` (`absoluteBase` in `links.json`), so that a project that depends on its place, for example through absolute paths in `tsconfig.json`, repeats elsewhere. That path can hold your user name: keep this in mind before you pass a bundle on. The receipt has no `absoluteBase`, but it can hold the same folder names, in `projectPath`, `externalRoots` and the paths of the saved files, when the compiler found something above the project or read an approved folder elsewhere. So a receipt that you pass on alone can also disclose the path and your user name.
 
@@ -397,7 +399,11 @@ No call from outside the listed functions is checked, so a proof holds only for 
 
 To stop the processes that it starts, Viper-TS needs a `/proc` of its own PID namespace, or a cgroup v2 group that it can make. `unshare --pid --fork` without `--mount-proc`, and a container that is given the host's `/proc`, give it the `/proc` of another namespace. Where it then has no cgroup, it starts no program: `check-env` reports `ready: false` with `PROC_NOT_OWN_PID_NAMESPACE` (exit 3), and `verify` ends with a `TOOL_ERROR` that names this cause. Where it has one, it stops the group only: a process that has left the group is not searched for.
 
-Only the replay container confines code. The TypeScript compiler runs unconfined, and the receipt makes no confinement report: its `absent` field says so. It also gives a reason for every other field that the receipt lacks. After a failure of the whole run, the reason for a field of a target only says that the run's result replaced the target's own.
+The replay container confines the code that is run. `viper-confine` confines the TypeScript compiler (see [toolchain.md](toolchain.md#compiler-confinement)). Java, the runner, Silicon and Z3 run without confinement.
+
+A confined compiler gets the project's files only through Viper-TS. It cannot open a file, use the network, start a process or signal one, and its standard error is dropped, so a compiler that crashes says only that its process ended. It can still ask for the names, sizes, times and link targets of files on your computer (`stat`, `readlink`) and report them in a message. On a kernel without Landlock it can also run another program, which stays under the same limits.
+
+The receipt says in `confinement` how the compiler ran: `mode` is `confined` or `unconfined`, and `mechanism` names `viper-confine` with its hash, or your consent. A receipt of version 2 has no such report. The `absent` field of a receipt gives a reason for every field that it lacks. After a failure of the whole run, the reason for a field of a target only says that the run's result replaced the target's own.
 
 A proof is about the files and settings that were read in that run. It does not replace tests.
 
@@ -432,7 +438,8 @@ Only the proof time is a setting.
 | `if` statements in a row that are proved in the default time | about 300 on `bigint`, about 15 that each calculate with a `number`, depending on the contract and the computer | `INCONCLUSIVE` / `TIMEOUT` |
 | Memory for a proof | up to about 12 GiB: 4 GiB Java and 4 GiB for each of two Z3 processes | `INCONCLUSIVE` / `OUT_OF_MEMORY` |
 | TypeScript analysis of a run | 10 minutes | `TOOL_ERROR` / `COMPILER_FAILED` |
-| Memory for the TypeScript compiler | 4 GiB, only where it can have a cgroup of its own with a memory limit, which needs a group that Viper-TS has to itself | `TOOL_ERROR` / `COMPILER_FAILED` |
+| Memory for the TypeScript compiler | 4 GiB, only where it can have a cgroup of its own with a memory limit, which needs a group that Viper-TS has to itself; `viper-confine` also sets 4 GiB for its data | `TOOL_ERROR` / `COMPILER_FAILED` |
+| Output of the TypeScript compiler | 1 GiB | `TOOL_ERROR` / `COMPILER_FAILED` |
 | TypeScript packages of the project | 512 MiB and 20,000 entries | `UNSUPPORTED` / `UNSUPPORTED_COMPILER_VERSION` |
 | A `package.json` read in the search for the compiler | 1 MiB | `UNSUPPORTED` / `UNSUPPORTED_COMPILER_VERSION` |
 | Source files that are read | 64 MiB together | `INPUT_ERROR` / `INPUT_TOO_LARGE` |

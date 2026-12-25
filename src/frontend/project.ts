@@ -19,6 +19,7 @@ import { stableStringify } from "../json.ts";
 import { isInterrupted, onInterrupt } from "../process.ts";
 import { installedPrograms, type Pin } from "../toolchain.ts";
 import { checkProjectCompiler, CompilerError } from "./compiler.ts";
+import { clientOptions, type CompilerStart } from "../confine.ts";
 import { crashesCompiler } from "./precheck.ts";
 import { replacements } from "./replaced.ts";
 import { createTree, type Tree } from "../cgroup.ts";
@@ -114,6 +115,10 @@ export interface OpenOptions {
   // The approved TypeScript. "skip" is only for reproduce, whose saved source has no typescript
   // package. The command line of verify must never be able to reach it.
   projectCompiler: Pin | "skip";
+  // How the compiler is started (R-SEC-03).
+  start: CompilerStart;
+  // The limit on what the compiler writes. Only tests pass another.
+  outputLimitBytes?: number;
   // The roots outside the project that the host approved (R-SEC-02), as real paths. With `source`, those that the
   // bundle names count instead.
   externalRoots?: readonly string[];
@@ -615,6 +620,8 @@ const ANALYSIS_LIMIT_MS = 10 * 60_000;
 const POLL_MS = 1000;
 // Design limit "Memory for the compiler" (R-SEC-03).
 const COMPILER_MEMORY_BYTES = 4 * 1024 * 1024 * 1024;
+// Design limit "Output of the compiler": the client sets none of its own.
+const COMPILER_OUTPUT_BYTES = 1024 * 1024 * 1024;
 
 // The API client does not show its process. The package is pinned by hash, so its fields are fixed.
 interface Client {
@@ -632,13 +639,21 @@ const hasReason = (error: unknown) => error instanceof Error && "reasonCode" in 
 
 // A compiler that has died during a request never answers it, so each use of the compiler waits
 // for its process and for the time limit too. Only the time inside run() counts.
-function watch(api: API, limitMs: number, quoted = true, memoryLimitBytes = COMPILER_MEMORY_BYTES) {
+function watch(
+  api: API, limitMs: number, quoted = true, memoryLimitBytes = COMPILER_MEMORY_BYTES, outputLimitBytes = COMPILER_OUTPUT_BYTES,
+) {
   const client = (api as unknown as { client: Client }).client;
   let left = limitMs;
   let failure: ProjectError | undefined;
   // The group that holds the compiler under its memory limit, where the computer allows one.
   let tree: Tree | undefined;
   let outOfMemory = false;
+  let written = 0;
+  // Ends the compiler at the output limit.
+  const count = (data: Buffer) => {
+    written += data.length;
+    if (written > outputLimitBytes) client.process?.kill("SIGKILL");
+  };
   const release = () => {
     outOfMemory ||= tree?.close().memoryLimitReached === true;
     tree = undefined;
@@ -650,6 +665,7 @@ function watch(api: API, limitMs: number, quoted = true, memoryLimitBytes = COMP
     const made = createTree(undefined, memoryLimitBytes);
     if (made.way !== "proc") tree = made;
     await client.connect();
+    client.process!.stdout!.on("data", count);
     const { pid } = client.process!;
     if (tree === undefined || pid === undefined) return;
     try {
@@ -670,7 +686,8 @@ function watch(api: API, limitMs: number, quoted = true, memoryLimitBytes = COMP
   const fail = (why: string) => {
     if (ended()) release();
     failure ??= new ProjectError("COMPILER_FAILED",
-      `TypeScript failed: ${outOfMemory ? "the compiler process reached its memory limit" : why}`);
+      `TypeScript failed: ${outOfMemory ? "the compiler process reached its memory limit"
+        : written > outputLimitBytes ? `the compiler wrote more than ${outputLimitBytes} bytes` : why}`);
     void stop();
     return failure;
   };
@@ -791,11 +808,11 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const api = new API({
     cwd: snapshot.root,
     fs: snapshot.callbacks,
-    tsserverPath: options.compiler ?? join(approved, "lib", "tsc"),
+    ...clientOptions(options.start, options.compiler ?? join(approved, "lib", "tsc")),
     // The project must not start programs through its configuration.
     runExternalCode: false,
   });
-  const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS, true, options.memoryLimitBytes);
+  const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS, true, options.memoryLimitBytes, options.outputLimitBytes);
   // Once for each file of a project: a run asks again for each function that a caller calls in it.
   const emits = new Map<Project["program"], Map<string, Promise<Emitted>>>();
   const verdicts = new Map<string, Promise<string | undefined>>();

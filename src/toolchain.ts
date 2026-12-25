@@ -9,13 +9,15 @@ import { JsonInputError, loadSchema, parseJson } from "./json.ts";
 import { canStopPrograms } from "./cgroup.ts";
 import { run, type HostEnvironment } from "./process.ts";
 import { portableMessage } from "./terminal.ts";
+import { probeConfinement } from "./confine.ts";
 
 export type ToolReasonCode =
   | "UNSUPPORTED_PLATFORM"
   | "INVALID_LOCK_FILE"
   | "INVALID_HOST_CONFIG"
   | "TOOL_MISSING"
-  | "TOOL_HASH_MISMATCH";
+  | "TOOL_HASH_MISMATCH"
+  | "CONFINEMENT_FAILED";
 
 export class ToolError extends Error {
   readonly reasonCode: ToolReasonCode;
@@ -41,6 +43,8 @@ export interface LockFile {
     // No address while nothing is published.
     runner?: Pin & { url?: string };
     z3: Pin & { url: string };
+    // viper-confine, built from confine/ (R-SEC-03).
+    confine?: Pin;
   };
   sources: { silicon: string; silver: string };
   replayImage: string;
@@ -51,6 +55,9 @@ export interface HostConfig {
   javaPath: string;
   runnerJarPath: string;
   z3Path: string;
+  confinePath?: string;
+  // The consent to run the compiler where it cannot be confined (R-SEC-03).
+  allowUnconfinedCompiler?: boolean;
   containerPath?: string;
   containerEngine?: "podman" | "docker";
   // Approved roots outside the project (R-SEC-02). The schema allows none yet.
@@ -146,7 +153,7 @@ export function loadHostConfig(path: string, projectRoot?: string): HostConfig {
   const config = load<HostConfig>(path, "host-config", "INVALID_HOST_CONFIG", "The host configuration viper-ts/config.json");
   if (projectRoot === undefined) return config;
   const root = realpathSync.native(projectRoot);
-  for (const name of ["javaPath", "runnerJarPath", "z3Path", "containerPath"] as const) {
+  for (const name of ["javaPath", "runnerJarPath", "z3Path", "confinePath", "containerPath"] as const) {
     const tool = config[name];
     if (tool === undefined) continue;
     // A path that only passes through the project is refused too: the project decides where it leads.
@@ -158,7 +165,7 @@ export function loadHostConfig(path: string, projectRoot?: string): HostConfig {
   return { ...config, externalRoots: config.externalRoots.map((path) => externalRoot(path, root)) };
 }
 
-export type ToolName = "typescript" | "node" | "java" | "runner" | "z3";
+export type ToolName = "typescript" | "node" | "java" | "runner" | "z3" | "confine";
 
 export interface ToolState {
   name: ToolName;
@@ -356,11 +363,16 @@ export async function checkTools(lock: LockFile, config: HostConfig, installed =
     await checkTool("java", tools.java, () => java(config.javaPath)),
     await checkTool("runner", tools.runner, () => file(config.runnerJarPath)),
     await checkTool("z3", tools.z3, () => file(config.z3Path)),
+    // Without a configured path there is no tool to check. What that means is the decision of confine.ts.
+    config.confinePath === undefined
+      ? { name: "confine", state: "missing", ...(tools.confine && { version: tools.confine.version }) }
+      : await checkTool("confine", tools.confine, () => file(config.confinePath!)),
   ];
 }
 
 export function requireTools(tools: ToolState[]): void {
-  const bad = tools.find((tool) => tool.state !== "ok");
+  // A missing viper-confine leaves the compiler unconfined, which needs the user's consent and no TOOL_MISSING.
+  const bad = tools.find((tool) => tool.state !== "ok" && !(tool.name === "confine" && tool.state === "missing"));
   if (bad === undefined) return;
   const reasonCode = bad.state === "missing" ? "TOOL_MISSING" : "TOOL_HASH_MISMATCH";
   throw new ToolError(reasonCode, `Tool ${bad.name}: ${bad.state}`);
@@ -435,11 +447,11 @@ export type CheckEnvReport =
   | {
       ready: boolean;
       profile: "m4";
-      // R-SEC-03: replay is "confined" only when the test run saw it from inside. The TypeScript compiler runs on
-      // the host without confinement. `engine` and `version` are there when the program named itself.
+      // R-SEC-03: `mode` is of replay and `compiler` of the TypeScript compiler. Each is "confined" only when a
+      // test run saw it from inside. `engine` and `version` are there when the program named itself.
       confinement: {
         mode: "confined" | "unavailable";
-        compiler: "unconfined";
+        compiler: "confined" | "unconfined" | "unavailable";
         engine?: ContainerEngine["name"];
         version?: string;
         imageDigest: string;
@@ -474,6 +486,13 @@ async function checkReplay(config: HostConfig, image: string, options: CheckEnvO
   }
 }
 
+// What a run on this computer would do with the compiler.
+async function compilerConfinement(tool: ToolState, config: HostConfig): Promise<"confined" | "unconfined" | "unavailable"> {
+  if (tool.state === "mismatch") return "unavailable";
+  if ("mechanism" in await probeConfinement(tool)) return "confined";
+  return config.allowUnconfinedCompiler ? "unconfined" : "unavailable";
+}
+
 // Read here and not through capabilities.ts, which needs a package of the analysis.
 function openCapabilityIds(): string[] {
   const { capabilities } = JSON.parse(readFileSync(new URL("../semantics/qualification.json", import.meta.url), "utf8"));
@@ -489,7 +508,8 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
     if (!canStopPrograms()) return { exitCode: 3, report: { ready: false, reasonCode: "PROC_NOT_OWN_PID_NAMESPACE" } };
     const tools = await checkTools(lock, config, options.installed);
     const { engine, reason, detail } = await checkReplay(config, lock.replayImage, options);
-    const ready = tools.every((tool) => tool.state === "ok");
+    const compiler = await compilerConfinement(tools.find((tool) => tool.name === "confine")!, config);
+    const ready = compiler !== "unavailable" && tools.every((tool) => tool.state === "ok" || tool.name === "confine");
     return {
       exitCode: ready ? 0 : 3,
       report: {
@@ -497,7 +517,7 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
         profile: "m4",
         confinement: {
           mode: reason === undefined ? "confined" : "unavailable",
-          compiler: "unconfined",
+          compiler,
           ...(engine && { engine: engine.name, version: engine.version }),
           imageDigest: lock.replayImage.slice(lock.replayImage.indexOf("@") + 1),
         },
@@ -542,7 +562,7 @@ export function toolchainUsed(reached: {
   const { lock, tools = [], engine, semanticsDigest } = reached;
   const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const used: ToolchainUsed = { schemaVersion: 2, frontend: version };
-  const fields = { typescript: ["parser", "compiler"], node: ["node"], java: ["jvm"], runner: ["runner"], z3: ["z3"] } as const;
+  const fields = { typescript: ["parser", "compiler"], node: ["node"], java: ["jvm"], runner: ["runner"], z3: ["z3"], confine: [] } as const;
   for (const tool of tools) {
     if (tool.state !== "ok") continue;
     for (const field of fields[tool.name]) used[field] = { version: tool.version!, sha256: tool.sha256! };

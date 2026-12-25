@@ -16,7 +16,8 @@
         "node": { "$ref": "#/definitions/installed" },
         "java": { "$ref": "#/definitions/installed" },
         "runner": { "$ref": "#/definitions/built" },
-        "z3": { "$ref": "#/definitions/downloaded" }
+        "z3": { "$ref": "#/definitions/downloaded" },
+        "confine": { "$ref": "#/definitions/installed" }
       }
     },
     "sources": {

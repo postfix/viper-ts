@@ -16,6 +16,7 @@ import {
   loadHostConfig, loadLockFile, LOCK_PATH, requireTools, toolchainUsed, typescriptDigest,
 } from "../../src/toolchain.ts";
 import type { CheckEnvOptions, HostConfig, LockFile } from "../../src/toolchain.ts";
+import { launcher } from "./launcher.ts";
 
 // Stand-in tools: small files whose hashes are written here by hand or with the rule of the design.
 function folder(t: TestContext) {
@@ -172,6 +173,7 @@ function installation(t: TestContext) {
     javaPath: f.write("jdk/bin/java", "java"),
     runnerJarPath: f.write("runner.jar", "runner"),
     z3Path: f.write("z3", "z3"),
+    confinePath: launcher(),
   };
   f.write("jdk/B", "upper");
   f.write("jdk/a.txt", "dot");
@@ -204,6 +206,8 @@ function installation(t: TestContext) {
       },
       runner: { version: "0.1.0", sha256: h("runner"), url: "https://example.invalid/r" },
       z3: { version: "4.13.3", sha256: h("z3"), url: "https://example.invalid/z3" },
+      // The launcher of this computer is the one that the lock file of the repository pins.
+      confine: loadLockFile(LOCK_PATH).tools.confine!,
     },
   };
   return { ...f, config, installed, lock };
@@ -211,17 +215,17 @@ function installation(t: TestContext) {
 
 const states = async (s: ReturnType<typeof installation>) =>
   Object.fromEntries((await checkTools(s.lock, s.config, s.installed)).map((tool) => [tool.name, tool.state]));
-const allOk = { typescript: "ok", node: "ok", java: "ok", runner: "ok", z3: "ok" };
+const allOk = { typescript: "ok", node: "ok", java: "ok", runner: "ok", z3: "ok", confine: "ok" };
 
 test("checkTools gets the locked hashes, with the version and the path to run", async (t) => {
   const s = installation(t);
   const tools = await checkTools(s.lock, s.config, s.installed);
-  assert.deepEqual(tools.map((tool) => tool.name), ["typescript", "node", "java", "runner", "z3"]);
+  assert.deepEqual(tools.map((tool) => tool.name), ["typescript", "node", "java", "runner", "z3", "confine"]);
   for (const tool of tools) {
     const pin = s.lock.tools[tool.name]!;
     assert.deepEqual([tool.state, tool.version, tool.sha256], ["ok", pin.version, pin.sha256], tool.name);
   }
-  assert.deepEqual(tools.map((tool) => tool.path), [undefined, s.installed.node, s.config.javaPath, s.config.runnerJarPath, s.config.z3Path]);
+  assert.deepEqual(tools.map((tool) => tool.path), [undefined, s.installed.node, s.config.javaPath, s.config.runnerJarPath, s.config.z3Path, s.config.confinePath]);
   requireTools(tools);
 });
 
@@ -238,7 +242,7 @@ test("checkTools reports a changed, added or extra linked file as a mismatch wit
   s.write("jdk/lib/added", "new");
   symlinkSync(s.at("outside"), s.at("nm/typescript/lib/linked.js"));
   const tools = await checkTools(s.lock, s.config, s.installed);
-  assert.deepEqual(tools.map((tool) => tool.state), ["mismatch", "ok", "mismatch", "ok", "mismatch"]);
+  assert.deepEqual(tools.map((tool) => tool.state), ["mismatch", "ok", "mismatch", "ok", "mismatch", "ok"]);
   assert.equal(tools[4]!.sha256, h("other"));
   assert.throws(() => requireTools(tools), fails("TOOL_HASH_MISMATCH"));
 });
@@ -249,7 +253,7 @@ test("checkTools reports a missing tool, also a runner without a lock entry", as
   rmSync(s.installed.typescriptPlatform, { recursive: true });
   delete s.lock.tools.runner;
   const tools = await checkTools(s.lock, { ...s.config, javaPath: s.at("none/bin/java") }, s.installed);
-  assert.deepEqual(tools.map((tool) => tool.state), ["missing", "ok", "missing", "missing", "missing"]);
+  assert.deepEqual(tools.map((tool) => tool.state), ["missing", "ok", "missing", "missing", "missing", "ok"]);
   assert.deepEqual(tools[3], { name: "runner", state: "missing" });
   assert.deepEqual(tools[4], { name: "z3", state: "missing", version: "4.13.3" });
   assert.throws(() => requireTools(tools), fails("TOOL_MISSING"));
@@ -334,7 +338,7 @@ function environment(t: TestContext) {
   return { ...s, config, options };
 }
 
-const entry = (s: ReturnType<typeof installation>, name: "typescript" | "node" | "java" | "runner" | "z3") =>
+const entry = (s: ReturnType<typeof installation>, name: "typescript" | "node" | "java" | "runner" | "z3" | "confine") =>
   ({ name, state: "ok", version: s.lock.tools[name]!.version, sha256: s.lock.tools[name]!.sha256 });
 
 test("checkEnv reports ready with exit code 0 and probes replay with the engine and image", async (t) => {
@@ -346,11 +350,11 @@ test("checkEnv reports ready with exit code 0 and probes replay with the engine 
     report: {
       ready: true,
       profile: "m4",
-      confinement: { mode: "confined", compiler: "unconfined", engine: "podman", version: "5.4.2", imageDigest: s.lock.replayImage.split("@")[1] },
+      confinement: { mode: "confined", compiler: "confined", engine: "podman", version: "5.4.2", imageDigest: s.lock.replayImage.split("@")[1] },
       toolTrust: "pinned_hash",
       capabilities: [...openCapabilities()].sort(),
       replay: "available",
-      tools: (["typescript", "node", "java", "runner", "z3"] as const).map((name) => entry(s, name)),
+      tools: (["typescript", "node", "java", "runner", "z3", "confine"] as const).map((name) => entry(s, name)),
     },
   });
   // The third argument takes what the test run did not expect.
@@ -667,7 +671,7 @@ test("checkTools reports a tool that cannot be read completely as a mismatch", a
     // Before the folder is removed.
     chmodSync(closed[2]!, 0o755);
   }
-  assert.deepEqual(tools.map((tool) => tool.state), ["mismatch", "ok", "mismatch", "ok", "mismatch"]);
+  assert.deepEqual(tools.map((tool) => tool.state), ["mismatch", "ok", "mismatch", "ok", "mismatch", "ok"]);
   assert.deepEqual(tools[4], { name: "z3", state: "mismatch", version: "4.13.3", path: s.at("z3") });
 });
 
@@ -836,4 +840,22 @@ test("typescriptDigest reads nothing of a file that is over the limit", async (t
   });
   await assert.rejects(typescriptDigest(s.installed.typescript, s.installed.typescriptPlatform, { bytes: 100, entries: 20 }), { code: "EFBIG" });
   assert.ok(read.mock.calls.every((call) => String(call.arguments[0]) !== large));
+});
+
+test("checkEnv says what a run would do with the compiler, and is not ready when it would refuse", async (t) => {
+  const s = environment(t);
+  const check = async (config: object) => {
+    s.write("xdg/viper-ts/config.json", JSON.stringify({ ...s.config, ...config }));
+    const { report, exitCode } = await checkEnv(s.options());
+    assert.ok("tools" in report, JSON.stringify(report));
+    assert.equal(loadSchema("command-output")(report), null);
+    const tool = report.tools.find((one) => one.name === "confine")!;
+    return [report.confinement.compiler, tool.state, report.ready, exitCode];
+  };
+  assert.deepEqual(await check({}), ["confined", "ok", true, 0]);
+  assert.deepEqual(await check({ allowUnconfinedCompiler: true }), ["confined", "ok", true, 0]);
+  assert.deepEqual(await check({ confinePath: undefined }), ["unavailable", "missing", false, 3]);
+  assert.deepEqual(await check({ confinePath: undefined, allowUnconfinedCompiler: true }), ["unconfined", "missing", true, 0]);
+  const other = s.write("viper-confine", "#!/bin/sh\n");
+  assert.deepEqual(await check({ confinePath: other, allowUnconfinedCompiler: true }), ["unavailable", "mismatch", false, 3]);
 });

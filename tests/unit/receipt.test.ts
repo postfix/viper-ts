@@ -96,6 +96,7 @@ function unsealed(): Receipt {
   return {
     schemaVersion: 3, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
     status: "PROVED", reasonCode: null, diagnostics: [], scope: "targets",
+    confinement: { mode: "confined", mechanism: "the launcher" },
     inputs: {
       snapshotDigest: fileListDigest([{ path: "src/abs.ts", sha256: hash }, { path: "tsconfig.json", sha256: hash }]), contractDigest: hash, effectiveConfigDigest: hash, dependencyDigests: [],
       projectPath: ".", projectFile: "tsconfig.json", externalRoots: [],
@@ -696,7 +697,6 @@ test("every field of the spec that a receipt lacks has its reason, and no other 
     replay: `no main proof ran: ${lacks} it`,
   });
   assert.deepEqual(proved().absent, {
-    confinement: "no confinement report is made yet, and no confinement is claimed",
     "toolchain.containerEngine": "no container engine was recorded: none is configured, it did not answer, or the run ended first",
   });
   assert.deepEqual(proved().targets[0]!.absent, {
@@ -726,12 +726,12 @@ test("every field of the spec that a receipt lacks has its reason, and no other 
     return receipt;
   };
   for (const [why, edit] of Object.entries<(r: any) => void>({
-    "no reason for the run": (r) => delete r.absent.confinement,
+    "no reason for the run": (r) => delete r.absent["toolchain.containerEngine"],
     "no reason at all": (r) => delete r.absent,
     "no reason for a target": (r) => delete r.targets[0].absent["replay.witnessDigest"],
     "no reason for an obligation": (r) => delete r.targets[0].obligations[0].absent.diagnostic,
     "a reason for a field that is there": (r) => (r.targets[0].absent.claim = "x"),
-    "another reason": (r) => (r.absent.confinement = "all is confined"),
+    "another reason": (r) => (r.absent["toolchain.containerEngine"] = "all is confined"),
   })) refused(unsealedChange(edit), why, /absent|obligations\.json/);
 });
 
@@ -787,6 +787,19 @@ test("the approved external roots and the confinement report have their places",
   accepted(change(proved, (r) => (r.confinement = { mode: "unconfined", mechanism: "none" })));
   refused(change(proved, (r) => delete r.inputs.externalRoots), "roots", /externalRoots/);
   refused(change(proved, (r) => (r.confinement = { mode: "safe" })), "mode", /confinement/);
+});
+
+// R-SEC-03: a receipt of version 3 says how the compiler ran. One of version 2 never did.
+test("PROVED needs the confinement report in version 3, and its absence is explained by version", () => {
+  refused(change(proved, (r) => delete r.confinement), "PROVED without a report", /confinement/);
+  const at = (version: 2 | 3) => seal({
+    ...unsealed(), schemaVersion: version, status: "TOOL_ERROR", reasonCode: "TOOL_MISSING", scope: "run", inputs: {},
+    targets: [], artifacts: [], confinement: undefined,
+  } as unknown as Receipt);
+  accepted(at(3));
+  assert.equal(at(3).absent!.confinement, "the run ended before the compiler's confinement was decided");
+  accepted(at(2));
+  assert.equal(at(2).absent!.confinement, "no confinement report is made yet, and no confinement is claimed");
 });
 
 // Records. The texts are those of the M3 design "Assumptions", for parameters a and b with the field value.
@@ -1150,6 +1163,8 @@ test("a receipt of version 2 or 3 is accepted, and of no other version", () => {
       const [obligation] = receipt.targets[0].obligations;
       delete obligation.nodeId;
       obligation.absent.nodeId = "the Viper program carries no node IDs yet";
+      delete receipt.confinement;
+      receipt.absent.confinement = "no confinement report is made yet, and no confinement is claimed";
     }
     const listed = receipt.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json");
     listed.sha256 = sha(obligationsFile(receipt.targets[0].obligations, version));

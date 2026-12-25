@@ -13,6 +13,7 @@ import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/bac
 import type { VerifyOptions } from "../../src/verify.ts";
 import type { CapabilityId } from "../../src/frontend/capabilities.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
+import { launcher } from "./launcher.ts";
 
 const { verify } = await import("../../src/verify.ts");
 const { readBundle } = await import("../../src/evidence/bundle.ts");
@@ -80,7 +81,7 @@ function setup(
   write("app/contracts.json", JSON.stringify({ schemaVersion: 1, targets: Object.keys(bodies).map((symbol) =>
     ({ file: "src/abs.ts", symbol, requires: requires[symbol] ?? [], ensures: ["result === x"], effects: [], invariants: [], ...over[symbol]?.(source) })) }));
   symlinkSync(join(REPOSITORY, "node_modules"), at("node_modules"));
-  const host = { schemaVersion: 1, javaPath: write("jdk/bin/java", "java"), runnerJarPath: write("runner.jar", "runner"), z3Path: write("z3", "z3") };
+  const host = { schemaVersion: 1, javaPath: write("jdk/bin/java", "java"), runnerJarPath: write("runner.jar", "runner"), z3Path: write("z3", "z3"), confinePath: launcher() };
   write("jdk/lib/modules", "modules");
   const real = JSON.parse(readFileSync(join(REPOSITORY, "toolchain.lock.json"), "utf8"));
   const lock = { ...real, tools: { ...real.tools,

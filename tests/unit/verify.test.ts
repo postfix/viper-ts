@@ -19,6 +19,7 @@ import { structureOf } from "../../src/json.ts";
 import { receiptDiagnostics, verify, withoutHome, type VerifyOptions } from "../../src/verify.ts";
 import { ALL_CAPABILITIES, WITHOUT_RECORDS } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
+import { launcher } from "./launcher.ts";
 
 // Each run starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: 600_000 };
@@ -52,6 +53,7 @@ function setup(t: TestContext, { files = {}, targets = [{}], config = {} }: { fi
     javaPath: write("jdk/bin/java", "java"),
     runnerJarPath: write("runner.jar", "runner"),
     z3Path: write("z3", "z3"),
+    confinePath: launcher(),
     ...config,
   };
   write("jdk/lib/modules", "modules");
@@ -589,10 +591,10 @@ test("the clauses are read within the analysis time that the run has left", LIMI
   const compilers: (string | undefined)[] = [];
   await run({
     ...s.options,
-    parse: async (clauses, compiler, limitMs) => {
+    parse: async (clauses, start, compiler, limitMs) => {
       given.push(limitMs);
       compilers.push(compiler);
-      return parseClauses(clauses, compiler, limitMs);
+      return parseClauses(clauses, start, compiler, limitMs);
     },
   });
   const [left] = given;
@@ -627,7 +629,8 @@ test("a main proof that runs out of time replays, and is INCONCLUSIVE without a 
 });
 
 test("SIGTERM during the analysis gives exit code 143, no output, no bundle, no process and no folder", LIMIT, async (t) => {
-  const s = setup(t);
+  // The compiler is a shell script here, which the filter does not run.
+  const s = setup(t, { config: { confinePath: undefined, allowUnconfinedCompiler: true } });
   const compiler = s.write("tsc", `#!/bin/sh\necho $$ > ${s.at("pid.tmp")}\nmv ${s.at("pid.tmp")} ${s.at("pid")}\nexec sleep 600\n`, 0o755);
   const { runner: _, ...options } = s.options;
   const child = spawn(process.execPath, [INTERRUPT, JSON.stringify({ ...options, compiler })], { stdio: ["ignore", "pipe", "inherit"] });
@@ -1344,7 +1347,7 @@ test("a target with more than 1,000 clauses ends before they are parsed, and the
   ];
   const s = setup(t, { files: { "src/abs.ts": source }, targets });
   let parsed = 0;
-  const { receipt } = await run({ ...s.options, parse: (clauses, compiler, limit) => (parsed += clauses.length, parseClauses(clauses, compiler, limit)) });
+  const { receipt } = await run({ ...s.options, parse: (clauses, start, compiler, limit) => (parsed += clauses.length, parseClauses(clauses, start, compiler, limit)) });
   assert.deepEqual(receipt!.targets.map((one) => one.reasonCode), ["UNSUPPORTED_SYNTAX", null]);
   assert.match(receipt!.targets[0]!.diagnostics[0]!.message, /more than 1000 clauses/);
   assert.equal(parsed, 1);
@@ -1356,7 +1359,7 @@ test("the targets of one run have at most 10,000 clauses parsed, and those with 
   const targets = [...names, "honest"].map((symbol) => ({ symbol, requires: Array<string>(symbol === "honest" ? 1 : 1000).fill("p"), ensures: [] }));
   const s = setup(t, { files: { "src/abs.ts": source }, targets });
   let parsed = 0;
-  const { receipt } = await run({ ...s.options, parse: (clauses, compiler, limit) => (parsed += clauses.length, parseClauses(clauses, compiler, limit)) });
+  const { receipt } = await run({ ...s.options, parse: (clauses, start, compiler, limit) => (parsed += clauses.length, parseClauses(clauses, start, compiler, limit)) });
   assert.deepEqual(receipt!.targets.map((one) => one.reasonCode),
     [...names.map((_, i) => (i < 9 ? null : "UNSUPPORTED_SYNTAX")), null]);
   assert.match(receipt!.targets[9]!.diagnostics[0]!.message, /more than 10000 clauses/);
@@ -1654,7 +1657,7 @@ test("a bundle with a forged map or node ID is refused", LIMIT, async (t) => {
     return JSON.stringify(value);
   };
   const nodes: string[] = JSON.parse(read(map)).programs["program.vpr"];
-  const at = nodes.findIndex((node) => node.endsWith(" postcondition:0"));
+  const at = nodes.findIndex((node) => node.split(" ").includes("postcondition:0"));
   await forged("no-map", map, () => null);
   await forged("another-line", map, edited((v) => (v.programs["program.vpr"][0] = v.programs["program.vpr"][0].replace(/^\d+/, "999"))));
   await forged("a-node-more", map, edited((v) => v.programs["program.vpr"].push("999 0")));
@@ -1684,4 +1687,57 @@ test("admission and the closure are judged by the input and by the members that 
     ["well_formed:0 PROVED", "well_formed:1 PROVED", "precondition_admission:0 PROVED", "closure_member:0 PROVED"]]);
   // A run of version 2 has none of them.
   assert.deepEqual(await added({ receiptVersion: 2 }, "older"), ["PROVED", []]);
+});
+
+// ---- the confinement of the compiler (R-SEC-03) ----
+
+// The program that each parse of a run was told to start.
+async function ran(options: VerifyOptions) {
+  const starts: (string | undefined)[] = [];
+  const result = await run({
+    ...options,
+    parse: (clauses, start, compiler, limit) => (starts.push(start.program), parseClauses(clauses, start, compiler, limit)),
+  });
+  return { ...result, starts };
+}
+
+test("where the compiler cannot be confined and the user did not consent, the run ends before it starts", LIMIT, async (t) => {
+  const s = setup(t, { config: { confinePath: undefined } });
+  const marker = s.at("started");
+  const compiler = s.write("compiler", `#!/bin/sh\ntouch '${marker}'\n`, 0o755);
+  const { exitCode, output, receipt, starts } = await ran({ ...s.options, compiler });
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [3, "TOOL_ERROR", "CONFINEMENT_FAILED"], JSON.stringify(output));
+  assert.deepEqual([receipt!.scope, receipt!.targets.map((target) => target.reasonCode)], ["run", ["CONFINEMENT_FAILED"]]);
+  assert.match(output.diagnostics[0]!.message, /confinePath.*allowUnconfinedCompiler/);
+  assert.equal(receipt!.confinement, undefined);
+  assert.deepEqual(starts, []);
+  assert.ok(!existsSync(marker));
+});
+
+test("by consent in the host configuration the compiler runs unconfined, and only where it cannot be confined", LIMIT, async (t) => {
+  const unconfined = setup(t, { config: { confinePath: undefined, allowUnconfinedCompiler: true } });
+  const first = await ran(unconfined.options);
+  assert.deepEqual([first.output.status, first.starts.length], ["PROVED", 1], JSON.stringify(first.output));
+  assert.match(first.starts[0]!, /\/work\/verify-[^/]+\/unconfined-compiler$/);
+  assert.deepEqual(first.receipt!.confinement, {
+    mode: "unconfined",
+    mechanism: "TypeScript compiler: none; allowUnconfinedCompiler in the host configuration. It ran with all rights of the user.",
+  });
+  const confined = setup(t, { config: { allowUnconfinedCompiler: true } });
+  const second = await ran(confined.options);
+  assert.deepEqual([second.output.status, second.starts], ["PROVED", [launcher()]]);
+  const { version, sha256 } = realLock.tools.confine;
+  assert.deepEqual(second.receipt!.confinement,
+    { mode: "confined", mechanism: `TypeScript compiler: seccomp filter of viper-confine ${version}, sha256 ${sha256}` });
+  // A repeat of a receipt of version 2 makes one of version 2, which had no report.
+  const { receipt } = await run({ ...confined.options, out: confined.at("out/two"), receiptVersion: 2 });
+  assert.deepEqual([receipt!.schemaVersion, receipt!.confinement], [2, undefined]);
+});
+
+test("a viper-confine of another hash is refused, with the consent too", LIMIT, async (t) => {
+  const s = setup(t, { config: { allowUnconfinedCompiler: true } });
+  const other = s.write("viper-confine", "#!/bin/sh\n", 0o755);
+  s.write("config.json", JSON.stringify({ ...JSON.parse(readFileSync(s.options.configPath!, "utf8")), confinePath: other }));
+  const { output, starts } = await ran(s.options);
+  assert.deepEqual([output.status, output.reasonCode, starts], ["TOOL_ERROR", "TOOL_HASH_MISMATCH", []]);
 });

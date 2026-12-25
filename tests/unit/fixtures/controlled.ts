@@ -12,6 +12,7 @@ import { checkFunction, type CalleeEntry, type FunctionCheck } from '../../../sr
 import type { FunctionIr } from '../../../src/lower/ir.ts';
 import { lowerFunction, type Callee } from '../../../src/lower/lower.ts';
 import { clauseSpan } from './lowered.ts';
+import { DIRECT } from '../../../src/confine.ts';
 
 export interface Controlled {
   symbol: string;
@@ -51,7 +52,7 @@ export async function lowerControl(source: string | Record<string, string>, cont
         ({ id: `invariants[${n}]`, loop: { startByte: 0, endByte: 0 }, clauses: clauses(`invariants[${n}].clauses`, texts) })),
     };
   });
-  const parsed = await parseClauses(full.flatMap((c) => [...c.requires, ...c.ensures, ...c.invariants.flatMap((e) => e.clauses)]));
+  const parsed = await parseClauses(full.flatMap((c) => [...c.requires, ...c.ensures, ...c.invariants.flatMap((e) => e.clauses)]), DIRECT);
 
   const dir = mkdtempSync(join(tmpdir(), 'viper-ts-control-'));
   try {
@@ -60,7 +61,7 @@ export async function lowerControl(source: string | Record<string, string>, cont
       files: Object.keys(files),
     }));
     for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
-    const project = await openProject({ projectFile: join(dir, 'tsconfig.json'), projectCompiler: 'skip' });
+    const project = await openProject({ projectFile: join(dir, 'tsconfig.json'), projectCompiler: 'skip', start: DIRECT });
     try {
       const found: ProjectTarget[] = [];
       for (const { file, symbol } of targets) found.push(await project.target(file, symbol));
