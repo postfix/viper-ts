@@ -836,13 +836,16 @@ function watch(
       if (error instanceof SnapshotError) throw new ProjectError(error.reasonCode, error.message);
       // A refusal by the work itself. The compiler lives on after it, so nothing waits for its end.
       if (error instanceof ProjectError || (hasReason(error) && !ended())) throw error;
-      // A request can fail before the end of its process is known.
+      // A request can fail before the end of its process is known. A compiler that is ending has closed its
+      // pipes: its end is certain, and is waited for however long it takes, as far as the time limit. One in a
+      // group that still runs gets a second to begin to end.
       const child = client.process;
-      if (tree && child && !ended()) {
+      const certain = child?.pid !== undefined && !ended() && procIsOwn() && ending(child.pid);
+      if ((certain || tree) && child && !ended()) {
         const waited = new AbortController();
         const { signal } = waited;
         try {
-          await Promise.race([once(child, "exit", { signal }), sleep(1000, undefined, { ref: false, signal })]);
+          await Promise.race([once(child, "exit", { signal }), certain ? stopped : sleep(1000, undefined, { ref: false, signal })]);
         } finally {
           // Removes the listeners and the timer of the one that lost.
           waited.abort();
