@@ -146,16 +146,22 @@ export interface Environment {
 export const clauseEnvironment = (inputs: readonly Operand[], result?: Concrete): Environment =>
   ({ variable: (variable) => lookup(variable, inputs, result) });
 
-// The recursion is as deep as the nesting, which the syntax check limits to 200 levels.
+// The recursion is as deep as the nesting, which the syntax check limits to 200 levels. Calls, arguments and
+// the values of a literal are computed from left to right, each once, as JavaScript does it.
 export function evaluate(expression: Expression, environment: Environment, work: Work = unlimited()): Operand | undefined {
-  if (environment.call || environment.allocate || environment.noValue) throw new TypeError("loops and calls are not built yet");
   const value = (part: Expression) => evaluate(part, environment, work);
+  // A value that is missing from here on. A part without a value only passes on what it was told.
+  const none = (why: "division-by-zero" | "too-large") => {
+    environment.noValue?.(why);
+    return undefined;
+  };
+  const sized = (found: Operand | undefined) => (found === undefined ? none("too-large") : found);
   work.charge(1);
   switch (expression.kind) {
     case "literal":
-      return typeof expression.value === "bigint" ? bounded(expression.value) : expression.value;
+      return sized(typeof expression.value === "bigint" ? bounded(expression.value) : expression.value);
     case "variable":
-      return environment.variable(expression.variable);
+      return sized(environment.variable(expression.variable));
     case "unary": {
       const operand = value(expression.operand);
       if (operand === undefined) return undefined;
@@ -177,7 +183,9 @@ export function evaluate(expression: Expression, environment: Environment, work:
       const right = value(expression.right);
       if (right === undefined) return undefined;
       if (typeof left === "bigint") work.charge(operationWork(operator, left, right as bigint));
-      return binary(operator, left, right);
+      const found = binary(operator, left, right);
+      if (found !== undefined) return found;
+      return none((operator === "/" || operator === "%") && right === 0n ? "division-by-zero" : "too-large");
     }
     case "field": {
       const object = environment.variable(expression.object) as RecordObject;
@@ -185,14 +193,32 @@ export function evaluate(expression: Expression, environment: Environment, work:
       // A clause may read only fields that the contract's effects name (D7), and every input and final heap has
       // those, so another one is a defect.
       if (typeof read !== expression.type) throw new Error(`No ${expression.type} field ${expression.field} in a clause`);
-      return typeof read === "bigint" ? bounded(read) : read;
+      return sized(typeof read === "bigint" ? bounded(read) : read);
     }
-    // A clause cannot create an object.
-    case "allocate":
-      throw new TypeError("A clause creates an object");
-    // Nor call a function.
-    case "call":
-      throw new TypeError("A clause calls a function");
+    case "allocate": {
+      // A clause cannot create an object.
+      if (!environment.allocate) throw new TypeError("A clause creates an object");
+      const fields = new Map<string, Concrete>();
+      for (const field of expression.fields) {
+        const found = value(field.value);
+        if (found === undefined) return undefined;
+        // A field holds a scalar.
+        fields.set(field.name, found as Concrete);
+      }
+      work.charge(fields.size);
+      return environment.allocate(fields);
+    }
+    case "call": {
+      // Nor call a function.
+      if (!environment.call) throw new TypeError("A clause calls a function");
+      const args: Operand[] = [];
+      for (const argument of expression.arguments) {
+        const found = value(argument);
+        if (found === undefined) return undefined;
+        args.push(found);
+      }
+      return environment.call(expression.callee, args);
+    }
   }
 }
 

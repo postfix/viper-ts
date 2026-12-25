@@ -4,11 +4,12 @@
 // being treated as another type (M2 design D11). The written type in a source is in subset.test.ts.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { brokenClause, evaluate, clauseEnvironment, satisfies, type Concrete } from '../../src/evaluate.ts';
+import { writeWorkFolder } from '../../src/evidence/container.ts';
 import { readCounterexample } from '../../src/evidence/model.ts';
 import { candidates } from '../../src/evidence/witness.ts';
 import type { Clause, Expression, FunctionIr, Variable } from '../../src/lower/ir.ts';
@@ -70,8 +71,7 @@ for (const type of VALUE_TYPES) {
     assert.ok(sample, `no sample of ${type}`);
     const folder = mkdtempSync(join(tmpdir(), 'viper-ts-values-'));
     t.after(() => rmSync(folder, { recursive: true, force: true }));
-    copyFileSync(new URL('../../src/evidence/harness.mjs', import.meta.url), join(folder, 'harness.mjs'));
-    writeFileSync(join(folder, 'module.mjs'), 'export function f(x) { return x; }\n');
+    writeWorkFolder(folder, Buffer.from('export function f(x) { return x; }\n'));
     const printed = execFileSync(process.execPath, [join(folder, 'harness.mjs')],
       { input: JSON.stringify({ export: 'f', inputs: [[sample.value]] }) });
     assert.deepEqual(JSON.parse(printed.toString()), { index: 0, returned: sample.value });
@@ -96,8 +96,7 @@ test('record has a name in the program, a slot for each field, a counterexample 
   assert.deepEqual(readCounterexample(model, modelParameters(fn)), input, 'counterexample text');
   const folder = mkdtempSync(join(tmpdir(), 'viper-ts-values-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
-  copyFileSync(new URL('../../src/evidence/harness.mjs', import.meta.url), join(folder, 'harness.mjs'));
-  writeFileSync(join(folder, 'module.mjs'), 'export function f(a) { return a.value; }\n');
+  writeWorkFolder(folder, Buffer.from('export function f(a) { return a.value; }\n'));
   const printed = execFileSync(process.execPath, [join(folder, 'harness.mjs')], { input: JSON.stringify({ export: 'f', inputs: [input] }) });
   assert.deepEqual(JSON.parse(printed.toString()), {
     index: 0, returned: SAMPLES.bigint!.value, heap: input.objects,

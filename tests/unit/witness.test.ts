@@ -5,6 +5,7 @@ import { satisfies } from "../../src/evaluate.ts";
 import type { Outcome, RunnerError, RunnerRun } from "../../src/backend/runner.ts";
 import { numberText, type Value } from "../../src/values.ts";
 import type { BinaryOperator, Expression, FunctionIr, Statement, ValueType, Variable } from "../../src/lower/ir.ts";
+import type { Callee } from "../../src/lower/lower.ts";
 import { canonicalInput, checkInput, inputText as textOfInput, isTooLarge as tooLarge, toFile, type Input } from "../../src/evidence/input.ts";
 import {
   candidates as inputsOf, checkWitnesses as checkInputs, findInput as search, readWitnesses as readInputs, WitnessError,
@@ -13,6 +14,12 @@ import { loadSchema } from "../../src/json.ts";
 import { CLAUSE_WORK } from "../../src/evaluate.ts";
 import type { ProgramRun } from "../../src/decision.ts";
 import type { Parameter } from "../../src/frontend/subset.ts";
+import { createHash } from "node:crypto";
+const STORED = [
+  "b92aa9ef2541f1221915fa6fa6bf94544aca4c0fea11803e1cd956dbd14e6b3a",
+  "1e03f20c4bb1ea9ceb099b07170aedadc8b00e7b0839449044f18f03460d1dc6",
+  "7e76b0c53f9eca7efe87d2e4406550ce081a09136128a305c6d44157aada7570",
+];
 
 // The targets here have no records, so an input is its list of values.
 const input = (values: readonly Value[]): Input => ({ arguments: [...values], objects: [] });
@@ -617,4 +624,51 @@ test("a witness of the file that needs more than the limit is named, and the can
   assert.match(got.problem!, /witness file: inputs\[0\] needs more evaluation work than the limit/);
   // Within the limit nothing is said.
   assert.equal((await searched(fn, [[big(0n)]], noProgram, 100)).problem, undefined);
+});
+
+// A target without a loop and without a call keeps the candidates of M3, in their order: the hash of the whole
+// list was taken from the code before loops and calls.
+const plainTargets = (): FunctionIr[] => {
+  const a: Variable = { kind: "parameter", index: 1, name: "a", type: "record", fields: ["value"] };
+  const body: Statement[] = [
+    { kind: "if", span, condition: bin(">", X, lit(7n)), thenBody: [{ kind: "return", value: lit(400n), span }], elseBody: [] },
+    { kind: "return", value: X, span },
+  ];
+  const mixed = func(["bigint"], { requires: [bin(">", X, minus(lit(3n)))], ensures: [bin("<", X, lit(20n))], body });
+  return [
+    mixed,
+    func(["number", "boolean"], { ensures: [bin("<", read(parameter(0, "number")), lit(0.25))] }),
+    { ...mixed, parameters: [mixed.parameters[0]!, a], fields: [{ name: "value", type: "bigint" }] },
+  ];
+};
+
+test("the candidates of targets without loops and calls are those of M3", () => {
+  const hashes = plainTargets().map((fn) => createHash("sha256").update(JSON.stringify([...inputsOf(fn)])).digest("hex"));
+  assert.deepEqual(hashes, STORED);
+});
+
+// The literals of the invariants, then those of the callees' requires clauses, come between ensures and the body;
+// a loop in the body gives its condition, its body and its update.
+test("the literals of loops, invariants and a callee's requires have their places", () => {
+  const i: Variable = { kind: "local", index: 1, name: "i", type: "bigint" };
+  const assign = (value: bigint): Statement => ({ kind: "assign", variable: i, value: lit(value), span });
+  const clause = (id: string, value: bigint) => ({ id, expression: bin("<", X, lit(value)), span });
+  const loop = (index: number, condition: bigint, invariant: bigint, body: Statement[], update: bigint): Statement => ({
+    kind: "loop", index, form: "for", test: [], condition: bin("<", X, lit(condition)), body, update: [assign(update)],
+    invariants: [clause(`invariants[${index}].clauses[0]`, invariant)], scope: [], span,
+  });
+  const call: Expression = { kind: "call", callee: 0, arguments: [lit(800n)], type: "bigint", span };
+  const callee: Callee = {
+    file: "src/g.ts", symbol: "g", target: 1, fn: func(["bigint"], { requires: [bin(">", X, lit(500n))], ensures: [bin(">", X, lit(999n))] }),
+  };
+  const inner = loop(1, 700n, 400n, [{ kind: "evaluate", value: call as Extract<Expression, { kind: "call" }>, span }], 900n);
+  const fn = {
+    ...func(["bigint"], {
+      requires: [bin(">", X, lit(100n))], ensures: [bin(">", X, lit(200n))],
+      body: [loop(0, 600n, 300n, [inner], 1000n), { kind: "return", value: lit(1100n), span }],
+    }),
+    callees: [callee],
+  };
+  const expected = [100n, 200n, 300n, 400n, 500n, 600n, 700n, 800n, 900n, 1000n, 1100n].flatMap((n) => [n, n - 1n, n + 1n]);
+  assert.deepEqual(all(fn).slice(0, expected.length).map(([value]) => value), expected);
 });
