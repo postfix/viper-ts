@@ -6,10 +6,11 @@ import { after, test } from 'node:test';
 import { API } from 'typescript/async';
 import { SyntaxKind, type CallExpression, type FunctionDeclaration, type Identifier, type Node } from 'typescript/ast';
 import { checkFunction, type CalleeEntry } from '../../src/frontend/subset.ts';
-import { capabilitiesOf } from '../../src/frontend/capabilities.ts';
+import { capabilitiesOf, isType, type CapabilityId } from '../../src/frontend/capabilities.ts';
 import { crashesCompiler } from '../../src/frontend/precheck.ts';
 import { loadSchema, parseJson } from '../../src/json.ts';
 import type { ValueType } from '../../src/values.ts';
+import { ALL_CAPABILITIES } from './helpers/gates.ts';
 import { at, checked, project } from './helpers/loops.ts';
 import { check as run } from './helpers/project.ts';
 
@@ -333,6 +334,37 @@ test('a declaration, an assignment and a return of a number or a record need the
   }
   const found = await accepted('export function f(x: number): number { let y = x; y = x; return y; }');
   assert.deepEqual(capabilitiesOf(found.rules, ['number']).capabilities, ['scalar.number']);
+});
+
+// A function is read when the set of open gates has each capability that its rules and its types need. The sets
+// are stated here, so that nothing depends on the gates of semantics/qualification.json.
+test('with one gate closed at a time, a function is read unless it needs that capability', LIMIT, async () => {
+  const body = 'let y = x; y = x; return y;';
+  const sources = {
+    bigint: `export function f(x: bigint): bigint { ${body} }`,
+    boolean: `export function f(x: boolean): boolean { ${body} }`,
+    number: `export function f(x: number): number { ${body} }`,
+    record: 'interface C { v: bigint }\nexport function f(a: C, b: C): bigint { let c = a; c = b; return c.v; }',
+  };
+  const needs = await Promise.all(Object.entries(sources).map(async ([name, source]) => {
+    const found = await accepted(source);
+    return [name, capabilitiesOf(found.rules, [...found.places.keys()].filter(isType)).capabilities] as const;
+  }));
+  const read = (open: ReadonlySet<CapabilityId>) => needs.filter(([, wanted]) => wanted.every((id) => open.has(id))).map(([name]) => name);
+  const every = ['bigint', 'boolean', 'number', 'record'];
+  assert.deepEqual(read(ALL_CAPABILITIES), every);
+  const without: Record<CapabilityId, string[]> = {
+    'scalar.bool': ['bigint', 'number', 'record'],
+    'scalar.bigint': ['boolean', 'number'],
+    'scalar.number': ['bigint', 'boolean', 'record'],
+    'heap.record': ['bigint', 'boolean', 'number'],
+    'control.loop': every,
+    'call.closed': every,
+  };
+  assert.deepEqual(Object.keys(without).sort(), [...ALL_CAPABILITIES].sort());
+  for (const [closed, names] of Object.entries(without)) {
+    assert.deepEqual(read(new Set([...ALL_CAPABILITIES].filter((id) => id !== closed))), names, `${closed} closed`);
+  }
 });
 
 for (const [name, source] of Object.entries(ACCEPTED)) {
