@@ -237,6 +237,19 @@ for (const [name, body, loops] of [
   });
 }
 
+// Without the lines that say which of them are distinct, the prover tries for eight variables which are one
+// object, and gives no answer. Two of the eight have a second field, and one of the six takes from them.
+test('eight records that a loop passes in a circle are proved, and a false claim is not', LIMIT, async () => {
+  const names = Array.from({ length: 8 }, (_, i) => `c${i}`);
+  const body = `${names.map((c) => `let ${c}: Cell = { value: 1n };`).join(' ')}
+    ${rounds('i', `const t = c0; ${names.slice(1).map((c, i) => `${names[i]} = ${c};`).join(' ')} c7 = t;`)}`;
+  for (const [claim, rejected] of [['result === n', []], ['result === n + 1n', ['postcondition ensures[0]']]] as const) {
+    const { text, obligations } = await emitted(`${CELL}${HEAD} { ${body} return n; }`,
+      [{ symbol: 'f', ensures: [claim], invariants: [['0n <= i']] }]);
+    assert.deepEqual(await prove(text, obligations), rejected, text);
+  }
+});
+
 test('a record that can be a parameter gets no line that says otherwise', LIMIT, async () => {
   const source = `${CELL}${HEAD} { let d: Cell = { value: 1n }; let c: Cell = d;
     for (let i = 0n; i < n; i = i + 1n) { c = d; d = a; } return 0n; }`;

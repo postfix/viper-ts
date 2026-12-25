@@ -20,7 +20,7 @@ import { isInterrupted, onInterrupt } from "../process.ts";
 import { installedPrograms, type Pin } from "../toolchain.ts";
 import { checkProjectCompiler, CompilerError } from "./compiler.ts";
 import { crashesCompiler } from "./precheck.ts";
-import { replacements } from "./replaced.ts";
+import { replacements, exportsValue } from "./replaced.ts";
 import { createTree, type Tree } from "../cgroup.ts";
 import { kernelPath, shortPath, SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
 
@@ -70,6 +70,8 @@ export interface ProjectTarget {
   position(node: Node): SourcePosition;
   // The compiled JavaScript of the file. Left out when the compiler writes none.
   javascript?: string;
+  // Whether the file exports a value, and not only a type, under the name. Not inside analyze().
+  exportsValue(name: string): Promise<boolean>;
   // Node runs the compiled file as a script, not as a module: see replaced.ts.
   runsAsScript: boolean;
   // The nearest package.json that gives its package a name. Inside analyze().
@@ -1096,6 +1098,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     const opened: ProjectTarget = {
       symbol, relativePath: file, node, checker: own.checker, sourceSha256, span, position, readable, printsSeparatedLiterals,
       runsAsScript,
+      exportsValue: (name) => run(() => exportsValue(node.getSourceFile(), name, own.checker)),
       packageOf,
       runsAsCommonJs: (used) => runsAsCommonJs(own.program, used),
       ...(javascript === undefined ? {} : { javascript }),
