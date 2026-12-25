@@ -32,8 +32,8 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
   // The temporaries of each type, and how many of them the present statement of the source holds. No value in
   // a temporary is read after its statement, so the next one takes the same variables again. With a new
   // variable for every operation, the proof of 1,024 `if` statements took about twice as long.
-  const ofType: Record<Type, Variable[]> = { boolean: [], bigint: [], number: [], record: [] };
-  const taken: Record<Type, number> = { boolean: 0, bigint: 0, number: 0, record: 0 };
+  const ofType: Record<Type, Variable[]> = { boolean: [], bigint: [], number: [], string: [], record: [] };
+  const taken: Record<Type, number> = { boolean: 0, bigint: 0, number: 0, string: 0, record: 0 };
 
   const temporary = ({ type, span }: Expression) => {
     let variable = ofType[type][taken[type]];

@@ -9,7 +9,7 @@ import {
 } from "../evaluate.ts";
 import { stableStringify } from "../json.ts";
 import type { Clause, Expression, FunctionIr, Statement, Variable } from "../lower/ir.ts";
-import { numberText } from "../values.ts";
+import { numberText, stringText } from "../values.ts";
 import type { Outcome } from "./container.ts";
 import { toFile, type FileInput, type Input, type InputObject } from "./input.ts";
 import type { SourcePosition, Value } from "./receipt.ts";
@@ -90,6 +90,7 @@ function encode(value: Concrete): Value {
     case "bigint": return { type: "bigint", value: String(value) };
     case "boolean": return { type: "boolean", value };
     case "number": return { type: "number", value: numberText(value) };
+    case "string": return { type: "string", value: stringText(value) };
   }
 }
 

@@ -38,7 +38,7 @@ interface Node { span: SourcePosition }
 export type State = 'entry' | 'current';
 
 export type Expression = Node & { type: Type } & (
-  | { kind: 'literal'; value: bigint | boolean | number }
+  | { kind: 'literal'; value: bigint | boolean | number | string }
   | { kind: 'variable'; variable: Variable }
   | { kind: 'unary'; operator: UnaryOperator; operand: Expression }
   | { kind: 'binary'; operator: BinaryOperator; left: Expression; right: Expression }

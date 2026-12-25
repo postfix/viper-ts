@@ -3,7 +3,7 @@
 // An expression over numbers always has a value.
 import type { Input, InputObject } from "./evidence/input.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "./lower/ir.ts";
-import { numberOf, type Value } from "./values.ts";
+import { numberOf, stringOf, type Value } from "./values.ts";
 
 // An object of an input: its fields at entry, and those that "current" means, which are the same in requires
 // and the final ones in ensures. Two references to one object of an input are one RecordObject, so === on them
@@ -13,7 +13,7 @@ export interface RecordObject {
   current: ReadonlyMap<string, Concrete>;
 }
 // A scalar, and what a variable or an expression can be.
-export type Concrete = bigint | boolean | number;
+export type Concrete = bigint | boolean | number | string;
 export type Operand = Concrete | RecordObject;
 
 // Of the errors that a replayed function can throw, only this one is a violation (design "Replay"):
@@ -183,6 +183,8 @@ export function evaluate(expression: Expression, environment: Environment, work:
       const right = value(expression.right);
       if (right === undefined) return undefined;
       if (typeof left === "bigint") work.charge(operationWork(operator, left, right as bigint));
+      // Comparing reads at most the shorter string.
+      if (typeof left === "string") work.charge(Math.floor(Math.min(left.length, (right as string).length) / 64));
       const found = binary(operator, left, right);
       if (found !== undefined) return found;
       return none((operator === "/" || operator === "%") && right === 0n ? "division-by-zero" : "too-large");
@@ -230,9 +232,10 @@ function lookup({ kind, index, type }: Variable, inputs: readonly Operand[], res
   return typeof value === "bigint" ? bounded(value) : value;
 }
 
-// The search and replay give the same Value objects to many inputs, and a long number takes long to read
-// from its text. A Value is never changed, so what was read once is kept with it.
+// The search and replay give the same Value objects to many inputs, and a long number or string takes long to
+// read from its text. A Value is never changed, so what was read once is kept with it.
 const bigints = new WeakMap<Value, bigint>();
+const strings = new WeakMap<Value, string>();
 
 // The largest value has this many decimal digits, so a longer text is over the limit without being read.
 const MAX_DIGITS = Math.ceil(MAX_BITS * Math.log10(2));
@@ -241,6 +244,11 @@ function concrete(value: Value): Concrete {
   switch (value.type) {
     case "boolean": return value.value;
     case "number": return numberOf(value.value);
+    case "string": {
+      let found = strings.get(value);
+      if (found === undefined) strings.set(value, (found = stringOf(value.value)));
+      return found;
+    }
     case "bigint": {
       let found = bigints.get(value);
       if (found === undefined) {

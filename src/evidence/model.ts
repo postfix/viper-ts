@@ -42,6 +42,9 @@ function read(text: string, type: ValueType): Value | null {
       const found = BIGINT.exec(text);
       return found && { type, value: found[1] ?? `-${found[2]}` };
     }
+    // A sequence of Silicon's counterexample is not decoded. The search and a witness file give such inputs.
+    case "string":
+      return null;
   }
 }
 
@@ -53,6 +56,7 @@ const UNLISTED: Record<ValueType, Value> = {
   bigint: { type: "bigint", value: "0" },
   boolean: { type: "boolean", value: true },
   number: { type: "number", value: "0000000000000000" },
+  string: { type: "string", value: "" },
 };
 
 // The input, or null when a parameter or a value at entry has no readable value, or when one field of one

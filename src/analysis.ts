@@ -78,16 +78,17 @@ const OTHER_BYTES = 64 * 1024;
 
 // An upper bound of what the proofs of a target can add to the receipt: the members that ran, two witnesses,
 // and the final heap, accesses and returned value of a replay. The claim gives the shape of all of them.
-// `long` is what bigint values can add: at most 512 KiB for a target, and 768 KiB for one with a loop or a call.
+// `long` is what bigint and string values can add: at most 512 KiB for a target, and 768 KiB for one with a loop or a call.
 // `traced` has, for such a target, the types and names of everything that the state of a trace can list.
 function resultBytes(
   domain: Claim["inputDomain"], returned: string, members: readonly string[], traced?: readonly { name: string; type: string }[],
 ): { short: number; long: number; marks: number } {
   let values = 0;
-  let bigint = returned === "bigint";
+  const isLong = (type: string) => type === "bigint" || type === "string";
+  let long = isLong(returned);
   const value = (type: string) => {
     values++;
-    bigint ||= type === "bigint";
+    long ||= isLong(type);
     return { type, value: "" };
   };
   const given = domain.map((parameter, i) => (parameter.type === "record" ? { type: "record", ref: `o${i}` } : value(parameter.type)));
@@ -109,10 +110,10 @@ function resultBytes(
     replay: { witness, concreteOutcome: { heap: objects, accesses } },
   });
   const shape = Buffer.byteLength(text);
-  const long = bigint ? MAX_VALUE_TEXT : 0;
+  const longest = long ? MAX_VALUE_TEXT : 0;
   // Two witnesses, a heap and a returned value, and the input and state of a trace.
   const marks = structureOf(Buffer.from(text)).marks + OTHER_MARKS;
-  return { short: shape + 3 * values * SHORT_VALUE + OTHER_BYTES, long: (first ? 6 : 4) * long, marks };
+  return { short: shape + 3 * values * SHORT_VALUE + OTHER_BYTES, long: (first ? 6 : 4) * longest, marks };
 }
 
 // A reason that this file finds itself.

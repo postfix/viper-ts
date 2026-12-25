@@ -6,14 +6,15 @@
 export const MAX_RECORD_PARAMETERS = 256;
 export const MAX_RECORD_FIELDS = 4096;
 
-export const VALUE_TYPES = ['bigint', 'boolean', 'number'] as const;
+export const VALUE_TYPES = ['bigint', 'boolean', 'number', 'string'] as const;
 export type ValueType = (typeof VALUE_TYPES)[number];
 
 /** A value as every file holds it. A number is the 16 lowercase hex digits of its bits, big-endian. */
 export type Value =
   | { type: 'bigint'; value: string }
   | { type: 'boolean'; value: boolean }
-  | { type: 'number'; value: string };
+  | { type: 'number'; value: string }
+  | { type: 'string'; value: string };
 
 // The only NaN in any file: JavaScript cannot tell one NaN from another.
 const NAN_BITS = 0x7ff8_0000_0000_0000n;
@@ -46,7 +47,7 @@ export function nextHigher(value: number): number {
 // -Infinity has itself as next lower, as Infinity has as next higher.
 export const nextLower = (value: number): number => -nextHigher(-value);
 
-// A string in a file: four hex digits for each UTF-16 code unit. Unit by unit, so that a lone surrogate stays
+// A string travels as four hex digits for each UTF-16 code unit, unit by unit, so that a lone surrogate stays
 // as it is.
 export function stringText(value: string): string {
   let text = '';

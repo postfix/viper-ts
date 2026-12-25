@@ -17,7 +17,7 @@ const TEXTS: [number, string][] = [
 ];
 
 test('the value types', () => {
-  assert.deepEqual(VALUE_TYPES, ['bigint', 'boolean', 'number']);
+  assert.deepEqual(VALUE_TYPES, ['bigint', 'boolean', 'number', 'string']);
 });
 
 test('bits and text of each special value, and back', () => {

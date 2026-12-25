@@ -5,7 +5,7 @@ import { argumentsOf, clauseValue, OutOfWork, Work, WORK_BUDGET } from "../evalu
 import { JsonInputError, loadSchema, parseProjectJson } from "../json.ts";
 import type { Parameter } from "../frontend/subset.ts";
 import type { Clause, Expression, FunctionIr, Statement, Type } from "../lower/ir.ts";
-import { nextHigher, nextLower, numberText, type Value } from "../values.ts";
+import { nextHigher, nextLower, numberText, stringText, type Value } from "../values.ts";
 import { checkInput, fromFile, isTooLarge, toFile, type FileInput, type Input } from "./input.ts";
 import { readCounterexample, type ModelParameter } from "./model.ts";
 import type { NonVacuity } from "./receipt.ts";
@@ -55,8 +55,9 @@ export function checkWitnesses(inputs: readonly Input[], parameters: readonly Pa
 
 const MAX_CANDIDATES = 1000;
 
-// The bigint and number literals of the expressions, from left to right. A minus before a literal belongs to it.
-function literals(expression: Expression, found: (bigint | number)[]): void {
+// The bigint, number and string literals of the expressions, from left to right. A minus before a literal
+// belongs to it.
+function literals(expression: Expression, found: (bigint | number | string)[]): void {
   switch (expression.kind) {
     case "literal":
       if (typeof expression.value !== "boolean") found.push(expression.value);
@@ -87,7 +88,7 @@ function literals(expression: Expression, found: (bigint | number)[]): void {
   }
 }
 
-function bodyLiterals(statements: readonly Statement[], found: (bigint | number)[]): void {
+function bodyLiterals(statements: readonly Statement[], found: (bigint | number | string)[]): void {
   for (const statement of statements) {
     if (statement.kind === "loop") {
       bodyLiterals(statement.test, found);
@@ -128,14 +129,14 @@ const FIXED_NUMBERS = [
   ...[0.5, 2, 0.1, 2 ** 31, 2 ** 53, 5e-324, Number.MAX_VALUE, 2 ** -1022, 2 ** -1022 - 2 ** -1074].flatMap((n) => [n, -n]),
 ];
 
-function bigintValues(found: readonly (bigint | number)[]): Value[] {
+function bigintValues(found: readonly (bigint | number | string)[]): Value[] {
   const own = found.filter((n) => typeof n === "bigint");
   const values = new Set([...own.flatMap((n) => [n, n - 1n, n + 1n]), ...FIXED]);
   // No parameter can use more values than there are combinations.
   return [...values].slice(0, MAX_CANDIDATES).map((value) => ({ type: "bigint", value: String(value) }));
 }
 
-function numberValues(found: readonly (bigint | number)[]): Value[] {
+function numberValues(found: readonly (bigint | number | string)[]): Value[] {
   const own = found.filter((n) => typeof n === "number");
   const values = [...own.flatMap((n) => [n, n - 1, n + 1, nextLower(n), nextHigher(n)]), ...FIXED_NUMBERS];
   // Repeats are told by the bits: a set of numbers would take 0 and -0 as one value.
@@ -143,11 +144,19 @@ function numberValues(found: readonly (bigint | number)[]): Value[] {
   return [...texts].slice(0, MAX_CANDIDATES).map((value) => ({ type: "number", value }));
 }
 
+// The empty string, one letter and a lone surrogate.
+const FIXED_STRINGS = ["", "a", "\ud800"];
+
+function stringValues(found: readonly (bigint | number | string)[]): Value[] {
+  const values = new Set([...found.filter((n) => typeof n === "string"), ...FIXED_STRINGS]);
+  return [...values].slice(0, MAX_CANDIDATES).map((value) => ({ type: "string", value: stringText(value) }));
+}
+
 const BOOLEANS: Value[] = [{ type: "boolean", value: true }, { type: "boolean", value: false }];
 
 // The values that a parameter of each type takes, in their order.
 function valueLists({ requires, ensures, body, callees }: FunctionIr): Record<Type, Value[]> {
-  const found: (bigint | number)[] = [];
+  const found: (bigint | number | string)[] = [];
   // The invariants have the bounds of the loops, and the callees' preconditions what their arguments need.
   const clauses = [
     ...requires, ...ensures, ...loopsOf(body).flatMap(({ invariants }) => invariants),
@@ -156,7 +165,7 @@ function valueLists({ requires, ensures, body, callees }: FunctionIr): Record<Ty
   for (const { expression } of clauses) literals(expression, found);
   bodyLiterals(body, found);
   // A record has no list: its slots are its fields, see candidates().
-  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found), record: [] };
+  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found), string: stringValues(found), record: [] };
 }
 
 // Every choice of one position in each list, by the sum of the positions, then by the first list's position,

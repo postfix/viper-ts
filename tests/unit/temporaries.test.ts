@@ -8,7 +8,7 @@ import { lowerControl } from './fixtures/controlled.ts';
 import { lower } from './fixtures/lowered.ts';
 
 // A record is an object with fields; `any` keeps the reads and writes of the interpreter short.
-type Value = bigint | boolean | number | Record<string, any>;
+type Value = bigint | boolean | number | string | Record<string, any>;
 
 const OPERATIONS: Record<string, (a: any, b: any) => Value> = {
   '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a * b, '/': (a, b) => a / b, '%': (a, b) => a % b,

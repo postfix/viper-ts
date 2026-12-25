@@ -6,10 +6,11 @@ import { rules } from '../lower/lower.ts';
 import { loadSchema, parseJson } from '../json.ts';
 import type { Type } from '../lower/ir.ts';
 
-export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'heap.record' | 'control.loop' | 'call.closed';
+export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'scalar.string' | 'heap.record' | 'control.loop' | 'call.closed';
 
 const OF_TYPE: Record<Type, CapabilityId> = {
-  boolean: 'scalar.bool', bigint: 'scalar.bigint', number: 'scalar.number', record: 'heap.record',
+  boolean: 'scalar.bool', bigint: 'scalar.bigint', number: 'scalar.number', string: 'scalar.string',
+  record: 'heap.record',
 };
 
 /** The gates as the installed program states them. */

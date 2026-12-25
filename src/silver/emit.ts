@@ -47,7 +47,7 @@ const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
 /** The name in the program, under which Silicon also lists the value in a counterexample. */
 export const viperName = ({ kind, index, name }: Variable) =>
   kind === 'result' ? 'r_result' : kind === 'temporary' ? `t${index}` : `${kind === 'copy' ? 'c' : 'v'}${index}_${plain(name)}`;
-const TYPE_NAMES: Record<Type, string> = { bigint: 'Int', boolean: 'Bool', number: 'JSNumber', record: 'Ref' };
+const TYPE_NAMES: Record<Type, string> = { bigint: 'Int', boolean: 'Bool', number: 'JSNumber', string: 'JSString', record: 'Ref' };
 
 /** The name of the value at entry of a modeled field of a parameter, both by their numbers. */
 export const entryName = (parameter: number, field: number) => `s${parameter}_${field}`;
