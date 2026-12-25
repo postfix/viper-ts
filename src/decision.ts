@@ -22,6 +22,7 @@ const STATUSES: Record<ReasonCode, Status> = {
   RUNTIME_ERROR: "VIOLATION", POSTCONDITION_VIOLATED: "VIOLATION",
   CONTRACT_NOT_WELL_DEFINED: "NOT_PROVED", OBLIGATION_REJECTED: "NOT_PROVED", EFFECT_VIOLATED: "VIOLATION",
   TIMEOUT: "INCONCLUSIVE", OUT_OF_MEMORY: "INCONCLUSIVE", PRECONDITION_INHABITATION_UNKNOWN: "INCONCLUSIVE",
+  SOLVER_UNKNOWN: "INCONCLUSIVE",
   UNSUPPORTED_PLATFORM: "UNSUPPORTED", UNSUPPORTED_COMPILER_VERSION: "UNSUPPORTED", UNSUPPORTED_COMPILER_OPTIONS: "UNSUPPORTED", UNSUPPORTED_SYNTAX: "UNSUPPORTED",
   UNSUPPORTED_TYPE: "UNSUPPORTED", MISSING_RETURN: "UNSUPPORTED",
   INVALID_ARGUMENTS: "INPUT_ERROR", INVALID_PROJECT: "INPUT_ERROR", INVALID_CONTRACT: "INPUT_ERROR",
@@ -138,11 +139,18 @@ export function readPrecondition(program: ProgramRun): Precondition {
 
 export type UnjudgedObligation = Omit<Obligation, "state" | "diagnostic" | "absent">;
 
+// The reasons with which Z3 says that it stopped looking: it has no method for the arithmetic, or it used up
+// its resources. It gives them for true and for false claims. "(incomplete quantifiers)" is not one of them,
+// as plainly false claims get it too.
+const GAVE_UP = new Set(["(incomplete (theory arithmetic))", "canceled"]);
+
 export interface MainProof {
   obligations: Obligation[];
   failure: ToolFailure | null;
   // Whether replay must run, and with which of Silicon's suggestions first.
   replayDue: boolean;
+  // Whether Z3 gave up on every check that failed, so no error says that the clause can be false.
+  gaveUp: boolean;
   counterexamples: Record<string, string>[];
 }
 
@@ -161,6 +169,7 @@ export function readMainProof(program: ProgramRun, obligations: readonly Unjudge
     obligations: judged.obligations,
     failure,
     replayDue: failure === null && (rejected || outcome === "timeout" || outcome === "out_of_memory"),
+    gaveUp: errors.length > 0 && errors.every(({ reasonUnknown }) => GAVE_UP.has(reasonUnknown!)),
     counterexamples: counterexamplesOf(errors),
   };
 }
@@ -383,6 +392,11 @@ export function decide(facts: Facts): Decision {
   }
   const refused = obligations.filter(({ kind, state }) => state === "REJECTED" && kind !== "precondition_admission");
   if (refused.length > 0) {
+    if (main.gaveUp) {
+      const message = "Z3 gave up on the proof, so this says neither that the clause holds nor that it can be false";
+      const weak = trace ? weakInvariant(trace, refused) : [];
+      return { ...end("SOLVER_UNKNOWN"), diagnostics: [{ message, span: refused[0]!.sourceSpan }, ...weak] };
+    }
     if (refused.every(({ kind }) => kind === "contract_division" || kind === "well_formed")) return end("CONTRACT_NOT_WELL_DEFINED");
     return { ...end("OBLIGATION_REJECTED"), diagnostics: trace ? weakInvariant(trace, refused) : [] };
   }

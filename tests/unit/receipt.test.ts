@@ -370,6 +370,7 @@ const targetRows: Record<string, TargetResult> = {
   notWellDefined: as("NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED", notProved, (t) =>
     (t.obligations = [{ ...t.obligations[0], state: "UNKNOWN" }, division("contract_division", "REJECTED")])),
   rejected: notProved(),
+  gaveUp: as("INCONCLUSIVE", "SOLVER_UNKNOWN", notProved, () => {}),
   timeout: timeout(),
   memory: inconclusive("OUT_OF_MEMORY", "out_of_memory"),
   inhabitation: as("INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN", abs, (t) => (t.nonVacuity = unknownWitness)),
@@ -614,6 +615,8 @@ test("guards of single rules", () => {
     ["UTF-16 span of the function backwards", targetRows.rejected!, (t) => (t.target.utf16Span = { start: 2, end: 1 }), /span ends before/],
     ["postcondition reason for a throw", targetRows.runtime!, (t) => (t.reasonCode = "POSTCONDITION_VIOLATED"), /returned/],
     ["only a contract division rejected", targetRows.notWellDefined!, (t) => (t.reasonCode = "OBLIGATION_REJECTED"), /obligations must contain/],
+    ["SOLVER_UNKNOWN with nothing rejected", targetRows.gaveUp!, (t) => (t.obligations[0].state = "UNKNOWN"), /obligations must contain/],
+    ["SOLVER_UNKNOWN after a time limit", targetRows.gaveUp!, (t) => (t.backend.decision = "timeout"), /decision must be equal to constant/],
     ["NOT_PROVED with nothing rejected", targetRows.notWellDefined!, (t) => (t.obligations[1].state = "UNKNOWN"), /obligations must contain/],
     ["impossible without VACUOUS_CONTRACT", targetRows.inconsistentEarly!, (t) => (t.nonVacuity = vacuous().nonVacuity), /reasonCode must be equal to constant/],
     ["replay after success", targetRows.inhabitation!, (t) => (t.replay = { status: "failed" }), /replay\/status must be equal to constant/],

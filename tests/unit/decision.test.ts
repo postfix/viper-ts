@@ -259,6 +259,30 @@ test("row 4: rejected obligations", () => {
   }
 });
 
+// M1 design "How a status is chosen": the two reasons with which Z3 says that it stopped looking.
+test("row 4: every failed check that Z3 gave up on is INCONCLUSIVE", () => {
+  const gaveUp = (reasonUnknown: string) => ({ ...rejected, reasonUnknown });
+  const proof = (errors: RunnerError[], extra: Partial<Facts> = {}) => decide(facts({ main: main("verification_failure", errors), ...extra }));
+  for (const reason of ["(incomplete (theory arithmetic))", "canceled"]) {
+    const got = proof([gaveUp(reason)], unsettled());
+    is(got, "INCONCLUSIVE", "SOLVER_UNKNOWN");
+    assert.deepEqual(states(got), ["REJECTED", "UNKNOWN"]);
+    assert.match(got.diagnostics[0]!.message, /Z3 gave up/);
+    assert.equal(got.diagnostics[0]!.span, got.obligations[0]!.sourceSpan);
+  }
+  // One failed check with another reason, or with none, keeps the target rejected.
+  for (const other of [gaveUp("(incomplete quantifiers)"), rejected, gaveUp("unheard of")]) {
+    is(proof([gaveUp("canceled"), other]), "NOT_PROVED", "OBLIGATION_REJECTED");
+    is(proof([other]), "NOT_PROVED", "OBLIGATION_REJECTED");
+  }
+  const obligations = [POST, SRC, CLAUSE];
+  const division = [{ ...error("application.precondition", 3), reasonUnknown: "canceled" }];
+  is(proof(division, { obligations }), "INCONCLUSIVE", "SOLVER_UNKNOWN");
+  is(proof([...division, rejected], { obligations }), "NOT_PROVED", "OBLIGATION_REJECTED");
+  // A run that shows the failure is stronger than what Z3 could not decide.
+  is(proof([gaveUp("canceled")], { replay: broke }), "VIOLATION", "POSTCONDITION_VIOLATED");
+});
+
 test("row 5: the proof ran out of time or memory", () => {
   const got = decide(facts({ main: main("timeout", [error("timeout", 1, { start: null, end: null, member: null })]), ...unsettled() }));
   is(got, "INCONCLUSIVE", "TIMEOUT");
@@ -315,7 +339,7 @@ test("every reason code has the status that the receipt schema gives it", () => 
       count += 1;
     }
   }
-  assert.equal(count, 44);
+  assert.equal(count, 45);
 });
 
 test("the run's status comes from the first target with the highest exit code", () => {
@@ -374,6 +398,7 @@ test("every decision can be written to a receipt", () => {
       concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: apart.objects, accesses: [toSecond] },
     },
   });
+  cases.push({ main: main("verification_failure", [{ ...rejected, reasonUnknown: "canceled" }]), replay: due });
   const reached = new Set<ReasonCode | null>();
   for (const [i, extra] of cases.entries()) {
     const given = facts(extra);
@@ -430,7 +455,7 @@ test("every decision can be written to a receipt", () => {
   }
   // Every reason that decide() gives.
   assert.deepEqual(reached, new Set<ReasonCode | null>([
-    null, "RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "EFFECT_VIOLATED", "CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "TIMEOUT",
+    null, "RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "EFFECT_VIOLATED", "CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "TIMEOUT", "SOLVER_UNKNOWN",
     "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN", "VACUOUS_CONTRACT", "RUNNER_FAILED", "RESULT_INCONSISTENT",
   ]));
 });

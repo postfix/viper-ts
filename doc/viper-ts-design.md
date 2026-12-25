@@ -239,6 +239,7 @@ Each target gets its own status. Checks that fail before a proof starts give `UN
 | 2 | Silicon proved that no input satisfies the preconditions | `INPUT_ERROR` |
 | 2a | A replay was due, and the configured container program could not run it confined (see "Replay container") | `TOOL_ERROR` |
 | 3 | Replay found an input that satisfies the preconditions and breaks the contract, divides by zero or uses a field that `effects` does not allow | `VIOLATION` |
+| 4a | An obligation was rejected, and Z3 gave up on every check that failed (see below) | `INCONCLUSIVE` |
 | 4 | An obligation was rejected | `NOT_PROVED` |
 | 5 | The main proof ran out of time or memory | `INCONCLUSIVE` |
 | 6 | No input that satisfies the preconditions is known | `INCONCLUSIVE` |
@@ -246,7 +247,7 @@ Each target gets its own status. Checks that fail before a proof starts give `UN
 | 8 | Anything else | `TOOL_ERROR` |
 
 *   Success is read from the runner's JSON result. An exit code or log text is not enough.
-*   Silicon gives the same message when an assertion is false and when Z3 gives up on it. In a trial, Silicon's `--reportReasonUnknown` option printed a reason for plainly false assertions too, so it does not separate the cases. Both give `NOT_PROVED`.
+*   Silicon gives the same message when an assertion is false and when Z3 gives up on it, and Z3 answers `unknown` in both cases, as the program has quantifiers. With `--reportReasonUnknown` the result has the reason of that answer. `(incomplete (theory arithmetic))` and `canceled` say that Z3 stopped looking: it has no method for the arithmetic, or it used up its resources. When every error has one of these two reasons, the target is `INCONCLUSIVE` / `SOLVER_UNKNOWN`. Both reasons appear for false claims too, so this status says nothing about the claim. Every other reason, above all `(incomplete quantifiers)`, and an error without a reason give `NOT_PROVED`: plainly false claims get that reason, so a claim on which Z3 gives up with it cannot be told apart from them. The runner leaves the reason out for a missing permission, which Silicon can report without asking Z3. The obligation stays `REJECTED`, and replay runs as for `NOT_PROVED`.
 *   If replay is unavailable, or fails in a working container, row 4 or 5 still applies, and the receipt records the replay problem.
 *   A clause that divides by zero for some input is a fault in the contract, not in the function. It never gives `VIOLATION`.
 *   When one obligation is rejected, the others are recorded as `UNKNOWN` unless Silicon rejected them too. In a trial, Silicon did not report every false clause.
@@ -960,6 +961,7 @@ Each target has its own Viper program and Silicon run. A rejected target stops o
 | | `CALLEE_NOT_PROVED` | Target | A called function is a `VIOLATION` or `NOT_PROVED` |
 | | `OBLIGATION_REJECTED` | Target | Row 4, all other cases |
 | `INCONCLUSIVE` | `TIMEOUT`, `OUT_OF_MEMORY`, `PRECONDITION_INHABITATION_UNKNOWN` | Target | Row 5, by the limit that was reached; row 6, also when the precondition program ran out of time or memory |
+| | `SOLVER_UNKNOWN` | Target | Row 4a |
 | | `CALLEE_INCONCLUSIVE` | Target | A called function is `INCONCLUSIVE` |
 | `TOOL_ERROR` | `INVALID_HOST_CONFIG` | Run | The host configuration is missing or invalid, or names a tool inside the project (`verify` only) |
 | | `INVALID_LOCK_FILE` | Run | `toolchain.lock.json` is missing or invalid |
