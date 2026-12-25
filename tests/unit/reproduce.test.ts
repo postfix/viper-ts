@@ -2136,6 +2136,13 @@ for (const [slow, answers] of Object.entries(SLOW_ENGINES)) test(`a repeat where
   assert.equal(output.message, "Not compared: the container starts, as the container engine of this computer did not answer in time");
 });
 
+// The engine of the tests, which does not answer when the replay itself asks it to run the container, or ends
+// there with `exit`. The test run of check-env and the replay probe it does like the engine itself.
+const failsReplay = (real: string, exit?: number) => `#!/bin/sh
+case "$1" in run) case "$*" in *viper-ts-probe-*) ;; *) ${exit === undefined ? "HANG" : `exit ${exit}`};; esac;; inspect) exit 1;; esac
+exec '${real}' "$@"
+`;
+
 // verify or reproduce of one false claim, with the container engine that the computer then has. "slow" does not
 // say its version before the time limit, which the test passes; "wrong" is another program; a script stands in
 // for itself.
@@ -2150,7 +2157,10 @@ function falseClaim(t: TestContext) {
     writeFileSync(options.configPath!, JSON.stringify({ ...config, ...found }));
     rmSync(at("asleep"), { force: true });
     const hang = `: >'${at("asleep")}'; exec sleep 600`;
-    const script = engine === "normal" ? ENGINE : engine === "wrong" ? "#!/bin/sh\necho hello\n"
+    writeFileSync(at("real"), ENGINE, { mode: 0o755 });
+    const script = engine === "late" ? failsReplay(at("real")).replace("HANG", hang)
+      : engine === "broken" ? failsReplay(at("real"), 125)
+      : engine === "normal" ? ENGINE : engine === "wrong" ? "#!/bin/sh\necho hello\n"
       : engine === "slow" ? `#!/bin/sh\n${hang}\n` : engine.replaceAll("HANG", hang);
     if (engine !== "none") writeFileSync(at("engine"), script, { mode: 0o755 });
     if (!script.includes(at("asleep"))) return action();
@@ -2181,6 +2191,20 @@ for (const [then, now, result] of [
     await claim.recorded(then);
     const output = await claim.repeated(now);
     assert.equal(output.result, result, JSON.stringify(output));
+  });
+}
+
+// An engine can pass its test run and then be too slow for the replay. That too is a time limit of this computer.
+// An engine that fails there at once is broken, and a test run that saw no confinement stays refused.
+for (const [then, now, result] of [
+  ["normal", "late", "undecided"], ["late", "late", "match"], ["normal", "broken", "CONFINEMENT_FAILED"],
+] as const) {
+  test(`recorded engine ${then}, repeated engine ${now}: ${result}`, { timeout: HANG_MS }, async (t) => {
+    const claim = falseClaim(t);
+    await claim.recorded(then);
+    const output = await claim.repeated(now);
+    assert.equal(output.result ?? output.reasonCode, result, JSON.stringify(output));
+    if (result === "undecided") assert.match(output.message ?? "nothing", /did not answer in time$/);
   });
 }
 

@@ -924,7 +924,7 @@ async function proveTarget(
       compiler,
       start,
       // Where the tool failed in the recorded run too, a time limit here counts as that failure.
-      ...("run" in available ? { run: available.run }
+      ...("run" in available ? { run: available.run, ...(!recorded?.toolFailed && { late: available.late }) }
         : BROKEN.has(available.reason) && (!available.local || recorded?.toolFailed) && { broken: true }),
     });
     replay = report.replay;

@@ -450,8 +450,9 @@ export async function probeReplay(
     const same = outcome !== null && "returned" in outcome && JSON.stringify(outcome.returned) === JSON.stringify(seven);
     const open = outcome !== null && "returned" in outcome && JSON.stringify(outcome.returned) === JSON.stringify({ type: "bigint", value: "-1" });
     const extra = outcome !== null && "threw" in outcome && outcome.threw.name === NOT_EXPECTED ? outcome.threw.message : undefined;
-    if (failure === null && extra !== undefined) found?.(extra);
-    if (failure === null && (open || extra !== undefined)) return "not_confined";
+    if ((failure === null || failure === "timeout") && extra !== undefined) found?.(extra);
+    // What it saw does not depend on the clock, so it counts also where the clock then stopped the run.
+    if ((failure === null || failure === "timeout") && (open || extra !== undefined)) return "not_confined";
     if (failure === "timeout") return "engine_timeout";
     return failure === null && same ? undefined : "test_run_failed";
   } finally {
