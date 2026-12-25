@@ -40,6 +40,8 @@ export interface Recorded {
   traceInput?: Input;
   // The precondition program is saved also when the witness makes its run needless.
   precondition?: boolean;
+  // The recorded run ended this target because the container program failed.
+  toolFailed?: boolean;
 }
 
 export interface VerifyOptions {
