@@ -1582,3 +1582,24 @@ test("the files of an execution identity are compared also in profile m3", async
   assert.deepEqual(await found(withFiles(files), withFiles(files)), []);
   assert.deepEqual(await found(withFiles(files), withFiles([{ ...files[0]!, sha256: "2".repeat(64) }])), [item(0, "receipt")]);
 });
+
+// The trace runs on this computer and tries the recorded input first, so it says the same without a container.
+test("a recorded false clause of a trace is compared also when a replay did not run", async () => {
+  const forged = { ...FALSE_CLAUSE, input: input("99"), first: { ...FALSE_CLAUSE.first!, iteration: 777_777, clauseId: "invariants[0].clauses[5]" } } as TargetResult["trace"];
+  const unrun = (trace: TargetResult["trace"], status: "unavailable" | "failed" = "unavailable") => (bundle: Bundle) => {
+    rejected(bundle, { status });
+    if (trace) target(bundle).trace = structuredClone(trace);
+  };
+  const ran = (trace: TargetResult["trace"]) => traced(trace);
+  const differs = [item(0, "receipt")];
+  for (const recorded of [unrun, ran]) {
+    for (const repeated of [unrun(FALSE_CLAUSE), unrun({ status: "nothing_found" }), unrun({ status: "not_finished" }), unrun(undefined), unrun(FALSE_CLAUSE, "failed")]) {
+      const found_ = await found(recorded(forged), repeated);
+      assert.ok(found_.some((one) => one.item === "receipt"), JSON.stringify(found_));
+      assert.equal(resultOf(found_).result, "mismatch");
+    }
+  }
+  assert.deepEqual(await found(unrun(FALSE_CLAUSE), unrun(FALSE_CLAUSE)), []);
+  assert.deepEqual(await found(ran(FALSE_CLAUSE), unrun(FALSE_CLAUSE)), [item(0, "replay")]);
+  assert.deepEqual(await found(unrun(FALSE_CLAUSE), unrun({ status: "nothing_found" })), differs);
+});

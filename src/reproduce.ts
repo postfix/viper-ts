@@ -225,9 +225,13 @@ async function compareTarget(index: number, recorded: Bundle, repeated: Bundle, 
   differ("obligations", finished(a) && finished(b) && !isDeepStrictEqual(a.obligations, b.obligations));
   if (limit) return order(found);
 
-  // Whether the inputs of a trace all ran to their end depends on the computer.
-  if (!replay) differ("receipt", (a.trace === undefined) !== (b.trace === undefined));
-  differ("receipt", a.trace?.status === "clause_false" && !lacking(b.replay?.status) && !isDeepStrictEqual(a.trace, b.trace));
+  // The trace runs on this computer and tries the recorded input first, so it needs no container. Its work is
+  // counted, not timed. Which other inputs replay gives it can differ, so only a recorded false clause must be
+  // found again as it is.
+  if (!ranOut) {
+    differ("receipt", (a.trace === undefined) !== (b.trace === undefined));
+    differ("receipt", a.trace?.status === "clause_false" && !isDeepStrictEqual(a.trace, b.trace));
+  }
 
   differ("status", !replay && a.status !== b.status);
   differ("reasonCode", !replay && a.reasonCode !== b.reasonCode);

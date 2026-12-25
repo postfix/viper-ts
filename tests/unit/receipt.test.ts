@@ -1546,8 +1546,11 @@ test("a target with a loop or a call has profile m4", () => {
 });
 
 test("INVARIANT_FALSE and CALL_PRECONDITION_FALSE come with the clause that the trace found false", () => {
-  const loopClause = { kind: "invariant", clauseId: CLAUSE, span: inSource, iteration: 1, state: [{ name: "i", value: zero[0] }] };
-  const callClause = { kind: "call_requires", clauseId: "requires[0]", callee: 0, span: inSource, iteration: null, state: [] };
+  // The bytes of the loop, and those of the call, which are the position of its obligations.
+  const loopSpan = { ...inSource, startByte: 10, endByte: 30 };
+  const callSpan = closed().targets[1].obligations.find((o: Obligation) => o.kind === "call_requires").sourceSpan;
+  const loopClause = { kind: "invariant", clauseId: CLAUSE, span: loopSpan, iteration: 1, state: [{ name: "i", value: zero[0] }] };
+  const callClause = { kind: "call_requires", clauseId: "requires[0]", callee: 0, span: callSpan, iteration: null, state: [] };
   const invariant = (edit: (t: any, r: any) => void = () => {}) => changedClosed((r) => {
     r.targets.length = 1;
     r.artifacts = r.artifacts.filter((a: any) => !a.relativePath.startsWith("targets/1/"));
@@ -1575,6 +1578,11 @@ test("INVARIANT_FALSE and CALL_PRECONDITION_FALSE come with the clause that the 
   refused(precondition((t) => (t.trace.first.iteration = 0)), "a call with a round", /trace/);
   refused(invariant((t) => (t.trace.input = [{ type: "boolean", value: true }])), "another input", /trace/);
   refused(invariant((t) => (t.trace.first.state = [{ name: "n".repeat(130 * 1024), value: zero[0] }])), "a long state", /trace/);
+  // The trace stands at the loop of the clause, or at a call that has the obligation of the clause.
+  for (const span of [{ ...loopSpan, startByte: 0, endByte: 1 }, { ...loopSpan, endByte: 29 }]) {
+    refused(invariant((t) => (t.trace.first.span = span)), "another place than the loop", /span/);
+  }
+  refused(precondition((t) => (t.trace.first.span = { ...callSpan, endByte: callSpan.endByte + 1 })), "another place than the call", /span/);
   // The clause that is false must be open in the proof.
   refused(invariant((t) => (t.obligations.find((o: Obligation) => o.kind === "invariant_kept").state = "UNSUPPORTED")
     && (t.obligations.find((o: Obligation) => o.kind === "invariant_entry").state = "UNSUPPORTED")
@@ -1623,4 +1631,25 @@ test("the files of an execution identity have each name once, in the order of th
     refused(plainWith("m3", files), "m3", /sorted/);
     refused(closedWith(files), "m4", /sorted/);
   }
+});
+
+// The hash of a callee's contract is taken once, however many callers it has.
+test("a callee with many callers is read for its hash once", () => {
+  const reads = (callers: number) => {
+    const receipt = changedClosed((r) => {
+      const [, f] = r.targets;
+      const files = r.artifacts.filter((a: any) => a.relativePath.startsWith("targets/1/"));
+      for (let i = 2; i <= callers; i++) {
+        r.targets.push({ ...structuredClone(f), target: { ...f.target, symbol: `f${i}` } });
+        r.artifacts.push(...files.map((a: any) => ({ ...a, relativePath: a.relativePath.replace("targets/1/", `targets/${i}/`) })));
+      }
+    });
+    const claim = receipt.targets[0].claim;
+    const { postconditions } = claim;
+    let count = 0;
+    Object.defineProperty(claim, "postconditions", { enumerable: true, get: () => (count++, postconditions) });
+    assert.equal(validateReceipt(receipt), null);
+    return count;
+  };
+  assert.equal(reads(5), reads(1));
 });

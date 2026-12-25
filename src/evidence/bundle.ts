@@ -300,24 +300,26 @@ const checkResult = loadSchema("runner-result");
 
 interface Asked { file?: unknown; symbol?: unknown; requires?: unknown; ensures?: unknown; effects?: unknown; invariants?: unknown }
 
+// The line of each of the positions of a file, in one pass over its bytes: a source can have 64 MiB of line
+// ends, so no list of them is made.
+function linesOf(source: Buffer, positions: Iterable<number>): Map<number, number> {
+  const sorted = [...new Set(positions)].sort((a, b) => a - b);
+  const lines = new Map<number, number>();
+  let line = 1;
+  for (let at = 0, next = 0; next < sorted.length && at <= source.length; at++) {
+    if (sorted[next] === at) lines.set(sorted[next++]!, line);
+    const byte = source[at];
+    // CR LF is one end, and U+2028 and U+2029 are E2 80 A8 and E2 80 A9.
+    if (byte === 13 || (byte === 10 && source[at - 1] !== 13) ||
+      (byte === 0xe2 && source[at + 1] === 0x80 && (source[at + 2] === 0xa8 || source[at + 2] === 0xa9))) line++;
+  }
+  return lines;
+}
+
 // Whether each loop of a claim starts in the saved source with its keyword, on the line that the claim says.
-function loopsFit(invariants: NonNullable<Claim["invariants"]>, source: Buffer | undefined): boolean {
-  if (invariants.length === 0) return true;
-  if (source === undefined) return false;
-  // One pass over the file for all loops.
-  const text = source.toString("latin1");
-  const ends = [...text.matchAll(/\r\n|\r|\n|\xe2\x80[\xa8\xa9]/g)].map(({ index }) => index);
-  const lineOf = (at: number) => {
-    let [low, high] = [0, ends.length];
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (ends[middle]! < at) low = middle + 1;
-      else high = middle;
-    }
-    return low + 1;
-  };
-  return invariants.every(({ loop: { startByte, endByte, startLine } }) =>
-    endByte <= source.length && /^(while|for)(?![\w$])/.test(text.slice(startByte, startByte + 6)) && startLine === lineOf(startByte));
+function loopsFit(invariants: NonNullable<Claim["invariants"]>, source: Buffer, lines: Map<number, number>): boolean {
+  return invariants.every(({ loop: { startByte, endByte, startLine } }) => endByte <= source.length &&
+    /^(while|for)(?![\w$])/.test(source.toString("latin1", startByte, startByte + 6)) && startLine === lines.get(startByte));
 }
 
 // What the receipt says of a target must not contradict the other files. A receipt that judges targets judges
@@ -336,6 +338,10 @@ async function checkTargets({ scope, targets, inputs }: Receipt, { files, source
   if (scope === "targets" && !(asked.length === targets.length && targets.every(names))) {
     throw new BundleError("bundle", "the targets are not those of contracts.json");
   }
+  // The saved name of a target's file, and the lines of the loops of each file.
+  const savedPath = ({ target: { relativePath } }: Receipt["targets"][number]) =>
+    inputs.projectPath === "." ? relativePath : `${inputs.projectPath}/${relativePath}`;
+  const lines = new Map<string, Map<number, number>>();
   for (const [i, result] of targets.entries()) {
     const { status, claim, backend } = result;
     if (claim === undefined) continue;
@@ -354,10 +360,18 @@ async function checkTargets({ scope, targets, inputs }: Receipt, { files, source
     if (!isDeepStrictEqual(asked[i]!.invariants ?? [], entries)) {
       throw new BundleError("bundle", `the invariants of targets/${i} are not those of contracts.json`);
     }
-    const { projectPath } = inputs;
-    const { relativePath } = result.target;
-    if (!loopsFit(invariants, source.get(projectPath === "." ? relativePath : `${projectPath}/${relativePath}`))) {
-      throw new BundleError("bundle", `the loops of targets/${i} are not those of the saved source`);
+    if (invariants.length > 0) {
+      const path = savedPath(result);
+      const bytes = source.get(path);
+      if (bytes && !lines.has(path)) {
+        // The loops of all targets of the file.
+        const starts = targets.filter((other) => other.claim && savedPath(other) === path)
+          .flatMap((other) => other.claim!.invariants?.map(({ loop }) => loop.startByte) ?? []);
+        lines.set(path, linesOf(bytes, starts));
+      }
+      if (!bytes || !loopsFit(invariants, bytes, lines.get(path)!)) {
+        throw new BundleError("bundle", `the loops of targets/${i} are not those of the saved source`);
+      }
     }
     if (status !== "PROVED") continue;
     // The receipt check has shown that a PROVED target has this file.

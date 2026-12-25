@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { divisionsOf, neededOf } from "../../src/analysis.ts";
+import { divisionsOf, lineCounter, neededOf } from "../../src/analysis.ts";
 import type { Callee } from "../../src/lower/lower.ts";
 import type { Expression, FunctionIr, Statement, Variable } from "../../src/lower/ir.ts";
 
@@ -93,4 +93,23 @@ test("a division in a loop, in a call argument and in an invariant has one oblig
   assert.deepEqual(divisionsOf({ requires: [], ensures: [], body: [loop] }), [
     source(1), source(3), source(4), { kind: "contract_division", clauseId: "invariants[0].clauses[0]", sourceSpan: at(5) },
   ]);
+});
+
+// The start line of each loop, from one pass over its file.
+test("lineCounter gives the line of each position, with every kind of line end", () => {
+  const ends = ["\n", "\r", "\r\n", "\u2028", "\u2029"];
+  // Long enough that the ends lie on both sides of every mark that the counter keeps.
+  const text = Array.from({ length: 4000 }, (_, i) => "x".repeat(i % 7) + ends[i % ends.length]!).join("");
+  const lineOf = lineCounter(text);
+  for (let at = 0; at <= text.length; at += at < 9000 ? 1 : 97) {
+    assert.equal(lineOf(at), text.slice(0, at).split(/\r\n|[\r\n\u2028\u2029]/).length, `at ${at}`);
+  }
+});
+
+test("lineCounter does not read the file again for each loop", { timeout: 60_000 }, () => {
+  const lineOf = lineCounter("\n".repeat(16 * 1024 * 1024));
+  const at = performance.now();
+  for (let i = 0; i < 1000; i++) assert.equal(lineOf(16 * 1024 * 1024 - i), 16 * 1024 * 1024 - i + 1);
+  // A pass for each would take minutes.
+  assert.ok(performance.now() - at < 5000);
 });
