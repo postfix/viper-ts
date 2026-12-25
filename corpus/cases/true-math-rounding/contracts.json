@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "floor",
+      "requires": [],
+      "ensures": [
+        "!(x > -1 && x < 0) || result === -1",
+        "!(x > 0 && x < 1) || (result === 0 && 1 / result > 0)",
+        "x !== 0 || 1 / result === 1 / x",
+        "x !== -2.5 || result === -3"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "ceil",
+      "requires": [],
+      "ensures": [
+        "!(x > -1 && x < 0) || (result === 0 && 1 / result < 0)",
+        "!(x > 0 && x < 1) || result === 1",
+        "x !== 0 || 1 / result === 1 / x",
+        "x !== 2.5 || result === 3"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "trunc",
+      "requires": [],
+      "ensures": [
+        "!(x > -2 && x < -1) || result === -1",
+        "!(x > 1 && x < 2) || result === 1",
+        "!(x > -1 && x < 0) || 1 / result < 0",
+        "x !== 4503599627370497 || result === x"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "round",
+      "requires": [],
+      "ensures": [
+        "x !== 2.5 || result === 3",
+        "x !== -2.5 || result === -2",
+        "x !== 0.49999999999999994 || (result === 0 && 1 / result > 0)",
+        "!(x >= -0.5 && x < 0) || (result === 0 && 1 / result < 0)",
+        "x !== 4503599627370497 || result === x"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

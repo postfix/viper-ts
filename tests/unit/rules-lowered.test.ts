@@ -46,7 +46,9 @@ async function targetsOf(project: OpenProject, contracts: TargetContract[]): Pro
       callees.set(node, { file: callee.file, symbol: callee.symbol, target: index, fn: own.fn });
     }
     const result = await project.analyze(async () => {
-      const check = await checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries);
+      // The corpus runs with every gate open (tests/corpus/harness.ts).
+      const check = await checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries,
+        { inferResult: true, math: true });
       assert.equal(check.reasonCode, null, key);
       const signature = {
         parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
@@ -54,6 +56,7 @@ async function targetsOf(project: OpenProject, contracts: TargetContract[]): Pro
         ...(check.undefinedHidden && { undefinedHidden: true }),
         ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
         ...(check.localDomains && { localDomains: check.localDomains }),
+        ...(check.math && { math: true }),
       };
       const clauses = checkClauses(contract, signature, parsed, check.loops);
       assert.deepEqual(clauses.rejections, [], key);
@@ -76,6 +79,7 @@ for (const { id, rules, expected } of lowered) {
     const project = await openProject({ projectFile: fileURLToPath(new URL('tsconfig.json', folder)), projectCompiler: 'skip', start: DIRECT });
     try {
       const used = await targetsOf(project, contracts);
+      if (process.env.PRINT_RULES) console.error('RULES', id, JSON.stringify(used));
       // A case that ends before its program lists no rules, and a caller of an unproved callee makes none.
       if (rules?.length && !expected.targets?.some(({ reasonCode }) => reasonCode === 'CALLEE_NOT_PROVED')) {
         assert.deepEqual(used, rules);
