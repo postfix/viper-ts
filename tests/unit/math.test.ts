@@ -154,6 +154,29 @@ const CHANGES: Record<string, string> = {
   'the string Math as a key of an assignment pattern': 'declare const o: any; let m: unknown; ({ "Math": m } = o); export { m };',
   'the string Math as a cast key': 'declare const g: any; g[("Math" as const)].abs = 1;',
   'a decorator of a declared class': 'declare const d: (m: unknown) => ClassDecorator; @d(Math) declare class C {} export { C };',
+  // A property that has a name of the global object is decided by its declared type.
+  'the parent of the default view': '(document.defaultView!.parent as any).Math.abs = () => -1;',
+  'the parent of the default view as a value': 'export const p = document.defaultView!.parent;',
+  'the top of the window of a frame': 'declare const i: HTMLIFrameElement; (i.contentWindow!.top as any).Math.abs = () => -1;',
+  'the top of the window of a frame as a value': 'declare const i: HTMLIFrameElement; export const t = i.contentWindow!.top;',
+  'a property top of an unknown receiver': 'export function f(o: any) { return o.top; }',
+  'a property parent of type any': 'declare const o: Record<string, any>; export const p = o.parent;',
+  'a property parent of type unknown': 'declare const o: Record<string, unknown>; export const p = o.parent;',
+  'a property parent of a type parameter': 'export function f<T>(o: Record<string, T>) { return o.parent; }',
+  'a property parent that can be a window': 'declare const o: Record<string, Element | Window>; export const p = o.parent;',
+  'a property parent that is Math': 'declare const o: Record<string, Math>; export const p = o.parent;',
+  'a property parent that is Math or nothing': 'declare const o: Record<string, Math | null>; export const p = o.parent;',
+  'a key top of an unknown value': 'export function f(o: any) { const { top } = o; return top; }',
+  'a key parent that is Math': 'declare const o: Record<string, Math>; export const { parent: p } = o;',
+  'a key self that can be a window': 'export function f({ self: s }: { self: Window | null }) { return s; }',
+  'a key top of type any': 'declare const o: Record<string, any>; export const { top: t = 0 } = o;',
+  'a key of the global object': 'declare const i: HTMLIFrameElement; const { parent: p } = i.contentWindow!; export { p };',
+  'a key in an assignment pattern of an unknown value': 'declare const o: any; let top: unknown; ({ top } = o); export { top };',
+  'the opener with a computed name': 'opener["Ma" + "th"].abs = () => -1;',
+  'a key in an assignment pattern that is Math': 'declare const o: { parent: Math }; declare let p: unknown; ({ parent: p } = o); export {};',
+  'a key in an assignment pattern that can be a window': 'declare const o: { self: Window | null }; let self: unknown; ({ self } = o); export { self };',
+  'the opener as a value': 'export const o = opener;',
+  'the opener of the window': 'export const o = window.opener;',
 };
 
 const UNCHANGED: Record<string, string> = {
@@ -171,6 +194,12 @@ const UNCHANGED: Record<string, string> = {
     'declare global { var total: number } globalThis.total = globalThis.total || 1; self.onmessage = () => {}; export const has = "crypto" in globalThis; delete (globalThis as any).x;',
   'a fixed name called or read through a cast': 'window.setTimeout(() => {}, 1); (window as any).app.start(); export const c = globalThis?.crypto, f = (globalThis as any)["flag"], d = (<any>window)!.__DEV__;',
   'a comparison of the global object with undefined or null': 'export const a = window !== undefined, b = null !== self;',
+  'a property with such a name and a harmless type':
+    'declare const r: DOMRect; declare const m: Map<string, { parent: Element | null }>; export const a = r.top + r.left; export function f(e: Record<string, Element>, q: Record<string, number>) { e.parent?.remove(); q.self = q.top! + 1; return [m.get("x")?.parent, q.frames, q.window, q.defaultView, q.opener, q.global, q.globalThis]; }',
+  'a key with such a name and a harmless type':
+    'declare const r: DOMRect; export const { top } = r; export function f({ top: t = 0 }: DOMRect, q: Record<string, string>) { const { parent, self: s = "" } = q; return [t, parent, s]; }',
+  'a key of an assignment pattern with such a name and a harmless type':
+    'declare const r: DOMRect; let top = 0, p: number; ({ top } = r); ({ top: p } = r); export { top, p };',
   'the string Math that is no key': 'export enum S { M = "Math" } export type T = "Math" | "Art"; export const f = (s: string) => { switch (s) { case "Math": return s === "Math"; } return false; }; export const k = { "Math": 1 }; export const l = [k["Math"], "Math"];',
 };
 

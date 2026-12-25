@@ -5,7 +5,10 @@ import {
   type Identifier, type Node,
   type PropertyAccessExpression, type PropertyAssignment, type ShorthandPropertyAssignment, type SourceFile,
 } from 'typescript/ast';
-import { isTypeParameter, isTypeReference, SymbolFlags, type Checker, type Symbol, type Type } from 'typescript/async';
+import {
+  isConditionalType, isIndexedAccessType, isSubstitutionType, isTypeParameter, isTypeReference, SymbolFlags, TypeFlags,
+  type Checker, type Symbol, type Type,
+} from 'typescript/async';
 
 /** By function, the smallest and the largest number of arguments. */
 export const MATH_FUNCTIONS: ReadonlyMap<string, readonly [number, number]> = new Map([
@@ -69,7 +72,7 @@ export const mathIsHidden = async (checker: Checker, isLibrary: IsLibrary, at: N
 // other use refuses the file.
 
 // The names under which the global object is known.
-const GLOBAL_OBJECTS = new Set(['globalThis', 'window', 'self', 'global', 'frames', 'top', 'parent', 'defaultView']);
+const GLOBAL_OBJECTS = new Set(['globalThis', 'window', 'self', 'global', 'frames', 'top', 'parent', 'defaultView', 'opener']);
 const OF_OBJECT = new Set(Object.getOwnPropertyNames(Object.prototype));
 // The names that a declaration without JavaScript must not take over: at run time they still mean the globals.
 const WATCHED = new Set([...GLOBAL_OBJECTS, 'Math']);
@@ -237,8 +240,11 @@ function isValue(node: Node): boolean {
   return parent.kind !== SyntaxKind.ImportSpecifier && parent.kind !== SyntaxKind.ExportSpecifier;
 }
 
-/** Whether a type is that of the global object, or holds it: a union, an intersection, a base or a type argument. */
-export function globalTypes(checker: Checker, isLibrary: IsLibrary): (type: Type) => Promise<boolean> {
+/**
+ * Whether a type is that of the global object, or holds it: a union, an intersection, a base or a type argument.
+ * With another `name`, whether it is or holds the library type of that name.
+ */
+export function globalTypes(checker: Checker, isLibrary: IsLibrary, name = 'Window'): (type: Type) => Promise<boolean> {
   const known = new Map<number, Promise<boolean>>();
   const any = async (types: readonly Type[], seen: Set<number>) => {
     for (const type of types) if (await look(type, seen)) return true;
@@ -249,7 +255,7 @@ export function globalTypes(checker: Checker, isLibrary: IsLibrary): (type: Type
     seen.add(type.id);
     const symbol = await type.getSymbol();
     if (symbol?.name === 'globalThis' && symbol.declarations.length === 0) return true;
-    if (symbol?.name === 'Window') for (const path of new Set(pathsOf(symbol))) if (await isLibrary(path)) return true;
+    if (symbol?.name === name) for (const path of new Set(pathsOf(symbol))) if (await isLibrary(path)) return true;
     if (type.isUnionType() || type.isIntersectionType()) return any(await type.getTypes(), seen);
     if (await any(await type.getAliasTypeArguments(), seen)) return true;
     if (isTypeReference(type) && await any(await checker.getTypeArguments(type), seen)) return true;
@@ -332,6 +338,50 @@ export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared 
       && (node.parent as PropertyAssignment).name === node && written(parent));
   };
 
+  const isMathType = globalTypes(checker, isLibrary, 'Math');
+  // Whether the type says what it is, and that is neither the global object nor `Math`.
+  const harmlessType = async (type: Type | undefined): Promise<boolean> => {
+    if (!type || type.flags & (TypeFlags.Any | TypeFlags.Unknown)) return false;
+    if (isTypeParameter(type)) return harmlessType(await checker.getConstraintOfTypeParameter(type));
+    if (isIndexedAccessType(type) || isConditionalType(type) || isSubstitutionType(type)) return false;
+    if (type.isUnionType() || type.isIntersectionType()) {
+      for (const member of await type.getTypes()) if (!await harmlessType(member)) return false;
+      return true;
+    }
+    return !await isGlobalType(type) && !await isMathType(type);
+  };
+  const declaredType = async (symbol: Symbol | undefined) => symbol && checker.getTypeOfSymbol(symbol);
+  // Whether the name of the global object `node` is that of a property of another object, read by an access or by
+  // a pattern, whose declared type leads neither to the global object nor to `Math`.
+  const readsOtherProperty = async (node: Identifier): Promise<boolean> => {
+    const { parent } = node;
+    if (parent.kind === SyntaxKind.PropertyAccessExpression && (parent as PropertyAccessExpression).name === node) {
+      if (!await harmlessType(await checker.getTypeAtLocation((parent as PropertyAccessExpression).expression))) return false;
+      const symbol = await checker.getSymbolAtLocation(node);
+      return await harmlessType(await checker.getTypeAtLocation(parent))
+        && (!symbol || await harmlessType(await declaredType(symbol)));
+    }
+    const element = parent as BindingElement;
+    if (element.kind === SyntaxKind.BindingElement && element.parent.kind === SyntaxKind.ObjectBindingPattern
+      && (element.propertyName ?? element.name) === node) {
+      const receiver = await checker.getTypeAtLocation(element.parent);
+      if (!await harmlessType(receiver)) return false;
+      const symbol = await receiver!.getProperty(node.text);
+      return await harmlessType(await checker.getTypeAtLocation(element.name!))
+        && (!symbol || await harmlessType(await declaredType(symbol)));
+    }
+    // An assignment pattern says what it reads only where its value stands beside it.
+    const property = parent as PropertyAssignment;
+    if ((property.kind !== SyntaxKind.PropertyAssignment && property.kind !== SyntaxKind.ShorthandPropertyAssignment)
+      || property.name !== node) return false;
+    const assignment = property.parent.parent as BinaryExpression;
+    if (assignment.kind !== SyntaxKind.BinaryExpression || assignment.left !== property.parent
+      || assignment.operatorToken.kind !== SyntaxKind.EqualsToken) return false;
+    const receiver = await checker.getTypeAtLocation(assignment.right);
+    if (!await harmlessType(receiver)) return false;
+    return harmlessType(await declaredType(await receiver!.getProperty(node.text)));
+  };
+
   for (const node of nodes) {
     // A value that has the type of the global object, whatever its name is.
     if (isValue(node) && await holdsGlobal(node) && !staysInside(node)) return node;
@@ -367,6 +417,7 @@ export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared 
       continue;
     }
     if (await isOwn(node) && !binding) continue;
+    if (GLOBAL_OBJECTS.has(text) && await readsOtherProperty(node as Identifier)) continue;
     // The name stands for the object itself, or names the property that the access before it reads.
     const value = parent.kind === SyntaxKind.PropertyAccessExpression && (parent as PropertyAccessExpression).name === node ? parent : node;
     if (parent.kind === SyntaxKind.ShorthandPropertyAssignment || !staysInside(value)) return node;

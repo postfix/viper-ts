@@ -534,8 +534,8 @@ The receipt of a target that uses `Math`, itself or through a call, has the assu
 The search refuses the target with `Math may be changed at <file>:<line>` at any use that it does not understand, also when nothing is changed there:
 
 - **`Math`** may only be read or called as `Math.<name>`. `const m = Math`, `const { abs } = Math` and `Math[name]` are refused.
-- **The global object** (`globalThis`, `window`, `self`, `global`, `frames`, `top`, `parent`, `defaultView`, and every value of type `Window` or `typeof globalThis`) may be tested with `typeof` or compared with `undefined` or `null`, and a fixed name other than `Math` and those above may be read, called, written, deleted or tested with `in` through it. It is refused as a value of its own (`isWorker(self)`, `const w = window`), with a computed name and in a destructuring.
-- **The names** above are refused also as properties of other objects and as keys of a destructuring, unless the project declares them: `rect.top` of a `DOMRect` and `const { top } = padding` can refuse a target.
+- **The global object** (`globalThis`, `window`, `self`, `global`, `frames`, `top`, `parent`, `defaultView`, `opener`, and every value of type `Window` or `typeof globalThis`) may be tested with `typeof` or compared with `undefined` or `null`, and a fixed name other than `Math` and those above may be read, called, written, deleted or tested with `in` through it. It is refused as a value of its own (`isWorker(self)`, `const w = window`), with a computed name and in a destructuring.
+- **The names** above, as properties of another object or keys of a destructuring that the project does not declare, are judged by the declared type: `rect.top` (a `number`) and `el.parent` (an element) are accepted. They refuse the target where the object or the property is `any`, `unknown` or a type that is not known, or the property can be the global object or `Math`. In an assignment pattern (`({ top } = rect)`) only the outermost level with `=` is judged so; a deeper one refuses.
 
 ## Before you share a bundle
 
