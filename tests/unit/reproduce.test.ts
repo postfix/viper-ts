@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { stripNodes } from "../../src/silver/map.ts";
 import { toFile } from "../../src/evidence/input.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -27,7 +28,7 @@ after(() => rmSync(root, { recursive: true, force: true }));
 // A runner that answers as Silicon would, with a counterexample for no program.
 function standIn(decide: (program: string) => { outcome?: Outcome; errors?: RunnerError[] } = () => ({})) {
   return async (input: RunnerInput): Promise<RunnerRun> => {
-    const program = readFileSync(input.programPath, "utf8");
+    const program = stripNodes(readFileSync(input.programPath, "utf8"));
     const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!);
     const given = decide(program);
     const errors = given.errors ?? (program.includes("assert false") && given.outcome === undefined
@@ -1717,4 +1718,14 @@ test("a recorded false clause of a trace is compared also when a replay did not 
   assert.deepEqual(await found(unrun(FALSE_CLAUSE), unrun(FALSE_CLAUSE)), []);
   assert.deepEqual(await found(ran(FALSE_CLAUSE), unrun(FALSE_CLAUSE)), [item(0, "replay")]);
   assert.deepEqual(await found(unrun(FALSE_CLAUSE), unrun({ status: "nothing_found" })), differs);
+});
+
+// R-SEM-05: the map of a bundle is compared with the one that the repeated run writes.
+test("an origin of the map that the repeated run does not have is a difference", async () => {
+  const forge = (bundle: Bundle) => {
+    const map = JSON.parse(bundle.files.get("targets/0/map.json")!.toString());
+    map.origins[0] = `${map.origins[0]} x`;
+    bundle.files.set("targets/0/map.json", json(map));
+  };
+  assert.deepEqual(await found(forge), [item(0, "program")]);
 });

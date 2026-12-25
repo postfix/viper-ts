@@ -62,7 +62,7 @@ A new run writes receipt `schemaVersion` 3. `obligations.json` carries the same 
 *   `members` has each method and function with a body, and each callee header, with its node.
 *   The member IDs of the backend are the names in `members`.
 
-Each obligation in the receipt gets `nodeId`: `"<program>:<k>"` with `k` in base 36, the node of the line where its `silverSpan` starts. In version 3 `nodeId` is required and has no `absent` entry. `decide` returns `RESULT_INCONSISTENT` when an obligation has no node in the map (unmapped expected obligation).
+Each obligation in the receipt gets `nodeId`: `"<program>:<k>"` with `k` in base 36, the node of the line where its `silverSpan` starts. In version 3 `nodeId` is required and has no `absent` entry. An obligation on a line without a node is a fault of Viper-TS: `analysis.ts` throws, and the target is `TOOL_ERROR` before any proof (unmapped expected obligation). No such line exists, because every line of a method has an origin.
 
 ## New obligations (R-VIP-02)
 

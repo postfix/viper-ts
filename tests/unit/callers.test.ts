@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { stripNodes } from "../../src/silver/map.ts";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import type { VerifyOptions } from "../../src/verify.ts";
 import type { CapabilityId } from "../../src/frontend/capabilities.ts";
@@ -33,7 +34,7 @@ function standIn(decide: (member: string) => Outcome | undefined = () => undefin
       start: { line: n + 1, column: line.indexOf("(") + 2 }, end: { line: n + 1, column: line.length },
     }] : []));
   return async (input: RunnerInput): Promise<RunnerRun> => {
-    const program = readFileSync(input.programPath, "utf8");
+    const program = stripNodes(readFileSync(input.programPath, "utf8"));
     // Silicon does not check a method without a body, which is the header of a callee, `m<number>_<name>`.
     const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d/.test(name));
     const precondition = program.includes("assert false");

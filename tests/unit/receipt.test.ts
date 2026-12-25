@@ -14,6 +14,7 @@ const image = `docker.io/library/node@sha256:${hash}`;
 const tool = { version: "1.0", sha256: hash };
 const span = { file: "contracts.json", startByte: 1, endByte: 14, startUtf16: 1, endUtf16: 14 };
 const silverSpan = { startLine: 2, startColumn: 12, endLine: 2, endColumn: 25 };
+const nodeId = "program.vpr:0";
 const zero = [{ type: "bigint", value: "0" }] as const;
 const identity = { image, moduleSha256: hash, harnessSha256: hash };
 const sha = (text: string | Uint8Array) => createHash("sha256").update(text).digest("hex");
@@ -37,7 +38,7 @@ function abs(): TargetResult {
       assumptions: [...ASSUMPTIONS], conditionalOn: "external-callers",
       preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: [],
     },
-    obligations: [{ id: "postcondition:0", kind: "postcondition", clauseId: "ensures[0]", sourceSpan: span, silverSpan, state: "PROVED", origin: "contract", sourceSha256: hash }],
+    obligations: [{ id: "postcondition:0", kind: "postcondition", clauseId: "ensures[0]", sourceSpan: span, silverSpan, nodeId, state: "PROVED", origin: "contract", sourceSha256: hash }],
     backend: {
       selectedMembers: ["m_abs"], observedMembers: ["m_abs"], decision: "success", exitCode: 0, elapsedMs: 1450,
       budget: 60, logDigests: [hash], options: ["--exhaleMode=1"],
@@ -79,7 +80,7 @@ function unsealed(): Receipt {
     },
     artifacts: [
       "contracts.json", "toolchain.json", "links.json", "source/src/abs.ts.saved", "source/tsconfig.json.saved", "targets/0/program.vpr",
-      "targets/0/obligations.json", "targets/0/log.txt", "targets/0/runner-result.json",
+      "targets/0/map.json", "targets/0/obligations.json", "targets/0/log.txt", "targets/0/runner-result.json",
     ].map(artifact),
     targets: [abs()],
   };
@@ -295,7 +296,7 @@ test("the schema compiles without warnings", () => {
 
 const sourceSpan = { ...span, file: "src/abs.ts" };
 const division = (kind: "source_division" | "contract_division", state: "PROVED" | "REJECTED" | "UNKNOWN") => ({
-  id: `${kind}:0`, kind, silverSpan, state, sourceSha256: hash, ...(state !== "PROVED" && { diagnostic: "d" }),
+  id: `${kind}:0`, kind, silverSpan, nodeId, state, sourceSha256: hash, ...(state !== "PROVED" && { diagnostic: "d" }),
   ...(kind === "source_division" ? { sourceSpan, origin: "source" as const } : { sourceSpan: span, clauseId: "ensures[0]", origin: "contract" as const }),
 });
 
@@ -398,7 +399,7 @@ test("the first target with the deciding exit code gives the run its status", ()
 function two(): Receipt {
   const receipt = proved();
   const second = { ...abs(), target: { ...abs().target, symbol: "abs2" } };
-  const files = ["program.vpr", "obligations.json", "log.txt", "runner-result.json"].map((f) => artifact(`targets/1/${f}`));
+  const files = ["program.vpr", "map.json", "obligations.json", "log.txt", "runner-result.json"].map((f) => artifact(`targets/1/${f}`));
   return seal({ ...receipt, targets: [abs(), second], artifacts: [...receipt.artifacts, ...files] });
 }
 
@@ -513,7 +514,7 @@ test("the artifacts are read a few times, however many targets there are", () =>
   const receipt = proved();
   receipt.targets = seal({ targets: Array.from({ length: 100 }, () => abs()), artifacts: [], inputs: {}, toolchain: {} }).targets;
   receipt.artifacts.push(...receipt.targets.flatMap((_, i) =>
-    i === 0 ? [] : ["program.vpr", "obligations.json", "log.txt", "runner-result.json"].map((f) => artifact(`targets/${i}/${f}`))));
+    i === 0 ? [] : ["program.vpr", "map.json", "obligations.json", "log.txt", "runner-result.json"].map((f) => artifact(`targets/${i}/${f}`))));
   for (const listed of receipt.artifacts) if (listed.relativePath.endsWith("obligations.json")) listed.sha256 = sha(obligationsFile(receipt.targets[0]!.obligations));
   const { list, count } = counted(receipt.artifacts);
   receipt.artifacts = list;
@@ -678,7 +679,6 @@ test("every field of the spec that a receipt lacks has its reason, and no other 
   });
   assert.deepEqual(proved().targets[0]!.obligations[0]!.absent, {
     diagnostic: "nothing to report: the obligation is PROVED",
-    nodeId: "the Viper program carries no node IDs yet",
   });
   assert.equal(ended(early("UNSUPPORTED", "UNSUPPORTED_SYNTAX")).absent!.targets, undefined);
   const unreached = ended(targetRows.inhabitation!).targets[0]!;
@@ -700,7 +700,7 @@ test("every field of the spec that a receipt lacks has its reason, and no other 
     "no reason for the run": (r) => delete r.absent.confinement,
     "no reason at all": (r) => delete r.absent,
     "no reason for a target": (r) => delete r.targets[0].absent["replay.witnessDigest"],
-    "no reason for an obligation": (r) => delete r.targets[0].obligations[0].absent.nodeId,
+    "no reason for an obligation": (r) => delete r.targets[0].obligations[0].absent.diagnostic,
     "a reason for a field that is there": (r) => (r.targets[0].absent.claim = "x"),
     "another reason": (r) => (r.absent.confinement = "all is confined"),
   })) refused(unsealedChange(edit), why, /absent|obligations\.json/);
@@ -807,7 +807,7 @@ const twice = {
 };
 // Each at its own line of the program: two of one kind never share a place.
 const obligation = (kind: ObligationKind, n: number, clauseId?: string): Obligation => ({
-  id: `${kind}:${n}`, kind, silverSpan: { ...silverSpan, startLine: 3 + n, endLine: 3 + n }, state: "PROVED", sourceSha256: hash,
+  id: `${kind}:${n}`, kind, silverSpan: { ...silverSpan, startLine: 3 + n, endLine: 3 + n }, nodeId, state: "PROVED", sourceSha256: hash,
   ...(clauseId === undefined ? { sourceSpan, origin: "source" } : { clauseId, sourceSpan: span, origin: "contract" }),
 });
 
@@ -1115,7 +1115,12 @@ test("a receipt of version 2 or 3 is accepted, and of no other version", () => {
   for (const version of [2, 3] as const) {
     const receipt: any = proved();
     receipt.schemaVersion = version;
-    if (version === 2) delete receipt.targets[0].claim.permissionPolicy;
+    if (version === 2) {
+      delete receipt.targets[0].claim.permissionPolicy;
+      const [obligation] = receipt.targets[0].obligations;
+      delete obligation.nodeId;
+      obligation.absent.nodeId = "the Viper program carries no node IDs yet";
+    }
     const listed = receipt.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json");
     listed.sha256 = sha(obligationsFile(receipt.targets[0].obligations, version));
     accepted(receipt);
@@ -1128,6 +1133,12 @@ test("a claim of version 3 states the permission policy, and only that one", () 
   refused(change(proved, (r) => delete r.targets[0].claim.permissionPolicy), "no policy", /permissionPolicy/);
   refused(change(proved, (r) => (r.targets[0].claim.permissionPolicy.returned = "none")), "another policy");
   refused(change(proved, (r) => (r.schemaVersion = 2)), "a policy in version 2", /permissionPolicy/);
+});
+
+// R-SEM-05: each obligation of a version 3 receipt has the node of the program that states it.
+test("an obligation of version 3 has a node ID, and one of version 2 none", () => {
+  refused(change(proved, (r) => delete r.targets[0].obligations[0].nodeId), "no node", /nodeId/);
+  refused(change(proved, (r) => (r.targets[0].obligations[0].nodeId = "precondition.vpr:0")), "a node of another program");
 });
 
 // Written by verify before the records work, without a change by hand.
@@ -1330,7 +1341,7 @@ function looping(): any {
   return target;
 }
 const loopObligation = (kind: string, more: object = {}) => ({
-  id: `${kind}:0`, kind, sourceSpan: loopSource, silverSpan, state: "REJECTED", diagnostic: "d", origin: "source", sourceSha256: hash, ...more,
+  id: `${kind}:0`, kind, sourceSpan: loopSource, silverSpan, nodeId, state: "REJECTED", diagnostic: "d", origin: "source", sourceSha256: hash, ...more,
 });
 const clauseObligation = (kind: string) => loopObligation(kind, { origin: "contract", clauseId: "invariants[0].clauses[0]" });
 const SOURCE_KINDS = ["loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept"];
@@ -1404,7 +1415,7 @@ const digestOf = ({ inputDomain, preconditions, postconditions, effects }: any) 
   sha(stableStringify({ inputDomain, preconditions, postconditions, effects }));
 const inSource = { file: "src/abs.ts", startByte: 12, endByte: 20, startUtf16: 12, endUtf16: 20 };
 const made = (kind: ObligationKind, more: object = {}) =>
-  ({ id: `${kind}:0`, kind, sourceSpan: inSource, silverSpan, state: "PROVED", origin: "source", sourceSha256: hash, ...more });
+  ({ id: `${kind}:0`, kind, sourceSpan: inSource, silverSpan, nodeId, state: "PROVED", origin: "source", sourceSha256: hash, ...more });
 
 function closed(): any {
   const receipt: any = unsealed();
@@ -1426,7 +1437,7 @@ function closed(): any {
   });
   f.obligations.push(made("call_requires", { callee: { index: 0, id: "requires[0]" } }), made("call_transfer", { callee: { index: 0 } }));
   receipt.targets = [g, f];
-  receipt.artifacts.push(...["program.vpr", "obligations.json", "log.txt", "runner-result.json"].map((name) => artifact(`targets/1/${name}`)));
+  receipt.artifacts.push(...["program.vpr", "map.json", "obligations.json", "log.txt", "runner-result.json"].map((name) => artifact(`targets/1/${name}`)));
   return receipt;
 }
 const changedClosed = (edit: (receipt: any) => void) => {

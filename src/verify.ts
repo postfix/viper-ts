@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { runDecision, statusOf } from "./decision.ts";
-import { BundleError, MAX_BUNDLE_MARKS, MAX_FILE_MARKS, MAX_KEY_NAMES, MAX_RECEIPT_MARKS, MAX_TOTAL_BYTES, writeBundle } from "./evidence/bundle.ts";
+import { BundleError, MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_KEY_NAMES, MAX_TOTAL_BYTES, writeBundle } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import type { Input } from "./evidence/input.ts";
@@ -326,7 +326,7 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
   // The values of receipt.json have their own limit, which analyse() keeps: here they count in the total.
   fitBundle(files, targets, {
     bytes: (options.maxBundleBytes ?? MAX_TOTAL_BYTES) - others,
-    marks: MAX_BUNDLE_MARKS - MAX_RECEIPT_MARKS,
+    marks: MAX_CONTENT_MARKS,
     fileMarks: MAX_FILE_MARKS,
     // Of which receipt.json, whose names are fewer than this, has its own.
     keys: MAX_KEY_NAMES - 1_000_000,

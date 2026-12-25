@@ -316,8 +316,8 @@ test("writeBundle counts receipt.json in the total", async () => {
   const large = new Uint8Array(64 * MiB);
   const parent = folder();
   const input = contents();
-  // Exactly the limit without the receipt.
-  input.files = NAMES.slice(0, 8).map((path) => ({ path, bytes: large }));
+  // Exactly the limit without the receipt, with the room for what version 3 adds to it.
+  input.files = [...NAMES.slice(0, 8).map((path) => ({ path, bytes: large })), { path: NAMES[8]!, bytes: large.subarray(0, 15 * MiB) }];
   delete input.source;
   await assert.rejects(writeBundle(join(parent, "run"), input), code("EVIDENCE_WRITE_FAILED"));
   assert.deepEqual(listing(parent), []);
@@ -637,6 +637,12 @@ test("a bundle holds at most 100,000 saved files, and the writer and the listing
 
 const EFFECT = { id: "effects[0]", root: "a", field: "value", mode: "write" as const };
 
+// The map of a made-up target without a program: one node on line 1, which has every obligation.
+const mapOf = (contracts: Buffer, obligations: { id: string }[]) => Buffer.from(JSON.stringify({
+  schemaVersion: 1, sources: [{ file: "contracts.json", sha256: sha256(contracts) }], origins: ["0 0 1 0 1 contract ensures"],
+  members: [], programs: { "program.vpr": [["1 0", ...obligations.map(({ id }) => id)].join(" ")] },
+}));
+
 // A NOT_PROVED target of a record with one effect. `asked` are the effects in contracts.json.
 function ofRecord(asked: unknown): BundleContents {
   const hash = "a".repeat(64);
@@ -648,7 +654,7 @@ function ofRecord(asked: unknown): BundleContents {
   const span = { file: "contracts.json", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
   const obligation = (kind: "postcondition" | "permission_return", clauseId: string) => ({
     id: `${kind}:0`, kind, clauseId, sourceSpan: span, silverSpan, state: "REJECTED" as const, diagnostic: "d",
-    origin: "contract" as const, sourceSha256: sha256(contracts),
+    origin: "contract" as const, sourceSha256: sha256(contracts), nodeId: "program.vpr:0",
   });
   const obligations = [obligation("postcondition", "ensures[0]"), obligation("permission_return", "effects[0]")];
   const tool = { version: "1", sha256: hash };
@@ -681,6 +687,7 @@ function ofRecord(asked: unknown): BundleContents {
     files: [
       { path: "contracts.json", bytes: contracts },
       { path: "targets/0/obligations.json", bytes: obligationsFile(obligations.map(explainObligation)) },
+      { path: "targets/0/map.json", bytes: mapOf(contracts, obligations) },
     ],
   };
 }
@@ -733,7 +740,7 @@ test("a forged receipt.json with millions of values is refused by their number",
 test("forged files of a bundle are refused by the number of their values, also all together", { timeout: 300_000 }, async () => {
   const out = join(folder(), "run");
   const input = contents();
-  input.files = NAMES.slice(0, 8).map((path) => ({ path, bytes: Buffer.from("{}") }));
+  input.files = [...NAMES, "contracts.json", "targets/0/map.json"].map((path) => ({ path, bytes: Buffer.from("{}") }));
   delete input.source;
   const receipt = await writeBundle(out, input);
   const forge = (marks: number, paths: string[]) => {
@@ -746,8 +753,8 @@ test("forged files of a bundle are refused by the number of their values, also a
     writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
   };
   const json = receipt.artifacts.map((a) => a.relativePath).filter((path) => path.endsWith(".json"));
-  forge(14_000_000, json);
-  assert.ok(json.length * 14_000_000 > 80_000_000, String(json.length));
+  forge(15_900_000, json);
+  assert.ok(json.length * 15_900_000 > 120_000_000, String(json.length));
   await assert.rejects(readBundle(out), /too many values/);
 });
 
@@ -784,7 +791,7 @@ function ofLoop(
   const clauseId = "invariants[0].clauses[0]";
   const obligation = (kind: "postcondition" | "invariant_entry" | "invariant_kept", clause: string) => ({
     id: `${kind}:0`, kind, clauseId: clause, sourceSpan: span, silverSpan, state: "REJECTED" as const, diagnostic: "d",
-    origin: "contract" as const, sourceSha256: sha256(contracts),
+    origin: "contract" as const, sourceSha256: sha256(contracts), nodeId: "program.vpr:0",
   });
   const obligations = [obligation("postcondition", "ensures[0]"), obligation("invariant_entry", clauseId), obligation("invariant_kept", clauseId)];
   const tool = { version: "1", sha256: "a".repeat(64) };
@@ -813,7 +820,7 @@ function ofLoop(
         replay: { status: "no_violation_found" },
       }],
     }),
-    files: [{ path: "contracts.json", bytes: contracts }],
+    files: [{ path: "contracts.json", bytes: contracts }, { path: "targets/0/map.json", bytes: mapOf(contracts, obligations) }],
     source: { projectPath: ".", files: [saved("src/f.ts", text)], links: [], unreadFiles: [], unreadFolders: [] },
   };
 }

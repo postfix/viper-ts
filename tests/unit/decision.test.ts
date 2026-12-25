@@ -352,7 +352,7 @@ test("every decision can be written to a receipt", () => {
     { main: main("verification_failure", [error("application.precondition", 3)]), obligations: [POST, CLAUSE], replay: due },
   ];
   const paths = ["contracts.json", "toolchain.json", "witnesses.json", "links.json", "source/src/f.ts.saved", "source/tsconfig.json.saved",
-    ...["program.vpr", "obligations.json", "log.txt", "runner-result.json", "precondition.vpr", "precondition-result.json",
+    ...["program.vpr", "map.json", "obligations.json", "log.txt", "runner-result.json", "precondition.vpr", "precondition-result.json",
       "precondition-log.txt"].map((name) => `targets/0/${name}`)];
   const artifacts = paths.map((relativePath): Receipt["artifacts"][number] =>
     ({ relativePath, sha256: sha, sizeBytes: 1, mediaType: relativePath.endsWith(".json") ? "application/json" : "text/plain" }));
@@ -379,7 +379,8 @@ test("every decision can be written to a receipt", () => {
     const given = facts(extra);
     const claimed = given.effects;
     const inputDomain = claimed.length > 0 ? domain : [{ name: "x", type: "bigint" as const }];
-    const { status, reasonCode, obligations, diagnostics } = decide(given);
+    const mapped = given.obligations.map((one) => ({ ...one, nodeId: "program.vpr:0" }));
+    const { status, reasonCode, obligations, diagnostics } = decide({ ...given, obligations: mapped });
     const receipt: Receipt = {
       schemaVersion: 3, requestId: "00000000-0000-4000-8000-000000000000", status, reasonCode, diagnostics: [], scope: "targets",
       inputs: {

@@ -480,7 +480,7 @@ export function validateReceipt(value: unknown): string | null {
     return digest;
   };
   return checkRun(receipt) ?? checkSpans(receipt.diagnostics) ?? checkArtifacts(receipt, hashes) ?? first(receipt.targets, (target, i) => {
-    const found = checkPolicy(target, receipt) ?? checkTarget(target, i, receipt, digestOf) ?? checkEvidence(target, i, receipt, hashes);
+    const found = checkVersion(target, receipt) ?? checkTarget(target, i, receipt, digestOf) ?? checkEvidence(target, i, receipt, hashes);
     return found === null ? null : `targets/${i}: ${found}`;
   }) ?? checkCycles(receipt.targets) ?? (isDeepStrictEqual(explained(receipt), receipt) ? null : "absent or a witnessDigest does not fit the fields that are there");
 }
@@ -493,9 +493,12 @@ function first<T>(items: T[], check: (item: T, index: number) => string | null):
   return null;
 }
 
-function checkPolicy({ claim }: TargetResult, { schemaVersion }: Receipt): string | null {
-  return claim === undefined || (claim.permissionPolicy !== undefined) === (schemaVersion !== 2) ? null
-    : "claim.permissionPolicy is there exactly in version 3";
+function checkVersion({ claim, obligations }: TargetResult, { schemaVersion }: Receipt): string | null {
+  if (claim !== undefined && (claim.permissionPolicy !== undefined) !== (schemaVersion !== 2)) {
+    return "claim.permissionPolicy is there exactly in version 3";
+  }
+  return obligations.every((obligation) => (obligation.nodeId !== undefined) === (schemaVersion !== 2)) ? null
+    : "an obligation has a nodeId exactly in version 3";
 }
 
 // Design "Exit codes": the run's status comes from the first target with the highest exit code,
@@ -519,7 +522,7 @@ function checkSpans(diagnostics: Diagnostic[]): string | null {
 }
 
 // The files that a bundle may hold (design "Bundle"). Another one could make a statement that nobody checks.
-const NAMED = /^((contracts|toolchain|witnesses|links)\.json|source\/[\s\S]*\.saved|targets\/(0|[1-9][0-9]*)\/((program|precondition)\.vpr|(obligations|runner-result|precondition-result|replay)\.json|(precondition-)?log\.txt))$/;
+const NAMED = /^((contracts|toolchain|witnesses|links)\.json|source\/[\s\S]*\.saved|targets\/(0|[1-9][0-9]*)\/((program|precondition)\.vpr|(map|obligations|runner-result|precondition-result|replay)\.json|(precondition-)?log\.txt))$/;
 
 function checkArtifacts(receipt: Receipt, hashes: Map<string, string>): string | null {
   if (hashes.size !== receipt.artifacts.length) return "an artifact is listed twice";
@@ -567,7 +570,7 @@ function checkEvidence(
   if (saved === undefined) return "PROVED without the saved source of the target";
   if (savedSource(projectFile!) === undefined) return "PROVED without the saved project file";
   const own = (names: string[]) => names.map((name) => `targets/${index}/${name}`);
-  const needed = ["contracts.json", "toolchain.json", ...own(["program.vpr", "obligations.json", "log.txt", "runner-result.json"])];
+  const needed = ["contracts.json", "toolchain.json", ...own(["program.vpr", "obligations.json", "log.txt", "runner-result.json", ...(schemaVersion === 2 ? [] : ["map.json"])])];
   if (nonVacuity!.method === "user") needed.push("witnesses.json");
   if (nonVacuity!.method === "silicon") needed.push(...own(["precondition.vpr", "precondition-result.json", "precondition-log.txt"]));
   const missing = needed.find((path) => !hashes.has(path));

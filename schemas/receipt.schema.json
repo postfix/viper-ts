@@ -411,7 +411,7 @@
         "diagnostic": { "type": "string", "minLength": 1 },
         "origin": { "enum": ["source", "contract"] },
         "sourceSha256": { "$ref": "#/definitions/sha256" },
-        "nodeId": { "type": "string", "minLength": 1 },
+        "nodeId": { "type": "string", "pattern": "^program\\.vpr:[0-9a-z]+$" },
         "absent": { "$ref": "#/definitions/absent" }
       },
       "allOf": [

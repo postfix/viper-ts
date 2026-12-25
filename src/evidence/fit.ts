@@ -2,6 +2,7 @@
 // would be over a limit: of their bytes, or of the values of the JSON files. Without this, such a run would have no bundle at all.
 import { sha256 } from "../hash.ts";
 import { structureOf } from "../json.ts";
+import { contentBytes } from "./bundle.ts";
 import { shortened } from "../terminal.ts";
 import { leftOutNote, type TargetResult } from "./receipt.ts";
 
@@ -95,8 +96,10 @@ const STEPS: [string, Smaller][][] = [
 
 // The values of each file, counted once: verify looks after every target.
 const counted = new WeakMap<Uint8Array, number>();
+// A map is not counted, nor the node IDs of a program: they have their own room (see bundle.ts).
+const isMap = (path: string) => path.endsWith("/map.json");
 function marksOf(path: string, bytes: Uint8Array): number {
-  if (!path.endsWith(".json")) return 0;
+  if (!path.endsWith(".json") || isMap(path)) return 0;
   let marks = counted.get(bytes);
   if (marks === undefined) counted.set(bytes, (marks = structureOf(bytes).marks));
   return marks;
@@ -118,7 +121,7 @@ function fitNames(files: Map<string, Uint8Array>, targets: TargetResult[], most:
   for (const [path, bytes] of files) {
     const found = RESULT.exec(path);
     if (found) results.push({ index: Number(found[1]), name: found[2]!, path, bytes });
-    else if (path.endsWith(".json")) named += namesOf(bytes);
+    else if (path.endsWith(".json") && !isMap(path)) named += namesOf(bytes);
   }
   for (const { index, name, path, bytes } of results.sort((a, b) => a.bytes.length - b.bytes.length)) {
     const own = namesOf(bytes);
@@ -153,7 +156,7 @@ export function fitBundle(
   if (limit.keys !== undefined) fitNames(files, targets, limit.keys);
   const total = { bytes: 0, marks: 0 };
   for (const [path, bytes] of files) {
-    total.bytes += bytes.length;
+    total.bytes += contentBytes(path, bytes);
     total.marks += marksOf(path, bytes);
   }
   const fits = () => total.bytes <= limit.bytes && total.marks <= limit.marks;

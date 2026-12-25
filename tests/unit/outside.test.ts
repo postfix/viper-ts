@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { stripNodes } from "../../src/silver/map.ts";
 import type { RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { readBundle } from "../../src/evidence/bundle.ts";
 import { reproduce } from "../../src/reproduce.ts";
@@ -19,7 +20,7 @@ const LIMIT = { timeout: 600_000 };
 
 // A runner that answers as Silicon would, and rejects the postcondition of every program.
 const runner = async (input: RunnerInput): Promise<RunnerRun> => {
-  const program = readFileSync(input.programPath, "utf8");
+  const program = stripNodes(readFileSync(input.programPath, "utf8"));
   const member = [...program.matchAll(/^(?:method|function) (\w+)/gm)].at(-1)![1]!;
   const errors = program.includes("assert false")
     ? [{ kind: "assert.failed", reason: "assertion.false", member, start: null, end: null, message: "" }]

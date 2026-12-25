@@ -14,7 +14,7 @@ import {
   type Claim, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
   type Status, type TargetResult,
 } from "./evidence/receipt.ts";
-import { MAX_BUNDLE_MARKS, MAX_FILE_MARKS, MAX_RECEIPT_MARKS, MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
+import { MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
 import { replayTarget, type ReplayReport } from "./evidence/replay.ts";
 import { canonicalInput, type Input } from "./evidence/input.ts";
@@ -33,6 +33,7 @@ import { structureOf } from "./json.ts";
 import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules, type Callee } from "./lower/lower.ts";
 import { emitPrecondition, emitProgram, modelParameters, ProgramLimitError, type Program } from "./silver/emit.ts";
+import { MapBuilder } from "./silver/map.ts";
 import { textProblem } from "./silver/text.ts";
 import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
 import { bareTarget, homeOf, projectRootOf, receiptDiagnostics, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
@@ -213,7 +214,7 @@ export async function analyse(
         held.marks += receiptMarks(ended);
       }
       // The files are kept until the bundle is written.
-      fitBundle(files, targets, { bytes: options.maxBundleBytes ?? MAX_TOTAL_BYTES, marks: MAX_BUNDLE_MARKS - MAX_RECEIPT_MARKS, fileMarks: MAX_FILE_MARKS });
+      fitBundle(files, targets, { bytes: options.maxBundleBytes ?? MAX_TOTAL_BYTES, marks: MAX_CONTENT_MARKS, fileMarks: MAX_FILE_MARKS });
     }
     // After the last target, so that a change during any of them is seen.
     project.snapshot.verifyUnchanged();
@@ -648,11 +649,14 @@ interface Lowered {
   precondition: ReturnType<typeof emitPrecondition>;
   obligations: UnjudgedObligation[];
   claim: Claim;
+  // The programs as they are written and run, with node IDs in version 3, and their map.
+  written: { program: string; precondition: string };
+  map?: MapBuilder;
 }
 
 // The typed form, the two programs and the claim of a checked target, if the limits of the run have room for it.
 async function lowerTarget(run: TargetRun, { found, target, check, parsed, used, needs }: Checked): Promise<Ended | Lowered> {
-  const { options, project, contract, contractDigest, held, later, contracts, judged, calls, index, lines } = run;
+  const { options, project, contract, contractDigest, held, later, contracts, judged, calls, index, lines, targets } = run;
   const { file, symbol } = contract;
   const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
   // The very typed form that each callee's own program is written from.
@@ -739,12 +743,30 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   held.marks += marks;
   held.programs += programs;
 
-  return { ir, program, precondition, obligations, claim };
+  // The node IDs come last: every limit above counts the programs without them.
+  const written = { program: program.text, precondition: precondition.text };
+  if (options.receiptVersion !== undefined) return { ir, program, precondition, obligations, claim, written };
+  const hashes = new Map([[file, found.sourceSha256], ["contracts.json", contractDigest],
+    ...ir.callees.map((one) => [one.file, targets[one.target]!.target.sourceSha256!] as const)]);
+  const map = new MapBuilder((source) => {
+    const hash = hashes.get(source);
+    if (hash === undefined) throw new TypeError(`no hash of the source ${source}`);
+    return hash;
+  });
+  // The map names the obligations of the receipt.
+  written.program = map.add("program.vpr", program, obligations);
+  written.precondition = map.add("precondition.vpr", precondition, []);
+  const mapped = obligations.map((obligation) => {
+    const node = map.nodeOf("program.vpr", obligation.silverSpan.startLine);
+    if (node === undefined) throw new TypeError(`the obligation ${obligation.id} is on a line without a node`);
+    return { ...obligation, nodeId: node };
+  });
+  return { ir, program, precondition, obligations: mapped, claim, written, map };
 }
 
 async function proveTarget(
   { options, project, tools, work, files, index, contract, userInputs, container, compiler, calls, targets }: TargetRun,
-  { found, target, check, used }: Checked, { ir, program, precondition, obligations, claim }: Lowered,
+  { found, target, check, used }: Checked, { ir, program, precondition, obligations, claim, written, map }: Lowered,
 ): Promise<TargetResult> {
   const looped = check.loops.length > 0 || ir.callees.length > 0;
   const method = program.members.at(-1)!;
@@ -769,9 +791,9 @@ async function proveTarget(
   // A recorded value that no longer fits the parameters is left out.
   const usable = (input?: Input) => (input && checkWitnesses([input], check.parameters) === null ? input : undefined);
   const known = usable(recorded?.witness);
-  if (recorded?.precondition) save("precondition.vpr", Buffer.from(precondition.text));
+  if (recorded?.precondition) save("precondition.vpr", Buffer.from(written.precondition));
   const search = await findInput(ir, known ? [known, ...userInputs] : userInputs, model, () =>
-    prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", precondition));
+    prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", { ...precondition, text: written.precondition }));
   // The receipt needs a witness file for "user", and this input need not come from one.
   if (known && search.input === known) search.nonVacuity.method = "candidate";
   const replayWitness = usable(recorded?.replayWitness);
@@ -795,7 +817,8 @@ async function proveTarget(
     nonVacuity: search.nonVacuity,
     precondition: search.precondition,
   };
-  save("program.vpr", Buffer.from(program.text));
+  save("program.vpr", Buffer.from(written.program));
+  if (map) save("map.json", recordBytes(map.file()));
   let trace: Facts["trace"];
   const ended = (decision: Decision): TargetResult => {
     save("obligations.json", obligationsFile(decision.obligations, options.receiptVersion));
@@ -812,7 +835,7 @@ async function proveTarget(
     return { ...ended(rejected), diagnostics: [...rejected.diagnostics, ...problems] };
   }
 
-  const main = await prove("program.vpr", "runner-result.json", "log.txt", program);
+  const main = await prove("program.vpr", "runner-result.json", "log.txt", { ...program, text: written.program });
   const proof = readMainProof(main, obligations);
   let replay: Replay = { status: "not_needed" };
   let confinementFailure: string | undefined;
