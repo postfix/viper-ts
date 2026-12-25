@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { stripNodes } from "../../src/silver/map.ts";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { readBundle } from "../../src/evidence/bundle.ts";
-import { assumptionsOf, explained, obligationsFile, validateReceipt, type Diagnostic } from "../../src/evidence/receipt.ts";
+import { ADDED_KINDS, assumptionsOf, explained, obligationsFile, validateReceipt, type Diagnostic } from "../../src/evidence/receipt.ts";
 import { parseClauses } from "../../src/frontend/contracts.ts";
 import { SourceSnapshot } from "../../src/frontend/snapshot.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -80,6 +80,9 @@ function setup(t: TestContext, { files = {}, targets = [{}], config = {} }: { fi
   return { dir, at, write, options };
 }
 
+// The obligations without those that version 3 adds, which checks.test.ts and the last tests here look at.
+const own = <T extends { kind: string }>(obligations: T[]) => obligations.filter(({ kind }) => !ADDED_KINDS.has(kind as never));
+
 // A runner that answers as Silicon would: `decide` gives the errors of each program.
 function standIn(decide: (program: string, input: RunnerInput) => { outcome?: Outcome; errors?: RunnerError[] } = () => ({})) {
   return async (input: RunnerInput): Promise<RunnerRun> => {
@@ -134,7 +137,7 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   ]);
   assert.deepEqual([...bundle!.files.keys()].sort(), [
     "contracts.json", "targets/0/log.txt", "targets/0/map.json", "targets/0/obligations.json", "targets/0/program.vpr",
-    "targets/0/runner-result.json", "toolchain.json",
+    "targets/0/resolved-contract.json", "targets/0/runner-result.json", "toolchain.json",
   ]);
   // A package.json above the temporary folder is saved too, and then source/ stands for that folder.
   const saved = (path: string) => bundle!.source.get(join(receipt!.inputs.projectPath!, path));
@@ -159,7 +162,7 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   assert.equal(target!.claim!.permissionPolicy!.id, "guarded-exclusive");
   assert.deepEqual(target!.claim!.postconditions, [{ id: "ensures[0]", text: "result >= 0n" }]);
   assert.deepEqual(target!.claim!.inputDomain, [{ name: "x", type: "bigint" }]);
-  assert.deepEqual(target!.obligations.map((o) => [o.id, o.state]), [["postcondition:0", "PROVED"]]);
+  assert.deepEqual(own(target!.obligations).map((o) => [o.id, o.state]), [["postcondition:0", "PROVED"]]);
   assert.deepEqual(target!.backend!.selectedMembers, ["m_abs"]);
   assert.deepEqual(target!.backend!.logDigests, [h("log of m_abs")]);
   assert.deepEqual([target!.nonVacuity!.method, target!.replay], ["candidate", { status: "not_needed" }]);
@@ -387,7 +390,7 @@ test("an unexpected exception gives INTERNAL_ERROR and keeps the targets that ha
   const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
   assert.match(receipt.diagnostics[0]!.message, /says nothing about the code.*broken/s);
   const [first, second] = receipt.targets;
-  assert.deepEqual(first!.obligations.map((o) => o.state), ["PROVED"]);
+  assert.deepEqual(own(first!.obligations).map((o) => o.state), ["PROVED"]);
   assert.ok(first!.backend);
   // An unfinished target keeps only its `target`, and that with what was found: its position and hash.
   const { target, absent, ...rest } = second!;
@@ -409,7 +412,7 @@ test("a source file that changes after the first target gives SOURCE_CHANGED", L
     },
   });
   const receipt = ended(result, "INPUT_ERROR", "SOURCE_CHANGED", 2);
-  assert.deepEqual(receipt.targets.map((target) => target.obligations.map((o) => o.state)), [["PROVED"], ["PROVED"]]);
+  assert.deepEqual(receipt.targets.map((target) => own(target.obligations).map((o) => o.state)), [["PROVED"], ["PROVED"]]);
 });
 
 test("a target that cannot be judged ends alone, with the source of each rejection", LIMIT, async (t) => {
@@ -531,10 +534,10 @@ test("impossible preconditions give VACUOUS_CONTRACT without a main proof", LIMI
   assert.deepEqual([exitCode, output.status, output.reasonCode], [2, "INPUT_ERROR", "VACUOUS_CONTRACT"]);
   const [target] = receipt!.targets;
   assert.deepEqual([target!.nonVacuity!.method, target!.nonVacuity!.status, target!.backend, target!.replay], ["silicon", "impossible", undefined, undefined]);
-  assert.deepEqual(target!.obligations.map((o) => o.state), ["NOT_RUN"]);
+  assert.deepEqual(own(target!.obligations).map((o) => o.state), ["NOT_RUN"]);
   assert.deepEqual([...bundle!.files.keys()].filter((path) => path.startsWith("targets/")).sort(), [
     "targets/0/map.json", "targets/0/obligations.json", "targets/0/precondition-log.txt", "targets/0/precondition-result.json",
-    "targets/0/precondition.vpr", "targets/0/program.vpr",
+    "targets/0/precondition.vpr", "targets/0/program.vpr", "targets/0/resolved-contract.json",
   ]);
 });
 
@@ -557,7 +560,7 @@ test("a rejected obligation without a container program is NOT_PROVED, with repl
   const [target] = receipt!.targets;
   assert.deepEqual(target!.replay, { status: "unavailable" });
   assert.match(target!.diagnostics[0]!.message, /container program.*not_configured/);
-  assert.deepEqual(target!.obligations.map((o) => o.state), ["REJECTED"]);
+  assert.deepEqual(own(target!.obligations).map((o) => o.state), ["REJECTED"]);
   assert.ok(!bundle!.files.has("targets/0/replay.json"));
 });
 
@@ -809,7 +812,7 @@ test("an error with a reason code that is none of the design's is an internal er
   });
   const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
   // The finished target keeps its results, which the bare receipt after an invalid one would not have.
-  assert.deepEqual(receipt.targets[0]!.obligations.map((o) => o.state), ["PROVED"]);
+  assert.deepEqual(own(receipt.targets[0]!.obligations).map((o) => o.state), ["PROVED"]);
 });
 
 test("the receipt names the paths in the runner's options without a folder, and the runner gets the real paths", LIMIT, async (t) => {
@@ -985,9 +988,17 @@ test("a PROVED bundle that its own files contradict is refused", LIMIT, async (t
   const clauses = /the clauses of targets\/0 are not those of contracts\.json/;
   await assert.rejects(forge((target) => {
     target.claim.postconditions.pop();
-    target.obligations.pop();
+    target.obligations = target.obligations.filter((one: { clauseId?: string }) => one.clauseId !== "ensures[1]");
   }), clauses, "a postcondition left out");
-  await assert.rejects(forge((target) => (target.claim.preconditions = [])), clauses, "a precondition left out");
+  await assert.rejects(forge((target) => {
+    target.claim.preconditions = [];
+    // With what version 3 has of it, so that the receipt stays in order.
+    target.obligations = target.obligations.filter((one: { clauseId?: string }) => one.clauseId !== "requires[0]");
+    target.obligations.filter((one: { kind: string }) => one.kind === "well_formed")
+      .forEach((one: { id: string }, n: number) => (one.id = `well_formed:${n}`));
+    const admission = target.obligations.find((one: { kind: string }) => one.kind === "precondition_admission");
+    Object.assign(admission, { origin: "source", sourceSha256: target.target.sourceSha256, sourceSpan: { ...admission.sourceSpan, file: "src/abs.ts" } });
+  }), clauses, "a precondition left out");
   await assert.rejects(forge((target) => (target.claim.postconditions[0].text = "result >= -1n")), clauses, "another text");
   await assert.rejects(forge((_, result) => (result.outcome = "verification_failure")), /runner-result\.json of targets\/0/, "no success");
   await assert.rejects(forge((_, result) => (result.checkedMembers = [])), /runner-result\.json of targets\/0/, "other members");
@@ -1187,7 +1198,7 @@ test("a record target has its effects, objects and assumptions in the claim, and
   );
   assert.equal(claim!.assumptions.at(-1)!.id, "no-interference");
   assert.match(texts.get("typed-callers")!, /a value that inputDomain describes/);
-  assert.deepEqual(obligations.map((o) => [o.kind, o.clauseId ?? null]), [
+  assert.deepEqual(own(obligations).map((o) => [o.kind, o.clauseId ?? null]), [
     ["postcondition", "ensures[0]"], ["frame", "effects[1]"], ["permission_return", "effects[0]"], ["permission_return", "effects[1]"],
     ["read_effect", null], ["read_effect", null], ["write_effect", null],
   ]);
@@ -1659,4 +1670,18 @@ test("a bundle with a forged map or node ID is refused", LIMIT, async (t) => {
     v.origins[origin] = v.origins[origin].replace("ensures[0]", "ensures[1]");
   }));
   await forged("another-node-comment", "targets/0/program.vpr", (text) => text.replace("//@1\n", "//@2\n"));
+});
+
+// R-VIP-02: the states of the obligations that no error of Silicon judges.
+test("admission and the closure are judged by the input and by the members that were checked", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ requires: ["x > 0n"], ensures: ["result === x"] }] });
+  const added = async (options: Partial<VerifyOptions>, name: string) => {
+    const { receipt } = await run({ ...s.options, runner: standIn(), ...options, out: s.at(`out/${name}`) });
+    const target = receipt!.targets[0]!;
+    return [target.status, target.obligations.filter(({ kind }) => ADDED_KINDS.has(kind)).map(({ id, state }) => `${id} ${state}`)];
+  };
+  assert.deepEqual(await added({}, "proved"), ["PROVED",
+    ["well_formed:0 PROVED", "well_formed:1 PROVED", "precondition_admission:0 PROVED", "closure_member:0 PROVED"]]);
+  // A run of version 2 has none of them.
+  assert.deepEqual(await added({ receiptVersion: 2 }, "older"), ["PROVED", []]);
 });

@@ -234,7 +234,7 @@ async function compareTarget(
   differ("replay", replay && !limit);
   differ("resource_limit", limit);
   differ("program", !same(old("program.vpr"), now("program.vpr")) || !same(old("precondition.vpr"), now("precondition.vpr")) ||
-    !same(old("map.json"), now("map.json")));
+    !same(old("map.json"), now("map.json")) || !same(old("resolved-contract.json"), now("resolved-contract.json")));
   differ("receipt", !isDeepStrictEqual(a.target, b.target) || !isDeepStrictEqual(a.claim, b.claim));
   // The sender chooses the recorded time limit, so what the repeat shows without regard to time is compared
   // also here: no limit makes PROVED from VIOLATION, and the recorded witnesses are tried first in every run.

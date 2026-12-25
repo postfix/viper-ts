@@ -57,12 +57,23 @@ export function commentBytes(bytes: Uint8Array): number {
 
 export const nodeId = (program: ProgramName, k: number) => `${program}:${k.toString(36)}`;
 
+interface Nodes { nodes: string[]; byLine: Map<number, number>; count: number }
+
+// The node of the line, or else the next one: a block of semantics/ has its node on the empty line behind it.
+function nodeAt({ byLine, count }: Nodes, line: number): number | undefined {
+  for (let at = line; at <= count; at++) {
+    const k = byLine.get(at);
+    if (k !== undefined) return k;
+  }
+  return undefined;
+}
+
 export class MapBuilder {
   private readonly hashOf: (file: string) => string;
   private readonly sources = new Map<string, number>();
   private readonly origins = new Map<string, number>();
   private readonly members = new Map<string, string>();
-  private readonly programs = new Map<ProgramName, { nodes: string[]; byLine: Map<number, number> }>();
+  private readonly programs = new Map<ProgramName, Nodes>();
 
   constructor(hashOf: (file: string) => string) {
     this.hashOf = hashOf;
@@ -84,12 +95,6 @@ export class MapBuilder {
 
   /** The text of the program with a node ID behind each line that has an origin. */
   add(name: ProgramName, program: Mapped, obligations: readonly { id: string; silverSpan: { startLine: number } }[]): string {
-    const at = new Map<number, string[]>();
-    for (const { id, silverSpan: { startLine } } of obligations) {
-      const found = at.get(startLine);
-      if (found) found.push(id);
-      else at.set(startLine, [id]);
-    }
     const nodes: string[] = [];
     const byLine = new Map<number, number>();
     const lines = program.text.split("\n");
@@ -101,19 +106,26 @@ export class MapBuilder {
       }
       const k = nodes.length;
       byLine.set(i + 1, k);
-      nodes.push([i + 1, this.origin(origin), ...(at.get(i + 1) ?? [])].join(" "));
+      nodes.push(`${i + 1} ${this.origin(origin)}`);
       lines[i] = `${line}//@${k.toString(36)}`;
     }
-    this.programs.set(name, { nodes, byLine });
+    const found = { nodes, byLine, count: lines.length };
+    this.programs.set(name, found);
+    for (const { id, silverSpan: { startLine } } of obligations) {
+      const k = nodeAt(found, startLine);
+      if (k !== undefined) nodes[k] += ` ${id}`;
+    }
     for (const header of program.headers) {
-      const k = byLine.get(header.line);
+      const k = nodeAt(found, header.line);
       if (k !== undefined && !this.members.has(header.name)) this.members.set(header.name, nodeId(name, k));
     }
     return lines.join("\n");
   }
 
+  // The node that stands for what begins on the line.
   nodeOf(name: ProgramName, line: number): string | undefined {
-    const k = this.programs.get(name)?.byLine.get(line);
+    const program = this.programs.get(name);
+    const k = program && nodeAt(program, line);
     return k === undefined ? undefined : nodeId(name, k);
   }
 
@@ -172,7 +184,9 @@ export function mapProblem({ map, programs, obligations, sourceOf }: MapCheck): 
       if (origins[Number(origin)] === undefined) return "a node names no origin";
       for (const id of ids) {
         const obligation = at.get(id);
-        if (name !== "program.vpr" || obligation?.nodeId !== nodeId(name, k) || obligation.silverSpan.startLine !== i + 1) {
+        const line = obligation?.silverSpan.startLine ?? 0;
+        if (name !== "program.vpr" || obligation?.nodeId !== nodeId(name, k) || line > i + 1 ||
+          line <= Number(nodes[k - 1]?.split(" ")[0] ?? 0)) {
           return `the map puts the obligation ${id} on another line`;
         }
       }

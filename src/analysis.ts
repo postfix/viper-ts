@@ -34,6 +34,7 @@ import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules, type Callee } from "./lower/lower.ts";
 import { emitPrecondition, emitProgram, modelParameters, ProgramLimitError, type Program } from "./silver/emit.ts";
 import { MapBuilder } from "./silver/map.ts";
+import { resolvedClause, type ResolvedContract } from "./evidence/contract.ts";
 import { textProblem } from "./silver/text.ts";
 import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
 import { bareTarget, homeOf, projectRootOf, receiptDiagnostics, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
@@ -524,6 +525,46 @@ export function neededOf({ body, callees }: FunctionIr): Needed[] {
   return body.flatMap((statement) => neededByStatement(statement, callees));
 }
 
+// The invariant clauses of all loops.
+function invariantsOf(statements: Statement[]): Extract<Statement, { kind: "loop" }>["invariants"] {
+  return statements.flatMap((s) => {
+    if (s.kind === "if") return invariantsOf([...s.thenBody, ...s.elseBody]);
+    return s.kind === "loop" ? [...invariantsOf(s.body), ...s.invariants] : [];
+  });
+}
+
+// The contract of a target as it was read, from its typed form and its claim.
+function resolvedContract(ir: FunctionIr, claim: Claim, file: string, symbol: string): ResolvedContract {
+  const read = new Map([...ir.requires, ...ir.ensures, ...invariantsOf(ir.body)].map((clause) => [clause.id, clause]));
+  const resolved = ({ id, text }: { id: string; text: string }) => resolvedClause(read.get(id)!, text);
+  return {
+    schemaVersion: 1,
+    target: { file, symbol },
+    contractSha256: contractDigestOf(claim),
+    clauses: [...claim.preconditions, ...claim.postconditions].map(resolved),
+    loops: (claim.invariants ?? []).map(({ id, loop, clauses }) => ({ id, loop, clauses: clauses.map(resolved) })),
+    inputDomain: claim.inputDomain,
+    effects: claim.effects.map((effect, i) => ({ ...effect, span: ir.effects[i]!.span })),
+    features: claim.features,
+    assumptions: claim.assumptions,
+    callees: claim.callees ?? [],
+  };
+}
+
+/** The obligations that version 3 adds, from the lowered body and the number of members of the program. */
+export function addedOf(ir: FunctionIr, members: number): Needed[] {
+  const calls = neededOf(ir).filter(({ kind }) => kind === "call_transfer");
+  return [
+    ...[...ir.requires, ...ir.ensures, ...invariantsOf(ir.body)]
+      .map(({ id, span }): Needed => ({ kind: "well_formed", clauseId: id, sourceSpan: span })),
+    { kind: "precondition_admission", sourceSpan: ir.requires[0]?.span ?? ir.span },
+    ...Array.from({ length: members }, (): Needed => ({ kind: "closure_member", sourceSpan: ir.span })),
+    ...ir.callees.map((_, index): Needed => ({
+      kind: "closure_callee", callee: { index }, sourceSpan: calls.find(({ callee }) => callee!.index === index)!.sourceSpan,
+    })),
+  ];
+}
+
 // The bigint divisions and remainders, which throw on a zero divisor; dividing numbers never does. Not by the
 // emitter's own test, so that a fault there does not hide a missing obligation.
 function dividing(e: Expression, clauseId?: string): Division[] {
@@ -715,9 +756,11 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   if (!fits(held.programs, programs, budget)) {
     return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `the Viper programs of one run would be longer than ${budget} bytes together`, span: null }]) };
   }
-  const obligations = program.obligations.map(({ state: _, ...obligation }) => (obligation.clauseId === undefined
-    ? { ...obligation, origin: "source" as const, sourceSha256: found.sourceSha256 }
-    : { ...obligation, origin: "contract" as const, sourceSha256: contractDigest }));
+  const sourced = ({ state: _, ...obligation }: (typeof program.obligations)[number]): UnjudgedObligation =>
+    (obligation.clauseId !== undefined || (obligation.kind === "precondition_admission" && contract.requires.length > 0)
+      ? { ...obligation, origin: "contract" as const, sourceSha256: contractDigest }
+      : { ...obligation, origin: "source" as const, sourceSha256: found.sourceSha256 });
+  const obligations = program.obligations.map(sourced);
   // What the receipt will hold of the target, with each obligation at its longest. Before the first proof, so
   // that a target that does not fit costs none and the targets before it keep their results.
   const receiptShare = options.maxTargetReceiptBytes ?? MAX_TARGET_RECEIPT_BYTES;
@@ -753,10 +796,12 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     if (hash === undefined) throw new TypeError(`no hash of the source ${source}`);
     return hash;
   });
+  // The obligations of version 3 take no room of a limit that version 2 had.
+  const all = [...obligations, ...program.added.map(sourced)];
   // The map names the obligations of the receipt.
-  written.program = map.add("program.vpr", program, obligations);
+  written.program = map.add("program.vpr", program, all);
   written.precondition = map.add("precondition.vpr", precondition, []);
-  const mapped = obligations.map((obligation) => {
+  const mapped = all.map((obligation) => {
     const node = map.nodeOf("program.vpr", obligation.silverSpan.startLine);
     if (node === undefined) throw new TypeError(`the obligation ${obligation.id} is on a line without a node`);
     return { ...obligation, nodeId: node };
@@ -802,6 +847,7 @@ async function proveTarget(
     obligations,
     // From the lowered body itself, before the temporaries and the program that makes the obligations.
     needed: neededOf(ir),
+    ...(map && { added: addedOf(ir, program.members.length) }),
     calls: calls.map(({ span }) => span),
     loops: check.loops,
     lowered: loweredLoops(ir.body),
@@ -818,7 +864,10 @@ async function proveTarget(
     precondition: search.precondition,
   };
   save("program.vpr", Buffer.from(written.program));
-  if (map) save("map.json", recordBytes(map.file()));
+  if (map) {
+    save("map.json", recordBytes(map.file()));
+    save("resolved-contract.json", recordBytes(resolvedContract(ir, claim, contract.file, contract.symbol)));
+  }
   let trace: Facts["trace"];
   const ended = (decision: Decision): TargetResult => {
     save("obligations.json", obligationsFile(decision.obligations, options.receiptVersion));

@@ -90,7 +90,9 @@ export interface ClaimCallee {
 export type ObligationKind =
   | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division"
   | "invariant_entry" | "invariant_kept" | "loop_permission_entry" | "loop_permission_kept" | "loop_frame_entry"
-  | "loop_frame_kept" | "call_effect" | "call_requires" | "call_transfer";
+  | "loop_frame_kept" | "call_effect" | "call_requires" | "call_transfer"
+  // In version 3 only.
+  | "well_formed" | "precondition_admission" | "closure_member" | "closure_callee";
 
 export interface Access { operation: "read" | "write"; object: string; field: string }
 
@@ -522,7 +524,7 @@ function checkSpans(diagnostics: Diagnostic[]): string | null {
 }
 
 // The files that a bundle may hold (design "Bundle"). Another one could make a statement that nobody checks.
-const NAMED = /^((contracts|toolchain|witnesses|links)\.json|source\/[\s\S]*\.saved|targets\/(0|[1-9][0-9]*)\/((program|precondition)\.vpr|(map|obligations|runner-result|precondition-result|replay)\.json|(precondition-)?log\.txt))$/;
+const NAMED = /^((contracts|toolchain|witnesses|links)\.json|source\/[\s\S]*\.saved|targets\/(0|[1-9][0-9]*)\/((program|precondition)\.vpr|(map|resolved-contract|obligations|runner-result|precondition-result|replay)\.json|(precondition-)?log\.txt))$/;
 
 function checkArtifacts(receipt: Receipt, hashes: Map<string, string>): string | null {
   if (hashes.size !== receipt.artifacts.length) return "an artifact is listed twice";
@@ -570,7 +572,7 @@ function checkEvidence(
   if (saved === undefined) return "PROVED without the saved source of the target";
   if (savedSource(projectFile!) === undefined) return "PROVED without the saved project file";
   const own = (names: string[]) => names.map((name) => `targets/${index}/${name}`);
-  const needed = ["contracts.json", "toolchain.json", ...own(["program.vpr", "obligations.json", "log.txt", "runner-result.json", ...(schemaVersion === 2 ? [] : ["map.json"])])];
+  const needed = ["contracts.json", "toolchain.json", ...own(["program.vpr", "obligations.json", "log.txt", "runner-result.json", ...(schemaVersion === 2 ? [] : ["map.json", "resolved-contract.json"])])];
   if (nonVacuity!.method === "user") needed.push("witnesses.json");
   if (nonVacuity!.method === "silicon") needed.push(...own(["precondition.vpr", "precondition-result.json", "precondition-log.txt"]));
   const missing = needed.find((path) => !hashes.has(path));
@@ -581,7 +583,12 @@ const KINDS: readonly ObligationKind[] = [
   "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division",
   "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry",
   "loop_frame_kept", "call_effect", "call_requires", "call_transfer",
+  "well_formed", "precondition_admission", "closure_member", "closure_callee",
 ];
+// What version 3 adds.
+export const ADDED_KINDS: ReadonlySet<ObligationKind> = new Set(KINDS.slice(KINDS.indexOf("well_formed")));
+// Admission is judged by the search for an input, and its failure is no rejection by Silicon.
+const refutes = ({ kind, state }: Obligation) => state === "REJECTED" && kind !== "precondition_admission";
 
 /**
  * Whether there is one frame obligation for each effect with mode read, and one permission_return for each
@@ -613,12 +620,12 @@ function checkParts({ target, status, reasonCode, claim, obligations, backend, n
   if ((claim !== undefined && backend === undefined && nonVacuity?.status === "witness_found") || (backend !== undefined && replay === undefined)) {
     return "a target that had not finished keeps only its target, status, reason and diagnostics";
   }
-  if (status === "VIOLATION" && backend?.decision === "verification_failure" && !obligations.some((o) => o.state === "REJECTED")) {
+  if (status === "VIOLATION" && backend?.decision === "verification_failure" && !obligations.some(refutes)) {
     return "VIOLATION after a verification failure needs a rejected obligation";
   }
   // With scope run the status no longer says how the target ended.
   const replayDue =
-    backend?.decision === "timeout" || backend?.decision === "out_of_memory" || obligations.some((o) => o.state === "REJECTED");
+    backend?.decision === "timeout" || backend?.decision === "out_of_memory" || obligations.some(refutes);
   if (scope === "targets" && status !== "TOOL_ERROR" && replayDue && replay?.status === "not_needed") {
     return "replay follows a rejected obligation, a timeout and out of memory";
   }
@@ -801,6 +808,30 @@ function checkCycles(targets: TargetResult[]): string | null {
   return targets.some((_, index) => cyclic(index)) ? "the callees have a cycle" : null;
 }
 
+// Version 3: one well_formed for each clause, one admission that says what the search for an input found, one
+// closure_member for each member that was selected, and one closure_callee for each callee.
+function addedProblem(
+  { claim, obligations, backend, nonVacuity }: TargetResult, version: Receipt["schemaVersion"], clauses: string[],
+): string | null {
+  const of = (kind: ObligationKind) => obligations.filter((o) => o.kind === kind);
+  if (version === 2) {
+    return obligations.some(({ kind }) => ADDED_KINDS.has(kind)) ? "a kind of obligation that version 2 does not have" : null;
+  }
+  if (!isDeepStrictEqual(of("well_formed").map(({ clauseId }) => clauseId).sort(), [...clauses].sort())) {
+    return "the well_formed obligations are not one for each clause of the contract";
+  }
+  const [admission, ...more] = of("precondition_admission");
+  const found = { witness_found: "PROVED", impossible: "REJECTED", unknown: "UNKNOWN" } as const;
+  if (!admission || more.length > 0 || admission.state !== (nonVacuity ? found[nonVacuity.status] : admission.state)) {
+    return "not one precondition_admission obligation that agrees with nonVacuity";
+  }
+  const members = of("closure_member").length;
+  if (backend ? members !== backend.selectedMembers.length : members === 0) return "not one closure_member obligation for each member";
+  const callees = of("closure_callee").map(({ callee }) => callee!.index).sort((a, b) => a - b);
+  return isDeepStrictEqual(callees, (claim!.callees ?? []).map((_, i) => i)) ? null
+    : "not one closure_callee obligation for each callee";
+}
+
 // One obligation for the start and one for the round of each invariant clause, and for each call of a callee one
 // for each of its effects and clauses.
 function loopsAndCallsProblem({ claim, obligations }: TargetResult, targets: TargetResult[]): string | null {
@@ -919,12 +950,15 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
 
   const count = KINDS.map(() => 0);
   let last = 0;
-  for (const { id, kind, clauseId, sourceSpan, silverSpan, sourceSha256 } of obligations) {
+  for (const { id, kind, clauseId, origin, sourceSpan, silverSpan, sourceSha256 } of obligations) {
     const rank = KINDS.indexOf(kind);
     if (rank < last || id !== `${kind}:${count[rank]!++}`) return `obligation ${id} is not in order`;
     last = rank;
-    if (sourceSpan.file !== (clauseId === undefined ? target.relativePath : "contracts.json")) return `obligation ${id} names another file`;
-    if (sourceSha256 !== (clauseId === undefined ? target.sourceSha256 : inputs.contractDigest)) {
+    // Admission has no clause, and stands at the first requires clause where there is one.
+    const contract = clauseId !== undefined || (kind === "precondition_admission" && claim.preconditions.length > 0);
+    if (kind === "precondition_admission" && origin !== (contract ? "contract" : "source")) return `obligation ${id} has another origin`;
+    if (sourceSpan.file !== (contract ? "contracts.json" : target.relativePath)) return `obligation ${id} names another file`;
+    if (sourceSha256 !== (contract ? inputs.contractDigest : target.sourceSha256)) {
       return `obligation ${id}: sourceSha256 is not the hash of its file`;
     }
     const { startLine, startColumn, endLine, endColumn } = silverSpan;
@@ -949,9 +983,11 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
     if (clauseId === undefined) continue;
     // A clause of an invariant has its two obligations and those of its divisions.
     const known = kind === "invariant_entry" || kind === "invariant_kept" ? invariantClauses.has(clauseId)
-      : clauses.has(clauseId) || (kind === "contract_division" && invariantClauses.has(clauseId));
+      : clauses.has(clauseId) || ((kind === "contract_division" || kind === "well_formed") && invariantClauses.has(clauseId));
     if (!known) return "an obligation names an unknown clause";
   }
+  const wrongAdded = addedProblem(result, receipt.schemaVersion, [...clauses, ...invariantClauses]);
+  if (wrongAdded !== null) return wrongAdded;
   const wrongCalls = loopsAndCallsProblem(result, targets);
   if (wrongCalls !== null) return wrongCalls;
   if (!effectObligationsFit(obligations, claim.effects)) return "not one frame or permission_return obligation for each effect that needs one";

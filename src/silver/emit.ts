@@ -6,7 +6,7 @@
 // the same run (M4 design "Calls").
 import { readFileSync } from 'node:fs';
 import { MAX_FILE_BYTES } from '../evidence/bundle.ts';
-import type { ViperPosition } from '../evidence/receipt.ts';
+import type { SourcePosition, ViperPosition } from '../evidence/receipt.ts';
 import type { ModelParameter } from '../evidence/model.ts';
 import type { Effect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
 import { loopLines, type Loop, type LoopLine } from '../lower/loops.ts';
@@ -17,6 +17,8 @@ import { numberBits } from '../values.ts';
 import { listObligations, type Listed, type Site } from './obligations.ts';
 
 export interface Program extends Mapped {
+  // A callee's header also says which callee it is.
+  headers: { name: string; line: number; callee?: number }[];
   /** Every method and function in the program. */
   members: string[];
 }
@@ -201,7 +203,10 @@ class Writer {
   // From which offset of the method's text each origin holds, in the order of the offsets.
   private readonly origins: { at: number; origin: Origin }[] = [];
   // The callees, with the offset of each one's header.
-  private readonly headers: { name: string; at: number }[] = [];
+  private readonly headers: { name: string; at: number; callee: number }[] = [];
+  // Where each clause of the contract is written, and the first call of each callee.
+  readonly clauses: Mark[] = [];
+  readonly firstCalls = new Map<number, SourcePosition>();
 
   constructor(fn: FunctionIr, limit: number) {
     this.limit = limit;
@@ -213,6 +218,11 @@ class Writer {
   // What is written from here on is there for this reason.
   from(span: Origin['span'], reason: Reason, origin: Origin['origin'] = 'generated', clauseId?: string): void {
     this.origins.push({ at: this.text.length, origin: { span, reason, origin, ...(clauseId !== undefined && { clauseId }) } });
+  }
+
+  // A clause of the contract, written from `start` on: it has to be well-defined by itself.
+  clause({ id, span }: { id: string; span: SourcePosition }, start: number): void {
+    if (!this.silent) this.clauses.push({ kind: 'well_formed', clauseId: id, sourceSpan: span, start, end: this.text.length });
   }
 
   fieldName(name: string): string {
@@ -252,7 +262,7 @@ class Writer {
   callees(): void {
     for (const [index, { fn }] of this.target.callees.entries()) {
       this.borrow(fn, () => {
-        this.headers.push({ name: `m${index}_${plain(fn.name)}`, at: this.text.length });
+        this.headers.push({ name: `m${index}_${plain(fn.name)}`, at: this.text.length, callee: index });
         signature(this, `m${index}_${plain(fn.name)}`);
         this.write('\n');
       });
@@ -370,6 +380,7 @@ class Writer {
    */
   call(target: Variable, { callee: index, arguments: args, span }: Extract<Expression, { kind: 'call' }>, indent: string): void {
     const { fn: callee } = this.fn.callees[index]!;
+    if (!this.firstCalls.has(index)) this.firstCalls.set(index, span);
     for (const effect of callee.effects) {
       this.from(span, 'call-check');
       const argument = args[effect.parameter]!;
@@ -448,10 +459,12 @@ class Writer {
     for (const clause of loop.invariants) {
       this.from(clause.span, 'invariant', 'contract', clause.id);
       this.write(`\n${inner}invariant `);
+      const at = this.text.length;
       const start = this.expression(clause.expression, clause.id);
       const found = { clauseId: clause.id, sourceSpan: clause.span };
       this.mark({ kind: 'invariant_entry', ...found }, start, clause.expression);
       this.mark({ kind: 'invariant_kept', ...found }, start, clause.expression);
+      this.clause(clause, at);
     }
     this.from(loop.span, 'loop-structure');
     this.write(`\n${indent}{\n`);
@@ -581,7 +594,7 @@ class Writer {
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
 
     const lines: (Origin | undefined)[] = [];
-    const headers: { name: string; line: number }[] = [];
+    const headers: { name: string; line: number; callee?: number }[] = [];
     // A block of semantics/ keeps its text: its node stands on the empty line behind it.
     const block = (text: string, file: string) => {
       const count = text.split('\n').length - 1;
@@ -621,7 +634,7 @@ class Writer {
       }
       return before + low + 1;
     };
-    for (const { name, at } of this.headers) headers.push({ name, line: lineAt(at) });
+    for (const { name, at, callee } of this.headers) headers.push({ name, line: lineAt(at), callee });
     headers.push({ name: method, line: lineAt(this.text.indexOf(`method ${method}(`)) });
     // Domain functions are not members: Silicon does not report them as checked.
     return { text: prefix + this.text, members, lines, headers, offset: prefix.length };
@@ -664,7 +677,9 @@ function requires(out: Writer): void {
   for (const clause of out.fn.requires) {
     out.from(clause.span, 'requires', 'contract', clause.id);
     out.write('\n  requires ');
+    const at = out.text.length;
     out.expression(clause.expression, clause.id);
+    out.clause(clause, at);
   }
 }
 
@@ -700,7 +715,9 @@ function signature(out: Writer, name: string): void {
   for (const clause of out.fn.ensures) {
     out.from(clause.span, 'ensures', 'contract', clause.id);
     out.write('\n  ensures ');
+    const at = out.text.length;
     const start = out.expression(clause.expression, clause.id);
+    out.clause(clause, at);
     out.mark({ kind: 'postcondition', clauseId: clause.id, sourceSpan: clause.span }, start, clause.expression);
   }
 }
@@ -711,7 +728,7 @@ function signature(out: Writer, name: string): void {
  */
 export function emitProgram(
   fn: FunctionIr, { maxBytes = MAX_PROGRAM_LENGTH }: { maxBytes?: number } = {},
-): Program & { obligations: Listed[] } {
+): Program & { obligations: Listed[]; added: Listed[] } {
   const out = new Writer(fn, maxBytes);
   out.callees();
   signature(out, `m_${plain(fn.name)}`);
@@ -732,7 +749,24 @@ export function emitProgram(
   const { text } = program;
   const position = positions(text);
   const sites = out.marks.map(({ start, end, ...site }) => ({ ...site, silverSpan: position(offset + start, offset + end) }));
-  return { ...program, obligations: listObligations(sites) };
+  // What version 3 adds, listed apart: the obligations of version 2 keep their numbers.
+  const lines = text.split('\n');
+  const lineOf = (line: number) => {
+    const content = lines[line - 1]!;
+    const first = content.length - content.trimStart().length;
+    return { startLine: line, startColumn: first + 1, endLine: line, endColumn: content.length + 1 };
+  };
+  const header = (name: string) => lineOf(program.headers.find((one) => one.name === name)!.line);
+  const method = program.members.at(-1)!;
+  const added: Parameters<typeof listObligations>[0] = [
+    ...out.clauses.map(({ start, end, ...site }) => ({ ...site, silverSpan: position(offset + start, offset + end) })),
+    { kind: 'precondition_admission', sourceSpan: fn.requires[0]?.span ?? fn.span, silverSpan: header(method) },
+    ...program.members.map((name) => ({ kind: 'closure_member' as const, sourceSpan: fn.span, silverSpan: header(name) })),
+    ...program.headers.flatMap(({ line, callee }) => (callee === undefined ? [] : [{
+      kind: 'closure_callee' as const, callee: { index: callee }, sourceSpan: out.firstCalls.get(callee)!, silverSpan: lineOf(line),
+    }])),
+  ];
+  return { ...program, obligations: listObligations(sites), added: listObligations(added) };
 }
 
 /** Silicon proves it exactly when no input satisfies the preconditions. */

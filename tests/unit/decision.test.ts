@@ -352,7 +352,7 @@ test("every decision can be written to a receipt", () => {
     { main: main("verification_failure", [error("application.precondition", 3)]), obligations: [POST, CLAUSE], replay: due },
   ];
   const paths = ["contracts.json", "toolchain.json", "witnesses.json", "links.json", "source/src/f.ts.saved", "source/tsconfig.json.saved",
-    ...["program.vpr", "map.json", "obligations.json", "log.txt", "runner-result.json", "precondition.vpr", "precondition-result.json",
+    ...["program.vpr", "map.json", "resolved-contract.json", "obligations.json", "log.txt", "runner-result.json", "precondition.vpr", "precondition-result.json",
       "precondition-log.txt"].map((name) => `targets/0/${name}`)];
   const artifacts = paths.map((relativePath): Receipt["artifacts"][number] =>
     ({ relativePath, sha256: sha, sizeBytes: 1, mediaType: relativePath.endsWith(".json") ? "application/json" : "text/plain" }));
@@ -380,7 +380,16 @@ test("every decision can be written to a receipt", () => {
     const claimed = given.effects;
     const inputDomain = claimed.length > 0 ? domain : [{ name: "x", type: "bigint" as const }];
     const mapped = given.obligations.map((one) => ({ ...one, nodeId: "program.vpr:0" }));
-    const { status, reasonCode, obligations, diagnostics } = decide({ ...given, obligations: mapped });
+    const contract = { sourceSpan: { ...SPAN, file: "contracts.json" }, origin: "contract" as const, sourceSha256: sha };
+    const source = { sourceSpan: SPAN, origin: "source" as const, sourceSha256: sha };
+    const added: UnjudgedObligation[] = [
+      { id: "well_formed:0", kind: "well_formed", clauseId: "ensures[0]", ...contract, silverSpan: silver(100), nodeId: "program.vpr:0" },
+      { id: "precondition_admission:0", kind: "precondition_admission", ...source, silverSpan: silver(101), nodeId: "program.vpr:0" },
+      ...(given.main?.members ?? ["m_f"]).map((_, n): UnjudgedObligation =>
+        ({ id: `closure_member:${n}`, kind: "closure_member", ...source, silverSpan: silver(102 + n), nodeId: "program.vpr:0" })),
+    ];
+    const { status, reasonCode, obligations, diagnostics } = decide({ ...given, obligations: [...mapped, ...added],
+      added: added.map(({ kind, clauseId, sourceSpan }) => ({ kind, ...(clauseId !== undefined && { clauseId }), sourceSpan })) });
     const receipt: Receipt = {
       schemaVersion: 3, requestId: "00000000-0000-4000-8000-000000000000", status, reasonCode, diagnostics: [], scope: "targets",
       inputs: {

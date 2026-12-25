@@ -35,6 +35,12 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   call_requires: { error: 'assert.failed', reason: 'assertion.false' },
   // The checks in front of the call come first, so this error has no expected cause.
   call_transfer: { error: 'call.precondition' },
+  // Any reason, anywhere inside the clause.
+  well_formed: { error: 'not.wellformed' },
+  // These are judged by what the run knows, not by an error (see decision.ts).
+  precondition_admission: { error: '' },
+  closure_member: { error: '' },
+  closure_callee: { error: '' },
 };
 // The order of the list.
 const KINDS = Object.keys(ERRORS) as Obligation['kind'][];
@@ -60,6 +66,12 @@ function atPosition({ start, end }: RunnerError, span: ViperPosition): boolean {
     end?.line === span.endLine && end.column === span.endColumn;
 }
 
+function inside({ start, end }: RunnerError, span: ViperPosition): boolean {
+  const before = (line: number, column: number, other: number, at: number) => line < other || (line === other && column <= at);
+  return !!start && !!end && before(span.startLine, span.startColumn, start.line, start.column) &&
+    before(end.line, end.column, span.endLine, span.endColumn);
+}
+
 /**
  * The obligations after the main proof ran. An error in `unmatched` cannot be assigned, which makes
  * the target's result inconsistent.
@@ -71,7 +83,8 @@ export function judgeProof<T extends Listed>(obligations: T[], run: Pick<RunnerR
   // The kinds and reasons of the errors at each rejected obligation. No message text, which can differ between runs.
   const rejected = new Map<T, Set<string>>();
   const unmatched = failed.filter((error) => {
-    const found = obligations.filter((o) => rejects(error, o.kind) && atPosition(error, o.silverSpan));
+    const found = obligations.filter((o) => rejects(error, o.kind) &&
+      (o.kind === 'well_formed' ? inside(error, o.silverSpan) : atPosition(error, o.silverSpan)));
     for (const obligation of found) {
       rejected.set(obligation, (rejected.get(obligation) ?? new Set()).add(`${error.kind} (${error.reason})`));
     }

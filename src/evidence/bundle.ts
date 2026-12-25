@@ -8,8 +8,9 @@ import { linked } from "../frontend/links.ts";
 import { sha256 } from "../hash.ts";
 import { loadSchema, parseProjectJson, structureOf } from "../json.ts";
 import { commentBytes, mapProblem, PROGRAM_NAMES, type MapFile } from "../silver/map.ts";
+import { contractProblem, type ResolvedContract } from "./contract.ts";
 import { interrupted, isInterrupted, onInterrupt } from "../process.ts";
-import { RECEIPT_VERSION, validateReceipt, type Artifact, type Claim, type Receipt } from "./receipt.ts";
+import { contractDigestOf, RECEIPT_VERSION, validateReceipt, type Artifact, type Claim, type Receipt } from "./receipt.ts";
 
 export interface Links {
   schemaVersion: 1;
@@ -99,12 +100,14 @@ function exists(path: string): boolean {
 
 const PROGRAM = /^targets\/\d+\/(program|precondition)\.vpr$/;
 const MAP = /^targets\/\d+\/map\.json$/;
+// The files that version 3 adds, which have their own room.
+export const isAdded = (path: string) => /^(invocations\.json|targets\/\d+\/(map|resolved-contract)\.json)$/.test(path);
 
 export const maxBytesOf = (path: string) => (PROGRAM.test(path) ? MAX_PROGRAM_FILE_BYTES : MAP.test(path) ? MAX_MAP_BYTES : MAX_FILE_BYTES);
 
 // What a file counts against the limits that there were before the map and the node IDs.
 export const contentBytes = (path: string, bytes: Uint8Array) =>
-  (MAP.test(path) ? 0 : bytes.length - (PROGRAM.test(path) ? commentBytes(bytes) : 0));
+  (isAdded(path) ? 0 : bytes.length - (PROGRAM.test(path) ? commentBytes(bytes) : 0));
 
 // The writer and the reader apply the same limits, so that no bundle is written that cannot be read.
 function checkSizes(files: [string, number][], reasonCode: BundleError["reasonCode"], receipt = 0): void {
@@ -112,7 +115,7 @@ function checkSizes(files: [string, number][], reasonCode: BundleError["reasonCo
     throw new BundleError(reasonCode, "a file is over the size limit");
   }
   // A file that is no program and no map counts in full.
-  const whole = files.reduce((sum, [path, size]) => sum + (PROGRAM.test(path) || MAP.test(path) ? 0 : size), receipt);
+  const whole = files.reduce((sum, [path, size]) => sum + (PROGRAM.test(path) || isAdded(path) ? 0 : size), receipt);
   if (whole > MAX_TOTAL_BYTES + MAX_ADDED_RECEIPT_BYTES) {
     throw new BundleError(reasonCode, `the files together are over ${MAX_TOTAL_BYTES} bytes`);
   }
@@ -420,6 +423,7 @@ async function checkTargets({ scope, targets, inputs }: Receipt, { files, source
 }
 
 const checkMap = loadSchema("map");
+const checkResolved = loadSchema("resolved-contract");
 
 // Every target with a claim has its map, and the map says of the programs, the obligations and the sources what
 // the other files say.
@@ -437,6 +441,13 @@ async function checkMaps({ targets, inputs }: Receipt, { files, source }: Bundle
       : source.get(inputs.projectPath === "." ? file : `${inputs.projectPath}/${file}`));
     const problem = mapProblem({ map, programs, obligations, sourceOf });
     if (problem !== null) throw new BundleError("bundle", `targets/${i}/map.json: ${problem}`);
+    const contracts = files.get("contracts.json");
+    const resolved = files.get(`targets/${i}/resolved-contract.json`);
+    if (!resolved || !contracts) throw new BundleError("bundle", `targets/${i} has no resolved-contract.json`);
+    const contract = await parseProjectJson<ResolvedContract>(resolved, { maxBytes: MAX_FILE_BYTES, validate: checkResolved });
+    const { relativePath: file, symbol } = targets[i]!.target;
+    const wrong = contractProblem(contract, { file, symbol }, claim, contractDigestOf(claim), contracts.length);
+    if (wrong !== null) throw new BundleError("bundle", `targets/${i}/resolved-contract.json: ${wrong}`);
     await turn();
   }
 }

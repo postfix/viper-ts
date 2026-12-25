@@ -397,7 +397,7 @@
       "required": ["id", "kind", "sourceSpan", "silverSpan", "state", "origin", "sourceSha256"],
       "properties": {
         "id": { "type": "string" },
-        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer"] },
+        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "well_formed", "precondition_admission", "closure_member", "closure_callee"] },
         "clauseId": { "type": "string" },
         "callee": {
           "type": "object",
@@ -416,20 +416,25 @@
       },
       "allOf": [
         {
-          "if": { "type": "object", "properties": { "kind": { "enum": ["source_division", "read_effect", "write_effect", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer"] } } },
+          "if": { "type": "object", "properties": { "kind": { "enum": ["source_division", "read_effect", "write_effect", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "closure_member", "closure_callee"] } } },
           "then": { "type": "object", "properties": { "origin": { "const": "source" } }, "not": { "type": "object", "required": ["clauseId"] } },
-          "else": { "type": "object", "required": ["clauseId"], "properties": { "origin": { "const": "contract" } } }
+          "else": {
+            "type": "object",
+            "if": { "type": "object", "properties": { "kind": { "const": "precondition_admission" } } },
+            "then": { "type": "object", "not": { "type": "object", "required": ["clauseId"] } },
+            "else": { "type": "object", "required": ["clauseId"], "properties": { "origin": { "const": "contract" } } }
+          }
         },
         {
           "if": { "type": "object", "properties": { "kind": { "enum": ["call_effect", "call_requires"] } } },
           "then": { "type": "object", "required": ["callee"], "properties": { "callee": { "type": "object", "required": ["id"] } } }
         },
         {
-          "if": { "type": "object", "properties": { "kind": { "const": "call_transfer" } } },
+          "if": { "type": "object", "properties": { "kind": { "enum": ["call_transfer", "closure_callee"] } } },
           "then": { "type": "object", "required": ["callee"], "properties": { "callee": { "type": "object", "not": { "type": "object", "required": ["id"] } } } }
         },
         {
-          "if": { "type": "object", "properties": { "kind": { "not": { "enum": ["call_effect", "call_requires", "call_transfer"] } } } },
+          "if": { "type": "object", "properties": { "kind": { "not": { "enum": ["call_effect", "call_requires", "call_transfer", "closure_callee"] } } } },
           "then": { "type": "object", "not": { "type": "object", "required": ["callee"] } }
         },
         {
@@ -626,12 +631,12 @@
           "then": {
             "type": "object",
             "if": { "type": "object", "properties": { "backend": { "type": "object", "properties": { "decision": { "const": "success" } } } } },
-            "then": { "type": "object", "properties": { "obligations": { "type": "array", "items": { "type": "object", "properties": { "state": { "const": "PROVED" } } } } } },
+            "then": { "type": "object", "properties": { "obligations": { "type": "array", "items": { "anyOf": [{ "$ref": "#/definitions/judgedByFacts" }, { "type": "object", "properties": { "state": { "const": "PROVED" } } }] } } } },
             "else": {
               "type": "object",
               "if": { "type": "object", "properties": { "backend": { "type": "object", "properties": { "decision": { "const": "verification_failure" } } } } },
-              "then": { "type": "object", "properties": { "obligations": { "type": "array", "items": { "type": "object", "properties": { "state": { "enum": ["REJECTED", "UNKNOWN", "UNSUPPORTED"] } } } } } },
-              "else": { "type": "object", "properties": { "obligations": { "type": "array", "items": { "type": "object", "properties": { "state": { "enum": ["UNKNOWN", "UNSUPPORTED"] } } } } } }
+              "then": { "type": "object", "properties": { "obligations": { "type": "array", "items": { "anyOf": [{ "$ref": "#/definitions/judgedByFacts" }, { "type": "object", "properties": { "state": { "enum": ["REJECTED", "UNKNOWN", "UNSUPPORTED"] } } }] } } } },
+              "else": { "type": "object", "properties": { "obligations": { "type": "array", "items": { "anyOf": [{ "$ref": "#/definitions/judgedByFacts" }, { "type": "object", "properties": { "state": { "enum": ["UNKNOWN", "UNSUPPORTED"] } } }] } } } }
             }
           }
         }
@@ -639,12 +644,17 @@
     },
     "statesNotRun": {
       "type": "object",
-      "properties": { "obligations": { "type": "array", "items": { "type": "object", "properties": { "state": { "enum": ["NOT_RUN", "UNSUPPORTED"] } } } } }
+      "properties": { "obligations": { "type": "array", "items": { "anyOf": [{ "$ref": "#/definitions/judgedByFacts" }, { "type": "object", "properties": { "state": { "enum": ["NOT_RUN", "UNSUPPORTED"] } } }] } } }
+    },
+    "judgedByFacts": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": { "kind": { "enum": ["precondition_admission", "closure_member", "closure_callee"] } }
     },
     "rejectedDivision": {
       "type": "object",
       "required": ["kind", "state"],
-      "properties": { "kind": { "const": "contract_division" }, "state": { "const": "REJECTED" } }
+      "properties": { "kind": { "enum": ["contract_division", "well_formed"] }, "state": { "const": "REJECTED" } }
     },
     "targetEnded": {
       "type": "object",
