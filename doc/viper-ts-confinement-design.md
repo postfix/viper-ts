@@ -1,6 +1,6 @@
 # Confinement of the TypeScript compiler (R-SEC-03)
 
-**Status:** design, not built. Baseline: 400662a. Every number below was measured on 2026-12-25 on one host (Debian 13, kernel 7.1.13, x64) with a probe launcher that is not part of this repository.
+**Status:** design, being built. Baseline: 400662a. Every number below was measured on 2026-12-25 on one host (Debian 13, kernel 7.1.13, x64) with a probe launcher that is not part of this repository.
 
 ## What is left to build
 
@@ -25,31 +25,44 @@ Confinement does not protect the answers of the compiler. A compiler under the c
 `viper-confine` is one static C program. The TypeScript API client starts it as its `tsserverPath`, and it replaces itself with the compiler:
 
 1. Take the compiler's path from `VIPER_TS_COMPILER`. Without it, exit 103.
-2. Close every descriptor above 2 (`close_range`, or a loop where the kernel has none).
-3. `prctl(PR_SET_NO_NEW_PRIVS)`, `prctl(PR_SET_PDEATHSIG, SIGKILL)`, `setrlimit(RLIMIT_DATA, 4 GiB)`.
-4. Set a seccomp filter. Another architecture or an x32 call kills the process. Every system call that is not listed returns `EPERM`.
-5. `execve` the compiler with an empty environment. Any failure of steps 2 to 4 ends the launcher with its own exit code before this step.
+2. Close every descriptor above 2 (`close_range`, or a loop where the kernel has none). Point descriptor 2 at `/dev/null`, so that nothing of the compiler reaches the user's terminal (R-SEC-01).
+3. `prctl(PR_SET_NO_NEW_PRIVS)`, `prctl(PR_SET_PDEATHSIG, SIGKILL)`, `setrlimit(RLIMIT_DATA, 4 GiB)`, `setrlimit(RLIMIT_CORE, 0)`.
+4. Where the kernel has Landlock, allow `execute` for the compiler's file only.
+5. Set a seccomp filter. Another architecture or an x32 call kills the process. Every system call that is not listed returns `EPERM`.
+6. `execve` the compiler with an empty environment. Any failure of steps 2 to 5 ends the launcher with its own exit code before this step.
 
 A seccomp filter needs no privilege, no user namespace and no service manager, only `no_new_privs` ([kernel documentation](https://docs.kernel.org/userspace-api/seccomp_filter.html)). It stays in force across `execve`.
 
-The list can be this narrow because the compiler gets every file through callbacks over its standard streams (`src/frontend/snapshot.ts`), and because its binary is pinned. A trace of the unconfined compiler showed only these file accesses: two kernel settings files, which it does without, and `stat` calls.
+The list can be this narrow because the compiler gets every file through callbacks over its standard streams (`src/frontend/snapshot.ts`), and because its binary is pinned. A trace of the unconfined compiler showed these file accesses only: two kernel settings files, which it does without, and `stat` calls.
 
-| Allowed | Condition |
-|---|---|
-| `read`, `readv`, `pread64`, `preadv`, `preadv2` | Not on descriptor 1 or 2, so a terminal on standard error cannot be read |
-| `write`, `writev`, `close`, `fcntl` | |
-| `fstat`, `newfstatat`, `statx`, `readlinkat`, `getcwd` | Without `newfstatat` and `getcwd` the compiler panics at its start |
-| `mmap`, `munmap`, `mprotect`, `mremap`, `madvise`, `mincore`, `brk` | |
-| `futex`, `nanosleep`, `clock_nanosleep`, `clock_gettime`, `sched_yield`, `sched_getaffinity`, `setitimer`, `timer_create`, `timer_settime`, `timer_delete`, `restart_syscall` | |
-| `epoll_create1`, `epoll_ctl`, `epoll_wait`, `epoll_pwait`, `eventfd2`, `pipe2` | |
-| `rt_sigaction`, `rt_sigprocmask`, `rt_sigreturn`, `sigaltstack`, `gettid`, `getpid`, `arch_prctl`, `set_tid_address`, `set_robust_list`, `rseq`, `getrandom`, `exit`, `exit_group` | |
-| `clone` | Only with `CLONE_THREAD`. `clone3` returns `ENOSYS`, so that the caller uses `clone` |
-| `tgkill` | Only for the own process |
-| `prlimit64` | Only to read |
-| `prctl` | Only `PR_SET_VMA` |
-| `execve` | See "What stays open" |
+For each allowed call, the question is: which argument reaches another process, a file or the network? A condition on an argument checks all its bits that the kernel reads.
 
-So `open`, `openat`, `socket`, `connect`, `fork`, `kill`, `ptrace`, `ioctl`, `io_uring_setup` and every call that changes the file system are refused.
+| Allowed | Condition | What an argument could reach |
+|---|---|---|
+| `read`, `readv`, `pread64`, `preadv`, `preadv2` | Not descriptor 1 or 2 | Only open descriptors: the two protocol streams, `/dev/null` and those the process makes itself. None can be opened on a file |
+| `write`, `writev`, `close` | | The same descriptors. Descriptor 0 and 1 lead to Viper-TS, which is meant |
+| `fcntl` | Only `F_GETFD`, `F_SETFD`, `F_GETFL`, and `F_SETFL` without `O_ASYNC` | Refused: `F_SETOWN`, `F_SETOWN_EX`, `F_SETSIG` and `O_ASYNC`, which make the kernel send any signal to another process of the user; `F_NOTIFY`, leases and locks |
+| `fstat`, `newfstatat`, `statx`, `readlinkat`, `getcwd` | | Metadata of files, also below `/proc/<pid>`; see "What stays open". Without `newfstatat` and `getcwd` the compiler panics at its start |
+| `mmap`, `munmap`, `mprotect`, `mremap`, `madvise`, `mincore` | | The own address space. No descriptor that can be mapped onto a file exists |
+| `futex` | Only `FUTEX_WAIT_PRIVATE` and `FUTEX_WAKE_PRIVATE` | Refused: the priority inheritance operations, which act on a thread ID read from memory |
+| `nanosleep`, `sched_yield`, `restart_syscall` | | The own thread |
+| `clock_gettime`, `clock_nanosleep` | Clock ID below 16 | Refused: the negative IDs, which name the CPU clock of another process |
+| `sched_getaffinity` | Process ID 0 | Refused: other processes |
+| `epoll_create1`, `epoll_ctl`, `epoll_wait`, `epoll_pwait`, `eventfd2`, `pipe2` | | Own descriptors; a new pipe or event counter has no other end outside the process |
+| `rt_sigaction`, `rt_sigprocmask`, `rt_sigreturn`, `sigaltstack`, `gettid`, `getpid`, `arch_prctl`, `set_tid_address`, `set_robust_list`, `rseq`, `getrandom`, `exit`, `exit_group` | | The own process |
+| `clone` | Flags exactly `CLONE_VM`, `CLONE_FS`, `CLONE_FILES`, `CLONE_SIGHAND`, `CLONE_THREAD`, `CLONE_SYSVSEM` and `CLONE_SETTLS`, which Go uses | A thread of the own process. So no `CLONE_NEW*`, `CLONE_UNTRACED`, `CLONE_PARENT` or new process. `clone3` returns `ENOSYS`, because a filter cannot read its arguments |
+| `tgkill` | Thread group is the own process | The kernel refuses a thread of another group |
+| `prlimit64` | Process ID 0 and no new limit | Refused: other processes, and any change |
+| `prctl` | Only `PR_SET_VMA` | A name for own memory |
+| `execve` | See "`execve`" | |
+
+So `open`, `openat`, `socket`, `connect`, `sendto`, `sendmsg`, `fork`, `kill`, `tkill`, `ptrace`, `ioctl` (`FIOSETOWN`, `FIOASYNC`, `TIOCSTI`), `timer_create`, `setitimer`, `io_uring_setup` and every call that changes the file system are refused.
+
+### `execve`
+
+The launcher needs one `execve` after the filter, and a filter cannot read a path or tell the first call from a later one: an absolute path is used whatever the other arguments are, and memory at any address can be mapped again. So the filter allows `execve`, and Landlock narrows it where the kernel has it (Linux 5.13 and an enabled LSM): the compiler's own file is the only one that can be executed, which gives a second compiler under the same filter and nothing more.
+
+Without Landlock any executable file of the user can be started. It keeps the filter, the empty environment and the limits: it can open no file, so a dynamically linked program fails in its loader; a static program runs, and has no network, no file, no signal to another process and no new process. The test starts a static program from inside and runs every attempt again from there.
 
 Under the probe filter, all 358 folders of `corpus/cases` gave the same targets, spans, errors and compiled JavaScript as without it (one digest over all), and all tests of `project.test.ts` and `contracts.test.ts` passed. The only refused calls were the two settings files and `fanotify_init`.
 
@@ -59,7 +72,7 @@ Under the probe filter, all 358 folders of `corpus/cases` gave the same targets,
 |---|---|
 | bubblewrap, `unshare` | Need unprivileged user namespaces, which Ubuntu 24.04 restricts by AppArmor by default. Not on every host. |
 | `systemd-run --user` with sandbox properties | The file system settings need user namespaces in a user service, and systemd turns off some settings where the kernel lacks them ([systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)). Needs a user service manager, which containers and many WSL and CI set-ups lack. |
-| Landlock | Needs Linux 5.13 and an enabled LSM. It controls no sockets except TCP from 6.7. With `openat` refused it adds nothing but a limit on `execve`. |
+| Landlock alone | Needs Linux 5.13 and an enabled LSM, and controls no sockets except TCP from 6.7. It is used for `execve` only, where it is present. |
 | `setpriv --seccomp-filter` or `--landlock-access` | Needs util-linux newer than Ubuntu 24.04 ships. The filter cannot name the own process ID for `tgkill`. |
 | A container | Verifying must work where no container engine is installed (author). |
 | Node's permission model | Does not apply to a child process that is not Node. |
@@ -72,16 +85,16 @@ Under the probe filter, all 358 folders of `corpus/cases` gave the same targets,
 |---|---|
 | Reads | Its standard input. The names, sizes, times and link targets of files (`stat`, `readlink`), not their contents and no listing. |
 | Through the callbacks | What `SourceSnapshot` gives today: source and JSON files of the project, of the approved roots, of the `node_modules` folders and `package.json` files above them, and the compiler's library. Everything else is refused and recorded. |
-| Writes | Its standard output (the protocol) and standard error (the terminal or file of Viper-TS). The `writeFile` callback does nothing. No temporary or output folder exists for it. |
+| Writes | Its standard output (the protocol). Standard error is `/dev/null`. The `writeFile` callback does nothing. No temporary or output folder exists for it. |
 | Reaches | Viper-TS over those streams. No network, no socket, no other process. |
 | Environment | Empty. |
 
 ### What stays open
 
 * **File metadata.** A hostile compiler can learn whether a path exists and report it in a diagnostic, which ends up in the receipt.
-* **`execve`.** A filter cannot read a path. Another program that is started this way keeps the filter: it can open no file, so a dynamically linked program does not start, and it has no network and no new process.
+* **`execve`.** Without Landlock, as described above.
 * **Threads.** Their number has no limit of its own. Their memory counts against the memory limit.
-* **Standard error.** The compiler can write any bytes to the user's terminal, as today.
+* **Crash text.** With standard error dropped, a compiler that crashes says only that its process ended.
 
 ## Limits
 
@@ -94,7 +107,7 @@ Under the probe filter, all 358 folders of `corpus/cases` gave the same targets,
 
 ## Observed confinement and hosts that cannot confine
 
-A flag that was passed shows nothing. Before the first compiler start, each `verify`, `reproduce` and `check-env` runs `viper-confine --probe`: it sets the same filter by the same code, then tries to open a TCP and a Unix socket, read a file, create a file, start a process, signal its parent, make a folder and change a mode. It prints one JSON object. Confinement holds only when the launcher exits 0 and every attempt was refused.
+A flag that was passed shows nothing. Before the first compiler start, each `verify`, `reproduce` and `check-env` runs `viper-confine --probe` once. It confines itself by the code that confines the compiler, with its own file in the compiler's place, and starts itself again with `--attack`, which tries to open a TCP and a Unix socket, read a file, create a file, start a process, signal its parent with `kill` and with `fcntl`, make a folder and change a mode. It prints one JSON object. Confinement holds only when the launcher exits 0 and every attempt was refused.
 
 | Case | Result |
 |---|---|
@@ -102,6 +115,8 @@ A flag that was passed shows nothing. Before the first compiler start, each `ver
 | `confinePath` not configured, file missing, filter refused by the kernel, or an attempt succeeded | Confinement is unavailable |
 | Unavailable, no consent | The run ends `TOOL_ERROR` / `CONFINEMENT_FAILED` with scope `run`, before the compiler starts |
 | Unavailable, consent | The compiler runs as today, and the run records it |
+
+**Unconfined.** By consent the compiler is started by a two-line shell script, written by the run into its own temporary folder, that does `exec "$VIPER_TS_COMPILER" "$@" 2>/dev/null`: standard error must not reach the terminal there either.
 
 **Consent.** R-SEC-03: "unconfined project execution requires explicit, separate host-local user consent, records risk and is not an equivalent security mode". It is the field `"allowUnconfinedCompiler": true` of the host configuration, its own field, never a command line option, a contract or a project setting. It does nothing where confinement works, so it cannot turn confinement off. A status such as `PROVED` and the exit codes are the same in both modes; the receipt tells them apart.
 
@@ -125,7 +140,7 @@ The report is part of receipt version 3 (next/evidence, commit 7d17bab, design c
 
 ## `reproduce`
 
-The repeat confines under the rule of the computer that repeats. The sender's consent is never taken over. A repeat cannot show how the sender's compiler ran: `mode` in a received bundle is the sender's statement.
+The repeat confines under the rule of the computer that repeats. The sender's consent is never taken over. A repeat cannot show how the sender's compiler ran: `mode` in a received bundle is the sender's statement, and an edit of `unconfined` to `confined` is not found. `doc/support.md` says so under what a receipt proves.
 
 | Recorded | Repeated | Difference |
 |---|---|---|
@@ -150,9 +165,11 @@ The difference is below the noise of the measurement. The probe run is below 1 m
 
 ## Tool, pin and build
 
-* Source `confine/confine.c`, built with one `zig` release: `zig cc -target x86_64-linux-musl -static -O2 -s -o viper-confine confine/confine.c`. Two builds from two folders gave the same bytes with the local development build of zig; repeat this with the pinned release before its hash goes into the lock file.
+* Source `confine/confine.c`, built with zig 0.17.1 (`zig-x86_64-linux-0.17.1.tar.xz`, SHA-256 `3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a`): `zig cc -target x86_64-linux-musl -static -O2 -s -o viper-confine confine/confine.c`. The bytes must be the same from two folders before the hash goes into the lock file.
+* The program links musl and zig's compiler runtime statically, both under the MIT licence. Their licence texts lie beside the built program; `doc/toolchain.md` names them. `NOTICE` does not change: nothing is published.
 * `toolchain.lock.json`: `tools.confine` with `version` and `sha256`. Host configuration: `confinePath`, optional, outside the project like the other tools.
 * Like the runner JAR it is not published: users build it, and CI builds it. A binary is not committed, because nobody could review it.
+* Later, so that a user of the npm package needs no C toolchain: the release build puts the launcher and the two licence texts into the package as `prebuilt/linux-x64/`. Where the host configuration has no `confinePath`, that file is used, and it is accepted only with the hash of `toolchain.lock.json`, as any other. Not built now.
 
 ## Files
 
@@ -172,21 +189,23 @@ A host that verifies today needs one new setting after this change: `confinePath
 
 ## Tests
 
-`tests/unit/confine.test.ts` builds the launcher, or takes the one in the host configuration. It fails, and does not skip, where neither works. Each denial is tried from inside: the probe takes the targets as arguments, and the test checks from outside that nothing happened.
+`tests/unit/confine.test.ts` takes the launcher of the host configuration, or builds it where `VIPER_TS_ZIG` names a zig. It fails, and does not skip, where neither works. The attempts run through the real start: the test names a copy of the launcher as the compiler, so the launcher confines and starts it, and the copy, run with `--attack` and the targets, tries from inside. The test checks from outside that nothing happened.
 
-| Denial | Test | Outside check |
+| Denial | Attempt | Outside check |
 |---|---|---|
 | Network | Connect to a TCP listener of the test on 127.0.0.1 | The listener got no connection |
 | Host socket | Connect to a Unix socket of the test | No connection |
-| Home folder | Read a marker file under a temporary `HOME` | The output does not hold the marker |
+| Home folder | Read a marker file of a temporary folder | The output does not hold the marker |
 | Write to the project | Create, overwrite, rename, remove and `chmod` in a project folder | Bytes, names and mode unchanged |
-| Process count | `fork`, `vfork`, `clone` without `CLONE_THREAD`, `clone3` | No new process; a thread can be made |
-| Other processes | `kill` and `tgkill` of a sleeper, `ptrace`, `open` of `/proc/<pid>/environ` | The sleeper lives |
-| Environment, descriptors | A host variable and an open descriptor of the parent | Neither is there |
+| Process count | `fork`, `vfork`, `clone` with other flags, `clone3` | No new process |
+| Other processes | `kill` and `tgkill` of a sleeper; `fcntl` `F_SETOWN`, `F_SETOWN_EX`, `F_SETSIG` and `O_ASYNC`; `ptrace`; `open` of `/proc/<pid>/environ` | The sleeper lives |
+| Environment, descriptors | A variable and an open descriptor of the parent | Neither is there |
+| Standard error | Write a marker to descriptor 2 | The test's end of standard error stays empty |
+| `execve` | Start another static program, which repeats the attempts | With Landlock it is refused; without it every attempt inside is refused |
 
-One control runs the same attempts with `--probe-off`, which sets no filter, and must see each succeed. Without it, a probe that never tries would pass. Verify that the launcher refuses `--probe-off` together with a compiler start.
+One control runs the copy with `--attack` directly, unconfined, and must see the attempts succeed. Without it, a probe that never tries would pass.
 
-Further tests: a wrong launcher that allows `openat`, built from a changed copy, is reported as unavailable; no consent gives `CONFINEMENT_FAILED` and starts no compiler; consent gives `mode: unconfined`; consent beside a working launcher gives `confined`; another hash gives `TOOL_HASH_MISMATCH` also with consent; a compiler stand-in that writes without end is ended at the output bound; the rows of the `reproduce` table; the compiler gives the same JavaScript and spans for a corpus case confined and unconfined.
+Further tests: a launcher built from a changed copy that allows `openat` is reported as unavailable; no consent gives `CONFINEMENT_FAILED` and starts no compiler; consent gives `mode: unconfined`; consent beside a working launcher gives `confined`; another hash gives `TOOL_HASH_MISMATCH` also with consent; a compiler stand-in that writes without end is ended at the output bound; the rows of the `reproduce` table; the compiler gives the same JavaScript and spans for a corpus case confined and unconfined.
 
 ## Order of work
 
