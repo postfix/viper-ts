@@ -138,7 +138,7 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   const [target] = receipt!.targets;
   assert.deepEqual(target!.target.utf16Span, { start: 0, end: ABS.length - 1 });
   assert.deepEqual(target!.claim!.features, [
-    "conditional", "greater-equal", "less", "literal-bigint", "negate", "return", "scalar.bigint", "scalar.bool",
+    "conditional", "greater-equal", "less", "literal-bigint", "negate", "return", "scalar.bigint",
   ]);
   // A target without a loop or a call keeps the profile of M3.
   assert.deepEqual([target!.claim!.profile, target!.claim!.effects], ["m3", []]);
@@ -155,8 +155,8 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
 const GATED = [
   { closed: "scalar.bool", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: ["result === !x"], at: "boolean",
     source: "export function abs(x: boolean): boolean {\n  return !x;\n}\n" },
-  { closed: "scalar.bool", by: "a statement rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "return x;",
-    source: "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+  { closed: "scalar.bool", by: "a statement rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "{}",
+    source: "export function abs(x: bigint): bigint {\n  {}\n  return x;\n}\n" },
   { closed: "scalar.bigint", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: ["result >= 0n"], at: "bigint", source: ABS },
   { closed: "scalar.number", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: [], at: "number",
     source: "export function abs(x: number): number {\n  return x;\n}\n" },

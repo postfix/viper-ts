@@ -132,6 +132,35 @@ test('each rule ID has one operand representation', () => {
   assert.deepEqual(changed('return', () => ({ representation: 'number' })), ['return: the bare ID is that of bigint']);
 });
 
+// SPEC-DRAFT section 5: a rule needs the capability of its representation. Those listed here need another one.
+const HEAP = ['heap.record', 'a field of an object: the object needs the capability of records, and the type of the value its own'] as const;
+const CALL = ['call.closed', 'a call or an argument: the construct is that of calls, and the type of the value needs its own'] as const;
+const OTHER_CAPABILITY: Record<string, readonly [capability: string, reason: string]> = {
+  'read-field': HEAP, 'read-field-boolean': HEAP, 'read-field-number': HEAP,
+  'write-field': HEAP, 'write-field-boolean': HEAP, 'write-field-number': HEAP,
+  'initial-field': HEAP, 'initial-field-boolean': HEAP, 'initial-field-number': HEAP,
+  call: CALL, 'call-boolean': CALL, 'call-number': CALL,
+  argument: CALL, 'argument-boolean': CALL, 'argument-number': CALL, 'argument-record': CALL,
+  'import-function': CALL,
+  block: ['scalar.bool', 'no value: it belongs to the first capability, with the other statement of every program, if'],
+  if: ['scalar.bool', 'no value of its own: its condition is a boolean'],
+  while: ['control.loop', 'no value: the construct is that of loops'],
+  for: ['control.loop', 'no value: the construct is that of loops'],
+};
+
+test('each rule ID needs the capability of its representation, or is listed with its reason', () => {
+  const OF: Record<string, string> = { bigint: 'scalar.bigint', boolean: 'scalar.bool', number: 'scalar.number', record: 'heap.record' };
+  const { rules } = rulesFile();
+  const found = rules.map(({ id, representation }) => [id, capabilitiesOf([id], []).capabilities.join(),
+    OTHER_CAPABILITY[id]?.[0] ?? OF[representation ?? '']]);
+  assert.deepEqual(found.filter(([, has, wanted]) => has !== wanted), []);
+  // No name of the list is left over, and none is listed that agrees with its representation anyway.
+  for (const [id, [capability, reason]] of Object.entries(OTHER_CAPABILITY)) {
+    const rule = rules.find((one) => one.id === id);
+    assert.ok(rule && reason && OF[rule.representation ?? ''] !== capability, id);
+  }
+});
+
 test('rules.json has the rules of the coverage table, with their cases and forms', () => {
   const { rules } = rulesFile();
   assert.deepEqual(rules.map((r) => r.id), COVERAGE.map(([id]) => id));

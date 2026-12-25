@@ -279,7 +279,7 @@ A container program that is configured and there, and cannot start a container o
 
 ### Capability gates and qualification
 
-A backend pass is not enough to enable a rule (spec §2 and §11). `semantics/rules.json` gives each rule one capability, `scalar.bool`, `scalar.bigint`, `scalar.number`, `heap.record`, `control.loop` or `call.closed`, and a digest of its definition: the rule without its links to cases, and the hash of the Viper file that its forms call, if any. A rule of `number` belongs to `scalar.number`, or to the capability of its construct (`heap.record`, `control.loop`, `call.closed`), and so does a rule of a record. `block`, `if` and the rules of `bigint` and `boolean` for `conditional`, `equal`, `not-equal`, `declare`, `assign` and `return` belong to `scalar.bool`. The types of the values ask for their own capability.
+A backend pass is not enough to enable a rule (spec §2 and §11). `semantics/rules.json` gives each rule one capability, `scalar.bool`, `scalar.bigint`, `scalar.number`, `heap.record`, `control.loop` or `call.closed`, and a digest of its definition: the rule without its links to cases, and the hash of the Viper file that its forms call, if any. A rule belongs to the capability of its representation, `scalar.bigint`, `scalar.bool` for `boolean` or `scalar.number`, or to that of its construct: `heap.record` for records and fields, `control.loop` for loops and `call.closed` for calls and arguments. `block` and `if` have no representation and belong to `scalar.bool`. The types of the values ask for their own capability.
 
 `semantics/qualification.json` holds, for each capability, a gate, `open` or `closed`, and for each rule:
 
@@ -609,8 +609,7 @@ JavaScript reads one of the two sides of `c ? a : b`, and the right side of `&&`
 ```json
 { "schemaVersion": 1, "ecmascriptEdition": "2026", "rules": [
 { "id": "equal", "syntax": "===", "ecmascript": "sec-equality-operators",
-  "signatures": [ { "operands": ["bigint", "bigint"], "result": "boolean" },
-                  { "operands": ["boolean", "boolean"], "result": "boolean" } ],
+  "signatures": [ { "operands": ["bigint", "bigint"], "result": "boolean" } ],
   "viper": "({0} == {1})", "helper": null,
   "cases": { "true": ["true-shadow"], "false": ["false-assigned-parameter"] } },
 { "id": "divide", "syntax": "/", "ecmascript": "sec-multiplicative-operators",
@@ -626,7 +625,7 @@ JavaScript reads one of the two sides of `c ? a : b`, and the right side of `&&`
 
 *   `{0}`, `{1}` and `{2}` stand for the operands in source order. For a literal, `{0}` is its converted value.
 *   `signatures` lists the accepted types.
-*   A rule ID has one operand representation, `representation` (spec §5): the type of the value that it works on. Where a construct works on more than one type, the bare ID is that of `bigint` and the others end in `-boolean`, `-number` or `-record`, such as `conditional` and `conditional-boolean`. A rule that reads no value (`block`, `if`, `while`, `for`, `import-function`) has `null`. Passing an argument (`argument`) and setting the initial value of a field (`initial-field`) are operations of their own, so `call` names the type of the result alone and `allocate-record` none of its fields.
+*   A rule ID has one operand representation, `representation` (spec §5): the type of the value that it works on. Where a construct works on more than one type, the bare ID is that of `bigint` and the others end in `-boolean`, `-number` or `-record`, such as `conditional` and `conditional-boolean`. A rule that works on no value of its own (`block`, `if`, `while`, `for`, `import-function`) has `null`. Passing an argument (`argument`) and setting the initial value of a field (`initial-field`) are operations of their own, so `call` names the type of the result alone and `allocate-record` none of its fields.
 *   `helper` is `null` or the function from `semantics/bigint.vpr` that the form needs.
 *   A rule is enabled when it is in this file and the gate of its capability is open, see "Capability gates and qualification". The file is qualified only for the versions in `toolchain.lock.json`.
 *   `capability` and `digest`, which the examples above leave out, are those of "Capability gates and qualification".
@@ -880,7 +879,7 @@ For `abs`, the target entry looks like this. Positions and hashes are shortened:
   "status": "PROVED", "reasonCode": null, "diagnostics": [],
   "claim": { "kind": "functional", "profile": "m2",
     "features": ["conditional", "equal", "greater-equal", "less",
-                 "literal-bigint", "negate", "or", "return", "scalar.bigint", "scalar.bool"],
+                 "literal-bigint", "negate", "or", "return", "scalar.bigint"],
     "inputDomain": [ { "name": "x", "type": "bigint" } ],
     "assumptions": [
       { "id": "typed-callers", "text": "...", "source": "viper-ts", "origin": "verifier" },
