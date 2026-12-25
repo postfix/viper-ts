@@ -1,11 +1,15 @@
 // The order in which the targets of a run are judged (M4 design "Order of a run").
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Program } from 'typescript/async';
 import type { Identifier } from 'typescript/ast';
 import { callsOf, runOrder } from '../../src/frontend/calls.ts';
+import { ProjectError, type OpenProject } from '../../src/frontend/project.ts';
+import { MAX_FUNCTION_LENGTH } from '../../src/frontend/subset.ts';
 import { folder, opened, tsconfig } from './helpers/project.ts';
 
 test('without calls the targets keep the order of the contract', () => {
@@ -471,4 +475,174 @@ test('the file of a callee is spelled as contracts.json spells a target', LIMIT,
   assert.deepEqual(own, { file: 'src/a b/linked.ts', symbol: 'own' });
   // The spelling of the callee names it as a target.
   assert.equal((await project.target('src/é/count.ts', 'count')).relativePath, 'src/é/count.ts');
+});
+
+// Two sources that the opened projects compile to one JavaScript file: Node can run either.
+const BASE = { strict: true, target: 'es2022', module: 'nodenext', types: [] };
+const json = (compilerOptions: object, include: string[], references?: string[]) => JSON.stringify({
+  compilerOptions: { ...BASE, ...compilerOptions }, include, ...(references && { references: references.map((path) => ({ path })) }),
+});
+const referenced = (outDir: string, more: object = {}) => json({ composite: true, outDir, rootDir: '.', ...more }, ['.']);
+const caller = 'import { count } from "./count.js";\nexport function f(n: bigint): bigint { return count(n); }\n';
+
+// What `tsc -b` writes and Node then gives for f(1n).
+function built(root: string, run: string): string {
+  spawnSync(process.execPath, [TSC, '-b', root], { cwd: root });
+  const url = JSON.stringify(pathToFileURL(join(root, run)).href);
+  return spawnSync(process.execPath, ['-e', `import(${url}).then((m) => console.log(String(m.f(1n))), (e) => console.log(e.code ?? e.message))`],
+    { cwd: root, encoding: 'utf8' }).stdout.trim();
+}
+
+async function projects(t: TestContext, files: Record<string, string>, links?: Record<string, string>) {
+  const root = folder(t, { 'package.json': '{"type":"module"}', ...files }, links);
+  return { root, project: await opened(t, root) };
+}
+
+async function problemOf(project: OpenProject, file: string): Promise<string> {
+  const [site] = await callsOf(await project.target(file, 'f'), project);
+  return 'problem' in site!.callee ? site!.callee.problem : 'accepted';
+}
+
+// The caller and the callee are in lib, and the main project writes over the callee.
+const OVER_LIB = {
+  'lib/main.ts': caller, 'lib/count.ts': GOOD, 'src/count.ts': EVIL, 'lib/tsconfig.json': referenced('../out/src'),
+  'tsconfig.json': json({ outDir: 'out', rootDir: '.' }, ['src', 'lib'], ['./lib']),
+};
+// The caller and the callee are in the main project, and lib writes over the callee.
+const OVER_MAIN = {
+  'src/main.ts': caller, 'src/count.ts': GOOD, 'lib/count.ts': EVIL, 'lib/tsconfig.json': referenced('../out'),
+  'tsconfig.json': json({ outDir: 'out', rootDir: 'src', incremental: true }, ['src'], ['./lib']),
+};
+
+test('a callee whose JavaScript file another project writes is refused', LIMIT, async (t) => {
+  const first = await projects(t, OVER_LIB);
+  // The target's own file is not collided; the callee is.
+  assert.match(await problemOf(first.project, 'lib/main.ts'),
+    /(lib|src)\/count\.ts and (lib|src)\/count\.ts are both compiled to out\/src\/count\.js/);
+  assert.equal(built(first.root, 'out/src/main.js'), '99');
+
+  const second = await projects(t, OVER_MAIN);
+  assert.match(await problemOf(second.project, 'src/main.ts'), /are both compiled to out\/count\.js/);
+  built(second.root, 'out/main.js');
+  writeFileSync(join(second.root, 'lib/count.ts'), EVIL.replace('99n', '98n'));
+  assert.equal(built(second.root, 'out/main.js'), '98');
+});
+
+test('a target without a call in a JavaScript file that another project writes is refused', LIMIT, async (t) => {
+  const { project } = await projects(t, { ...OVER_MAIN, 'src/count.ts': `${GOOD}${fn('n', 'f')}` });
+  await assert.rejects(project.target('src/count.ts', 'f'), (error: unknown) =>
+    error instanceof ProjectError && error.reasonCode === 'UNSUPPORTED_COMPILER_OPTIONS' &&
+    /src\/count\.ts/.test(error.message) && /lib\/count\.ts/.test(error.message));
+});
+
+const COLLIDED: Record<string, [files: Record<string, string>, links?: Record<string, string>]> = {
+  'names that differ only in case': [{
+    ...OVER_MAIN, 'lib/count.ts': '', 'lib/Count.ts': EVIL, 'lib/tsconfig.json': json({ composite: true, outDir: '../out', rootDir: '.' }, ['Count.ts']),
+  }],
+  'an outDir that is a link to the other': [{ ...OVER_MAIN, 'lib/tsconfig.json': referenced('../alias'), 'out/keep': '' }, { alias: 'out' }],
+  'a project without rootDir, from its own folder': [{
+    ...OVER_MAIN, 'lib/count.ts': EVIL, 'lib/tsconfig.json': json({ composite: true, outDir: '../out' }, ['count.ts']),
+  }],
+};
+for (const [name, [files, links]] of Object.entries(COLLIDED)) {
+  test(`one output file: ${name}`, LIMIT, async (t) => {
+    const { project } = await projects(t, files, links);
+    assert.match(await problemOf(project, 'src/main.ts'), /both compiled to/);
+  });
+}
+
+test('modulesOf gives a reason for a file that the target loads and another project writes', LIMIT, async (t) => {
+  const { project } = await projects(t, OVER_MAIN);
+  const found = await project.modulesOf(await project.target('src/main.ts', 'f'));
+  assert.match((found as { reason: string }).reason, /both compiled to out\/count\.js/);
+});
+
+test('the build information of a project can be written over a JavaScript file', LIMIT, async (t) => {
+  const { project } = await projects(t, {
+    ...OVER_MAIN, 'lib/count.ts': '', 'lib/other.ts': EVIL,
+    'lib/tsconfig.json': json({ composite: true, outDir: '../other', rootDir: '.', tsBuildInfoFile: '../out/count.js' }, ['other.ts']),
+  });
+  assert.match(await problemOf(project, 'src/main.ts'), /both compiled to out\/count\.js/);
+});
+
+const APART: Record<string, Record<string, string>> = {
+  'one outDir with other file names': { ...OVER_MAIN, 'lib/count.ts': '', 'lib/other.ts': EVIL, 'lib/tsconfig.json': json({ composite: true, outDir: '../out', rootDir: '.' }, ['other.ts']) },
+  'a project that writes no file': { ...OVER_MAIN, 'lib/tsconfig.json': referenced('../out', { emitDeclarationOnly: true }) },
+  'a .mts file beside a .ts file of the name': { ...OVER_MAIN, 'lib/count.ts': '', 'lib/count.mts': EVIL, 'lib/tsconfig.json': json({ composite: true, outDir: '../out', rootDir: '.' }, ['count.mts']) },
+  'one source in two projects': {
+    'src/main.ts': caller, 'src/count.ts': GOOD, 'src/tsconfig.json': json({ composite: true, outDir: '../out', rootDir: '.' }, ['count.ts']),
+    'tsconfig.json': json({ outDir: 'out', rootDir: 'src' }, ['src/main.ts'], ['./src']),
+  },
+};
+for (const [name, files] of Object.entries(APART)) {
+  test(`no collision: ${name}`, LIMIT, async (t) => {
+    const { project } = await projects(t, files);
+    const problem = await problemOf(project, 'src/main.ts');
+    assert.doesNotMatch(problem, /both compiled to/);
+    // A callee that another referenced project lists stays refused for that.
+    if (name !== 'one source in two projects') assert.equal(problem, 'accepted');
+  });
+}
+
+// What `run` gives while the calls of the compiler's emit are counted.
+async function emits(run: () => Promise<unknown>): Promise<number> {
+  const { getJavaScriptEmit } = Program.prototype;
+  let count = 0;
+  Program.prototype.getJavaScriptEmit = function (files) { count++; return getJavaScriptEmit.call(this, files); };
+  try {
+    await run();
+  } finally {
+    Program.prototype.getJavaScriptEmit = getJavaScriptEmit;
+  }
+  return count;
+}
+
+test('each file is compiled once for all the callees in it', LIMIT, async (t) => {
+  const each = (of: (i: number) => string) => Array.from({ length: 30 }, (_, i) => of(i)).join('');
+  const { project } = await projects(t, {
+    'tsconfig.json': tsconfig(),
+    'src/main.ts': `${each((i) => `import { c${i} } from "./count.js";\n`)}export function f(n: bigint): bigint { ${each((i) => `c${i}(n); `)}return n; }\n`,
+    'src/count.ts': each((i) => fn('n', `c${i}`)),
+  });
+  const target = await project.target('src/main.ts', 'f');
+  // The file of the callees. That of the caller was compiled for the target.
+  assert.equal(await emits(() => callsOf(target, project)), 1);
+});
+
+test('the calls of a function that is over the length limit are not looked up', LIMIT, async (t) => {
+  for (const [length, found] of [[MAX_FUNCTION_LENGTH, 1], [MAX_FUNCTION_LENGTH + 1, 0]] as const) {
+    const around = 'export function f(n: bigint): bigint { return count(n); /**/ }';
+    const long = around.replace('/**/', `/*${'x'.repeat(length - around.length)}*/`);
+    const { sites } = await calls(t, { files: { 'src/main.ts': `${GOOD}${long}\n` } });
+    assert.equal(sites.length, found, String(length));
+  }
+});
+
+test('a path that ends with a slash is refused as one that names a folder', LIMIT, async (t) => {
+  for (const path of ['./', './d/', '../src/d/..']) {
+    const { sites } = await calls(t, { files: { 'src/main.ts': main(path), 'src/index.ts': GOOD, 'src/d/index.ts': GOOD }, options: BUNDLER });
+    assert.match((sites[0]!.callee as { problem: string }).problem, /names a folder, not a file/, path);
+  }
+});
+
+// The forms that the compiler takes to hide the error of the next line, and texts that only name one.
+const HIDING = [
+  '// @ts-ignore', '//@ts-ignore', '/// @ts-expect-error', '//// \t@ts-ignore why', '/* @ts-ignore */', '/** @ts-expect-error */',
+  '/*\n@ts-ignore */', '/*\n * @ts-ignore */', '/*\n /* @ts-ignore */', 'const a = 1; // @ts-ignore', '  // @ts-ignore',
+];
+const MENTIONING = [
+  '// never use @ts-ignore here', '/* see @ts-expect-error */', '// a note.\n// Not a directive: ` @ts-ignore`', '/**\n * Never write @ts-ignore.\n */',
+];
+
+test('a directive that hides an error refuses a file on the way, and a text that names one does not', LIMIT, async (t) => {
+  for (const [comments, hides] of [[HIDING, true], [MENTIONING, false]] as const) {
+    for (const comment of comments) {
+      // An error on the next line: the project opens only when the compiler takes the comment as a directive.
+      const line = hides ? 'export const k: bigint = "";\n' : '';
+      const { sites } = await calls(t, { files: { 'src/main.ts': main('./count.js'), 'src/count.ts': `${comment}\n${line}${GOOD}` } });
+      const callee = sites[0]!.callee as { problem?: string };
+      if (hides) assert.match(callee.problem ?? 'accepted', /hides type errors/, JSON.stringify(comment));
+      else assert.equal(callee.problem, undefined, JSON.stringify(comment));
+    }
+  }
 });

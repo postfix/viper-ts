@@ -1,16 +1,19 @@
 // The calls of the targets and the order of a run (M4 design "Order of a run").
 import { SyntaxKind, type CallExpression, type Identifier, type Node } from 'typescript/ast';
 import type { OpenProject, ProjectTarget } from './project.ts';
+import { MAX_FUNCTION_LENGTH } from './subset.ts';
 
 /** The one declaration that a call runs: its file, as contracts.json writes it, and its name. */
 export interface CalleeName { file: string; symbol: string }
 export interface CallSite { node: CallExpression; callee: CalleeName | { problem: string } }
 
 /**
- * Every call of the target whose callee is a name, in source order, also the calls that no path reaches.
+ * Every call of the target whose callee is a name, in source order, also the calls that no path reaches. Of a
+ * function over the length limit none: checkFunction refuses it, and its calls must not take the run's time.
  * It uses `project.callee`, so it is not called inside `project.analyze`.
  */
 export async function callsOf(target: ProjectTarget, project: OpenProject): Promise<CallSite[]> {
+  if (target.span.endUtf16 - target.span.startUtf16 > MAX_FUNCTION_LENGTH) return [];
   const calls: CallExpression[] = [];
   // Without recursion, as expressions nest freely. A node stands before its children, and they keep their order.
   const todo: Node[] = [target.node];

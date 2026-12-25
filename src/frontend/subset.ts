@@ -74,7 +74,7 @@ export interface LoopCheck {
 // Design limit "Nesting of expressions and statements": operators, conditional expressions, blocks and `if`s.
 const MAX_DEPTH = 200;
 // Design limit "Length of a target function", checked before anything in it is read.
-const MAX_FUNCTION_LENGTH = 262_144;
+export const MAX_FUNCTION_LENGTH = 262_144;
 // M4 design "Limits of one target": the record variables whose permissions one loop can have to state.
 const MAX_LOOP_RECORDS = 256;
 // Design limit "Rejections listed for one target": a receipt could not hold hundreds of thousands.
