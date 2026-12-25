@@ -9,9 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import {
-  BundleError, filesBelow, pathsProblem, readBundle, writeBundle, type BundleContents, type Links, type SnapshotContents,
-} from "../../src/evidence/bundle.ts";
+import { BundleError, filesBelow, pathsProblem, readBundle, writeBundle, type BundleContents, type Links, type SnapshotContents, checkContent, checkSizes, contentBytes, valueCounter } from "../../src/evidence/bundle.ts";
 import { fileListDigest, sha256 } from "../../src/hash.ts";
 
 const root = mkdtempSync(join(tmpdir(), "viper-ts-bundle-"));
@@ -942,4 +940,45 @@ test("readBundle refuses an invented trace at a place that is not the loop", asy
   const { absent: _, ...bare } = target;
   input.receipt.targets[0] = bare;
   await assert.rejects(writeBundle(join(folder(), "run"), { ...input, receipt: explained(input.receipt) }), /span/);
+});
+
+// Evidence design "Limits". Sizes only: no file of these sizes is written.
+test("what version 3 adds has its own room, to the byte", () => {
+  assert.equal(contentBytes("targets/0/program.vpr", Buffer.from("a//@0\nb//@1\n")), 4);
+  for (const path of ["targets/0/map.json", "targets/0/resolved-contract.json", "invocations.json"]) {
+    assert.equal(contentBytes(path, Buffer.from("{}")), 0, path);
+  }
+  const fits = (files: [string, number][], receipt = 0) => checkSizes(files, "bundle", receipt);
+  const over = (files: [string, number][], receipt = 0) => assert.throws(() => fits(files, receipt), code("bundle"));
+  const full: [string, number][] = Array.from({ length: 8 }, (_, i) => [`targets/${i}/log.txt`, 64 * MiB]);
+  for (const [path, most] of [["targets/0/program.vpr", 192], ["targets/0/map.json", 192], ["contracts.json", 64]] as const) {
+    fits([[path, most * MiB]]);
+    over([[path, most * MiB + 1]]);
+  }
+  fits([], 200 * MiB);
+  over([], 200 * MiB + 1);
+  // 512 MiB of the files of version 2 and 15 MiB for the receipt, beside programs and new files.
+  fits([...full, ["targets/0/program.vpr", 100 * MiB], ["targets/0/map.json", 100 * MiB]], 15 * MiB);
+  over(full, 15 * MiB + 1);
+  const added: [string, number][] = [...full, ...Array.from({ length: 6 }, (_, i): [string, number] => [`targets/${i}/program.vpr`, 192 * MiB]),
+    ["targets/6/map.json", 113 * MiB]];
+  fits(added, 15 * MiB);
+  over([...added, ["invocations.json", 1]], 15 * MiB);
+  const large = new Uint8Array(64 * MiB);
+  const content = full.map(([path]): [string, Uint8Array] => [path, large]);
+  checkContent(content, "bundle", 15 * MiB);
+  assert.throws(() => checkContent(content, "bundle", 15 * MiB + 1), code("bundle"));
+});
+
+test("the values of receipt.json, of a map and of a bundle have their limits of version 3", { timeout: 600_000 }, () => {
+  const most = (path: string, marks: number) => {
+    valueCounter("bundle")(path, Buffer.from(empties(marks)));
+    assert.throws(() => valueCounter("bundle")(path, Buffer.from(empties(marks + 2))), /too many values/, path);
+  };
+  most("receipt.json", 8_500_000);
+  most("targets/0/map.json", 20_000_000);
+  const count = valueCounter("bundle");
+  const map = Buffer.from(empties(20_000_000));
+  for (let i = 0; i < 6; i++) count(`targets/${i}/map.json`, map);
+  assert.throws(() => count("contracts.json", Buffer.from("[1]")), /together/);
 });

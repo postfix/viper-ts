@@ -1,7 +1,8 @@
 // targets/<n>/resolved-contract.json (evidence design "Resolved contract", R-EVD-01).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { resolvedExpression } from "../../src/evidence/contract.ts";
+import { contractProblem, resolvedExpression, type ResolvedContract } from "../../src/evidence/contract.ts";
+import type { Claim } from "../../src/evidence/receipt.ts";
 import { lower } from "./fixtures/lowered.ts";
 
 const LIMIT = { timeout: 600_000 };
@@ -19,4 +20,29 @@ export function g(a: C): bigint { a.value = 1n; return 0n; }`, [
     "(=== n:number 3ff8000000000000:number)",
     "(=== a.value:bigint entry:a.value:bigint)",
   ]);
+});
+
+test("a resolved contract that says something else than the claim is refused, field by field", () => {
+  const span = { file: "contracts.json", startByte: 1, endByte: 2, startUtf16: 1, endUtf16: 2 };
+  const clause = (id: string) => ({ id, span, text: id, expression: "true:boolean" });
+  const claim = {
+    preconditions: [{ id: "requires[0]", text: "requires[0]" }], postconditions: [], features: ["return"], assumptions: [],
+    inputDomain: [{ name: "x", type: "bigint" }], effects: [{ id: "effects[0]", root: "a", field: "v", mode: "read" }],
+  } as unknown as Claim;
+  const target = { file: "src/abs.ts", symbol: "f" };
+  const resolved: ResolvedContract = {
+    schemaVersion: 1, target, contractSha256: "a", clauses: [clause("requires[0]")], loops: [], inputDomain: claim.inputDomain,
+    effects: [{ ...claim.effects[0]!, span }], features: ["return"], assumptions: [], callees: [],
+  };
+  const of = (change: object) => contractProblem({ ...resolved, ...change }, target, claim, "a", 10);
+  assert.equal(of({}), null);
+  for (const [name, change] of Object.entries({
+    target: { target: { ...target, symbol: "g" } }, contractSha256: { contractSha256: "b" }, clauses: { clauses: [] },
+    loops: { loops: [{ id: "invariants[0]", loop: span, clauses: [] }] }, inputDomain: { inputDomain: [] }, effects: { effects: [] },
+    features: { features: [] }, assumptions: { assumptions: [{ id: "x", text: "y" }] },
+    callees: { callees: [{ file: "a", symbol: "b", target: 0, contractSha256: "c" }] },
+  })) assert.equal(of(change), `the ${name} are not those of the claim`);
+  for (const wrong of [{ file: "src/abs.ts" }, { startByte: 3 }, { endByte: 11 }]) {
+    assert.equal(of({ clauses: [{ ...clause("requires[0]"), span: { ...span, ...wrong } }] }), "a span is not a part of contracts.json");
+  }
 });

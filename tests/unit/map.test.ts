@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { sha256 } from "../../src/hash.ts";
 import { loadSchema } from "../../src/json.ts";
 import { emitPrecondition, emitProgram } from "../../src/silver/emit.ts";
-import { MapBuilder, stripNodes } from "../../src/silver/map.ts";
+import { mapProblem, MapBuilder, stripNodes, type MapFile } from "../../src/silver/map.ts";
 import { EXAMPLES, SOURCE } from "./fixtures/examples.ts";
 import { lower } from "./fixtures/lowered.ts";
 
@@ -61,4 +61,70 @@ test("a line has the span and the reason of what caused it", LIMIT, async () => 
   assert.equal(of(/^ {2}ensures/).file, "contracts.json");
   assert.equal(of(/goto l_end/).reason, "return");
   assert.deepEqual([of(/:= v0_x/).reason, of(/:= v0_x/).origin], ["assignment", "source"]);
+  const { startByte, endByte } = fn!.ensures[0]!.span;
+  assert.deepEqual(of(/^ {2}ensures/).span, [startByte, endByte]);
+  assert.deepEqual(map.file().members.map(({ name, node }) => [name, node.split(":")[0]]), program.headers.map(({ name }) => [name, "program.vpr"]));
+});
+
+test("a line with text and without an origin is refused", () => {
+  const map = new MapBuilder((file) => sha256(file));
+  assert.throws(() => map.add("program.vpr", { text: "var x: Int", lines: [], headers: [] }, []), /a line of program\.vpr has no origin/);
+});
+
+// Each rule of mapProblem with a map that breaks that rule alone.
+test("a map that does not say what the other files say is refused, each rule by its own message", LIMIT, async () => {
+  const [fn] = await lower(SOURCE, EXAMPLES.filter(({ symbol }) => symbol === "shadow"));
+  const program = emitProgram(fn!);
+  const precondition = emitPrecondition(fn!);
+  const bytes = (file: string) => Buffer.alloc(10_000_000, file);
+  const builder = new MapBuilder((file) => sha256(bytes(file)));
+  const text = builder.add("program.vpr", program, program.obligations);
+  const other = builder.add("precondition.vpr", precondition, []);
+  const obligations = program.obligations.map((one) => ({
+    id: one.id, ...(one.clauseId !== undefined && { clauseId: one.clauseId }), silverSpan: one.silverSpan,
+    nodeId: builder.nodeOf("program.vpr", one.silverSpan.startLine)!,
+    sourceSha256: sha256(bytes(one.clauseId !== undefined ? "contracts.json" : one.sourceSpan.file)),
+  }));
+  const given = {
+    map: builder.file(), programs: new Map([["program.vpr", Buffer.from(text)], ["precondition.vpr", Buffer.from(other)]] as const),
+    obligations, sourceOf: bytes,
+  };
+  assert.equal(mapProblem(given), null);
+  const refused = (message: RegExp, edit: (value: { map: MapFile; obligations: typeof obligations }) => void) => {
+    const value = structuredClone({ map: given.map, obligations });
+    edit(value);
+    assert.match(mapProblem({ ...given, ...value }) ?? "accepted", message, String(edit));
+  };
+  const nodes = (map: MapFile) => map.programs["program.vpr"]!;
+  const post = obligations.find(({ id }) => id === "postcondition:0")!;
+  const at = parseInt(post.nodeId.split(":")[1]!, 36);
+  const free = nodes(given.map).findIndex((node, k) => k > 0 && node.split(" ").length === 2);
+  const part = (map: MapFile, k: number, i: number, value: number) => {
+    const parts = nodes(map)[k]!.split(" ");
+    parts[i] = String(value);
+    nodes(map)[k] = parts.join(" ");
+  };
+  refused(/names no source/, ({ map }) => map.origins.push("99 0 0 0 0 generated block"));
+  refused(/past its file/, ({ map }) => map.origins.push("0 5 3 5 3 generated block"));
+  refused(/nodes of program\.vpr are not/, ({ map }) => part(map, free, 0, 9999));
+  refused(/names no origin/, ({ map }) => part(map, free, 1, 9999));
+  // The ID and the line agree there, but an obligation is one of program.vpr.
+  refused(/on another line/, (value) => {
+    nodes(value.map)[at] = nodes(value.map)[at]!.replace(" postcondition:0", "");
+    const parts = value.map.programs["precondition.vpr"]![0]!.split(" ");
+    value.map.programs["precondition.vpr"]![0] += " postcondition:0";
+    const listed = value.obligations.find(({ id }) => id === post.id)!;
+    Object.assign(listed, { nodeId: "precondition.vpr:0", silverSpan: { ...listed.silverSpan, startLine: Number(parts[0]) } });
+  });
+  refused(/on another line/, (value) => void (value.obligations.find(({ id }) => id === post.id)!.nodeId = "program.vpr:0"));
+  const line = Number(nodes(given.map)[at]!.split(" ")[0]);
+  const moved = (startLine: number) => (value: { obligations: typeof obligations }) =>
+    void (value.obligations.find(({ id }) => id === post.id)!.silverSpan.startLine = startLine);
+  refused(/on another line/, moved(line + 1));
+  refused(/on another line/, moved(Number(nodes(given.map)[at - 1]!.split(" ")[0])));
+  refused(/no node of the map has/, ({ map }) => (nodes(map)[at] = nodes(map)[at]!.replace(" postcondition:0", "")));
+  refused(/another clause or file/, (value) => void (value.obligations.find(({ id }) => id === post.id)!.sourceSha256 = "0".repeat(64)));
+  // The number in the program itself.
+  const renumbered = new Map(given.programs).set("program.vpr", Buffer.from(text.replace("//@1\n", "//@z\n")));
+  assert.match(mapProblem({ ...given, programs: renumbered }) ?? "accepted", /nodes of program\.vpr are not/);
 });

@@ -1788,3 +1788,12 @@ test("the redacted report of a bundle holds nothing of the project, and is not r
   assert.deepEqual((await reproduce({ bundle: other, lockPath, host, workDir, configPath: configPath! })).output,
     { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }] });
 });
+
+test("a resolved contract that the repeated run does not have is a difference", async () => {
+  const forge = (bundle: Bundle) => {
+    const resolved = JSON.parse(bundle.files.get("targets/0/resolved-contract.json")!.toString());
+    resolved.clauses[0].expression += " x";
+    bundle.files.set("targets/0/resolved-contract.json", json(resolved));
+  };
+  assert.deepEqual(await found(forge), [item(0, "program")]);
+});

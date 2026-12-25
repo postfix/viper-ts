@@ -1766,3 +1766,38 @@ test("an added export names the target", () => {
   refused(added("other"), "another name", /addedExport/);
   refused(added(true), "not a name", /addedExport/);
 });
+
+// R-VIP-02: each rule of the new obligations alone refuses its receipt.
+test("the new obligations agree with the admission, their origin, the callees and the version", () => {
+  const admission = (r: any) => r.targets[0].obligations.find((o: any) => o.kind === "precondition_admission");
+  const edited = (make: () => Receipt, edit: (receipt: any) => void) => {
+    const receipt: any = structuredClone(make());
+    edit(receipt);
+    for (const [i, target] of receipt.targets.entries()) {
+      const listed = receipt.artifacts.find((of: any) => of.relativePath === `targets/${i}/obligations.json`);
+      if (listed) listed.sha256 = sha(obligationsFile(target.obligations, receipt.schemaVersion));
+    }
+    return receipt;
+  };
+  const failed = () => ended(violation());
+  accepted(failed());
+  refused(edited(failed, (r) => Object.assign(admission(r), { state: "UNKNOWN", diagnostic: "d" })), "open", /agrees with nonVacuity/);
+  refused(edited(failed, (r) => (admission(r).origin = admission(r).origin === "source" ? "contract" : "source")), "origin", /another origin/);
+  refused(edited(proved, (r) => (r.schemaVersion = 2)), "version 2", /version 2|nodeId|permissionPolicy|confinement/);
+  refused(edited(proved, (r) => {
+    r.schemaVersion = 2;
+    delete r.targets[0].claim.permissionPolicy;
+    delete r.confinement;
+    r.absent.confinement = "no confinement report is made yet, and no confinement is claimed";
+    for (const o of r.targets[0].obligations) {
+      delete o.nodeId;
+      o.absent.nodeId = "the Viper program carries no node IDs yet";
+    }
+  }), "a new kind", /a kind of obligation that version 2 does not have/);
+  const calling = () => changedClosed(() => {}) as Receipt;
+  accepted(edited(calling, () => {}));
+  refused(edited(calling, (r) => {
+    const list = r.targets[1].obligations;
+    list.splice(list.findIndex((o: any) => o.kind === "closure_callee"), 1);
+  }), "a callee without its obligation", /closure_callee/);
+});

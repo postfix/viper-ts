@@ -111,7 +111,7 @@ export const contentBytes = (path: string, bytes: Uint8Array) =>
   (isAdded(path) ? 0 : bytes.length - (PROGRAM.test(path) ? commentBytes(bytes) : 0));
 
 // The writer and the reader apply the same limits, so that no bundle is written that cannot be read.
-function checkSizes(files: [string, number][], reasonCode: BundleError["reasonCode"], receipt = 0): void {
+export function checkSizes(files: [string, number][], reasonCode: BundleError["reasonCode"], receipt = 0): void {
   if (files.some(([path, size]) => size > maxBytesOf(path)) || receipt > MAX_RECEIPT_BYTES) {
     throw new BundleError(reasonCode, "a file is over the size limit");
   }
@@ -125,7 +125,7 @@ function checkSizes(files: [string, number][], reasonCode: BundleError["reasonCo
   }
 }
 
-function checkContent(files: [string, Uint8Array][], reasonCode: BundleError["reasonCode"], receipt: number): void {
+export function checkContent(files: [string, Uint8Array][], reasonCode: BundleError["reasonCode"], receipt: number): void {
   let total = receipt;
   for (const [path, bytes] of files) {
     const size = contentBytes(path, bytes);
@@ -138,7 +138,7 @@ function checkContent(files: [string, Uint8Array][], reasonCode: BundleError["re
 }
 
 // Counts the values of the JSON files of one bundle, each before it is parsed. The saved source is not parsed.
-function valueCounter(reasonCode: BundleError["reasonCode"]) {
+export function valueCounter(reasonCode: BundleError["reasonCode"]) {
   let total = 0;
   let named = 0;
   return (path: string, bytes: Uint8Array) => {

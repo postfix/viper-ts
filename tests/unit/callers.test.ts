@@ -313,3 +313,18 @@ test("a repeat in which another callee runs out is undecided, and no mismatch", 
     differences: [{ target: 0, item: "resource_limit" }, { target: 1, item: "resource_limit" }, { target: 2, item: "resource_limit" }],
   });
 });
+
+// R-VIP-02 and R-EVD-01: a callee has its closure obligation, and the resolved contract names it and each loop.
+test("a caller has one obligation for its callee, and its resolved contract has the callee and the loop", LIMIT, async () => {
+  const run = setup({ f: `g(x); ${LOOP} return x;`, g: "return x;" }, {}, [], { f: entry(LOOP, ["x <= 0n || x > 0n"]) });
+  const { targets, bundle } = await run();
+  const [f] = targets;
+  assert.deepEqual(reasons(targets), ["PROVED", "PROVED"]);
+  assert.deepEqual(f!.obligations.filter(({ kind }) => kind === "closure_callee").map(({ id, state }) => [id, state]),
+    [["closure_callee:0", "PROVED"]]);
+  const resolved = JSON.parse(bundle.files.get("targets/0/resolved-contract.json")!.toString());
+  assert.deepEqual(resolved.callees, f!.claim!.callees);
+  assert.equal(resolved.callees[0].symbol, "g");
+  assert.deepEqual(resolved.loops.map((one: { clauses: { expression: string }[] }) => one.clauses.map((clause) => clause.expression)),
+    [["(|| (<= x:bigint 0:bigint) (> x:bigint 0:bigint))"]]);
+});
