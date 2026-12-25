@@ -4,7 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { ChildProcess } from "node:child_process";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { API, DiagnosticCategory, ModuleKind, ScriptTarget, SymbolFlags, type Checker, type CompilerOptions, type Project } from "typescript/async";
+import { API, DiagnosticCategory, JsxEmit, ModuleKind, ScriptTarget, SymbolFlags, type Checker, type CompilerOptions, type Project } from "typescript/async";
 import {
   SyntaxKind, type ArrayLiteralExpression, type ExportDeclaration, type ExpressionStatement, type FunctionDeclaration,
   type Identifier, type ImportDeclaration, type MetaProperty, type NamedExports, type NamedImports, type NamespaceExport, type Node,
@@ -244,12 +244,37 @@ async function formatProblem(
 
 const installed = (path: string) => path.split(sep).includes("node_modules");
 
+// The path of the JavaScript that a project writes for a source file, or nothing for a file that has none.
+// `config` is the project's configuration file: without "rootDir" its folder is the root of the sources.
+function outputOf({ outDir, rootDir, jsx }: CompilerOptions, config: string, source: string): string | undefined {
+  const found = /\.(?:([mc]?)[jt]s|([jt]sx)|(json))$/.exec(source);
+  if (!found || /\.d(\.[^./]+)?\.[mc]?ts$/.test(source)) return undefined;
+  const [, kind, tsx, json] = found;
+  const extension = json ? ".json" : tsx ? (jsx === JsxEmit.Preserve ? ".jsx" : ".js") : `.${kind}js`;
+  const moved = outDir === undefined ? source : join(outDir, relative(rootDir ?? dirname(config), source));
+  return moved.slice(0, moved.lastIndexOf(".")) + extension;
+}
+
+// Two names that a file system without case, or one that reads both forms of an accent as one, takes for one.
+const folded = (path: string) => path.normalize("NFC").toUpperCase().toLowerCase();
+
+// A comment that hides errors: the directive stands behind the start of a comment or of a line, with only
+// slashes, stars and blanks before it. The compiler takes no other place for one.
+const DIRECTIVE = /(?:^|\/\/|\/\*)[\s/*]*@ts-(ignore|expect-error|nocheck)/im;
+
 // M4 design "Which function a name means": how many imports and re-exports lead from a name to its function.
 const MAX_STEPS = 100;
 // M4 design "Replay across files".
 const MAX_REPLAY_FILES = 100;
 // The limit of replay.ts on the file of a target holds for every file that replay loads.
 const MAX_REPLAY_FILE_LENGTH = 1024 * 1024;
+
+interface Emitted {
+  javascript: string | undefined;
+  // The path that the compiler names for the JavaScript.
+  output: string | undefined;
+  runsAsScript: boolean;
+}
 
 // One import or re-export that a name goes through.
 interface Hop {
@@ -261,53 +286,55 @@ interface Hop {
 // What stands behind a name in one file.
 type Behind = { declaration: FunctionDeclaration } | { hop: Hop } | { problem: string };
 
-const functionsNamed = (file: SourceFile, name: string) => file.statements.filter((statement): statement is FunctionDeclaration =>
-  statement.kind === SyntaxKind.FunctionDeclaration && (statement as FunctionDeclaration).name?.text === name);
-
-// The named imports that bring in `name`.
-function importsNamed(file: SourceFile, name: string): Hop[] {
-  return file.statements.flatMap((node) => {
-    if (node.kind !== SyntaxKind.ImportDeclaration) return [];
-    const statement = node as ImportDeclaration;
-    const bindings = statement.importClause?.namedBindings;
-    if (bindings?.kind !== SyntaxKind.NamedImports) return [];
-    return (bindings as NamedImports).elements.filter((element) => element.name.text === name).map((element) => ({
-      statement, imported: (element.propertyName ?? element.name).text,
-      typeOnly: element.isTypeOnly || statement.importClause!.phaseModifier !== undefined,
-    }));
-  });
+// The entry of a map that holds lists, made on first use.
+function listed<T>(map: Map<string, T[]>, key: string): T[] {
+  let found = map.get(key);
+  if (!found) map.set(key, found = []);
+  return found;
 }
 
-// The name as the file itself binds it: one function declaration or one named import.
-function boundIn(file: SourceFile, name: string): Behind {
-  const functions = functionsNamed(file, name);
-  const imports = importsNamed(file, name);
-  if (functions.length + imports.length !== 1) {
-    const byDefault = file.statements.some((node) => node.kind === SyntaxKind.ImportDeclaration &&
-      (node as ImportDeclaration).importClause?.name?.text === name);
-    return { problem: functions.length > 1 ? "it has several declarations"
-      : byDefault ? "it comes through a default import" : "it is not one function declaration or one named import" };
-  }
-  return functions.length === 1 ? { declaration: functions[0]! } : { hop: imports[0]! };
+// What a file binds and exports, by name. Read once for each file: a run asks for many names of one file.
+interface Index {
+  functions: Map<string, FunctionDeclaration[]>;
+  // The named imports that bring a name in.
+  imports: Map<string, Hop[]>;
+  defaults: Set<string>;
+  exports: Map<string, (() => Behind)[]>;
+  star: boolean;
 }
 
-// The one export of `name` in the file of a re-export or of the function.
-function exportedBy(file: SourceFile, name: string): Behind {
-  const found: (() => Behind)[] = [];
-  let star = false;
+const indexes = new WeakMap<SourceFile, Index>();
+
+function indexOf(file: SourceFile): Index {
+  let index = indexes.get(file);
+  if (index) return index;
+  const found: Index = { functions: new Map(), imports: new Map(), defaults: new Set(), exports: new Map(), star: false };
   for (const node of file.statements) {
+    if (node.kind === SyntaxKind.ImportDeclaration) {
+      const statement = node as ImportDeclaration;
+      const { importClause } = statement;
+      if (importClause?.name) found.defaults.add(importClause.name.text);
+      const bindings = importClause?.namedBindings;
+      if (bindings?.kind !== SyntaxKind.NamedImports) continue;
+      for (const element of (bindings as NamedImports).elements) {
+        listed(found.imports, element.name.text).push({
+          statement, imported: (element.propertyName ?? element.name).text,
+          typeOnly: element.isTypeOnly || importClause!.phaseModifier !== undefined,
+        });
+      }
+      continue;
+    }
     if (node.kind === SyntaxKind.ExportDeclaration) {
       const statement = node as ExportDeclaration;
       const { exportClause } = statement;
-      if (!exportClause) star = true;
+      if (!exportClause) found.star = true;
       else if (exportClause.kind === SyntaxKind.NamespaceExport) {
-        if ((exportClause as NamespaceExport).name.text === name) found.push(() => ({ problem: "it is exported as a namespace" }));
+        listed(found.exports, (exportClause as NamespaceExport).name.text).push(() => ({ problem: "it is exported as a namespace" }));
       } else {
         for (const element of (exportClause as NamedExports).elements) {
-          if (element.name.text !== name) continue;
           const own = (element.propertyName ?? element.name).text;
           const typeOnly = element.isTypeOnly || statement.isTypeOnly;
-          found.push(() => {
+          listed(found.exports, element.name.text).push(() => {
             if (statement.moduleSpecifier) return { hop: { statement, imported: own, typeOnly } };
             return typeOnly ? { problem: "only its type is exported" } : boundIn(file, own);
           });
@@ -315,20 +342,46 @@ function exportedBy(file: SourceFile, name: string): Behind {
       }
       continue;
     }
+    const { name } = node as { name?: Node & { text?: string } };
+    if (node.kind === SyntaxKind.FunctionDeclaration && name?.text !== undefined) {
+      listed(found.functions, name.text).push(node as FunctionDeclaration);
+    }
     const flags = (node as FunctionDeclaration).modifiers?.map((modifier) => modifier.kind) ?? [];
     if (!flags.includes(SyntaxKind.ExportKeyword) || flags.includes(SyntaxKind.DefaultKeyword)) continue;
     // A type and a value can have one name.
     if (node.kind === SyntaxKind.InterfaceDeclaration || node.kind === SyntaxKind.TypeAliasDeclaration) continue;
     const declared = node.kind === SyntaxKind.VariableStatement
-      ? (node as VariableStatement).declarationList.declarations.some((one) => (one.name as Identifier).text === name)
-      : (node as { name?: Node & { text?: string } }).name?.text === name;
-    if (!declared) continue;
-    found.push(() => node.kind === SyntaxKind.FunctionDeclaration ? { declaration: node as FunctionDeclaration }
-      : { problem: "it is not a function declaration" });
+      ? (node as VariableStatement).declarationList.declarations.map((one) => (one.name as Identifier).text)
+      : [name?.text];
+    for (const one of new Set(declared)) {
+      if (one === undefined) continue;
+      listed(found.exports, one).push(() => node.kind === SyntaxKind.FunctionDeclaration
+        ? { declaration: node as FunctionDeclaration } : { problem: "it is not a function declaration" });
+    }
   }
+  indexes.set(file, index = found);
+  return index;
+}
+
+// The name as the file itself binds it: one function declaration or one named import.
+function boundIn(file: SourceFile, name: string): Behind {
+  const index = indexOf(file);
+  const functions = index.functions.get(name) ?? [];
+  const imports = index.imports.get(name) ?? [];
+  if (functions.length + imports.length !== 1) {
+    return { problem: functions.length > 1 ? "it has several declarations"
+      : index.defaults.has(name) ? "it comes through a default import" : "it is not one function declaration or one named import" };
+  }
+  return functions.length === 1 ? { declaration: functions[0]! } : { hop: imports[0]! };
+}
+
+// The one export of `name` in the file of a re-export or of the function.
+function exportedBy(file: SourceFile, name: string): Behind {
+  const index = indexOf(file);
+  const found = index.exports.get(name) ?? [];
   if (found.length === 1) return found[0]!();
   return { problem: found.length > 1 ? "a file exports it more than once"
-    : star ? "it comes through export *" : "a file on the way does not export it by this name" };
+    : index.star ? "it comes through export *" : "a file on the way does not export it by this name" };
 }
 
 const specifierOf = (statement: ImportDeclaration | ExportDeclaration) => (statement.moduleSpecifier as StringLiteral).text;
@@ -733,7 +786,13 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     runExternalCode: false,
   });
   const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS, true, options.memoryLimitBytes);
+  // Once for each file of a project: a run asks again for each function that a caller calls in it.
+  const emits = new Map<Project["program"], Map<string, Promise<Emitted>>>();
+  const verdicts = new Map<string, Promise<string | undefined>>();
   const close = async () => {
+    // The compiled texts are kept only as long as the run.
+    emits.clear();
+    verdicts.clear();
     await compiler.close();
     options.source?.missed(snapshot.missingReads());
   };
@@ -835,17 +894,84 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   // What the compiler writes for a file, and whether Node runs that as a script. Node loads a .mts file as a
   // module, and a .js file when it imports or exports or its package says so. The compiler also takes a file as
   // a module that imports or exports only types, and then writes neither.
-  async function emitted(
-    program: Project["program"], name: string, source: SourceFile,
-  ): Promise<{ javascript: string | undefined; runsAsScript: boolean }> {
+  function emitted(program: Project["program"], name: string, source: SourceFile): Promise<Emitted> {
+    let files = emits.get(program);
+    if (!files) emits.set(program, files = new Map());
+    let found = files.get(name);
+    if (!found) files.set(name, found = emit(program, name, source));
+    return found;
+  }
+
+  async function emit(program: Project["program"], name: string, source: SourceFile): Promise<Emitted> {
     const { outputFiles } = await program.getJavaScriptEmit([name]);
     snapshot.check();
-    const javascript = [...outputFiles].find(([output]) => /\.m?js$/.test(output))?.[1].text;
+    const [output, file] = [...outputFiles].find(([output]) => /\.m?js$/.test(output)) ?? [];
+    const javascript = file?.text;
     const runsAsScript = !name.endsWith(".mts") && !(javascript === undefined
       ? source.externalModuleIndicator !== undefined
       : await hasModuleSyntax(name, javascript)) && packageType(name) !== "module";
     snapshot.check();
-    return { javascript, runsAsScript };
+    return { javascript, output, runsAsScript };
+  }
+
+  // Where a path lands: through the real folders, also for a file that is not there yet.
+  const landings = new Map<string, string>();
+  function landed(path: string): string {
+    let found = landings.get(path);
+    if (found === undefined) {
+      const real = snapshot.own(() => files.realpath(path));
+      const parent = dirname(path);
+      landings.set(path, found = real !== path || parent === path ? real : join(landed(parent), basename(path)));
+    }
+    return found;
+  }
+
+  // What the opened projects write, read once: by output path the sources that are compiled to it, and by
+  // source its output paths. A source is known by its real path, so that one file in two projects is one source.
+  let outputs: Promise<{ to: Map<string, Map<string, string>>; of: Map<string, Set<string>> }> | undefined;
+  async function writtenByProjects() {
+    const to = new Map<string, Map<string, string>>();
+    const of = new Map<string, Set<string>>();
+    const add = (output: string, name: string) => {
+      const real = snapshot.own(() => realOf(name));
+      const key = folded(landed(output));
+      to.set(key, (to.get(key) ?? new Map()).set(real, name));
+      of.set(real, (of.get(real) ?? new Set()).add(key));
+    };
+    for (const project of projects) {
+      const options = project.program.getCompilerOptions();
+      if (options.noEmit || options.emitDeclarationOnly) continue;
+      const config = project.configFileName!;
+      for (const name of await project.program.getSourceFileNames()) {
+        const output = installed(name) ? undefined : outputOf(options, config, name);
+        if (output !== undefined) add(output, name);
+      }
+      if (options.tsBuildInfoFile !== undefined) add(options.tsBuildInfoFile, config);
+    }
+    snapshot.check();
+    return { to, of };
+  }
+
+  // Why the JavaScript of a file, compiled by `own`, is not certain to be what Node runs, or nothing.
+  async function collision(own: Project, name: string, actual: string | undefined): Promise<string | undefined> {
+    const written = (path: string) => relative(snapshot.root, path);
+    const computed = outputOf(own.program.getCompilerOptions(), own.configFileName!, name);
+    if (actual !== undefined && computed !== actual) {
+      return `the compiler names the JavaScript of ${written(name)} ${written(actual)}, and Viper-TS cannot follow that`;
+    }
+    const { to, of } = await (outputs ??= writtenByProjects());
+    const real = snapshot.own(() => realOf(name));
+    const keys = new Set(of.get(real));
+    if (computed !== undefined) keys.add(folded(landed(computed)));
+    for (const key of keys) {
+      const other = [...(to.get(key) ?? [])].find(([source]) => source !== real)?.[1];
+      if (other === undefined) continue;
+      const output = [computed, ...projects.map((project) =>
+        outputOf(project.program.getCompilerOptions(), project.configFileName!, other))]
+        .find((path) => path !== undefined && folded(landed(path)) === key);
+      return `${written(name)} and ${written(other)} are both compiled to ${written(output ?? computed ?? name)}, ` +
+        "so Node can run either";
+    }
   }
 
   // A type file has no JavaScript of its own, so its name and its package say what stands behind it.
@@ -859,10 +985,15 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     return commonJs;
   }
 
-  // A file that cannot be read is left to the compiler, which then does not have it either.
+  // A file that cannot be read is left to the compiler, which then does not have it either. The snapshot
+  // gives one text for a path, so each text is searched once.
+  const readables = new Map<string, boolean>();
   function readable(path: string): boolean {
     const text = files.readFile(path);
-    return text === undefined || !crashesCompiler(text);
+    if (text === undefined) return true;
+    let found = readables.get(path);
+    if (found === undefined) readables.set(path, found = !crashesCompiler(text));
+    return found;
   }
 
   async function find(file: string, symbol: string): Promise<ProjectTarget> {
@@ -945,7 +1076,9 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     if (format) throw refuse(format.reasonCode, format.why);
     const { target } = own.program.getCompilerOptions();
     const printsSeparatedLiterals = (target ?? 0) < ScriptTarget.ES2021;
-    const { javascript, runsAsScript } = await emitted(own.program, name, source);
+    const { javascript, output, runsAsScript } = await emitted(own.program, name, source);
+    const clash = await collision(own, name, output);
+    if (clash) throw refuse("UNSUPPORTED_COMPILER_OPTIONS", clash);
     const opened: ProjectTarget = {
       symbol, relativePath: file, node, checker: own.checker, sourceSha256, span, position, readable, printsSeparatedLiterals,
       runsAsScript,
@@ -968,6 +1101,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     const path = specifierOf(statement);
     const quoted = JSON.stringify(path);
     if (!/^\.\.?\//.test(path)) return { problem: `${quoted} does not start with ./ or ../` };
+    if (/\/(\.\.?)?$/.test(path)) return { problem: `the path ${quoted} names a folder, not a file: name the file in it` };
     const plain = resolve(dirname(from.fileName), path);
     let url: string | undefined;
     try {
@@ -1012,8 +1146,16 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     return "problem" in behind ? behind : { declaration: behind.declaration, way };
   }
 
-  // Rule 7 for one file, without the rules on its path, which follow() applies.
-  async function fileProblem(own: Project, { file, plain }: Passed, caller: boolean): Promise<string | undefined> {
+  // Rule 7 for one file, without the rules on its path, which follow() applies. Once for each file: many
+  // calls have the same files on their way.
+  function fileProblem(own: Project, passed: Passed, caller: boolean): Promise<string | undefined> {
+    const key = JSON.stringify([projects.indexOf(own), passed.file.fileName, passed.plain, caller]);
+    let found = verdicts.get(key);
+    if (!found) verdicts.set(key, found = judgeFile(own, passed, caller));
+    return found;
+  }
+
+  async function judgeFile(own: Project, { file, plain }: Passed, caller: boolean): Promise<string | undefined> {
     const name = file.fileName;
     const written = relative(snapshot.root, name);
     const real = snapshot.own(() => files.realpath(name));
@@ -1025,8 +1167,10 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       (project.parsedCommandLine.fileNames as readonly string[]).some((entry) => realOf(entry) === real))) {
       return `${written} is listed by another referenced project`;
     }
-    const directive = /@ts-(ignore|expect-error|nocheck)/i.exec(file.text);
-    if (directive) return `${written} hides type errors with ${directive[0]}`;
+    const directive = DIRECTIVE.exec(file.text);
+    if (directive) return `${written} hides type errors with @ts-${directive[1]}`;
+    const clash = await collision(own, name, (await emitted(own.program, name, file)).output);
+    if (clash) return clash;
     if (caller) return;
     // Node can take another file for the path, or for the compiled file. Such a file has to be what the
     // compiler writes for this one.
@@ -1130,8 +1274,10 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       if (file.text.length > MAX_REPLAY_FILE_LENGTH) return not("is longer than 1,048,576 UTF-16 units");
       if (!file.statements.every(replayable)) return not("has more than functions, types, named imports and named re-exports");
       if (file.statements.some(usesImport)) return not("uses import() or import.meta");
-      const { javascript } = await emitted(own.program, file.fileName, file);
+      const { javascript, output } = await emitted(own.program, file.fileName, file);
       if (javascript === undefined) return not("has no JavaScript from the compiler");
+      const clash = await collision(own, file.fileName, output);
+      if (clash) return { reason: clash };
       const loaded = await loadedBy(file.fileName, javascript);
       if (!loaded) return not("is compiled to JavaScript that cannot be read");
       const from = names.get(file.fileName)!;
