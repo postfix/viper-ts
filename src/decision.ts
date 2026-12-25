@@ -361,7 +361,8 @@ export function decide(facts: Facts): Decision {
   }
   const refused = obligations.filter((obligation) => obligation.state === "REJECTED");
   if (refused.length > 0) {
-    if (refused.every(({ kind }) => kind === "contract_division")) return end("CONTRACT_NOT_WELL_DEFINED");
+    const ofClause = ({ kind, clauseId }: Obligation) => kind === "contract_division" || (kind === "narrowing" && clauseId !== undefined);
+    if (refused.every(ofClause)) return end("CONTRACT_NOT_WELL_DEFINED");
     return { ...end("OBLIGATION_REJECTED"), diagnostics: trace ? weakInvariant(trace, refused) : [] };
   }
   const limits: Partial<Record<Outcome, ReasonCode>> = { timeout: "TIMEOUT", out_of_memory: "OUT_OF_MEMORY" };
@@ -382,7 +383,7 @@ export function decide(facts: Facts): Decision {
   // The entries of the contract and the callees are all named, so this runs also for a target without either.
   const closure = closureProblem(facts, obligations);
   if (closure !== undefined) return disagree(closure);
-  const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division");
+  const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division" || kind === "narrowing");
   if (!isDeepStrictEqual(sorted(divided), sorted(facts.divisions))) {
     return disagree("The obligations are not one for each division and remainder of the body and the clauses");
   }

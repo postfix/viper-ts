@@ -43,7 +43,8 @@ const semantics = readFileSync(new URL('../../semantics/bigint.vpr', import.meta
 const PRELUDE = readFileSync(new URL('../../semantics/number.vpr', import.meta.url), 'utf8');
 // Those of string, in the same way.
 const STRING_PRELUDE = readFileSync(new URL('../../semantics/string.vpr', import.meta.url), 'utf8');
-const HELPERS = new Map([...semantics.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
+const NARROWING = readFileSync(new URL('../../semantics/tagged.vpr', import.meta.url), 'utf8');
+const HELPERS = new Map([...`${semantics}${NARROWING}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
 
 // The prefixes v, c, m_, r_ and l_ keep every name away from Viper's reserved words.
 const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
@@ -101,7 +102,7 @@ export function stringLiteral(value: string): string {
 type Field = Extract<Expression, { kind: 'field' }>;
 // Every expression with a rule. An object literal and a call are no operands: they are written by their own
 // statements.
-type Operation = Exclude<Expression, { kind: 'variable' | 'allocate' | 'call' | 'wrap' }>;
+type Operation = Exclude<Expression, { kind: 'variable' | 'allocate' | 'call' | 'wrap' | 'narrow' }>;
 
 type Equality = Extract<Expression, { kind: 'binary' }>;
 // `===` or `!==` on tagged values, which no rule writes: it compares the tags, and the payloads of two values.
@@ -189,7 +190,8 @@ function withArguments(e: Expression, args: Expression[]): Expression {
     case 'literal': return e;
     case 'variable': return argument(e.variable);
     case 'unary':
-    case 'wrap': return { ...e, operand: put(e.operand) };
+    case 'wrap':
+    case 'narrow': return { ...e, operand: put(e.operand) };
     case 'binary': return { ...e, left: put(e.left), right: put(e.right) };
     case 'conditional':
       return { ...e, condition: put(e.condition), whenTrue: put(e.whenTrue), whenFalse: put(e.whenFalse) };
@@ -349,6 +351,20 @@ class Writer {
     } else throw new TypeError(`${e.kind} is no tagged value`);
   }
 
+  // A tagged value used as its base type, with an obligation as a division has one.
+  private narrow(e: Extract<Expression, { kind: 'narrow' }>, clauseId?: string): number {
+    const helper = `js_narrow_${{ Int: 'int', Bool: 'bool', JSNumber: 'number', JSString: 'string' }[this.type(e.type) as 'Int']}`;
+    this.helpers.add(helper);
+    const start = this.text.length;
+    this.write(`${helper}(`);
+    this.part(e.operand, true, e.type, clauseId);
+    this.write(', ');
+    this.part(e.operand, false, e.type, clauseId);
+    this.write(')');
+    this.mark({ kind: 'narrowing', ...(clauseId !== undefined && { clauseId }), sourceSpan: e.span }, start, e);
+    return start;
+  }
+
   // Equal tags, and of two values also equal payloads. Written as `? :`: Silicon reports a part of a
   // conjunction, which is no obligation. A clause has no bigint division in it, see subset.ts.
   private equality({ operator, left, right }: Equality, clauseId?: string): number {
@@ -410,6 +426,7 @@ class Writer {
     if (e.kind === 'allocate') throw new TypeError('an object literal is not the whole value of a variable');
     if (e.kind === 'call') throw new TypeError('a call is not the whole value of a temporary');
     if (e.kind === 'wrap') throw new TypeError('a tagged value stands only in an equality or a statement');
+    if (e.kind === 'narrow') return this.narrow(e, clauseId);
     if (isTaggedEquality(e)) return this.equality(e as Equality, clauseId);
     if (e.kind === 'field') {
       // In the body a field is read only by its own assignment, behind its check.
@@ -626,7 +643,7 @@ class Writer {
   // Marks from where Silicon says that `e` starts to the end of the text written last, without the
   // bracket of `e`'s form. The form tells whether there is one: reading the text back would copy it.
   mark(found: Omit<Site, 'silverSpan'>, start: number, e: Expression): void {
-    const form = e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'call' || e.kind === 'wrap' ? ''
+    const form = e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
       : isTaggedEquality(e) ? '()' : ruleOf(e).viper!;
     const inner = form.startsWith('(') && form.endsWith(')') ? 1 : 0;
     this.record({ ...found, start, end: this.text.length - inner });

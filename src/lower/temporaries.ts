@@ -21,7 +21,9 @@ function mustBeSkipped(e: Expression): boolean {
     case 'wrap': return mustBeSkipped(e.operand);
     case 'binary': return throws(e) || mustBeSkipped(e.left) || mustBeSkipped(e.right);
     case 'conditional': return mustBeSkipped(e.condition) || mustBeSkipped(e.whenTrue) || mustBeSkipped(e.whenFalse);
-    case 'field': return true;
+    case 'field':
+    // It has a check.
+    case 'narrow': return true;
     // A literal is only the whole value of a variable, never an operand.
     case 'allocate': throw new TypeError('an object literal inside an expression');
     case 'call': return true;
@@ -60,6 +62,7 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
       // No operation: it stays where it stands.
       case 'wrap': return { ...e, operand: value(e.operand, out) };
       case 'unary':
+      case 'narrow':
         operation = { ...e, operand: value(e.operand, out) };
         break;
       case 'binary': {

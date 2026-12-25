@@ -90,10 +90,15 @@ function typeOfRule(syntax: string | null, operands: Expression[]): Type {
 
 // `e` as a value of `to`: a base value is wrapped, and `null` and `undefined` take the type.
 function coerce(e: Expression, to: Type): Expression {
-  if (to === e.type || to === 'record' || !isTagged(to)) return e;
+  if (to === e.type || to === 'record' || e.type === 'record') return e;
+  if (!isTagged(to)) return isTagged(e.type) ? { kind: 'narrow', type: to as ValueType, operand: e, span: e.span } : e;
   if (e.type === 'nullish') return { ...e, type: to };
   return { kind: 'wrap', type: to as Nullable, operand: e, span: e.span };
 }
+
+// `e` as a value of its base type, where an operator or a condition reads it.
+const based = (e: Expression): Expression =>
+  (e.type !== 'record' && e.type !== 'nullish' && isTagged(e.type) ? coerce(e, baseOf(e.type)) : e);
 
 // The one type of the two sides of `===`, `!==` or `? :` on tagged values, `null` or `undefined`.
 function joint(a: Expression, b: Expression): Type {
@@ -209,7 +214,7 @@ function expression(node: Node, names: Names): Expression {
       const prefix = node as PrefixUnaryExpression;
       const operator = tokenToString(prefix.operator);
       if (operator !== '!' && operator !== '-') break;
-      const value = operand(prefix.operand);
+      const value = based(operand(prefix.operand));
       return { kind: 'unary', operator, operand: value, type: typeOfRule(operator, [value]), span };
     }
     case SyntaxKind.BinaryExpression: {
@@ -222,17 +227,19 @@ function expression(node: Node, names: Names): Expression {
         const to = joint(left, right);
         return { kind: 'binary', operator, left: coerce(left, to), right: coerce(right, to), type: 'boolean', span };
       }
-      return { kind: 'binary', operator, left, right, type: typeOfRule(operator, [left, right]), span };
+      const [a, b] = [based(left), based(right)];
+      return { kind: 'binary', operator, left: a, right: b, type: typeOfRule(operator, [a, b]), span };
     }
     case SyntaxKind.ConditionalExpression: {
       const conditional = node as ConditionalExpression;
       const parts = [conditional.condition, conditional.whenTrue, conditional.whenFalse].map(operand);
-      const [condition, whenTrue, whenFalse] = parts as [Expression, Expression, Expression];
+      const [given, whenTrue, whenFalse] = parts as [Expression, Expression, Expression];
+      const condition = based(given);
       if ([whenTrue, whenFalse].some((side) => isTagged(side.type))) {
         const to = joint(whenTrue, whenFalse);
         return { kind: 'conditional', condition, whenTrue: coerce(whenTrue, to), whenFalse: coerce(whenFalse, to), type: to, span };
       }
-      const type = typeOfRule(null, parts);
+      const type = typeOfRule(null, [condition, whenTrue, whenFalse]);
       return { kind: 'conditional', condition, whenTrue, whenFalse, type, span };
     }
     case SyntaxKind.CallExpression: {
@@ -434,6 +441,7 @@ export async function lowerFunction(
         value = { kind: 'variable', type: variable.type, variable, span: position(key) };
       } else throw new TypeError(`cannot lower ${SyntaxKind[member.kind]} in a literal`);
       const type = fields.find((field) => field.name === name)?.type;
+      if (type !== undefined) value = coerce(value, type);
       if (name === '__proto__' || names.has(name) || type !== value.type) throw new TypeError(`cannot lower the field ${name}`);
       names.add(name);
       return { name, value };
@@ -480,10 +488,12 @@ export async function lowerFunction(
     const at = position(node);
     let other: Expression;
     if (right) other = expression(right, inBody);
-    else if (left.type === 'bigint') other = { kind: 'literal', type: 'bigint', value: 1n, span: at };
-    else if (left.type === 'number') other = { kind: 'literal', type: 'number', value: 1, span: at };
+    else if (based(left).type === 'bigint') other = { kind: 'literal', type: 'bigint', value: 1n, span: at };
+    else if (based(left).type === 'number') other = { kind: 'literal', type: 'number', value: 1, span: at };
     else throw new TypeError(`cannot lower an update of a ${left.type} by one`);
-    const value: Expression = { kind: 'binary', operator, left, right: other, type: typeOfRule(operator, [left, other]), span: at };
+    const [a, b] = [based(left), based(other)];
+    const operation: Expression = { kind: 'binary', operator, left: a, right: b, type: typeOfRule(operator, [a, b]), span: at };
+    const value = coerce(operation, left.type);
     if (value.type !== left.type) throw new TypeError(`cannot lower a ${value.type} in a ${left.type}`);
     if (left.kind === 'field') {
       out.push({ kind: 'write', object: left.object, field: left.field, value, span, targetSpan: left.span });
@@ -500,7 +510,7 @@ export async function lowerFunction(
     }
     if (assignment.left.kind === SyntaxKind.PropertyAccessExpression) {
       const { object, field } = access(assignment.left as PropertyAccessExpression, inBody);
-      const value = expression(assignment.right, inBody);
+      const value = coerce(expression(assignment.right, inBody), field.type);
       if (value.type !== field.type) throw new TypeError(`cannot lower a ${value.type} in the field ${field.name}`);
       out.push({ kind: 'write', object, field: field.name, value, span, targetSpan: position(assignment.left) });
       return;
@@ -579,7 +589,7 @@ export async function lowerFunction(
         else if (initializer) assign(unwrapped(initializer), position(unwrapped(initializer)), out);
         ({ condition: test, statement: body, incrementor } = header as ForStatement & { condition: Node });
       }
-      const condition = expression(test, inBody);
+      const condition = based(expression(test, inBody));
       if (condition.type !== 'boolean') throw new TypeError('the condition of a loop is not a boolean');
       const invariants = invariantsOf(check);
       const scope = recordScope(check);
@@ -609,7 +619,7 @@ export async function lowerFunction(
         return;
       case SyntaxKind.IfStatement: {
         const { expression: test, thenStatement, elseStatement } = node as IfStatement;
-        const condition = expression(test, inBody);
+        const condition = based(expression(test, inBody));
         out.push({ kind: 'if', condition, thenBody: branch(thenStatement), elseBody: branch(elseStatement), span: span() });
         return;
       }
@@ -649,7 +659,7 @@ export async function lowerFunction(
   function clauseOf(clause: ContractClause, names: Names): Clause {
     const found = parsed.get(clause);
     if (!found || 'problem' in found) throw new TypeError(`${clause.id} was not parsed`);
-    const lowered = expression(found.expression, names);
+    const lowered = based(expression(found.expression, names));
     if (lowered.type !== 'boolean') throw new TypeError(`${clause.id} is not a boolean`);
     return { id: clause.id, expression: lowered, span: clause.span };
   }

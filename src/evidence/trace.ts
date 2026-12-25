@@ -30,7 +30,7 @@ export interface FalseClause {
 
 export type Trace = { end: 'returned'; value: Value; heap: InputObject[]; first?: FalseClause }
   | { end: 'division-by-zero'; first?: FalseClause }
-  | { end: 'work' | 'too-large'; first?: FalseClause };
+  | { end: 'work' | 'too-large' | 'no-value'; first?: FalseClause };
 
 export interface TraceReport { status: 'clause_false' | 'nothing_found' | 'not_finished'; input?: FileInput; first?: FalseClause }
 
@@ -42,7 +42,7 @@ const MAX_LEVELS = 1_000;
 
 // Why a run of the body ends before it returns.
 class Stop extends Error {
-  readonly end: "division-by-zero" | "too-large" | "work";
+  readonly end: "division-by-zero" | "too-large" | "no-value" | "work";
   constructor(end: Stop["end"]) {
     super(end);
     this.end = end;
@@ -69,7 +69,8 @@ function prepared(root: Expression): Prepared {
       case "variable":
       case "field": return node;
       case "unary":
-      case "wrap": return { ...node, operand: inner(node.operand) };
+      case "wrap":
+      case "narrow": return { ...node, operand: inner(node.operand) };
       case "binary": return { ...node, left: inner(node.left), right: inner(node.right) };
       case "conditional":
         return { ...node, condition: inner(node.condition), whenTrue: inner(node.whenTrue), whenFalse: inner(node.whenFalse) };
@@ -277,7 +278,8 @@ export async function traceTarget(
     const trace = traceFunction(fn, input, work);
     left -= work.used;
     if (trace.first) found ??= { input: toFile(input), first: trace.first };
-    if (trace.end === "work" || trace.end === "too-large") finished = false;
+    // A narrowing without a value is rejected by the proof, and JavaScript goes on there with `null`.
+    if (trace.end === "work" || trace.end === "too-large" || trace.end === "no-value") finished = false;
     else if (compared) {
       const problem = difference(outcome, trace as Finished);
       if (problem !== undefined) return { inconsistent: `${problem} for input ${i + 1} of ${inputs.length} of replay` };

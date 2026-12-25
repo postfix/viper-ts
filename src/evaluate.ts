@@ -143,7 +143,7 @@ export interface Environment {
   call?(callee: number, args: Operand[]): Concrete;
   allocate?(fields: ReadonlyMap<string, Concrete>): RecordObject;
   /** Told why an expression has no value. Left out, the expression is undefined. */
-  noValue?(why: "division-by-zero" | "too-large"): never;
+  noValue?(why: "division-by-zero" | "too-large" | "no-value"): never;
 }
 
 // A clause reads only parameters and the result: `inputs` are the arguments in parameter order, `result` the
@@ -156,7 +156,7 @@ export const clauseEnvironment = (inputs: readonly Operand[], result?: Concrete)
 export function evaluate(expression: Expression, environment: Environment, work: Work = unlimited()): Operand | undefined {
   const value = (part: Expression) => evaluate(part, environment, work);
   // A value that is missing from here on. A part without a value only passes on what it was told.
-  const none = (why: "division-by-zero" | "too-large") => {
+  const none = (why: "division-by-zero" | "too-large" | "no-value") => {
     environment.noValue?.(why);
     return undefined;
   };
@@ -169,6 +169,11 @@ export function evaluate(expression: Expression, environment: Environment, work:
       return sized(typeof expression.value === "bigint" ? bounded(expression.value) : expression.value);
     case "wrap":
       return value(expression.operand);
+    case "narrow": {
+      const found = value(expression.operand);
+      // The program proves that there is a value here; without one nothing is said.
+      return found === JS_NULL || found === JS_UNDEFINED ? none("no-value") : found;
+    }
     case "variable":
       return sized(environment.variable(expression.variable));
     case "unary": {

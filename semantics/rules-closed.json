@@ -18,5 +18,6 @@
 {"id": "assign-tagged", "syntax": null, "ecmascript": "sec-assignment-operators", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
 {"id": "return-tagged", "syntax": null, "ecmascript": "sec-return-statement", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
 {"id": "call-tagged", "syntax": null, "ecmascript": "sec-function-calls", "capability": "call.closed", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
-{"id": "wrap-tagged", "syntax": null, "ecmascript": "sec-ecmascript-language-types", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null}
+{"id": "wrap-tagged", "syntax": null, "ecmascript": "sec-ecmascript-language-types", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
+{"id": "narrow", "syntax": null, "ecmascript": "sec-ecmascript-language-types", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null}
 ] }

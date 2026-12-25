@@ -36,8 +36,6 @@ const REFUSED: Record<string, string> = {
   'null alone': 'export function f(x: null): boolean { return true; }',
   'a nullable field that is read': 'export function f(c: { v: bigint | null }): boolean { return c.v === null; }',
   'a variable with null alone and no type': 'export function f(): boolean { let x = null; return true; }',
-  'a nullable operand of +, until it is narrowed': 'export function f(x: bigint | null): bigint { return x === null ? 0n : x + 1n; }',
-  'a nullable value as its base type, until it is narrowed': 'export function f(x: bigint | null): bigint { return x === null ? 0n : x; }',
   'a nullable value in a literal': 'export function f(x: bigint | null): boolean { const c = { v: x }; return true; }',
 };
 
@@ -69,4 +67,35 @@ test('a candidate and an input hold null and undefined only where the type allow
   const input = (type: 'null' | 'undefined') => ({ arguments: [{ type }], objects: [] });
   assert.equal(checkInput(input('undefined'), parameters), null);
   assert.equal(checkInput(input('null'), parameters), 'needs a bigint for x');
+});
+
+const NARROWED = `export function f(x: bigint | null, b: boolean | null, s: string | null): bigint {
+  let y = x;
+  let n: bigint = 0n;
+  if (x !== null && x > 0n) n = x + 1n;
+  if (y !== null) y++;
+  if (b) { n = y === null ? n : y; }
+  return s !== null && s === "a" ? n : 0n;
+}`;
+
+test('a tagged value used as its base type is narrowed, only where JavaScript reads it', LIMIT, async (t) => {
+  const found = await checked(t, NARROWED);
+  assert.deepEqual(found.rejections, []);
+  assert.ok(found.rules.includes('narrow'), found.rules.join());
+  const [f] = await lower(NARROWED, [{ symbol: 'f', requires: [], ensures: ['result >= 0n'] }]) as FunctionIr[];
+  const program = emitProgram(f!);
+  assert.ok(program.members.includes('js_narrow_int') && program.members.includes('js_narrow_bool'), program.members.join());
+  assert.ok(program.text.includes('function js_narrow_int(t: Int, v: Int): Int\n  requires t == 0'), program.text);
+  assert.ok(program.text.includes(':= js_narrow_int(v0_x_t, v0_x)'), program.text);
+  const narrowings = program.obligations.filter(({ kind }) => kind === 'narrowing');
+  assert.equal(narrowings.length, 5, program.text);
+  // Every narrowing of a bigint stands in the branch that reads it; `if (b)` is read in any case.
+  assert.ok(!program.text.split('\n').some((line) => /^  t\d+ := js_narrow_int/.test(line)), program.text);
+});
+
+test('a narrowing in a clause is an obligation of the clause', LIMIT, async () => {
+  const source = 'export function f(x: bigint | undefined): bigint | undefined { return x; }';
+  const [f] = await lower(source, [{ symbol: 'f', requires: ['x !== undefined', 'x > 0n'], ensures: ['result === x'] }]) as FunctionIr[];
+  const found = emitProgram(f!).obligations.filter(({ kind }) => kind === 'narrowing');
+  assert.deepEqual(found.map(({ clauseId }) => clauseId), ['requires[1]']);
 });

@@ -1733,3 +1733,12 @@ export function abs(a: bigint | undefined): bigint | undefined { return pick(a, 
   assert.match(program, /t\d+_t, t\d+ := m0_pick\(v0_a_t, v0_a, t\d+\)/);
   assert.deepEqual(receipt!.targets[0]!.obligations.filter((o) => o.kind === "call_requires").map((o) => o.callee!.id), ["domain[0]"]);
 });
+
+test("the receipt of a narrowing lists an obligation for each, of the source and of a clause", LIMIT, async (t) => {
+  const source = "export function abs(x: bigint | null): bigint {\n  if (x !== null) return x + 1n;\n  return 0n;\n}\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ requires: ["x !== null", "x > 0n"], ensures: ["result > 1n"] }] });
+  const { exitCode, output, receipt } = await run(s.options);
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  const found = receipt!.targets[0]!.obligations.filter((o) => o.kind === "narrowing");
+  assert.deepEqual(found.map((o) => [o.clauseId ?? null, o.origin]), [["requires[1]", "contract"], [null, "source"]]);
+});

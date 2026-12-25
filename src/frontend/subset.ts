@@ -144,6 +144,8 @@ export interface ExpressionContext {
   printsSeparatedLiterals: boolean;
   /** `old` in a clause, and a call of a function in a body. */
   call?(node: CallExpression, depth: number): ExpressionType | undefined;
+  /** How many uses of a tagged value as its base type were read. */
+  narrows: { count: number };
 }
 
 interface Variable {
@@ -296,12 +298,16 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       context.reject(node, `more than ${MAX_DEPTH} nested levels`);
       return undefined;
     }
+    const narrowed = context.narrows.count;
     const types = operands.map((operand) => checkExpression(context, operand, depth + 1));
     if (types.includes(undefined)) return undefined;
     const kinds = (types as ExpressionType[]).map(kindOf);
-    const tagged = taggedOperation(syntax, operands, kinds);
+    const tagged = taggedOperation(syntax, operands, kinds, context.narrows.count > narrowed);
     if (tagged !== null) return tagged;
-    const found = ruleFor(syntax, kinds);
+    // A tagged operand is used as its base type.
+    const bases = kinds.map((kind) => (kind !== 'record' && kind !== 'nullish' && isTagged(kind) ? baseOf(kind) : kind));
+    const found = ruleFor(syntax, bases);
+    if (found && bases.some((base, i) => base !== kinds[i])) narrow();
     if (!found) {
       context.rejectType(node, `${first.id} does not accept ${kinds.join(' and ')}`);
       return undefined;
@@ -317,15 +323,19 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     }
     return whenTrue;
   };
+  const narrow = () => {
+    context.narrows.count += 1;
+    context.used.add('narrow', node);
+  };
   // `===`, `!==` and `? :` on a tagged value, `null` or `undefined`; null for every other operation.
   const taggedOperation = (
-    syntax: string | null, operands: Node[], kinds: (ScalarType | 'record')[],
+    syntax: string | null, operands: Node[], kinds: (ScalarType | 'record')[], narrowedInside: boolean,
   ): ExpressionType | undefined | null => {
     const equality = syntax === '===' || syntax === '!==';
     const values = syntax === null ? kinds.slice(1) : kinds;
     if ((!equality && syntax !== null) || !values.some(isTagged)) return null;
     // A conditional of one type needs no conversion.
-    if (syntax === null && kinds[0] !== 'boolean') return null;
+    if (syntax === null && (kinds[0] === 'record' || baseOf(kinds[0]!) !== 'boolean')) return null;
     const refused = () => {
       const first = rules.find((rule) => rule.syntax === syntax)!;
       context.rejectType(node, `${first.id} does not accept ${kinds.join(' and ')}`);
@@ -339,11 +349,13 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       return refused();
     }
     const [base] = [...bases] as ValueType[];
-    // Its check would stand under the tag of its value, where the program cannot state it.
-    if (!context.sameRecords && base === 'bigint' && operands.some(divides)) {
-      context.reject(node, 'a division is not supported where a value can be null or undefined');
+    // The check of a division or of a narrowing would stand under the tag of its value, where the program
+    // cannot state it.
+    if (!context.sameRecords && (narrowedInside || (base === 'bigint' && operands.some(divides)))) {
+      context.reject(node, 'a division or a use of such a value as its base type is not supported where a value can be null or undefined');
       return undefined;
     }
+    if (syntax === null && kinds[0] !== 'boolean') narrow();
     const joint: ScalarType = base === undefined ? 'nullish' : `${base}?`;
     if (values.some((value) => value !== joint && base !== undefined)) context.used.add('wrap-tagged', node);
     context.used.add(syntax === '===' ? 'equal-tagged' : syntax === '!==' ? 'not-equal-tagged' : 'conditional-tagged', node);
@@ -469,7 +481,8 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
   };
   const call = (node: CallExpression, depth: number) => checkCall(walk, node, scope, depth);
   const { reject, rejectType, used, printsSeparatedLiterals } = walk;
-  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals };
+  const narrows = { count: 0 };
+  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals, narrows };
   return checkExpression(context, node, depth);
 }
 
@@ -590,6 +603,10 @@ function checkBrought(walk: Walk): void {
 function fits(walk: Walk, node: Node, type: ExpressionType, expected: ExpressionType): boolean {
   const [from, to] = [kindOf(type), kindOf(expected)];
   if (from === to) return true;
+  if (from !== 'record' && to !== 'record' && isTagged(from) && baseOf(from as ScalarType) === to) {
+    walk.used.add('narrow', node);
+    return true;
+  }
   if (to === 'record' || !isTagged(to) || (from !== 'nullish' && from !== baseOf(to as ScalarType))) return false;
   walk.used.add('wrap-tagged', node);
   return true;
@@ -709,12 +726,14 @@ async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarati
     const variable = scope.variables.get((name as Identifier).text)!;
     variable.declared = true;
     variable.type = type ? written : value;
-    if (type && written && typeof written === 'string') {
-      const literals = walk.domains.get(type);
-      const nullable = walk.nullables.get(type);
-      if (literals || nullable) walk.localDomains.set((name as Identifier).pos, { type: written, literals, nullable });
+    const literals = type && walk.domains.get(type);
+    const nullable = type && walk.nullables.get(type);
+    if (literals || nullable) {
+      walk.localDomains.set((name as Identifier).pos, { type: written as ScalarType, literals, nullable });
     } else if (!type && value === 'nullish') {
       walk.rejectType(declaration, 'a variable needs a written type when its value is only null or undefined');
+    } else if (written && typeof written === 'string' && typeof value === 'string' && isTagged(value)) {
+      walk.localDomains.set((name as Identifier).pos, { type: written });
     } else if (!type && typeof value === 'string' && isTagged(value)) {
       // Nothing is stated about which of the two it can be.
       walk.localDomains.set((name as Identifier).pos, { type: value, nullable: ['null', 'undefined'] });
@@ -805,18 +824,23 @@ function checkUpdate(
   }
   const other = right ? typeOf(walk, right, scope, depth + 1) : type;
   if (!type || !other) return;
-  if (!right && type !== 'bigint' && type !== 'number') {
+  const baseKind = (of: ExpressionType) => {
+    const kind = kindOf(of);
+    return kind !== 'record' && kind !== 'nullish' && isTagged(kind) ? baseOf(kind) : kind;
+  };
+  if (!right && baseKind(type) !== 'bigint' && baseKind(type) !== 'number') {
     return walk.rejectType(expression, `${token} needs a bigint or a number, not a ${kindOf(type)}`);
   }
-  const kinds = [type, other].map(kindOf);
+  const kinds = [type, other].map(baseKind);
   const found = ruleFor(operator, kinds);
+  if (found && [type, other].some((of) => kindOf(of) !== baseKind(of))) walk.used.add('narrow', expression);
   if (!found) {
     const first = rules.find((rule) => rule.syntax === operator && rule.signatures.some((s) => s.operands.length === 2))!;
     return walk.rejectType(expression, `${first.id} does not accept ${kinds.join(' and ')}`);
   }
   walk.used.add(found.rule.id, expression);
   // The one of `++` and `--` is a literal of the type of the target.
-  if (!right) walk.used.add(ruleFor(null, [], type as ValueType)!.rule.id, expression);
+  if (!right) walk.used.add(ruleFor(null, [], baseKind(type) as ValueType)!.rule.id, expression);
 }
 
 // The variables that an invariant of a loop can name, in the order of their declaration. A declaration of an

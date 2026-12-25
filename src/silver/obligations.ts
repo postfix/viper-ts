@@ -25,6 +25,7 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   write_effect: { error: 'assert.failed', reason: 'assertion.false' },
   source_division: { error: 'application.precondition' },
   contract_division: { error: 'application.precondition' },
+  narrowing: { error: 'application.precondition' },
   invariant_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
   invariant_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
   loop_permission_entry: { error: 'invariant.not.established', reason: 'insufficient.permission' },

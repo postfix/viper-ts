@@ -46,6 +46,8 @@ export type Expression = Node & { type: Type } & (
   | { kind: 'literal'; value: bigint | boolean | number | string | null | undefined }
   /** A value of the base type where a tagged value is wanted. */
   | { kind: 'wrap'; type: Nullable; operand: Expression }
+  /** A tagged value used as its base type: an obligation proves that it holds a value. */
+  | { kind: 'narrow'; type: ValueType; operand: Expression }
   | { kind: 'variable'; variable: Variable }
   | { kind: 'unary'; operator: UnaryOperator; operand: Expression }
   | { kind: 'binary'; operator: BinaryOperator; left: Expression; right: Expression }

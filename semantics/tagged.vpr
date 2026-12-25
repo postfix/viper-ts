@@ -1,0 +1,24 @@
+// A tagged value used as its base type: the precondition proves that it holds a value (tag 0).
+function js_narrow_int(t: Int, v: Int): Int
+  requires t == 0
+{
+  v
+}
+
+function js_narrow_bool(t: Int, v: Bool): Bool
+  requires t == 0
+{
+  v
+}
+
+function js_narrow_number(t: Int, v: JSNumber): JSNumber
+  requires t == 0
+{
+  v
+}
+
+function js_narrow_string(t: Int, v: JSString): JSString
+  requires t == 0
+{
+  v
+}

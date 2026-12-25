@@ -256,8 +256,10 @@ export function checkClauses(
   return { rejections: listed(rejections, last), rules: [...used].sort(), places };
 
   function checkClause(expression: Expression, names: Names, reject: (message: string) => void): void {
+    const narrows = { count: 0 };
     const context = (insideOld: boolean): ExpressionContext => ({
       used,
+      narrows,
       // A clause is not compiled, so no name of the compiler's can change it.
       printsSeparatedLiterals: false,
       sameRecords: false,
