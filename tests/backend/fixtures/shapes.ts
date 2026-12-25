@@ -139,6 +139,6 @@ export function method(name: string, shape: Shape, guarded: boolean): FunctionIr
   return {
     name, span, parameters: made.parameters, locals: [], returnType: 'boolean', requires,
     ensures: [{ id: 'ensures[0]', span, expression }],
-    body: [{ kind: 'return', value: literal(false), span }], fields, effects,
+    callees: [], body: [{ kind: 'return', value: literal(false), span }], fields, effects,
   };
 }

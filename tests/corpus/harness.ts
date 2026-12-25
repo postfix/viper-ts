@@ -3,12 +3,27 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { registerHooks } from "node:module";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { runInNewContext } from "node:vm";
+import type { CallExpression } from "typescript/ast";
 import { statusOf } from "../../src/decision.ts";
-import { exitCode } from "../../src/evidence/receipt.ts";
+import { Work } from "../../src/evaluate.ts";
+import type { Input } from "../../src/evidence/input.ts";
+import { exitCode, type Value } from "../../src/evidence/receipt.ts";
+import { traceFunction, type Trace } from "../../src/evidence/trace.ts";
+import { candidates, satisfiesInTurns } from "../../src/evidence/witness.ts";
+import { callsOf, runOrder } from "../../src/frontend/calls.ts";
+import { parseClauses, readContracts } from "../../src/frontend/contracts.ts";
+import { openProject } from "../../src/frontend/project.ts";
+import { checkFunction, type CalleeEntry, type FunctionCheck } from "../../src/frontend/subset.ts";
+import { lowerFunction, type Callee } from "../../src/lower/lower.ts";
+import type { FunctionIr } from "../../src/lower/ir.ts";
 import type { HostEnvironment } from "../../src/process.ts";
-import { hostConfigPath, loadLockFile } from "../../src/toolchain.ts";
+import { hostConfigPath, installedPrograms, loadLockFile } from "../../src/toolchain.ts";
+import { numberOf, numberText } from "../../src/values.ts";
 import { reviewHash, treeHashes } from "../unit/helpers/content.ts";
 import { openGatesOfCopy } from "../unit/helpers/gates.ts";
 
@@ -16,7 +31,8 @@ interface Result {
   status: string;
   reasonCode: string | null;
 }
-type Target = Result & { symbol: string };
+// `file` is left out for a target in src.ts.
+type Target = Result & { symbol: string; file?: string };
 
 export interface CorpusCase {
   id: string;
@@ -25,7 +41,7 @@ export interface CorpusCase {
   allowed?: string[];
   review?: { role: string; claim: string; witness: string; sha256: string };
   group: "true" | "false" | "rejected" | "open";
-  categories?: ("floating-point" | "heap")[];
+  categories?: ("floating-point" | "heap" | "control" | "call" | "real-world")[];
   rules: string[];
   expected: Result & { targets: Target[] };
   args?: string[];
@@ -41,6 +57,9 @@ export interface Rule {
   id: string;
   cases: { true: string[]; false: string[] };
 }
+
+// The cases whose claim holds because a loop never ends, each with that loop (M4 design "Assumptions").
+const ENDLESS: Record<string, string> = { "true-loop-endless": "src.ts:2 in f", "true-call-endless": "src.ts:2 in endless" };
 
 const REPRODUCED = ["true-abs", "false-abs-positive", "true-number-abs", "false-number-abs-nan", "true-heap-update", "false-heap-update"];
 
@@ -89,6 +108,20 @@ export function totals(cases: CorpusCase[], actual: ReadonlyMap<string, string>)
   };
 }
 
+// The counts that the spec sets a floor for (section 11). A refused case is one with an unsupported source or
+// an input error. A real-world function is a target of a case with that category.
+export function floors(cases: CorpusCase[]) {
+  const marked = (category: string) => cases.filter((c) => (c.categories as string[] | undefined)?.includes(category));
+  return {
+    cases: cases.length,
+    false: cases.filter((c) => c.group === "false").length,
+    refused: cases.filter((c) => c.group === "rejected").length,
+    heap: marked("heap").length,
+    floatingPoint: marked("floating-point").length,
+    realWorldFunctions: marked("real-world").reduce((sum, c) => sum + c.expected.targets.length, 0),
+  };
+}
+
 export function checkManifest(manifest: Manifest, rules: Rule[], folders: string[]): string[] {
   const problems: string[] = [];
   const ids = manifest.cases.map((c) => c.id);
@@ -97,6 +130,10 @@ export function checkManifest(manifest: Manifest, rules: Rule[], folders: string
     if (listed !== 1 || !folders.includes(id)) problems.push(`${id}: listed ${listed} times, folder: ${folders.includes(id)}`);
   }
   if (ids.length < 200) problems.push(`Only ${ids.length} cases`);
+  const counted = floors(manifest.cases);
+  if (counted.false < 20) problems.push(`Only ${counted.false} false cases`);
+  if (counted.refused < 15) problems.push(`Only ${counted.refused} refused cases`);
+  if (counted.realWorldFunctions < 5) problems.push(`Only ${counted.realWorldFunctions} real-world functions`);
   // A claim about records is proved, refuted or refused: the list has no open case with heap.
   for (const [category, groups] of [["floating-point", ["true", "false", "rejected", "open"]], ["heap", ["true", "false", "rejected"]]] as const) {
     const marked = manifest.cases.filter((c) => c.categories?.includes(category));
@@ -105,7 +142,7 @@ export function checkManifest(manifest: Manifest, rules: Rule[], folders: string
       if (!marked.some((c) => c.group === group)) problems.push(`No ${group} case with ${category}`);
     }
   }
-  for (const { id, group, mark, allowed: set, rules: used, expected } of manifest.cases) {
+  for (const { id, group, categories, mark, allowed: set, rules: used, expected } of manifest.cases) {
     if (mark !== markOf(expected)) problems.push(`${id}: mark ${mark}, but the expected result is ${show(expected)}`);
     const statuses = [expected.status, ...expected.targets.map((target) => target.status)];
     if (set !== undefined) {
@@ -114,11 +151,13 @@ export function checkManifest(manifest: Manifest, rules: Rule[], folders: string
         !set.includes(expected.status) ||
         set.includes("TOOL_ERROR") ||
         (set.includes("PROVED") && (set.includes("VIOLATION") || group === "false" || group === "rejected")) ||
-        (set.includes("VIOLATION") && group === "true");
+        group === "true";
       if (wrong) problems.push(`${id}: allowed ${show(set)} for a ${group} case that expects ${expected.status}`);
     }
     if (group === "true" && statuses.some((status) => status !== "PROVED")) problems.push(`${id}: a true case must be PROVED`);
-    if (group === "false" && statuses.includes("PROVED")) problems.push(`${id}: a false case expects PROVED`);
+    // A false call case has callees that are proved. They stand before the caller, which has the false claim.
+    const callees = categories?.includes("call") && expected.targets.at(-1)?.status !== "PROVED" && expected.status !== "PROVED";
+    if (group === "false" && !callees && statuses.includes("PROVED")) problems.push(`${id}: a false case expects PROVED`);
     if (group === "rejected" && expected.status === "PROVED") problems.push(`${id}: a rejected case expects PROVED`);
     if (group !== "rejected" && used.length === 0) problems.push(`${id}: no rules`);
     for (const rule of used) if (!rules.some((known) => known.id === rule)) problems.push(`${id}: unknown rule ${rule}`);
@@ -175,13 +214,16 @@ function parse(text: string): any {
 
 const show = (value: unknown) => JSON.stringify(value);
 
-// `ran` gets the status that the command printed for the whole run.
+const read = (value: Value): unknown =>
+  value.type === "bigint" ? BigInt(value.value) : value.type === "number" ? numberOf(value.value) : value.value;
+
+// `ran` gets the status that the command printed for the whole run, what it printed, and the bundle folder.
 export async function runCase(
   c: CorpusCase,
   workspace: Workspace,
   command: string[],
   signal?: AbortSignal,
-  ran?: (status: string) => void,
+  ran?: (status: string, printed: any, bundle: string) => void,
 ): Promise<string[]> {
   const project = mkdtempSync(join(parentFolder(c, workspace), `${c.id}-`));
   cpSync(join(workspace.root, "corpus/cases", c.id), project, { recursive: true });
@@ -205,7 +247,7 @@ export async function runCase(
     })),
   }));
 
-  ran?.(results[0].status ?? "NO_RESULT");
+  ran?.(results[0].status ?? "NO_RESULT", printed, out);
 
   const problems: string[] = [];
   // The most important check: nothing false or unsupported may be proved.
@@ -234,13 +276,20 @@ export async function runCase(
   const exit = exitCode(status as Parameters<typeof exitCode>[0]);
   if (run.exit !== exit) problems.push(`exit code: expected ${exit}, got ${run.exit}`);
 
-  // claim.features has the rules of the case and, among them, the capabilities that the target needs.
-  const features: string[] | undefined = receipt?.targets?.[0]?.claim?.features;
-  const used = features?.filter((feature) => !/^(scalar|heap)\./.test(feature));
+  // claim.features has the rules of a target and, among them, the capabilities that it needs. The rules of a
+  // case are those of all its targets.
+  const claimed: string[] = (receipt?.targets ?? []).flatMap((t: any) => t.claim?.features ?? []);
+  const features = claimed.length === 0 ? undefined : [...new Set(claimed)].sort();
+  const used = features?.filter((feature) => !/^(scalar|heap|control|call)\./.test(feature));
   if (c.rules.length > 0 && !isDeepStrictEqual(used, c.rules)) {
     problems.push(`claim.features: expected ${show(c.rules)}, got ${show(features)}`);
   }
   if (c.rules.length > 0 && used?.length === features?.length) problems.push(`claim.features: no capability in ${show(features)}`);
+  if (ENDLESS[c.id] !== undefined) {
+    const text = `these loops are not proved to end, and the claim says nothing about a call that does not: ${ENDLESS[c.id]}`;
+    const found = receipt?.targets?.at(-1)?.claim?.assumptions?.find((a: any) => a.id === "loops-may-not-end");
+    if (found?.text !== text) problems.push(`loops-may-not-end: expected ${show(text)}, got ${show(found?.text)}`);
+  }
   const contracts = parse(readFileSync(join(project, "contracts.json"), "utf8"));
   for (const [i, target] of (receipt?.targets ?? []).entries()) {
     const kind = contracts.targets[i]?.ensures.length === 0 ? "safety-only" : "functional";
@@ -275,4 +324,111 @@ export function viperTs({ root, dir }: Workspace, host: HostEnvironment): string
   }
   writeFileSync(join(program, "toolchain.lock.json"), JSON.stringify(lock));
   return [process.execPath, join(program, "src/cli.ts")];
+}
+
+// How `trace.ts` follows one input of a lowered function.
+type Follow = (fn: FunctionIr, input: Input, work: Work) => Trace;
+
+// Far above what an input needs that the trace has followed to its end.
+const NODE_LIMIT_MS = 10_000;
+const TRACE_WORK = 5_000_000;
+
+const written = (value: unknown): Value =>
+  typeof value === "number" ? { type: "number", value: numberText(value) }
+    : typeof value === "bigint" ? { type: "bigint", value: String(value) }
+    : { type: "boolean", value: value as boolean };
+
+// Node runs the sources as they are: it strips the types and takes x.ts for an import of x.js.
+registerHooks({
+  resolve(specifier, context, next) {
+    const source = specifier.endsWith(".js") && context.parentURL?.endsWith(".ts")
+      ? new URL(`${specifier.slice(0, -3)}.ts`, context.parentURL) : undefined;
+    return source && existsSync(source) ? next(source.href, context) : next(specifier, context);
+  },
+});
+
+// Every input of a case, run in Node and followed by the trace (M4 design "What a rejected invariant means").
+// Unlike replay, this also counts an error of Node where the trace returns. The inputs are the candidates that
+// satisfy the preconditions.
+export async function compareWithTrace(c: CorpusCase, workspace: Workspace, follow: Follow = traceFunction): Promise<string[]> {
+  const folder = mkdtempSync(join(workspace.dir, `trace-${c.id}-`));
+  cpSync(join(workspace.root, "corpus/cases", c.id), folder, { recursive: true });
+  writeFileSync(join(folder, "package.json"), '{"type":"module"}');
+  const contracts = await readContracts(readFileSync(join(folder, "contracts.json")));
+  const compiler = join(installedPrograms().typescriptPlatform, "lib", "tsc");
+  const project = await openProject({ projectFile: join(folder, "tsconfig.json"), projectCompiler: "skip", externalRoots: [] });
+  const problems: string[] = [];
+  try {
+    const clauses = contracts.flatMap(({ requires, ensures, invariants }) =>
+      [...requires, ...ensures, ...invariants.flatMap((entry) => entry.clauses)]);
+    const left = project.analysisLeftMs();
+    const parsed = await project.analyze(() => parseClauses(clauses, compiler, left));
+    // As in analysis.ts: the calls of every target give the order, so that a callee is lowered before its callers.
+    const targets = [];
+    for (const contract of contracts) {
+      const found = await project.target(contract.file, contract.symbol);
+      const calls = (await callsOf(found, project)).map(({ node, callee }) => {
+        if ("problem" in callee) throw new Error(`${contract.symbol}: ${callee.problem}`);
+        return { node, index: contracts.findIndex((one) => one.file === callee.file && one.symbol === callee.symbol) };
+      });
+      targets.push({ contract, found, calls });
+    }
+    const judged: { check: FunctionCheck; fn: FunctionIr }[] = [];
+    for (const index of runOrder(targets.map(({ calls }) => calls.map((call) => call.index))).order) {
+      const { contract, found, calls } = targets[index]!;
+      const entries = new Map(calls.map((call): [CallExpression, CalleeEntry] => [call.node,
+        { signature: { target: call.index, check: judged[call.index]!.check, effects: contracts[call.index]!.effects } }]));
+      const check = await project.analyze(() =>
+        checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries));
+      if (check.reasonCode !== null) throw new Error(`${contract.symbol}: ${check.rejections[0]?.message}`);
+      const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
+      const callees = new Map(calls.map((call): [CallExpression, Callee] => [call.node,
+        { file: contracts[call.index]!.file, symbol: contracts[call.index]!.symbol, target: call.index, fn: judged[call.index]!.fn }]));
+      const fn = await project.analyze(() => lowerFunction(found, contract, signature, parsed, check.loops, callees));
+      judged[index] = { check, fn };
+      const run = (await import(pathToFileURL(join(folder, contract.file)).href))[contract.symbol];
+      let compared = 0;
+      for (const input of candidates(fn)) {
+        if (!(await satisfiesInTurns(fn.requires, input))) continue;
+        const name = `${c.id} ${contract.symbol} ${show(input.arguments)} ${show(input.objects)}`;
+        const trace = follow(fn, input, new Work(TRACE_WORK));
+        if (trace.end === "work" || trace.end === "too-large") continue;
+        compared += 1;
+        const difference = differs(run, input, trace);
+        if (difference) problems.push(`${name}: ${difference}`);
+        // One input tells what is wrong.
+        if (difference) break;
+      }
+      // No function of an endless case returns for any input, so there is nothing to compare there.
+      if (compared === 0 && ENDLESS[c.id] === undefined) problems.push(`${c.id} ${contract.symbol}: no input was compared`);
+      if (compared > 0 && ENDLESS[c.id] !== undefined) problems.push(`${c.id} ${contract.symbol}: the trace of an endless function ends`);
+    }
+  } finally {
+    await project.close();
+  }
+  return problems;
+}
+
+function differs(run: (...args: unknown[]) => unknown, input: Input, trace: Trace): string | undefined {
+  const objects = new Map(input.objects.map(({ id, fields }) =>
+    [id, Object.fromEntries(Object.entries(fields).map(([name, value]) => [name, read(value)]))]));
+  const args = input.arguments.map((a) => (a.type === "record" ? objects.get(a.ref) : read(a)));
+  let result: unknown;
+  try {
+    // The limit of vm also ends the function, which is of this context.
+    result = runInNewContext("run(...args)", { run, args }, { timeout: NODE_LIMIT_MS });
+  } catch (error) {
+    const { message } = error as Error;
+    if (trace.end === "division-by-zero" && message === "Division by zero") return undefined;
+    return `Node threw ${message}, the trace: ${trace.end}`;
+  }
+  if (trace.end !== "returned") return `Node returned ${String(result)}, the trace: ${trace.end}`;
+  if (!isDeepStrictEqual(written(result), trace.value)) {
+    return `Node returned ${show(written(result))}, the trace ${show(trace.value)}`;
+  }
+  const heap = input.objects.map(({ id, fields }) =>
+    ({ id, fields: Object.fromEntries(Object.keys(fields).map((name) => [name, written(objects.get(id)![name])])) }));
+  const traced = input.objects.map(({ id }) => trace.heap.find((object) => object.id === id));
+  if (!isDeepStrictEqual(heap, traced)) return `the final heap of Node is ${show(heap)}, that of the trace ${show(traced)}`;
+  return undefined;
 }

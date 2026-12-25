@@ -18,7 +18,7 @@
           "id": { "type": "string", "pattern": "^[a-z]+(-[a-z]+)*$" },
           "syntax": { "type": ["string", "null"] },
           "ecmascript": { "type": "string", "pattern": "^sec-[a-z-]+$" },
-          "capability": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "heap.record"] },
+          "capability": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "heap.record", "control.loop", "call.closed"] },
           "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
           "signatures": {
             "type": "array",

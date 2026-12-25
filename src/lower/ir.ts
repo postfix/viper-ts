@@ -3,6 +3,7 @@
 // the state `entry`.
 import type { SourcePosition } from '../evidence/receipt.ts';
 import type { ValueType } from '../frontend/subset.ts';
+import type { Callee } from './lower.ts';
 
 export type { ValueType };
 /** Of a variable or an expression. A record is a reference to an object. */
@@ -45,6 +46,8 @@ export type Expression = Node & { type: Type } & (
   | { kind: 'field'; object: Variable; field: string; type: ValueType; state: State }
   /** A new object. The fields are in source order. */
   | { kind: 'allocate'; fields: { name: string; value: Expression }[]; type: 'record' }
+  /** A call of `FunctionIr.callees[callee]`. */
+  | { kind: 'call'; callee: number; arguments: Expression[] }
 );
 
 export type Statement = Node & (
@@ -53,6 +56,17 @@ export type Statement = Node & (
   | { kind: 'return'; value: Expression }
   /** `a.f = e`. `targetSpan` is that of `a.f`. */
   | { kind: 'write'; object: Variable; field: string; value: Expression; targetSpan: SourcePosition }
+  /**
+   * A `while` or a `for`, whose `init` stands as statements before it. `test` computes what `condition` reads
+   * and is empty until temporaries.ts fills it. `scope` has the record variables in scope, in the order of
+   * their declaration.
+   */
+  | {
+    kind: 'loop'; index: number; form: 'while' | 'for'; test: Statement[]; condition: Expression; body: Statement[];
+    update: Statement[]; invariants: Clause[]; scope: Variable[];
+  }
+  /** A call whose value is not used. */
+  | { kind: 'evaluate'; value: Extract<Expression, { kind: 'call' }> }
 );
 
 export interface Clause extends Node {
@@ -82,5 +96,7 @@ export interface FunctionIr extends Node {
   fields: { name: string; type: ValueType }[];
   /** In the order of the contract. */
   effects: Effect[];
+  /** The functions that the body calls, in the order of their first call. */
+  callees: Callee[];
   body: Statement[];
 }

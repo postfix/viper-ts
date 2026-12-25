@@ -5,6 +5,7 @@ import { test, type TestContext } from 'node:test';
 import type { FunctionIr } from '../../src/lower/ir.ts';
 import { emitProgram } from '../../src/silver/emit.ts';
 import { judgeProof } from '../../src/silver/obligations.ts';
+import { lowerControl } from '../unit/fixtures/controlled.ts';
 import { lower, type Example } from '../unit/fixtures/lowered.ts';
 import { run, together } from './fixtures/together.ts';
 import { temporaryFolder } from './helpers/tools.ts';
@@ -57,6 +58,35 @@ for (const n of [2, 3, 4, 5, 6, 7]) {
 for (const n of [2, 3, 4]) {
   test(`${n} roots that all write: the true claim is proved and the false one rejected`, LIMIT,
     (t) => proofs(t, 'every_writer', n, everyWriter(n)));
+}
+
+// One loop and one call with n roots: the callee writes its first and only reads the others, as the loop does.
+async function controlled(t: TestContext, n: number) {
+  const read = roots(n).slice(1);
+  const effects = ['w a.value', ...read.map((p) => `r ${p}.value`)];
+  const parameters = roots(n).map((p) => `${p}: Cell`).join(', ');
+  const others = read.map((p) => `${p}.value === old(${p}.value) || ${p} === a`).join(' && ');
+  for (const [claim, holds] of [[`${others}`, true], [read.map((p) => `${p}.value === old(${p}.value)`).join(' && '), false]] as const) {
+    const fns = await lowerControl(`interface Cell { value: bigint }
+      export function set(${parameters}): bigint { a.value = 1n; return 0n; }
+      export function f(${parameters}, k: bigint): bigint {
+        for (let i = 0n; i < k; i = i + 1n) { set(${roots(n).join(', ')}); }
+        return 0n;
+      }`, [{ symbol: 'set', effects, ensures: ['a.value === 1n'] },
+      { symbol: 'f', requires: ['k > 0n'], effects, ensures: [claim], invariants: [['i <= k']] }]);
+    const { text, obligations } = emitProgram(fns[1]!);
+    const start = performance.now();
+    const got = await run(folder, `controlled_${n}_${holds}`, text);
+    t.diagnostic(`a loop and a call, ${n} roots, ${holds ? 'true' : 'false'} claim: ${((performance.now() - start) / 1000).toFixed(1)} s`);
+    assert.equal(got.outcome, holds ? 'success' : 'verification_failure', got.log.toString() + JSON.stringify(got.result?.errors) + text);
+    const rejected = judgeProof(obligations, got).obligations.filter((o) => o.state === 'REJECTED').map((o) => o.kind);
+    assert.deepEqual(rejected, holds ? [] : ['postcondition'], text);
+  }
+}
+
+for (const n of [2, 3, 4, 5, 6, 7]) {
+  test(`${n} roots with a loop and a call: the true claim is proved and the false one rejected`, LIMIT,
+    (t) => controlled(t, n));
 }
 
 /** Each way to split `n` parameters into objects, as the object of each parameter. */

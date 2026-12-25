@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "bump",
+      "requires": [],
+      "ensures": [
+        "a.value === old(a.value) + 1n",
+        "result === a.value"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "field": "value",
+          "mode": "write"
+        }
+      ],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "p || a.value === old(a.value)",
+        "!p || a.value === old(a.value) + 1n",
+        "!(p && a.value > 0n) || result === 1n",
+        "!(p && a.value <= 0n) || result === 0n",
+        "p || result === 0n"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "field": "value",
+          "mode": "write"
+        }
+      ],
+      "invariants": []
+    }
+  ]
+}

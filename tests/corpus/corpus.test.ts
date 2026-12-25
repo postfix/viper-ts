@@ -8,9 +8,15 @@ import { join } from "node:path";
 import { after, before, describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadSchema, parseJson } from "../../src/json.ts";
+import { CASES as LOOPS_AND_CALLS } from "../backend/fixtures/control.ts";
 import { FALSE_CASES, TRUE_CASES, type HeapCase } from "../backend/fixtures/heap.ts";
 import { reviewHash, treeHashes } from "../unit/helpers/content.ts";
-import { checkManifest, createWorkspace, runCase, totals, unreviewed, viperTs, type CorpusCase, type Manifest, type Rule } from "./harness.ts";
+import type { Input } from "../../src/evidence/input.ts";
+import type { Trace } from "../../src/evidence/trace.ts";
+import {
+  checkManifest, compareWithTrace, createWorkspace, floors, runCase, totals, unreviewed, viperTs,
+  type CorpusCase, type Manifest, type Rule,
+} from "./harness.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const read = (path: string) => readFileSync(join(root, path));
@@ -31,6 +37,9 @@ interface Answer {
   output: { status: string; reasonCode: string | null; targets: object[] };
   exit: number;
   features?: string[];
+  // The features of each target, where they differ.
+  perTarget?: string[][];
+  assumptions?: { id: string; text: string }[];
   kind?: string;
   reproduce?: string;
 }
@@ -57,9 +66,10 @@ if (command === "reproduce") {
 } else {
   const out = args[args.indexOf("--out") + 1];
   mkdirSync(out);
-  const claim = { features: answer.features, kind: answer.kind ?? "functional" };
-  const targets = answer.output.targets.map(({ file, symbol, status, reasonCode }) =>
-    ({ target: { relativePath: file, symbol }, status, reasonCode, claim }));
+  const targets = answer.output.targets.map(({ file, symbol, status, reasonCode }, i) => {
+    const claim = { features: answer.perTarget?.[i] ?? answer.features, kind: answer.kind ?? "functional", assumptions: answer.assumptions ?? [] };
+    return { target: { relativePath: file, symbol }, status, reasonCode, claim };
+  });
   writeFileSync(out + "/receipt.json", JSON.stringify({ status: answer.output.status, reasonCode: answer.output.reasonCode, targets }));
   console.log(JSON.stringify({ ...answer.output, diagnostics: [], receipt: out + "/receipt.json" }));
   process.exitCode = answer.exit;
@@ -113,6 +123,34 @@ describe("harness", { concurrency: true }, () => {
     const answer = correct(c);
     assert.deepEqual(await judge(t, c, { ...answer, features: [...c.rules, "heap.record", "scalar.bigint"].sort() }), []);
     assert.match((await judge(t, c, { ...answer, features: c.rules })).join("\n"), /no capability/);
+  });
+
+  test("takes the rules of a case from the claims of all its targets, without the loop and call capabilities", LIMIT, async (t) => {
+    const c = byId("true-call-alias");
+    const callee = c.rules.filter((rule) => rule !== "call");
+    const perTarget = [[...callee, "control.loop", "scalar.bigint"].sort(), [...c.rules, "call.closed", "control.loop", "heap.record"].sort()];
+    assert.deepEqual(await judge(t, c, { ...correct(c), perTarget }), []);
+    const without = await judge(t, c, { ...correct(c), perTarget: [perTarget[0]!, perTarget[0]!] });
+    assert.match(without.join("\n"), /claim\.features/);
+  });
+
+  test("asks a proof about a function that never ends for the text that names its loop", LIMIT, async (t) => {
+    for (const [id, loop] of [["true-loop-endless", "src.ts:2 in f"], ["true-call-endless", "src.ts:2 in endless"]] as const) {
+      const c = byId(id);
+      const text = `these loops are not proved to end, and the claim says nothing about a call that does not: ${loop}`;
+      const answer = { ...correct(c), features: [...c.rules, "control.loop"].sort() };
+      assert.deepEqual(await judge(t, c, { ...answer, assumptions: [{ id: "loops-may-not-end", text }] }), [], id);
+      assert.match((await judge(t, c, answer)).join("\n"), /loops-may-not-end/, id);
+      const other = [{ id: "loops-may-not-end", text: `${text}x` }];
+      assert.match((await judge(t, c, { ...answer, assumptions: other })).join("\n"), /loops-may-not-end/, id);
+    }
+  });
+
+  test("takes a target in another file than src.ts", LIMIT, async (t) => {
+    const c = byId("true-call-import");
+    assert.deepEqual(await judge(t, c, correct(c)), []);
+    const problems = await judge(t, c, withTarget(correct(c), { file: "src.ts" }));
+    assert.match(problems.join("\n"), /expected.*count\.ts.*got/s);
   });
 
   test("refuses a claim without the rules of the case", LIMIT, async (t) => {
@@ -175,7 +213,7 @@ describe("harness", { concurrency: true }, () => {
       ["open-number-commutative", ["INCONCLUSIVE", "TOOL_ERROR"]],
       ["open-number-commutative", ["INCONCLUSIVE", "PROVED", "VIOLATION"]],
       ["false-abs-positive", ["VIOLATION", "PROVED"]],
-      ["reject-loop", ["UNSUPPORTED", "PROVED"]],
+      ["reject-loop", ["INPUT_ERROR", "PROVED"]],
       ["true-abs", ["PROVED", "VIOLATION"]],
     ] as const) {
       assert.match(check(id, [...allowed]).join("\n"), new RegExp(`${id}: allowed`), `${id} ${allowed}`);
@@ -207,19 +245,19 @@ describe("harness", { concurrency: true }, () => {
       ["true-abs", "PROVED"],
       ["true-min", "NO_RESULT"],
       ["false-abs-positive", "VIOLATION"],
-      ["reject-loop", "UNSUPPORTED"],
+      ["reject-loop", "INPUT_ERROR"],
     ]);
     const review = { role: "reviewer", claim: "true", witness: "none", sha256: reviewHash(cases[0]!, treeHashes()) };
     assert.deepEqual(totals([{ ...cases[0], review }, ...cases.slice(1)], actual), {
       cases: 5,
-      byMark: { prove: 2, counterexample: 1, UNSUPPORTED_SYNTAX: 1, not_proved: 1 },
-      byStatus: { PROVED: 1, NO_RESULT: 1, VIOLATION: 1, UNSUPPORTED: 1, NOT_RUN: 1 },
+      byMark: { prove: 2, counterexample: 1, MISSING_INVARIANT: 1, not_proved: 1 },
+      byStatus: { PROVED: 1, NO_RESULT: 1, VIOLATION: 1, INPUT_ERROR: 1, NOT_RUN: 1 },
       byOrigin: { written: 5 },
       rows: [
         { mark: "prove", status: "PROVED", origin: "written", cases: 1 },
         { mark: "prove", status: "NO_RESULT", origin: "written", cases: 1 },
         { mark: "counterexample", status: "VIOLATION", origin: "written", cases: 1 },
-        { mark: "UNSUPPORTED_SYNTAX", status: "UNSUPPORTED", origin: "written", cases: 1 },
+        { mark: "MISSING_INVARIANT", status: "INPUT_ERROR", origin: "written", cases: 1 },
         { mark: "not_proved", status: "NOT_RUN", origin: "written", cases: 1 },
       ],
       unreviewed: ["true-min", "false-abs-positive", "reject-loop", "open-number-commutative"],
@@ -269,7 +307,8 @@ describe("harness", { concurrency: true }, () => {
       checkManifest({ ...manifest, cases }, rules, cases.map((c) => c.id)).filter((problem) => /^(Only|No) /.test(problem));
     const marked = manifest.cases.filter((c) => c.categories?.includes("heap"));
     assert.deepEqual(counted(manifest.cases), []);
-    const others = manifest.cases.filter((c) => !marked.includes(c) && !c.categories?.includes("floating-point"));
+    const others = manifest.cases.filter((c) =>
+      !marked.includes(c) && !c.categories?.some((category) => category === "floating-point" || category === "real-world"));
     const fewer = manifest.cases.filter((c) => !others.slice(199 - manifest.cases.length).includes(c));
     assert.deepEqual(counted(fewer), ["Only 199 cases"]);
     const keep = (kept: CorpusCase[]) => manifest.cases.map((c) =>
@@ -284,6 +323,73 @@ describe("harness", { concurrency: true }, () => {
     }
   });
 
+  test("refuses a manifest with too few false, refused or real-world cases", () => {
+    const counted = (change: (c: CorpusCase) => CorpusCase) =>
+      checkManifest({ ...manifest, cases: manifest.cases.map(change) }, rules, folders).filter((problem) => /^Only /.test(problem));
+    // The first `left` cases of a group stay in it.
+    const fewer = (group: CorpusCase["group"], left: number) => {
+      const kept = new Set(manifest.cases.filter((c) => c.group === group).slice(0, left));
+      return (c: CorpusCase): CorpusCase => (c.group !== group || kept.has(c) ? c : { ...c, group: "open" });
+    };
+    assert.deepEqual(counted(fewer("false", 20)), []);
+    assert.deepEqual(counted(fewer("false", 19)), ["Only 19 false cases"]);
+    assert.deepEqual(counted(fewer("rejected", 15)), []);
+    assert.deepEqual(counted(fewer("rejected", 14)), ["Only 14 refused cases"]);
+    // The floor counts functions, which are the targets of the cases of the category.
+    const real = manifest.cases.filter((c) => c.categories?.includes("real-world"));
+    const unmarked = (left: CorpusCase) => (c: CorpusCase) =>
+      real.includes(c) && c !== left ? { ...c, categories: c.categories!.filter((category) => category !== "real-world") } : c;
+    const noble = byId("real-noble-modular");
+    assert.deepEqual(counted(unmarked(byId("real-vscode-numbers"))), ["Only 3 real-world functions"]);
+    const five = { ...noble, expected: { ...noble.expected, targets: [...noble.expected.targets, noble.expected.targets[0]!] } };
+    assert.deepEqual(counted((c) => (c === noble ? five : unmarked(noble)(c))), []);
+  });
+
+  test("takes proved callees in a false call case, and no other proved target", () => {
+    const problems = (id: string, change: (c: CorpusCase) => CorpusCase) =>
+      checkManifest({ ...manifest, cases: manifest.cases.map((c) => (c.id === id ? change(c) : c)) }, rules, folders)
+        .filter((problem) => problem.startsWith(`${id}: a false case`));
+    const same = (c: CorpusCase) => c;
+    const reversed = (c: CorpusCase) => ({ ...c, expected: { ...c.expected, targets: [...c.expected.targets].reverse() } });
+    assert.deepEqual(problems("false-call-alias", same), []);
+    // The caller is proved.
+    assert.equal(problems("false-call-alias", reversed).length, 1);
+    // Not a call case.
+    assert.equal(problems("false-call-alias", (c) => ({ ...c, categories: [] })).length, 1);
+  });
+
+  test("refuses a true case with a set of allowed statuses", () => {
+    const cases = manifest.cases.map((c) => (c.id === "true-abs" ? { ...c, allowed: ["PROVED", "INCONCLUSIVE"] } : c));
+    assert.match(checkManifest({ ...manifest, cases }, rules, folders).join("\n"), /true-abs: allowed/);
+  });
+
+  test("the schema takes the categories control, call and real-world", () => {
+    const text = JSON.stringify({ ...manifest, cases: [{ ...manifest.cases[0], categories: ["control", "call", "real-world"] }] });
+    const parsed = parseJson<Manifest>(Buffer.from(text), { maxBytes: 1 << 20, validate: loadSchema("corpus") });
+    assert.deepEqual(parsed.cases[0].categories, ["control", "call", "real-world"]);
+  });
+
+  // The stand-in for trace.ts answers for abs(a), which is |a|.
+  test("reports where Node and the trace differ", LIMIT, async () => {
+    const c = byId("true-abs");
+    const abs = (change: (value: bigint) => object) => (_fn: unknown, input: Input) => {
+      const a = BigInt((input.arguments[0] as { value: string }).value);
+      return change(a < 0n ? -a : a) as Trace;
+    };
+    const returned = (value: bigint) => ({ end: "returned", value: { type: "bigint", value: String(value) }, heap: [] });
+    assert.deepEqual(await compareWithTrace(c, workspace, abs(returned)), []);
+    assert.match((await compareWithTrace(c, workspace, abs((n) => returned(n + 1n))))[0]!, /true-abs abs.*Node.*trace/s);
+    assert.match((await compareWithTrace(c, workspace, abs(() => ({ end: "division-by-zero" }))))[0]!, /division-by-zero/);
+    // A trace without an end says nothing about the input, so nothing is compared.
+    assert.match((await compareWithTrace(c, workspace, abs(() => ({ end: "work" }))))[0]!, /no input was compared/);
+  });
+
+  test("compares the final heap of Node with that of the trace", LIMIT, async () => {
+    const c = byId("true-heap-update");
+    const problems = await compareWithTrace(c, workspace, () => ({ end: "returned", value: { type: "bigint", value: "0" }, heap: [] }) as Trace);
+    assert.match(problems[0]!, /heap/);
+  });
+
   test("refuses a mark that disagrees with the expected result", () => {
     const marked = (id: string, mark: string) => ({ ...manifest, cases: manifest.cases.map((c) => (c.id === id ? { ...c, mark } : c)) });
     for (const [id, wrong] of [
@@ -291,7 +397,7 @@ describe("harness", { concurrency: true }, () => {
       ["false-abs-positive", "prove"],
       ["open-clause-division", "counterexample"],
       ["open-number-commutative", "prove"],
-      ["reject-loop", "UNSUPPORTED_TYPE"],
+      ["reject-loop", "INVALID_CONTRACT"],
       ["reject-loop", "not_proved"],
       ["reject-vacuous", "counterexample"],
     ]) {
@@ -347,8 +453,22 @@ describe("harness", { concurrency: true }, () => {
   });
 });
 
-test("the manifest has every case, and each rule has its cases", () => {
+test("the manifest has every case, and each rule has its cases", (t) => {
+  t.diagnostic(`floors: ${JSON.stringify(floors(manifest.cases))}`);
   assert.deepEqual(checkManifest(manifest, rules, folders), []);
+});
+
+test("Node and the trace agree on every input of every case with a loop or a call", { timeout: 3_600_000 }, async () => {
+  const problems: string[] = [];
+  for (const c of manifest.cases) {
+    if (c.group === "rejected" || !c.categories?.some((category) => category === "control" || category === "call")) continue;
+    try {
+      problems.push(...(await compareWithTrace(c, workspace)));
+    } catch (error) {
+      problems.push(`${c.id}: ${(error as Error).message}`);
+    }
+  }
+  assert.deepEqual(problems, []);
 });
 
 test("test262.json and the t262- cases name each other", () => {
@@ -390,6 +510,26 @@ test("each copy in tests/backend/fixtures/heap.ts is its corpus case", () => {
   const listed = manifest.cases.filter((c) => c.group === "true" && c.categories?.includes("heap") && !c.id.startsWith("t262-"))
     .map((c) => c.id).filter((id) => !id.startsWith("true-heap-shorthand"));
   assert.deepEqual(TRUE_CASES.map((c) => c.id).sort(), listed.sort());
+});
+
+test("each copy in tests/backend/fixtures/control.ts is its corpus case", () => {
+  // The copy of the case over three files names them by letters.
+  const NAMES: Record<string, string> = { "a.ts": "src.ts", "b.ts": "barrel.ts", "c.ts": "count.ts" };
+  const inCorpus = new Set(manifest.cases.map((c) => c.id));
+  const copies = LOOPS_AND_CALLS.filter(({ id }) => inCorpus.has(id));
+  for (const { id, files } of copies) {
+    // A copy calls its function under test `f`: in the corpus it is the last target.
+    const { targets } = JSON.parse(read(`corpus/cases/${id}/contracts.json`).toString());
+    const { symbol } = targets.at(-1);
+    for (const [name, copy] of Object.entries(files)) {
+      const renamed = copy.replace(/'\.\/([bc])\.js'/g, (_, letter: string) => `"./${NAMES[`${letter}.ts`]!.slice(0, -3)}.js"`);
+      const source = read(`corpus/cases/${id}/${NAMES[name]}`).toString().replace(`function ${symbol}(`, "function f(");
+      assert.equal(tokens(renamed), tokens(source), `${id} ${name}`);
+    }
+  }
+  // Every true case with a loop or a call has its copy, but one whose run does not end has no result to claim.
+  const listed = manifest.cases.map((c) => c.id).filter((id) => /^true-(loop|call)-/.test(id) && !id.endsWith("-endless"));
+  assert.deepEqual(copies.map(({ id }) => id).sort(), listed.sort());
 });
 
 // Two cases at a time, so that at most two provers run.

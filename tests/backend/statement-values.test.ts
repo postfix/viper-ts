@@ -85,7 +85,9 @@ const TYPES = [
 
 test('the cases cover every statement rule', () => {
   const { rules } = JSON.parse(readFileSync(new URL('../../semantics/rules.json', import.meta.url), 'utf8'));
-  const statements = rules.filter((r: { signatures: unknown[] }) => r.signatures.length === 0).map((r: { id: string }) => r.id);
+  // The rules of loops and calls have their cases in control-values.test.ts.
+  const statements = rules.filter((r: { signatures: unknown[]; capability: string }) =>
+    r.signatures.length === 0 && r.capability !== 'control.loop' && r.capability !== 'call.closed').map((r: { id: string }) => r.id);
   for (const { type, cases } of TYPES) {
     assert.deepEqual(statements.filter((id: string) => !cases.some(([rule]) => covers(rule, id))), [], type);
   }

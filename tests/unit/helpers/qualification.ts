@@ -67,11 +67,29 @@ const FOLDERS: Record<string, string[]> = {
   block: ["statements/block", "block-scope"], if: ["statements/if"], return: ["statements/return", "block-scope/return-from"],
   "read-field": ["expressions/property-accessors", "types/reference"], "write-field": ["expressions/assignment"],
   "allocate-record": ["expressions/object", "types/object"],
+  while: ["statements/while"], for: ["statements/for"], call: ["expressions/call", "statements/function"],
+  "import-function": ["module-code"],
+};
+
+// The faults of control-faults.test.ts that each rule of loops and calls is linked to (M4 design "Rule coverage").
+const RULES_OF_LOOPS_AND_CALLS: Record<string, string[]> = {
+  while: ["the exit of a loop without its ! proves a false claim"],
+  for: ["the update of a for left out proves a false claim"],
+  call: ["a call without the check of an effect proves a caller", "a field read moved behind a call proves a false claim"],
+  "import-function": ["a call bound to a function of the same name in another file proves a false claim"],
 };
 
 export function references(rule: Rule) {
   const at = (file: string, test: string): Reference => ({ file: `tests/${file}`, test });
   const neighbor = [at("unit/subset.test.ts", `${rule.id}-neighbor`)];
+  const fault = RULES_OF_LOOPS_AND_CALLS[rule.id];
+  if (fault !== undefined) {
+    return {
+      differential: [at("backend/control-values.test.ts", `Node's result is proved and a wrong one rejected, for ${rule.id}`)],
+      adversarial: fault.map((test) => at("backend/control-faults.test.ts", test)),
+      unsupportedNeighbor: neighbor,
+    };
+  }
   if (rule.signatures.length === 0) {
     return {
       differential: [at("backend/statement-values.test.ts", "Silicon proves what Node computes, for every statement rule on")],

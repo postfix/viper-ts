@@ -7,11 +7,14 @@ import {
   type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ObjectLiteralExpression, type ParenthesizedExpression,
   type PrefixUnaryExpression, type PropertyAccessExpression, type PropertyAssignment, type ReturnStatement,
   type ShorthandPropertyAssignment, type SourceFile, type Statement, type TypeNode, type VariableStatement,
+  type ForStatement, type VariableDeclarationList, type WhileStatement,
 } from 'typescript/ast';
+import type { SourcePosition } from '../evidence/receipt.ts';
 import { ruleFor, rules } from '../lower/lower.ts';
 import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ValueType } from '../values.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import type { ProjectTarget } from './project.ts';
+import type { InvariantEntry, TargetContract } from './contracts.ts';
 import {
   followType, modeledFields, recordOf, sameRecordType, type Field, type Known, type Member, type ReadTypes, type RecordType,
 } from './records.ts';
@@ -22,7 +25,8 @@ export type { Field, ValueType };
 export type ExpressionType = ValueType | RecordType;
 /** The name of a type in the signatures of the rules. */
 export const kindOf = (type: ExpressionType) => (typeof type === 'string' ? type : 'record');
-export type ReasonCode = 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'MISSING_RETURN';
+export type ReasonCode =
+  'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'MISSING_RETURN' | 'UNSUPPORTED_CALL' | 'MISSING_INVARIANT' | 'INVALID_CONTRACT';
 export interface Rejection {
   reasonCode: ReasonCode;
   message: string;
@@ -44,12 +48,37 @@ export interface FunctionCheck {
   records: ReadonlyMap<string, RecordType>;
   /** Where the function first uses each rule, by its ID, and each type of its signature: what a closed capability points at. */
   places: ReadonlyMap<string, { start: number; end: number }>;
+  /** The loops of the body. */
+  loops: LoopCheck[];
+}
+
+/** What the check of a caller needs of a callee that has passed its own checks. `target` is its index. */
+export interface CalleeSignature { target: number; check: FunctionCheck; effects: TargetContract['effects'] }
+/** `refused` has the index of a target that has no signature. */
+export type CalleeEntry = { signature: CalleeSignature } | { problem: string } | { refused: number };
+
+/**
+ * A name that is in scope at a loop: what an invariant of the loop can use. A record type has only those
+ * of its value fields that the function models. `hidden` marks an outer record variable whose name an inner
+ * block uses again, and is that name in its declaration: no invariant can name it, and the lines of the loop
+ * keep its permission all the same.
+ */
+export interface LoopName { name: string; type: ExpressionType; parameter: boolean; assigned: boolean; hidden?: Identifier }
+/** `scope` is in the order of the declarations. `condition` and `update` are without their outer brackets. */
+export interface LoopCheck {
+  node: WhileStatement | ForStatement;
+  span: SourcePosition;
+  scope: LoopName[];
+  condition: SourcePosition;
+  update: SourcePosition | null;
 }
 
 // Design limit "Nesting of expressions and statements": operators, conditional expressions, blocks and `if`s.
 const MAX_DEPTH = 200;
 // Design limit "Length of a target function", checked before anything in it is read.
-const MAX_FUNCTION_LENGTH = 262_144;
+export const MAX_FUNCTION_LENGTH = 262_144;
+// M4 design "Limits of one target": the record variables whose permissions one loop can have to state.
+const MAX_LOOP_RECORDS = 256;
 // Design limit "Rejections listed for one target": a receipt could not hold hundreds of thousands.
 const MAX_REJECTIONS = 100;
 
@@ -93,7 +122,7 @@ export interface ExpressionContext {
   sameRecords: boolean;
   /** See numberLiteralProblem. */
   printsSeparatedLiterals: boolean;
-  /** Only a clause accepts a call: `old`. */
+  /** `old` in a clause, and a call of a function in a body. */
   call?(node: CallExpression, depth: number): ExpressionType | undefined;
 }
 
@@ -103,7 +132,15 @@ interface Variable {
   type?: ExpressionType | undefined;
   /** False until the end of its declaration. */
   declared: boolean;
+  /** The body assigns it. */
+  assigned?: boolean;
+  /** Made at the first loop that has the variable in scope. */
+  loopName?: LoopName;
+  /** The name in its declaration. */
+  at: Identifier;
 }
+
+interface Visible { variable: Variable; hidden: boolean }
 
 // One per statement list. A function body shares its scope with the parameters.
 interface Scope { parent?: Scope; variables: Map<string, Variable> }
@@ -119,6 +156,18 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   declared: { type: RecordType; at: Node }[];
   /** The fields of a type that have a rejection of their own. */
   reported: Map<RecordType, Set<string>>;
+  callees: ReadonlyMap<CallExpression, CalleeEntry>;
+  rejectCall: Reject;
+  /** The fields that calls bring into the function, each with the call. */
+  brought: { name: string; type: ValueType; callee: string; call: Node }[];
+  /** Whether the file itself declares a function of this name: otherwise a callee is in another file. */
+  declaresFunction: (name: string) => boolean;
+  /** How many loops are around the statement. */
+  inLoop: number;
+  /** Each loop, in source order. */
+  loops: { node: WhileStatement | ForStatement; scope: Visible[]; condition: Node; update: Node | null }[];
+  /** Over this number of loops the function is refused for a missing invariant, and no scope is read. */
+  scopedLoops: number;
 }
 
 function lookup(scope: Scope | undefined, name: string): Variable | undefined {
@@ -165,9 +214,7 @@ function accessOfName(context: Pick<ExpressionContext, 'reject'>, node: Property
 
 /** The name in `a.f` of an accepted form. */
 export function objectName({ expression }: PropertyAccessExpression): Identifier {
-  let node: Node = expression;
-  while (node.kind === SyntaxKind.ParenthesizedExpression) node = (node as ParenthesizedExpression).expression;
-  return node as Identifier;
+  return unbracketed(expression) as Identifier;
 }
 
 // The type of an accepted expression. Undefined means that it, or a part of it, was rejected.
@@ -255,7 +302,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     case SyntaxKind.CallExpression:
       if (context.call) return context.call(node as CallExpression, depth);
   }
-  // A function has no calls. A literal that stands where it is allowed never reaches this.
+  // A literal that stands where it is allowed never reaches this.
   context.reject(node, node.kind === SyntaxKind.ObjectLiteralExpression
     ? 'an object literal may only be the whole value of a variable or of an assignment to a variable'
     : `${SyntaxKind[node.kind]} is not supported`);
@@ -294,18 +341,129 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
     if (type) walk.used.add('read-field', access);
     return type;
   };
+  const call = (node: CallExpression, depth: number) => checkCall(walk, node, scope, depth);
   const { reject, rejectType, used, printsSeparatedLiterals } = walk;
-  return checkExpression({ reject, rejectType, used, identifier, property, sameRecords: true, printsSeparatedLiterals }, node, depth);
+  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals };
+  return checkExpression(context, node, depth);
+}
+
+// A call of `name(...)`. Its type is the callee's result type. Undefined when the callee has no signature or
+// an argument is refused: the callee, or the argument, then has its own message.
+function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number): ExpressionType | undefined {
+  const { expression, arguments: args, questionDotToken, typeArguments } = node;
+  if (expression.kind !== SyntaxKind.Identifier || questionDotToken || typeArguments) {
+    walk.reject(node, 'only a call name(...) of a function is supported');
+    return undefined;
+  }
+  const { text } = expression as Identifier;
+  if (lookup(scope, text)) {
+    walk.rejectName(expression, `${text} is a parameter or local variable, and only a function can be called`);
+    return undefined;
+  }
+  // A call is one level of nesting.
+  if (depth >= MAX_DEPTH) {
+    walk.reject(node, `more than ${MAX_DEPTH} nested levels`);
+    return undefined;
+  }
+  const entry = walk.callees.get(node);
+  if (!entry) throw new TypeError(`the call of ${text} has no entry for its callee`);
+  walk.used.add('call', node);
+  if (!walk.declaresFunction(text)) walk.used.add('import-function', node);
+  const types = [...args].map((argument) => {
+    const type = typeOf(walk, argument, scope, depth + 1);
+    // A variable, so that the checks of the call and the callee name one object.
+    if (type && typeof type !== 'string' && unbracketed(argument).kind !== SyntaxKind.Identifier) {
+      walk.reject(argument, 'a record argument must be a variable: give it a name first');
+      return undefined;
+    }
+    return type;
+  });
+  if (!('signature' in entry)) {
+    if ('problem' in entry) walk.rejectCall(expression, entry.problem);
+    return undefined;
+  }
+  const { check, effects } = entry.signature;
+  const { parameters } = check;
+  if (args.length !== parameters.length) {
+    walk.reject(node, `${text} has ${parameters.length} parameters, not ${args.length}`);
+    return undefined;
+  }
+  let complete = true;
+  const refuse = (at: Node, message: string) => {
+    complete = false;
+    walk.rejectType(at, message);
+  };
+  // By parameter, the fields on which the callee has an effect.
+  const touched = new Map<string, Set<string>>();
+  for (const { root, field } of effects) touched.set(root, (touched.get(root) ?? new Set()).add(field));
+  for (const [i, parameter] of parameters.entries()) {
+    const type = types[i];
+    const argument = args[i]!;
+    if (!type) {
+      complete = false;
+      continue;
+    }
+    if (kindOf(type) !== parameter.type) {
+      refuse(argument, `expected ${parameter.type}, not ${kindOf(type)}`);
+      continue;
+    }
+    if (parameter.type !== 'record' || typeof type === 'string') continue;
+    const fields = new Map(parameter.fields.map((field) => [field.name, field.type]));
+    for (const name of touched.get(parameter.name) ?? []) {
+      const wanted = fields.get(name)!;
+      const member = type.members.get(name);
+      if (member?.kind !== 'value' || member.type !== wanted) {
+        refuse(argument, `${text} uses the field ${name} as a ${wanted}, which the type of this argument does not declare`);
+        continue;
+      }
+      walk.brought.push({ name, type: wanted, callee: text, call: node });
+      walk.modeled.add(name);
+    }
+  }
+  return complete ? check.returnType! : undefined;
+}
+
+// A field that a call brings has one value type for all called functions and record types of the function. A
+// difference is refused at the call, and only there, so the field is left out of the comparison of the types.
+function checkBrought(walk: Walk): void {
+  const first = new Map<string, Walk['brought'][number]>();
+  const refused = new Set<string>();
+  const refuse = (name: string, call: Node, message: string) => {
+    refused.add(name);
+    walk.rejectType(call, message);
+  };
+  for (const found of walk.brought) {
+    const { name, type, callee, call } = found;
+    const other = first.get(name);
+    if (!other) first.set(name, found);
+    else if (other.type !== type && !refused.has(name)) {
+      refuse(name, call, `the field ${name} is a ${other.type} for ${other.callee} and a ${type} for ${callee}`);
+    }
+  }
+  for (const record of new Set(walk.declared.map(({ type }) => type))) {
+    for (const [name, { type, callee, call }] of first) {
+      const member = record.members.get(name);
+      if (!member || refused.has(name) || walk.reported.get(record)?.has(name)) continue;
+      if (member.kind !== 'value' || member.type !== type) {
+        refuse(name, call, `the field ${name} is a ${type} for ${callee}, and a record type here declares it differently`);
+      }
+    }
+  }
+  for (const name of refused) walk.modeled.delete(name);
 }
 
 function mismatch(walk: Walk, node: Node, type: ExpressionType | undefined, expected: ExpressionType | undefined): void {
   if (type && expected && kindOf(type) !== kindOf(expected)) walk.rejectType(node, `expected ${kindOf(expected)}, not ${kindOf(type)}`);
 }
 
+function unbracketed(node: Node): Node {
+  while (node.kind === SyntaxKind.ParenthesizedExpression) node = (node as ParenthesizedExpression).expression;
+  return node;
+}
+
 // The object literal that stands, also in parentheses, as the whole value of a variable.
 function literalOf(node: Node): ObjectLiteralExpression | undefined {
-  let inner = node;
-  while (inner.kind === SyntaxKind.ParenthesizedExpression) inner = (inner as ParenthesizedExpression).expression;
+  const inner = unbracketed(node);
   return inner.kind === SyntaxKind.ObjectLiteralExpression ? inner as ObjectLiteralExpression : undefined;
 }
 
@@ -380,9 +538,8 @@ function checkValue(walk: Walk, node: Node, scope: Scope, depth: number, expecte
   mismatch(walk, node, typeOf(walk, node, scope, depth), expected);
 }
 
-async function checkDeclarations(walk: Walk, node: VariableStatement, scope: Scope, depth: number): Promise<void> {
-  const list = node.declarationList;
-  only(walk, node, [list]);
+// The declarations of a statement or of the `init` of a `for`. `node` is what a rejection points at.
+async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarationList, scope: Scope, depth: number): Promise<void> {
   // `var` has none of these flags, and `await using` has two of them.
   const kind = list.flags & (NodeFlags.Let | NodeFlags.Const | NodeFlags.Using);
   if (kind !== NodeFlags.Let && kind !== NodeFlags.Const) return walk.reject(node, 'only const and let are supported');
@@ -413,7 +570,7 @@ function declare(walk: Walk, name: Node, scope: Scope, kind: Variable['kind']): 
   const { text } = name as Identifier;
   if (text === 'arguments' || text === 'this' || text === 'await') walk.reject(name, `the name ${text} is not supported`);
   if (scope.variables.has(text)) walk.reject(name, `${text} is declared twice`);
-  else scope.variables.set(text, { kind, declared: kind === 'parameter' });
+  else scope.variables.set(text, { kind, declared: kind === 'parameter', at: name as Identifier });
 }
 
 async function checkList(walk: Walk, statements: Iterable<Statement>, scope: Scope, depth: number): Promise<void> {
@@ -424,8 +581,11 @@ async function checkList(walk: Walk, statements: Iterable<Statement>, scope: Sco
     for (const { name } of list.declarations) declare(walk, name, scope, list.flags & NodeFlags.Const ? 'const' : 'let');
   }
   for (const statement of statements) {
-    if (statement.kind === SyntaxKind.VariableStatement) await checkDeclarations(walk, statement as VariableStatement, scope, depth);
-    else await checkStatement(walk, statement, scope, depth);
+    if (statement.kind === SyntaxKind.VariableStatement) {
+      const { declarationList } = statement as VariableStatement;
+      only(walk, statement, [declarationList]);
+      await checkDeclarations(walk, statement, declarationList, scope, depth);
+    } else await checkStatement(walk, statement, scope, depth);
   }
 }
 
@@ -434,9 +594,87 @@ function branchStatements(branch: Statement): Iterable<Statement> {
   return branch.kind === SyntaxKind.Block ? (branch as Block).statements : [branch];
 }
 
-// `depth` counts the blocks and `if`s around the statement.
+// `depth` counts the blocks, `if`s and loops around the statement.
 function tooDeep(node: Statement, depth: number): boolean {
-  return depth >= MAX_DEPTH && (node.kind === SyntaxKind.Block || node.kind === SyntaxKind.IfStatement);
+  return depth >= MAX_DEPTH && (node.kind === SyntaxKind.Block || node.kind === SyntaxKind.IfStatement ||
+    node.kind === SyntaxKind.WhileStatement || node.kind === SyntaxKind.ForStatement);
+}
+
+// An assignment with `=` to a variable or a field. `at` is what a rejection of the whole points at.
+function checkAssignment(walk: Walk, at: Node, expression: Node, scope: Scope, depth: number, only1: string): void {
+  const { left, operatorToken, right } = expression as BinaryExpression;
+  if (expression.kind !== SyntaxKind.BinaryExpression || operatorToken.kind !== SyntaxKind.EqualsToken ||
+    (left.kind !== SyntaxKind.Identifier && left.kind !== SyntaxKind.PropertyAccessExpression)) {
+    return walk.reject(at, only1);
+  }
+  only(walk, expression, [left, operatorToken, right]);
+  if (left.kind === SyntaxKind.PropertyAccessExpression) {
+    walk.used.add('write-field', at);
+    const access = left as PropertyAccessExpression;
+    // A write is no level of nesting of its own; the check of the form does not recurse.
+    const field = accessOfName(walk, access) ? fieldOf(walk, access, scope) : undefined;
+    return checkValue(walk, right, scope, depth, field);
+  }
+  walk.used.add('assign', at);
+  const variable = resolve(walk, left as Identifier, scope);
+  if (variable?.kind === 'const') walk.rejectName(left, 'a const cannot be assigned');
+  if (variable) variable.assigned = true;
+  mismatch(walk, right, assigned(walk, right, scope, depth, variable?.type), variable?.type);
+}
+
+// The variables that an invariant of a loop can name, in the order of their declaration. A declaration of an
+// inner scope hides an outer one, also before the text reaches it. A hidden record is listed too: the loop can
+// move its other names away, and the object must stay readable through the hidden one after the loop.
+function visible(scope: Scope): Visible[] {
+  const names = new Set<string>();
+  const lists: Visible[][] = [];
+  for (let at: Scope | undefined = scope; at; at = at.parent) {
+    const list: Visible[] = [];
+    for (const [name, variable] of at.variables) {
+      const hidden = names.has(name);
+      names.add(name);
+      if (!variable.declared || !variable.type || (hidden && typeof variable.type === 'string')) continue;
+      variable.loopName ??= { name, type: variable.type, parameter: variable.kind === 'parameter', assigned: false };
+      list.push({ variable, hidden });
+    }
+    lists.push(list);
+  }
+  return lists.reverse().flat();
+}
+
+// Records a loop when its statement is reached, so that outer loops come before inner ones.
+function startLoop(walk: Walk, node: WhileStatement | ForStatement, scope: Scope, condition: Node, update: Node | null): void {
+  walk.loops.push({ node, condition, update, scope: walk.loops.length < walk.scopedLoops ? visible(scope) : [] });
+}
+
+// The body of a loop. Its braces belong to the loop, as those of a branch belong to the `if`.
+async function loopBody(walk: Walk, body: Statement, scope: Scope, depth: number): Promise<void> {
+  walk.inLoop++;
+  if (body.kind === SyntaxKind.Block) {
+    only(walk, body, (body as Block).statements);
+    await checkList(walk, (body as Block).statements, { parent: scope, variables: new Map() }, depth + 1);
+  } else await checkStatement(walk, body, scope, depth + 1);
+  walk.inLoop--;
+}
+
+async function checkFor(walk: Walk, node: ForStatement, scope: Scope, depth: number): Promise<void> {
+  const { initializer, condition, incrementor, statement } = node;
+  only(walk, node, [initializer, condition, incrementor, statement]);
+  walk.used.add('for', node);
+  // What `init` declares is in the loop only.
+  const inner: Scope = { parent: scope, variables: new Map() };
+  const forms = 'init and update of a for are one assignment with = to a variable or a field';
+  if (initializer?.kind === SyntaxKind.VariableDeclarationList) {
+    const list = initializer as VariableDeclarationList;
+    for (const { name } of list.declarations) declare(walk, name, inner, list.flags & NodeFlags.Const ? 'const' : 'let');
+    await checkDeclarations(walk, list, list, inner, depth);
+  } else if (initializer) checkAssignment(walk, initializer, unwrapped(walk, initializer), inner, depth, forms);
+  const update = incrementor ? unwrapped(walk, incrementor) : null;
+  startLoop(walk, node, inner, condition ? unbracketed(condition) : node, update);
+  if (condition) checkValue(walk, condition, inner, depth + 1, 'boolean');
+  else walk.reject(node, 'a for needs a condition');
+  await loopBody(walk, statement, inner, depth);
+  if (update) checkAssignment(walk, incrementor!, update, inner, depth + 1, forms);
 }
 
 // A statement that is not a declaration: those are accepted only directly in a list.
@@ -468,35 +706,34 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
       }
       return;
     }
+    case SyntaxKind.WhileStatement: {
+      const { expression, statement } = node as WhileStatement;
+      only(walk, node, [expression, statement]);
+      walk.used.add('while', node);
+      startLoop(walk, node as WhileStatement, scope, unbracketed(expression), null);
+      checkValue(walk, expression, scope, depth + 1, 'boolean');
+      return loopBody(walk, statement, scope, depth);
+    }
+    case SyntaxKind.ForStatement:
+      return checkFor(walk, node as ForStatement, scope, depth);
     case SyntaxKind.ReturnStatement: {
       const { expression } = node as ReturnStatement;
       only(walk, node, [expression]);
       walk.used.add('return', node);
+      if (walk.inLoop > 0) return walk.reject(node, 'return is not supported inside a loop');
       if (!expression) return walk.reject(node, 'return needs a value');
       return checkValue(walk, expression, scope, depth, walk.returnType);
     }
     case SyntaxKind.ExpressionStatement: {
-      // The only expression statements are assignments to a variable and to a field.
+      // The only expression statements are calls and assignments to a variable and to a field.
       const { expression } = node as ExpressionStatement;
       only(walk, node, [expression]);
-      const { left, operatorToken, right } = expression as BinaryExpression;
-      if (expression.kind !== SyntaxKind.BinaryExpression || operatorToken.kind !== SyntaxKind.EqualsToken ||
-        (left.kind !== SyntaxKind.Identifier && left.kind !== SyntaxKind.PropertyAccessExpression)) {
-        return walk.reject(node, 'the only supported expression statements assign with = to a variable or a field');
+      if (expression.kind === SyntaxKind.CallExpression) {
+        checkCall(walk, expression as CallExpression, scope, depth);
+        return;
       }
-      only(walk, expression, [left, operatorToken, right]);
-      if (left.kind === SyntaxKind.PropertyAccessExpression) {
-        walk.used.add('write-field', node);
-        const access = left as PropertyAccessExpression;
-        // A write is no level of nesting of its own; the check of the form does not recurse.
-        const field = accessOfName(walk, access) ? fieldOf(walk, access, scope) : undefined;
-        return checkValue(walk, right, scope, depth, field);
-      }
-      walk.used.add('assign', node);
-      const variable = resolve(walk, left as Identifier, scope);
-      if (variable?.kind === 'const') walk.rejectName(left, 'a const cannot be assigned');
-      mismatch(walk, right, assigned(walk, right, scope, depth, variable?.type), variable?.type);
-      return;
+      return checkAssignment(walk, node, expression, scope, depth,
+        'the only supported expression statements are calls and assignments with = to a variable or a field');
     }
     default:
       walk.reject(node, `${SyntaxKind[node.kind]} is not supported here`);
@@ -519,8 +756,11 @@ function returns(statements: Iterable<Statement>, depth = 0): boolean {
 
 export async function checkFunction(
   file: SourceFile, fn: FunctionDeclaration, checker: Checker,
-  contract: { effects: readonly { root: string; field: string }[]; invariants: unknown[] },
-  target: Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals' | 'runsAsScript' | 'runsAsCommonJs' | 'packageOf'>,
+  contract: { effects: readonly { root: string; field: string }[]; invariants: readonly Pick<InvariantEntry, 'loop' | 'clauses'>[] },
+  // `position` is needed for a function with a loop.
+  target: Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals' | 'runsAsScript' | 'runsAsCommonJs' | 'packageOf'> &
+    Partial<Pick<ProjectTarget, 'position'>>,
+  callees: ReadonlyMap<CallExpression, CalleeEntry> = new Map(),
 ): Promise<FunctionCheck> {
   const { readable, printsSeparatedLiterals } = target;
   // `check` is the position in the design's order of checks: the first that fails gives the reason.
@@ -532,7 +772,7 @@ export async function checkFunction(
   // A target over a limit: nothing else is said about it, and no further work is done on it.
   const overLimit = (message: string): FunctionCheck => ({
     reasonCode: 'UNSUPPORTED_SYNTAX', rejections: [{ reasonCode: 'UNSUPPORTED_SYNTAX', message, range: { start, end: fn.end } }],
-    rules: [], parameters: [], returnType: null, fields: [], records: new Map(), places: new Map(),
+    rules: [], parameters: [], returnType: null, fields: [], records: new Map(), places: new Map(), loops: [],
   });
   if (fn.end - start > MAX_FUNCTION_LENGTH) return overLimit(`the function is longer than ${MAX_FUNCTION_LENGTH} UTF-16 units`);
   if (contract.effects.length > MAX_EFFECTS) return overLimit(`the contract has more than ${MAX_EFFECTS} effects`);
@@ -576,6 +816,14 @@ export async function checkFunction(
       },
     },
     printsSeparatedLiterals,
+    callees,
+    rejectCall: reject(2, 'UNSUPPORTED_CALL'),
+    brought: [],
+    declaresFunction: (name) => file.statements.some((statement) =>
+      statement.kind === SyntaxKind.FunctionDeclaration && (statement as FunctionDeclaration).name?.text === name),
+    inLoop: 0,
+    loops: [],
+    scopedLoops: contract.invariants.filter(({ clauses }) => clauses.length > 0).length,
   };
 
   // A directive can hide any type error, also one outside the target.
@@ -584,10 +832,6 @@ export async function checkFunction(
     const range = { start: directive.index, end: directive.index + directive[0].length };
     found.push({ check: 0, reasonCode: 'UNSUPPORTED_SYNTAX', message: `the file hides type errors with ${directive[0]}`, range });
   }
-  if (contract.invariants.length > 0) {
-    found.push({ check: 1, reasonCode: 'UNSUPPORTED_SYNTAX', message: 'invariants are not supported', range: null });
-  }
-
   for (const { message, range } of await replacements(fn, checker, target)) {
     // What stands inside the function is refused below: the body has no such statement or name.
     if (fn.body && range.start >= fn.body.pos && range.end <= fn.end) continue;
@@ -642,6 +886,7 @@ export async function checkFunction(
   for (const { root, field } of contract.effects) {
     if (records.get(root)?.members.get(field)?.kind === 'value') walk.modeled.add(field);
   }
+  checkBrought(walk);
   if (walk.modeled.size > MAX_MODELED_FIELDS) return overLimit(`the function has more than ${MAX_MODELED_FIELDS} modeled fields`);
   const { fields, conflicts, declaredAt } = modeledFields(walk.modeled, walk.declared, walk.reported);
   for (const { at, message } of conflicts) walk.rejectType(at, message);
@@ -676,7 +921,43 @@ export async function checkFunction(
     return overLimit(`the names of the fields of record parameters are longer than ${MAX_FIELD_PATHS_LENGTH} UTF-16 units together`);
   }
 
-  const sorted = found.sort((a, b) => a.check - b.check || (a.range?.start ?? 0) - (b.range?.start ?? 0))
+  // The loops, with what the invariants can name. The values of a record that it does not model stay out:
+  // no loop has a permission for them.
+  const modeledOnly = new Map<RecordType, RecordType>();
+  const restricted = (type: RecordType) => {
+    let kept = modeledOnly.get(type);
+    if (!kept) {
+      const members = new Map([...type.members].filter(([name, member]) => member.kind !== 'value' || order.has(name)));
+      modeledOnly.set(type, kept = { declaration: type.declaration, members });
+    }
+    return kept;
+  };
+  const named = new Set<Variable>();
+  // A function that is refused is not lowered, so nothing asks for its loops.
+  const loops = (found.length > 0 ? [] : walk.loops).map(({ node, scope, condition, update }): LoopCheck => {
+    let held = 0;
+    const names = scope.map(({ variable, hidden }) => {
+      const name = variable.loopName!;
+      if (!named.has(variable)) {
+        named.add(variable);
+        name.assigned = variable.assigned === true;
+        if (typeof name.type !== 'string') name.type = restricted(name.type);
+      }
+      if (typeof name.type !== 'string' && (!name.parameter || name.assigned)) held++;
+      return hidden ? { ...name, hidden: variable.at } : name;
+    });
+    if (held > MAX_LOOP_RECORDS) {
+      walk.reject(node, `more than ${MAX_LOOP_RECORDS} record variables are in scope at one loop`);
+    }
+    const position = (of: Node) => target.position!(of);
+    return { node, span: position(node), scope: names, condition: position(condition), update: update && position(update) };
+  });
+
+  // M4 design "Contracts": each loop has its invariant. Only for a function that is otherwise accepted:
+  // behind a refused construct not every loop has been read.
+  if (found.length === 0) checkEntries(loops, contract.invariants, found, file);
+
+  const sorted = found.sort((a, b) => a.check - b.check || (a.range?.start ?? -1) - (b.range?.start ?? -1))
     .map(({ reasonCode, message, range }) => ({ reasonCode, message, range }));
   const reasonCode = sorted[0]?.reasonCode ?? null;
   const rejections = listed<Rejection>(sorted, (more) =>
@@ -691,5 +972,41 @@ export async function checkFunction(
     fields,
     records,
     places,
+    loops,
   };
+}
+
+// Matches the invariants of the contract with the loops by their bytes (M4 design "Contracts").
+function checkEntries(
+  loops: readonly LoopCheck[], invariants: readonly Pick<InvariantEntry, 'loop' | 'clauses'>[],
+  found: (Rejection & { check: number })[], file: SourceFile,
+): void {
+  const key = ({ startByte, endByte }: { startByte: number; endByte: number }) => `${startByte}-${endByte}`;
+  const written = ({ span }: LoopCheck) => `"loop": { "startByte": ${span.startByte}, "endByte": ${span.endByte} }`;
+  const range = ({ node }: LoopCheck) => ({ start: node.getStart(file), end: node.end });
+  const reject = (reasonCode: ReasonCode, message: string, at: Rejection['range']) =>
+    found.push({ check: 5, reasonCode, message, range: at });
+  const byLoop = new Map(loops.map((loop) => [key(loop.span), loop]));
+  // The first entry of each loop.
+  const entries = new Map<string, number>();
+  let unknown = false;
+  for (const [i, { loop }] of invariants.entries()) {
+    const at = key(loop);
+    const first = entries.get(at);
+    if (!byLoop.has(at)) {
+      unknown = true;
+      reject('INVALID_CONTRACT', `invariants[${i}]: no loop of the function has startByte ${loop.startByte} and endByte ${loop.endByte}`, null);
+    } else if (first !== undefined) {
+      reject('INVALID_CONTRACT', `invariants[${first}] and invariants[${i}] are for the same loop`, null);
+    } else entries.set(at, i);
+  }
+  if (unknown) {
+    for (const loop of loops) reject('INVALID_CONTRACT', `a loop of the function has ${written(loop)}`, range(loop));
+  }
+  if (found.length > 0) return;
+  for (const loop of loops) {
+    const entry = entries.get(key(loop.span));
+    if (entry !== undefined && invariants[entry]!.clauses.length > 0) continue;
+    reject('MISSING_INVARIANT', `the loop has no invariant: give it ${written(loop)} with at least one clause in invariants`, range(loop));
+  }
 }

@@ -19,10 +19,21 @@ const EXPECTED: [Site['kind'], string, string][] = [
   ['write_effect', 'assert.failed', 'assertion.false'],
   ['source_division', 'application.precondition', 'assertion.false'],
   ['contract_division', 'application.precondition', 'assertion.false'],
+  ['invariant_entry', 'invariant.not.established', 'assertion.false'],
+  ['invariant_kept', 'invariant.not.preserved', 'assertion.false'],
+  ['loop_permission_entry', 'invariant.not.established', 'insufficient.permission'],
+  ['loop_permission_kept', 'invariant.not.preserved', 'insufficient.permission'],
+  ['loop_frame_entry', 'invariant.not.established', 'assertion.false'],
+  ['loop_frame_kept', 'invariant.not.preserved', 'assertion.false'],
+  ['call_effect', 'assert.failed', 'assertion.false'],
+  ['call_requires', 'assert.failed', 'assertion.false'],
+  ['call_transfer', 'call.precondition', 'assertion.false'],
 ];
 const KINDS = EXPECTED.map(([kind]) => kind);
 // Errors that only a fault of Viper-TS can cause.
 const NEVER = ['not.wellformed', 'assignment.failed', 'exhale.failed'];
+// These take every reason of their error (M4 design "Obligations" for call_transfer).
+const ANY_REASON = (kind: string) => kind.endsWith('_division') || kind === 'call_transfer';
 
 test('the kinds are listed in their order, and by position within one kind', () => {
   const sites = [...KINDS].reverse().flatMap((kind, i) => [site(kind, 2 * i + 2), site(kind, 2 * i + 1)]);
@@ -43,10 +54,10 @@ test('each kind is rejected only by its own error and reason, at its position', 
       error(errorKind, reason, 2),
       error(errorKind, reason, 1, 4),
       ...NEVER.map((other) => error(other, reason, 1)),
-      ...['postcondition.violated', 'assert.failed', 'application.precondition'].filter((other) => other !== errorKind)
+      ...[...new Set(EXPECTED.map(([, expected]) => expected))].filter((other) => other !== errorKind)
         .map((other) => error(other, reason, 1)),
       // The two division kinds take any reason, as in M1.
-      ...(kind.endsWith('_division') ? [] : ['assertion.false', 'insufficient.permission', 'division.by.zero']
+      ...(ANY_REASON(kind) ? [] : ['assertion.false', 'insufficient.permission', 'division.by.zero']
         .filter((other) => other !== reason).map((other) => error(errorKind, other, 1))),
     ];
     for (const other of others) {

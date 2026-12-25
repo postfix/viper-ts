@@ -18,11 +18,19 @@
   {
    "id": "heap.record",
    "gate": "open"
+  },
+  {
+   "id": "control.loop",
+   "gate": "open"
+  },
+  {
+   "id": "call.closed",
+   "gate": "open"
   }
  ],
  "evidence": {
-  "commit": "787ab55ceeca967b11b73ba1f509915a43b574d49d7c9a3401d3991646e89231",
-  "tested": "28c2d6a7815f944069f2a2c40081275985921afeba3edb3370d57976d2804ebd",
+  "commit": "211b6ab7a29d8608b7eacf17b04e132d2ed9a1086627113f30132036db8c2d94",
+  "tested": "bd5fe40ce3a8f204f3fe6919ea499940f29d730afebc35c6653a9af202171af2",
   "toolchain": {
    "parser": {
     "version": "7.1.2",
@@ -67,32 +75,32 @@
    },
    {
     "command": "npm run test:unit",
-    "tests": 1536,
-    "passed": 1536,
+    "tests": 1886,
+    "passed": 1886,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
    },
    {
     "command": "npm run test:backend",
-    "tests": 204,
-    "passed": 204,
+    "tests": 239,
+    "passed": 239,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
    },
    {
     "command": "npm run test:corpus",
-    "tests": 253,
-    "passed": 253,
+    "tests": 375,
+    "passed": 375,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
    },
    {
     "command": "npm run test:replay",
-    "tests": 108,
-    "passed": 107,
+    "tests": 121,
+    "passed": 120,
     "failed": 0,
     "skipped": 1,
     "skippedTests": [
@@ -306,38 +314,101 @@
     "test": "allocate-record-neighbor"
    },
    {
+    "file": "tests/backend/control-values.test.ts",
+    "test": "Node's result is proved and a wrong one rejected, for while"
+   },
+   {
+    "file": "tests/backend/control-faults.test.ts",
+    "test": "the exit of a loop without its ! proves a false claim"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "while-neighbor"
+   },
+   {
+    "file": "tests/backend/control-values.test.ts",
+    "test": "Node's result is proved and a wrong one rejected, for for"
+   },
+   {
+    "file": "tests/backend/control-faults.test.ts",
+    "test": "the update of a for left out proves a false claim"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "for-neighbor"
+   },
+   {
+    "file": "tests/backend/control-values.test.ts",
+    "test": "Node's result is proved and a wrong one rejected, for call"
+   },
+   {
+    "file": "tests/backend/control-faults.test.ts",
+    "test": "a call without the check of an effect proves a caller"
+   },
+   {
+    "file": "tests/backend/control-faults.test.ts",
+    "test": "a field read moved behind a call proves a false claim"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "call-neighbor"
+   },
+   {
+    "file": "tests/backend/control-values.test.ts",
+    "test": "Node's result is proved and a wrong one rejected, for import-function"
+   },
+   {
+    "file": "tests/backend/control-faults.test.ts",
+    "test": "a call bound to a function of the same name in another file proves a false claim"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "import-function-neighbor"
+   },
+   {
     "file": "tests/unit/test262.test.ts",
     "test": "every Test262 case says in Node what its contract claims"
    }
   ],
   "corpus": {
-   "cases": 230,
+   "cases": 341,
    "byMark": {
-    "prove": 104,
-    "counterexample": 77,
-    "UNSUPPORTED_SYNTAX": 18,
-    "UNSUPPORTED_TYPE": 14,
+    "prove": 138,
+    "counterexample": 93,
+    "UNSUPPORTED_SYNTAX": 42,
+    "UNSUPPORTED_CALL": 16,
+    "MISSING_INVARIANT": 4,
+    "UNSUPPORTED_TYPE": 16,
     "UNSUPPORTED_COMPILER_VERSION": 1,
     "UNSUPPORTED_COMPILER_OPTIONS": 1,
     "MISSING_RETURN": 1,
-    "TYPE_ERROR": 2,
-    "INVALID_CONTRACT": 4,
+    "TYPE_ERROR": 3,
+    "INVALID_CONTRACT": 11,
     "VACUOUS_CONTRACT": 3,
-    "not_proved": 4,
+    "not_proved": 11,
     "INVALID_PROJECT": 1
    },
    "byStatus": {
-    "PROVED": 104,
-    "VIOLATION": 77,
-    "UNSUPPORTED": 35,
-    "INPUT_ERROR": 10,
-    "NOT_PROVED": 1,
+    "PROVED": 138,
+    "VIOLATION": 93,
+    "UNSUPPORTED": 77,
+    "INPUT_ERROR": 22,
+    "NOT_PROVED": 8,
     "INCONCLUSIVE": 3
    },
    "byOrigin": {
-    "written": 167,
+    "written": 261,
     "review finding security-m1-3-1": 1,
-    "test262 3bdf15a6e251": 62
+    "test262 3bdf15a6e251": 70,
+    "material-foundation/material-color-utilities e7dd2e6b54aa: typescript/utils/math_utils.ts": 1,
+    "toss/es-toolkit e37c4e762966: src/math/lerp.ts": 1,
+    "piqnt/planck.js 35cc371a711c: src/common/Math.ts": 1,
+    "fullcalendar/fullcalendar d61a2e1ce2cf: packages/preact/src/seg-placement/span-math.ts": 1,
+    "fullcalendar/fullcalendar d61a2e1ce2cf: packages/preact/src/util/geom.ts": 1,
+    "recharts/recharts a8a554a48485: src/util/zoom/viewport.ts": 1,
+    "motiondivision/motion 95c12c662daf: packages/framer-motion/src/animation/sequence/utils/calc-repeat-duration.ts": 1,
+    "microsoft/vscode 1.95.0: src/vs/base/common/numbers.ts": 1,
+    "paulmillr/noble-curves 1.6.0: src/abstract/modular.ts": 1
    },
    "allowed": {
     "open-number-commutative": "INCONCLUSIVE",
@@ -364,7 +435,7 @@
 {"id":"greater-equal","digest":"5f65e900b622d102fe5dc86be75aaea726b0fe0a91217dfd71ced72d4a88ce45","qualified":true,"missing":[],"validProof":["true-abs","t262-true-relational-bigint"],"falseClaim":["false-subtract"],"differential":[{"file":"tests/backend/rule-values.test.ts","test":"Silicon proves what Node computes, for every rule"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/rule-values.test.ts","test":"Silicon rejects a wrong rule in the place of each rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"greater-equal-neighbor"}],"test262":{"folders":["test/language/expressions/greater-than-or-equal"],"files":["test/language/expressions/greater-than-or-equal/bigint-and-bigint.js"]}},
 {"id":"equal","digest":"4e627b44a43df160f276d0af97645d1504a0039ec5ce5c93d8851816721c78ce","qualified":true,"missing":[],"validProof":["true-shadow","t262-true-equality-bigint","t262-true-equality-boolean"],"falseClaim":["false-assigned-parameter"],"differential":[{"file":"tests/backend/rule-values.test.ts","test":"Silicon proves what Node computes, for every rule"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/rule-values.test.ts","test":"Silicon rejects a wrong rule in the place of each rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"equal-neighbor"}],"test262":{"folders":["test/language/expressions/strict-equals"],"files":["test/language/expressions/strict-equals/S11.9.4_A3.js","test/language/expressions/strict-equals/bigint-and-bigint.js"]}},
 {"id":"not-equal","digest":"a4d9d2ce673d6e1bcedd0e95243794970038d8648415b9e00ff3d91479862ad2","qualified":true,"missing":[],"validProof":["true-short-circuit","t262-true-unary-minus-bigint","t262-true-equality-bigint","t262-true-equality-boolean"],"falseClaim":["false-not-equal"],"differential":[{"file":"tests/backend/rule-values.test.ts","test":"Silicon proves what Node computes, for every rule"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/rule-values.test.ts","test":"Silicon rejects a wrong rule in the place of each rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"not-equal-neighbor"}],"test262":{"folders":["test/language/expressions/strict-does-not-equals"],"files":["test/language/expressions/strict-does-not-equals/S11.9.5_A3.js","test/language/expressions/strict-does-not-equals/bigint-and-bigint.js"]}},
-{"id":"declare","digest":"319b7afddad231c51040e7e5b5be0eb19b32abc6c635604f2a20d099d91333b5","qualified":true,"missing":[],"validProof":["true-shadow","t262-true-block-const"],"falseClaim":["false-dropped-assignment"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"declare-neighbor"}],"test262":{"folders":["test/language/statements/const","test/language/statements/let"],"files":["test/language/statements/const/syntax/const.js"]}},
+{"id":"declare","digest":"319b7afddad231c51040e7e5b5be0eb19b32abc6c635604f2a20d099d91333b5","qualified":true,"missing":[],"validProof":["true-shadow","t262-true-block-const"],"falseClaim":["false-dropped-assignment"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"declare-neighbor"}],"test262":{"folders":["test/language/statements/const","test/language/statements/let"],"files":["test/language/statements/const/syntax/const-outer-inner-let-bindings.js","test/language/statements/const/syntax/const.js","test/language/statements/let/syntax/let-outer-inner-let-bindings.js"]}},
 {"id":"assign","digest":"3ed74010a713c919781a7db7fc17d691cd631e90fa4eececf72d5e676a6436be","qualified":true,"missing":[],"validProof":["true-assigned-parameter","t262-true-assignment"],"falseClaim":["false-dropped-assignment"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"assign-neighbor"}],"test262":{"folders":["test/language/expressions/assignment"],"files":["test/language/expressions/assignment/S11.13.1_A2.1_T1.js","test/language/expressions/assignment/S11.13.1_A3.1.js","test/language/expressions/assignment/S8.12.5_A2.js","test/language/expressions/assignment/line-terminator.js","test/language/expressions/assignment/member-expr-ident-name-case-escaped.js"]}},
 {"id":"block","digest":"a673bd71a58c855523530a5b479501003d23bc80e164111e9409359c1af93963","qualified":true,"missing":[],"validProof":["true-shadow","t262-true-block-const","t262-true-block-shadowing"],"falseClaim":["false-inner-variable"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"block-neighbor"}],"test262":{"folders":["test/language/statements/block","test/language/block-scope"],"files":["test/language/block-scope/return-from/block-const.js","test/language/block-scope/return-from/block-let.js","test/language/block-scope/shadowing/const-declarations-shadowing-parameter-name-let-const-and-var-variables.js","test/language/block-scope/shadowing/dynamic-lookup-in-and-through-block-contexts.js","test/language/block-scope/shadowing/let-declarations-shadowing-parameter-name-let-const-and-var.js","test/language/block-scope/shadowing/lookup-in-and-through-block-contexts.js"]}},
 {"id":"if","digest":"786179beebe592c6d70811639a650e662beed87e9d25de0d211bf385240c18f9","qualified":true,"missing":[],"validProof":["true-clamp","t262-true-if-branches"],"falseClaim":["false-clamp-unordered"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"if-neighbor"}],"test262":{"folders":["test/language/statements/if"],"files":["test/language/statements/if/S12.5_A1.1_T2.js","test/language/statements/if/S12.5_A12_T1.js","test/language/statements/if/S12.5_A12_T2.js","test/language/statements/if/S12.5_A12_T3.js","test/language/statements/if/S12.5_A12_T4.js","test/language/statements/if/S12.5_A1_T2.js"]}},
@@ -387,6 +458,10 @@
 {"id":"not-equal-record","digest":"6ee02fc77a06e6edf399bf3c4fea4cc6900f4627147a2d4906b1b224054bfb46","qualified":true,"missing":[],"validProof":["true-heap-fresh-identity"],"falseClaim":["false-heap-distinct"],"differential":[{"file":"tests/backend/rule-values.test.ts","test":"Silicon proves what Node computes, for every rule"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/rule-values.test.ts","test":"Silicon rejects a wrong rule in the place of each rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"not-equal-record-neighbor"}],"test262":{"folders":["test/language/expressions/strict-does-not-equals"],"files":["test/language/expressions/strict-does-not-equals/S11.9.5_A7.js"]}},
 {"id":"conditional-record","digest":"0ed6e4e936c4f80f555d9c7ba6cb896716f2663c3ae5446cf56f6ab72053209d","qualified":true,"missing":[],"validProof":["true-heap-conditional"],"falseClaim":["false-heap-conditional"],"differential":[{"file":"tests/backend/rule-values.test.ts","test":"Silicon proves what Node computes, for every rule"}],"adversarial":[{"file":"tests/backend/rule-values.test.ts","test":"Silicon rejects a wrong rule in the place of each rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"conditional-record-neighbor"}],"test262":{"folders":["test/language/expressions/conditional"],"files":[]}},
 {"id":"write-field","digest":"9d4487accd913f4eefe7a99b136d48652afb371289928c5d0f5722002a1187d0","qualified":true,"missing":[],"validProof":["true-heap-swap"],"falseClaim":["false-heap-write-reader"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"write-field-neighbor"}],"test262":{"folders":["test/language/expressions/assignment"],"files":["test/language/expressions/assignment/S8.12.5_A2.js","test/language/expressions/assignment/member-expr-ident-name-case-escaped.js"]}},
-{"id":"allocate-record","digest":"c19def2d1e485f47eec3dfe752c137cacf1dbbf092c505e521fe9715ffbb0cd6","qualified":true,"missing":[],"validProof":["true-heap-allocate"],"falseClaim":["false-heap-allocate-same"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"allocate-record-neighbor"}],"test262":{"folders":["test/language/expressions/object","test/language/types/object"],"files":["test/language/expressions/object/11.1.5_5-4-1.js","test/language/expressions/object/S11.1.5_A1.4.js","test/language/expressions/object/S11.1.5_A2.js","test/language/expressions/object/ident-name-prop-name-literal-default.js","test/language/expressions/object/ident-name-prop-name-literal-if-escaped.js","test/language/expressions/object/prop-def-id-valid.js"]}}
+{"id":"allocate-record","digest":"c19def2d1e485f47eec3dfe752c137cacf1dbbf092c505e521fe9715ffbb0cd6","qualified":true,"missing":[],"validProof":["true-heap-allocate"],"falseClaim":["false-heap-allocate-same"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"allocate-record-neighbor"}],"test262":{"folders":["test/language/expressions/object","test/language/types/object"],"files":["test/language/expressions/object/11.1.5_5-4-1.js","test/language/expressions/object/S11.1.5_A1.4.js","test/language/expressions/object/S11.1.5_A2.js","test/language/expressions/object/ident-name-prop-name-literal-default.js","test/language/expressions/object/ident-name-prop-name-literal-if-escaped.js","test/language/expressions/object/prop-def-id-valid.js"]}},
+{"id":"while","digest":"a4bcb5d4732f8fa5635e8acab99caa20b5f73a5520f831c6aeb13699093c181b","qualified":true,"missing":[],"validProof":["true-loop-while"],"falseClaim":["false-loop-off-by-one"],"differential":[{"file":"tests/backend/control-values.test.ts","test":"Node's result is proved and a wrong one rejected, for while"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/control-faults.test.ts","test":"the exit of a loop without its ! proves a false claim"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"while-neighbor"}],"test262":{"folders":["test/language/statements/while"],"files":["test/language/statements/while/S12.6.2_A1.js"]}},
+{"id":"for","digest":"936883f2ae959b8f22024e0220c4927811238e0ab415f527cc1649cda78af621","qualified":true,"missing":[],"validProof":["true-loop-for"],"falseClaim":["false-loop-sum"],"differential":[{"file":"tests/backend/control-values.test.ts","test":"Node's result is proved and a wrong one rejected, for for"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/control-faults.test.ts","test":"the update of a for left out proves a false claim"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"for-neighbor"}],"test262":{"folders":["test/language/statements/for"],"files":["test/language/statements/for/12.6.3_2-3-a-ii-13.js","test/language/statements/for/S12.6.3_A14.js","test/language/statements/for/head-const-fresh-binding-per-iteration.js","test/language/statements/for/head-let-fresh-binding-per-iteration.js","test/language/statements/for/head-var-bound-names-in-stmt.js"]}},
+{"id":"call","digest":"cc92b529ceb5744e79e20817dbe78cf32d3dc47eda50029adb6da47f353ac760","qualified":true,"missing":[],"validProof":["true-call-alias"],"falseClaim":["false-call-alias"],"differential":[{"file":"tests/backend/control-values.test.ts","test":"Node's result is proved and a wrong one rejected, for call"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/control-faults.test.ts","test":"a call without the check of an effect proves a caller"},{"file":"tests/backend/control-faults.test.ts","test":"a field read moved behind a call proves a false claim"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"call-neighbor"}],"test262":{"folders":["test/language/expressions/call","test/language/statements/function"],"files":["test/language/statements/function/S13.2.1_A4_T1.js","test/language/statements/function/S13.2.1_A6_T1.js","test/language/statements/function/S13.2.1_A7_T4.js","test/language/statements/function/S13_A4_T2.js"]}},
+{"id":"import-function","digest":"a48a0f4dbf09cae65666d09ab535c93d7352203a6c2ebf2dc8f339f00d707c4d","qualified":true,"missing":[],"validProof":["true-call-import"],"falseClaim":["false-call-import","false-call-same-name"],"differential":[{"file":"tests/backend/control-values.test.ts","test":"Node's result is proved and a wrong one rejected, for import-function"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/control-faults.test.ts","test":"a call bound to a function of the same name in another file proves a false claim"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"import-function-neighbor"}],"test262":{"folders":["test/language/module-code"],"files":["test/language/module-code/instn-iee-bndng-fun.js","test/language/module-code/instn-iee-bndng-fun_FIXTURE.js","test/language/module-code/instn-named-bndng-fun.js"]}}
  ]
 }

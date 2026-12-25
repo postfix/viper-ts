@@ -61,7 +61,7 @@ const needed = ({ kind, clauseId, sourceSpan }: UnjudgedObligation) => ({ kind, 
 function facts(extra: Partial<Facts> = {}): Facts {
   return {
     method: "m_f", obligations: [POST, SRC], postconditions: ["ensures[0]"], rules: ["return"],
-    enabledRules: new Set(["return", "add"]), nonVacuity: known, main: main("success"), effects: [], accesses: [],
+    enabledRules: new Set(["return", "add"]), nonVacuity: known, main: main("success"), effects: [], needed: [], calls: [], loops: [], lowered: [], invariants: [], callees: [],
     // Those of the obligations: the test of the divisions gives its own list.
     divisions: (extra.obligations ?? [POST, SRC]).filter(({ kind }) => kind.endsWith("_division")).map(needed), ...extra,
   };
@@ -315,7 +315,7 @@ test("every reason code has the status that the receipt schema gives it", () => 
       count += 1;
     }
   }
-  assert.equal(count, 36);
+  assert.equal(count, 44);
 });
 
 test("the run's status comes from the first target with the highest exit code", () => {
@@ -364,7 +364,7 @@ test("every decision can be written to a receipt", () => {
   const domain = ["a", "b"].map((name) => ({ name, type: "record" as const, fields: [{ name: "value", type: "bigint" as const }] }));
   const toSecond = { ...write, object: "o1" };
   const record: Partial<Facts> = {
-    nonVacuity: { ...known, witness: apart }, obligations: Object.values(OWN), effects: [...EFFECTS], accesses: ACCESSES,
+    nonVacuity: { ...known, witness: apart }, obligations: Object.values(OWN), effects: [...EFFECTS], needed: ACCESSES,
   };
   const unwritten = main("verification_failure", [rejecting(OWN.write)]);
   cases.push(record, { ...record, main: unwritten, replay: due }, {
@@ -509,7 +509,7 @@ test("row 3: an access that no effect allows is EFFECT_VIOLATED", () => {
     { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" } } },
     { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, accesses: [write] } },
     { ...undeclared, concreteOutcome: { returned: { type: "other" } as never, heap: shared.objects, accesses: [write] } },
-    { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, heap: shared.objects, accesses: [] } },
+    { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, heap: shared.objects, needed: [] } },
     { ...undeclared, effect: { ...write, operation: "read" as const } },
   ]) {
     is(recordFailed(replay), "TOOL_ERROR", "RESULT_INCONSISTENT");
@@ -538,7 +538,7 @@ const OWN = {
 const accessOf = ({ kind, sourceSpan }: UnjudgedObligation) => ({ kind, sourceSpan });
 const ACCESSES = [accessOf(OWN.read), accessOf(OWN.write)];
 const ofRecord = (extra: Partial<Facts> = {}) =>
-  facts({ nonVacuity: sharedKnown, obligations: Object.values(OWN), effects: [...EFFECTS], accesses: ACCESSES, ...extra });
+  facts({ nonVacuity: sharedKnown, obligations: Object.values(OWN), effects: [...EFFECTS], needed: ACCESSES, ...extra });
 // An error of Silicon that rejects this obligation.
 function rejecting(one: UnjudgedObligation): RunnerError {
   const line = one.silverSpan.startLine;
@@ -564,9 +564,9 @@ test("PROVED needs one permission_return for each effect and one frame for each 
   is(decide(ofRecord({ effects: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
 });
 
-test("Facts cannot be made without the effects and the accesses of the body", () => {
+test("Facts cannot be made without the effects and the obligations that the body needs", () => {
   const { effects: _, ...noEffects } = facts();
-  const { accesses: __, ...noAccesses } = facts();
+  const { needed: __, ...noAccesses } = facts();
   // @ts-expect-error: the effects are required, so that no caller leaves their obligations unchecked.
   const first: Facts = noEffects;
   // @ts-expect-error: so are the accesses.
@@ -588,11 +588,11 @@ test("PROVED needs one read_effect or write_effect for each access of the body",
   }
   // As often as the body has them, and each at its place.
   const twice = [...Object.values(OWN), { ...again(OWN.read), sourceSpan: elsewhere }];
-  is(decide(ofRecord({ obligations: twice, accesses: [...ACCESSES, { kind: "read_effect", sourceSpan: elsewhere }] })), "PROVED", null);
-  is(decide(ofRecord({ accesses: [...ACCESSES, ACCESSES[0]!] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
-  is(decide(ofRecord({ accesses: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(ofRecord({ obligations: twice, needed: [...ACCESSES, { kind: "read_effect", sourceSpan: elsewhere }] })), "PROVED", null);
+  is(decide(ofRecord({ needed: [...ACCESSES, ACCESSES[0]!] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(ofRecord({ needed: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
   // A target without a record has neither.
-  is(decide(facts({ accesses: ACCESSES })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(facts({ needed: ACCESSES })), "TOOL_ERROR", "RESULT_INCONSISTENT");
 });
 
 test("two obligations of one kind at one place in the Viper program are never PROVED", () => {
@@ -601,7 +601,7 @@ test("two obligations of one kind at one place in the Viper program are never PR
   is(decide(ofRecord({ obligations: shared })), "TOOL_ERROR", "RESULT_INCONSISTENT");
   const other = { ...SPAN, startByte: 7, endByte: 9 };
   const twice = [...list, { ...OWN.read, id: "read_effect:1", sourceSpan: other }];
-  is(decide(ofRecord({ obligations: twice, accesses: [...ACCESSES, { kind: "read_effect", sourceSpan: other }] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(ofRecord({ obligations: twice, needed: [...ACCESSES, { kind: "read_effect", sourceSpan: other }] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
   // Two kinds can share a place.
   is(decide(ofRecord({ obligations: list.map((one) => (one === OWN.write ? { ...one, silverSpan: OWN.read.silverSpan } : one)) })), "PROVED", null);
 });
@@ -641,4 +641,131 @@ test("PROVED needs one source_division or contract_division for each division an
     is(got, "TOOL_ERROR", "RESULT_INCONSISTENT");
     assert.match(got.diagnostics[0]!.message, /one for each division and remainder/);
   }
+});
+
+
+// A target with one loop, which has one clause, and one call of a function with an effect and a clause.
+const place = (n: number) => ({ file: "src/f.ts", startByte: n, endByte: n + 1, startUtf16: n, endUtf16: n + 1 });
+const LOOP = { file: "src/f.ts", startByte: 10, endByte: 40, startUtf16: 10, endUtf16: 40 };
+const CLAUSE_SPAN = { ...SPAN, file: "contracts.json", startByte: 50, endByte: 55 };
+const CLAUSE_ID = "invariants[0].clauses[0]";
+const at = (kind: ObligationKind, n: number, line: number, more: Partial<UnjudgedObligation> = {}): UnjudgedObligation =>
+  ({ id: `${kind}:0`, kind, sourceSpan: place(n), silverSpan: silver(line), origin: "source", sourceSha256: "a".repeat(64), ...more });
+const LOOPED: UnjudgedObligation[] = [
+  POST,
+  at("invariant_entry", 0, 10, { clauseId: CLAUSE_ID, sourceSpan: CLAUSE_SPAN, origin: "contract" }),
+  at("invariant_kept", 0, 10, { clauseId: CLAUSE_ID, sourceSpan: CLAUSE_SPAN, origin: "contract" }),
+  at("loop_permission_entry", 0, 11, { sourceSpan: LOOP }), at("loop_permission_kept", 0, 11, { sourceSpan: LOOP }),
+  at("loop_frame_entry", 0, 12, { sourceSpan: LOOP }), at("loop_frame_kept", 0, 12, { sourceSpan: LOOP }),
+  at("call_effect", 21, 13, { callee: { index: 0, id: "effects[0]" } }),
+  at("call_requires", 20, 14, { callee: { index: 0, id: "requires[0]" } }),
+  at("call_transfer", 20, 15, { callee: { index: 0 } }),
+];
+const NEEDED = LOOPED.filter(({ kind }) => kind.startsWith("invariant") || kind.startsWith("call"))
+  .map(({ kind, clauseId, sourceSpan, callee }) => ({ kind, sourceSpan, ...(clauseId && { clauseId }), ...(callee && { callee }) }));
+const WHILE = 248 as never;
+const sourceLoop = { node: { kind: WHILE } as never, span: LOOP, scope: [], condition: place(16), update: null };
+const bodyLoop = { span: LOOP, kind: WHILE, condition: place(16), update: null };
+const ENTRY = { id: "invariants[0]", loop: { startByte: 10, endByte: 40 }, clauses: [{ id: CLAUSE_ID, text: "i <= n", span: CLAUSE_SPAN }] };
+
+const looped = (extra: Partial<Facts> = {}) => facts({
+  obligations: LOOPED, needed: NEEDED, calls: [place(20)], callees: [{ symbol: "g", status: "PROVED" }],
+  loops: [sourceLoop], lowered: [bodyLoop], invariants: [ENTRY], ...extra,
+});
+const tool = (got: ReturnType<typeof decide>, message?: RegExp) => {
+  is(got, "TOOL_ERROR", "RESULT_INCONSISTENT");
+  if (message) assert.match(got.diagnostics[0]!.message, message);
+};
+
+test("a target with a loop and a call is PROVED when everything agrees", () => {
+  is(decide(looped()), "PROVED", null);
+});
+
+test("a caller is never PROVED unless every callee is PROVED in this run", () => {
+  for (const status of ["VIOLATION", "NOT_PROVED", "INCONCLUSIVE", "UNSUPPORTED", "INPUT_ERROR", "TOOL_ERROR"] as const) {
+    tool(decide(looped({ callees: [{ symbol: "g", status }] })), /g is not PROVED/);
+  }
+  tool(decide(looped({ callees: [] })), /callee/);
+  tool(decide(looped({ callees: [{ symbol: "g", status: "PROVED" }, { symbol: "h", status: "PROVED" }] })), /callee/);
+});
+
+test("each obligation of a loop or a call left out, added or moved is noticed", () => {
+  for (const [i, entry] of NEEDED.entries()) {
+    const name = `${entry.kind} ${i}`;
+    tool(decide(looped({ needed: NEEDED.filter((_, n) => n !== i) })));
+    tool(decide(looped({ needed: [...NEEDED, entry] })));
+    tool(decide(looped({ needed: NEEDED.map((one, n) => (n === i ? { ...one, sourceSpan: place(99) } : one)) })));
+    const obligation = LOOPED.findIndex((o) => o.kind === entry.kind);
+    const without = decide(looped({ obligations: LOOPED.filter((_, n) => n !== obligation) }));
+    assert.equal(without.status, "TOOL_ERROR", name);
+  }
+});
+
+test("the calls of the source and of the lowered body are the same", () => {
+  tool(decide(looped({ calls: [] })), /call/);
+  tool(decide(looped({ calls: [place(20), place(30)] })), /call/);
+  // A call that the lowering dropped: neither the program nor neededOf has it.
+  const gone = (o: { kind: string }) => !o.kind.startsWith("call");
+  tool(decide(looped({ obligations: LOOPED.filter(gone), needed: NEEDED.filter(gone) })), /call/);
+});
+
+test("a loop, a condition or an update that the lowering dropped is noticed", () => {
+  const gone = (o: { kind: string }) => !o.kind.startsWith("loop") && !o.kind.startsWith("invariant");
+  tool(decide(looped({ lowered: [], obligations: LOOPED.filter(gone), needed: NEEDED.filter(gone) })), /loop/);
+  tool(decide(looped({ lowered: [{ ...bodyLoop, condition: place(17) }] })), /loop/);
+  tool(decide(looped({ lowered: [{ ...bodyLoop, kind: 249 as never }] })), /loop/);
+  const updated = { ...sourceLoop, update: place(18) };
+  tool(decide(looped({ loops: [updated] })), /loop/);
+  is(decide(looped({ loops: [updated], lowered: [{ ...bodyLoop, update: place(18) }] })), "PROVED", null);
+  // The entries of the contract name the loops by their bytes.
+  tool(decide(looped({ invariants: [] })), /invariant|loop/);
+  tool(decide(looped({ invariants: [{ ...ENTRY, loop: { startByte: 11, endByte: 40 } }] })), /loop/);
+  // A clause that the lowering dropped: the obligations and neededOf both lack it.
+  const two = { ...ENTRY, clauses: [...ENTRY.clauses, { ...ENTRY.clauses[0]!, id: "invariants[0].clauses[1]" }] };
+  tool(decide(looped({ invariants: [two] })), /invariant clause/);
+});
+
+test("the automatic lines of a loop come in pairs at one position of a loop", () => {
+  for (const kind of ["loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept"]) {
+    tool(decide(looped({ obligations: LOOPED.filter((o) => o.kind !== kind) })), /pairs/);
+    tool(decide(looped({ obligations: LOOPED.map((o) => (o.kind === kind ? { ...o, silverSpan: silver(40) } : o)) })), /pairs/);
+  }
+  const moved = LOOPED.map((o) => (o.kind.startsWith("loop") ? { ...o, sourceSpan: place(60) } : o));
+  tool(decide(looped({ obligations: moved })), /pairs/);
+});
+
+test("what textProblem found in the program refuses PROVED", () => {
+  tool(decide(looped({ text: "the exit of loop 0 is missing" })), /exit of loop 0/);
+});
+
+const falseClause = { kind: "invariant" as const, clauseId: CLAUSE_ID, span: LOOP, iteration: 3, state: [] };
+const clauseFalse = (first: object = falseClause) =>
+  ({ status: "clause_false" as const, input: [{ type: "bigint" as const, value: "0" }], first: first as typeof falseClause });
+const refusedAt = (...lines: [string, number][]) => main("verification_failure", lines.map(([kind, line]) =>
+  error(kind, line, kind === "assert.failed" ? {} : {})));
+
+test("a clause that is false on a real input gives NOT_PROVED, a rejected clause without one says so", () => {
+  const rejected = refusedAt(["invariant.not.preserved", 10]);
+  is(decide(looped({ main: rejected, trace: clauseFalse() })), "NOT_PROVED", "INVARIANT_FALSE");
+  // Also when the proof ran out of time.
+  is(decide(looped({ main: stopped("timeout"), trace: clauseFalse() })), "NOT_PROVED", "INVARIANT_FALSE");
+  is(decide(looped({ main: stopped("timeout"), trace: { status: "nothing_found" } })), "INCONCLUSIVE", "TIMEOUT");
+  const atCall = { kind: "call_requires", clauseId: "requires[0]", callee: 0, span: place(20), iteration: null, state: [] };
+  is(decide(looped({ main: refusedAt(["assert.failed", 14]), trace: clauseFalse(atCall) })), "NOT_PROVED", "CALL_PRECONDITION_FALSE");
+  const weak = decide(looped({ main: rejected, trace: { status: "nothing_found" } }));
+  is(weak, "NOT_PROVED", "OBLIGATION_REJECTED");
+  assert.match(weak.diagnostics[0]!.message, /no tried input makes the clause false, so it may be true and too weak to prove$/);
+  assert.equal(weak.diagnostics[0]!.span, CLAUSE_SPAN);
+  const open = decide(looped({ main: rejected, trace: { status: "not_finished" } }));
+  assert.match(open.diagnostics[0]!.message, /not followed to their end/);
+});
+
+test("a trace that contradicts the proof or Node is a tool failure or says nothing", () => {
+  tool(decide(looped({ trace: clauseFalse() })), /trace/);
+  tool(decide(looped({ main: refusedAt(["postcondition.violated", 2]), trace: { inconsistent: "Node returned 1 and the trace 2" } })),
+    /Node returned 1/);
+  // The obligations of the clause are proved, so the trace cannot be what rejected the proof.
+  const elsewhere = decide(looped({ main: refusedAt(["postcondition.violated", 2]),
+    trace: clauseFalse({ ...falseClause, clauseId: "invariants[0].clauses[9]" }) }));
+  is(elsewhere, "NOT_PROVED", "OBLIGATION_REJECTED");
 });

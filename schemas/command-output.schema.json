@@ -16,7 +16,7 @@
       "required": ["ready", "profile", "confinement", "toolTrust", "capabilities", "replay", "tools"],
       "properties": {
         "ready": { "type": "boolean" },
-        "profile": { "const": "m3" },
+        "profile": { "const": "m4" },
         "confinement": {
           "type": "object",
           "additionalProperties": false,
@@ -30,7 +30,7 @@
           }
         },
         "toolTrust": { "const": "pinned_hash" },
-        "capabilities": { "type": "array", "items": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "heap.record"] } },
+        "capabilities": { "type": "array", "items": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "heap.record", "control.loop", "call.closed"] } },
         "replay": { "enum": ["available", "unavailable"] },
         "replayReason": {
           "enum": ["not_configured", "program_missing", "wrong_engine", "engine_not_supported", "image_missing", "test_run_failed", "not_confined"]
@@ -129,7 +129,18 @@
               "file": { "type": "string" },
               "symbol": { "type": "string" },
               "status": { "$ref": "#/definitions/status" },
-              "reasonCode": { "type": ["string", "null"] }
+              "reasonCode": { "type": ["string", "null"] },
+              "diagnostics": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 101,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["message", "span"],
+                  "properties": { "message": { "type": "string" }, "span": { "type": ["object", "null"] } }
+                }
+              }
             }
           }
         }

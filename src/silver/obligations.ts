@@ -6,6 +6,8 @@ import type { Obligation, SourcePosition, ViperPosition } from '../evidence/rece
 export interface Site {
   kind: Obligation['kind'];
   clauseId?: string;
+  /** Of a `call_` kind. */
+  callee?: Obligation['callee'];
   sourceSpan: SourcePosition;
   silverSpan: ViperPosition;
 }
@@ -13,7 +15,8 @@ export interface Site {
 // An obligation as the emitter and the judgement of a run know it, without what only the receipt says.
 export type Listed = Site & Pick<Obligation, 'id' | 'state' | 'diagnostic'>;
 
-// The one error, and its reason, that rejects a kind of obligation. A division takes any reason.
+// The one error, and its reason, that rejects a kind of obligation. A division and the transfer of a call
+// take any reason.
 const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   postcondition: { error: 'postcondition.violated', reason: 'assertion.false' },
   frame: { error: 'postcondition.violated', reason: 'assertion.false' },
@@ -22,6 +25,16 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   write_effect: { error: 'assert.failed', reason: 'assertion.false' },
   source_division: { error: 'application.precondition' },
   contract_division: { error: 'application.precondition' },
+  invariant_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
+  invariant_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
+  loop_permission_entry: { error: 'invariant.not.established', reason: 'insufficient.permission' },
+  loop_permission_kept: { error: 'invariant.not.preserved', reason: 'insufficient.permission' },
+  loop_frame_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
+  loop_frame_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
+  call_effect: { error: 'assert.failed', reason: 'assertion.false' },
+  call_requires: { error: 'assert.failed', reason: 'assertion.false' },
+  // The checks in front of the call come first, so this error has no expected cause.
+  call_transfer: { error: 'call.precondition' },
 };
 // The order of the list.
 const KINDS = Object.keys(ERRORS) as Obligation['kind'][];

@@ -7,6 +7,7 @@ import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
 import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value } from "../values.ts";
 import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type InputObject } from "./input.ts";
+import type { FalseClause, TraceReport } from "./trace.ts";
 
 export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "UNSUPPORTED" | "INPUT_ERROR" | "TOOL_ERROR";
 
@@ -18,7 +19,10 @@ export type ReasonCode =
   | "CONTRACT_NOT_WELL_DEFINED" | "OBLIGATION_REJECTED" | "EFFECT_VIOLATED" | "TIMEOUT" | "OUT_OF_MEMORY"
   | "PRECONDITION_INHABITATION_UNKNOWN" | "INVALID_HOST_CONFIG" | "UNSUPPORTED_PLATFORM" | "INVALID_LOCK_FILE"
   | "TOOL_MISSING" | "TOOL_HASH_MISMATCH" | "COMPILER_FAILED" | "INTERNAL_ERROR" | "RUNNER_FAILED"
-  | "RESULT_INCONSISTENT" | "EVIDENCE_WRITE_FAILED" | "CONFINEMENT_FAILED";
+  | "RESULT_INCONSISTENT" | "EVIDENCE_WRITE_FAILED" | "CONFINEMENT_FAILED"
+  // M4: loops and calls.
+  | "MISSING_INVARIANT" | "UNSUPPORTED_CALL" | "INVALID_CALLEE" | "CALLEE_FAILED" | "CALLEE_NOT_PROVED"
+  | "CALLEE_INCONCLUSIVE" | "INVARIANT_FALSE" | "CALL_PRECONDITION_FALSE";
 
 export type { Value };
 
@@ -37,7 +41,7 @@ export interface Assumption { id: string; text: string; source: string; origin: 
 
 export interface Claim {
   kind: "functional" | "safety-only";
-  profile: "m1" | "m2" | "m3";
+  profile: "m1" | "m2" | "m3" | "m4";
   features: string[];
   inputDomain: Parameter[];
   assumptions: Assumption[];
@@ -47,10 +51,32 @@ export interface Claim {
   postconditions: Clause[];
   // Empty for m1 and m2.
   effects: { id: string; root: string; field: string; mode: "read" | "write" }[];
+  // Only for a target with a loop.
+  invariants?: ClaimInvariant[];
+  // Only for a target with a call, in the order of the first call.
+  callees?: ClaimCallee[];
+}
+
+export interface ClaimInvariant {
+  id: string;
+  loop: { startByte: number; endByte: number; startLine: number };
+  sourceSha256: string;
+  clauses: Clause[];
+}
+
+export interface ClaimCallee {
+  file: string;
+  symbol: string;
+  // Its index in `targets`.
+  target: number;
+  // Of the canonical JSON of its inputDomain, preconditions, postconditions and effects.
+  contractSha256: string;
 }
 
 export type ObligationKind =
-  | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division";
+  | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division"
+  | "invariant_entry" | "invariant_kept" | "loop_permission_entry" | "loop_permission_kept" | "loop_frame_entry"
+  | "loop_frame_kept" | "call_effect" | "call_requires" | "call_transfer";
 
 export interface Access { operation: "read" | "write"; object: string; field: string }
 
@@ -58,6 +84,9 @@ export interface Obligation {
   id: string;
   kind: ObligationKind;
   clauseId?: string;
+  // Of a `call_` kind: the index in claim.callees, and the ID of the callee's clause or effect. call_transfer
+  // has no ID.
+  callee?: { index: number; id?: string };
   sourceSpan: SourcePosition;
   silverSpan: ViperPosition;
   state: "PROVED" | "REJECTED" | "UNKNOWN" | "NOT_RUN" | "UNSUPPORTED";
@@ -102,8 +131,15 @@ export interface Replay {
   clauseId?: string | null;
   // The access that no effect allows. clauseId is then null.
   effect?: Access;
-  executionIdentity?: { image: string; moduleSha256: string; harnessSha256: string };
+  // `files` has every other file of the work folder: in profile m4, and in m3 when modules are imported.
+  executionIdentity?: { image: string; moduleSha256: string; harnessSha256: string; files?: WorkFile[] };
 }
+
+// `path` is the source file of an imported module.
+export interface WorkFile { name: string; sha256: string; path?: string }
+
+// What trace.ts found for a rejected proof. `state` is left out when its text is longer than 128 KiB.
+export type ReceiptTrace = Omit<TraceReport, "first"> & { first?: Omit<FalseClause, "state"> & { state?: FalseClause["state"] } };
 
 export interface TargetResult {
   target: {
@@ -121,6 +157,8 @@ export interface TargetResult {
   backend?: Backend;
   nonVacuity?: NonVacuity;
   replay?: Replay;
+  // Only for a target with a loop or a call whose trace ran.
+  trace?: ReceiptTrace;
   absent?: Absent;
 }
 
@@ -227,9 +265,59 @@ function parameterAssumptions(
   ];
 }
 
+// What the closure of a target, the target with the functions that it calls, adds to its assumptions
+// (M4 design "Assumptions"). `loops` names each loop by file and line, and `more` counts those not named.
+export interface Closure { loops: readonly string[]; more?: number; imports: boolean }
+const MAX_LOOPS_NAMED = 100;
+
+export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "invariants" | "callees"> | undefined }
+
+// The closure of target `index`, the target first and then its callees in the order of their first call, each
+// once. A receipt that has not passed its checks can name anything, and a cycle.
+export function closureOf(index: number, member: (index: number) => ClosureMember | undefined): Closure {
+  const loops: string[] = [];
+  let more = 0;
+  let imports = false;
+  const seen = new Set<number>();
+  const own = member(index)?.file;
+  const walk = (at: number) => {
+    if (seen.has(at)) return;
+    seen.add(at);
+    const found = member(at);
+    if (!found) return;
+    imports ||= found.file !== own;
+    const invariants = found.claim?.invariants ?? [];
+    const named = invariants.slice(0, MAX_LOOPS_NAMED - loops.length);
+    for (const { loop } of named) loops.push(`${found.file}:${loop.startLine} in ${found.symbol}`);
+    more += invariants.length - named.length;
+    for (const { target } of found.claim?.callees ?? []) walk(target);
+  };
+  walk(index);
+  return { loops, more, imports };
+}
+
+// The contract of a function, as the claim of a caller links it.
+export const contractDigestOf = ({ inputDomain, preconditions, postconditions, effects }: Claim) =>
+  sha256(Buffer.from(stableStringify({ inputDomain, preconditions, postconditions, effects })));
+
+function closureAssumptions({ loops, more = 0, imports }: Closure): Assumption[] {
+  const found: Assumption[] = [];
+  const own = (id: string, text: string) => found.push({ id, text, source: "viper-ts", origin: "verifier" });
+  if (loops.length > 0) {
+    const others = more + Math.max(0, loops.length - MAX_LOOPS_NAMED);
+    own("loops-may-not-end", `these loops are not proved to end, and the claim says nothing about a call that does not: ${
+      loops.slice(0, MAX_LOOPS_NAMED).join(", ")}${others > 0 ? ` and ${others} more` : ""}`);
+  }
+  if (imports) {
+    own("module-resolution", "at run time each import leads to the JavaScript that the compiler writes for the file that it found, and nothing changes how modules are loaded");
+  }
+  return found;
+}
+
 // Everything that the claim of a target takes for granted.
 export function assumptionsOf(
   file: string, domain: Claim["inputDomain"], preconditions: Clause[], effects: Claim["effects"] = [],
+  closure: Closure = { loops: [], imports: false },
 ): Assumption[] {
   const records = domain.some(({ type }) => type === "record");
   const written = new Set(effects.flatMap(({ root, field, mode }) => (mode === "write" ? [key(root, field)] : [])));
@@ -239,6 +327,7 @@ export function assumptionsOf(
     ...domain.flatMap((parameter, i) => parameterAssumptions(file, parameter, i, written)),
     ...preconditions.map(({ id, text }): Assumption =>
       ({ id, text: `every caller satisfies: ${text}`, source: "contracts.json", origin: "contract" })),
+    ...closureAssumptions(closure),
     ...(records ? [NO_INTERFERENCE] : []),
   ];
 }
@@ -318,6 +407,12 @@ function digested<T extends NonVacuity | Replay>({ witnessDigest: _, ...part }: 
   return (part.witness ? { ...part, witnessDigest: witnessDigest(part.witness) } : part) as T;
 }
 
+const traceLacks = ownReason((code) => (code === null ? "no trace ran: the proof succeeded" : `no trace ran: the target ended with ${code}`));
+
+const hasLoop = ({ features }: Claim) => features.includes("while") || features.includes("for");
+const hasCall = ({ features }: Claim) => features.includes("call");
+const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;
+
 export function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"] = "targets"): TargetResult {
   const target: TargetResult = {
     ...given,
@@ -331,6 +426,13 @@ export function explainTarget({ absent: _, ...given }: TargetResult, scope: Rece
   const { claim, replay } = target;
   if (replay && !replay.effect && claim?.inputDomain.some(({ type }) => type === "record")) {
     absent["replay.effect"] = replay.status === "violation_found" ? "no undeclared access" : noViolation(target);
+  }
+  // Only a target with a loop or a call says why it lacks what only such a target has: a stored receipt of
+  // another target has no such entry.
+  if (claim?.profile === "m4" && hasLoopOrCall(claim)) {
+    if (!claim.invariants) absent["claim.invariants"] = "the function has no loop";
+    if (!claim.callees) absent["claim.callees"] = "the function has no call";
+    if (!target.trace) absent.trace = traceLacks(target, scope);
   }
   // An empty list is a result only when there is a Viper program.
   if (target.claim === undefined) absent.obligations = noProgram(target, scope);
@@ -356,10 +458,17 @@ export function validateReceipt(value: unknown): string | null {
   const receipt = value as Receipt;
   // Built once: a lookup for each target must not walk the whole list again.
   const hashes = new Map(receipt.artifacts.map((artifact) => [artifact.relativePath, artifact.sha256]));
+  // Once for each target, however many callers it has: a contract can be long.
+  const digests = new Map<Claim, string>();
+  const digestOf = (claim: Claim) => {
+    let digest = digests.get(claim);
+    if (digest === undefined) digests.set(claim, digest = contractDigestOf(claim));
+    return digest;
+  };
   return checkRun(receipt) ?? checkSpans(receipt.diagnostics) ?? checkArtifacts(receipt, hashes) ?? first(receipt.targets, (target, i) => {
-    const found = checkTarget(target, receipt) ?? checkEvidence(target, i, receipt, hashes);
+    const found = checkTarget(target, i, receipt, digestOf) ?? checkEvidence(target, i, receipt, hashes);
     return found === null ? null : `targets/${i}: ${found}`;
-  }) ?? (isDeepStrictEqual(explained(receipt), receipt) ? null : "absent or a witnessDigest does not fit the fields that are there");
+  }) ?? checkCycles(receipt.targets) ?? (isDeepStrictEqual(explained(receipt), receipt) ? null : "absent or a witnessDigest does not fit the fields that are there");
 }
 
 function first<T>(items: T[], check: (item: T, index: number) => string | null): string | null {
@@ -446,8 +555,11 @@ function checkEvidence(
   return missing === undefined ? null : `PROVED without the artifact ${missing}`;
 }
 
-const KINDS: readonly ObligationKind[] =
-  ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division"];
+const KINDS: readonly ObligationKind[] = [
+  "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division",
+  "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry",
+  "loop_frame_kept", "call_effect", "call_requires", "call_transfer",
+];
 
 /**
  * Whether there is one frame obligation for each effect with mode read, and one permission_return for each
@@ -520,7 +632,7 @@ function domainProblem({ profile, inputDomain }: Claim): string | null {
   let count = 0;
   for (const parameter of inputDomain) {
     if (parameter.type !== "record") continue;
-    if (profile !== "m3") return "a target with a record parameter has profile m3";
+    if (profile !== "m3" && profile !== "m4") return "a target with a record parameter has profile m3 or m4";
     if (++records > MAX_RECORD_PARAMETERS) return `inputDomain has more than ${MAX_RECORD_PARAMETERS} record parameters`;
     // reproduce reads all of them again for each recorded run of replay.
     count += parameter.fields.length;
@@ -529,7 +641,8 @@ function domainProblem({ profile, inputDomain }: Claim): string | null {
     for (const { name, type } of parameter.fields) {
       if (names.has(name)) return `a record of inputDomain has the field ${name} twice`;
       names.add(name);
-      if (name === "__proto__" || [...name].length > 1000) {
+      // A name of more than 2,000 units has more than 1,000 characters, and is not spread into a list.
+      if (name === "__proto__" || name.length > 2000 || (name.length > 1000 && [...name].length > 1000)) {
         return "a field name of inputDomain is __proto__ or longer than 1,000 characters";
       }
       if ((types.get(name) ?? type) !== type) return `the field ${name} has two types in inputDomain`;
@@ -601,7 +714,164 @@ function accessProblem({ status, reasonCode, claim, replay }: TargetResult, scop
     ? null : "replay.effect is not the first access that no effect of the claim allows";
 }
 
-function checkTarget(result: TargetResult, { scope, options, inputs }: Receipt): string | null {
+// The loops of a claim (M4 design "Receipt"): numbered, each with a clause, inside the function, and two are
+// apart or one is inside the other.
+function invariantsProblem({ claim, target }: TargetResult): string | null {
+  const invariants = claim!.invariants ?? [];
+  if (hasLoop(claim!) !== (claim!.invariants !== undefined)) return "claim.invariants is there exactly with the feature while or for";
+  for (const [i, { id, sourceSha256, clauses }] of invariants.entries()) {
+    if (id !== `invariants[${i}]` || clauses.length === 0 || !clauses.every((clause, n) => clause.id === `${id}.clauses[${n}]`)) {
+      return "clause IDs are not in order";
+    }
+    if (sourceSha256 !== target.sourceSha256) return `${id}: sourceSha256 is not that of the target`;
+  }
+  const loops = invariants.map(({ loop }) => loop).sort((a, b) => a.startByte - b.startByte || b.endByte - a.endByte);
+  const { start, end } = target.byteSpan!;
+  // The loops around the current one, the innermost last.
+  const open: typeof loops = [];
+  let last: (typeof loops)[number] | undefined;
+  for (const loop of loops) {
+    const { startByte, endByte } = loop;
+    if (startByte < start || endByte > end || endByte <= startByte) return "a loop of claim.invariants is not inside the function";
+    if (last?.startByte === startByte && last.endByte === endByte) return "claim.invariants has two entries for one of its loops";
+    while (open.length > 0 && open.at(-1)!.endByte <= startByte) open.pop();
+    if (open.length > 0 && endByte > open.at(-1)!.endByte) return "two loops of claim.invariants cross";
+    open.push(loop);
+    last = loop;
+  }
+  return null;
+}
+
+// The callees of a claim: each is another target of this receipt that is PROVED, with the contract that the
+// caller was proved with. With scope run the status of a target is that of the run.
+function calleesProblem(
+  { claim }: TargetResult, index: number, { targets, scope }: Receipt, digestOf: (claim: Claim) => string,
+): string | null {
+  if (hasCall(claim!) !== (claim!.callees !== undefined)) return "claim.callees is there exactly with the feature call";
+  const seen = new Set<number>();
+  for (const { file, symbol, target, contractSha256 } of claim!.callees ?? []) {
+    const callee = targets[target];
+    if (target === index || callee?.target.relativePath !== file || callee.target.symbol !== symbol) {
+      return `the callee ${symbol} is no target of this receipt`;
+    }
+    if (seen.has(target)) return `claim.callees names ${symbol} twice`;
+    seen.add(target);
+    if (callee.claim === undefined || digestOf(callee.claim) !== contractSha256) {
+      return `the callee ${symbol}: contractSha256 is not that of its claim`;
+    }
+    if (scope === "targets" && callee.status !== "PROVED") return `the callee ${symbol} is not PROVED`;
+  }
+  return null;
+}
+
+// No proof of a function can rest on itself.
+function checkCycles(targets: TargetResult[]): string | null {
+  // false while the callees of a target are walked, true behind them.
+  const done = new Map<number, boolean>();
+  const cyclic = (index: number): boolean => {
+    const known = done.get(index);
+    if (known !== undefined) return !known;
+    done.set(index, false);
+    if (targets[index]?.claim?.callees?.some(({ target }) => cyclic(target))) return true;
+    done.set(index, true);
+    return false;
+  };
+  return targets.some((_, index) => cyclic(index)) ? "the callees have a cycle" : null;
+}
+
+// One obligation for the start and one for the round of each invariant clause, and for each call of a callee one
+// for each of its effects and clauses.
+function loopsAndCallsProblem({ claim, obligations }: TargetResult, targets: TargetResult[]): string | null {
+  // By kind and by what the obligation is for.
+  const count = new Map<string, number>();
+  for (const { kind, clauseId, callee } of obligations) {
+    const of = key(kind, ...(callee ? [String(callee.index), callee.id ?? ""] : [clauseId ?? ""]));
+    count.set(of, (count.get(of) ?? 0) + 1);
+    if (claim!.invariants === undefined && kind.startsWith("loop_")) return `an obligation of the kind ${kind} without a loop`;
+  }
+  const counted = (kind: ObligationKind, ...of: string[]) => count.get(key(kind, ...of)) ?? 0;
+  for (const { clauses } of claim!.invariants ?? []) {
+    for (const { id } of clauses) {
+      if (counted("invariant_entry", id) !== 1 || counted("invariant_kept", id) !== 1) {
+        return `the invariant clause ${id} has not one obligation for the start and one for the round`;
+      }
+    }
+  }
+  // What the loop above has not counted is an unknown clause.
+  let effects = 0;
+  let requires = 0;
+  for (const [index, { symbol, target }] of (claim!.callees ?? []).entries()) {
+    const callee = targets[target]!.claim!;
+    const calls = counted("call_transfer", String(index), "");
+    if (calls === 0) return `the callee ${symbol} has no call_transfer obligation`;
+    const each = (kind: ObligationKind, items: { id: string }[]) =>
+      items.every(({ id }) => counted(kind, String(index), id) === calls);
+    if (!each("call_effect", callee.effects) || !each("call_requires", callee.preconditions)) {
+      return `the calls of ${symbol} have not one call_effect and call_requires obligation for each effect and clause`;
+    }
+    effects += calls * callee.effects.length;
+    requires += calls * callee.preconditions.length;
+  }
+  const callees = claim!.callees?.length ?? 0;
+  let found = { call_effect: 0, call_requires: 0 };
+  for (const { kind, callee } of obligations) {
+    if (callee && callee.index >= callees) return `a call_transfer, call_effect or call_requires obligation of no callee`;
+    if (kind === "call_effect" || kind === "call_requires") found[kind]++;
+  }
+  return found.call_effect === effects && found.call_requires === requires
+    ? null : "a call_effect or call_requires obligation for no effect or clause of its callee";
+}
+
+// The clause that trace.ts found false on an input.
+function traceProblem(result: TargetResult, targets: TargetResult[], scope: Receipt["scope"]): string | null {
+  const { status, reasonCode, claim, backend, trace, obligations, target } = result;
+  const wanted = reasonCode === "INVARIANT_FALSE" ? "invariant" : reasonCode === "CALL_PRECONDITION_FALSE" ? "call_requires" : undefined;
+  if (wanted && trace?.first?.kind !== wanted) return `${reasonCode} without a trace that found such a clause false`;
+  if (!trace) return null;
+  if (!hasLoopOrCall(claim!)) return "a trace of a target without a loop and a call";
+  if (backend!.decision === "success" || (scope === "targets" && status === "PROVED")) return "a trace after a proof that succeeded";
+  const { input, first } = trace;
+  if (input && (checkInput(fromFile(input), claim!.inputDomain) !== null || isTooLarge(fromFile(input)))) {
+    return "the input of the trace does not fit the parameters or is longer than 128 KiB";
+  }
+  if (!first) return null;
+  const { kind, clauseId, callee, iteration, span, state } = first;
+  const invariant = kind === "invariant";
+  if ((callee !== undefined) === invariant || (iteration === null) === invariant || span.file !== target.relativePath || reversed(span)) {
+    return "trace.first does not have the form of its kind";
+  }
+  const clauses = invariant ? claim!.invariants?.flatMap((entry) => entry.clauses)
+    : targets[claim!.callees?.[callee!]?.target ?? -1]?.claim?.preconditions;
+  if (!clauses?.some(({ id }) => id === clauseId)) return "the trace names an unknown clause";
+  // A false invariant stands at its loop, which bundle.ts finds in the source, and a false requires at a call
+  // that has an obligation of that clause.
+  const loop = invariant ? claim!.invariants!.find((entry) => entry.clauses.some(({ id }) => id === clauseId))!.loop : undefined;
+  const placed = loop ? span.startByte === loop.startByte && span.endByte === loop.endByte : obligations.some((o) =>
+    o.kind === "call_requires" && o.callee?.index === callee && o.callee?.id === clauseId && isDeepStrictEqual(o.sourceSpan, span));
+  if (!placed) return "the span of trace.first is not that of the loop or the call of its clause";
+  if (state && Buffer.byteLength(JSON.stringify(state)) > MAX_TRACE_STATE) return "the state of the trace is longer than 128 KiB";
+  if (!wanted) return null;
+  const open = obligations.some((o) => (o.state === "REJECTED" || o.state === "UNKNOWN") && (invariant
+    ? (o.kind === "invariant_entry" || o.kind === "invariant_kept") && o.clauseId === clauseId
+    : o.kind === "call_requires" && o.callee?.index === callee && o.callee?.id === clauseId));
+  return open ? null : "the clause that the trace found false is neither rejected nor unknown";
+}
+
+export const MAX_TRACE_STATE = 128 * 1024;
+
+// The identity of profile m4 names every file that the container got. A target of profile m3, without a loop
+// and a call, names them when it imports files: an imported module has the path of its source.
+function filesProblem(files: WorkFile[] | undefined, profile: string): string | null {
+  if (!files) return profile === "m4" ? "executionIdentity of profile m4 names no files" : null;
+  if (profile !== "m4" && !(profile === "m3" && files.some(({ path }) => path !== undefined))) {
+    return "executionIdentity names files only in profile m4, and in profile m3 with those of imported modules";
+  }
+  return files.every(({ name }, i) => i === 0 || files[i - 1]!.name < name)
+    ? null : "the files of executionIdentity are not sorted by name, each once";
+}
+
+function checkTarget(result: TargetResult, index: number, receipt: Receipt, digestOf: (claim: Claim) => string): string | null {
+  const { scope, options, inputs, targets } = receipt;
   const { target, status, diagnostics, claim, obligations, backend, nonVacuity, replay } = result;
   const parts = checkParts(result, scope) ?? checkSpans(diagnostics);
   if (parts !== null) return parts;
@@ -611,7 +881,11 @@ function checkTarget(result: TargetResult, { scope, options, inputs }: Receipt):
   if (claim === undefined) return null;
   const numbered = (clauses: Clause[], list: string) => clauses.every((clause, i) => clause.id === `${list}[${i}]`);
   if (!numbered(claim.preconditions, "requires") || !numbered(claim.postconditions, "ensures")) return "clause IDs are not in order";
-  const assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects);
+  if (claim.profile !== "m4" && (hasLoopOrCall(claim) || result.trace !== undefined)) return "a target with a loop or a call has profile m4";
+  const wrongClosure = invariantsProblem(result) ?? calleesProblem(result, index, receipt, digestOf);
+  if (wrongClosure !== null) return wrongClosure;
+  const closure = closureOf(index, (at) => targets[at] && { file: targets[at].target.relativePath, symbol: targets[at].target.symbol, claim: targets[at].claim });
+  const assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects, closure);
   if (!isDeepStrictEqual(claim.assumptions, assumptions)) {
     return "the assumptions are not those of the claim";
   }
@@ -644,13 +918,20 @@ function checkTarget(result: TargetResult, { scope, options, inputs }: Receipt):
   }
   const clauses = new Set([...ensures, ...claim.preconditions.map((clause) => clause.id)]);
   const effects = new Set(claim.effects.map((effect) => effect.id));
+  const invariantClauses = new Set((claim.invariants ?? []).flatMap((entry) => entry.clauses.map((clause) => clause.id)));
   for (const { id, kind, clauseId } of obligations) {
     if (kind === "frame" || kind === "permission_return") {
       if (!effects.has(clauseId!)) return `obligation ${id} names an unknown effect`;
-    } else if (clauseId !== undefined && !clauses.has(clauseId)) {
-      return "an obligation names an unknown clause";
+      continue;
     }
+    if (clauseId === undefined) continue;
+    // A clause of an invariant has its two obligations and those of its divisions.
+    const known = kind === "invariant_entry" || kind === "invariant_kept" ? invariantClauses.has(clauseId)
+      : clauses.has(clauseId) || (kind === "contract_division" && invariantClauses.has(clauseId));
+    if (!known) return "an obligation names an unknown clause";
   }
+  const wrongCalls = loopsAndCallsProblem(result, targets);
+  if (wrongCalls !== null) return wrongCalls;
   if (!effectObligationsFit(obligations, claim.effects)) return "not one frame or permission_return obligation for each effect that needs one";
   // The body is not here. The features say whether it writes a field, and whether it or a clause reads one.
   const has = (kind: ObligationKind) => obligations.some((o) => o.kind === kind);
@@ -664,7 +945,10 @@ function checkTarget(result: TargetResult, { scope, options, inputs }: Receipt):
   const witnesses = [nonVacuity?.witness, replay?.witness];
   if (witnesses.some((witness) => witness && isTooLarge(fromFile(witness)))) return "a witness is longer than 128 KiB";
   if (typeof replay?.clauseId === "string" && !ensures.includes(replay.clauseId)) return "replay names an unknown clause";
-  const access = accessProblem(result, scope) ?? heapProblem(result);
+  const identity = replay?.executionIdentity;
+  const wrongFiles = identity && filesProblem(identity.files, claim.profile);
+  if (wrongFiles) return wrongFiles;
+  const access = accessProblem(result, scope) ?? heapProblem(result) ?? traceProblem(result, targets, scope);
   if (access !== null) return access;
 
   if (backend !== undefined && backend.budget !== Math.ceil(options.timeoutMs / 1000)) return "budget is not the proof time";

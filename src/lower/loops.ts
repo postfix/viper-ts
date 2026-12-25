@@ -1,0 +1,174 @@
+// The automatic lines of a loop (M4 design "Loops"): which fields it touches, the heads of each field and the
+// variables through which it writes. Silicon checks each line like one of the user, so a wrong line can lose a
+// proof and cannot make one.
+import type { Expression, FunctionIr, Statement, Variable } from './ir.ts';
+
+export type Loop = Extract<Statement, { kind: 'loop' }>;
+
+/**
+ * One line, without the text of its condition:
+ * - `permission` and `frame` hold when `variable` is none of `unless`;
+ * - `read` is the check of a read of `variable.field`, which a clause of the user needs;
+ * - `reference` says that a variable is an object.
+ */
+export type LoopLine =
+  | { kind: 'permission' | 'frame'; field: string; variable: Variable; unless: Variable[] }
+  | { kind: 'read'; field: string; variable: Variable }
+  | { kind: 'reference'; variable: Variable };
+
+// What a loop does, with the loops inside it.
+interface Use {
+  touched: Set<string>;
+  /** By field, the variables through which the field is written. */
+  writers: Map<string, Set<Variable>>;
+  /** The record variables that are assigned, also those that are declared inside. */
+  assigned: Set<Variable>;
+}
+
+// Found once for each loop: loops can stand 200 deep, and each asks for those inside it.
+const uses = new WeakMap<Loop, Use>();
+
+function useOf(fn: FunctionIr, loop: Loop): Use {
+  let found = uses.get(loop);
+  if (found) return found;
+  const touched = new Set<string>();
+  const writers = new Map<string, Set<Variable>>();
+  const assigned = new Set<Variable>();
+  const writer = (field: string, variable: Variable) => {
+    touched.add(field);
+    writers.set(field, (writers.get(field) ?? new Set()).add(variable));
+  };
+
+  // Every switch names each node, so that a new one does not compile until it is named here.
+  function expression(e: Expression): void {
+    switch (e.kind) {
+      case 'literal':
+      case 'variable': return;
+      case 'unary': return expression(e.operand);
+      case 'binary': return [e.left, e.right].forEach(expression);
+      case 'conditional': return [e.condition, e.whenTrue, e.whenFalse].forEach(expression);
+      case 'field':
+        touched.add(e.field);
+        return;
+      case 'allocate':
+        for (const { name, value } of e.fields) {
+          touched.add(name);
+          expression(value);
+        }
+        return;
+      case 'call':
+        e.arguments.forEach(expression);
+        for (const { parameter, field, mode } of fn.callees[e.callee]!.fn.effects) {
+          touched.add(field);
+          if (mode !== 'write') continue;
+          const argument = e.arguments[parameter]!;
+          if (argument.kind !== 'variable') throw new TypeError('a record argument that is not a variable');
+          writer(field, argument.variable);
+        }
+    }
+  }
+
+  function statement(s: Statement): true {
+    switch (s.kind) {
+      case 'assign':
+        expression(s.value);
+        if (s.variable.type === 'record' && s.variable.kind !== 'temporary') assigned.add(s.variable);
+        return true;
+      case 'write':
+        expression(s.value);
+        writer(s.field, s.object);
+        return true;
+      case 'if':
+        expression(s.condition);
+        s.thenBody.forEach(statement);
+        s.elseBody.forEach(statement);
+        return true;
+      case 'return':
+      case 'evaluate':
+        expression(s.value);
+        return true;
+      case 'loop': {
+        const inner = useOf(fn, s);
+        for (const field of inner.touched) touched.add(field);
+        for (const [field, variables] of inner.writers) for (const variable of variables) writer(field, variable);
+        for (const variable of inner.assigned) assigned.add(variable);
+        return true;
+      }
+    }
+  }
+
+  loop.test.forEach(statement);
+  expression(loop.condition);
+  loop.body.forEach(statement);
+  loop.update.forEach(statement);
+  for (const clause of loop.invariants) expression(clause.expression);
+  // Without its permission, a variable that got another object in the loop could not be read after it.
+  for (const variable of loop.scope) {
+    if (assigned.has(variable)) for (const field of variable.fields ?? []) touched.add(field);
+  }
+  found = { touched, writers, assigned };
+  uses.set(loop, found);
+  return found;
+}
+
+// The fields that the clauses read of a local or of an assigned parameter, each once.
+function clauseReads(loop: Loop): Map<string, Set<Variable>> {
+  const reads = new Map<string, Set<Variable>>();
+  function expression(e: Expression): void {
+    switch (e.kind) {
+      case 'literal':
+      case 'variable': return;
+      case 'unary': return expression(e.operand);
+      case 'binary': return [e.left, e.right].forEach(expression);
+      case 'conditional': return [e.condition, e.whenTrue, e.whenFalse].forEach(expression);
+      case 'field':
+        if (e.object.kind !== 'parameter') reads.set(e.field, (reads.get(e.field) ?? new Set()).add(e.object));
+        return;
+      case 'allocate':
+      case 'call': throw new TypeError(`${e.kind} in a clause`);
+    }
+  }
+  for (const clause of loop.invariants) expression(clause.expression);
+  return reads;
+}
+
+/**
+ * The automatic lines of a loop, in their order. One at a time: loops times fields times heads can be more than
+ * memory holds, and the writer of the program counts each line.
+ */
+export function* loopLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
+  const { touched, writers, assigned } = useOf(fn, loop);
+  const records = fn.parameters.filter((parameter) => parameter.type === 'record');
+  const reads = clauseReads(loop);
+  for (const { name: field } of fn.fields) {
+    if (!touched.has(field)) continue;
+    const roots = fn.effects.filter((effect) => effect.field === field).map(({ parameter }) => parameter)
+      .sort((a, b) => a - b).map((parameter) => fn.parameters[parameter]!);
+    const variables = loop.scope.filter((variable) => variable.fields?.includes(field));
+    // A root is compared with the earlier roots; a variable with every record parameter and earlier variable.
+    const heads = () => [
+      ...roots.map((variable, i) => ({ variable, before: roots, count: i })),
+      ...variables.map((variable, i) => ({ variable, before: [...records, ...variables], count: records.length + i })),
+    ];
+    for (const { variable, before, count } of heads()) {
+      yield { kind: 'permission', field, variable, unless: before.slice(0, count) };
+    }
+    const through = [...writers.get(field) ?? []];
+    const known = through.every((w) => !assigned.has(w) && (w.kind === 'parameter' || loop.scope.includes(w)));
+    if (known) {
+      for (const { variable, before, count } of heads()) {
+        if (assigned.has(variable) || through.includes(variable)) continue;
+        // Only objects that the loop cannot change: an earlier variable that the loop assigns can still be
+        // the same object at the start of a round, and then a line that leaves this case out is not kept.
+        const unless = variable.kind === 'parameter' ? before.slice(0, count) : records;
+        yield { kind: 'frame', field, variable, unless: [...unless, ...through.filter((w) => !unless.includes(w))] };
+      }
+    }
+    for (const variable of reads.get(field) ?? []) yield { kind: 'read', field, variable };
+  }
+  // A record without a modeled field has no permission line, which alone says of an assigned variable that it
+  // is an object. A call asks for that.
+  for (const variable of loop.scope) {
+    if (assigned.has(variable) && !variable.fields?.length) yield { kind: 'reference', variable };
+  }
+}

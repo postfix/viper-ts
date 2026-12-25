@@ -4,11 +4,12 @@
 // being treated as another type (M2 design D11). The written type in a source is in subset.test.ts.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { brokenClause, evaluate, satisfies, type Concrete } from '../../src/evaluate.ts';
+import { brokenClause, evaluate, clauseEnvironment, satisfies, type Concrete } from '../../src/evaluate.ts';
+import { writeWorkFolder } from '../../src/evidence/container.ts';
 import { readCounterexample } from '../../src/evidence/model.ts';
 import { candidates } from '../../src/evidence/witness.ts';
 import type { Clause, Expression, FunctionIr, Variable } from '../../src/lower/ir.ts';
@@ -37,7 +38,7 @@ function identity(type: ValueType) {
   const read: Expression = { kind: 'variable', type, variable, span };
   const fn: FunctionIr = {
     name: 'f', span, parameters: [variable], locals: [], returnType: type, requires: [], ensures: [],
-    body: [{ kind: 'return', value: read, span }], fields: [], effects: [],
+    callees: [], body: [{ kind: 'return', value: read, span }], fields: [], effects: [],
   };
   return { fn, read };
 }
@@ -50,8 +51,8 @@ for (const type of VALUE_TYPES) {
     const { fn, read } = identity(type);
     assert.match(emitProgram(fn).text, new RegExp(String.raw`^method m_f\(v0_x: [A-Z]\w*\) returns \(r_result: [A-Z]\w*\)`, 'm'));
     const literal = { kind: 'literal', type, value: concrete, span } as Expression;
-    assert.ok(Object.is(evaluate(literal, []), concrete), 'literal');
-    assert.ok(Object.is(evaluate(read, [concrete]), concrete), 'variable');
+    assert.ok(Object.is(evaluate(literal, clauseEnvironment([])), concrete), 'literal');
+    assert.ok(Object.is(evaluate(read, clauseEnvironment([concrete])), concrete), 'variable');
     // Replay and the search read an input and a returned value in the file form.
     const input = { arguments: [value], objects: [] };
     const result: Expression = { kind: 'variable', type, variable: { kind: 'result', index: 0, name: 'result', type }, span };
@@ -70,8 +71,7 @@ for (const type of VALUE_TYPES) {
     assert.ok(sample, `no sample of ${type}`);
     const folder = mkdtempSync(join(tmpdir(), 'viper-ts-values-'));
     t.after(() => rmSync(folder, { recursive: true, force: true }));
-    copyFileSync(new URL('../../src/evidence/harness.mjs', import.meta.url), join(folder, 'harness.mjs'));
-    writeFileSync(join(folder, 'module.mjs'), 'export function f(x) { return x; }\n');
+    writeWorkFolder(folder, Buffer.from('export function f(x) { return x; }\n'));
     const printed = execFileSync(process.execPath, [join(folder, 'harness.mjs')],
       { input: JSON.stringify({ export: 'f', inputs: [[sample.value]] }) });
     assert.deepEqual(JSON.parse(printed.toString()), { index: 0, returned: sample.value });
@@ -84,7 +84,7 @@ test('record has a name in the program, a slot for each field, a counterexample 
   const read: Expression = { kind: 'field', object, field: 'value', type: 'bigint', state: 'current', span };
   const fn: FunctionIr = {
     name: 'f', span, parameters: [object], locals: [], returnType: 'bigint', requires: [], ensures: [],
-    body: [{ kind: 'return', value: read, span }], fields: [{ name: 'value', type: 'bigint' }],
+    callees: [], body: [{ kind: 'return', value: read, span }], fields: [{ name: 'value', type: 'bigint' }],
     effects: [{ id: 'effects[0]', parameter: 0, field: 'value', mode: 'read', span }],
   };
   assert.match(emitProgram(fn).text, /^method m_f\(v0_a: Ref\) returns \(r_result: Int\)$/m);
@@ -96,8 +96,7 @@ test('record has a name in the program, a slot for each field, a counterexample 
   assert.deepEqual(readCounterexample(model, modelParameters(fn)), input, 'counterexample text');
   const folder = mkdtempSync(join(tmpdir(), 'viper-ts-values-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
-  copyFileSync(new URL('../../src/evidence/harness.mjs', import.meta.url), join(folder, 'harness.mjs'));
-  writeFileSync(join(folder, 'module.mjs'), 'export function f(a) { return a.value; }\n');
+  writeWorkFolder(folder, Buffer.from('export function f(a) { return a.value; }\n'));
   const printed = execFileSync(process.execPath, [join(folder, 'harness.mjs')], { input: JSON.stringify({ export: 'f', inputs: [input] }) });
   assert.deepEqual(JSON.parse(printed.toString()), {
     index: 0, returned: SAMPLES.bigint!.value, heap: input.objects,

@@ -1,0 +1,23 @@
+field f0_value: Int
+method m_bump(v0_a: Ref) returns (r_result: Int)
+  requires v0_a != null
+  requires acc(v0_a.f0_value)
+  requires (v0_a.f0_value >= 0)
+  ensures acc(v0_a.f0_value)
+  ensures (r_result == old(v0_a.f0_value))
+{
+  var s0_0: Int
+  var t0: Int
+  var t1: Int
+  s0_0 := v0_a.f0_value
+  assert (v0_a == v0_a || (v0_a != v0_a))
+  t0 := v0_a.f0_value
+  t1 := (t0 + 1)
+  assert (v0_a == v0_a || (v0_a != v0_a))
+  v0_a.f0_value := t1
+  assert (v0_a == v0_a || (v0_a != v0_a))
+  t0 := v0_a.f0_value
+  r_result := t0
+  goto l_end
+  label l_end
+}

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "n >= 0 && n <= 10"
+      ],
+      "ensures": [
+        "result >= n",
+        "result <= n + 1",
+        "!(n === 0) || result === 0"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 54,
+            "endByte": 88
+          },
+          "clauses": [
+            "i >= 0 && i <= n + 1",
+            "!(n === 0) || i === 0"
+          ]
+        }
+      ]
+    }
+  ]
+}

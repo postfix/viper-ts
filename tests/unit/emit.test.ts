@@ -6,6 +6,8 @@ import type { Listed } from '../../src/silver/obligations.ts';
 import type { ViperPosition } from '../../src/evidence/receipt.ts';
 import { emitPrecondition, emitProgram, numberLiteral } from '../../src/silver/emit.ts';
 import { judgeProof, preconditionErrors } from '../../src/silver/obligations.ts';
+import { ProgramLimitError } from '../../src/silver/emit.ts';
+import { lowerControl, type Controlled } from './fixtures/controlled.ts';
 import { EXAMPLES, SOURCE } from './fixtures/examples.ts';
 import { clauseSpan, lower } from './fixtures/lowered.ts';
 
@@ -769,4 +771,208 @@ test('the check of an access names the roots of its own field only, and for a wr
     // Write of a.v: a only reads it, so only b counts.
     '  assert (v0_a == v1_b || (v0_a != v0_a && v0_a != v1_b))',
   ]);
+});
+
+const ADD_AND_BOTH = `interface Cell { value: bigint }
+export function add(a: Cell, n: bigint): bigint {
+  let i = 0n;
+  while (i < n) { a.value = a.value + 1n; i = i + 1n; }
+  return a.value;
+}
+export function both(a: Cell, b: Cell): bigint {
+  add(a, 2n);
+  return add(b, 3n);
+}`;
+const ADD_CONTRACTS: Controlled[] = [
+  { symbol: 'add', requires: ['n >= 0n'], effects: ['w a.value'],
+    ensures: ['a.value === old(a.value) + n', 'result === a.value'], invariants: [['i <= n', 'a.value === old(a.value) + i']] },
+  { symbol: 'both', effects: ['w a.value', 'w b.value'],
+    ensures: ['a === b ? result === old(b.value) + 5n : result === old(b.value) + 3n'] },
+];
+
+const HEADER = `method m0_add(v0_a: Ref, v1_n: Int) returns (r_result: Int)
+  requires v0_a != null
+  requires acc(v0_a.f0_value)
+  requires (v1_n >= 0)
+  ensures acc(v0_a.f0_value)
+  ensures (v0_a.f0_value == (old(v0_a.f0_value) + v1_n))
+  ensures (r_result == v0_a.f0_value)
+`;
+
+test('the programs of the example of loops and calls, byte for byte', LIMIT, async () => {
+  const [add, both] = await lowerControl(ADD_AND_BOTH, ADD_CONTRACTS);
+  assert.equal(emitProgram(add!).text, `field f0_value: Int
+${HEADER.replace('m0_add', 'm_add')}{
+  var s0_0: Int
+  var v2_i: Int
+  var t0: Bool
+  var t1: Int
+  var t2: Int
+  s0_0 := v0_a.f0_value
+  v2_i := 0
+  label l_loop0
+  while (true)
+    invariant acc(v0_a.f0_value)
+    invariant (v2_i <= v1_n)
+    invariant (v0_a.f0_value == (old(v0_a.f0_value) + v2_i))
+  {
+    t0 := (v2_i < v1_n)
+    if (!t0) {
+      goto l_exit0
+    }
+    assert (v0_a == v0_a || (v0_a != v0_a))
+    t1 := v0_a.f0_value
+    t2 := (t1 + 1)
+    assert (v0_a == v0_a || (v0_a != v0_a))
+    v0_a.f0_value := t2
+    t1 := (v2_i + 1)
+    v2_i := t1
+  }
+  label l_exit0
+  assert (v0_a == v0_a || (v0_a != v0_a))
+  t1 := v0_a.f0_value
+  r_result := t1
+  goto l_end
+  label l_end
+}
+`);
+  const program = emitProgram(both!);
+  assert.equal(program.text, `field f0_value: Int
+${HEADER}method m_both(v0_a: Ref, v1_b: Ref) returns (r_result: Int)
+  requires v0_a != null
+  requires v1_b != null
+  requires acc(v0_a.f0_value)
+  requires (v1_b != v0_a) ==> acc(v1_b.f0_value)
+  ensures acc(v0_a.f0_value)
+  ensures (v1_b != v0_a) ==> acc(v1_b.f0_value)
+  ensures ((v0_a == v1_b) ? (r_result == (old(v1_b.f0_value) + 5)) : (r_result == (old(v1_b.f0_value) + 3)))
+{
+  var s0_0: Int
+  var s1_0: Int
+  var t0: Int
+  s0_0 := v0_a.f0_value
+  s1_0 := v1_b.f0_value
+  assert (v0_a == v0_a || v0_a == v1_b || (v0_a != v0_a && v0_a != v1_b))
+  assert (2 >= 0)
+  t0 := m0_add(v0_a, 2)
+  assert (v1_b == v0_a || v1_b == v1_b || (v1_b != v0_a && v1_b != v1_b))
+  assert (3 >= 0)
+  t0 := m0_add(v1_b, 3)
+  r_result := t0
+  goto l_end
+  label l_end
+}
+`);
+  // A method without a body is no member that Silicon checks.
+  assert.deepEqual(program.members, ['m_both']);
+});
+
+test('the obligations of loops and calls: kind, callee, source and position', LIMIT, async () => {
+  const [add, both] = await lowerControl(ADD_AND_BOTH, ADD_CONTRACTS);
+  const listed = (fn: typeof add) => {
+    const { text, obligations } = emitProgram(fn!);
+    return obligations.filter((o) => /^(invariant|loop|call)_/.test(o.kind))
+      .map((o) => [o.id, o.clauseId ?? null, o.callee ?? null, at(text, o.silverSpan), o.sourceSpan]);
+  };
+  const [loop] = add!.body.filter((s) => s.kind === 'loop');
+  assert.ok(loop!.kind === 'loop');
+  const [first, second] = loop.invariants;
+  const automatic = ['loop_permission_entry:0', 'loop_permission_kept:0']
+    .map((id) => [id, null, null, 'acc(v0_a.f0_value)', loop.span]);
+  const clauses = (kind: string) => [
+    [`${kind}:0`, first!.id, null, 'v2_i <= v1_n', first!.span],
+    [`${kind}:1`, second!.id, null, 'v0_a.f0_value == (old(v0_a.f0_value) + v2_i)', second!.span],
+  ];
+  assert.deepEqual(listed(add), [...clauses('invariant_entry'), ...clauses('invariant_kept'), ...automatic]);
+
+  const [evaluate, returned] = both!.body;
+  assert.ok(evaluate!.kind === 'evaluate' && returned!.kind === 'return' && returned.value.kind === 'call');
+  const calls = [evaluate.value, returned.value];
+  const argument = (i: number) => calls[i]!.arguments[0]!.span;
+  assert.deepEqual(listed(both), [
+    ['call_effect:0', null, { index: 0, id: 'effects[0]' }, 'v0_a == v0_a || v0_a == v1_b || (v0_a != v0_a && v0_a != v1_b)', argument(0)],
+    ['call_effect:1', null, { index: 0, id: 'effects[0]' }, 'v1_b == v0_a || v1_b == v1_b || (v1_b != v0_a && v1_b != v1_b)', argument(1)],
+    ['call_requires:0', null, { index: 0, id: 'requires[0]' }, '2 >= 0', calls[0]!.span],
+    ['call_requires:1', null, { index: 0, id: 'requires[0]' }, '3 >= 0', calls[1]!.span],
+    ['call_transfer:0', null, { index: 0 }, 't0 := m0_add(v0_a, 2)', calls[0]!.span],
+    ['call_transfer:1', null, { index: 0 }, 't0 := m0_add(v1_b, 3)', calls[1]!.span],
+  ]);
+});
+
+// Callees with every kind of line in a header: a division, a number, a frame with a condition, fields in an order
+// of their own. `f` has a field in front of them.
+const HEADERS = `interface Cell { first: bigint; value: bigint; size: number }
+export function divide(p: Cell, q: Cell, d: bigint): bigint { p.value = q.value / d; return p.value; }
+export function half(x: number): number { return x / 2; }
+export function f(a: Cell, b: Cell, d: bigint): bigint {
+  a.first = 1n;
+  const h = half(1);
+  return divide(a, b, d);
+}`;
+
+test('the header of each callee is that of its own program, but for its name and the numbers of the fields', LIMIT, async () => {
+  const fns = await lowerControl(HEADERS, [
+    { symbol: 'divide', effects: ['w p.value', 'r q.value', 'r q.size'], requires: ['d !== 0n', 'q.size < 1'],
+      ensures: ['result === q.value / d || p === q'] },
+    { symbol: 'half', requires: ['x === x'], ensures: ['result === x / 2'] },
+    { symbol: 'f', effects: ['w a.first', 'w a.value', 'r b.value', 'r b.size'] },
+  ]);
+  const caller = emitProgram(fns[2]!).text;
+  const header = (text: string, name: string) => new RegExp(`^method ${name}\\([^]*?(?=^method |^\\{)`, 'm').exec(text)![0];
+  const fields = (text: string) => text.replace(/f\d+_(first|value|size)/g, 'f_$1');
+  for (const [index, fn] of [[0, fns[1]!], [1, fns[0]!]] as const) {
+    const own = header(emitProgram(fn).text, `m_${fn.name}`);
+    const given = header(caller, `m${index}_${fn.name}`);
+    assert.equal(fields(given.replace(`m${index}_`, 'm_')), fields(own), fn.name);
+  }
+  assert.match(header(emitProgram(fns[0]!).text, 'm_divide'), /f1_value/);
+  assert.match(header(caller, 'm1_divide'), /f2_value/);
+  // What only a header needs is in the program too.
+  assert.ok(caller.startsWith('domain '), 'the prelude');
+  assert.match(caller, /^function js_bigint_div\(/m);
+  const { members, obligations } = emitProgram(fns[2]!);
+  assert.deepEqual(members, ['js_bigint_div', 'm_f']);
+  // The headers have no obligation, and the clause asserted at a call has no division of its own.
+  assert.deepEqual(obligations.filter((o) => o.kind.endsWith('_division') || o.kind === 'postcondition'), []);
+});
+
+test('no program of a caller has assume or inhale, and no call is assigned to a reference', LIMIT, async () => {
+  const fns = await lowerControl(ADD_AND_BOTH, ADD_CONTRACTS);
+  for (const fn of fns) {
+    const { text } = emitProgram(fn);
+    assert.doesNotMatch(text, /\b(assume|inhale)\b/);
+    const references = new Set([...text.matchAll(/(\w+): Ref/g)].map(([, name]) => name));
+    for (const [, target] of text.matchAll(/^ *(\w+) := m\d+_/gm)) assert.ok(!references.has(target), target);
+  }
+});
+
+test('a condition that is a literal stands itself behind the exit', LIMIT, async () => {
+  const fns = await lowerControl(`export function endless(): bigint { while (true) { } return 0n; }
+    export function never(): bigint { while (((false))) { } return 0n; }`,
+  [{ symbol: 'endless', invariants: [['true']] }, { symbol: 'never', invariants: [['true']] }]);
+  assert.match(emitProgram(fns[0]!).text, /    if \(!true\) \{\n      goto l_exit0\n    \}\n/);
+  assert.match(emitProgram(fns[1]!).text, /    if \(!false\) \{\n      goto l_exit0\n    \}\n/);
+});
+
+test('a loop with more than 256 record variables in scope ends the program', LIMIT, async () => {
+  const names = Array.from({ length: 257 }, (_, i) => `const c${i} = a;`).join(' ');
+  const source = (n: string) => `interface Cell { value: bigint }
+    export function f(a: Cell): bigint { ${n} while (false) { } return 0n; }`;
+  const contract = [{ symbol: 'f', invariants: [['true']] }];
+  const [most] = await lowerControl(source(names.replace('const c256 = a;', '')), contract);
+  assert.ok(emitProgram(most!));
+  // The front end has the same limit, so the emitter is given what the front end refused.
+  const [fn] = await lowerControl(source(names), [{ ...contract[0]!, refused: true }]);
+  assert.throws(() => emitProgram(fn!), new ProgramLimitError(256, 'a loop has more than 256 record variables in scope'));
+});
+
+test('a target has at most 100,000 obligations', LIMIT, async () => {
+  const fns = await lowerControl(`export function g(x: bigint): bigint { return x; }
+    export function f(x: bigint): bigint { g(x); return x; }`, [{ symbol: 'g', requires: ['x > 0n'] }, { symbol: 'f' }]);
+  const fn = fns[1]!;
+  const [call, returned] = fn.body;
+  // Each call has two obligations.
+  const calls = (n: number) => ({ ...fn, body: [...Array<typeof call>(n).fill(call), returned!] as typeof fn.body });
+  assert.equal(emitProgram(calls(50_000)).obligations.length, 100_000);
+  assert.throws(() => emitProgram(calls(50_001)), /more than 100000 obligations/);
 });

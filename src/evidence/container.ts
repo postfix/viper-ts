@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Ajv } from "ajv";
@@ -9,7 +9,7 @@ import { onInterrupt, run, type RunOptions, type RunResult } from "../process.ts
 import type { ContainerEngine, ReplayReason } from "../toolchain.ts";
 import type { Value } from "../values.ts";
 import type { FileInput, InputObject } from "./input.ts";
-import type { Access } from "./receipt.ts";
+import type { Access, WorkFile } from "./receipt.ts";
 
 // The limits of the design. Only tests pass other ones.
 // For the program, from the moment its container runs.
@@ -184,6 +184,13 @@ export type Outcome = Effects & (
   | { threw: { name: string; message: string } }
 );
 
+// The files of a target whose callees are in other files. `links` says which file a specifier in another means.
+// The files are named m1.mjs, m2.mjs and so on, and `links` names the target's own file module.mjs.
+export interface ReplayModules {
+  files: { name: string; path: string; javascript: string }[];
+  links: [from: string, specifier: string, to: string][];
+}
+
 export interface ReplayRequest {
   // An empty folder for this run. The caller deletes it.
   folder: string;
@@ -191,12 +198,14 @@ export interface ReplayRequest {
   module: Uint8Array;
   export: string;
   inputs: FileInput[];
+  modules?: ReplayModules;
   timeoutMs?: number;
   engineTimeoutMs?: number;
 }
 
 export interface ReplayResult {
-  identity: { image: string; moduleSha256: string; harnessSha256: string };
+  // `files` has every other file of the work folder.
+  identity: { image: string; moduleSha256: string; harnessSha256: string; files: WorkFile[] };
   // The container is known to have run: a line of its harness came, the engine said that it runs, its program
   // ran out of time, or the run ended well. The engine can also fail before it creates a container.
   started: boolean;
@@ -279,25 +288,42 @@ function containerArguments(engine: ContainerEngine, image: string, folder: stri
   ];
 }
 
-// Returns the hash of the harness that the container gets (R-SEC-04).
-function writeWorkFolder(folder: string, module: Uint8Array): string {
+// The programs of the harness. harness.mjs is the one that the container starts.
+const HARNESS = ["harness.mjs", "harness-worker.mjs", "hooks.mjs"];
+
+// Writes every file that the container gets. Returns the hash of harness.mjs, and the name and hash of each
+// other file but module.mjs, from the bytes that are written (R-SEC-04).
+export function writeWorkFolder(folder: string, module: Uint8Array, modules?: ReplayModules): { harnessSha256: string; files: WorkFile[] } {
   // --mount takes a comma-separated list.
   if (folder.includes(",")) throw new Error("The work folder has a comma in its path: set TMPDIR to a folder without one");
-  copyFileSync(new URL("harness.mjs", import.meta.url), join(folder, "harness.mjs"));
-  writeFileSync(join(folder, "module.mjs"), module);
-  writeFileSync(join(folder, "package.json"), '{"type":"module"}\n');
-  // The user in the container is not the owner. chmod, because the umask limits new files.
+  const content = new Map<string, { bytes: Uint8Array; path?: string }>(
+    HARNESS.map((name) => [name, { bytes: readFileSync(new URL(name, import.meta.url)) }]));
+  content.set("module.mjs", { bytes: module });
+  content.set("modules.json", { bytes: Buffer.from(`${JSON.stringify(modules?.links ?? [])}\n`) });
+  content.set("package.json", { bytes: Buffer.from('{"type":"module"}\n') });
+  for (const { name, path, javascript } of modules?.files ?? []) {
+    // Another name could leave the folder or take the place of another file.
+    if (!/^m[1-9][0-9]*\.mjs$/.test(name) || content.has(name)) throw new TypeError(`No file of a module: ${name}`);
+    content.set(name, { bytes: Buffer.from(javascript), path });
+  }
+  for (const [name, { bytes }] of content) {
+    writeFileSync(join(folder, name), bytes);
+    // The user in the container is not the owner. chmod, because the umask limits new files.
+    chmodSync(join(folder, name), 0o644);
+  }
   chmodSync(folder, 0o755);
-  for (const file of ["harness.mjs", "module.mjs", "package.json"]) chmodSync(join(folder, file), 0o644);
-  return sha256(readFileSync(join(folder, "harness.mjs")));
+  const files = [...content.keys()].filter((name) => name !== "harness.mjs" && name !== "module.mjs").sort().map((name) => {
+    const { bytes, path } = content.get(name)!;
+    return { name, sha256: sha256(bytes), ...(path !== undefined && { path }) };
+  });
+  return { harnessSha256: sha256(content.get("harness.mjs")!.bytes), files };
 }
 
 // The output comes from a process that ran project code: only complete lines
-// that match the schema and name a later input are taken.
+// that match the schema and name an input that has no line yet are taken, in any order.
 function readLines(stdout: Buffer, count: number): { outcomes: (Outcome | null)[]; valid: boolean } {
   const outcomes: (Outcome | null)[] = Array(count).fill(null);
   let refused = 0;
-  let next = 0;
   let start = 0;
   for (let end; refused < MAX_REFUSED_LINES && (end = stdout.indexOf("\n", start)) !== -1; start = end + 1) {
     try {
@@ -305,11 +331,8 @@ function readLines(stdout: Buffer, count: number): { outcomes: (Outcome | null)[
         maxBytes: MAX_OUTPUT_BYTES,
         validate: (value) => (isLine(value) ? null : "not a harness line"),
       });
-      if (index < next || index >= count) refused++;
-      else {
-        outcomes[index] = outcome as Outcome;
-        next = index + 1;
-      }
+      if (index >= count || outcomes[index] !== null) refused++;
+      else outcomes[index] = outcome as Outcome;
     } catch {
       refused++;
     }
@@ -319,7 +342,7 @@ function readLines(stdout: Buffer, count: number): { outcomes: (Outcome | null)[
 
 export async function replayInContainer(engine: ContainerEngine, image: string, request: ReplayRequest): Promise<ReplayResult> {
   const { folder, module, inputs, timeoutMs = TIME_LIMIT_MS, engineTimeoutMs = ENGINE_LIMIT_MS } = request;
-  const harnessSha256 = writeWorkFolder(folder, module);
+  const written = writeWorkFolder(folder, module, request.modules);
   const name = `viper-ts-${randomUUID()}`;
   const stdin = Buffer.from(JSON.stringify({ schemaVersion: 1, export: request.export, inputs }));
   const seconds = Math.ceil(timeoutMs / 1000) + EXTRA_SECONDS;
@@ -358,7 +381,7 @@ export async function replayInContainer(engine: ContainerEngine, image: string, 
   // a program that ran and ended before it was seen to run.
   const engineFailed = !started && result.ended !== "output_limit" &&
     (result.exitCode === null || (result.exitCode >= 125 && result.exitCode <= 127));
-  return { identity: { image, moduleSha256: sha256(module), harnessSha256 }, started, engineFailed, outcomes, failure };
+  return { identity: { image, moduleSha256: sha256(module), ...written }, started, engineFailed, outcomes, failure };
 }
 
 // The image and harness checks, as checkEnv() in toolchain.ts calls them.

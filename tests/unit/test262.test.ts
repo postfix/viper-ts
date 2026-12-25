@@ -3,7 +3,7 @@
 // candidate input breaks a false one. No prover takes part.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -18,14 +18,34 @@ const CANDIDATES: Record<string, unknown[]> = {
   bigint: [0n, 1n, -1n, 10n, 1000000000000000000n],
 };
 
+interface Target { file: string; symbol: string; requires: string[]; ensures: string[] }
+
+const targetsOf = (cases: string, id: string): Target[] => JSON.parse(readFileSync(join(cases, id, 'contracts.json'), 'utf8')).targets;
+
+// Every choice of one value from each list.
+const combined = (lists: unknown[][]): unknown[][] =>
+  lists.reduce<unknown[][]>((heads, list) => heads.flatMap((head) => list.map((value) => [...head, value])), [[]]);
+
+// The makers of the candidates of one parameter. A record type is an interface of the file with scalar fields,
+// and each call gets a new object, because the function can write it. Two parameters are never one object.
+function candidatesOf(type: string, source: string, where: string): (() => unknown)[] {
+  if (CANDIDATES[type]) return CANDIDATES[type].map((value) => () => value);
+  const body = new RegExp(`interface ${type} \\{([^}]*)\\}`).exec(source)?.[1];
+  assert.ok(body, `${where}: no candidate inputs of type ${type}`);
+  const fields = body.split(/[;\n]/).map((one) => one.split(':').map((part) => part.trim())).filter(([name]) => name);
+  for (const [, field] of fields) assert.ok(CANDIDATES[field!], `${where}: no candidate inputs of type ${field}`);
+  return combined(fields.map(([, field]) => CANDIDATES[field!]!))
+    .map((values) => () => Object.fromEntries(fields.map(([name], i) => [name, values[i]])));
+}
+
 // The cases as the pinned compiler emits them: Node's own type stripping refuses a name with an escape.
-function emitted(t: TestContext, ids: string[]): string {
+function emitted(t: TestContext, cases: string, ids: string[]): string {
   const out = mkdtempSync(join(tmpdir(), 'viper-ts-test262-'));
   t.after(() => rmSync(out, { recursive: true, force: true }));
-  const cases = fileURLToPath(root);
   writeFileSync(join(out, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { strict: true, target: 'es2022', module: 'esnext', types: [], rootDir: cases, outDir: 'js' },
-    files: ids.map((id) => join(cases, id, 'src.ts')),
+    // A target can be in a file that src.ts does not import.
+    files: ids.flatMap((id) => [...new Set(['src.ts', ...targetsOf(cases, id).map(({ file }) => file)])].map((file) => join(cases, id, file))),
   }));
   const compiler = fileURLToPath(new URL('../../node_modules/typescript/bin/tsc', import.meta.url));
   execFileSync(process.execPath, [compiler, '-p', out]);
@@ -33,34 +53,32 @@ function emitted(t: TestContext, ids: string[]): string {
   return join(out, 'js');
 }
 
-test('every Test262 case says in Node what its contract claims', async (t) => {
-  const ids = readdirSync(root).filter((id) => id.startsWith('t262-'));
-  assert.ok(ids.length > 0);
-  const { cases } = JSON.parse(readFileSync(new URL('../manifest.json', root), 'utf8'));
-  const expected = new Map<string, string>(cases.map((c: { id: string; expected: { reasonCode: string } }) => [c.id, c.expected.reasonCode]));
-  const compiled = emitted(t, ids);
+interface Observed { id: string; symbol: string; admitted: number; broken: number; thrown: unknown[] }
+
+// What Node does with each target of each case, for every candidate input that its preconditions admit.
+async function observe(t: TestContext, cases: string, ids: string[]): Promise<Observed[]> {
+  const compiled = emitted(t, cases, ids);
+  const found: Observed[] = [];
   for (const id of ids) {
-    const at = (file: string) => new URL(`${id}/${file}`, root);
-    const module = await import(pathToFileURL(join(compiled, id, 'src.js')).href);
-    const source = readFileSync(at('src.ts'), 'utf8');
-    for (const { symbol, requires, ensures } of JSON.parse(readFileSync(at('contracts.json'), 'utf8')).targets) {
+    for (const { file, symbol, requires, ensures } of targetsOf(cases, id)) {
+      const module = await import(pathToFileURL(join(compiled, id, file.replace(/\.ts$/, '.js'))).href);
+      const source = readFileSync(join(cases, id, file), 'utf8');
       const signature = new RegExp(`function ${symbol}\\(([^)]*)\\)`).exec(source)![1]!;
       const parameters = signature.split(',').filter(Boolean).map((one) => one.split(':').map((part) => part.trim()));
       const names = parameters.map(([name]) => name!);
-      let inputs: unknown[][] = [[]];
-      for (const [, type] of parameters) {
-        assert.ok(CANDIDATES[type!], `${id}: no candidate inputs of type ${type}`);
-        inputs = inputs.flatMap((head) => CANDIDATES[type!]!.map((value) => [...head, value]));
-      }
-      // The clauses are files of this repository. A parameter is never assigned in these cases,
-      // and no clause uses old().
+      const inputs = combined(parameters.map(([, type]) => candidatesOf(type!, source, `${id} ${symbol}`))) as (() => unknown)[][];
+      // The clauses are files of this repository. No clause uses old(). A clause sees the argument as the caller
+      // gave it, also where the function assigns its parameter.
       const holds = (clause: string, args: unknown[], result?: unknown) =>
         new Function(...names, 'result', `return (${clause});`)(...args, result) as boolean;
-      const admitted = inputs.filter((args) => requires.every((clause: string) => holds(clause, args)));
-      assert.ok(admitted.length > 0, `${id}: no input meets the preconditions`);
+      const admitted = inputs.filter((make) => {
+        const args = make.map((one) => one());
+        return requires.every((clause) => holds(clause, args));
+      });
       // A thrown value breaks every contract: the claim also says that the function has a result.
       const thrown: unknown[] = [];
-      const broken = admitted.filter((args) => {
+      const broken = admitted.filter((make) => {
+        const args = make.map((one) => one());
         let result: unknown;
         try {
           result = module[symbol](...args);
@@ -68,17 +86,64 @@ test('every Test262 case says in Node what its contract claims', async (t) => {
           thrown.push(error);
           return true;
         }
-        return !ensures.every((clause: string) => holds(clause, args, result) === true);
+        return !ensures.every((clause) => holds(clause, args, result) === true);
       });
-      // Such a case is adapted from a file that expects a RangeError for every one of its operands.
-      if (expected.get(id) === 'RUNTIME_ERROR') {
-        assert.equal(thrown.length, admitted.length, id);
-        assert.ok(thrown.every((error) => error instanceof RangeError), id);
-      }
-      if (id.startsWith('t262-true-')) assert.deepEqual(broken, [], id);
-      else assert.ok(broken.length > 0, `${id}: no input breaks the contract`);
+      found.push({ id, symbol, admitted: admitted.length, broken: broken.length, thrown });
     }
   }
+  return found;
+}
+
+test('every Test262 case says in Node what its contract claims', async (t) => {
+  const ids = readdirSync(root).filter((id) => id.startsWith('t262-'));
+  assert.ok(ids.length > 0);
+  const { cases } = JSON.parse(readFileSync(new URL('../manifest.json', root), 'utf8'));
+  const expected = new Map<string, string>(cases.map((c: { id: string; expected: { reasonCode: string } }) => [c.id, c.expected.reasonCode]));
+  for (const { id, symbol, admitted, broken, thrown } of await observe(t, fileURLToPath(root), ids)) {
+    assert.ok(admitted > 0, `${id} ${symbol}: no input meets the preconditions`);
+    // Such a case is adapted from a file that expects a RangeError for every one of its operands.
+    if (expected.get(id) === 'RUNTIME_ERROR') {
+      assert.equal(thrown.length, admitted, id);
+      assert.ok(thrown.every((error) => error instanceof RangeError), id);
+    }
+    if (id.startsWith('t262-true-')) assert.equal(broken, 0, `${id} ${symbol}`);
+    else assert.ok(broken > 0, `${id} ${symbol}: no input breaks the contract`);
+  }
+});
+
+test('a target in another file and one with a record parameter are run in Node', async (t) => {
+  const cases = mkdtempSync(join(tmpdir(), 'viper-ts-observed-'));
+  t.after(() => rmSync(cases, { recursive: true, force: true }));
+  const target = (file: string, symbol: string, ensures: string[], requires: string[] = []) =>
+    ({ file, symbol, requires, ensures, effects: [], invariants: [] });
+  const write = (id: string, files: Record<string, string>, targets: object[]) => {
+    mkdirSync(join(cases, id));
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(cases, id, name), text);
+    writeFileSync(join(cases, id, 'contracts.json'), JSON.stringify({ schemaVersion: 1, targets }));
+  };
+  // g is reached through a re-export; h only stands in the contracts.
+  write('files', {
+    'src.ts': 'import { k } from "./barrel.js";\nexport function f(): number { return k(); }\n',
+    'barrel.ts': 'export { g as k } from "./g.js";\n',
+    'g.ts': 'export function g(): number { return 1; }\n',
+    'h.ts': 'export function f(x: number): number { return x; }\n',
+  }, [target('g.ts', 'g', ['result === 2']), target('h.ts', 'f', ['result === x'], ['x === x']), target('src.ts', 'f', ['result === 1'])]);
+  write('records', {
+    'src.ts': `interface Obj { foo: number; on: boolean }
+export function set(arg: Obj): number { arg.foo = 7; return arg.foo; }
+export function get(arg: Obj): number { return arg.foo; }
+`,
+  }, [
+    target('src.ts', 'set', ['arg.foo === 7', 'result === 7']),
+    target('src.ts', 'get', ['result === 0'], ['arg.foo === 0']),
+    target('src.ts', 'get', ['result === 0'], ['arg.on']),
+  ]);
+  const found = (await observe(t, cases, ['files', 'records']))
+    .map(({ id, symbol, admitted, broken }) => [id, symbol, admitted > 0, broken > 0]);
+  assert.deepEqual(found, [
+    ['files', 'g', true, true], ['files', 'f', true, false], ['files', 'f', true, false],
+    ['records', 'set', true, false], ['records', 'get', true, false], ['records', 'get', true, true],
+  ]);
 });
 
 test('the files of the pinned commit that apply to a scalar rule have a case', () => {

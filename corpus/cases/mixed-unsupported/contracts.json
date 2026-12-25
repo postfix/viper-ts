@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "abs",
+      "requires": [],
+      "ensures": [
+        "result >= 0n",
+        "result === x || result === -x"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "countDown",
+      "requires": [],
+      "ensures": [
+        "result <= 0n"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 119,
+            "endByte": 192
+          },
+          "clauses": [
+            "true"
+          ]
+        }
+      ]
+    }
+  ]
+}

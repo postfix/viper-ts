@@ -5,7 +5,7 @@ Viper-ts is a prototype verifier for TypeScript programs, based on the Viper ver
 
 Viper-TS is designed to make formal verification practical for ordinary TypeScript functions. It translates a supported subset of TypeScript into the [Viper](https://www.pm.inf.ethz.ch/research/viper.html) intermediate verification language, then uses [Silicon](https://github.com/viperproject/silicon) and Z3 to check preconditions, postconditions, loop invariants, and heap effects against the actual source implementation.
 
-> **Project status: M0, M1, M2 and M3 are implemented. There is no release and no published runner.** Apart from "Setup and use", the capabilities shown below describe the intended design; [doc/support.md](doc/support.md) says what M3 supports: functions on `boolean`, `bigint` and `number` values and on records of them. The rules for all of them are qualified, so their capability gates are open. Loops and calls are not supported yet. Native TypeScript 7.1 and selected Gobra components are the implementation foundations; no working release or qualified proof backend is claimed yet. See [doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) for the requirements and release gates, and [doc/viper-ts-design.md](doc/viper-ts-design.md), which replaces parts of the spec and describes what is built.
+> **Project status: M0 to M4 are implemented. There is no release and no published runner.** [doc/m4-report.md](doc/m4-report.md) says which release conditions are shown and which are not. Apart from "Setup and use", the capabilities shown below describe the intended design; [doc/support.md](doc/support.md) says what M4 supports: functions on `boolean`, `bigint` and `number` values and on records of them, with loops that have written invariants and calls between verified functions. A target can use a capability only when its gate is open, and a gate is open only when its rules are qualified; [semantics/qualification.json](semantics/qualification.json) has the gates. Native TypeScript 7.1 and selected Gobra components are the implementation foundations; no working release or qualified proof backend is claimed yet. See [doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) for the requirements and release gates, and [doc/viper-ts-design.md](doc/viper-ts-design.md), which replaces parts of the spec and describes what is built.
 
 ## Why Viper-TS?
 
@@ -55,11 +55,12 @@ The verifier should establish that for every admitted BigInt input, if the funct
 
 ## Setup and use
 
-The commands came with milestone M1. Milestone M2 added `number`, and milestone M3 records. What they support is described in [doc/support.md](doc/support.md).
+The commands came with milestone M1. Milestone M2 added `number`, milestone M3 records, and milestone M4 loops and calls. What they support is described in [doc/support.md](doc/support.md).
 
 1. Install the pinned tools, build Viper-TS and the runner JAR, pull the replay image and write the host configuration, as [doc/toolchain.md](doc/toolchain.md) describes.
 2. The runner JAR is not published, so you build it yourself. It must have the SHA-256 in `toolchain.lock.json`. A mismatch is an error, not a reason to edit the lock file.
-3. Run the tool from your project folder, with the pinned Node. `VIPER_TS` is the folder where you built it:
+3. Your project needs a `tsconfig.json` and TypeScript 7.1.2. In the project folder, run `npm install --prefix . --save-dev --save-exact typescript@7.1.2`. Keep `--prefix .`: without it, npm installs into a parent folder that has a `package.json` when this folder has none.
+4. Run the tool from your project folder, with the pinned Node. `VIPER_TS` is the folder where you built it:
 
    ```sh
    node "$VIPER_TS/dist/cli.js" check-env
@@ -68,9 +69,23 @@ The commands came with milestone M1. Milestone M2 added `number`, and milestone 
    node "$VIPER_TS/dist/cli.js" reproduce --bundle ./verification/run
    ```
 
-   Where this README and doc/support.md write `viper-ts`, they mean `node "$VIPER_TS/dist/cli.js"`.
+   You can instead install the package in a folder outside your project and the checkout, as [doc/toolchain.md](doc/toolchain.md#build-viper-ts) describes. Where this README and doc/support.md write `viper-ts`, they mean the installed command, or `node "$VIPER_TS/dist/cli.js"` from a checkout.
 
 The result bundle contains a generated Viper program, original-source mappings, verification obligations and decisions, recorded assumptions, toolchain identities, and a JSON receipt that `reproduce` can check. When a counterexample can be concretely replayed, it also contains the witness and observed violation. The receipt has schema version 2: a proof in it is conditional on external callers keeping the listed assumptions, and every field that it lacks has a reason under `absent`. `reproduce` answers a bundle of version 1 with `UNSUPPORTED_RECEIPT_VERSION`.
+
+### New in M4
+
+- **Loops:** `while` and `for` loops are proved with an invariant that you write. `verify` prints the position of a loop that has none, in the `diagnostics` of its target. The proof does not show that a loop ends.
+- **Calls:** a function can call other functions of the project, also in other files. Each needs its own contract and is proved first in the same run; the caller knows only that contract. Recursion is refused.
+- **False invariants:** when a proof is rejected, Viper-TS looks for an input for which an invariant, or `requires` at a call, is false, and names it.
+
+[doc/support.md](doc/support.md) has an example and lists what is refused.
+
+### Functions of other projects
+
+A search in 58 open-source projects gave 306 functions to `verify`, in the version before M4. 156 could be judged; the files of the other 150 do not compile under `strict` or need packages that were not downloaded. 41 were accepted without a change of their source, and 36 of these were `PROVED`. The corpus has 8 of them, with contracts of our own, and 7 more functions that are refused. The most frequent first reasons for a refusal were a call (49), an expression statement that is not a plain assignment (11), an operator that is not supported (9), destructuring (8) and an object literal in a place where it is not allowed (7). The files were chosen because they looked suitable, so these numbers say nothing about TypeScript in general.
+
+**No loop of these projects is accepted yet.** Of the 1,283 functions on plain values that the search listed, 110 have a `for` or `while` loop. All but 11 use `i++` or an operator such as `+=`, which Viper-TS refuses, and those 11 need other refused syntax. These figures come from a scan of the syntax, not from `verify`. [corpus/real-world.md](corpus/real-world.md) has the details.
 
 ## Intended semantics
 
@@ -117,7 +132,7 @@ Proofs have explicit runtime input domains, environmental assumptions, and effec
 
 ## Roadmap
 
-An item is checked when it is implemented and qualified. None is yet. M1 implements the Boolean/BigInt item, M2 the binary64 item and M3 the item about records, and the rules of all three are qualified (`semantics/qualification.json`). Their boxes stay open because the toolchain as a whole is not qualified, and some parts of the spec are not built yet; the design lists them.
+An item is checked when it is implemented and qualified. None is yet. M1 implements the Boolean/BigInt item, M2 the binary64 item, M3 the item about records and M4 the item about loops and calls. `semantics/qualification.json` records which rules are qualified. The boxes stay open because the toolchain as a whole is not qualified, and some parts of the spec are not built yet; the design lists them. The corpus is frozen with 341 cases (`corpus/frozen.json`). The reproducibility report and its repetition are recorded in [doc/m4-report.md](doc/m4-report.md).
 
 - [ ] Pin and qualify the native TypeScript 7.1 API, Silver, Silicon, Z3 and the small adapted Gobra runner/error dispatch.
 - [ ] Implement deterministic Boolean/BigInt lowering, qualified Gobra-derived signed division/remainder, contracts and source mapping.
@@ -129,7 +144,7 @@ An item is checked when it is implemented and qualified. None is yet. M1 impleme
 
 ## Development specification
 
-[doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) defines the supported language, contract format, semantics, trust boundaries, receipt format, milestone tests and release acceptance gates. [doc/viper-ts-design.md](doc/viper-ts-design.md) replaces parts of it, lists them, and describes M0 and M1. [doc/viper-ts-m2-design.md](doc/viper-ts-m2-design.md) adds `number`, and [doc/viper-ts-m3-design.md](doc/viper-ts-m3-design.md) adds records. The [Gobra audit](doc/gobra-audit.md) records, for a pinned Gobra commit, what is reused and what is rejected. [doc/toolchain.md](doc/toolchain.md) gives the toolchain versions and installation commands; this configuration is not qualified yet. Repository ownership and licensing, including notices for adapted code, are to be reviewed before the initial public release.
+[doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) defines the supported language, contract format, semantics, trust boundaries, receipt format, milestone tests and release acceptance gates. [doc/viper-ts-design.md](doc/viper-ts-design.md) replaces parts of it, lists them, and describes M0 and M1. [doc/viper-ts-m2-design.md](doc/viper-ts-m2-design.md) adds `number`, [doc/viper-ts-m3-design.md](doc/viper-ts-m3-design.md) adds records, and [doc/viper-ts-m4-design.md](doc/viper-ts-m4-design.md) adds loops and calls. The [Gobra audit](doc/gobra-audit.md) records, for a pinned Gobra commit, what is reused and what is rejected. [doc/toolchain.md](doc/toolchain.md) gives the toolchain versions and installation commands; this configuration is not qualified yet. Repository ownership and licensing, including notices for adapted code, are to be reviewed before the initial public release.
 
 ## Related projects
 
@@ -144,3 +159,5 @@ An item is checked when it is implemented and qualified. None is yet. M1 impleme
 Viper-TS is a proposed independent frontend, not an official Viper or TypeScript project.
 
 The files `corpus/cases/t262-*/src.ts` and their contracts are adapted from [Test262](https://github.com/tc39/test262), commit `3bdf15a6e251c469fea90cc613486b84272785a7`. They stay under the BSD license of Test262 ([corpus/test262-LICENSE](corpus/test262-LICENSE)), and each `src.ts` keeps the copyright notices of the files that it comes from. [corpus/test262.json](corpus/test262.json) lists those files.
+
+The `real-*` cases have unchanged files of other projects, under the MIT license or the Apache License 2.0; [corpus/real-world.md](corpus/real-world.md) names them and their copyright, and [corpus/licenses/](corpus/licenses) has the license texts.

@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "a.ts",
+      "symbol": "A",
+      "requires": [],
+      "ensures": [
+        "result === 77"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "f.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "result === 23"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

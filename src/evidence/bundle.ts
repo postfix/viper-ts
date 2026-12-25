@@ -8,7 +8,7 @@ import { linked } from "../frontend/links.ts";
 import { sha256 } from "../hash.ts";
 import { loadSchema, parseProjectJson, structureOf } from "../json.ts";
 import { interrupted, isInterrupted, onInterrupt } from "../process.ts";
-import { RECEIPT_VERSION, validateReceipt, type Artifact, type Receipt } from "./receipt.ts";
+import { RECEIPT_VERSION, validateReceipt, type Artifact, type Claim, type Receipt } from "./receipt.ts";
 
 export interface Links {
   schemaVersion: 1;
@@ -53,7 +53,7 @@ export class BundleError extends Error {
 // and "All files of a bundle together".
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
 // receipt.json holds the values of up to 100 targets, so it may be longer than the other files.
-const MAX_RECEIPT_BYTES = 160 * 1024 * 1024;
+const MAX_RECEIPT_BYTES = 185 * 1024 * 1024;
 export const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 // Design limits "Values of the JSON files" (see structureOf). Reading a file takes memory and time for each, and a
 // bundle can come from another person. verify keeps receipt.json within its limit by what it admits.
@@ -298,12 +298,34 @@ async function checkRealPaths(links: Links["links"], files: Map<string, Buffer>)
 
 const checkResult = loadSchema("runner-result");
 
-interface Asked { file?: unknown; symbol?: unknown; requires?: unknown; ensures?: unknown; effects?: unknown }
+interface Asked { file?: unknown; symbol?: unknown; requires?: unknown; ensures?: unknown; effects?: unknown; invariants?: unknown }
+
+// The line of each of the positions of a file, in one pass over its bytes: a source can have 64 MiB of line
+// ends, so no list of them is made.
+function linesOf(source: Buffer, positions: Iterable<number>): Map<number, number> {
+  const sorted = [...new Set(positions)].sort((a, b) => a - b);
+  const lines = new Map<number, number>();
+  let line = 1;
+  for (let at = 0, next = 0; next < sorted.length && at <= source.length; at++) {
+    if (sorted[next] === at) lines.set(sorted[next++]!, line);
+    const byte = source[at];
+    // CR LF is one end, and U+2028 and U+2029 are E2 80 A8 and E2 80 A9.
+    if (byte === 13 || (byte === 10 && source[at - 1] !== 13) ||
+      (byte === 0xe2 && source[at + 1] === 0x80 && (source[at + 2] === 0xa8 || source[at + 2] === 0xa9))) line++;
+  }
+  return lines;
+}
+
+// Whether each loop of a claim starts in the saved source with its keyword, on the line that the claim says.
+function loopsFit(invariants: NonNullable<Claim["invariants"]>, source: Buffer, lines: Map<number, number>): boolean {
+  return invariants.every(({ loop: { startByte, endByte, startLine } }) => endByte <= source.length &&
+    /^(while|for)(?![\w$])/.test(source.toString("latin1", startByte, startByte + 6)) && startLine === lines.get(startByte));
+}
 
 // What the receipt says of a target must not contradict the other files. A receipt that judges targets judges
 // each one that contracts.json asks for, so that no obligation of a request is left out with its target. A
 // claim has the clauses and effects of the request, and PROVED the success that the runner reported.
-async function checkTargets({ scope, targets }: Receipt, files: Map<string, Buffer>): Promise<void> {
+async function checkTargets({ scope, targets, inputs }: Receipt, { files, source }: Bundle): Promise<void> {
   const parse = <T>(bytes: Buffer, validate: (value: unknown) => string | null) =>
     parseProjectJson<T>(bytes, { maxBytes: MAX_FILE_BYTES, validate });
   // A run that ended early can have saved a file that is not JSON. Nothing is compared with it then.
@@ -316,6 +338,10 @@ async function checkTargets({ scope, targets }: Receipt, files: Map<string, Buff
   if (scope === "targets" && !(asked.length === targets.length && targets.every(names))) {
     throw new BundleError("bundle", "the targets are not those of contracts.json");
   }
+  // The saved name of a target's file, and the lines of the loops of each file.
+  const savedPath = ({ target: { relativePath } }: Receipt["targets"][number]) =>
+    inputs.projectPath === "." ? relativePath : `${inputs.projectPath}/${relativePath}`;
+  const lines = new Map<string, Map<number, number>>();
   for (const [i, result] of targets.entries()) {
     const { status, claim, backend } = result;
     if (claim === undefined) continue;
@@ -328,6 +354,24 @@ async function checkTargets({ scope, targets }: Receipt, files: Map<string, Buff
     const effects = claim.effects.map(({ id: _, ...effect }) => effect);
     if (!isDeepStrictEqual(asked[i]!.effects, effects)) {
       throw new BundleError("bundle", `the effects of targets/${i} are not those of contracts.json`);
+    }
+    const invariants = claim.invariants ?? [];
+    const entries = invariants.map(({ loop: { startByte, endByte }, clauses }) => ({ loop: { startByte, endByte }, clauses: texts(clauses) }));
+    if (!isDeepStrictEqual(asked[i]!.invariants ?? [], entries)) {
+      throw new BundleError("bundle", `the invariants of targets/${i} are not those of contracts.json`);
+    }
+    if (invariants.length > 0) {
+      const path = savedPath(result);
+      const bytes = source.get(path);
+      if (bytes && !lines.has(path)) {
+        // The loops of all targets of the file.
+        const starts = targets.filter((other) => other.claim && savedPath(other) === path)
+          .flatMap((other) => other.claim!.invariants?.map(({ loop }) => loop.startByte) ?? []);
+        lines.set(path, linesOf(bytes, starts));
+      }
+      if (!bytes || !loopsFit(invariants, bytes, lines.get(path)!)) {
+        throw new BundleError("bundle", `the loops of targets/${i} are not those of the saved source`);
+      }
     }
     if (status !== "PROVED") continue;
     // The receipt check has shown that a PROVED target has this file.
@@ -382,7 +426,7 @@ export async function readBundle(folder: string): Promise<Bundle> {
       bundle.links ?? { schemaVersion: 1, links: [], unreadFiles: [], unreadFolders: [] });
     if (over !== undefined) throw new BundleError("bundle", over);
     if (bundle.links) await checkRealPaths(bundle.links.links, bundle.source);
-    await checkTargets(receipt, bundle.files);
+    await checkTargets(receipt, bundle);
     return bundle;
   } catch (error) {
     if (error instanceof BundleError) throw error;

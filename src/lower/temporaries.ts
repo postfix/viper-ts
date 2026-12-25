@@ -1,6 +1,8 @@
 // Turns each operation of a function body into one assignment to a typed temporary, in the order in which
 // JavaScript evaluates them: operands first, the left one before the right one (spec R-SEM-04). Variables
-// and literals stay where they stand. Contract clauses stay expressions.
+// and literals stay where they stand. Contract clauses stay expressions. A call is such an operation: its
+// arguments come first, and what stands before it in the source is read before it (M4 design "Order of
+// evaluation"). The condition of a loop is computed by the statements in its `test`.
 import type { Expression, Statement, Type, Variable } from './ir.ts';
 
 /** Whether JavaScript can throw on this operation itself. Dividing numbers never does. */
@@ -8,7 +10,8 @@ export const throws = (e: Expression) =>
   e.kind === 'binary' && (e.operator === '/' || e.operator === '%') && e.type === 'bigint';
 
 // Whether something in `e` must not be computed where JavaScript leaves it unread: an operation that can
-// throw, or a field read, which has a check that could ask for an effect that the code does not use. The
+// throw, a field read, which has a check that could ask for an effect that the code does not use, or a call,
+// which changes objects and has checks of its own. The
 // recursion is as deep as the nesting, at most 200 levels.
 function mustBeSkipped(e: Expression): boolean {
   switch (e.kind) {
@@ -20,6 +23,7 @@ function mustBeSkipped(e: Expression): boolean {
     case 'field': return true;
     // A literal is only the whole value of a variable, never an operand.
     case 'allocate': throw new TypeError('an object literal inside an expression');
+    case 'call': return true;
   }
 }
 
@@ -78,6 +82,9 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
       case 'allocate':
         operation = { ...e, fields: e.fields.map((field) => ({ name: field.name, value: value(field.value, out) })) };
         break;
+      case 'call':
+        operation = { ...e, arguments: e.arguments.map((argument) => value(argument, out)) };
+        break;
     }
     const { variable, read } = temporary(operation);
     out.push(assign(variable, operation));
@@ -101,7 +108,15 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
     for (const s of statements) {
       // The condition of an `if` is read before the statements of its branches, which may take it again.
       taken.boolean = taken.bigint = taken.number = taken.record = 0;
-      if (s.kind === 'if') {
+      if (s.kind === 'loop') {
+        // Its `init` stands before it. The condition is read directly after `test`.
+        const test: Statement[] = [];
+        const condition = value(s.condition, test);
+        out.push({ ...s, test, condition, body: list(s.body), update: list(s.update) });
+      } else if (s.kind === 'evaluate') {
+        // The dropped result goes into a temporary: the operation itself is the statement.
+        value(s.value, out);
+      } else if (s.kind === 'if') {
         const condition = value(s.condition, out);
         out.push({ ...s, condition, thenBody: list(s.thenBody), elseBody: list(s.elseBody) });
       } else {

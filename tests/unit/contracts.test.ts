@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { SyntaxKind } from 'typescript/ast';
 import { checkClauses, ContractError, parseClauses, readContracts, type TargetContract } from '../../src/frontend/contracts.ts';
 import type { Parameter } from '../../src/frontend/subset.ts';
 import type { ValueType } from '../../src/values.ts';
+import { at, project } from './helpers/loops.ts';
+import { check as checkFunctionOf } from './helpers/project.ts';
 
 const target = (more: object = {}) =>
   ({ file: 'src/abs.ts', symbol: 'abs', requires: [], ensures: [], effects: [], invariants: [], ...more });
@@ -42,7 +44,26 @@ test('the file format allows effects and invariants', async () => {
   const effects = [{ root: 'a', field: 'value', mode: 'write' }];
   const invariants = [{ loop: { startByte: 0, endByte: 5 }, clauses: ['true'] }];
   const [contract] = await read([target({ effects, invariants })]);
-  assert.deepEqual([contract!.effects, contract!.invariants], [effects, invariants]);
+  assert.deepEqual(contract!.effects, effects);
+  assert.deepEqual(contract!.invariants.map(({ loop, clauses }) => ({ loop, clauses: clauses.map(({ text }) => text) })), invariants);
+});
+
+test('each invariant and its clauses have an ID, and each clause the span of its string', async () => {
+  const loop = (startByte: number) => ({ startByte, endByte: startByte + 5 });
+  const invariants = [{ loop: loop(0), clauses: ['é <= n', 'true'] }, { loop: loop(7), clauses: [] }, { loop: loop(9), clauses: ['false'] }];
+  const text = JSON.stringify({ schemaVersion: 1, targets: [target({ invariants })] });
+  const [contract] = await readContracts(Buffer.from(text));
+  assert.deepEqual(contract!.invariants.map((one) => [one.id, one.loop, one.clauses.map((clause) => clause.id)]), [
+    ['invariants[0]', loop(0), ['invariants[0].clauses[0]', 'invariants[0].clauses[1]']],
+    ['invariants[1]', loop(7), []],
+    ['invariants[2]', loop(9), ['invariants[2].clauses[0]']],
+  ]);
+  for (const clause of contract!.invariants.flatMap((one) => one.clauses)) {
+    const { file, startByte, endByte, startUtf16, endUtf16 } = clause.span;
+    assert.equal(file, 'contracts.json');
+    assert.equal(JSON.parse(text.slice(startUtf16, endUtf16)), clause.text);
+    assert.equal(JSON.parse(Buffer.from(text).subarray(startByte, endByte).toString()), clause.text);
+  }
 });
 
 // Node quotes the text around a syntax error, also from the middle of a path.
@@ -270,4 +291,68 @@ test('records in clauses: what is refused', LIMIT, async () => {
   const found = await checkRecords([], texts);
   const rejected = new Set(found.rejections.map((r) => r.clause?.id));
   assert.deepEqual(texts.filter((_, i) => !rejected.has(`ensures[${i}]`)), []);
+});
+
+// M4 design "Invariants": the names that a clause of a loop can use.
+const LOOP_SOURCE = `interface Cell { value: bigint; open: boolean }
+export function f(n: bigint, p: Cell, q: Cell): bigint {
+  const i = true; let c = p; q = p; n = n;
+  { const hidden = 1n; }
+  for (let i = 0n; i < n; i = i + 1n) { const inside = 1n; }
+  const later = 1n; return later;
+}
+`;
+const LOOP = 'for (let i = 0n; i < n; i = i + 1n) { const inside = 1n; }';
+const LOOP_EFFECTS = [{ root: 'p', field: 'value', mode: 'read' as const }, { root: 'q', field: 'open', mode: 'read' as const }];
+
+async function loopClauses(t: TestContext, clauses: string[]) {
+  const invariants = [at(LOOP_SOURCE, LOOP, clauses)];
+  const opened = await project(t, LOOP_SOURCE);
+  const contract = { effects: LOOP_EFFECTS, invariants };
+  const found = await checkFunctionOf(opened, { f: contract });
+  assert.deepEqual(found.rejections, []);
+  const full = { file: 'src/main.ts', symbol: 'f', requires: [], ensures: [], ...contract };
+  const signature = { parameters: found.parameters, returnType: found.returnType! };
+  return checkClauses(full, signature, await parseClauses(invariants[0]!.clauses), found.loops);
+}
+
+const INVARIANTS: Record<string, string[]> = {
+  'a parameter, its value at entry and the variable of the for': ['i >= old(n)', 'n === old(n)'],
+  'a local, with a field without an effect': ['c.value === 0n'],
+  'a field with an effect, now and at entry': ['p.value === old(p.value)'],
+  'an assigned parameter needs no effect for its present field': ['q.value > 0n || old(q.open)'],
+};
+for (const [name, clauses] of Object.entries(INVARIANTS)) {
+  test(`accepted invariant: ${name}`, { timeout: 600_000 }, async (t) => {
+    assert.deepEqual((await loopClauses(t, clauses)).rejections, []);
+  });
+}
+
+const BAD_INVARIANTS: Record<string, [clause: string, message: RegExp]> = {
+  result: ['result > 0n', /result is not allowed here/],
+  'a variable of the body': ['inside > 0n', /inside is not allowed/],
+  'a later variable': ['later > 0n', /later is not allowed/],
+  'a variable of a closed block': ['hidden > 0n', /hidden is not allowed/],
+  'the hidden outer name has the type of the inner one': ['i', /must be boolean/],
+  'old of a local': ['old(i) === 0n', /i is not allowed/],
+  'old of a local record': ['old(c.value) === 0n', /c is not allowed/],
+  'old in old': ['old(old(n)) === 0n', /the only call is old/],
+  'another call': ['f(n) === 0n', /the only call is old/],
+  'a parameter field without an effect': ['p.open', /"field": "open", "mode": "read"/],
+  'an entry field without an effect': ['old(q.value) === 0n', /"field": "value", "mode": "read"/],
+  'a field that the type does not declare': ['c.other === 0n', /c has no field other/],
+};
+for (const [name, [text, message]] of Object.entries(BAD_INVARIANTS)) {
+  test(`refused invariant: ${name}`, { timeout: 600_000 }, async (t) => {
+    const { rejections } = await loopClauses(t, [text]);
+    assert.ok(rejections.length > 0);
+    assert.match(rejections[0]!.message, message);
+    assert.equal(rejections[0]!.clause!.text, text);
+  });
+}
+
+test('an invariant entry without a loop is not passed over', async () => {
+  const contract = target({ invariants: [{ id: 'invariants[0]', loop: { startByte: 0, endByte: 1 }, clauses: [] }] }) as TargetContract;
+  const { rejections } = checkClauses(contract, { parameters: [], returnType: 'bigint' }, new Map());
+  assert.deepEqual(rejections, [{ clause: null, message: 'invariants[0]: no loop of the function has these bytes' }]);
 });

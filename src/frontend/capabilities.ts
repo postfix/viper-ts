@@ -6,7 +6,7 @@ import { rules } from '../lower/lower.ts';
 import { loadSchema, parseJson } from '../json.ts';
 import type { Type } from '../lower/ir.ts';
 
-export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'heap.record';
+export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'heap.record' | 'control.loop' | 'call.closed';
 
 const OF_TYPE: Record<Type, CapabilityId> = {
   boolean: 'scalar.bool', bigint: 'scalar.bigint', number: 'scalar.number', record: 'heap.record',

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -7,7 +7,11 @@ import { basename, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { probeReplay, replayInContainer, type ReplayRequest, type Value } from "../../src/evidence/container.ts";
+import type { TestContext } from "node:test";
+import { replayTarget } from "../../src/evidence/replay.ts";
+import type { FunctionIr, Variable } from "../../src/lower/ir.ts";
+import { folder, MODULE, opened } from "../unit/helpers/project.ts";
+import { probeReplay, replayInContainer, writeWorkFolder, type ReplayModules, type ReplayRequest, type Value } from "../../src/evidence/container.ts";
 import { loadSchema } from "../../src/json.ts";
 import type { HostEnvironment } from "../../src/process.ts";
 import { checkContainerEngine, type HostConfig } from "../../src/toolchain.ts";
@@ -100,6 +104,23 @@ async function replay(module: string, name: string, inputs: Value[][] = [[]], mo
   return { ...result, folder };
 }
 
+// What the identity of a run must say of its work folder, read from the folder itself.
+const listed = (folder: string, paths: Record<string, string> = {}) => readdirSync(folder)
+  .filter((name) => name !== "harness.mjs" && name !== "module.mjs").sort()
+  .map((name) => ({
+    name, sha256: createHash("sha256").update(readFileSync(join(folder, name))).digest("hex"),
+    ...(paths[name] !== undefined && { path: paths[name] }),
+  }));
+
+// Stands for a target of the number of an input: -1 never ends, -2 fills the memory, another needs that many ms.
+const WAITS = `export function f(n) {
+  if (n === -2n) { const all = []; for (;;) all.push(new Array(100000).fill(1.5)); }
+  const end = Date.now() + Number(n);
+  while (n < 0n || Date.now() < end);
+  return n;
+}
+`;
+
 // What a probe found, from the message of the error that it threw.
 async function probe(name: string) {
   const { outcomes, failure } = await replay("probe", name);
@@ -110,6 +131,55 @@ async function probe(name: string) {
 }
 
 describe("replay container", { concurrency: 2 }, () => {
+  // With the default limit of 30 seconds, as every replay has it.
+  const waits = async (...inputs: number[]) => {
+    const request = { folder: newFolder(), module: Buffer.from(WAITS), export: "f", inputs: inputs.map((n) => [int(n)]) };
+    const result = await replayInContainer(engine, image, request);
+    assert.deepEqual(await all(request.folder), [], "a container is left");
+    return result;
+  };
+
+  slow("an endless input takes nothing from the others, also one that needs two seconds", async () => {
+    const { outcomes, failure } = await waits(1, -1, 2000, 3);
+    assert.deepEqual(outcomes, [returned(1), null, returned(2000), returned(3)]);
+    assert.equal(failure, "timeout");
+  });
+
+  slow("an input that fills the memory ends its worker and not the others", async () => {
+    const { outcomes, failure } = await waits(1, -2, 3);
+    assert.deepEqual(outcomes, [returned(1), null, returned(3)]);
+    assert.equal(failure, "incomplete");
+  });
+
+  // Each stopped input ends a worker and starts another one, within the limits of memory and processes.
+  slow("many endless inputs leave the one behind them its turn", async () => {
+    const { outcomes } = await waits(...Array<number>(60).fill(-1), 5);
+    assert.deepEqual(outcomes.at(-1), returned(5));
+  });
+
+  slow("a target with two imported files runs with them, and each file is named with its hash", async () => {
+    const modules: ReplayModules = {
+      files: [
+        { name: "m1.mjs", path: "src/b.ts", javascript: 'export { h as g } from "./sub/c";\n' },
+        { name: "m2.mjs", path: "src/sub/c.ts", javascript: "export function h(x) { return x * 2n; }\n" },
+      ],
+      links: [["module.mjs", "./b.js", "m1.mjs"], ["m1.mjs", "./sub/c", "m2.mjs"]],
+    };
+    const folder = newFolder();
+    const module = Buffer.from('import { g } from "./b.js";\nexport function then(x) { return g(x); }\n');
+    const request = { folder, module, modules, export: "then", inputs: [[int(21)]], timeoutMs: LIMIT };
+    const result = await replayInContainer(engine, image, request);
+    assert.deepEqual([result.outcomes, result.failure], [[returned(42)], null]);
+    assert.deepEqual(result.identity.files, listed(folder, { "m1.mjs": "src/b.ts", "m2.mjs": "src/sub/c.ts" }));
+    assert.deepEqual(result.identity.files.map(({ name }) => name),
+      ["harness-worker.mjs", "hooks.mjs", "m1.mjs", "m2.mjs", "modules.json", "package.json"]);
+
+    // A path that is not in the table loads nothing, also one to a file that is there.
+    const refused = { ...request, folder: newFolder(), modules: { ...modules, links: modules.links.slice(0, 1) } };
+    const { outcomes, failure } = await replayInContainer(engine, image, refused);
+    assert.deepEqual([outcomes, failure], [[null], "exit"]);
+  });
+
   slow("each input gives the returned value or the error, in order", async () => {
     const result = await replay("calls", "quotient", [[int(-7), int(2)], [int(1), int(0)], [int(2n ** 80n), int(-1)]]);
     assert.deepEqual(result.outcomes, [
@@ -122,8 +192,10 @@ describe("replay container", { concurrency: 2 }, () => {
       image,
       moduleSha256: createHash("sha256").update(fixture("calls")).digest("hex"),
       harnessSha256: createHash("sha256").update(readFileSync(new URL("../../src/evidence/harness.mjs", import.meta.url))).digest("hex"),
+      files: listed(result.folder),
     });
-    assert.deepEqual(readdirSync(result.folder).sort(), ["harness.mjs", "module.mjs", "package.json"]);
+    assert.deepEqual(readdirSync(result.folder).sort(),
+      ["harness-worker.mjs", "harness.mjs", "hooks.mjs", "module.mjs", "modules.json", "package.json"]);
     assert.equal(statSync(result.folder).mode & 0o777, 0o755);
     for (const name of readdirSync(result.folder)) assert.equal(statSync(join(result.folder, name)).mode & 0o777, 0o644);
   });
@@ -177,9 +249,10 @@ describe("replay container", { concurrency: 2 }, () => {
     const inputs = [[int(1)], [int(9)], [int(2)]];
     const { outcomes, failure } = await replay("calls", "mixed", inputs, { timeoutMs: undefined });
     assert.equal(failure, "timeout");
-    // A slow machine may not even reach the first input within 30 seconds.
+    // The endless input takes nothing from the one behind it. A slow machine may not even reach that one.
     if (outcomes[0] !== null) assert.deepEqual(outcomes[0], returned(1));
-    assert.deepEqual(outcomes.slice(1), [null, null]);
+    assert.equal(outcomes[1], null);
+    if (outcomes[2] !== null) assert.deepEqual(outcomes[2], returned(2));
     assert.ok(performance.now() - started >= 30000);
   });
 
@@ -292,8 +365,10 @@ describe("replay container", { concurrency: 2 }, () => {
   });
 
   slow("the memory limit ends the process and earlier results count", async () => {
-    const { outcomes, failure } = await replay("probe", "memory", [[int(4)], [int(100)], [int(1)]]);
-    assert.deepEqual(outcomes, [returned(4), null, null]);
+    // The memory outside the heap of the worker ends the whole container. The large input is the last one: an
+    // input behind it has its turn only when the memory does not fill within the first round.
+    const { outcomes, failure } = await replay("probe", "memory", [[int(4)], [int(1)], [int(100)]]);
+    assert.deepEqual(outcomes, [returned(4), returned(1), null]);
     assert.equal(failure, "exit");
   });
 
@@ -571,6 +646,128 @@ async function parses(which: (text: string) => boolean, action: () => Promise<vo
   }
 }
 
+// A project whose files the real modulesOf lists: the target is `f` of src/main.ts.
+async function across(t: TestContext, files: Record<string, string>) {
+  const project = await opened(t, folder(t, { ...MODULE, ...files }));
+  const target = await project.target("src/main.ts", "f");
+  return { target, modulesOf: () => project.modulesOf(target) };
+}
+
+// Runs `f` with the files that modulesOf lists for it.
+async function acrossRun(t: TestContext, files: Record<string, string>, inputs: Value[][]) {
+  const { target, modulesOf } = await across(t, files);
+  const modules = await modulesOf();
+  assert.ok(!("reason" in modules), JSON.stringify(modules));
+  const work = newFolder();
+  const module = Buffer.from(target.javascript!);
+  const result = await replayInContainer(engine, image, { folder: work, module, export: "f", inputs, modules, timeoutMs: LIMIT });
+  assert.deepEqual(await all(work), [], "a container is left");
+  assert.equal(result.failure, null);
+  assert.deepEqual(result.identity.files, listed(work, Object.fromEntries(modules.files.map(({ name, path }) => [name, path]))));
+  return { outcomes: result.outcomes, modules };
+}
+
+const unary = (name: string, body: string, result = "bigint") => `export function ${name}(x: bigint): ${result} { ${body} }\n`;
+
+// Each case is a project, its inputs, the value of each and the files that are loaded.
+const ACROSS: [string, Record<string, string>, bigint[], Value[], string[]][] = [
+  ["a chain of re-exports", {
+    "src/main.ts": `import { g } from "./a.js";\n${unary("f", "return g(x);")}`,
+    "src/a.ts": 'export { g } from "./b.js";\n',
+    "src/b.ts": 'export { h as g } from "./c.js";\n',
+    "src/c.ts": unary("h", "return x + 7n;"),
+  }, [1n, 2n], [int(8), int(9)], ["src/a.ts", "src/b.ts", "src/c.ts"]],
+  // main imports a, a imports b, and b imports a and main. Every function exists before any file is evaluated.
+  ["circles, one through the target's file", {
+    "src/main.ts": `import { even } from "./a.js";\n${unary("f", "return even(x);", "boolean")}${unary("zero", "return x === 0n;", "boolean")}`,
+    "src/a.ts": `import { odd } from "./b.js";\n${unary("even", "return x === 0n ? true : odd(x - 1n);", "boolean")}`,
+    "src/b.ts": `import { even } from "./a.js";\nimport { zero } from "./main.js";\n${unary("odd", "return zero(x) ? false : even(x - 1n);", "boolean")}`,
+  }, [4n, 7n], [bool(true), bool(false)], ["src/a.ts", "src/b.ts"]],
+  ["a file imported by two paths", {
+    "src/main.ts": `import { a } from "./a.js";\nimport { b } from "./sub/b.js";\nimport { s } from "./shared.js";\n${unary("f", "return a(x) + b(x) + s(x);")}`,
+    "src/a.ts": `import { s } from "./shared.js";\n${unary("a", "return s(x) * 10n;")}`,
+    "src/sub/b.ts": `import { s } from "../shared.js";\n${unary("b", "return s(x) * 100n;")}`,
+    "src/shared.ts": unary("s", "return x + 1n;"),
+  }, [1n], [int(222)], ["src/a.ts", "src/sub/b.ts", "src/shared.ts"]],
+  ["two files with a function of the same name", {
+    "src/main.ts": `import { g } from "./a.js";\nimport { g as other } from "./b.js";\n${unary("f", "return g(x) * 100n + other(x);")}`,
+    "src/a.ts": unary("g", "return x + 1n;"),
+    "src/b.ts": unary("g", "return x + 10n;"),
+  }, [2n], [int(312)], ["src/a.ts", "src/b.ts"]],
+];
+
+for (const [what, files, inputs, values, loaded] of ACROSS) {
+  test(`replay across files: ${what}`, { timeout: 900_000 }, async (t) => {
+    const { outcomes, modules } = await acrossRun(t, files, inputs.map((value) => [int(value)]));
+    assert.deepEqual(outcomes, values.map((value) => ({ returned: value })));
+    assert.deepEqual(modules.files.map(({ path }) => path), loaded);
+  });
+}
+
+// A file of functions, types, imports and re-exports evaluates nothing when it is loaded, so none of its code can
+// throw then: functions exist as soon as the files are linked. modulesOf refuses a file with any other statement.
+test("replay across files: a file with a statement that runs when it loads is not loaded", { timeout: 900_000 }, async (t) => {
+  const { modulesOf } = await across(t, {
+    "src/main.ts": `import { g } from "./lib.js";\n${unary("f", "return g(x);")}`,
+    "src/lib.ts": `${unary("g", "return x;")}throw new Error("loaded");\n`,
+  });
+  assert.deepEqual(await modulesOf(), { reason: "src/lib.ts has more than functions, types, named imports and named re-exports" });
+});
+
+// An export of a function that is only declared is a link error in Node: the files do not load, nothing runs,
+// and the run has failed. No input gets a value.
+test("replay across files: files that Node cannot link give no result", { timeout: 900_000 }, async (t) => {
+  const { target, modulesOf } = await across(t, {
+    "src/main.ts": `import { g } from "./lib.js";\n${unary("f", "return g(x);")}`,
+    "src/lib.ts": `declare function d(x: bigint): bigint;\nexport { d };\n${unary("g", "return x;")}`,
+  });
+  const modules = await modulesOf();
+  assert.ok(!("reason" in modules), JSON.stringify(modules));
+  const work = newFolder();
+  const module = Buffer.from(target.javascript!);
+  const result = await replayInContainer(engine, image, { folder: work, module, export: "f", inputs: [[int(1)]], modules, timeoutMs: LIMIT });
+  assert.deepEqual(await all(work), [], "a container is left");
+  assert.deepEqual([result.failure, result.outcomes], ["exit", [null]]);
+});
+
+// A function f(x) without a loop or a call, whose file imports another function.
+const X: Variable = { kind: "parameter", index: 0, name: "x", type: "bigint" };
+const at = { file: "src/main.ts", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
+const contract = (operator: "===" | "!==", id: string): FunctionIr => ({
+  name: "f", span: at, parameters: [X], locals: [], returnType: "bigint", callees: [], body: [], fields: [], effects: [],
+  requires: [],
+  ensures: [{
+    id, span: at,
+    expression: {
+      kind: "binary", operator, type: "boolean", span: at, right: { kind: "variable", variable: X, type: "bigint", span: at },
+      left: { kind: "variable", variable: { kind: "result", index: -1, name: "result", type: "bigint" }, type: "bigint", span: at },
+    },
+  }],
+});
+
+test("replay across files: a false contract of a function without a loop or a call is a found violation", { timeout: 900_000 }, async (t) => {
+  const { target, modulesOf } = await across(t, {
+    "src/main.ts": `import { g } from "./lib.js";\n${unary("f", "return x + 1n;")}${unary("h", "return g(x);")}`,
+    "src/lib.ts": unary("g", "return x;"),
+  });
+  const judged = async (fn: FunctionIr) => {
+    const work = newFolder();
+    const got = await replayTarget({
+      fn, target, counterexamples: [], model: [], userInputs: [], folder: work, modules: modulesOf,
+      run: (request) => replayInContainer(engine, image, request),
+    });
+    assert.deepEqual(await all(work), [], "a container is left");
+    return { ...got, files: listed(work, { "m1.mjs": "src/lib.ts" }) };
+  };
+  const violated = await judged(contract("===", "ensures[0]"));
+  assert.ok(violated.replay.status === "violation_found", JSON.stringify(violated.replay));
+  assert.equal(violated.replay.clauseId, "ensures[0]");
+  assert.deepEqual(violated.replay.executionIdentity!.files, violated.files);
+  const held = await judged(contract("!==", "ensures[0]"));
+  assert.equal(held.replay.status, "no_violation_found", held.problem);
+  assert.deepEqual(held.record!.executionIdentity.files, held.files);
+});
+
 test("stand-in: reading stops after 100 refused lines", async () => {
   const flood = line(0) + "\n".repeat(16 * 1024 * 1024 - 1000) + line(1);
   const count = await parses((text) => text === "", async () => {
@@ -596,9 +793,9 @@ test("stand-in: output without any line feed is not parsed", async () => {
   assert.equal(count, 0);
 });
 
-test("stand-in: a line cannot replace a result or come before an earlier one", async () => {
+test("stand-in: lines come in any order, and a line cannot replace a result", async () => {
   const { outcomes, failure } = await printed(line(1) + line(1, int(5)) + line(0), 2);
-  assert.deepEqual(outcomes, [null, returned(1)]);
+  assert.deepEqual(outcomes, [returned(0), returned(1)]);
   assert.equal(failure, "invalid_output");
 });
 
@@ -716,15 +913,13 @@ test("stand-in: the probe gives a slow inspection of the image more than 30 seco
 // The harness alone, without a container.
 test("a thrown value that cannot be described gets fixed texts and the next input runs", async () => {
   const folder = newFolder();
-  writeFileSync(join(folder, "harness.mjs"), readFileSync(new URL("../../src/evidence/harness.mjs", import.meta.url)));
-  writeFileSync(
-    join(folder, "module.mjs"),
+  writeWorkFolder(folder, Buffer.from(
     `export function f(x) {
        if (x === 0n) throw { name: Object.create(null) };
        if (x === 1n) throw { name: "RangeError", get message() { throw new RangeError("Division by zero"); } };
        return x;
      }`,
-  );
+  ));
   const inputs = [[int(0)], [int(1)], [int(2)]];
   const output = execFileSync(process.execPath, [join(folder, "harness.mjs")], {
     input: JSON.stringify({ schemaVersion: 1, export: "f", inputs }),
@@ -742,8 +937,7 @@ test("a thrown value that cannot be described gets fixed texts and the next inpu
 // Runs the harness without a container on a module of its own.
 function harness(module: string, name: string, inputs: unknown[]) {
   const folder = newFolder();
-  writeFileSync(join(folder, "harness.mjs"), readFileSync(new URL("../../src/evidence/harness.mjs", import.meta.url)));
-  writeFileSync(join(folder, "module.mjs"), module);
+  writeWorkFolder(folder, Buffer.from(module));
   const output = execFileSync(process.execPath, [join(folder, "harness.mjs")], {
     input: JSON.stringify({ schemaVersion: 1, export: name, inputs }),
     encoding: "utf8",
@@ -871,8 +1065,15 @@ test("an input without objects gets the line of a scalar target", () => {
   assert.deepEqual(harness("export function f(x) { return x; }", "f", [[int(1)]]), [{ index: 0, returned: int(1) }]);
 });
 
-test("the harness throws on an input of an unknown type", () => {
-  assert.throws(() => harness(NUMBER_MODULE, "same", [[{ type: "string", value: "a" }]]), /Unknown type of an input: string/);
+test("an input of an unknown type gets no line, and the harness says why", () => {
+  const folder = newFolder();
+  writeWorkFolder(folder, Buffer.from(NUMBER_MODULE));
+  const inputs = [[{ type: "string", value: "a" }], [int(1)]];
+  const { stdout, stderr, status } = spawnSync(process.execPath, [join(folder, "harness.mjs")], {
+    input: JSON.stringify({ schemaVersion: 1, export: "same", inputs }), encoding: "utf8", timeout: 60_000,
+  });
+  assert.match(stderr, /Unknown type of an input: string/);
+  assert.deepEqual([status, JSON.parse(stdout)], [0, { index: 1, returned: int(1) }]);
 });
 
 test("the replay schema accepts replay.json and refuses other fields", () => {

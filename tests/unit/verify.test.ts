@@ -140,6 +140,7 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   assert.deepEqual(target!.claim!.features, [
     "conditional", "greater-equal", "less", "literal-bigint", "negate", "return", "scalar.bigint", "scalar.bool",
   ]);
+  // A target without a loop or a call keeps the profile of M3.
   assert.deepEqual([target!.claim!.profile, target!.claim!.effects], ["m3", []]);
   assert.deepEqual(target!.claim!.postconditions, [{ id: "ensures[0]", text: "result >= 0n" }]);
   assert.deepEqual(target!.claim!.inputDomain, [{ name: "x", type: "bigint" }]);
@@ -388,7 +389,7 @@ export function fall(x: bigint): bigint { if (true) { return x; } }
     [{}, "PROVED", "null"],
     [{ symbol: "none" }, "INPUT_ERROR", "TARGET_NOT_FOUND"],
     [{ file: "src/none.ts" }, "INPUT_ERROR", "TARGET_NOT_FOUND"],
-    [{ symbol: "loop" }, "UNSUPPORTED", "UNSUPPORTED_SYNTAX"],
+    [{ symbol: "loop" }, "INPUT_ERROR", "MISSING_INVARIANT"],
     [{ symbol: "text" }, "UNSUPPORTED", "UNSUPPORTED_TYPE"],
     [{ symbol: "fall", ensures: ["nothing"] }, "UNSUPPORTED", "MISSING_RETURN"],
     [{ ensures: ["result >= zz", "result + 1n"] }, "INPUT_ERROR", "INVALID_CONTRACT"],
@@ -409,7 +410,35 @@ export function fall(x: bigint): bigint { if (true) { return x; } }
   const [rejection] = loop!.diagnostics;
   assert.equal(source.slice(rejection!.span!.startUtf16, rejection!.span!.endUtf16), "while (x > 0n) { x = x - 1n; }");
   assert.equal(rejection!.span!.file, "src/abs.ts");
+  assert.match(rejection!.message, /the loop has no invariant/);
   assert.deepEqual(clause!.diagnostics.map(({ span }) => span!.file), ["contracts.json", "contracts.json"]);
+});
+
+// The printed result alone tells where each target was rejected: what receipt.json has, and no key without any.
+test("each printed target has the diagnostics of the receipt, and no list when it has none", LIMIT, async (t) => {
+  const source = `${ABS}export function loop(x: bigint): bigint { while (x > 0n) { x = x - 1n; } return x; }
+export function caller(x: bigint): bigint { return loop(x); }
+export function other(x: bigint): bigint { do { x = x - 1n; } while (x > 0n); return x; }
+`;
+  const symbols = ["abs", "loop", "caller", "other"];
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: symbols.map((symbol) => ({ symbol, ensures: [] })) });
+  const { output, receipt } = await run(s.options);
+  assert.deepEqual(output.targets.map((one) => String(one.reasonCode)), ["null", "MISSING_INVARIANT", "INVALID_CALLEE", "UNSUPPORTED_SYNTAX"]);
+  const [proved, ...rejected] = output.targets;
+  assert.ok(!("diagnostics" in proved!), JSON.stringify(proved));
+  assert.deepEqual(rejected.map((one) => one.diagnostics), receipt!.targets.slice(1).map((one) => one.diagnostics));
+  const [{ message, span }] = rejected[0]!.diagnostics as [Diagnostic];
+  assert.match(message, /the loop has no invariant.*"startByte": \d+, "endByte": \d+/);
+  assert.equal(source.slice(span!.startUtf16, span!.endUtf16), "while (x > 0n) { x = x - 1n; }");
+});
+
+test("a type error is printed with its position, among the diagnostics of the run", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/abs.ts": "export function abs(x: bigint): bigint {\n  return true;\n}\n" } });
+  const { output, receipt } = await run(s.options);
+  assert.equal(output.reasonCode, "TYPE_ERROR");
+  assert.deepEqual(output.diagnostics, receipt!.diagnostics);
+  assert.equal(output.diagnostics[0]!.span!.file, "src/abs.ts");
+  assert.deepEqual(output.targets.map((one) => one.diagnostics), receipt!.targets.map((one) => one.diagnostics.length ? one.diagnostics : undefined));
 });
 
 test("witness values are judged for each target, after its clauses", LIMIT, async (t) => {
@@ -510,7 +539,7 @@ test("replay gets only the analysis time that the run has left", LIMIT, async (t
     replay: async ({ analysisLimitMs, compiler }) => {
       given.push(analysisLimitMs);
       compilers.push(compiler);
-      return { replay: { status: "unavailable" } };
+      return { replay: { status: "unavailable" }, inputs: [], outcomes: [] };
     },
   });
   const [left] = given;
@@ -1309,7 +1338,7 @@ test("a replay record whose indented text is over the file limit is written with
   const s = setup(t);
   const runner = standIn((program) => (program.includes("assert false") ? {} : { outcome: "timeout" }));
   const replay = async () => ({
-    replay: { status: "unavailable" as const },
+    replay: { status: "unavailable" as const }, inputs: [], outcomes: [],
     record: { runs: Array<number>(10_000_000).fill(1) } as never,
   });
   const { receipt, bundle } = await run({ ...s.options, runner, replay });
@@ -1353,6 +1382,7 @@ test("a message with a very long name of the project is cut, and the receipt is 
   const messages = receipt.targets[0]!.diagnostics.map((one) => one.message);
   assert.ok(messages.length > 0 && messages.every((message) => message.length <= 500), `${messages.map((m) => m.length)}`);
   assert.match(messages.join(), /characters left out/);
+  assert.deepEqual(output.targets[0]!.diagnostics, receipt.targets[0]!.diagnostics);
 });
 
 test("the diagnostics of one target have a limit, and the last one says how many are left out", () => {
@@ -1376,7 +1406,7 @@ const recorded = (count: number, violation: boolean, returned = "-1") => async (
   const replay = violation
     ? { status: "violation_found" as const, witness: runs[1]!.input, concreteOutcome: { returned: runs[1]!.returned }, clauseId: "ensures[0]", executionIdentity: IDENTITY }
     : { status: "no_violation_found" as const, executionIdentity: IDENTITY };
-  return { replay, record: { schemaVersion: 2 as const, executionIdentity: IDENTITY, runs } };
+  return { replay, inputs: [], outcomes: [], record: { schemaVersion: 2 as const, executionIdentity: IDENTITY, runs } };
 };
 const timingOut = standIn((program) => (program.includes("assert false") ? {} : { outcome: "timeout" }));
 const replayFile = (bundle: { files: Map<string, Buffer> }, target = 0) =>

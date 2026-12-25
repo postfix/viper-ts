@@ -134,7 +134,7 @@ test("check-env reports the tools with exit code 0, and --json changes nothing",
   const first = await output(["check-env"], s.env, root);
   assert.equal(first.exitCode, 0);
   assert.equal(first.value.ready, true);
-  assert.equal(first.value.profile, "m3");
+  assert.equal(first.value.profile, "m4");
   assert.deepEqual([first.value.replay, first.value.replayReason], ["unavailable", "not_configured"]);
   assert.deepEqual(first.value.tools.map((tool: { name: string; state: string }) => `${tool.name} ${tool.state}`), [
     "typescript ok", "node ok", "java ok", "runner ok", "z3 ok",
@@ -404,14 +404,14 @@ test("the output schema refuses what check-env never prints", () => {
   const names = ["typescript", "node", "java", "runner", "z3"];
   const tools = names.map((name) => ({ name, state: "ok", version: "1", sha256: "0".repeat(64) }));
   const confinement = { mode: "confined", compiler: "unconfined", engine: "podman", version: "1", imageDigest: `sha256:${"0".repeat(64)}` };
-  const report = { ready: true, profile: "m3", confinement, toolTrust: "pinned_hash", capabilities: [], replay: "available", tools };
+  const report = { ready: true, profile: "m4", confinement, toolTrust: "pinned_hash", capabilities: [], replay: "available", tools };
   const but = (index: number, tool: object) => tools.map((original, i) => (i === index ? tool : original));
   const unpinned = { name: "runner", state: "missing" };
   assert.equal(validate(report), null);
   assert.equal(validate({ ...report, ready: false, tools: but(3, unpinned) }), null);
   const bad = [
     { ...report, extra: 1 },
-    { ...report, profile: "m2" },
+    { ...report, profile: "m3" },
     { ...report, tools: tools.slice(1) },
     { ...report, tools: [...tools, tools[4]] },
     { ...report, tools: Array(5).fill(tools[4]) },
@@ -502,6 +502,31 @@ test("verify gives an exit code of 3 and its own result shape when something une
   const { exitCode, value } = await output(VERIFY, s.env, root, s.dir);
   assert.deepEqual([exitCode, value.status, value.reasonCode, value.receipt, value.targets], [3, "TOOL_ERROR", "INTERNAL_ERROR", null, []]);
   assert.deepEqual(readdirSync(s.at("tmp")), []);
+});
+
+test("standard output and the exit code tell the seven statuses apart", LIMIT, async (t) => {
+  const reasons = {
+    PROVED: null, VIOLATION: "POSTCONDITION_VIOLATED", NOT_PROVED: "OBLIGATION_REJECTED", INCONCLUSIVE: "TIMEOUT",
+    UNSUPPORTED: "UNSUPPORTED_SYNTAX", INPUT_ERROR: "TYPE_ERROR", TOOL_ERROR: "RUNNER_FAILED",
+  } as const;
+  const codes: Record<string, number> = {};
+  await Promise.all(Object.entries(reasons).map(async ([status, reasonCode]) => {
+    const s = setup(t);
+    const result = {
+      status, reasonCode, diagnostics: [], receipt: "/out/receipt.json",
+      targets: [{ file: "src/abs.ts", symbol: "abs", status, reasonCode }],
+    };
+    const root = program(s, {
+      "src/verify.ts": `import { exitCode } from "./evidence/receipt.ts";
+export async function verify() { return { output: ${JSON.stringify(result)}, exitCode: exitCode("${status}") }; }\n`,
+    });
+    const { exitCode, value } = await output(VERIFY, s.env, root, s.dir);
+    assert.deepEqual(value, result);
+    codes[status] = exitCode!;
+  }));
+  assert.deepEqual(codes, {
+    PROVED: 0, VIOLATION: 1, NOT_PROVED: 1, INCONCLUSIVE: 2, UNSUPPORTED: 2, INPUT_ERROR: 2, TOOL_ERROR: 3,
+  });
 });
 
 // Characters that could control a terminal: C1 controls and DEL, and those that change the direction of text.

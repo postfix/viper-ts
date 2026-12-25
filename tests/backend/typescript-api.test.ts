@@ -6,13 +6,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { API, DiagnosticCategory, TypeFlags, type APIOptions, type Program } from "typescript/async";
+import { API, DiagnosticCategory, SymbolFlags, TypeFlags, type APIOptions, type Program } from "typescript/async";
 import {
-  NodeFlags, SyntaxKind, type BinaryExpression, type ExportDeclaration, type ExpressionStatement, type FunctionDeclaration,
+  NodeFlags, SyntaxKind, type BinaryExpression, type CallExpression, type ExportDeclaration, type ExpressionStatement, type FunctionDeclaration,
   type Identifier, type NamedExports, type Node, type ParenthesizedExpression, type PrefixUnaryExpression,
   type SourceFile, type StringLiteral, type VariableStatement,
 } from "typescript/ast";
@@ -698,4 +698,36 @@ test("SIGTERM is handled during an analysis, and closing the client ends the com
   // while the client closes, after the handler.
   assert.ok(output.startsWith(`compiler ${compiler()}\nsent\nsignal\n`), output);
   await gone(compiler(), t.signal);
+});
+
+test("the symbol of a called name leads to the function of an import, a re-export and its own file", LIMIT, async (t) => {
+  const fn = "(): void { }\n";
+  const dir = folder(t, {
+    "tsconfig.json": '{"compilerOptions":{"strict":true,"module":"nodenext","types":[]},"files":["main.ts","other.ts"]}',
+    "package.json": '{"type":"module"}',
+    "main.ts": 'import { count } from "./count.js";\nimport { step } from "./barrel.js";\n' +
+      `export function own${fn}export function f(): void { count(); step(); own(); }\n`,
+    "count.ts": `export function count${fn}`,
+    "barrel.ts": 'export { count as step } from "./count.js";\n',
+    // The same names in another file.
+    "other.ts": `export function count${fn}export function step${fn}export function own${fn}`,
+  });
+  const config = join(dir, "tsconfig.json");
+  const { program, checker } = await open(client(t, { cwd: dir }), config);
+  const file = (await program.getSourceFile(join(dir, "main.ts")))!;
+  const names: Identifier[] = [];
+  const visit = (node: Node): void => {
+    if (node.kind === SyntaxKind.CallExpression) names.push((node as CallExpression).expression as Identifier);
+    node.forEachChild(visit);
+  };
+  visit(file);
+  const found: [boolean, string, string, number][] = [];
+  for (const name of names) {
+    const symbol = (await checker.getSymbolAtLocation(name))!;
+    const alias = (symbol.flags & SymbolFlags.Alias) !== 0;
+    const target = alias ? await checker.getAliasedSymbol(symbol) : symbol;
+    const declaration = (await target.declarations![0]!.resolve())! as FunctionDeclaration;
+    found.push([alias, basename(declaration.getSourceFile().fileName), declaration.name!.text, target.declarations!.length]);
+  }
+  assert.deepEqual(found, [[true, "count.ts", "count", 1], [true, "count.ts", "count", 1], [false, "main.ts", "own", 1]]);
 });

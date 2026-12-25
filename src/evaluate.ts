@@ -130,18 +130,38 @@ function numberBinary(operator: string, x: number, y: number): number | boolean 
   throw new Error(`No operator ${operator} on numbers`);
 }
 
-// `inputs` are the arguments in parameter order, `result` the returned value for an ensures clause.
-// The recursion is as deep as the nesting, which the syntax check limits to 200 levels.
-export function evaluate(
-  expression: Expression, inputs: readonly Operand[], result?: Concrete, work: Work = unlimited(),
-): Operand | undefined {
-  const value = (part: Expression) => evaluate(part, inputs, result, work);
+// What the variables of an expression are, and what a body can do that a clause cannot.
+export interface Environment {
+  /** undefined: a bigint over the size limit. */
+  variable(variable: Variable): Operand | undefined;
+  /** A call of the function with this index in `fn.callees`. */
+  call?(callee: number, args: Operand[]): Concrete;
+  allocate?(fields: ReadonlyMap<string, Concrete>): RecordObject;
+  /** Told why an expression has no value. Left out, the expression is undefined. */
+  noValue?(why: "division-by-zero" | "too-large"): never;
+}
+
+// A clause reads only parameters and the result: `inputs` are the arguments in parameter order, `result` the
+// returned value for an ensures clause.
+export const clauseEnvironment = (inputs: readonly Operand[], result?: Concrete): Environment =>
+  ({ variable: (variable) => lookup(variable, inputs, result) });
+
+// The recursion is as deep as the nesting, which the syntax check limits to 200 levels. Calls, arguments and
+// the values of a literal are computed from left to right, each once, as JavaScript does it.
+export function evaluate(expression: Expression, environment: Environment, work: Work = unlimited()): Operand | undefined {
+  const value = (part: Expression) => evaluate(part, environment, work);
+  // A value that is missing from here on. A part without a value only passes on what it was told.
+  const none = (why: "division-by-zero" | "too-large") => {
+    environment.noValue?.(why);
+    return undefined;
+  };
+  const sized = (found: Operand | undefined) => (found === undefined ? none("too-large") : found);
   work.charge(1);
   switch (expression.kind) {
     case "literal":
-      return typeof expression.value === "bigint" ? bounded(expression.value) : expression.value;
+      return sized(typeof expression.value === "bigint" ? bounded(expression.value) : expression.value);
     case "variable":
-      return lookup(expression.variable, inputs, result);
+      return sized(environment.variable(expression.variable));
     case "unary": {
       const operand = value(expression.operand);
       if (operand === undefined) return undefined;
@@ -163,19 +183,42 @@ export function evaluate(
       const right = value(expression.right);
       if (right === undefined) return undefined;
       if (typeof left === "bigint") work.charge(operationWork(operator, left, right as bigint));
-      return binary(operator, left, right);
+      const found = binary(operator, left, right);
+      if (found !== undefined) return found;
+      return none((operator === "/" || operator === "%") && right === 0n ? "division-by-zero" : "too-large");
     }
     case "field": {
-      const object = lookup(expression.object, inputs, result) as RecordObject;
+      const object = environment.variable(expression.object) as RecordObject;
       const read = object[expression.state].get(expression.field);
       // A clause may read only fields that the contract's effects name (D7), and every input and final heap has
       // those, so another one is a defect.
       if (typeof read !== expression.type) throw new Error(`No ${expression.type} field ${expression.field} in a clause`);
-      return typeof read === "bigint" ? bounded(read) : read;
+      return sized(typeof read === "bigint" ? bounded(read) : read);
     }
-    // A clause cannot create an object.
-    case "allocate":
-      throw new TypeError("A clause creates an object");
+    case "allocate": {
+      // A clause cannot create an object.
+      if (!environment.allocate) throw new TypeError("A clause creates an object");
+      const fields = new Map<string, Concrete>();
+      for (const field of expression.fields) {
+        const found = value(field.value);
+        if (found === undefined) return undefined;
+        // A field holds a scalar.
+        fields.set(field.name, found as Concrete);
+      }
+      work.charge(fields.size);
+      return environment.allocate(fields);
+    }
+    case "call": {
+      // Nor call a function.
+      if (!environment.call) throw new TypeError("A clause calls a function");
+      const args: Operand[] = [];
+      for (const argument of expression.arguments) {
+        const found = value(argument);
+        if (found === undefined) return undefined;
+        args.push(found);
+      }
+      return environment.call(expression.callee, args);
+    }
   }
 }
 
@@ -231,7 +274,7 @@ export function argumentsOf({ arguments: values, objects }: Input, heap?: readon
 // The value of one clause on the values of argumentsOf().
 export function clauseValue({ expression }: Clause, values: readonly Operand[], work: Work, result?: Concrete): Operand | undefined {
   work.charge(CLAUSE_WORK);
-  return evaluate(expression, values, result, work);
+  return evaluate(expression, clauseEnvironment(values, result), work);
 }
 
 // Whether the input satisfies every requires clause. A clause without a value does not hold.

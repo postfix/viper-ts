@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 2,
+  "obligations": [
+    {
+      "id": "postcondition:0",
+      "kind": "postcondition",
+      "clauseId": "ensures[0]",
+      "sourceSpan": {
+        "file": "contracts.json",
+        "startUtf16": 115,
+        "startByte": 115,
+        "endUtf16": 140,
+        "endByte": 140
+      },
+      "silverSpan": {
+        "startLine": 7,
+        "startColumn": 12,
+        "endLine": 7,
+        "endColumn": 42
+      },
+      "origin": "contract",
+      "sourceSha256": "170e9350aa3b441fa28d12ab79dde49d9cd95ec47f8e67a4c5ac34896abde6b1",
+      "state": "REJECTED",
+      "diagnostic": "Silicon: postcondition.violated (assertion.false)",
+      "absent": {
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    },
+    {
+      "id": "permission_return:0",
+      "kind": "permission_return",
+      "clauseId": "effects[0]",
+      "sourceSpan": {
+        "file": "contracts.json",
+        "startUtf16": 179,
+        "startByte": 179,
+        "endUtf16": 186,
+        "endByte": 186
+      },
+      "silverSpan": {
+        "startLine": 6,
+        "startColumn": 11,
+        "endLine": 6,
+        "endColumn": 29
+      },
+      "origin": "contract",
+      "sourceSha256": "170e9350aa3b441fa28d12ab79dde49d9cd95ec47f8e67a4c5ac34896abde6b1",
+      "state": "UNKNOWN",
+      "diagnostic": "Silicon gave no verdict on it: the proof failed at another place",
+      "absent": {
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    },
+    {
+      "id": "read_effect:0",
+      "kind": "read_effect",
+      "sourceSpan": {
+        "file": "src.ts",
+        "startByte": 92,
+        "endByte": 99,
+        "startUtf16": 92,
+        "endUtf16": 99
+      },
+      "silverSpan": {
+        "startLine": 13,
+        "startColumn": 11,
+        "endLine": 13,
+        "endColumn": 41
+      },
+      "origin": "source",
+      "sourceSha256": "76863de4e0444a00b4420e64e04d675c492e13e852c3f2eed159f6717b55cff0",
+      "state": "UNKNOWN",
+      "diagnostic": "Silicon gave no verdict on it: the proof failed at another place",
+      "absent": {
+        "clauseId": "not from a contract clause",
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    },
+    {
+      "id": "read_effect:1",
+      "kind": "read_effect",
+      "sourceSpan": {
+        "file": "src.ts",
+        "startByte": 115,
+        "endByte": 122,
+        "startUtf16": 115,
+        "endUtf16": 122
+      },
+      "silverSpan": {
+        "startLine": 18,
+        "startColumn": 11,
+        "endLine": 18,
+        "endColumn": 41
+      },
+      "origin": "source",
+      "sourceSha256": "76863de4e0444a00b4420e64e04d675c492e13e852c3f2eed159f6717b55cff0",
+      "state": "UNKNOWN",
+      "diagnostic": "Silicon gave no verdict on it: the proof failed at another place",
+      "absent": {
+        "clauseId": "not from a contract clause",
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    },
+    {
+      "id": "write_effect:0",
+      "kind": "write_effect",
+      "sourceSpan": {
+        "file": "src.ts",
+        "startByte": 82,
+        "endByte": 89,
+        "startUtf16": 82,
+        "endUtf16": 89
+      },
+      "silverSpan": {
+        "startLine": 16,
+        "startColumn": 11,
+        "endLine": 16,
+        "endColumn": 41
+      },
+      "origin": "source",
+      "sourceSha256": "76863de4e0444a00b4420e64e04d675c492e13e852c3f2eed159f6717b55cff0",
+      "state": "UNKNOWN",
+      "diagnostic": "Silicon gave no verdict on it: the proof failed at another place",
+      "absent": {
+        "clauseId": "not from a contract clause",
+        "nodeId": "the Viper program carries no node IDs yet"
+      }
+    }
+  ]
+}

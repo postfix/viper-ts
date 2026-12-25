@@ -23,6 +23,12 @@ const LISTED: Record<string, Record<string, string[]>> = {
   "process.ts": { "node:child_process": ["spawn"] },
   // Finds the installed packages; it loads none of them.
   "toolchain.ts": { "node:module": ["findPackageJSON"] },
+  // The three below do not run on the host: they are the programs of the replay container. The harness runs
+  // the inputs in a worker thread, so that it can end one that takes too long, and the hooks give Node the
+  // host's table of which file an import of the project means.
+  "evidence/harness.mjs": { "node:worker_threads": ["Worker"] },
+  "evidence/harness-worker.mjs": { "node:worker_threads": ["parentPort", "workerData"] },
+  "evidence/hooks.mjs": { "node:module": ["registerHooks"] },
 };
 // Names through which text becomes code, a module is loaded by a computed name, or something is downloaded.
 const NAMES = new Set(["eval", "Function", "require", "createRequire", "getBuiltinModule", "fetch", "WebSocket"]);

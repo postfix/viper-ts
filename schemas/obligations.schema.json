@@ -81,8 +81,14 @@
       "required": ["id", "kind", "sourceSpan", "silverSpan", "state", "origin", "sourceSha256"],
       "properties": {
         "id": { "type": "string" },
-        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division"] },
+        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer"] },
         "clauseId": { "type": "string" },
+        "callee": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["index"],
+          "properties": { "index": { "type": "integer", "minimum": 0 }, "id": { "type": "string", "minLength": 1 } }
+        },
         "sourceSpan": { "$ref": "#/definitions/sourcePosition" },
         "silverSpan": { "$ref": "#/definitions/viperPosition" },
         "state": { "enum": ["PROVED", "REJECTED", "UNKNOWN", "NOT_RUN", "UNSUPPORTED"] },
@@ -94,9 +100,21 @@
       },
       "allOf": [
         {
-          "if": { "type": "object", "properties": { "kind": { "enum": ["source_division", "read_effect", "write_effect"] } } },
+          "if": { "type": "object", "properties": { "kind": { "enum": ["source_division", "read_effect", "write_effect", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer"] } } },
           "then": { "type": "object", "properties": { "origin": { "const": "source" } }, "not": { "type": "object", "required": ["clauseId"] } },
           "else": { "type": "object", "required": ["clauseId"], "properties": { "origin": { "const": "contract" } } }
+        },
+        {
+          "if": { "type": "object", "properties": { "kind": { "enum": ["call_effect", "call_requires"] } } },
+          "then": { "type": "object", "required": ["callee"], "properties": { "callee": { "type": "object", "required": ["id"] } } }
+        },
+        {
+          "if": { "type": "object", "properties": { "kind": { "const": "call_transfer" } } },
+          "then": { "type": "object", "required": ["callee"], "properties": { "callee": { "type": "object", "not": { "type": "object", "required": ["id"] } } } }
+        },
+        {
+          "if": { "type": "object", "properties": { "kind": { "not": { "enum": ["call_effect", "call_requires", "call_transfer"] } } } },
+          "then": { "type": "object", "not": { "type": "object", "required": ["callee"] } }
         },
         {
           "if": { "type": "object", "properties": { "state": { "enum": ["PROVED", "NOT_RUN"] } } },

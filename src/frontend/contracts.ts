@@ -12,7 +12,9 @@ import { PADDING } from './precheck.ts';
 import { watched } from './project.ts';
 import type { SourcePosition } from './snapshot.ts';
 import type { RecordType } from './records.ts';
-import { checkExpression, listed, objectName, only, type ExpressionContext, type ExpressionType, type Parameter } from './subset.ts';
+import {
+  checkExpression, listed, objectName, only, type ExpressionContext, type ExpressionType, type LoopCheck, type Parameter,
+} from './subset.ts';
 
 export type ContractReasonCode = 'INVALID_CONTRACT' | 'INPUT_TOO_LARGE';
 
@@ -27,6 +29,8 @@ export class ContractError extends Error {
 
 /** `span` covers the clause's JSON string in contracts.json, with its quotes. */
 export interface Clause { id: string; text: string; span: SourcePosition }
+/** The clauses of one loop, which `loop` names by its bytes in the file of the target. */
+export interface InvariantEntry { id: string; loop: { startByte: number; endByte: number }; clauses: Clause[] }
 export interface TargetContract {
   file: string;
   symbol: string;
@@ -35,14 +39,15 @@ export interface TargetContract {
   effects: { root: string; field: string; mode: 'read' | 'write' }[];
   /** Where the two strings of each effect stand in contracts.json. readContracts always sets it. */
   effectSpans?: { root: SourcePosition; field: SourcePosition }[];
-  invariants: { loop: { startByte: number; endByte: number }; clauses: string[] }[];
+  invariants: InvariantEntry[];
 }
 
 const MAX_BYTES = 1 << 20;
 const MAX_TARGETS = 100;
 const validate = loadSchema('contracts');
 
-type FileTarget = Omit<TargetContract, 'requires' | 'ensures'> & { requires: string[]; ensures: string[] };
+type FileTarget = Omit<TargetContract, 'requires' | 'ensures' | 'invariants'> &
+  { requires: string[]; ensures: string[]; invariants: { loop: InvariantEntry['loop']; clauses: string[] }[] };
 
 export async function readContracts(bytes: Uint8Array): Promise<TargetContract[]> {
   let targets: FileTarget[];
@@ -59,11 +64,15 @@ export async function readContracts(bytes: Uint8Array): Promise<TargetContract[]
     const key = JSON.stringify([target.file, target.symbol]);
     if (seen.has(key)) throw new ContractError('INVALID_CONTRACT', `contracts.json: target ${key} is listed twice`);
     seen.add(key);
-    const clauses = (list: 'requires' | 'ensures'): Clause[] =>
-      target[list].map((text, n) => ({ id: `${list}[${n}]`, text, span: spans.get(`targets.${i}.${list}.${n}`)! }));
+    // `path` is where the list stands among the values of the target.
+    const clausesAt = (texts: string[], id: string, path: string): Clause[] =>
+      texts.map((text, n) => ({ id: `${id}[${n}]`, text, span: spans.get(`targets.${i}.${path}.${n}`)! }));
+    const clauses = (list: 'requires' | 'ensures') => clausesAt(target[list], list, list);
+    const invariants = target.invariants.map(({ loop, clauses: texts }, n): InvariantEntry =>
+      ({ id: `invariants[${n}]`, loop, clauses: clausesAt(texts, `invariants[${n}].clauses`, `invariants.${n}.clauses`) }));
     const effectSpans = target.effects.map((_, n) =>
       ({ root: spans.get(`targets.${i}.effects.${n}.root`)!, field: spans.get(`targets.${i}.effects.${n}.field`)! }));
-    return { ...target, requires: clauses('requires'), ensures: clauses('ensures'), effectSpans };
+    return { ...target, requires: clauses('requires'), ensures: clauses('ensures'), invariants, effectSpans };
   });
 }
 
@@ -173,11 +182,23 @@ const recordOf = (fields: readonly { name: string; type: ValueType }[]): RecordT
   members: new Map(fields.map(({ name, type }) => [name, { kind: 'value', type, readonly: false }])),
 });
 
+// Where a clause stands, and what its names mean there.
+interface Names {
+  /** A name, outside or inside `old`; undefined when it is not allowed. */
+  type(name: string, insideOld: boolean): ExpressionType | undefined;
+  /** Why `result` is refused here, when it is. */
+  result: boolean;
+  old: boolean;
+  /** Why `root.field` is refused, or nothing. */
+  field(root: string, field: string, insideOld: boolean): string | undefined;
+}
+
 /** The content rules. Every rejection is INVALID_CONTRACT for the target. checkEffects comes first. */
 export function checkClauses(
   contract: TargetContract,
   { parameters, returnType }: { parameters: Parameter[]; returnType: ValueType },
   parsed: Map<Clause, ParsedClause>,
+  loops: readonly LoopCheck[] = [],
 ): { rejections: ClauseRejection[]; rules: string[]; places: ReadonlyMap<string, SourcePosition> } {
   const rejections: ClauseRejection[] = [];
   const used = new Set<string>();
@@ -189,19 +210,51 @@ export function checkClauses(
   // With such a parameter the two words are ambiguous, so no clause is read.
   const reserved = ['result', 'old'].find((name) => types.has(name));
   if (reserved) return { rejections: [{ clause: null, message: `a parameter cannot be named ${reserved}` }], rules: [], places };
+  const check = (clause: Clause, names: Names) => {
+    const reject = (message: string) => { rejections.push({ clause, message: `${clause.id}: ${message}` }); };
+    const found = parsed.get(clause)!;
+    if ('problem' in found) reject(found.problem);
+    else checkClause(found.expression, names, reject);
+    for (const rule of used) if (!places.has(rule)) places.set(rule, clause.span);
+  };
+  const needsEffect = (root: string, field: string) => (covers(contract.effects, root, field) ? undefined
+    : `${root}.${field} needs { "root": "${root}", "field": "${field}", "mode": "read" } in effects`);
   for (const list of ['requires', 'ensures'] as const) {
-    for (const clause of contract[list]) {
-      const reject = (message: string) => { rejections.push({ clause, message: `${clause.id}: ${message}` }); };
-      const found = parsed.get(clause)!;
-      if ('problem' in found) reject(found.problem);
-      else checkClause(found.expression, list === 'ensures', reject);
-      for (const rule of used) if (!places.has(rule)) places.set(rule, clause.span);
+    const ensures = list === 'ensures';
+    const names: Names = { type: (name) => types.get(name), result: ensures, old: ensures, field: needsEffect };
+    for (const clause of contract[list]) check(clause, names);
+  }
+  // The same key as in checkFunction, which has matched every entry with a loop.
+  const byBytes = new Map(loops.map((loop) => [`${loop.span.startByte}-${loop.span.endByte}`, loop]));
+  for (const { id, loop, clauses } of contract.invariants) {
+    const found = byBytes.get(`${loop.startByte}-${loop.endByte}`);
+    if (!found) {
+      // No clause passes unread.
+      rejections.push({ clause: null, message: `${id}: no loop of the function has these bytes` });
+      continue;
     }
+    const scope = new Map(found.scope.filter((name) => !name.hidden).map((name) => [name.name, name]));
+    const names: Names = {
+      // In `old`, only a parameter, with its value and fields at entry. Otherwise the present value.
+      type: (name, insideOld) => {
+        const local = scope.get(name);
+        return insideOld && !local?.parameter ? undefined : local?.type;
+      },
+      result: false,
+      old: true,
+      // A parameter that keeps its value needs an effect, as everywhere, and so does a field at entry. What
+      // a local or an assigned parameter holds is known only in the proof, which checks the read.
+      field: (root, field, insideOld) => {
+        const { parameter, assigned } = scope.get(root)!;
+        return insideOld || (parameter && !assigned) ? needsEffect(root, field) : undefined;
+      },
+    };
+    for (const clause of clauses) check(clause, names);
   }
   const last = (more: number): ClauseRejection => ({ clause: null, message: `${more} more rejections are not listed` });
   return { rejections: listed(rejections, last), rules: [...used].sort(), places };
 
-  function checkClause(expression: Expression, ensures: boolean, reject: (message: string) => void): void {
+  function checkClause(expression: Expression, names: Names, reject: (message: string) => void): void {
     const context = (insideOld: boolean): ExpressionContext => ({
       used,
       // A clause is not compiled, so no name of the compiler's can change it.
@@ -211,8 +264,12 @@ export function checkClauses(
       rejectType: (_, message) => reject(message),
       identifier(node: Identifier) {
         const { text } = node;
-        if (text === 'result' && ensures && !insideOld) return returnType;
-        const type = types.get(text);
+        if (text === 'result') {
+          if (names.result && !insideOld) return returnType;
+          reject('result is not allowed here');
+          return undefined;
+        }
+        const type = names.type(text, insideOld);
         if (!type) reject(`${text} is not allowed here`);
         return type;
       },
@@ -225,11 +282,12 @@ export function checkClauses(
           reject(`${root} is not a record`);
           return undefined;
         }
-        if (!covers(contract.effects, root, field)) {
-          reject(`${root}.${field} needs { "root": "${root}", "field": "${field}", "mode": "read" } in effects`);
+        const problem = names.field(root, field, insideOld);
+        if (problem) {
+          reject(problem);
           return undefined;
         }
-        // checkEffects has refused an effect on a field that the type does not have as a value.
+        // The field of a parameter with an effect is one of its type: checkEffects has refused any other.
         const member = record.members.get(field);
         if (member?.kind !== 'value') {
           reject(`${root} has no field ${field}`);
@@ -241,9 +299,9 @@ export function checkClauses(
       call(node: CallExpression, depth: number) {
         const { expression: callee, arguments: args } = node;
         const [argument] = args;
-        if (!ensures || insideOld || callee.kind !== SyntaxKind.Identifier || (callee as Identifier).text !== 'old' ||
+        if (!names.old || insideOld || callee.kind !== SyntaxKind.Identifier || (callee as Identifier).text !== 'old' ||
           args.length !== 1) {
-          reject('the only call is old(expression), in ensures and not inside old');
+          reject('the only call is old(expression), in ensures or an invariant and not inside old');
           return undefined;
         }
         // Refuses `?.` and type arguments.

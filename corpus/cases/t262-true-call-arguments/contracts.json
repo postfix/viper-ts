@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "change",
+      "requires": [
+        "arg1 === arg1"
+      ],
+      "ensures": [
+        "result === arg1 + 1"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "addFirst2Second",
+      "requires": [
+        "first >= 0 && first <= 1000",
+        "second >= 0 && second <= 1000"
+      ],
+      "ensures": [
+        "result === first + second"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}
