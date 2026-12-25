@@ -121,23 +121,45 @@ const CHANGES: Record<string, string> = {
   'a write of a global': 'declare global { var total: number } globalThis.total = 1; export {};',
   'a method of Object on the global object': 'export const has = globalThis.hasOwnProperty("x");',
   'this in a script': 'const g = this;',
+  // Programs of the review of 079b391: each type-checks and changes what Math.abs does in Node.
+  'a global that the project declares as the global object':
+    'export {}; declare global { var global: typeof globalThis } global.Math.abs = () => -1;',
+  'a decorator of a declared field':
+    'function d(m: Math) { return (_: object, __: string) => { m.abs = () => -1; }; } export class C { @d(Math) declare x: number; }',
+  'the default view of the document': 'document.defaultView!.Math.abs = () => -1;',
+  'a pattern from the default view': 'let m: unknown; ({ Math: m } = document.defaultView!); export { m };',
+  'the global object bound from the default view': 'const { globalThis: g } = document.defaultView!; export { g };',
+  'the window of a class': 'export class C { window = window; f(): void { this.window.Math.abs = () => -1; } }',
+  // And more of the same kinds.
+  'Math through the global object': 'export const a = globalThis.Math.floor(1);',
+  'a value of an enum': 'export enum E { a = (Math.abs = () => -1, 1) }',
+  'a statement of a namespace': 'export namespace N { Math.abs = () => -1; }',
+  'a computed key': 'export class C { [(Math.abs = () => -1, "k") as "k"](): void {} }',
+  'a declared Math of the module, which the JavaScript does not have':
+    'export {}; declare const Math: { abs: (x: number) => number }; Math.abs = () => -1;',
+  'a window that a function returns': 'declare function view(): Window; export const v = view();',
+  'a window in a list': 'declare const e: UIEvent; export const all = [e.view];',
+  'a computed key of a pattern': 'declare const e: UIEvent; declare const k: "Ma"; const { view: { [`${k}th` as "Math"]: m } } = e as UIEvent & { view: typeof globalThis }; export { m };',
+  'a call of a member of Math that changes it': 'Math.valueOf();',
+  'a name of the global object read from a value of unknown type': 'export function f(self: any) { return self.top; }',
 };
 
 const UNCHANGED: Record<string, string> = {
   'calls and constants': 'export const a = Math.abs(-1) + Math.PI + (Math.random)();',
   'a function of Math as a value': 'export const f = Math.abs; export const list = [Math.PI];',
-  'Math through the global object': 'export const a = globalThis.Math.floor(1) + globalThis.globalThis.Math.PI;',
+  'a read of a property of the window': 'export const a = window.innerWidth + globalThis.document.title.length;',
+  'own declarations of the names': 'const self = { Math: 1 }; export function f(top: number) { const parent = { window: top }; return self.Math + parent.window; }',
   'another global through the global object': 'export const a = globalThis.JSON.stringify(1);',
   'types': 'export let m: typeof Math; export let g: typeof globalThis; export interface I { Math: Math }',
   'a property of a known type': 'const o = { Math: 1 }; export const a = o.Math;',
-  'other names': 'export function f(parent: { window: number }, self: any) { return parent.window + self.top; }',
+  'other names': 'export function f(parent: { window: number }, self: { top: number }) { return parent.window + self.top; }',
   'a declaration': 'declare const unused: { m: typeof Math }; export {};',
 };
 
-const LIB = { 'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, target: 'es2022', module: 'nodenext', outDir: 'out', rootDir: 'src', types: [], lib: ['es2022'] }, include: ['src'] }) };
+const SEARCHED = { 'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, target: 'es2022', module: 'nodenext', outDir: 'out', rootDir: 'src', types: [], lib: ['es2022', 'dom'], experimentalDecorators: true }, include: ['src'] }) };
 
 async function changeOf(t: Parameters<typeof project>[0], other: string) {
-  const opened = await project(t, 'export function f(x: number): number { return Math.abs(x); }', { ...LIB, 'src/other.ts': other });
+  const opened = await project(t, 'export function f(x: number): number { return Math.abs(x); }', { ...SEARCHED, 'src/other.ts': other });
   const target = await opened.target('src/main.ts', 'f');
   return opened.analyze(() => target.mathChange());
 }

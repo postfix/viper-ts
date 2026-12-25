@@ -23,7 +23,7 @@ import { checkProjectCompiler, CompilerError } from "./compiler.ts";
 import { clientOptions, type CompilerStart } from "../confine.ts";
 import { crashesCompiler } from "./precheck.ts";
 import { replacements, exportsValue } from "./replaced.ts";
-import { declaredGlobals, mathChangeIn } from "./math.ts";
+import { declaredNames, globalTypes, mathChangeIn } from "./math.ts";
 import { createTree, procIsOwn, type Tree } from "../cgroup.ts";
 import { kernelPath, shortPath, SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
 
@@ -1155,14 +1155,27 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
         sources.set(name, { own, source: snapshot.own(() => readable(name)) ? await own.program.getSourceFile(name) : undefined });
       }
     }
-    const declared = new Set([...sources.values()].flatMap(({ source }) => (source ? declaredGlobals(source) : [])));
+    // By program, what tells the types and the declared names of its sources.
+    const searches = new Map<Project, Parameters<typeof mathChangeIn>[0]>();
+    const declared = new Map<Project, Set<number>>(projects.map((own) => [own, new Set<number>()]));
+    for (const { own, source } of sources.values()) {
+      const names = source ? declaredNames(source) : [];
+      for (const symbol of names.length > 0 ? await own.checker.getSymbolAtLocation(names) : []) {
+        if (symbol) declared.get(own)!.add(symbol.id);
+      }
+    }
     for (const name of [...sources.keys()].sort()) {
       const { own, source } = sources.get(name)!;
       const written = relative(snapshot.root, name).split(sep).join("/");
       // A file that the compiler cannot read cannot be searched.
       if (!source) return { file: written, line: 1 };
       if (source.isDeclarationFile) continue;
-      const found = await mathChangeIn(own.checker, (path) => isLibrary(own, path), source, declared);
+      let search = searches.get(own);
+      if (!search) {
+        const library = (path: string) => isLibrary(own, path);
+        searches.set(own, search = { checker: own.checker, isLibrary: library, isGlobalType: globalTypes(own.checker, library), declared: declared.get(own)! });
+      }
+      const found = await mathChangeIn(search, source);
       if (found) return { file: written, line: source.text.slice(0, found.getStart(source)).split(/\r\n|[\r\n\u2028\u2029]/).length };
     }
     return undefined;

@@ -1,10 +1,10 @@
 // `Math` (doc/viper-ts-m5-rest-design.md, "Math"): the accepted functions and constants, which `Math` the name
 // means, and the search of the project for code that changes it.
 import {
-  SyntaxKind, type BinaryExpression, type BindingElement, type ExportSpecifier, type Identifier, type Node,
-  type PropertyAccessExpression, type ShorthandPropertyAssignment, type SourceFile,
+  SyntaxKind, type BinaryExpression, type BindingElement, type ComputedPropertyName, type Identifier, type Node,
+  type PropertyAccessExpression, type PropertyAssignment, type ShorthandPropertyAssignment, type SourceFile,
 } from 'typescript/ast';
-import { SymbolFlags, type Checker, type Symbol } from 'typescript/async';
+import { isTypeParameter, isTypeReference, SymbolFlags, type Checker, type Symbol, type Type } from 'typescript/async';
 
 /** By function, the smallest and the largest number of arguments. */
 export const MATH_FUNCTIONS: ReadonlyMap<string, readonly [number, number]> = new Map([
@@ -63,21 +63,57 @@ export async function libraryMaths(checker: Checker, isLibrary: IsLibrary, root:
 export const mathIsHidden = async (checker: Checker, isLibrary: IsLibrary, at: Node): Promise<boolean> =>
   !await isLibraryMath(await checker.resolveName('Math', SymbolFlags.Value | SymbolFlags.Alias, at), isLibrary);
 
-// The search. The names under which the global object is known.
-const GLOBAL_OBJECTS = new Set(['globalThis', 'window', 'self', 'global', 'frames', 'top', 'parent']);
+// The search of the project (design "A changed Math"). It accepts only what it understands: each use of the word
+// `Math`, of a name of the global object and of a value that has its type has to be of a listed form, and any
+// other use refuses the file.
+
+// The names under which the global object is known.
+const GLOBAL_OBJECTS = new Set(['globalThis', 'window', 'self', 'global', 'frames', 'top', 'parent', 'defaultView']);
 const OF_OBJECT = new Set(Object.getOwnPropertyNames(Object.prototype));
+// The names that a declaration without JavaScript must not take over: at run time they still mean the globals.
+const WATCHED = new Set([...GLOBAL_OBJECTS, 'Math']);
 
 const modifiersOf = (node: Node): Node[] => [...(node as unknown as { modifiers?: Iterable<Node> }).modifiers ?? []];
+const declaredOnly = (node: Node) => modifiersOf(node).some(({ kind }) => kind === SyntaxKind.DeclareKeyword);
 
-// Code that the JavaScript does not have: types, and what is only declared.
-const ambient = (node: Node) => (node.kind >= SyntaxKind.FirstTypeNode && node.kind <= SyntaxKind.LastTypeNode)
-  || node.kind === SyntaxKind.InterfaceDeclaration || node.kind === SyntaxKind.TypeAliasDeclaration
-  || modifiersOf(node).some(({ kind }) => kind === SyntaxKind.DeclareKeyword);
+// What the compiler writes no JavaScript for: types, and statements with `declare`. A member of a class with
+// `declare` is not one of them: the compiler writes its decorators.
+function writesNothing(node: Node): boolean {
+  switch (node.kind) {
+    case SyntaxKind.InterfaceDeclaration:
+    case SyntaxKind.TypeAliasDeclaration:
+      return true;
+    case SyntaxKind.HeritageClause:
+      return (node as unknown as { token: SyntaxKind }).token === SyntaxKind.ImplementsKeyword;
+    case SyntaxKind.VariableStatement:
+    case SyntaxKind.FunctionDeclaration:
+    case SyntaxKind.ClassDeclaration:
+    case SyntaxKind.ModuleDeclaration:
+    case SyntaxKind.EnumDeclaration:
+      return declaredOnly(node);
+    // Its arguments are types; `extends f<T>` writes `f`.
+    case SyntaxKind.ExpressionWithTypeArguments:
+      return false;
+    default:
+      return node.kind >= SyntaxKind.FirstTypeNode && node.kind <= SyntaxKind.LastTypeNode;
+  }
+}
+
+/** The names of `Math` and of the global object that `file` declares without JavaScript, as identifiers. */
+export function declaredNames(file: SourceFile): Identifier[] {
+  const statements = nodesOf(file, (node) => (writesNothing(node) && declaredOnly(node)));
+  return statements.flatMap((statement) => nodesOf(statement, (node) => {
+    const { name } = node as unknown as { name?: Identifier };
+    return name?.kind === SyntaxKind.Identifier && WATCHED.has(name.text) && (node.kind === SyntaxKind.VariableDeclaration
+      || node.kind === SyntaxKind.FunctionDeclaration || node.kind === SyntaxKind.ClassDeclaration
+      || node.kind === SyntaxKind.ModuleDeclaration || node.kind === SyntaxKind.EnumDeclaration);
+  }).map((node) => (node as unknown as { name: Identifier }).name));
+}
 
 const isAssignment = (kind: SyntaxKind) => kind >= SyntaxKind.FirstAssignment && kind <= SyntaxKind.LastAssignment;
 
-// Whether the property access `node` is written: by an assignment, also inside a pattern, `++`, `--` or `delete`,
-// or as the target of a loop.
+// Whether the expression `node` is written: by an assignment, also inside a pattern, `++`, `--` or `delete`, or as
+// the target of a loop.
 function written(node: Node): boolean {
   for (;;) {
     const parent = node.parent;
@@ -116,27 +152,76 @@ function written(node: Node): boolean {
   }
 }
 
-// The property access of which `node` is the object, when it reads or calls a property directly.
+// The property access of which `node` is the object, when it reads or calls a named property directly.
 function directRead(node: Node): PropertyAccessExpression | undefined {
   const access = node.parent as PropertyAccessExpression;
   if (access.kind !== SyntaxKind.PropertyAccessExpression || access.expression !== node || access.questionDotToken) return;
   return written(access) ? undefined : access;
 }
 
-/** The names of the global object that `file` itself declares with `declare`, which the walk skips. */
-export function declaredGlobals(file: SourceFile): string[] {
-  const declarations = nodesOf(file, (node) => node.kind === SyntaxKind.VariableDeclaration && GLOBAL_OBJECTS.has(
-    (node as unknown as { name: Identifier }).name.text) && ambient(node.parent.parent));
-  return declarations.map((node) => (node as unknown as { name: Identifier }).name.text);
+// The expressions whose type can be that of the global object.
+const VALUES = new Set([
+  SyntaxKind.Identifier, SyntaxKind.ThisKeyword, SyntaxKind.PropertyAccessExpression, SyntaxKind.ElementAccessExpression,
+  SyntaxKind.CallExpression, SyntaxKind.NewExpression, SyntaxKind.ConditionalExpression, SyntaxKind.BinaryExpression,
+  SyntaxKind.AwaitExpression, SyntaxKind.YieldExpression, SyntaxKind.AsExpression, SyntaxKind.TypeAssertionExpression,
+  SyntaxKind.TaggedTemplateExpression,
+]);
+
+// Whether `node`, of one of these kinds, is a value: not a name of a declaration or of a property.
+function isValue(node: Node): boolean {
+  if (!VALUES.has(node.kind)) return false;
+  if (node.kind !== SyntaxKind.Identifier) return true;
+  const parent = node.parent as unknown as { kind: SyntaxKind; name?: Node; propertyName?: Node; right?: Node };
+  if (parent.kind === SyntaxKind.ShorthandPropertyAssignment) return true;
+  if (parent.name === node || parent.propertyName === node || parent.right === node && parent.kind === SyntaxKind.QualifiedName) {
+    return false;
+  }
+  return parent.kind !== SyntaxKind.ImportSpecifier && parent.kind !== SyntaxKind.ExportSpecifier;
+}
+
+/** Whether a type is that of the global object, or holds it: a union, an intersection, a base or a type argument. */
+export function globalTypes(checker: Checker, isLibrary: IsLibrary): (type: Type) => Promise<boolean> {
+  const known = new Map<number, Promise<boolean>>();
+  const any = async (types: readonly Type[], seen: Set<number>) => {
+    for (const type of types) if (await look(type, seen)) return true;
+    return false;
+  };
+  async function look(type: Type, seen: Set<number>): Promise<boolean> {
+    if (seen.has(type.id)) return false;
+    seen.add(type.id);
+    const symbol = await type.getSymbol();
+    if (symbol?.name === 'globalThis' && symbol.declarations.length === 0) return true;
+    if (symbol?.name === 'Window') for (const path of new Set(pathsOf(symbol))) if (await isLibrary(path)) return true;
+    if (type.isUnionType() || type.isIntersectionType()) return any(await type.getTypes(), seen);
+    if (await any(await type.getAliasTypeArguments(), seen)) return true;
+    if (isTypeReference(type) && await any(await checker.getTypeArguments(type), seen)) return true;
+    if (isTypeParameter(type)) {
+      const constraint = await checker.getConstraintOfTypeParameter(type);
+      return constraint !== undefined && look(constraint, seen);
+    }
+    return any(await type.getBaseTypes() ?? [], seen);
+  }
+  return (type) => {
+    let found = known.get(type.id);
+    if (!found) known.set(type.id, found = look(type, new Set()));
+    return found;
+  };
+}
+
+export interface Search {
+  checker: Checker;
+  isLibrary: IsLibrary;
+  isGlobalType: (type: Type) => Promise<boolean>;
+  /** The symbols that some searched file declares without JavaScript. */
+  declared: ReadonlySet<number>;
 }
 
 /**
- * The first place in `file` that can change `Math` or give the global object to other code, by the rules of the
- * design "A changed Math". `this` at the top of a file without imports and exports is the global object.
+ * The first place in `file` that can change `Math` or give the global object to other code. `this` at the top of a
+ * file without imports and exports is the global object where the file runs as a script.
  */
-export async function mathChangeIn(
-  checker: Checker, isLibrary: IsLibrary, file: SourceFile, declared: ReadonlySet<string>,
-): Promise<Node | undefined> {
+export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared }: Search, file: SourceFile): Promise<Node | undefined> {
+  const nodes = nodesOf(file, () => true, writesNothing);
   const script = !file.statements.some((statement) => statement.kind === SyntaxKind.ImportDeclaration
     || statement.kind === SyntaxKind.ExportDeclaration || statement.kind === SyntaxKind.ExportAssignment
     || modifiersOf(statement).some(({ kind }) => kind === SyntaxKind.ExportKeyword));
@@ -150,94 +235,87 @@ export async function mathChangeIn(
     }
     return true;
   };
-  const nodes = nodesOf(file, (node) => {
-    if (node.kind === SyntaxKind.Identifier) {
-      const { text } = node as Identifier;
-      return text === 'Math' || GLOBAL_OBJECTS.has(text);
+  const values = nodes.filter(isValue);
+  const types = new Map<Node, Type>();
+  for (const [i, type] of (values.length > 0 ? await checker.getTypeAtLocation(values) : []).entries()) types.set(values[i]!, type);
+  const holdsGlobal = async (node: Node) => {
+    const type = types.get(node);
+    return type !== undefined && isGlobalType(type);
+  };
+
+  // A declaration of the project itself, which the JavaScript has: not one of a library or of a package, and not one
+  // that only says what exists.
+  const own = async (symbol: Symbol | undefined) => {
+    if (!symbol || symbol.declarations.length === 0 || declared.has(symbol.id)) return false;
+    for (const path of new Set(pathsOf(symbol))) {
+      if (path.includes('/node_modules/') || /\.d(\.[^./]+)?\.[cm]?ts$/.test(path) || await isLibrary(path)) return false;
     }
-    if (node.kind === SyntaxKind.ThisKeyword) return script && topThis(node);
-    return (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral)
-      && (node as unknown as { text: string }).text === 'Math';
-  }, ambient);
-  if (nodes.length === 0) return;
-  const symbols = await checker.getSymbolAtLocation(nodes);
-
-  // Whether the identifier, which stands for a value, means the global object.
-  const globalObject = async (node: Node, symbol: Symbol | undefined) => {
-    if (node.kind === SyntaxKind.ThisKeyword || declared.has((node as Identifier).text)) return true;
-    if (symbol === undefined || symbol.declarations.length === 0) return true;
-    for (const path of new Set(pathsOf(symbol))) if (await isLibrary(path) || path.includes('/node_modules/') || path.endsWith('.d.ts')) return true;
-    return false;
-  };
-
-  // `value` is `Math`: only a direct read or call of a member that the library declares on it.
-  const changesMath = (value: Node) => {
-    const access = directRead(value);
-    return !access || !MEMBERS.has((access.name as Identifier).text);
-  };
-  // `value` is the global object: only a direct read of a property that the library declares as a global.
-  const givesGlobal = async (value: Node): Promise<boolean> => {
-    const access = directRead(value);
-    if (!access) return true;
-    const { text } = access.name as Identifier;
-    if (text === 'Math') return changesMath(access);
-    if (GLOBAL_OBJECTS.has(text)) return givesGlobal(access);
-    if (OF_OBJECT.has(text)) return true;
-    const symbol = await checker.getSymbolAtLocation(access.name);
-    if (!symbol) return true;
-    for (const path of new Set(pathsOf(symbol))) if (await isLibrary(path)) return false;
     return true;
   };
+  // The symbols of the name. `{ Math }` names a property, and its value is the variable behind it.
+  const meant = async (node: Node) => {
+    const symbol = await checker.getSymbolAtLocation(node);
+    if (node.parent.kind !== SyntaxKind.ShorthandPropertyAssignment || (node.parent as ShorthandPropertyAssignment).name !== node) {
+      return [symbol];
+    }
+    return [symbol, await checker.getShorthandAssignmentValueSymbol(node.parent)];
+  };
+  const isOwn = async (node: Node) => {
+    for (const symbol of await meant(node)) if (!await own(symbol)) return false;
+    // In an assignment pattern a key reads a property of the value, whatever the pattern declares by its form.
+    const { kind, parent } = node.parent;
+    return !((kind === SyntaxKind.PropertyAssignment || kind === SyntaxKind.ShorthandPropertyAssignment)
+      && (node.parent as PropertyAssignment).name === node && written(parent));
+  };
 
-  for (const [i, node] of nodes.entries()) {
-    let symbol = symbols[i];
-    const parent = node.parent;
-    if (node.kind === SyntaxKind.ThisKeyword) {
-      if (await givesGlobal(node)) return node;
+  // Allowed for the global object: a direct read of a named property that is not the object again, `Math`, or a
+  // method of Object, which can return the object.
+  const readsAnother = async (value: Node) => {
+    const access = directRead(value);
+    if (!access) return false;
+    const { text } = access.name as Identifier;
+    return text !== 'Math' && !OF_OBJECT.has(text) && !GLOBAL_OBJECTS.has(text) && !await holdsGlobal(access);
+  };
+
+  for (const node of nodes) {
+    // A value that has the type of the global object, whatever its name is.
+    if (isValue(node) && await holdsGlobal(node) && !await readsAnother(node)) return node;
+    if (node.kind === SyntaxKind.ThisKeyword && script && topThis(node) && !await readsAnother(node)) return node;
+    const { parent } = node;
+    // A computed key of a pattern reads a property that nothing tells.
+    if (node.kind === SyntaxKind.ComputedPropertyName && (parent.parent.kind === SyntaxKind.ObjectBindingPattern
+      || parent.kind === SyntaxKind.PropertyAssignment && written(parent.parent))) {
+      const { kind } = (node as ComputedPropertyName).expression;
+      if (kind !== SyntaxKind.StringLiteral && kind !== SyntaxKind.NumericLiteral) return node;
+    }
+    if (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral
+      || node.kind === SyntaxKind.TemplateHead || node.kind === SyntaxKind.TemplateMiddle || node.kind === SyntaxKind.TemplateTail) {
+      // A module name is not a key.
+      if ((node as unknown as { text: string }).text !== 'Math' || parent.kind === SyntaxKind.ImportDeclaration
+        || parent.kind === SyntaxKind.ExportDeclaration) continue;
+      if (node.kind !== SyntaxKind.StringLiteral || !await own(await checker.getSymbolAtLocation(node))) return node;
       continue;
     }
-    // A module name is not a property.
-    if (parent.kind === SyntaxKind.ImportDeclaration || parent.kind === SyntaxKind.ExportDeclaration) continue;
+    if (node.kind !== SyntaxKind.Identifier) continue;
     const { text } = node as Identifier;
-    const access = parent as PropertyAccessExpression;
-    const isName = parent.kind === SyntaxKind.PropertyAccessExpression && access.name === node;
-    // `{ Math }` names a property, and its value is the variable behind it.
-    if (parent.kind === SyntaxKind.ShorthandPropertyAssignment && (parent as ShorthandPropertyAssignment).name === node) {
-      symbol = await checker.getShorthandAssignmentValueSymbol(parent);
-    }
-    // `export { Math as other }` gives the value away.
-    if (parent.kind === SyntaxKind.ExportSpecifier && !(parent.parent.parent as unknown as { moduleSpecifier?: Node }).moduleSpecifier
-      && ((parent as ExportSpecifier).propertyName ?? (parent as ExportSpecifier).name) === node) {
-      symbol = await checker.resolveName(text, SymbolFlags.Value | SymbolFlags.Alias, node);
-      if (text === 'Math' ? !symbol || await isGlobalMath(symbol) : await globalObject(node, symbol)) return node;
-      continue;
-    }
-    if (parent.kind === SyntaxKind.BindingElement && (parent as BindingElement).propertyName === node) {
-      // The key of a pattern reads a property that no symbol tells.
-      if (text === 'Math') return node;
-      continue;
-    }
+    if (!WATCHED.has(text)) continue;
+    const binding = parent.kind === SyntaxKind.BindingElement && parent.parent.kind === SyntaxKind.ObjectBindingPattern
+      && ((parent as BindingElement).propertyName ?? (parent as BindingElement).name) === node;
     if (text === 'Math') {
-      // Another declaration of the name, and a property of a known other declaration, are not `Math`.
-      if (symbol && !await isGlobalMath(symbol)) continue;
-      if (isName) {
-        // `globalThis.Math` is judged with the global object; a property that nothing declares can be it.
-        if (!symbol) return node;
-        continue;
-      }
-      if (node.kind !== SyntaxKind.Identifier || changesMath(node)) return node;
+      // The key of a pattern reads a property that no symbol tells.
+      if (binding) return node;
+      if (await isOwn(node)) continue;
+      // The global `Math` as a value: only the object of a direct read or call of a member that the library declares.
+      const access = isValue(node) && parent.kind !== SyntaxKind.ShorthandPropertyAssignment ? directRead(node) : undefined;
+      if (!access || !MEMBERS.has((access.name as Identifier).text)) return node;
+      const symbol = await checker.getSymbolAtLocation(node);
+      if (symbol && symbol.name !== 'Math') return node;
       continue;
     }
-    // A string that is no key of a known declaration, and a property name: no reference to the global object.
-    if (node.kind !== SyntaxKind.Identifier || isName) continue;
-    if ((parent as { name?: Node }).name === node && parent.kind !== SyntaxKind.ShorthandPropertyAssignment) continue;
-    if (await globalObject(node, symbol) && await givesGlobal(node)) return node;
+    if (await isOwn(node) && !binding) continue;
+    // The name stands for the object itself, or names the property that the access before it reads.
+    const value = parent.kind === SyntaxKind.PropertyAccessExpression && (parent as PropertyAccessExpression).name === node ? parent : node;
+    if (parent.kind === SyntaxKind.ShorthandPropertyAssignment || !await readsAnother(value)) return node;
   }
   return;
-
-  async function isGlobalMath(symbol: Symbol): Promise<boolean> {
-    if (symbol.name !== 'Math') return false;
-    for (const path of new Set(pathsOf(symbol))) if (await isLibrary(path)) return true;
-    return symbol.declarations.length === 0;
-  }
 }
