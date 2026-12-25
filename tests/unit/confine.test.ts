@@ -309,6 +309,55 @@ test("a compiler that has ended is not taken for one whose memory /proc does not
   }
 });
 
+// A process that is ending can take any time to become a zombie on a loaded computer, and shows no memory on
+// the way. The clock, its status and its threads are given here.
+test("a compiler that is ending is not one whose memory /proc does not show, however long it takes", (t) => {
+  const PF_EXITING = 4;
+  const pid = 2_000_000_000; // no process: every read of it is answered here
+  const read = fs.readFileSync;
+  const list = fs.readdirSync;
+  let threads: { state: string; flags: number; pending?: string }[] = [];
+  const status = (more: string) => `State:\tR (running)\nThreads:\t${threads.length}\n${more}`;
+  fs.readFileSync = ((path: string, encoding: "utf8") => {
+    if (path === `/proc/${pid}/status`) return status("");
+    const found = new RegExp(`^/proc/${pid}/task/(\\d+)/(stat|status)$`).exec(path);
+    if (!found) return read(path, encoding);
+    const one = threads[Number(found[1])]!;
+    return found[2] === "stat" ? `${pid} (tsc) ${one.state} 1 1 1 0 -1 ${one.flags} 0 0`
+      : `SigPnd:\t${one.pending ?? "0000000000000000"}\n`;
+  }) as typeof fs.readFileSync;
+  fs.readdirSync = ((path: string, options?: never) =>
+    path === `/proc/${pid}/task` ? threads.map((_, i) => String(i)) : list(path, options)) as typeof fs.readdirSync;
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.readFileSync = read;
+    fs.readdirSync = list;
+    syncBuiltinESMExports();
+  });
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  // Two looks, a second apart.
+  const unseen = (...given: typeof threads) => {
+    threads = given;
+    const view = compilerView(pid);
+    view();
+    now += 1000;
+    return view().unseen;
+  };
+  const running = { state: "R", flags: 0 };
+  const exiting = { state: "R", flags: 0x400000 | PF_EXITING };
+  const ended = { state: "Z", flags: PF_EXITING };
+  // SIGKILL, which an exit sends to the other threads, and which this one has not taken yet.
+  const killed = { state: "R", flags: 0, pending: "0000000000000100" };
+  for (const given of [[exiting], [exiting, exiting], [ended, exiting], [exiting, killed]]) {
+    assert.equal(unseen(...given), undefined, JSON.stringify(given));
+  }
+  assert.equal(unseen(running), "the proc file system does not show its memory");
+  assert.equal(unseen(ended, running), "the proc file system does not show its memory");
+  // SIGTERM pending ends no thread that handles it.
+  assert.equal(unseen({ ...running, pending: "0000000000004000" }), "the proc file system does not show its memory");
+});
+
 test("a compiler that runs while /proc does not show its memory is ended", LIMIT, async (t) => {
   const dir = folder(t);
   writeFileSync(join(dir, "tsconfig.json"), "{}");
