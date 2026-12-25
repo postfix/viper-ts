@@ -96,6 +96,9 @@ export type ObligationKind =
 
 export interface Access { operation: "read" | "write"; object: string; field: string }
 
+// What the diagnostic of an obligation that Z3 gave up on ends with.
+export const GAVE_UP_NOTE = "; Z3 gave up on it";
+
 export interface Obligation {
   id: string;
   kind: ObligationKind;

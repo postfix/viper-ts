@@ -53,7 +53,7 @@
               "type": "object",
               "additionalProperties": false,
               "required": ["id", "kind", "state"],
-              "properties": { "id": { "type": "string" }, "kind": { "type": "string" }, "state": { "type": "string" } }
+              "properties": { "id": { "type": "string" }, "kind": { "type": "string" }, "state": { "type": "string" }, "gaveUp": { "const": true } }
             }
           }
         }

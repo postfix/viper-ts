@@ -49,6 +49,14 @@ test("the version of the container program is written only when it has digits an
   for (const version of ["5.4.2+host-john", "5.4.2-rc1", "5.4.2~x"]) assert.deepEqual(of(version), { name: "podman" }, version);
 });
 
+test("the report says on which obligations Z3 gave up", () => {
+  const given = receipt();
+  given.targets[0].obligations = [{ id: "postcondition:0", kind: "postcondition", state: "UNKNOWN", gaveUp: true, diagnostic: "SECRET" }];
+  const value = redacted(given as Receipt);
+  assert.deepEqual(value.targets[0]!.obligations, [{ id: "postcondition:0", kind: "postcondition", state: "UNKNOWN", gaveUp: true }]);
+  assert.equal(loadSchema("redacted-report")(JSON.parse(JSON.stringify(value))), null);
+});
+
 test("the label says that the names of the targets are kept", () => {
   assert.match(redacted(receipt() as Receipt).label, /The file and function names of the targets are kept\.$/);
 });

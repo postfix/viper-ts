@@ -1827,6 +1827,21 @@ test("fitBundle counts no byte, value or key name of the new files", () => {
   assert.deepEqual(hashes(), unchanged);
 });
 
+// Version 2 has a give-up as a rejected obligation: what version 3 says of it takes no room of version 2.
+test("fitBundle counts no byte of what version 3 says of a give-up", () => {
+  const found = "Silicon: postcondition.violated (assertion.false)";
+  const obligations = (gaveUp: boolean) => Array.from({ length: 1000 }, (_, i) => ({
+    id: `postcondition:${i}`, kind: "postcondition" as const, origin: "contract" as const,
+    ...(gaveUp ? { state: "UNKNOWN" as const, gaveUp: true as const, diagnostic: `${found}; Z3 gave up on it` }
+      : { state: "REJECTED" as const, diagnostic: found }),
+  })) as never[];
+  const log = Buffer.alloc(200_000, "x");
+  const files = new Map<string, Uint8Array>([["targets/0/log.txt", log], ["targets/0/obligations.json", obligationsFile(obligations(true))]]);
+  const older = log.length + obligationsFile(obligations(false)).length;
+  fitBundle(files, [{ diagnostics: [], obligations: obligations(true), backend: undefined }] as never[], { bytes: older, marks: 80_000_000 });
+  assert.equal(files.get("targets/0/log.txt")!.length, log.length);
+});
+
 // A target that is not PROVED needs no map for its receipt, so only the reader of the map refuses it.
 test("a bundle of a target that was not proved without its map or resolved contract, or with another form, is refused", LIMIT, async (t) => {
   const s = setup(t, { targets: [{ ensures: ["result > 0n"] }] });

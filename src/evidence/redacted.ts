@@ -46,7 +46,7 @@ export function redacted({ requestId, status, confinement, toolchain: used, targ
       symbol: IDENTIFIER.test(target.symbol) ? target.symbol : null,
       status: of,
       reasonCode,
-      obligations: obligations.map(({ id, kind, state }) => ({ id, kind, state })),
+      obligations: obligations.map(({ id, kind, state, gaveUp }) => ({ id, kind, state, ...(gaveUp && { gaveUp }) })),
     })),
   };
 }

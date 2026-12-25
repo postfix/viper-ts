@@ -135,6 +135,7 @@ New command, the only export: `viper-ts report --bundle <folder> --out <file>`. 
                  "obligations": [ { "id": "postcondition:0", "kind": "postcondition", "state": "PROVED" } ] } ] }
 ```
 
+*   An obligation on which Z3 gave up also has `"gaveUp": true`, as in the receipt.
 *   The report is built field by field from this list, `toolchain` too: `frontend`; `version` and `sha256` of `parser`, `compiler`, `node`, `jvm`, `runner` and `z3`; `silicon`; `silver`; `replayImage`; `name` and `version` of `containerEngine`; `semanticsDigest`. A version of the container program that holds another character than digits and dots is left out, because a text behind the number can name the computer. No object of the receipt is copied whole.
 *   `requestId` stays. `verify.ts` makes it with `randomUUID()`, from nothing of the project.
 *   `confinement` is written as its mode alone, `confined` or `unconfined`: a reader of the report should know it, and the text of the mechanism is left out.

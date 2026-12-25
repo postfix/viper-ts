@@ -4,7 +4,7 @@ import { sha256 } from "../hash.ts";
 import { structureOf } from "../json.ts";
 import { contentBytes, isAdded, MAX_ADDED_RECEIPT_BYTES } from "./bundle.ts";
 import { shortened } from "../terminal.ts";
-import { ADDED_KINDS, leftOutNote, obligationsFile, type Obligation, type TargetResult } from "./receipt.ts";
+import { ADDED_KINDS, GAVE_UP_NOTE, leftOutNote, obligationsFile, type Obligation, type TargetResult } from "./receipt.ts";
 
 // What stays of a log or of the result of a proof that failed.
 const KEPT = 64 * 1024;
@@ -132,9 +132,11 @@ function fitNames(files: Map<string, Uint8Array>, targets: TargetResult[], most:
   }
 }
 
-/** The obligations as version 2 has them. */
+/** The obligations as version 2 has them: a give-up is a rejected obligation there. */
 export const olderObligations = (obligations: Obligation[]): Obligation[] =>
-  obligations.filter(({ kind }) => !ADDED_KINDS.has(kind)).map(({ nodeId: _, ...obligation }) => obligation);
+  obligations.filter(({ kind }) => !ADDED_KINDS.has(kind)).map(({ nodeId: _, gaveUp, ...obligation }) => (gaveUp
+    ? { ...obligation, state: "REJECTED", diagnostic: obligation.diagnostic!.slice(0, -GAVE_UP_NOTE.length) }
+    : obligation));
 
 // Makes files smaller until all of them have at most `limit` bytes and values, the largest first, and changes the
 // targets to match. When `fileMarks` is given, one with more values is made smaller first. When `keys` is given, the

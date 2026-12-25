@@ -1482,6 +1482,14 @@ test("the schema accepts the claim, the obligations, the trace and the identity 
   ]) fits(ended({ ...looping(), trace } as never));
 });
 
+test("obligations.json may say that Z3 gave up on an UNKNOWN obligation, and on no other", () => {
+  const of = (state: string) => loadSchema("obligations")({
+    schemaVersion: 3, obligations: [{ ...loopObligation("loop_frame_kept"), state, diagnostic: "why", gaveUp: true }],
+  });
+  assert.equal(of("UNKNOWN"), null);
+  assert.notEqual(of("REJECTED"), null);
+});
+
 test("an obligation of a loop or a call has exactly the fields of its kind", () => {
   const bad = [
     loopObligation("invariant_entry"), { ...clauseObligation("invariant_kept"), origin: "source" },

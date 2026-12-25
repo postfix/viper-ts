@@ -1,7 +1,7 @@
 // What must be proved, and which runner error rejects which part (design "Obligations" and
 // "Matching errors to obligations").
 import type { RunnerError, RunnerRun } from '../backend/runner.ts';
-import type { Obligation, SourcePosition, ViperPosition } from '../evidence/receipt.ts';
+import { GAVE_UP_NOTE, type Obligation, type SourcePosition, type ViperPosition } from '../evidence/receipt.ts';
 
 export interface Site {
   kind: Obligation['kind'];
@@ -106,7 +106,7 @@ export function judgeProof<T extends Listed>(obligations: T[], run: Pick<RunnerR
     if (!errors) return { ...o, state: 'UNKNOWN', diagnostic: unknown };
     const found = `Silicon: ${[...errors].sort().join('; ')}`;
     return refuted.has(o) ? { ...o, state: 'REJECTED', diagnostic: found }
-      : { ...o, state: 'UNKNOWN', gaveUp: true, diagnostic: `${found}; Z3 gave up on it` };
+      : { ...o, state: 'UNKNOWN', gaveUp: true, diagnostic: `${found}${GAVE_UP_NOTE}` };
   };
   return { obligations: obligations.map(judged), unmatched };
 }

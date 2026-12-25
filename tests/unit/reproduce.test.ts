@@ -309,6 +309,34 @@ test("a give-up in one run and a violation in the other is a status difference",
   }
 });
 
+// A limit of one run says nothing about the bundle. Another answer than the give-up does.
+test("a give-up against a time limit is undecided, against PROVED or NOT_PROVED a mismatch", async () => {
+  const notProved = (bundle: Bundle) => rejected(bundle, NONE);
+  const gaveUp = (bundle: Bundle) => {
+    notProved(bundle);
+    const of = target(bundle);
+    Object.assign(of.obligations[0]!, { state: "UNKNOWN", gaveUp: true });
+    bundle.files.set("targets/0/obligations.json", json({ schemaVersion: 2, obligations: of.obligations }));
+    of.status = "INCONCLUSIVE";
+    of.reasonCode = "SOLVER_UNKNOWN";
+  };
+  const late = (bundle: Bundle) => {
+    const of = target(bundle);
+    of.backend!.decision = "timeout";
+    of.obligations[0]!.state = "UNKNOWN";
+    bundle.files.set("targets/0/obligations.json", json({ schemaVersion: 2, obligations: of.obligations }));
+    of.status = "INCONCLUSIVE";
+    of.reasonCode = "TIMEOUT";
+    of.replay = NONE;
+  };
+  const result = async (recorded?: (bundle: Bundle) => void, repeated?: (bundle: Bundle) => void) =>
+    resultOf(await found(recorded, repeated)).result;
+  for (const [other, expected] of [[late, "undecided"], [undefined, "mismatch"], [notProved, "mismatch"]] as const) {
+    assert.equal(await result(gaveUp, other), expected);
+    assert.equal(await result(other, gaveUp), expected);
+  }
+});
+
 test("replay that ran in only one of the two runs is a replay difference", async () => {
   const lacking = (status: "unavailable" | "failed") => (bundle: Bundle) => {
     rejected(bundle, { status });
