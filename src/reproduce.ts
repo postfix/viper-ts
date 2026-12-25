@@ -235,9 +235,11 @@ async function compareTarget(
     !isDeepStrictEqual(identity, b.replay.executionIdentity));
   differ("replay", replay && !limit);
   differ("resource_limit", limit);
+  // The resolved contract follows from the claim, so another claim is the one difference of both.
+  const claimed = !isDeepStrictEqual(a.claim, b.claim);
   differ("program", !same(old("program.vpr"), now("program.vpr")) || !same(old("precondition.vpr"), now("precondition.vpr")) ||
-    !same(old("map.json"), now("map.json")) || !same(old("resolved-contract.json"), now("resolved-contract.json")));
-  differ("receipt", !isDeepStrictEqual(a.target, b.target) || !isDeepStrictEqual(a.claim, b.claim));
+    !same(old("map.json"), now("map.json")) || (!claimed && !same(old("resolved-contract.json"), now("resolved-contract.json"))));
+  differ("receipt", !isDeepStrictEqual(a.target, b.target) || claimed);
   // The sender chooses the recorded time limit, so what the repeat shows without regard to time is compared
   // also here: no limit makes PROVED from VIOLATION, and the recorded witnesses are tried first in every run.
   // Only the new run may find a violation or an input, because Silicon can suggest other ones.
@@ -341,7 +343,10 @@ async function notCompared(recorded: Bundle, repeated: Bundle): Promise<string |
       if (!has && unfinishedIn(recorded.receipt, repeated.receipt).has(target!)) {
         left.add(`the container start of targets/${target}, whose replay finished in neither run`);
       }
-      if (otherEngine(recorded, repeated)) left.add("the container starts, as this computer has another container engine");
+      if (otherEngine(recorded, repeated)) {
+        const none = repeated.receipt.toolchain.containerEngine === undefined;
+        left.add(`the container starts, as ${none ? "this repeat has no" : "this computer has another"} container engine`);
+      }
       const record = read<{ cut?: true }>(recorded.files.get(`targets/${target}/replay.json`));
       if (!record || record.cut) left.add(`the input of the container of targets/${target}, which is not saved whole`);
     }
@@ -389,6 +394,7 @@ export async function differences(recorded: Bundle, repeated: Bundle, calls: Cal
   };
   const replayDiffers = new Set<number>();
   const limited = new Set<number>();
+  const programDiffers = new Set<number>();
   for (let index = 0; index < count; index++) {
     // A signal is handled from the event loop, so each target waits for one turn of it.
     await turn();
@@ -396,11 +402,12 @@ export async function differences(recorded: Bundle, repeated: Bundle, calls: Cal
       found.push({ target: index, item });
       if (item === "replay") replayDiffers.add(index);
       if (item === "resource_limit") limited.add(index);
+      if (item === "program") programDiffers.add(index);
     }
     // Which proofs and replays a caller has that its callees ended in one run follows from the callees.
     if ([a, b].some(({ targets }) => endedByCallees(targets[index]!))) limited.add(index);
   }
-  const repeat = { replayDiffers, limited, unfinished: unfinishedIn(a, b), otherEngine: otherEngine(recorded, repeated) };
+  const repeat = { replayDiffers, limited, programDiffers, unfinished: unfinishedIn(a, b), otherEngine: otherEngine(recorded, repeated) };
   if (a.schemaVersion !== 2 && !run.has("receipt") && await startsDiffer(recorded, repeated, repeat)) {
     found.splice(run.size, 0, { target: null, item: "receipt" });
   }

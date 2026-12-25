@@ -1853,6 +1853,26 @@ test("an origin of the map that the repeated run does not have is a difference",
   assert.deepEqual(await found(forge), [item(0, "program")]);
 });
 
+// The resolved contract follows from the claim, and the input of a proof from its program. So a bundle whose files
+// agree on another claim or program differs by that item alone.
+test("what follows from another claim or program is not a second difference", async () => {
+  const claimed = (bundle: Bundle) => {
+    target(bundle).claim!.inputDomain[0]!.type = "boolean";
+    const resolved = JSON.parse(bundle.files.get("targets/0/resolved-contract.json")!.toString());
+    resolved.inputDomain[0].type = "boolean";
+    bundle.files.set("targets/0/resolved-contract.json", json(resolved));
+  };
+  assert.deepEqual(await found(claimed), [item(0, "receipt")]);
+  const programmed = (bundle: Bundle) => {
+    const program = Buffer.from("method m()\n");
+    bundle.files.set("targets/0/program.vpr", program);
+    const value = JSON.parse(bundle.files.get("invocations.json")!.toString());
+    value.runs.find((one: { tool: string }) => one.tool === "runner").inputSha256 = h(program.toString());
+    bundle.files.set("invocations.json", json(value));
+  };
+  assert.deepEqual(await found(programmed), [item(0, "program")]);
+});
+
 // R-EVD-01: the redacted report is the only export, and nothing of the sentinel project is in it.
 test("the redacted report of a bundle holds nothing of the project, and is not repeated", { timeout: 600_000 }, async () => {
   const sentinel = "export function zsecretName(zsecretValue: bigint): bigint {\n  return zsecretValue + 987654321n;\n}\n";
@@ -2125,4 +2145,9 @@ test("an untouched violation repeats, and an invented or edited start does not p
   assert.match(other.message ?? "nothing", /^Not compared: the container starts/);
   const added = (await again(forged((v) => v.runs.push(compiler(0)), "docker"))).output as { result: string };
   assert.equal(added.result, "mismatch");
+  // Without any container engine the answer says that, and not that there is another one.
+  const { containerPath: _, containerEngine: __, ...bare } = JSON.parse(readFileSync(configPath!, "utf8"));
+  writeFileSync(at("bare.json"), JSON.stringify(bare));
+  const without = (await reproduce({ bundle: out, lockPath, host, workDir, configPath: at("bare.json"), openCapabilities: ALL_CAPABILITIES, runner })).output;
+  assert.equal((without as { message?: string }).message, "Not compared: the container starts, as this repeat has no container engine");
 });

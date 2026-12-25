@@ -25,7 +25,7 @@ const changed = (edit: (value: InvocationFile) => void) => {
   return value;
 };
 type Repeat = Parameters<typeof invocationsDiffer>[2];
-const repeat = (more: Partial<Repeat> = {}): Repeat => ({ replayDiffers: new Set(), limited: new Set(), unfinished: new Set(), otherEngine: false, ...more });
+const repeat = (more: Partial<Repeat> = {}): Repeat => ({ replayDiffers: new Set(), limited: new Set(), programDiffers: new Set(), unfinished: new Set(), otherEngine: false, ...more });
 const differ = (edit: (value: InvocationFile) => void, more?: Partial<Repeat>) => invocationsDiffer(file(), changed(edit), repeat(more));
 
 test("a repeat does not compare the time limit, a container's environment or what its replay changes", () => {
@@ -163,4 +163,12 @@ test("where replay finished in neither run, only the container is left out", () 
   const unfinished = { unfinished: new Set([0]) };
   assert.equal(differ((v) => v.runs.pop(), unfinished), false);
   assert.equal(differ((v) => v.runs.push({ ...v.runs[0]!, target: 0 }), unfinished), true);
+});
+
+// A bundle whose files agree has the hash of its saved program here, so another program changes both.
+test("the input of a proof whose program differs is not reported a second time", () => {
+  const program = { programDiffers: new Set([0]) };
+  assert.equal(differ((v) => (v.runs[1]!.inputSha256 = "b".repeat(64)), program), false);
+  assert.equal(differ((v) => v.runs[1]!.arguments.push("-Xmx1g"), program), true);
+  assert.equal(differ((v) => v.runs.splice(1, 1), program), true);
 });
