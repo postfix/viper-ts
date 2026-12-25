@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import fs, { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -446,11 +446,20 @@ test("the compiler probe of check-env gives the refusal that a run would give", 
   assert.match((await probe())!, /^TypeScript failed: the compiler process was not started: .*proc file system.*/);
 });
 
-// The probe compiles one line: it has the time of the other tools of check-env, not that of an analysis.
+// The probe compiles one line, but on a loaded computer the compiler can take long to start: it has the time that a
+// run gives it, so that check-env does not refuse what verify would use. Only the clock of the test ends this one.
 test("the compiler probe of check-env ends a compiler that does not answer", LIMIT, async (t) => {
   const dir = folder(t);
   const compiler = join(dir, "compiler");
-  writeFileSync(compiler, "#!/bin/sh\nexec sleep 600\n", { mode: 0o755 });
-  const answer = await probeCompiler({ tool: { name: "confine", state: "missing" }, consent: true, folder: folder(t), compiler });
-  assert.equal(answer, "TypeScript failed: the analysis time limit was reached");
+  writeFileSync(compiler, `#!/bin/sh\n: >'${join(dir, "asleep")}'\nexec sleep 600\n`, { mode: 0o755 });
+  const turn = () => new Promise<void>((done) => setImmediate(done));
+  const kill = t.mock.method(ChildProcess.prototype, "kill");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const answer = probeCompiler({ tool: { name: "confine", state: "missing" }, consent: true, folder: folder(t), compiler });
+  while (!fs.existsSync(join(dir, "asleep"))) await turn();
+  t.mock.timers.tick(10 * 60_000 - 1);
+  for (let i = 0; i < 100; i++) await turn();
+  assert.equal(kill.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(await answer, "TypeScript failed: the analysis time limit was reached");
 });

@@ -6,9 +6,6 @@ import { decideConfinement, type Probed } from "./confine.ts";
 import { openProject } from "./frontend/project.ts";
 import type { ToolState } from "./toolchain.ts";
 
-// One line to compile: the time that check-env gives its other tools, not that of an analysis.
-const LIMIT_MS = 30_000;
-
 // Why the compiler of a run would not work here, in the words of verify, or nothing where it does.
 export async function probeCompiler(
   // `probed` is what the launcher answered, where it was asked. Only tests pass `compiler`.
@@ -21,7 +18,8 @@ export async function probeCompiler(
     JSON.stringify({ compilerOptions: { strict: true, target: "es2022", module: "es2022", types: [] }, files: ["probe.ts"] }));
   try {
     const project = await openProject({
-      projectFile, projectCompiler: "skip", start, analysisLimitMs: LIMIT_MS,
+      // With the time limit of a run: a shorter one would refuse, on a loaded computer, what verify would use.
+      projectFile, projectCompiler: "skip", start,
       ...(use.compiler !== undefined && { compiler: use.compiler }),
     });
     await project.close();

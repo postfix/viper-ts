@@ -69,3 +69,17 @@ test("a tool that does not start, ends with an error or does not end is named wi
     assert.match((await answer)!, cause);
   }
 });
+
+// Java starts slowly on a loaded computer. Without a limit of the caller, only one that a hang reaches ends a start.
+test("a tool that does not end is named after ten minutes", LIMIT, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "viper-ts-probe-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const javaPath = join(dir, "java");
+  writeFileSync(javaPath, `#!/bin/sh\n: >'${join(dir, "asleep")}'\nexec sleep 600\n`, { mode: 0o755 });
+  const pause = setImmediate;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const answer = probeRunner({ javaPath, runnerJarPath: join(dir, "runner.jar"), z3Path: javaPath, workDir: dir });
+  while (!existsSync(join(dir, "asleep"))) await new Promise<void>((done) => pause(done));
+  t.mock.timers.tick(10 * 60_000);
+  assert.equal(await answer, "Java and the runner JAR do not start: no end within 600 s");
+});
