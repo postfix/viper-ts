@@ -59,7 +59,8 @@ The commands came with milestone M1. Milestone M2 added `number`, milestone M3 r
 
 1. Install the pinned tools, build Viper-TS and the runner JAR, pull the replay image and write the host configuration, as [doc/toolchain.md](doc/toolchain.md) describes.
 2. The runner JAR is not published, so you build it yourself. It must have the SHA-256 in `toolchain.lock.json`. A mismatch is an error, not a reason to edit the lock file.
-3. Run the tool from your project folder, with the pinned Node. `VIPER_TS` is the folder where you built it:
+3. Your project needs a `tsconfig.json` and TypeScript 7.1.2. In the project folder, run `npm install --save-dev --save-exact typescript@7.1.2`.
+4. Run the tool from your project folder, with the pinned Node. `VIPER_TS` is the folder where you built it:
 
    ```sh
    node "$VIPER_TS/dist/cli.js" check-env
@@ -68,13 +69,13 @@ The commands came with milestone M1. Milestone M2 added `number`, milestone M3 r
    node "$VIPER_TS/dist/cli.js" reproduce --bundle ./verification/run
    ```
 
-   Where this README and doc/support.md write `viper-ts`, they mean `node "$VIPER_TS/dist/cli.js"`.
+   You can instead install the package in a folder outside your project and the checkout, as [doc/toolchain.md](doc/toolchain.md#build-viper-ts) describes. Where this README and doc/support.md write `viper-ts`, they mean the installed command, or `node "$VIPER_TS/dist/cli.js"` from a checkout.
 
 The result bundle contains a generated Viper program, original-source mappings, verification obligations and decisions, recorded assumptions, toolchain identities, and a JSON receipt that `reproduce` can check. When a counterexample can be concretely replayed, it also contains the witness and observed violation. The receipt has schema version 2: a proof in it is conditional on external callers keeping the listed assumptions, and every field that it lacks has a reason under `absent`. `reproduce` answers a bundle of version 1 with `UNSUPPORTED_RECEIPT_VERSION`.
 
 ### New in M4
 
-- **Loops:** `while` and `for` loops are proved with an invariant that you write. `verify` prints the position of a loop that has none. The proof does not show that a loop ends.
+- **Loops:** `while` and `for` loops are proved with an invariant that you write. `verify` prints the position of a loop that has none, in the `diagnostics` of its target. The proof does not show that a loop ends.
 - **Calls:** a function can call other functions of the project, also in other files. Each needs its own contract and is proved first in the same run; the caller knows only that contract. Recursion is refused.
 - **False invariants:** when a proof is rejected, Viper-TS looks for an input for which an invariant, or `requires` at a call, is false, and names it.
 

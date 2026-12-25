@@ -2,7 +2,7 @@
 
 Viper-TS runs on Linux x64 only. It does not download tools: you install them outside any project that you verify, and name them in a host configuration file. [`toolchain.lock.json`](../toolchain.lock.json) pins the versions and SHA-256 hashes. `viper-ts check-env` compares each tool with that file.
 
-The examples install into `/opt/viper-ts`. Any other folder outside the projects you verify works. Run the command blocks in this order, in one shell, from the root of a Viper-TS checkout. The first block sets `PREFIX`, which later blocks use. No block leaves you in another folder.
+The examples install into `/opt/viper-ts`. Any other folder outside the projects you verify works: set `PREFIX` to it. Run the command blocks in this order, in one shell, from the root of a Viper-TS checkout. The first block sets `PREFIX`, which later blocks use. No block leaves you in another folder.
 
 ## Memory
 
@@ -21,7 +21,9 @@ A proof can use about 12 GiB of memory: a 4 GiB Java heap, and 4 GiB for each of
 
 ## Download, check and unpack
 
-You need `curl`, `tar`, `xz`, `unzip`, `sha256sum` and `jq`.
+You need `git`, `curl`, `tar`, `xz`, `unzip`, `sha256sum` and `jq`.
+
+The first two lines of the block set `PREFIX` and create the folder. Use `sudo` only when you cannot write to the parent folder of `PREFIX`; otherwise run `mkdir -p "$PREFIX/downloads" "$PREFIX/node" "$PREFIX/jdk"` instead of the `sudo install` line.
 
 ```sh
 PREFIX=/opt/viper-ts
@@ -63,6 +65,18 @@ npm run build
 
 `npm ci` installs TypeScript 7.1.2. Run Viper-TS with the Node from this folder, because the tool checks hash the Node program that runs it.
 
+To use Viper-TS as an installed command, pack the built checkout and install the package in another folder. `viper-ts` there runs with the `node` on `PATH`, which must be the pinned one:
+
+```sh
+VIPER_TS=$PWD
+npm pack
+mkdir -p "$PREFIX/viper-ts"
+(cd "$PREFIX/viper-ts" && npm install "$VIPER_TS"/viper-ts-*.tgz)
+"$PREFIX/viper-ts/node_modules/.bin/viper-ts" check-env
+```
+
+`npm install` downloads the dependencies of the package. `check-env` needs the host configuration below.
+
 ## Runner JAR
 
 The runner JAR is not published yet. `toolchain.lock.json` gives its version and SHA-256 and no address, so you build it yourself.
@@ -76,9 +90,12 @@ For development, build it from source with sbt 1.13.2 and the JDK above. The bui
   tar -xzf sbt-1.13.2.tgz -C "$PREFIX")
 
 git submodule update --init --recursive
-(cd runner && JAVA_HOME="$PREFIX/jdk" Z3_EXE="$PREFIX/z3/bin/z3" "$PREFIX/sbt/bin/sbt" "Compile / managedResources" test assembly) &&
+PATH="$PREFIX/jdk/bin:$PATH" java -version
+(cd runner && PATH="$PREFIX/jdk/bin:$PATH" JAVA_HOME="$PREFIX/jdk" Z3_EXE="$PREFIX/z3/bin/z3" "$PREFIX/sbt/bin/sbt" "Compile / managedResources" test assembly) &&
   cp runner/target/scala-2.13/viper-ts-runner.jar "$PREFIX/"
 ```
+
+sbt takes `java` from `PATH` and does not read `JAVA_HOME`, so both are set. `java -version` must print `Eclipse Adoptium` and `21.0.13.1`. A successful build also prints warnings and a `scala.MatchError` stack trace. What counts is the line `All tests passed` and the hash below.
 
 A build with Java 21.0.13.1, from a clean checkout in which the Silicon submodule is unchanged and detached, gives a JAR whose SHA-256 is the one in `toolchain.lock.json`. The build stops with another Java version, or when the submodule is on another commit or on a branch. Check the result:
 
@@ -148,7 +165,7 @@ Write `$XDG_CONFIG_HOME/viper-ts/config.json`, or `~/.config/viper-ts/config.jso
 }
 ```
 
-All paths are absolute and outside the verified project, and do not pass through it by a link. An empty `XDG_CONFIG_HOME` counts as not set. A relative one, or neither it nor `HOME`, gives `INVALID_HOST_CONFIG`. `javaPath` must lead to `bin/java` in the Java folder. `containerPath` and `containerEngine` (`podman` or `docker`) go together; leave out both when you have no container program.
+Replace `/opt/viper-ts` in these paths by your `PREFIX`, written out: variables and `~` are not expanded. All paths are absolute and outside the verified project, and do not pass through it by a link. An empty `XDG_CONFIG_HOME` counts as not set. A relative one, or neither it nor `HOME`, gives `INVALID_HOST_CONFIG`. `javaPath` must lead to `bin/java` in the Java folder. `containerPath` and `containerEngine` (`podman` or `docker`) go together; leave out both when you have no container program.
 
 ## Replay tests
 
