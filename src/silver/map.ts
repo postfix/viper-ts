@@ -164,7 +164,11 @@ function hashOf(bytes: Uint8Array): string {
 // What a map says must be what the other saved files say: its nodes, the obligations on them and its sources.
 export function mapProblem({ map, programs, obligations, sourceOf }: MapCheck): string | null {
   const length = new Map<number, number>();
+  // Each file is read once. A map of a run names none twice.
+  const named = new Set<string>();
   for (const [i, { file, sha256: hash }] of map.sources.entries()) {
+    if (named.has(file)) return `the map names the source ${file} twice`;
+    named.add(file);
     const bytes = (SEMANTICS_FILES as readonly string[]).includes(file) ? Buffer.from(semanticsText(file)) : sourceOf(file);
     if (bytes === undefined) continue;
     if (hashOf(bytes) !== hash) return `the source ${file} is not the one of the map`;

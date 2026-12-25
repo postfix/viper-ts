@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { linkSync, rmSync, writeFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { BundleError, readBundle } from "./evidence/bundle.ts";
 import { redacted } from "./evidence/redacted.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
@@ -50,12 +50,14 @@ export async function report(options: ReportOptions): Promise<Written> {
     requireTools(tools.filter(({ name }) => name === "typescript"));
     const value = redacted((await readBundle(options.bundle)).receipt);
     // A file in the bundle would make it one that cannot be read. By real paths, as a link can lead there.
-    const [folder, bundle] = [await realpath(dirname(resolve(options.out))), await realpath(options.bundle)];
+    // The path is not resolved as text first: a ".." behind a link leads up from the folder that the link names.
+    const [folder, bundle] = [await realpath(dirname(options.out)), await realpath(options.bundle)];
     if (folder === bundle || folder.startsWith(`${bundle}${sep}`)) {
       return refused("INPUT_ERROR", "PATH_NOT_ALLOWED", `${options.out} is inside the bundle`);
     }
-    // Names of the project can control a terminal that shows the file. In JSON the escape is the same value.
-    writeNew(options.out, `${escaped(JSON.stringify(value, null, 2), TERMINAL)}\n`);
+    // Written in the folder that was checked. Names of the project can control a terminal that shows the file, and
+    // in JSON the escape is the same value.
+    writeNew(join(folder, basename(options.out)), `${escaped(JSON.stringify(value, null, 2), TERMINAL)}\n`);
     return { output: { status: "WRITTEN", report: options.out }, exitCode: 0 };
   } catch (error) {
     if (error instanceof ToolError) return refused("TOOL_ERROR", error.reasonCode, error.message);

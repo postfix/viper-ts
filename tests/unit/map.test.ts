@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { sha256 } from "../../src/hash.ts";
 import { loadSchema } from "../../src/json.ts";
 import { emitPrecondition, emitProgram } from "../../src/silver/emit.ts";
-import { mapProblem, MapBuilder, stripNodes, type MapFile } from "../../src/silver/map.ts";
+import { mapProblem, MapBuilder, semanticsText, stripNodes, type MapFile } from "../../src/silver/map.ts";
 import { EXAMPLES, SOURCE } from "./fixtures/examples.ts";
 import { lower } from "./fixtures/lowered.ts";
 
@@ -169,10 +169,20 @@ test("an ID listed twice on a node is refused, and the check reads each node onc
   for (const { work, size } of [twice, many]) assert.ok(work <= 4 * size, `${work} for ${size}`);
 });
 
-test("a source that the map names often is hashed once", (t) => {
+// A map of an honest run names each source once: a forged one must not make a file be read for each entry.
+test("a map that names a source twice is refused", () => {
+  for (const file of ["src/abs.ts", "semantics/bigint.vpr"]) {
+    const source = { file, sha256: file === "src/abs.ts" ? "a".repeat(64) : sha256(semanticsText(file)) };
+    const sources = [source, source];
+    const map = { schemaVersion: 1 as const, sources, origins: [], members: [], programs: {} };
+    assert.equal(mapProblem({ map, programs: new Map(), obligations: [], sourceOf: () => undefined }), `the map names the source ${file} twice`);
+  }
+});
+
+test("a source that many maps name is hashed once", (t) => {
   const bytes = Buffer.from("x".repeat(1000));
   const map = {
-    schemaVersion: 1 as const, sources: Array.from({ length: 100 }, () => ({ file: "src/abs.ts", sha256: sha256(bytes) })),
+    schemaVersion: 1 as const, sources: [{ file: "src/abs.ts", sha256: sha256(bytes) }],
     origins: [], members: [], programs: {},
   };
   const hash = Object.getPrototypeOf(createHash("sha256")) as { update: (data: unknown) => unknown };
@@ -182,6 +192,8 @@ test("a source that the map names often is hashed once", (t) => {
     if (data === bytes) times++;
     return update.call(this, data);
   });
-  assert.equal(mapProblem({ map, programs: new Map(), obligations: [], sourceOf: () => bytes }), null);
+  for (let target = 0; target < 100; target++) {
+    assert.equal(mapProblem({ map, programs: new Map(), obligations: [], sourceOf: () => bytes }), null);
+  }
   assert.equal(times, 1);
 });

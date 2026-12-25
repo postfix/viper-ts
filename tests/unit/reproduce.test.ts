@@ -11,11 +11,11 @@ import { basename, dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
-import { readBundle, type Bundle } from "../../src/evidence/bundle.ts";
+import { MAX_RECEIPT_MARKS, readBundle, type Bundle } from "../../src/evidence/bundle.ts";
 import type { TargetResult } from "../../src/evidence/receipt.ts";
 import { openProject } from "../../src/frontend/project.ts";
 import { explained, witnessDigest } from "../../src/evidence/receipt.ts";
-import { loadSchema } from "../../src/json.ts";
+import { loadSchema, structureOf } from "../../src/json.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 import type { ReplayRequest, ReplayResult } from "../../src/evidence/container.ts";
 import { replayTarget } from "../../src/evidence/replay.ts";
@@ -1850,6 +1850,20 @@ test("report writes nothing into the bundle, also through a link", { timeout: 60
     assert.deepEqual([output.status, "reasonCode" in output && output.reasonCode], ["INPUT_ERROR", "PATH_NOT_ALLOWED"], out);
     assert.ok(!existsSync(out), out);
   }
+  // A ".." behind a link leads up from the folder that the link names, not from the one that has the link.
+  symlinkSync(join(options.bundle, "targets"), at("deep"));
+  const { output } = await report({ ...options, out: `${at("deep")}/../r.json` });
+  assert.deepEqual([output.status, "reasonCode" in output && output.reasonCode], ["INPUT_ERROR", "PATH_NOT_ALLOWED"]);
+  assert.ok(!existsSync(join(options.bundle, "r.json")));
+});
+
+test("report writes to the folder that a path with a link and \"..\" names", { timeout: 600_000 }, async () => {
+  const { at, ...options } = await reported();
+  mkdirSync(at("there/below"), { recursive: true });
+  symlinkSync(at("there/below"), at("hop"));
+  const out = `${at("hop")}/../r.json`;
+  assert.deepEqual((await report({ ...options, out })).output, { status: "WRITTEN", report: out });
+  assert.ok(existsSync(at("there/r.json")));
 });
 
 test("a report whose write fails leaves no file behind", { timeout: 600_000 }, async (t) => {
@@ -1933,6 +1947,25 @@ test("a redacted report over 16 MiB is still answered as one", { timeout: 600_00
   const { lockPath, host, configPath } = options;
   const { output } = await reproduce({ bundle: large, lockPath, host, configPath, workDir: at("work") });
   assert.equal("reasonCode" in output && output.reasonCode, "REDACTED_REPORT");
+});
+
+// The values of a file are counted before it is parsed. An honest report has fewer than its receipt, which has
+// every part of it.
+test("a file with more values than a receipt may have is not parsed as a redacted report", { timeout: 600_000 }, async () => {
+  const { at, ...options } = await reported();
+  assert.equal((await report(options)).output.status, "WRITTEN");
+  const text = readFileSync(options.out, "utf8");
+  const receipt = readFileSync(join(options.bundle, "receipt.json"));
+  assert.ok(structureOf(Buffer.from(text)).marks < structureOf(receipt).marks);
+  const value = JSON.parse(text);
+  const more = MAX_RECEIPT_MARKS - structureOf(Buffer.from(JSON.stringify(value))).marks;
+  const { lockPath, host, configPath } = options;
+  for (const [added, reasonCode] of [[more, "REDACTED_REPORT"], [more + 1, "CORRUPT_EVIDENCE"]] as const) {
+    const padded = at(`padded-${added}.json`);
+    writeFileSync(padded, JSON.stringify({ ...value, omitted: [...value.omitted, ...new Array<string>(added).fill("")] }));
+    const { output } = await reproduce({ bundle: padded, lockPath, host, configPath, workDir: at("work") });
+    assert.equal("reasonCode" in output && output.reasonCode, reasonCode, String(added));
+  }
 });
 
 // R-EVD-01: a start that nothing in the bundle stands for is not accepted.

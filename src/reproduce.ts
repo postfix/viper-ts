@@ -7,13 +7,13 @@ import { setImmediate as turn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
-import { BundleError, MAX_FILE_BYTES, MAX_RECEIPT_BYTES, readBundle, type Bundle } from "./evidence/bundle.ts";
+import { BundleError, MAX_FILE_BYTES, MAX_RECEIPT_BYTES, MAX_RECEIPT_MARKS, readBundle, type Bundle } from "./evidence/bundle.ts";
 import { checkInput, fromFile, type FileInput } from "./evidence/input.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import { isLeftOutNote, isSearchNote, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
 import type { CallsSink } from "./analysis.ts";
 import { calleeRow, statusOf, type CallAt } from "./decision.ts";
-import { loadSchema, parseProjectJson, stableStringify, type ParseOptions, parsePlainJson } from "./json.ts";
+import { loadSchema, parseProjectJson, stableStringify, structureOf, type ParseOptions, parsePlainJson } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
 import { removeFolderOrName } from "./terminal.ts";
 import {
@@ -477,7 +477,8 @@ function recordedOf({ nonVacuity, replay, trace }: TargetResult, index: number, 
 }
 
 const checkRedacted = loadSchema("redacted-report");
-// A report says less of each target than its receipt, so it is not longer than the longest receipt.
+// A report says less of each target than its receipt, so it is not longer than the longest receipt and has no
+// more values.
 const MAX_REDACTED_BYTES = MAX_RECEIPT_BYTES;
 
 // Whether `path` is a redacted report, which has nothing to repeat (R-EVD-01). Anything else is left to the
@@ -486,7 +487,10 @@ async function isRedacted(path: string): Promise<boolean> {
   try {
     const found = await lstat(path);
     if (!found.isFile() || found.size > MAX_REDACTED_BYTES) return false;
-    parsePlainJson(await readFile(path), { maxBytes: MAX_REDACTED_BYTES, validate: checkRedacted });
+    const bytes = await readFile(path);
+    // Before it is parsed: what parsing costs grows with the values, not with the bytes alone.
+    if (structureOf(bytes).marks > MAX_RECEIPT_MARKS) return false;
+    parsePlainJson(bytes, { maxBytes: MAX_REDACTED_BYTES, validate: checkRedacted });
     return true;
   } catch {
     return false;
