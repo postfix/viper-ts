@@ -923,7 +923,7 @@ async function proveTarget(
       analysisLimitMs: project.analysisLeftMs(),
       compiler,
       start,
-      ...("run" in available ? { run: available.run } : BROKEN.has(available.reason) && { broken: true }),
+      ...("run" in available ? { run: available.run } : BROKEN.has(available.reason) && !available.local && { broken: true }),
     });
     replay = report.replay;
     if (report.start) invocations.add("container", report.start);

@@ -511,7 +511,7 @@ These are constants, not settings, except the proof time.
 | Output after a child process has ended | Read for 1 more second. Only a process that was not stopped can hold the output open longer. | The output is cut, the run counts as a normal end and nothing marks the missing part |
 | Replay container | 30 seconds for the program, counted from the moment the container runs, 512 MiB memory, 64 processes | The container is removed by name. Replay `failed`; the status stays `NOT_PROVED` or `INCONCLUSIVE` |
 | Creating, starting and removing a replay container | 120 seconds for the `run` command in addition to the program's 30, so 150 in all; 120 seconds for `rm` | The client is stopped and the container is removed by name. Replay `failed`. One run of a container takes at most 270 seconds |
-| Other calls of the container program: `--version`, `image inspect`, and `inspect` of a container | 120 seconds each | For `--version`: replay `unavailable`, `engine_timeout`. For `image inspect`: `test_run_failed`. For a container: it is asked again |
+| Other calls of the container program: `--version`, `image inspect`, and `inspect` of a container | 120 seconds each | For `--version`: replay `unavailable`, `engine_timeout`; `reproduce` takes such an engine for none. For `image inspect`: `test_run_failed`. For a container: it is asked again |
 
 **Branch joining.** By default, Silicon follows every path through a series of `if` statements separately. With `--moreJoins=2` it joins them again. Trial with `if (p) { v = v + 1n; }` repeated, a 25-second limit and a true contract:
 
@@ -1043,7 +1043,7 @@ It uses the saved source, contracts, witnesses and options, and works in a tempo
 |---|---|---|
 | `match` | Every program, obligation list, status and reason is the same, and so is the rest of the receipt, except for the fields named below that may differ. `match` says nothing about message texts, logs, Silicon's errors and counterexamples, or inputs in `replay.json` that only one of the two runs has. It holds for the saved files only: it does not show that the project of the sender, or yours, has no other file that the compiler would take first, or that a path which the bundle shows as an ordinary file or folder is not a link there | 0 |
 | `mismatch` | There is a `bundle`, `program`, `obligations`, `status`, `reasonCode` or `receipt` difference | 3 |
-| `undecided` | The only differences come from this computer: `toolchain`, `replay` (replay was `unavailable` or `failed` in only one of the two runs, and this changed the target's status or replay result) `resource_limit` (a proof ran out of time or memory in one of the two runs) and `confinement` (the compiler ran confined for the sender and not here, or with another mechanism) | 3 |
+| `undecided` | The only differences come from this computer: `toolchain`, `replay` (replay was `unavailable` or `failed` in only one of the two runs, and this changed the target's status or replay result; a container program that does not say its version within 120 seconds leaves replay `unavailable` in the repeat, and `message` names it) `resource_limit` (a proof ran out of time or memory in one of the two runs) and `confinement` (the compiler ran confined for the sender and not here, or with another mechanism) | 3 |
 
 Only `match` confirms the evidence, so every other result has the exit code of an evidence error (§9 of the spec).
 
