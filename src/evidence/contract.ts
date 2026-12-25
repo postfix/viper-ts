@@ -1,7 +1,7 @@
 // targets/<n>/resolved-contract.json: the contract of a target as Viper-TS read it, each name resolved and each
 // expression with its types (evidence design "Resolved contract"). This file loads nothing of `typescript`.
 import { isDeepStrictEqual } from "node:util";
-import type { Clause, Expression } from "../lower/ir.ts";
+import type { Clause, Expression, Variable } from "../lower/ir.ts";
 import { numberText } from "../values.ts";
 import type { Claim, SourcePosition } from "./receipt.ts";
 
@@ -20,13 +20,20 @@ export interface ResolvedContract {
   callees: NonNullable<Claim["callees"]>;
 }
 
-// Fully bracketed. A leaf has its type, a number its 64 bits, and a read in the state at entry says so.
-export function resolvedExpression(e: Expression): string {
-  const of = resolvedExpression;
+// Fully bracketed. A leaf has its type, a number its 64 bits, and a read in the state at entry says so. A
+// parameter in `assigned`, by its index, has two values: `entry:` marks the one at entry, which `old` reads, and
+// which its name means in `requires` and `ensures`. In an invariant its name is the present value.
+// A local has its index, as two loops can each declare one of the same name.
+export function resolvedExpression(e: Expression, assigned: ReadonlySet<number> = new Set()): string {
+  const of = (part: Expression) => resolvedExpression(part, assigned);
+  const named = ({ kind, name, index }: Variable) => {
+    if (kind === "local") return `${name}#${index}`;
+    return kind === "result" ? "result" : kind === "parameter" && assigned.has(index) ? `entry:${name}` : name;
+  };
   switch (e.kind) {
     case "literal":
       return `${typeof e.value === "number" ? numberText(e.value) : e.value}:${e.type}`;
-    case "variable": return `${e.variable.kind === "result" ? "result" : e.variable.name}:${e.type}`;
+    case "variable": return `${named(e.variable)}:${e.type}`;
     case "unary": return `(${e.operator} ${of(e.operand)})`;
     case "binary": return `(${e.operator} ${of(e.left)} ${of(e.right)})`;
     case "conditional": return `(if ${of(e.condition)} ${of(e.whenTrue)} ${of(e.whenFalse)})`;
@@ -36,8 +43,8 @@ export function resolvedExpression(e: Expression): string {
   }
 }
 
-export const resolvedClause = ({ id, span, expression }: Clause, text: string): ResolvedClause =>
-  ({ id, span, text, expression: resolvedExpression(expression) });
+export const resolvedClause = ({ id, span, expression }: Clause, text: string, assigned: ReadonlySet<number>): ResolvedClause =>
+  ({ id, span, text, expression: resolvedExpression(expression, assigned) });
 
 // What a resolved contract says must be what the claim of its target says, and each span a part of contracts.json.
 export function contractProblem(

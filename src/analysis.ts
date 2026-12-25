@@ -550,7 +550,8 @@ function invariantsOf(statements: Statement[]): Extract<Statement, { kind: "loop
 // The contract of a target as it was read, from its typed form and its claim.
 function resolvedContract(ir: FunctionIr, claim: Claim, file: string, symbol: string): ResolvedContract {
   const read = new Map([...ir.requires, ...ir.ensures, ...invariantsOf(ir.body)].map((clause) => [clause.id, clause]));
-  const resolved = ({ id, text }: { id: string; text: string }) => resolvedClause(read.get(id)!, text);
+  const assigned = new Set(ir.locals.flatMap(({ kind, index }) => (kind === "copy" ? [index] : [])));
+  const resolved = ({ id, text }: { id: string; text: string }) => resolvedClause(read.get(id)!, text, assigned);
   return {
     schemaVersion: 1,
     target: { file, symbol },

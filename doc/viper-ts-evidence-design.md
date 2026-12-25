@@ -104,7 +104,7 @@ Version 3 has `claim.permissionPolicy` for every target with a claim. It is one 
   "features": [ ], "assumptions": [ ], "callees": [ ] }
 ```
 
-*   `expression` is the normalized clause: fully bracketed, each leaf with its type, `old(...)` as `entry:`, a number as its 16 hex digits. It is a string, so 200 levels of nesting add no JSON depth. The printer switches over every node of the IR.
+*   `expression` is the normalized clause: fully bracketed, each leaf with its type, the value at entry of a field or of an assigned parameter (`old(...)`) as `entry:`, a local with its index as `i#1`, a number as its 16 hex digits. It is a string, so 200 levels of nesting add no JSON depth. The printer switches over every node of the IR.
 *   `readBundle` checks that texts, IDs, domain, effects, features, assumptions and callees equal those of `claim`, and that the hashes equal those of the saved files.
 
 ## Invocation manifest (R-EVD-01)
