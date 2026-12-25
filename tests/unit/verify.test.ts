@@ -391,7 +391,7 @@ export function fall(x: bigint): bigint { if (true) { return x; } }
     [{}, "PROVED", "null"],
     [{ symbol: "none" }, "INPUT_ERROR", "TARGET_NOT_FOUND"],
     [{ file: "src/none.ts" }, "INPUT_ERROR", "TARGET_NOT_FOUND"],
-    [{ symbol: "loop" }, "UNSUPPORTED", "UNSUPPORTED_SYNTAX"],
+    [{ symbol: "loop" }, "INPUT_ERROR", "MISSING_INVARIANT"],
     [{ symbol: "text" }, "UNSUPPORTED", "UNSUPPORTED_TYPE"],
     [{ symbol: "fall", ensures: ["nothing"] }, "UNSUPPORTED", "MISSING_RETURN"],
     [{ ensures: ["result >= zz", "result + 1n"] }, "INPUT_ERROR", "INVALID_CONTRACT"],
@@ -412,6 +412,7 @@ export function fall(x: bigint): bigint { if (true) { return x; } }
   const [rejection] = loop!.diagnostics;
   assert.equal(source.slice(rejection!.span!.startUtf16, rejection!.span!.endUtf16), "while (x > 0n) { x = x - 1n; }");
   assert.equal(rejection!.span!.file, "src/abs.ts");
+  assert.match(rejection!.message, /the loop has no invariant/);
   assert.deepEqual(clause!.diagnostics.map(({ span }) => span!.file), ["contracts.json", "contracts.json"]);
 });
 

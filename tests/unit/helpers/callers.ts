@@ -1,51 +1,13 @@
-// Stand-ins for the parts of a caller that are not built yet, so that a whole run with calls can be tested. A
-// caller here has the parameters, the clauses and the body of its callees, `(x: bigint): bigint`, with its calls
-// before that body. Import this first, and then verify.ts with import(). Only analysis.ts gets the stand-ins.
+// Stand-ins for the lowering, the writing of the program and the search of an input of a caller, which are not
+// built yet, so that a whole run with calls can be tested. A caller here has the parameters, the clauses and the
+// body of its callees, `(x: bigint): bigint`, with its calls before that body. Its calls are read and checked by
+// the program itself. Import this first, and then verify.ts with import(). Only analysis.ts gets the stand-ins.
 import { registerHooks } from "node:module";
-import { SyntaxKind, type CallExpression, type Identifier, type Node } from "typescript/ast";
-import type { OpenProject, ProjectTarget } from "../../../src/frontend/project.ts";
-import type { CallSite } from "../../../src/frontend/calls.ts";
-import { checkFunction as realCheck, type FunctionCheck } from "../../../src/frontend/subset.ts";
+import type { CallExpression, Identifier } from "typescript/ast";
 import { lowerFunction as realLower, type Callee } from "../../../src/lower/lower.ts";
 import type { FunctionIr, Statement } from "../../../src/lower/ir.ts";
 import * as emit from "../../../src/silver/emit.ts";
 import { findInput as realFind } from "../../../src/evidence/witness.ts";
-
-// The targets are all in this file.
-const FILE = "src/abs.ts";
-
-export async function callsOf(target: ProjectTarget, project: OpenProject): Promise<CallSite[]> {
-  return project.analyze(async () => {
-    const found: CallSite[] = [];
-    const walk = (node: Node) => {
-      if (node.kind === SyntaxKind.CallExpression) {
-        const call = node as CallExpression;
-        found.push({ node: call, callee: { file: FILE, symbol: (call.expression as Identifier).text } });
-      }
-      node.forEachChild(walk);
-    };
-    walk(target.node);
-    return found;
-  });
-}
-
-// The check of a function without calls, which every caller here gets too.
-let template: FunctionCheck;
-
-export async function checkFunction(...args: Parameters<typeof realCheck>): Promise<FunctionCheck> {
-  const entries = [...(args[5]?.values() ?? [])];
-  if (entries.length === 0) {
-    const check = await realCheck(args[0], args[1], args[2], args[3], args[4]);
-    if (check.reasonCode === null) template = check;
-    return check;
-  }
-  const problem = entries.find((entry) => "problem" in entry);
-  if (problem) {
-    const reasonCode = "UNSUPPORTED_CALL" as NonNullable<FunctionCheck["reasonCode"]>;
-    return { ...template, reasonCode, rejections: [{ reasonCode, message: problem.problem, range: null }] };
-  }
-  return { ...template, rules: [...template.rules, "call"].sort() };
-}
 
 export async function lowerFunction(...args: Parameters<typeof realLower>): Promise<FunctionIr> {
   const [found, , , , , calls = new Map<CallExpression, Callee>()] = args;
@@ -84,8 +46,6 @@ export const findInput: typeof realFind = (fn, ...rest) => realFind(withoutCalls
 
 // Each import of analysis.ts that has a stand-in, and the names that the stand-in replaces.
 const STANDS: Record<string, string[]> = {
-  "./frontend/calls.ts": ["callsOf"],
-  "./frontend/subset.ts": ["checkFunction"],
   "./lower/lower.ts": ["lowerFunction"],
   "./silver/emit.ts": ["emitProgram", "emitPrecondition", "modelParameters"],
   "./silver/text.ts": ["textProblem"],

@@ -2,7 +2,7 @@
 // `typescript` package, so verify.ts loads it only after the tools have passed their check.
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
-import { SyntaxKind, type CallExpression, type Node, type ParenthesizedExpression } from "typescript/ast";
+import { SyntaxKind, type CallExpression } from "typescript/ast";
 import { runRunner } from "./backend/runner.ts";
 import {
   decide, readMainProof, statusOf, type Decision, type Division, type Facts, type LoweredLoop, type Needed, type ProgramRun,
@@ -185,7 +185,8 @@ export async function analyse(
     };
     // Each target is found and its calls are read before any is judged: they give the order of the run.
     const resolved: Resolved[] = [];
-    for (const contract of contracts) resolved.push(await resolveTarget(project, contract, contracts));
+    const gates = options.openCapabilities ?? openCapabilities();
+    for (const contract of contracts) resolved.push(await resolveTarget(project, contract, contracts, gates));
     const { order, cycles } = runOrder(resolved.map(({ calls }) => calls.flatMap(({ index }) => (index < 0 ? [] : [index]))));
     const cycleOf = new Map(cycles.flatMap((members, n) => members.map((member) => [member, n] as const)));
     const judged: Judged[] = contracts.map(() => ({}));
@@ -252,24 +253,33 @@ interface Resolved { found?: ProjectTarget; refused?: ProjectError; calls: Call[
 // What the callers of a target need of it. `ir` is there when it was lowered, which depends on the input alone.
 interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim }
 
+// The capabilities whose gate is judged before everything that a loop or a call can bring.
+const LOOPS_AND_CALLS: readonly CapabilityId[] = ["control.loop", "call.closed"];
+
+const closedMessage = (id: CapabilityId) =>
+  `the capability ${id} is closed: its rules are not qualified, see semantics/qualification.json`;
+
+// M4 design "Capability": while a gate is closed, a target that needs it ends with UNSUPPORTED_SYNTAX at the
+// first loop or call, as before there were any. Without it the check would give a reason that only a loop or a
+// call brings, such as a missing invariant. An invariant in the contract needs the gate of loops.
+function gated(
+  check: FunctionCheck, contract: TargetContract, open: ReadonlySet<CapabilityId>, position: (at: { start: number; end: number }) => SourcePosition,
+): Diagnostic[] {
+  return LOOPS_AND_CALLS.flatMap((id) => {
+    if (open.has(id)) return [];
+    const used = check.rules.some((rule) => capabilityOf(rule) === id);
+    if (!used && !(id === "control.loop" && contract.invariants.length > 0)) return [];
+    const first = [...check.places].find(([of]) => capabilityOf(of) === id)?.[1];
+    return [{ message: closedMessage(id), span: first ? position(first) : null }];
+  });
+}
+
 // Design limit "Length of a target function": nothing in a longer one is read. checkFunction refuses it.
 const MAX_FUNCTION_LENGTH = 262_144;
 
-// Whether the function has a call of a name. Without one, callsOf has nothing to find.
-function callsAName(root: Node): boolean {
-  const todo: Node[] = [root];
-  for (let node = todo.pop(); node; node = todo.pop()) {
-    if (node.kind === SyntaxKind.CallExpression) {
-      let callee: Node = (node as CallExpression).expression;
-      while (callee.kind === SyntaxKind.ParenthesizedExpression) callee = (callee as ParenthesizedExpression).expression;
-      if (callee.kind === SyntaxKind.Identifier) return true;
-    }
-    node.forEachChild((child) => { todo.push(child); });
-  }
-  return false;
-}
-
-async function resolveTarget(project: OpenProject, { file, symbol }: TargetContract, contracts: readonly TargetContract[]): Promise<Resolved> {
+async function resolveTarget(
+  project: OpenProject, { file, symbol }: TargetContract, contracts: readonly TargetContract[], open: ReadonlySet<CapabilityId>,
+): Promise<Resolved> {
   let found: ProjectTarget;
   try {
     found = await project.target(file, symbol);
@@ -277,11 +287,11 @@ async function resolveTarget(project: OpenProject, { file, symbol }: TargetContr
     if (!(error instanceof ProjectError && TARGET_REASONS.includes(error.reasonCode))) throw error;
     return { refused: error, calls: [] };
   }
-  const { span, node } = found;
-  if (span.endUtf16 - span.startUtf16 > MAX_FUNCTION_LENGTH || !(await project.analyze(async () => callsAName(node)))) {
-    return { found, calls: [] };
-  }
-  const calls = (await callsOf(found, project)).map(({ node: call, callee }): Call => ({
+  if (found.span.endUtf16 - found.span.startUtf16 > MAX_FUNCTION_LENGTH) return { found, calls: [] };
+  // While calls are closed, no name is looked up: the caller ends at its gate, no file is read for it, and the
+  // order of the run is that of the contract.
+  const names = open.has("call.closed") ? project : { ...project, callee: async () => ({ problem: closedMessage("call.closed") }) };
+  const calls = (await callsOf(found, names)).map(({ node: call, callee }): Call => ({
     node: call,
     span: found.position(call),
     callee,
@@ -298,7 +308,10 @@ function calleeEntry(
 ): CalleeEntry {
   if ("problem" in callee) return { problem: callee.problem };
   const own = contracts[caller]!.symbol;
-  if (index < 0) return { problem: `${callee.symbol} of ${callee.file} is not a target in contracts.json: list it with its contract` };
+  if (index < 0) {
+    return { problem: `${callee.symbol} of ${callee.file} is not a target in contracts.json: list it with its contract, with "file": "${
+      callee.file}" also when contracts.json names that file by another path` };
+  }
   if (cycleOf.has(caller) && cycleOf.get(caller) === cycleOf.get(index)) {
     const back = index === caller ? "" : `, because ${callee.symbol} calls ${own}, directly or through others`;
     return { problem: `the call of ${callee.symbol} in ${own} is recursive${back}: recursion is not supported` };
@@ -561,10 +574,18 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
     checkEffects(contract, check.parameters, check.records).length === 0) {
     judged[index]!.signature = { check, effects: contract.effects };
   }
+  const path = resolve(project.snapshot.root, file);
+  const position = ({ start, end }: { start: number; end: number }) => project.snapshot.position(path, start, end);
+  const rejections = check.rejections.map(({ reasonCode, message, range }) => ({ reasonCode, message, span: range && position(range) }));
+  const open: ReadonlySet<CapabilityId> = options.openCapabilities ?? openCapabilities();
+  const atGate = gated(check, contract, open, position);
+  if (atGate.length > 0) {
+    // What else is refused, but nothing that only a loop or a call brings.
+    const syntax = rejections.filter(({ reasonCode }) => reasonCode === "UNSUPPORTED_SYNTAX");
+    return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [...atGate, ...syntax.map(({ message, span }) => ({ message, span }))]) };
+  }
   if (check.reasonCode !== null) {
-    const path = resolve(project.snapshot.root, file);
-    return { ended: rejected(target, check.reasonCode, check.rejections.map(({ message, range }) =>
-      ({ message, span: range && project.snapshot.position(path, range.start, range.end) }))) };
+    return { ended: rejected(target, check.reasonCode, rejections.map(({ message, span }) => ({ message, span }))) };
   }
   const effects = checkEffects(contract, check.parameters, check.records);
   if (effects.length > 0) {
@@ -578,21 +599,18 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   }
   const used = [...new Set([...check.rules, ...clauseCheck.rules])];
   const needs = capabilitiesOf(used, [...check.parameters.map(({ type }) => type), check.returnType!]);
-  const open: ReadonlySet<CapabilityId> = options.openCapabilities ?? openCapabilities();
   const closed = needs.capabilities.filter((id) => !open.has(id));
   if (closed.length > 0) {
     const reason = closed.some((id) => needs.byType.has(id)) ? "UNSUPPORTED_TYPE" : "UNSUPPORTED_SYNTAX";
     // §8 asks for the span: the first type, statement or expression of the function that needs the capability,
     // or else the clause that does.
-    const path = resolve(project.snapshot.root, file);
     const spanOf = (id: CapabilityId) => {
       const own = [...check.places].find(([of]) => capabilityOf(of) === id)?.[1];
       return own
-        ? project.snapshot.position(path, own.start, own.end)
+        ? position(own)
         : [...clauseCheck.places].find(([rule]) => capabilityOf(rule) === id)![1];
     };
-    return { ended: rejected(target, reason, closed.map((id) =>
-      ({ message: `the capability ${id} is closed: its rules are not qualified, see semantics/qualification.json`, span: spanOf(id) }))) };
+    return { ended: rejected(target, reason, closed.map((id) => ({ message: closedMessage(id), span: spanOf(id) }))) };
   }
   const problem = checkWitnesses(userInputs, check.parameters);
   if (problem !== null) return { ended: rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]) };

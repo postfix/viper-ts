@@ -7,10 +7,11 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import type { VerifyOptions } from "../../src/verify.ts";
+import type { CapabilityId } from "../../src/frontend/capabilities.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 
 const { verify } = await import("../../src/verify.ts");
@@ -56,8 +57,11 @@ function standIn(decide: (member: string) => Outcome | undefined = () => undefin
 const times = (name: string) => (member: string): Outcome | undefined => (member === `m_${name}` ? "timeout" : undefined);
 
 // A function `(x: bigint): bigint` for each name, with `body` as its statements. `other` functions of the file
-// are no targets.
-function setup(bodies: Record<string, string>, requires: Record<string, string[]> = {}, others: string[] = []) {
+// are no targets, and `over` changes the contract of a target, given the text of the file.
+function setup(
+  bodies: Record<string, string>, requires: Record<string, string[]> = {}, others: string[] = [],
+  over: Record<string, (source: string) => object> = {}, files: Record<string, string> = {}, links: Record<string, string> = {},
+) {
   const dir = mkdtempSync(join(root, "p-"));
   const at = (path: string) => join(dir, path);
   const write = (path: string, content: string) => {
@@ -66,10 +70,13 @@ function setup(bodies: Record<string, string>, requires: Record<string, string[]
     return at(path);
   };
   write("app/tsconfig.json", "{}");
-  write("app/src/abs.ts", [...Object.entries(bodies), ...others.map((name) => [name, "return x;"])]
-    .map(([name, body]) => `export function ${name}(x: bigint): bigint {\n  ${body}\n}\n`).join(""));
+  const source = [...Object.entries(bodies), ...others.map((name) => [name, "return x;"])]
+    .map(([name, body]) => `export function ${name}(x: bigint): bigint {\n  ${body}\n}\n`).join("");
+  write("app/src/abs.ts", source);
+  for (const [path, text] of Object.entries(files)) write(`app/${path}`, text);
+  for (const [path, to] of Object.entries(links)) symlinkSync(to, at(`app/${path}`));
   write("app/contracts.json", JSON.stringify({ schemaVersion: 1, targets: Object.keys(bodies).map((symbol) =>
-    ({ file: "src/abs.ts", symbol, requires: requires[symbol] ?? [], ensures: ["result === x"], effects: [], invariants: [] })) }));
+    ({ file: "src/abs.ts", symbol, requires: requires[symbol] ?? [], ensures: ["result === x"], effects: [], invariants: [], ...over[symbol]?.(source) })) }));
   symlinkSync(join(REPOSITORY, "node_modules"), at("node_modules"));
   const host = { schemaVersion: 1, javaPath: write("jdk/bin/java", "java"), runnerJarPath: write("runner.jar", "runner"), z3Path: write("z3", "z3") };
   write("jdk/lib/modules", "modules");
@@ -108,9 +115,6 @@ const total = (...names: string[]) => names.reduce((sum, name) => sum + lengths.
 
 const reasons = (targets: { status: string; reasonCode: string | null }[]) => targets.map((one) => one.reasonCode ?? one.status);
 const TWICE = { f: "g(x); g(x); return x;", g: "return x;", other: "return x;" };
-
-// The stand-ins take the form of a caller from a check of a function without calls.
-before(async () => { assert.deepEqual(reasons((await setup({ g: "return x;" })()).targets), ["PROVED"]); }, LIMIT);
 
 test("a caller is proved after its callee, which the receipt links, and its repeat matches", LIMIT, async () => {
   const run = setup(TWICE);
@@ -189,4 +193,87 @@ test("which target is over a limit of the run does not depend on the proof of a 
   await run();
   // The caller was lowered and sized, so its program counts also when its callee then ends it.
   for (const runner of [standIn, () => standIn(times("g"))]) await fitsExactly(run, 2, total("g", "f", "other"), runner);
+});
+
+const WITHOUT_M4: ReadonlySet<CapabilityId> = new Set([...ALL_CAPABILITIES].filter((id) => id !== "control.loop" && id !== "call.closed"));
+const LOOP = "while (x > 0n) { x = x - 1n; }";
+const entry = (loop: string, clauses: string[]) => (source: string) => {
+  const startByte = source.indexOf(loop);
+  return { invariants: [{ loop: { startByte, endByte: startByte + loop.length }, clauses }] };
+};
+
+// M4 design "Capability": while a gate is closed, a target that needs it ends with UNSUPPORTED_SYNTAX, whatever
+// else a loop or a call would say about it. Each target of this table has its reason with the gates open.
+test("with its gate closed, a loop or a call gives UNSUPPORTED_SYNTAX and none of its own reasons", LIMIT, async () => {
+  type Case = [reason: string, bodies: Record<string, string>, over?: Record<string, (source: string) => object>, others?: string[]];
+  const cases: Case[] = [
+    ["MISSING_INVARIANT", { f: `${LOOP} return x;` }],
+    // An entry for no loop, also in a function without one, a wrong clause of an invariant and of the function.
+    ["INVALID_CONTRACT", { f: `${LOOP} return x;` }, { f: entry("x > 0n", ["x >= 0n"]) }],
+    ["INVALID_CONTRACT", { f: "return x;" }, { f: entry("return x;", ["x >= 0n"]) }],
+    ["INVALID_CONTRACT", { f: `${LOOP} return x;` }, { f: entry(LOOP, ["x >= y"]) }],
+    ["INVALID_CONTRACT", { f: `${LOOP} return x;` }, { f: (source) => ({ ...entry(LOOP, ["x <= 0n"])(source), ensures: ["result === y"] }) }],
+    ["INVALID_CONTRACT", { f: `${LOOP} return x;` }, { f: (source) => ({ ...entry(LOOP, ["x <= 0n"])(source), effects: [{ root: "x", field: "v", mode: "read" }] }) }],
+    ["MISSING_RETURN", { f: "while (true) { x = x + 1n; }" }],
+    ["UNSUPPORTED_TYPE", { f: "while (x > 0n) { const y: any = x; x = y - 1n; } return x;" }],
+    ["UNSUPPORTED_CALL", { f: "return helper(x);" }, {}, ["helper"]],
+    ["UNSUPPORTED_CALL", { f: "return f(x);" }],
+    ["UNSUPPORTED_CALL", { f: "return g(x);", g: "return f(x);" }],
+    ["UNSUPPORTED_CALL", { f: "return g(x);", g: "return [x][0]!;" }],
+    ["INVALID_CALLEE", { f: "return g(x);", g: "return x;" }, { g: () => ({ requires: ["x > 0"] }) }],
+  ];
+  for (const [reason, bodies, over = {}, others = []] of cases) {
+    const run = setup(bodies, {}, others, over);
+    const open = await run();
+    assert.equal(open.targets[0]!.reasonCode, reason, JSON.stringify(bodies));
+    const closed = await run({ openCapabilities: WITHOUT_M4 });
+    const f = closed.targets[0]!;
+    assert.deepEqual([f.status, f.reasonCode, f.claim], ["UNSUPPORTED", "UNSUPPORTED_SYNTAX", undefined], `${reason} ${JSON.stringify(bodies)}`);
+    for (const { message } of f.diagnostics) assert.match(message, /^the capability (control\.loop|call\.closed) is closed/);
+    for (const other of closed.targets) assert.doesNotMatch(String(other.reasonCode), /CALL|INVARIANT/);
+  }
+});
+
+test("the gates of loops and of calls are independent, and a caller of a gated loop is not supported", LIMIT, async () => {
+  const run = setup({ f: "return g(x);", g: `${LOOP} return x;`, h: "return k(x);", k: "return x;" }, {}, [], { g: entry(LOOP, ["x <= 0n"]) });
+  const loops = await run({ openCapabilities: new Set([...ALL_CAPABILITIES].filter((id) => id !== "control.loop")) });
+  assert.deepEqual(reasons(loops.targets), ["UNSUPPORTED_CALL", "UNSUPPORTED_SYNTAX", "PROVED", "PROVED"]);
+  // Without the loop, which cannot be lowered yet: the gate of calls alone.
+  const calls = await setup({ f: "return g(x);", g: "return x;" })({ openCapabilities: new Set([...ALL_CAPABILITIES].filter((id) => id !== "call.closed")) });
+  assert.deepEqual(reasons(calls.targets), ["UNSUPPORTED_SYNTAX", "PROVED"]);
+});
+
+// A call of a callee without a signature says nothing at the call. The caller still cannot be proved.
+test("a caller of a refused callee is never PROVED, also with a call that no run reaches", LIMIT, async () => {
+  for (const call of [
+    "x = g(x); return x;", "g(x); h(x); return x;", "if (x > x) { g(x); } return x;", "if (false) { x = g(x); } return x;",
+    "return x > x ? g(x) : x;", "if (x > x && g(x) === x) { h(x); } return x;", "return x; g(x);", "return h(g(x));",
+  ]) {
+    for (const [body, contract, reason] of [
+      ["return [x][0]!;", {}, "UNSUPPORTED_CALL"],
+      ["return x;", { effects: [{ root: "x", field: "v", mode: "read" }] }, "INVALID_CALLEE"],
+    ] as const) {
+      const { targets } = await setup({ f: call, g: body, h: "return x;" }, {}, [], { g: () => contract })();
+      assert.notEqual(targets[1]!.status, "PROVED");
+      assert.notEqual(targets[0]!.status, "PROVED", `${call} with g: ${body}`);
+      assert.equal(targets[0]!.claim, undefined);
+      assert.equal(targets[0]!.reasonCode, reason, `${call} with g: ${body}`);
+    }
+  }
+});
+
+// The name of a callee in another file has the real path of that file, however contracts.json names its target.
+test("a callee that contracts.json names through a link is refused with the file to write", LIMIT, async () => {
+  const run = setup({ f: "return x;", g: "return x;" }, {}, [], {
+    f: () => ({ file: "src/main.ts" }), g: () => ({ file: "linked/g.ts" }),
+  }, {
+    // Otherwise the compiler reads each file through the link first, and names it so.
+    "tsconfig.json": '{ "files": ["src/main.ts"] }',
+    "src/main.ts": 'import { g } from "./g.js";\nexport function f(x: bigint): bigint {\n  return g(x);\n}\n',
+    "src/g.ts": "export function g(x: bigint): bigint {\n  return x;\n}\n",
+  }, { linked: "src" });
+  const { targets } = await run();
+  assert.equal(targets[0]!.reasonCode, "UNSUPPORTED_CALL");
+  assert.equal(targets[0]!.diagnostics[0]!.message,
+    'g of src/g.ts is not a target in contracts.json: list it with its contract, with "file": "src/g.ts" also when contracts.json names that file by another path');
 });
