@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { TestContext } from "node:test";
 import { replayTarget } from "../../src/evidence/replay.ts";
+import { DIRECT } from "../../src/confine.ts";
 import type { FunctionIr, Variable } from "../../src/lower/ir.ts";
 import { folder, MODULE, opened } from "../unit/helpers/project.ts";
 import { probeReplay, replayInContainer, writeWorkFolder, type ReplayModules, type ReplayRequest, type Value } from "../../src/evidence/container.ts";
@@ -753,7 +754,7 @@ test("replay across files: a false contract of a function without a loop or a ca
   const judged = async (fn: FunctionIr) => {
     const work = newFolder();
     const got = await replayTarget({
-      fn, target, counterexamples: [], model: [], userInputs: [], folder: work, modules: modulesOf,
+      fn, target, counterexamples: [], model: [], userInputs: [], folder: work, modules: modulesOf, start: DIRECT,
       run: (request) => replayInContainer(engine, image, request),
     });
     assert.deepEqual(await all(work), [], "a container is left");

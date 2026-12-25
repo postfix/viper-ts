@@ -9,6 +9,7 @@ import { test, type TestContext } from "node:test";
 import { openProject, ProjectError, type OpenProject } from "../../src/frontend/project.ts";
 import { checkFunction } from "../../src/frontend/subset.ts";
 import { sha256 } from "../../src/hash.ts";
+import { DIRECT } from "../../src/confine.ts";
 
 // Each test starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: 600_000 };
@@ -43,7 +44,7 @@ async function projectOf(
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     symlinkSync(to, join(dir, path));
   }
-  const project = await openProject({ projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip" });
+  const project = await openProject({ projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip", start: DIRECT });
   t.after(() => project.close());
   return project;
 }

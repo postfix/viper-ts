@@ -57,7 +57,7 @@ The verifier should establish that for every admitted BigInt input, if the funct
 
 The commands came with milestone M1. Milestone M2 added `number`, milestone M3 records, and milestone M4 loops and calls. What they support is described in [doc/support.md](doc/support.md).
 
-1. Install the pinned tools, build Viper-TS and the runner JAR, pull the replay image and write the host configuration, as [doc/toolchain.md](doc/toolchain.md) describes.
+1. Install the pinned tools, build Viper-TS, the runner JAR and `viper-confine`, which confines the TypeScript compiler, pull the replay image and write the host configuration, as [doc/toolchain.md](doc/toolchain.md) describes.
 2. The runner JAR is not published, so you build it yourself. It must have the SHA-256 in `toolchain.lock.json`. A mismatch is an error, not a reason to edit the lock file.
 3. Your project needs a `tsconfig.json` and TypeScript 7.1.2. In the project folder, run `npm install --prefix . --save-dev --save-exact typescript@7.1.2`. Keep `--prefix .`: without it, npm installs into a parent folder that has a `package.json` when this folder has none.
 4. Run the tool from your project folder, with the pinned Node. `VIPER_TS` is the folder where you built it:
@@ -71,7 +71,7 @@ The commands came with milestone M1. Milestone M2 added `number`, milestone M3 r
 
    You can instead install the package in a folder outside your project and the checkout, as [doc/toolchain.md](doc/toolchain.md#build-viper-ts) describes. Where this README and doc/support.md write `viper-ts`, they mean the installed command, or `node "$VIPER_TS/dist/cli.js"` from a checkout.
 
-The result bundle contains a generated Viper program, original-source mappings, verification obligations and decisions, recorded assumptions, toolchain identities, and a JSON receipt that `reproduce` can check. When a counterexample can be concretely replayed, it also contains the witness and observed violation. The receipt has schema version 2: a proof in it is conditional on external callers keeping the listed assumptions, and every field that it lacks has a reason under `absent`. `reproduce` answers a bundle of version 1 with `UNSUPPORTED_RECEIPT_VERSION`.
+The result bundle contains a generated Viper program, original-source mappings, verification obligations and decisions, recorded assumptions, toolchain identities, and a JSON receipt that `reproduce` can check. When a counterexample can be concretely replayed, it also contains the witness and observed violation. The receipt has schema version 3: a proof in it is conditional on external callers keeping the listed assumptions, and every field that it lacks has a reason under `absent`. `reproduce` also checks a bundle of version 2, and answers one of version 1 with `UNSUPPORTED_RECEIPT_VERSION`.
 
 ### New in M4
 

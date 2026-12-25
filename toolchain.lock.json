@@ -22,6 +22,10 @@
       "version": "4.13.3",
       "sha256": "4c13bd5b2526453ba7f88ffd852bbaec80a8132638cbe60ed3463dbc98952711",
       "url": "https://github.com/Z3Prover/z3/releases/download/z3-4.13.3/z3-4.13.3-x64-glibc-2.35.zip"
+    },
+    "confine": {
+      "version": "1",
+      "sha256": "9ff3edbf21615e52b3ccf0935c05efbf76cd421710be3ea8c25c5100ce01dd6d"
     }
   },
   "sources": {

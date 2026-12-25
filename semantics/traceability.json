@@ -1724,9 +1724,72 @@
         {
           "file": "tests/backend/runner.test.ts",
           "test": "a Z3 that reaches its memory limit gives out_of_memory"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "from inside, every attempt on the network, files, processes and the environment is refused"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "control: unconfined, the same attempts succeed"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "a program that is started from inside can do nothing more"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "--probe confines itself and reports every attempt as refused"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "the pinned zig builds the launcher of the lock file, the same from two folders"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "the project, the clauses and the replay check each start the compiler confined, with the same answers"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "a compiler that writes more than the output limit is ended"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "a compiler that holds more memory or makes more threads than it may is ended"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "the decision is confined only when the probe shows every attempt refused"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "by consent the compiler gets its arguments, and nothing of its standard error reaches the terminal"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "where the compiler cannot be confined and the user did not consent, the run ends before it starts"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "by consent in the host configuration the compiler runs unconfined, and only where it cannot be confined"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a viper-confine of another hash is refused, with the consent too"
+        },
+        {
+          "file": "tests/unit/toolchain.test.ts",
+          "test": "checkEnv says what a run would do with the compiler, and is not ready when it would refuse"
+        },
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "PROVED needs the confinement report in version 3, and its absence is explained by version"
+        },
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "a repeat compares how the compiler ran, and the sender's consent is not taken over"
         }
-      ],
-      "open": "Not built: confinement of the compiler, which runs on the host without it and without a separate consent of the user; a report of the confinement in the receipt."
+      ]
     },
     {
       "id": "R-SEC-04",

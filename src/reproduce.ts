@@ -25,7 +25,7 @@ import { verify, type Recorded, type VerifyOptions } from "./verify.ts";
 export interface Difference {
   // null outside `targets`.
   target: number | null;
-  item: "bundle" | "toolchain" | "replay" | "resource_limit" | "program" | "obligations" | "status" | "reasonCode" | "receipt";
+  item: "bundle" | "toolchain" | "replay" | "resource_limit" | "program" | "obligations" | "status" | "reasonCode" | "receipt" | "confinement";
 }
 
 type Item = Difference["item"];
@@ -34,7 +34,7 @@ type Item = Difference["item"];
 export type Calls = readonly (readonly CallAt[] | undefined)[];
 
 // Differences that come from this computer alone.
-const LOCAL: Item[] = ["toolchain", "replay", "resource_limit"];
+const LOCAL: Item[] = ["toolchain", "replay", "resource_limit", "confinement"];
 
 // Only a match confirms the evidence, so every other result has the exit code of an evidence error (§9 of the
 // spec).
@@ -299,8 +299,17 @@ async function compareTarget(
   return order(found);
 }
 
-const ORDER: Item[] = ["bundle", "replay", "resource_limit", "program", "obligations", "status", "reasonCode", "receipt"];
+const ORDER: Item[] = ["bundle", "replay", "resource_limit", "confinement", "program", "obligations", "status", "reasonCode", "receipt"];
 const order = (found: Set<Item>) => ORDER.filter((item) => found.has(item));
+
+// How the compiler ran on the sender's computer is the sender's statement: a repeat cannot show it. A repeat
+// confines under the rules of this computer, so a confined run that was recorded as unconfined is no difference.
+// A report that one side lacks differs like any other field.
+function confinementDifference(recorded: Bundle["receipt"]["confinement"], repeated: Bundle["receipt"]["confinement"]): "confinement" | "receipt" | null {
+  if (!recorded || !repeated) return recorded === repeated ? null : "receipt";
+  if (recorded.mode === "unconfined" && repeated.mode === "confined") return null;
+  return isDeepStrictEqual(recorded, repeated) ? null : "confinement";
+}
 
 // Every difference between the recorded bundle and that of the repeated run.
 export async function differences(recorded: Bundle, repeated: Bundle, calls: Calls = []): Promise<Difference[]> {
@@ -314,12 +323,14 @@ export async function differences(recorded: Bundle, repeated: Bundle, calls: Cal
   const sources = recorded.source.size === repeated.source.size &&
     [...recorded.source].every(([path, bytes]) => repeated.source.get(path)?.equals(bytes));
   if (
-    a.scope !== b.scope || !isDeepStrictEqual(a.confinement, b.confinement) || !sources || !isDeepStrictEqual(recorded.links, repeated.links) || !isDeepStrictEqual(a.inputs, b.inputs) ||
+    a.scope !== b.scope || !sources || !isDeepStrictEqual(recorded.links, repeated.links) || !isDeepStrictEqual(a.inputs, b.inputs) ||
     !isDeepStrictEqual(spans(a.diagnostics), spans(b.diagnostics)) || a.targets.length !== b.targets.length ||
     ["contracts.json", "witnesses.json"].some((path) => !same(recorded.files.get(path), repeated.files.get(path)))
   ) {
     run.add("receipt");
   }
+  const confinement = confinementDifference(a.confinement, b.confinement);
+  if (confinement) run.add(confinement);
   for (const item of run) found.push({ target: null, item });
 
   const count = Math.min(a.targets.length, b.targets.length);
@@ -485,6 +496,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       ...(options.runner && { runner: options.runner }),
       ...(options.replay && { replay: options.replay }),
       skipProjectCompiler: true,
+      ...(receipt.schemaVersion === 2 && { receiptVersion: 2 as const }),
       saved: {
         projectPath,
         files: [...recorded.source].map(([path, bytes]) => ({ path, bytes })),

@@ -35,6 +35,7 @@ import { lowerFunction, rules as enabledRules, type Callee } from "./lower/lower
 import { emitPrecondition, emitProgram, modelParameters, ProgramLimitError, type Program } from "./silver/emit.ts";
 import { textProblem } from "./silver/text.ts";
 import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
+import type { CompilerStart } from "./confine.ts";
 import { bareTarget, homeOf, projectRootOf, receiptDiagnostics, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
 // The design limit for contracts.json and the witness file.
@@ -149,7 +150,9 @@ export interface CallsSink { onCalls?: (target: number, calls: readonly CallAt[]
 // The steps after the tool check, in the design's order.
 export async function analyse(
   options: VerifyOptions, work: string, gathered: Gathered,
-  { lock, tools, container, externalRoots }: { lock: LockFile; tools: Tools; container: Container; externalRoots: readonly string[] },
+  { lock, tools, container, externalRoots, start }: {
+    lock: LockFile; tools: Tools; container: Container; externalRoots: readonly string[]; start: CompilerStart;
+  },
 ): Promise<void> {
   const { files, targets } = gathered;
   // Of the targets that have finished, counted from the input alone: what a proof or replay gives decides about no
@@ -177,6 +180,7 @@ export async function analyse(
     compiler: options.compiler,
     source: options.saved,
     externalRoots,
+    start,
   });
   try {
     const compiler = options.compiler ?? join(installedPrograms().typescriptPlatform, "lib", "tsc");
@@ -186,7 +190,7 @@ export async function analyse(
     const parse = async () => {
       // Asked before analyze(), during which the time that is left does not change.
       const left = project.analysisLeftMs();
-      return (parsed ??= await project.analyze(() => (options.parse ?? parseClauses)(clauses, compiler, left)));
+      return (parsed ??= await project.analyze(() => (options.parse ?? parseClauses)(clauses, start, compiler, left)));
     };
     // Each target is found and its calls are read before any is judged: they give the order of the run.
     const resolved: Resolved[] = [];
@@ -204,7 +208,7 @@ export async function analyse(
       const { found, refused, calls } = resolved[index]!;
       const entries = new Map(calls.map((call): [CallExpression, CalleeEntry] =>
         [call.node, calleeEntry(call, index, contracts, cycleOf, judged)]));
-      const { result, counted } = await verifyTarget({ options, project, tools, work, files, index, contract, contracts, entry: targets[index]!, userInputs, container, parse, compiler, contractDigest: gathered.contractDigest, held, later: order.length - position - 1, unparsed: unparsed.get(index), found, refused, calls, entries, judged, targets, lines });
+      const { result, counted } = await verifyTarget({ options, project, tools, work, files, index, contract, contracts, entry: targets[index]!, userInputs, container, parse, compiler, start, contractDigest: gathered.contractDigest, held, later: order.length - position - 1, unparsed: unparsed.get(index), found, refused, calls, entries, judged, targets, lines });
       targets[index] = { ...result, diagnostics: receiptDiagnostics(result.diagnostics, homeOf(options)) };
       // A target with a claim was counted before its proof, and so was a caller that then ended without one.
       if (result.claim === undefined && !counted) {
@@ -433,6 +437,7 @@ interface TargetRun {
   parse: () => Promise<Map<Clause, ParsedClause>>;
   // The program that reads the clauses. The replay parses with the same one.
   compiler: string;
+  start: CompilerStart;
   // Of contracts.json, where the clauses of the obligations are.
   contractDigest: string;
   // What the targets before this one have in receipt.json and in their programs. A target that is judged adds to it.
@@ -740,7 +745,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
 }
 
 async function proveTarget(
-  { options, project, tools, work, files, index, contract, userInputs, container, compiler, calls, targets }: TargetRun,
+  { options, project, tools, work, files, index, contract, userInputs, container, compiler, start, calls, targets }: TargetRun,
   { found, target, check, used }: Checked, { ir, program, precondition, obligations, claim }: Lowered,
 ): Promise<TargetResult> {
   const looped = check.loops.length > 0 || ir.callees.length > 0;
@@ -795,7 +800,7 @@ async function proveTarget(
   save("program.vpr", Buffer.from(program.text));
   let trace: Facts["trace"];
   const ended = (decision: Decision): TargetResult => {
-    save("obligations.json", obligationsFile(decision.obligations));
+    save("obligations.json", obligationsFile(decision.obligations, options.receiptVersion));
     const { status, reasonCode, diagnostics } = decision;
     return {
       target, status, reasonCode, diagnostics, claim, obligations: decision.obligations, nonVacuity: search.nonVacuity,
@@ -829,6 +834,7 @@ async function proveTarget(
       folder: replayFolder,
       analysisLimitMs: project.analysisLeftMs(),
       compiler,
+      start,
       ...("run" in available ? { run: available.run } : BROKEN.has(available.reason) && { broken: true }),
     });
     replay = report.replay;

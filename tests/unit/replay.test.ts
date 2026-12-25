@@ -14,6 +14,7 @@ import { loadSchema } from "../../src/json.ts";
 import type { BinaryOperator, Expression, FunctionIr, ValueType, Variable } from "../../src/lower/ir.ts";
 import type { ReplayModules } from "../../src/evidence/container.ts";
 import type { Value } from "../../src/values.ts";
+import { DIRECT } from "../../src/confine.ts";
 
 // Each test starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: 600_000 };
@@ -82,7 +83,7 @@ async function targets(files: string[], options: object = {}) {
   // Modules that only a declaration names.
   writeFileSync(join(dir, "src/pkg.d.ts"), ["pkg", "lib.ts"].map((name) => `declare module "${name}" { export const g: any; }\n`).join(""));
   files.forEach((source, i) => writeFileSync(join(dir, `src/t${i}.ts`), source));
-  const project = await openProject({ projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip" });
+  const project = await openProject({ projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip", start: DIRECT });
   const close = async () => {
     await project.close();
     rmSync(dir, { recursive: true, force: true });
@@ -115,7 +116,7 @@ test("a target that its file does not export is eligible under its own name, wit
   other.push(F);
   const { found, close } = await targets([...NOT_EXPORTED, ...taken, ...other]);
   t.after(close);
-  const got = await Promise.all(found.map((target) => eligibility(target)));
+  const got = await Promise.all(found.map((target) => eligibility(target, { start: DIRECT })));
   assert.deepEqual(got.slice(0, NOT_EXPORTED.length), NOT_EXPORTED.map(() => ({ exportName: "f", addedExport: "f" })));
   assert.deepEqual(got.slice(NOT_EXPORTED.length, NOT_EXPORTED.length + taken.length),
     taken.map(() => ({ reason: "f is not exported, and the file exports something else under that name" })));
@@ -132,7 +133,7 @@ test("the added export is a line of its own behind the unchanged JavaScript of t
   for (const [i, javascript] of endings.entries()) {
     const stand = container();
     await replayTarget({
-      fn, target: { ...found[0]!, javascript }, counterexamples: [], folder: "/work", userInputs: [],
+      fn, target: { ...found[0]!, javascript }, counterexamples: [], folder: "/work", userInputs: [], start: DIRECT,
       model: [{ name: "v0_x", type: "bigint" }], run: stand.run,
     });
     const [request] = stand.calls;
@@ -151,7 +152,7 @@ test("the identity names the added export, and only that of a target that needs 
   for (const [i, added] of ["f", undefined, undefined].entries()) {
     const stand = container((value) => returned(value + 1n));
     const got = await replayTarget({
-      fn, target: found[i]!, counterexamples: [], folder: "/work", userInputs: [],
+      fn, target: found[i]!, counterexamples: [], folder: "/work", userInputs: [], start: DIRECT,
       model: [{ name: "v0_x", type: "bigint" }], run: stand.run,
     });
     assert.equal(got.replay.status, "violation_found");
@@ -166,7 +167,7 @@ test("only a file that runs nothing when it loads is eligible", LIMIT, async (t)
   const { found, close } = await targets(FILES.map(([source]) => source));
   t.after(close);
   for (const [i, [source, name]] of FILES.entries()) {
-    const got = await eligibility(found[i]!);
+    const got = await eligibility(found[i]!, { start: DIRECT });
     assert.equal("exportName" in got ? got.exportName : null, name, `${source}: ${JSON.stringify(got)}`);
   }
 });
@@ -175,7 +176,7 @@ test("the compiled JavaScript is checked by its syntax tree", LIMIT, async (t) =
   const { found, close } = await targets([EXPORTED]);
   t.after(close);
   const code = "export function f(x) { return x; }\n";
-  const of = (javascript?: string) => eligibility({ ...found[0]!, javascript });
+  const of = (javascript?: string) => eligibility({ ...found[0]!, javascript }, { start: DIRECT });
   // The source decides the name: the JavaScript is not asked for it.
   assert.deepEqual(await of("export function other() {}"), { exportName: "f" });
   assert.deepEqual(await of(`${code}// import x from "y"\nexport function g() { return \`import("z")\`.match(/"import/); }`), { exportName: "f" });
@@ -194,7 +195,7 @@ test("the name is the one under which the emitted module has the target", LIMIT,
   const source = FILES.find(([, name]) => name === "real")![0];
   const { found, close } = await targets([source]);
   t.after(close);
-  const got = await eligibility(found[0]!);
+  const got = await eligibility(found[0]!, { start: DIRECT });
   assert.ok("exportName" in got);
   const dir = mkdtempSync(join(tmpdir(), "viper-ts-replay-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -210,7 +211,7 @@ test("an import that the compiler adds makes the file ineligible", LIMIT, async 
   const { found, close } = await targets([source], { importHelpers: true, target: "es2022", lib: ["esnext"] });
   t.after(close);
   assert.match(found[0]!.javascript!, /from "tslib"/);
-  const got = await eligibility(found[0]!);
+  const got = await eligibility(found[0]!, { start: DIRECT });
   assert.match("reason" in got ? got.reason : "", /JavaScript contains an import/);
 });
 
@@ -260,7 +261,7 @@ type Extra = Partial<Omit<ReplayOptions, "model" | "witness" | "recorded" | "use
 async function replay({ viperNames = ["v0_x"], witness, recorded, userInputs = [], ...extra }: Extra = {}) {
   const { parameters } = extra.fn ?? fn;
   return replayTarget({
-    fn, target: (await TARGET).found[0]!, counterexamples: [], folder: "/work",
+    fn, target: (await TARGET).found[0]!, counterexamples: [], folder: "/work", start: DIRECT,
     model: viperNames.map((name, i) => ({ name, type: parameters[i]!.type as ValueType })),
     witness: witness && input(witness), recorded: recorded && input(recorded), userInputs: userInputs.map(input), ...extra,
   });
@@ -401,7 +402,7 @@ test("decide() accepts the violation", LIMIT, async () => {
 test("the time left for the analysis limits the compiler that reads the JavaScript", LIMIT, async () => {
   const failed = (error: unknown) => (error as { reasonCode?: string }).reasonCode === "COMPILER_FAILED";
   await assert.rejects(replay({ run: container().run, analysisLimitMs: 0 }), failed);
-  await assert.rejects(eligibility((await TARGET).found[0]!, { analysisLimitMs: 0 }), failed);
+  await assert.rejects(eligibility((await TARGET).found[0]!, { start: DIRECT, analysisLimitMs: 0 }), failed);
 });
 
 test("a recorded witness is tried first", LIMIT, async () => {
@@ -589,8 +590,8 @@ test("a file longer than 1,048,576 UTF-16 units is not replayed", LIMIT, async (
   const sized = (length: number) => `${EXPORTED}\n//${"x".repeat(length - EXPORTED.length - 3)}`;
   const { found, close } = await targets([sized(1_048_576), sized(1_048_577)]);
   t.after(close);
-  assert.deepEqual(await eligibility(found[0]!), { exportName: "f" });
-  assert.deepEqual(await eligibility(found[1]!), { reason: "the file is longer than 1,048,576 UTF-16 units" });
+  assert.deepEqual(await eligibility(found[0]!, { start: DIRECT }), { exportName: "f" });
+  assert.deepEqual(await eligibility(found[1]!, { start: DIRECT }), { reason: "the file is longer than 1,048,576 UTF-16 units" });
 });
 
 test("a skipped input is named also when no input is left to run", LIMIT, async () => {
@@ -680,7 +681,7 @@ async function replayRecords(first: Records, outcome: Outcome, fn: FunctionIr = 
     identity: { ...identity, files: [] }, started: true, failure: null,
     outcomes: (request.inputs as Records[]).map((one, i) => (i === 0 ? outcome : idle(one))),
   });
-  const got = await replayTarget({ fn, target: (await TARGET).found[0]!, counterexamples: [], model: [], folder: "/work", userInputs: [first], run, resultBudget });
+  const got = await replayTarget({ fn, target: (await TARGET).found[0]!, start: DIRECT, counterexamples: [], model: [], folder: "/work", userInputs: [first], run, resultBudget });
   assert.equal(valid(got.record), null);
   assert.deepEqual(got.record!.runs[0]!.input, first);
   return got;
@@ -789,7 +790,7 @@ test("two equal objects and one shared object are two inputs, and both run", LIM
   const one = { arguments: [reference("o0"), reference("o0")], objects: [object("o0", 3n)] };
   const stand = { inputs: [] as Records[] };
   await replayTarget({
-    fn: records, target: (await TARGET).found[0]!, counterexamples: [], model: [], folder: "/work", userInputs: [equal, one],
+    fn: records, target: (await TARGET).found[0]!, start: DIRECT, counterexamples: [], model: [], folder: "/work", userInputs: [equal, one],
     run: (request) => {
       stand.inputs = request.inputs as Records[];
       return Promise.resolve({ identity: { ...identity, files: [] }, started: true, failure: null, outcomes: stand.inputs.map(idle) });
@@ -819,7 +820,7 @@ test("records through the harness: one shared object breaks a false clause, and 
     return Promise.resolve({ identity: { ...identity, files: [] }, started: true, outcomes, failure: null });
   };
   const replayed = async (i: number, fn: FunctionIr) => {
-    const got = await replayTarget({ fn, target: found[i]!, counterexamples: [], model: [], folder: "/work", userInputs: [], run });
+    const got = await replayTarget({ fn, target: found[i]!, start: DIRECT, counterexamples: [], model: [], folder: "/work", userInputs: [], run });
     assert.equal(valid(got.record), null);
     return got.replay;
   };
@@ -952,18 +953,18 @@ test("a file with named imports and re-exports by relative paths is eligible wit
   t.after(close);
   for (const [i, [source, name]] of ACROSS.entries()) {
     const linked = oneFile();
-    const got = await eligibility(found[i]!, { modules: linked });
+    const got = await eligibility(found[i]!, { start: DIRECT, modules: linked });
     assert.equal("exportName" in got ? got.exportName : null, name, `${source}: ${JSON.stringify(got)}`);
   }
   // Without the modules such a file is as before.
-  assert.deepEqual(await eligibility(found[0]!), { reason: "the file has more than functions and types" });
+  assert.deepEqual(await eligibility(found[0]!, { start: DIRECT }), { reason: "the file has more than functions and types" });
 });
 
 test("the compiled JavaScript of each file has no import but the linked ones, and runs nothing", LIMIT, async (t) => {
   const { found, close } = await targets([CALLS]);
   t.after(close);
   const of = async (javascript: string, modules = oneFile()) => {
-    const got = await eligibility({ ...found[0]!, javascript }, { modules });
+    const got = await eligibility({ ...found[0]!, javascript }, { start: DIRECT, modules });
     return "exportName" in got;
   };
   const code = 'import { g } from "./lib.ts";\nexport function f(x) { return g(x); }\n';
@@ -992,7 +993,7 @@ test("at most 100 files are loaded", LIMIT, async (t) => {
   t.after(close);
   const of = async (others: number) => {
     const files = Array.from({ length: others }, (_, i) => ({ name: `m${i + 1}.mjs`, path: `src/m${i + 1}.ts`, javascript: LIB }));
-    return "exportName" in (await eligibility(found[0]!, { modules: oneFile(LIB, { files }) }));
+    return "exportName" in (await eligibility(found[0]!, { start: DIRECT, modules: oneFile(LIB, { files }) }));
   };
   assert.equal(await of(99), true);
   assert.equal(await of(100), false);
@@ -1188,7 +1189,7 @@ test("lines are taken in any order, and at most one for each input", LIMIT, asyn
 test("an added export is only written for a name that is an identifier", LIMIT, async (t) => {
   const { found, close } = await targets([`${F}export {};`]);
   t.after(close);
-  const got = await eligibility({ ...found[0]!, symbol: "f }; globalThis.x = 1; export { f" });
+  const got = await eligibility({ ...found[0]!, symbol: "f }; globalThis.x = 1; export { f" }, { start: DIRECT });
   assert.ok("reason" in got);
 });
 
@@ -1200,7 +1201,7 @@ test("a type under the name of a target that is not exported is no value, and th
     `const g = 1n;\n${F}export { g as f };`,
   ]);
   t.after(close);
-  const got = await Promise.all(found.map((target) => eligibility(target)));
+  const got = await Promise.all(found.map((target) => eligibility(target, { start: DIRECT })));
   assert.deepEqual(got.slice(0, 3), Array(3).fill({ exportName: "f", addedExport: "f" }));
   assert.ok("reason" in got[3]!);
 });
@@ -1214,7 +1215,7 @@ test("no added export when a loaded file imports or re-exports the name from the
   const lib = (line: string) => oneFile(`${line}\n${LIB}`, {
     links: [["module.mjs", "./lib.ts", "m1.mjs"], ["m1.mjs", "./t0.ts", "module.mjs"], ["m1.mjs", "./other.ts", "m1.mjs"]],
   });
-  const of = async (line: string) => eligibility(found[0]!, { modules: lib(line) });
+  const of = async (line: string) => eligibility(found[0]!, { start: DIRECT, modules: lib(line) });
   for (const line of [
     'import { f } from "./t0.ts";', 'import { f as k } from "./t0.ts";', 'import { "f" as k } from "./t0.ts";',
     'import { g as k, f as l } from "./t0.ts";', 'export { f } from "./t0.ts";', 'export { f as z } from "./t0.ts";',
@@ -1233,7 +1234,7 @@ test("no added export when a loaded file imports or re-exports the name from the
   }
   // The target's file can import from itself.
   const itself = await eligibility({ ...found[0]!, javascript: `import { f as k } from "./t0.ts";\n${found[0]!.javascript}` },
-    { modules: oneFile(LIB, { links: [["module.mjs", "./lib.ts", "m1.mjs"], ["module.mjs", "./t0.ts", "module.mjs"]] }) });
+    { start: DIRECT, modules: oneFile(LIB, { links: [["module.mjs", "./lib.ts", "m1.mjs"], ["module.mjs", "./t0.ts", "module.mjs"]] }) });
   assert.deepEqual(itself, { reason: "f is not exported, and its own file imports that name from itself, which Node refuses", always: true });
 });
 
@@ -1243,5 +1244,5 @@ test("a target that is exported keeps its way when a file imports another name",
   const modules = oneFile(`import { k } from "./t0.ts";\n${LIB}`, {
     links: [["module.mjs", "./lib.ts", "m1.mjs"], ["m1.mjs", "./t0.ts", "module.mjs"]],
   });
-  assert.deepEqual(await eligibility(found[0]!, { modules }), { exportName: "k" });
+  assert.deepEqual(await eligibility(found[0]!, { start: DIRECT, modules }), { exportName: "k" });
 });

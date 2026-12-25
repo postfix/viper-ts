@@ -11,6 +11,7 @@ import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { runDecision, statusOf } from "./decision.ts";
 import { BundleError, MAX_BUNDLE_MARKS, MAX_FILE_MARKS, MAX_KEY_NAMES, MAX_RECEIPT_MARKS, MAX_TOTAL_BYTES, writeBundle } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
+import { decideConfinement } from "./confine.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import type { Input } from "./evidence/input.ts";
 import { explained, explainTarget, exitCode, RECEIPT_VERSION, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
@@ -67,6 +68,9 @@ export interface VerifyOptions {
   parse?: typeof parseClauses;
   skipProjectCompiler?: boolean;
   saved?: Saved;
+  // Only reproduce sets this, when it repeats a bundle of version 2: the run then writes that version. No
+  // caller of the command line can set it.
+  receiptVersion?: 2;
   // By the place of the target in contracts.json.
   recorded?: readonly (Recorded | undefined)[];
 }
@@ -178,6 +182,8 @@ export interface Gathered {
   toolchain: ToolchainUsed;
   contractDigest?: string;
   record?: ProjectRecord;
+  // How the compiler ran. Undefined when the run ended before that was decided.
+  confinement?: Receipt["confinement"];
   // The paths that the compiler was refused.
   refused: Diagnostic[];
 }
@@ -217,7 +223,7 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
   const forget = onInterrupt(removeWork);
   try {
     work = await mkdtemp(join(resolve(options.workDir), "verify-"));
-    const checked = await checkToolchain(options, gathered);
+    const checked = await checkToolchain(options, gathered, work);
     const { analyse } = await import("./analysis.ts");
     await analyse(options, work, gathered, checked);
   } catch (error) {
@@ -247,7 +253,7 @@ export interface Tools {
   z3Path: string;
 }
 
-async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
+async function checkToolchain(options: VerifyOptions, gathered: Gathered, work: string) {
   checkPlatform();
   const semanticsDigest = await folderDigest(fileURLToPath(new URL("../semantics", import.meta.url)));
   gathered.toolchain = toolchainUsed({ semanticsDigest });
@@ -263,9 +269,14 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
   // Recorded also when nothing is replayed. It does not affect a proof.
   const answer = await checkContainerEngine(config, options.host);
   if ("engine" in answer) gathered.toolchain = toolchainUsed({ lock, tools: found, engine: answer.engine, semanticsDigest });
+  const launcher = found.find((tool) => tool.name === "confine")!;
+  // Before anything starts the compiler.
+  const { start, ...confinement } =
+    await decideConfinement({ tool: launcher, consent: config.allowUnconfinedCompiler === true, folder: work });
+  gathered.confinement = confinement;
   const path = (name: string) => found.find((tool) => tool.name === name)!.path!;
   const tools: Tools = { javaPath: path("java"), runnerJarPath: path("runner"), z3Path: path("z3") };
-  return { lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [] };
+  return { lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [], start };
 }
 
 export type Container = () => Promise<
@@ -330,7 +341,7 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
   });
   const run = reason ?? runDecision(targets);
   const receipt = explained<Omit<Receipt, "artifacts">>({
-    schemaVersion: RECEIPT_VERSION,
+    schemaVersion: options.receiptVersion ?? RECEIPT_VERSION,
     requestId: randomUUID(),
     ...run,
     // A project that could not be opened has its refused paths in the failure already.
@@ -339,6 +350,8 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
     inputs: { ...record?.inputs, ...(contractDigest !== undefined && { contractDigest }) },
     options: { timeoutMs: options.timeoutMs },
     toolchain: used,
+    // A receipt of version 2 is one that is repeated, and that version had no report.
+    ...(gathered.confinement && options.receiptVersion !== 2 && { confinement: gathered.confinement }),
     targets,
   });
   await writeBundle(options.out, {

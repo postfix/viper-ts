@@ -8,13 +8,15 @@ export interface Tools {
   javaPath: string;
   runnerJarPath: string;
   z3Path: string;
+  // verify and reproduce start the compiler of the project confined by it.
+  confinePath?: string;
 }
 
 // The tests use the tools that the user approved in the host configuration.
 export function hostTools(): Tools {
   const config = process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config");
-  const { javaPath, runnerJarPath, z3Path } = JSON.parse(readFileSync(join(config, "viper-ts", "config.json"), "utf8"));
-  return { javaPath, runnerJarPath, z3Path };
+  const { javaPath, runnerJarPath, z3Path, confinePath } = JSON.parse(readFileSync(join(config, "viper-ts", "config.json"), "utf8"));
+  return { javaPath, runnerJarPath, z3Path, confinePath };
 }
 
 export function temporaryFolder(): string {

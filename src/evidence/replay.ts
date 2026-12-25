@@ -8,6 +8,7 @@ import {
   type SourceFile, type StringLiteral,
 } from "typescript/ast";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
+import { clientOptions, type CompilerStart } from "../confine.ts";
 import { argumentsOf, clauseValue, isDivisionByZero, OutOfWork, resultOf, Work } from "../evaluate.ts";
 import { PADDING } from "../frontend/precheck.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
@@ -123,7 +124,7 @@ const FOLDER = "/viper-ts-replay";
 // refuses to load a file that imports a name which is not exported, and with the added export it would load.
 async function addedByCompiler(
   files: readonly { path: string | undefined; javascript: string; paths: ReadonlySet<string>; target: ReadonlySet<string> }[],
-  addedExport: string | undefined, { analysisLimitMs, compiler }: CheckOptions,
+  addedExport: string | undefined, { analysisLimitMs, compiler, start }: CheckOptions,
 ): Promise<Extract<Eligibility, { reason: string }> | undefined> {
   // Without type annotations a number literal stands nearer to the start than in the source, so the text
   // gets padding against the compiler's crash. Behind it, a shebang line would be a syntax error.
@@ -138,7 +139,7 @@ async function addedByCompiler(
     writeFile: serverFS.noop,
     removeFile: serverFS.noop,
   };
-  const api = new API({ cwd: "/", fs, runExternalCode: false, ...(compiler && { tsserverPath: compiler }) });
+  const api = new API({ cwd: "/", fs, runExternalCode: false, ...clientOptions(start, compiler) });
   return watched(api, async () => {
     const program = await api.createProgram([...texts.keys()], { noLib: true, noResolve: true });
     for (const [i, path] of [...texts.keys()].entries()) {
@@ -162,6 +163,8 @@ async function addedByCompiler(
 }
 
 export interface CheckOptions {
+  // How the compiler is started (R-SEC-03).
+  start: CompilerStart;
   // What is left of the analysis time of the run.
   analysisLimitMs?: number;
   // Only tests pass another compiler.
@@ -182,7 +185,7 @@ const TOO_LONG = "the file is longer than 1,048,576 UTF-16 units";
 // sources are the matter of modulesOf, which gave them.
 export async function eligibility(
   { node, javascript, symbol, runsAsScript, exportsValue }: Pick<ProjectTarget, "node" | "javascript" | "symbol" | "runsAsScript" | "exportsValue">,
-  options: CheckOptions & { modules?: ReplayModules } = {},
+  options: CheckOptions & { modules?: ReplayModules },
 ): Promise<Eligibility> {
   const { modules } = options;
   const { statements, text } = node.getSourceFile();

@@ -17,6 +17,7 @@ import { reproduce, type ReproduceOptions } from "../../src/reproduce.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
 import { hostTools, script } from "../backend/helpers/tools.ts";
 import { ALL_CAPABILITIES } from "../unit/helpers/gates.ts";
+import { DIRECT } from "../../src/confine.ts";
 
 const LIMIT = { timeout: 900_000 };
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
@@ -232,7 +233,7 @@ test("an added export repeats, and a bundle that claims or omits it differs", LI
     const { addedExport, moduleSha256 } = await identityOf(s);
     assert.equal(addedExport, "abs");
     // What ran is the JavaScript of the compiler with the one line behind it.
-    const project = await openProject({ projectFile: s.verified.projectFile, projectCompiler: "skip" });
+    const project = await openProject({ projectFile: s.verified.projectFile, projectCompiler: "skip", start: DIRECT });
     const { javascript } = await project.target("src/abs.ts", "abs").finally(() => project.close());
     assert.equal(moduleSha256, sha(`${javascript}\nexport { abs };\n`));
     const pristine = s.at("pristine");

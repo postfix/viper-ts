@@ -26,7 +26,9 @@ export type ReasonCode =
 
 export type { Value };
 
-export const RECEIPT_VERSION = 2;
+// Version 2 is still read, and written only when reproduce repeats a version 2 bundle.
+export const RECEIPT_VERSION = 3;
+export type ReceiptVersion = 2 | typeof RECEIPT_VERSION;
 
 export interface SourcePosition { file: string; startByte: number; endByte: number; startUtf16: number; endUtf16: number }
 export interface ViperPosition { startLine: number; startColumn: number; endLine: number; endColumn: number }
@@ -172,7 +174,7 @@ export interface Artifact {
 export type Toolchain = Omit<ToolchainUsed, "schemaVersion">;
 
 export interface Receipt {
-  schemaVersion: typeof RECEIPT_VERSION;
+  schemaVersion: ReceiptVersion;
   requestId: string;
   status: Status;
   reasonCode: ReasonCode | null;
@@ -209,8 +211,8 @@ export function exitCode(status: Status): 0 | 1 | 2 | 3 {
 export const witnessDigest = (witness: FileInput) => sha256(Buffer.from(stableStringify(witness)));
 
 // The content of targets/<n>/obligations.json.
-export const obligationsFile = (obligations: Obligation[]) =>
-  Buffer.from(`${JSON.stringify({ schemaVersion: RECEIPT_VERSION, obligations }, null, 2)}\n`);
+export const obligationsFile = (obligations: Obligation[], version: ReceiptVersion = RECEIPT_VERSION) =>
+  Buffer.from(`${JSON.stringify({ schemaVersion: version, obligations }, null, 2)}\n`);
 
 export const ASSUMPTIONS: readonly Assumption[] = [
   ["typed-callers", "every caller passes values of the declared parameter types"],
@@ -377,7 +379,9 @@ const notRecorded: Reason<Explained> = ({ reasonCode }) => `not recorded: the ru
 const notAccepted: Reason<Explained> = ({ reasonCode }) =>
   `not recorded: it is missing, does not match the lock file, or was not reached before the run ended with ${reasonCode}`;
 const RUN_FIELDS: Record<string, Reason<Explained>> = {
-  confinement: () => "no confinement report is made yet, and no confinement is claimed",
+  confinement: ({ schemaVersion }) => (schemaVersion === 2
+    ? "no confinement report is made yet, and no confinement is claimed"
+    : "the run ended before the compiler's confinement was decided"),
   ...Object.fromEntries(["snapshotDigest", "contractDigest", "effectiveConfigDigest", "dependencyDigests", "projectPath", "projectFile", "externalRoots"]
     .map((name) => [`inputs.${name}`, notRecorded])),
   ...Object.fromEntries(["parser", "compiler", "node", "jvm", "runner", "z3", "silicon", "silver", "replayImage", "semanticsDigest"]
@@ -532,7 +536,7 @@ function checkArtifacts(receipt: Receipt, hashes: Map<string, string>): string |
 function checkEvidence(
   { target, status, claim, obligations, backend, nonVacuity }: TargetResult,
   index: number,
-  { inputs: { projectPath, projectFile } }: Receipt,
+  { schemaVersion, inputs: { projectPath, projectFile } }: Receipt,
   hashes: Map<string, string>,
 ): string | null {
   const savedSource = (file: string) => hashes.get(`source/${projectPath === "." ? "" : `${projectPath}/`}${file}.saved`);
@@ -542,7 +546,7 @@ function checkEvidence(
   }
   // The saved list and the receipt's are one, so no obligation can be left out of the receipt alone.
   const list = hashes.get(`targets/${index}/obligations.json`);
-  if (claim !== undefined && list !== undefined && list !== sha256(obligationsFile(obligations))) {
+  if (claim !== undefined && list !== undefined && list !== sha256(obligationsFile(obligations, schemaVersion))) {
     return "obligations.json is not the list of obligations";
   }
   const log = hashes.get(`targets/${index}/log.txt`);

@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openProject } from "../../../src/frontend/project.ts";
+import { DIRECT } from "../../../src/confine.ts";
 
 if (process.argv[3] === "cgroup-only") {
   const read = fs.readFileSync;
@@ -18,7 +19,7 @@ writeFileSync(join(folder, "tsconfig.json"), "{}");
 writeFileSync(join(folder, "abs.ts"), "export const one = 1n;\n");
 try {
   const project = await openProject({
-    projectFile: join(folder, "tsconfig.json"), projectCompiler: "skip", memoryLimitBytes: Number(process.argv[2]),
+    projectFile: join(folder, "tsconfig.json"), projectCompiler: "skip", start: DIRECT, memoryLimitBytes: Number(process.argv[2]),
   });
   await project.close();
   console.log(JSON.stringify({ opened: true }));

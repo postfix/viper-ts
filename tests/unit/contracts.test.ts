@@ -9,6 +9,7 @@ import type { Parameter } from '../../src/frontend/subset.ts';
 import type { ValueType } from '../../src/values.ts';
 import { at, project } from './helpers/loops.ts';
 import { check as checkFunctionOf } from './helpers/project.ts';
+import { DIRECT } from '../../src/confine.ts';
 
 const target = (more: object = {}) =>
   ({ file: 'src/abs.ts', symbol: 'abs', requires: [], ensures: [], effects: [], invariants: [], ...more });
@@ -116,7 +117,7 @@ async function contract(requires: string[], ensures: string[]): Promise<TargetCo
 // The function returns a bigint unless another type is given. One program holds all clauses of a test.
 async function check(requires: string[], ensures: string[], parameters = PARAMETERS, returnType: ValueType = 'bigint') {
   const found = await contract(requires, ensures);
-  const parsed = await parseClauses([...found.requires, ...found.ensures]);
+  const parsed = await parseClauses([...found.requires, ...found.ensures], DIRECT);
   return { ...checkClauses(found, { parameters, returnType }, parsed), contract: found, parsed };
 }
 
@@ -187,7 +188,7 @@ test('a compiler that crashes ends the parsing with COMPILER_FAILED', LIMIT, asy
   const compiler = join(dir, 'compiler');
   writeFileSync(compiler, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const found = await contract([], ['true']);
-  await assert.rejects(parseClauses(found.ensures, compiler),
+  await assert.rejects(parseClauses(found.ensures, DIRECT, compiler),
     (error: unknown) => (error as { reasonCode?: string }).reasonCode === 'COMPILER_FAILED');
 });
 
@@ -208,7 +209,7 @@ test('the time limit that the caller gives ends the parsing', { timeout: 120_000
   const compiler = join(dir, 'compiler');
   writeFileSync(compiler, '#!/bin/sh\nexec sleep 600\n', { mode: 0o755 });
   const found = await contract([], ['true']);
-  await assert.rejects(parseClauses(found.ensures, compiler, 100),
+  await assert.rejects(parseClauses(found.ensures, DIRECT, compiler, 100),
     (error: unknown) => (error as { reasonCode?: string }).reasonCode === 'COMPILER_FAILED');
 });
 
@@ -264,7 +265,7 @@ const EFFECTS = [{ root: 'a', field: 'value', mode: 'read' }, { root: 'a', field
 
 async function checkRecords(requires: string[], ensures: string[]) {
   const found = (await read([target({ requires, ensures, effects: EFFECTS })]))[0]!;
-  const parsed = await parseClauses([...found.requires, ...found.ensures]);
+  const parsed = await parseClauses([...found.requires, ...found.ensures], DIRECT);
   return checkClauses(found, { parameters: CELL, returnType: 'bigint' }, parsed);
 }
 
@@ -313,7 +314,7 @@ async function loopClauses(t: TestContext, clauses: string[]) {
   assert.deepEqual(found.rejections, []);
   const full = { file: 'src/main.ts', symbol: 'f', requires: [], ensures: [], ...contract };
   const signature = { parameters: found.parameters, returnType: found.returnType! };
-  return checkClauses(full, signature, await parseClauses(invariants[0]!.clauses), found.loops);
+  return checkClauses(full, signature, await parseClauses(invariants[0]!.clauses, DIRECT), found.loops);
 }
 
 const INVARIANTS: Record<string, string[]> = {

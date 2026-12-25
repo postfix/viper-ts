@@ -10,6 +10,7 @@ import { readBundle } from "../../src/evidence/bundle.ts";
 import { reproduce } from "../../src/reproduce.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
+import { launcher } from "./launcher.ts";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -73,6 +74,7 @@ function setup(t: TestContext, files: Record<string, string>, target = contract(
     javaPath: write("jdk/bin/java", "java"),
     runnerJarPath: write("runner.jar", "runner"),
     z3Path: write("z3", "z3"),
+    confinePath: launcher(),
     containerPath: write("engine", ENGINE, 0o755),
     containerEngine: "podman",
     externalRoots: [at("lib")],
