@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { checkClauses, parseClauses, readContracts } from '../../src/frontend/contracts.ts';
 import { checkEffects } from '../../src/frontend/effects.ts';
 import { openProject } from '../../src/frontend/project.ts';
-import { checkFunction } from '../../src/frontend/subset.ts';
 import { DIRECT } from '../../src/confine.ts';
+import { check } from './helpers/project.ts';
 
 interface Case {
   id: string;
@@ -29,22 +29,26 @@ test('19 refused heap cases end in these checks', () => {
   assert.equal(refused.length, 19);
 });
 
-// The reason that the three checks give in the order of verify, or null, and the rules that they used.
+// The reason that the three checks give in the order of verify, or null, and the rules that they used, over every
+// target in the order of the file: a case with a call uses rules of both.
 async function checks(id: string): Promise<{ reasonCode: string | null; rules: string[] }> {
   const folder = new URL(`cases/${id}/`, corpus);
-  const [contract] = await readContracts(readFileSync(new URL('contracts.json', folder)));
+  const contracts = await readContracts(readFileSync(new URL('contracts.json', folder)));
   const project = await openProject({ projectFile: fileURLToPath(new URL('tsconfig.json', folder)), projectCompiler: 'skip', start: DIRECT });
   try {
-    const found = await project.target(contract!.file, contract!.symbol);
-    const check = await project.analyze(() => checkFunction(found.node.getSourceFile(), found.node, found.checker, contract!, found));
-    if (check.reasonCode !== null) return { reasonCode: check.reasonCode, rules: check.rules };
-    if (checkEffects(contract!, check.parameters, check.records).length > 0) return { reasonCode: 'INVALID_CONTRACT', rules: [] };
-    const parsed = await parseClauses([...contract!.requires, ...contract!.ensures], DIRECT);
-    const clauses = checkClauses(contract!, { parameters: check.parameters, returnType: check.returnType! }, parsed);
-    return {
-      reasonCode: clauses.rejections.length > 0 ? 'INVALID_CONTRACT' : null,
-      rules: [...new Set([...check.rules, ...clauses.rules])].sort(),
-    };
+    const bySymbol = Object.fromEntries(contracts.map((contract) => [contract.symbol, contract]));
+    const rules = new Set<string>();
+    for (const contract of contracts) {
+      const found = await check(project, bySymbol, contract.symbol, contract.file);
+      for (const rule of found.rules) rules.add(rule);
+      if (found.reasonCode !== null) return { reasonCode: found.reasonCode, rules: [...rules].sort() };
+      if (checkEffects(contract, found.parameters, found.records).length > 0) return { reasonCode: 'INVALID_CONTRACT', rules: [] };
+      const parsed = await parseClauses([...contract.requires, ...contract.ensures], DIRECT);
+      const clauses = checkClauses(contract, { ...found, returnType: found.returnType! }, parsed);
+      if (clauses.rejections.length > 0) return { reasonCode: 'INVALID_CONTRACT', rules: [] };
+      for (const rule of clauses.rules) rules.add(rule);
+    }
+    return { reasonCode: null, rules: [...rules].sort() };
   } finally {
     await project.close();
   }
