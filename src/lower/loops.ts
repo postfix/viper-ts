@@ -16,7 +16,10 @@ export type LoopLine =
   | { kind: 'permission' | 'frame'; field: string; variable: Variable; unless: Variable[] }
   | { kind: 'read'; field: string; variable: Variable }
   | { kind: 'reference'; variable: Variable }
-  | { kind: 'fresh'; variable: Variable; parameters: Variable[] };
+  | { kind: 'fresh'; variable: Variable; parameters: Variable[] }
+  // The domain of a literal union, which the loop must keep: of a variable that it assigns, and of a field of a
+  // parameter that it writes.
+  | { kind: 'domain'; variable: Variable; field?: string; literals: readonly string[] };
 
 // What a loop does, with the loops inside it.
 interface Use {
@@ -25,6 +28,8 @@ interface Use {
   writers: Map<string, Set<Variable>>;
   /** The record variables that are assigned, also those that are declared inside. */
   assigned: Set<Variable>;
+  /** The variables of a literal union that are assigned, also those that are declared inside. */
+  narrow: Set<Variable>;
 }
 
 // Found once for each loop: loops can stand 200 deep, and each asks for those inside it.
@@ -36,6 +41,7 @@ function useOf(fn: FunctionIr, loop: Loop): Use {
   const touched = new Set<string>();
   const writers = new Map<string, Set<Variable>>();
   const assigned = new Set<Variable>();
+  const narrow = new Set<Variable>();
   const writer = (field: string, variable: Variable) => {
     touched.add(field);
     writers.set(field, (writers.get(field) ?? new Set()).add(variable));
@@ -75,6 +81,7 @@ function useOf(fn: FunctionIr, loop: Loop): Use {
       case 'assign':
         expression(s.value);
         if (s.variable.type === 'record' && s.variable.kind !== 'temporary') assigned.add(s.variable);
+        if (s.variable.literals) narrow.add(s.variable);
         return true;
       case 'write':
         expression(s.value);
@@ -94,6 +101,7 @@ function useOf(fn: FunctionIr, loop: Loop): Use {
         for (const field of inner.touched) touched.add(field);
         for (const [field, variables] of inner.writers) for (const variable of variables) writer(field, variable);
         for (const variable of inner.assigned) assigned.add(variable);
+        for (const variable of inner.narrow) narrow.add(variable);
         return true;
       }
     }
@@ -108,7 +116,7 @@ function useOf(fn: FunctionIr, loop: Loop): Use {
   for (const variable of loop.scope) {
     if (assigned.has(variable)) for (const field of variable.fields ?? []) touched.add(field);
   }
-  found = { touched, writers, assigned };
+  found = { touched, writers, assigned, narrow };
   uses.set(loop, found);
   return found;
 }
@@ -177,7 +185,7 @@ function clauseReads(loop: Loop): Map<string, Set<Variable>> {
  * memory holds, and the writer of the program counts each line.
  */
 export function* loopLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
-  const { touched, writers, assigned } = useOf(fn, loop);
+  const { touched, writers, assigned, narrow } = useOf(fn, loop);
   const records = fn.parameters.filter((parameter) => parameter.type === 'record');
   const reads = clauseReads(loop);
   // The loop can give such a variable another object, and then nothing but this line says which objects it is
@@ -219,5 +227,16 @@ export function* loopLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
   // is an object. A call asks for that.
   for (const variable of loop.scope) {
     if (assigned.has(variable) && !variable.fields?.length) yield { kind: 'reference', variable };
+  }
+  for (const variable of loop.literal ?? []) {
+    if (narrow.has(variable)) yield { kind: 'domain', variable, literals: variable.literals! };
+  }
+  for (const { name: field, literals } of fn.fields) {
+    if (!literals || !touched.has(field)) continue;
+    for (const effect of fn.effects) {
+      if (effect.field === field && effect.mode === 'write') {
+        yield { kind: 'domain', variable: fn.parameters[effect.parameter]!, field, literals };
+      }
+    }
   }
 }

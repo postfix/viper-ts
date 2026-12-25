@@ -75,7 +75,11 @@ async function run(
           const returnType = check.returnType!;
           assert.deepEqual(checkEffects(contract, check.parameters, check.records), [], contract.symbol);
           assert.deepEqual(checkClauses(contract, { parameters: check.parameters, returnType }, parsed).rejections, []);
-          const signature = { parameters: check.parameters, returnType, fields: check.fields };
+          const signature = {
+            parameters: check.parameters, returnType, fields: check.fields,
+            ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
+            ...(check.localDomains && { localDomains: check.localDomains }),
+          };
           return lowerFunction(target, contract, signature, parsed);
         });
         out.push(checked ? await lowered : await lowered.then(() => 'lowered', (error: Error) => error.name));

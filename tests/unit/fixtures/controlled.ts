@@ -93,7 +93,11 @@ export async function lowerControl(source: string | Record<string, string>, cont
           }
           const check = await read();
           checks[i] = check;
-          const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
+          const signature = {
+      parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
+      ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
+      ...(check.localDomains && { localDomains: check.localDomains }),
+    };
           if (!one.refused) {
             const rejections = check.reasonCode === null
               ? checkClauses(contract, signature, parsed, check.loops).rejections : check.rejections;

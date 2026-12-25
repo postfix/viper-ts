@@ -5,7 +5,7 @@ import { fileListDigest, sha256 } from "../hash.ts";
 import type { Parameter, ValueType } from "../frontend/subset.ts";
 import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
-import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value } from "../values.ts";
+import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value, stringOf } from "../values.ts";
 import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type InputObject } from "./input.ts";
 import type { FalseClause, TraceReport } from "./trace.ts";
 
@@ -76,7 +76,8 @@ export interface ClaimCallee {
 export type ObligationKind =
   | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division"
   | "invariant_entry" | "invariant_kept" | "loop_permission_entry" | "loop_permission_kept" | "loop_frame_entry"
-  | "loop_frame_kept" | "call_effect" | "call_requires" | "call_transfer";
+  | "loop_frame_kept" | "call_effect" | "call_requires" | "call_transfer"
+  | "declared_type" | "declared_type_entry" | "declared_type_kept";
 
 export interface Access { operation: "read" | "write"; object: string; field: string }
 
@@ -253,13 +254,15 @@ function parameterAssumptions(
 ): Assumption[] {
   const { name, type } = parameter;
   const annotated = (id: string, text: string): Assumption => ({ id, text, source: file, origin: "type-annotation" });
-  if (parameter.type !== "record") return [annotated(`domain[${i}]`, `${name} is a value of type ${type}`)];
+  const one = (literals?: readonly string[]) =>
+    (literals ? `, one of ${literals.map((text) => JSON.stringify(stringOf(text))).join(", ")}` : "");
+  if (parameter.type !== "record") return [annotated(`domain[${i}]`, `${name} is a value of type ${type}${one(parameter.literals)}`)];
   return [
     annotated(`domain[${i}]`, `${name} is an ordinary object: not null, an array, a function, a proxy or another exotic object. It may be the same object as another parameter`),
     ...parameter.fields.flatMap((field): Assumption[] => {
       const path = `${name}.${field.name}`;
       return [
-        annotated(`domain[${i}].${field.name}`, `${path} is an own data property that holds a value of type ${field.type}, not a getter and not inherited`),
+        annotated(`domain[${i}].${field.name}`, `${path} is an own data property that holds a value of type ${field.type}${one(field.literals)}, not a getter and not inherited`),
         ...(written.has(key(name, field.name))
           ? [{ id: `domain[${i}].${field.name}.writable`, text: `${path} is writable`, source: "contracts.json", origin: "contract" as const }]
           : []),
@@ -415,8 +418,11 @@ function digested<T extends NonVacuity | Replay>({ witnessDigest: _, ...part }: 
 const traceLacks = ownReason((code) => (code === null ? "no trace ran: the proof succeeded" : `no trace ran: the target ended with ${code}`));
 
 // A construct with a rule for each representation is used under any of their IDs (semantics/rules.json).
-const usesAny = ({ features }: Claim, base: string) =>
-  [base, `${base}-boolean`, `${base}-number`].some((id) => features.includes(id));
+// One pass over the features, however many IDs the construct has.
+const usesAny = ({ features }: Claim, base: string) => {
+  const ids = new Set([base, `${base}-boolean`, `${base}-number`, `${base}-string`]);
+  return features.some((feature) => ids.has(feature));
+};
 const hasLoop = ({ features }: Claim) => features.includes("while") || features.includes("for");
 const hasCall = (claim: Claim) => usesAny(claim, "call");
 const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
@@ -567,7 +573,8 @@ function checkEvidence(
 const KINDS: readonly ObligationKind[] = [
   "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division",
   "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry",
-  "loop_frame_kept", "call_effect", "call_requires", "call_transfer",
+  "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry",
+  "declared_type_kept",
 ];
 
 /**
@@ -815,11 +822,12 @@ function loopsAndCallsProblem({ claim, obligations }: TargetResult, targets: Tar
     if (calls === 0) return `the callee ${symbol} has no call_transfer obligation`;
     const each = (kind: ObligationKind, items: { id: string }[]) =>
       items.every(({ id }) => counted(kind, String(index), id) === calls);
-    if (!each("call_effect", callee.effects) || !each("call_requires", callee.preconditions)) {
+    const required = [...callee.preconditions, ...domainsOf(callee).map((id) => ({ id }))];
+    if (!each("call_effect", callee.effects) || !each("call_requires", required)) {
       return `the calls of ${symbol} have not one call_effect and call_requires obligation for each effect and clause`;
     }
     effects += calls * callee.effects.length;
-    requires += calls * callee.preconditions.length;
+    requires += calls * required.length;
   }
   const callees = claim!.callees?.length ?? 0;
   let found = { call_effect: 0, call_requires: 0 };
@@ -829,6 +837,20 @@ function loopsAndCallsProblem({ claim, obligations }: TargetResult, targets: Tar
   }
   return found.call_effect === effects && found.call_requires === requires
     ? null : "a call_effect or call_requires obligation for no effect or clause of its callee";
+}
+
+// The IDs under which a call checks the domains that its callee assumes: of its parameters, and of the fields of
+// them on which it has an effect.
+function domainsOf({ inputDomain, effects }: Claim): string[] {
+  return [
+    ...inputDomain.flatMap((parameter, i) => (parameter.type !== "record" && parameter.literals ? [`domain[${i}]`] : [])),
+    ...effects.flatMap(({ root, field }) => {
+      const i = inputDomain.findIndex(({ name }) => name === root);
+      const parameter = inputDomain[i];
+      return parameter?.type === "record" && parameter.fields.find(({ name }) => name === field)?.literals
+        ? [`domain[${i}].${field}`] : [];
+    }),
+  ];
 }
 
 // The clause that trace.ts found false on an input.
@@ -894,7 +916,7 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (!numbered(claim.preconditions, "requires") || !numbered(claim.postconditions, "ensures")) return "clause IDs are not in order";
   const strings = hasStrings(claim) || claim.inputDomain.some((parameter) => parameter.type === "string" ||
     (parameter.type === "record" && parameter.fields.some(({ type }) => type === "string")));
-  if (strings !== (claim.profile === "m5") || strings !== hasStrings(claim)) return "a target with a string, and no other, has profile m5";
+  if (strings !== (claim.profile === "m5") || strings !== claim.features.includes("scalar.string")) return "a target with a string, and no other, has profile m5";
   if (claim.profile !== "m4" && claim.profile !== "m5" && (hasLoopOrCall(claim) || result.trace !== undefined)) {
     return "a target with a loop or a call has profile m4";
   }

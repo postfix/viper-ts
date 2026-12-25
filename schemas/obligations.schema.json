@@ -81,7 +81,7 @@
       "required": ["id", "kind", "sourceSpan", "silverSpan", "state", "origin", "sourceSha256"],
       "properties": {
         "id": { "type": "string" },
-        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer"] },
+        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept"] },
         "clauseId": { "type": "string" },
         "callee": {
           "type": "object",
@@ -100,7 +100,7 @@
       },
       "allOf": [
         {
-          "if": { "type": "object", "properties": { "kind": { "enum": ["source_division", "read_effect", "write_effect", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer"] } } },
+          "if": { "type": "object", "properties": { "kind": { "enum": ["source_division", "read_effect", "write_effect", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept"] } } },
           "then": { "type": "object", "properties": { "origin": { "const": "source" } }, "not": { "type": "object", "required": ["clauseId"] } },
           "else": { "type": "object", "required": ["clauseId"], "properties": { "origin": { "const": "contract" } } }
         },

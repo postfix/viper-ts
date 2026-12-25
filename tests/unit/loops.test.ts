@@ -16,6 +16,7 @@ const loopsIn = (list: Statement[]): Loop[] => list.flatMap((s) =>
 
 function described(fn: FunctionIr, loop: Loop): string[] {
   return [...loopLines(fn, loop)].map((line) => {
+    if (line.kind === 'domain') return `domain ${viperName(line.variable)}${line.field ? `.${line.field}` : ''}`;
     if (line.kind === 'reference') return `reference ${viperName(line.variable)}`;
     if (line.kind === 'fresh') return `fresh ${viperName(line.variable)} not ${line.parameters.map(viperName).join(' ')}`;
     const cell = `${viperName(line.variable)}.${line.field}`;
@@ -176,4 +177,10 @@ test('a variable that can hold a record parameter, also through others or later,
   assert.deepEqual(await one(parameters, `${start} while (p) { c = d; } d = a;`), []);
   // The copy of an assigned parameter starts as that parameter.
   assert.deepEqual(await one(parameters, `${start} a = c; while (p) { a = c; d = a; }`), []);
+});
+
+test('a loop states the domain of each literal union that it assigns or writes', LIMIT, async () => {
+  const [found] = await lines('c: { mode: "on" | "off" }, y: "on" | "off", z: "on" | "off", n: bigint',
+    'let m: "on" | "off" = y; while (n > 0n) { c.mode = m; y = c.mode; m = y; const k: "on" = "on"; n = n - 1n; }', { effects: ['w c.mode'] });
+  assert.deepEqual(found!.filter((line) => line.startsWith('domain')), ['domain c1_y', 'domain v4_m', 'domain v0_c.mode']);
 });

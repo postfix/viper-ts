@@ -29,9 +29,9 @@ const realLock = JSON.parse(readFileSync(join(REPOSITORY, "toolchain.lock.json")
 
 const ABS = "export function abs(x: bigint): bigint {\n  return x < 0n ? -x : x;\n}\n";
 
-interface Target { file?: string; symbol?: string; requires?: string[]; ensures?: string[]; effects?: object[] }
-const contractOf = ({ file = "src/abs.ts", symbol = "abs", requires = [], ensures = ["result >= 0n"], effects = [] }: Target) =>
-  ({ file, symbol, requires, ensures, effects, invariants: [] });
+interface Target { file?: string; symbol?: string; requires?: string[]; ensures?: string[]; effects?: object[]; invariants?: object[] }
+const contractOf = ({ file = "src/abs.ts", symbol = "abs", requires = [], ensures = ["result >= 0n"], effects = [], invariants = [] }: Target) =>
+  ({ file, symbol, requires, ensures, effects, invariants });
 
 // A project, stand-in tools with a lock file that pins them, and a host configuration.
 function setup(t: TestContext, { files = {}, targets = [{}], config = {} }: { files?: Record<string, string>; targets?: Target[]; config?: object } = {}) {
@@ -1638,4 +1638,46 @@ test("a violation on a string is replayed with that string", LIMIT, async (t) =>
   assert.deepEqual([exitCode, output.status, output.reasonCode], [1, "VIOLATION", "POSTCONDITION_VIOLATED"], JSON.stringify(receipt!.targets[0]));
   const { replay, claim } = receipt!.targets[0]!;
   assert.deepEqual([claim!.profile, replay!.witness], ["m5", [{ type: "string", value: "0061" }]]);
+});
+
+test("the receipt of a call with literal unions lists the domains and their obligations", LIMIT, async (t) => {
+  const source = `export type Mode = "on" | "off";
+export interface C { mode: Mode }
+export function set(c: C, x: Mode): Mode { c.mode = x; return x; }
+export function abs(c: C, x: Mode): Mode { return set(c, x); }
+`;
+  const effects = [{ root: "c", field: "mode", mode: "write" as const }];
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ symbol: "abs", ensures: ["result === x"], effects }, { symbol: "set", ensures: ["result === x"], effects }] });
+  // Silicon checks no method without a body, which is how a callee stands in the caller's program.
+  const runner = standIn();
+  const withoutHeaders: typeof runner = async (input) => {
+    const answer = await runner(input);
+    const headers = new Set([...readFileSync(input.programPath, "utf8").matchAll(/^method (m\d+_\w+)/gm)].map((found) => found[1]));
+    return { ...answer, result: answer.result && { ...answer.result, checkedMembers: answer.result.checkedMembers.filter((name) => !headers.has(name)) } };
+  };
+  const { exitCode, output, receipt } = await run({ ...s.options, runner: async (input) => {
+    const answer = await withoutHeaders(input);
+    return { ...answer, resultBytes: answer.result && Buffer.from(JSON.stringify(answer.result)) };
+  } });
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  const [caller, callee] = receipt!.targets;
+  assert.deepEqual(callee!.claim!.inputDomain, [
+    { name: "c", type: "record", fields: [{ name: "mode", type: "string", literals: ["006f00660066", "006f006e"] }] },
+    { name: "x", type: "string", literals: ["006f00660066", "006f006e"] },
+  ]);
+  assert.match(callee!.claim!.assumptions.find(({ id }) => id === "domain[1]")!.text, /x is a value of type string, one of "off", "on"/);
+  assert.equal(callee!.obligations.filter(({ kind }) => kind === "declared_type").length, 2);
+  assert.deepEqual(caller!.obligations.filter(({ kind }) => kind === "call_requires").map(({ callee }) => callee!.id), ["domain[1]", "domain[0].mode"]);
+});
+
+test("a loop keeps the domain of an assigned literal union and of a written field, with an obligation each", LIMIT, async (t) => {
+  const source = `export type Mode = "on" | "off";
+export interface C { mode: Mode }
+export function abs(c: C, y: Mode, n: bigint): Mode { while (n > 0n) { c.mode = y; y = c.mode; n = n - 1n; } return y; }
+`;
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["true"], effects: [{ root: "c", field: "mode", mode: "write" }], invariants: [{ loop: { startByte: source.indexOf("while"), endByte: source.indexOf(" return y") }, clauses: ["true"] }] }] });
+  const { exitCode, output, receipt } = await run(s.options);
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  const of = (kind: string) => receipt!.targets[0]!.obligations.filter((o) => o.kind === kind).length;
+  assert.deepEqual([of("declared_type_entry"), of("declared_type_kept"), of("declared_type")], [2, 2, 2]);
 });

@@ -13,7 +13,7 @@ import type { Effect, Expression, FunctionIr, Statement, Type, ValueType, Variab
 import { loopLines, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
-import { numberBits } from '../values.ts';
+import { numberBits, stringOf } from '../values.ts';
 import { listObligations, type Listed, type Site } from './obligations.ts';
 
 export interface Program {
@@ -277,6 +277,12 @@ class Writer {
     return TYPE_NAMES[type];
   }
 
+  // That `value` is one of the strings of a literal union.
+  domain(value: string, literals: readonly string[]): string {
+    this.usesString = true;
+    return `(${literals.map((literal) => `${value} == ${stringLiteral(stringOf(literal))}`).join(' || ')})`;
+  }
+
   declaration(variable: Variable): string {
     return `${viperName(variable)}: ${this.type(variable.type)}`;
   }
@@ -379,11 +385,31 @@ class Writer {
    */
   call(target: Variable, { callee: index, arguments: args, span }: Extract<Expression, { kind: 'call' }>, indent: string): void {
     const { fn: callee } = this.fn.callees[index]!;
+    // The callee assumes the domains of its parameters and of their fields.
+    const inDomain = (value: string, literals: readonly string[], id: string) => {
+      this.write('assert ');
+      const start = this.text.length;
+      this.write(this.domain(value, literals));
+      this.record({ kind: 'call_requires', callee: { index, id }, sourceSpan: span, start: start + 1, end: this.text.length - 1 });
+      this.write(`\n${indent}`);
+    };
+    const atom = (argument: Expression) => {
+      if (argument.kind === 'variable') return viperName(argument.variable);
+      if (argument.kind !== 'literal' || typeof argument.value !== 'string') throw new TypeError('not a string atom');
+      return stringLiteral(argument.value);
+    };
     for (const effect of callee.effects) {
       const argument = args[effect.parameter]!;
       if (argument.kind !== 'variable') throw new TypeError('a record argument that is not a variable');
       this.check(argument.variable, effect.field, effect.mode,
         { kind: 'call_effect', callee: { index, id: effect.id }, sourceSpan: argument.span }, indent);
+    }
+    for (const [i, { literals }] of callee.parameters.entries()) {
+      if (literals) inDomain(atom(args[i]!), literals, `domain[${i}]`);
+    }
+    for (const effect of callee.effects) {
+      const literals = callee.fields.find(({ name }) => name === effect.field)!.literals;
+      if (literals) inDomain(`${atom(args[effect.parameter]!)}.${this.fieldName(effect.field)}`, literals, `domain[${effect.parameter}].${effect.field}`);
     }
     for (const clause of callee.requires) {
       const put = withArguments(clause.expression, args);
@@ -405,7 +431,7 @@ class Writer {
 
   // `invariant` with its line, which has one obligation for the start of the loop and one for each round.
   private line(
-    kind: 'loop_permission' | 'loop_frame', sourceSpan: Site['sourceSpan'], text: string, inner: number, indent: string,
+    kind: 'loop_permission' | 'loop_frame' | 'declared_type', sourceSpan: Site['sourceSpan'], text: string, inner: number, indent: string,
   ): void {
     this.write(`\n${indent}  invariant `);
     const start = this.text.length + inner;
@@ -417,6 +443,11 @@ class Writer {
 
   private automatic(line: LoopLine, { index, span }: Loop, indent: string): void {
     const name = viperName(line.variable);
+    if (line.kind === 'domain') {
+      const value = line.field === undefined ? name : `${name}.${this.fieldName(line.field)}`;
+      this.line('declared_type', span, this.domain(value, line.literals), 1, indent);
+      return;
+    }
     if (line.kind === 'fresh') {
       // Not a conjunction: Silicon would give an error at one of its parts, which is no obligation.
       const same = line.parameters.map((parameter) => `${name} == ${viperName(parameter)}`).join(' || ');
@@ -580,6 +611,13 @@ const header = (out: Writer, name: string) =>
 function requires(out: Writer): void {
   for (const parameter of layout(out.fn).records) out.write(`\n  requires ${viperName(parameter)} != null`);
   for (const { text } of permissions(out)) out.write(`\n  requires ${text}`);
+  for (const { name, literals } of out.fn.parameters) {
+    if (literals) out.write(`\n  requires ${out.domain(viperName(out.fn.parameters.find((p) => p.name === name)!), literals)}`);
+  }
+  for (const effect of layout(out.fn).effects) {
+    const { literals } = out.fn.fields[fieldIndex(out.fn, effect.field)]!;
+    if (literals) out.write(`\n  requires ${out.domain(out.cell(effect), literals)}`);
+  }
   for (const clause of out.fn.requires) {
     out.write('\n  requires ');
     out.expression(clause.expression, clause.id);
@@ -613,6 +651,19 @@ function signature(out: Writer, name: string): void {
   out.write(`${header(out, name)} returns (r_result: ${out.type(out.fn.returnType)})`);
   requires(out);
   returned(out);
+  // The domains that the caller relies on: of the result, and of each field that can be written.
+  // The type in the source states them, so the obligation is of the source.
+  const declared = (value: string, literals: readonly string[]) => {
+    out.write('\n  ensures ');
+    const start = out.text.length;
+    out.write(out.domain(value, literals));
+    out.record({ kind: 'declared_type', sourceSpan: out.fn.span, start: start + 1, end: out.text.length - 1 });
+  };
+  if (out.fn.returnLiterals) declared('r_result', out.fn.returnLiterals);
+  for (const effect of layout(out.fn).effects) {
+    const { literals } = out.fn.fields[fieldIndex(out.fn, effect.field)]!;
+    if (literals && effect.mode === 'write') declared(out.cell(effect), literals);
+  }
   for (const clause of out.fn.ensures) {
     out.write('\n  ensures ');
     const start = out.expression(clause.expression, clause.id);

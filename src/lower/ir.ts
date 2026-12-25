@@ -29,6 +29,8 @@ export interface Variable {
   type: Type;
   /** Of a record parameter: the modeled fields that its type declares. */
   fields?: string[];
+  /** A parameter of a literal union: the only strings that it has at entry, sorted, in the form of a file. */
+  literals?: readonly string[];
 }
 
 /** In a clause, `span` is the clause's whole JSON string in contracts.json. */
@@ -64,6 +66,8 @@ export type Statement = Node & (
   | {
     kind: 'loop'; index: number; form: 'while' | 'for'; test: Statement[]; condition: Expression; body: Statement[];
     update: Statement[]; invariants: Clause[]; scope: Variable[];
+    /** The variables of a literal union in scope that the body can assign. */
+    literal?: Variable[];
   }
   /** A call whose value is not used. */
   | { kind: 'evaluate'; value: Extract<Expression, { kind: 'call' }> }
@@ -90,10 +94,11 @@ export interface FunctionIr extends Node {
   /** The `local` and `copy` variables, in the order in which they are declared in the program. */
   locals: Variable[];
   returnType: ValueType;
+  returnLiterals?: readonly string[];
   requires: Clause[];
   ensures: Clause[];
   /** The modeled fields, in their order. */
-  fields: { name: string; type: ValueType }[];
+  fields: { name: string; type: ValueType; literals?: readonly string[] }[];
   /** In the order of the contract. */
   effects: Effect[];
   /** The functions that the body calls, in the order of their first call. */

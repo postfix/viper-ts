@@ -168,6 +168,19 @@ function valueLists({ requires, ensures, body, callees }: FunctionIr): Record<Ty
   return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found), string: stringValues(found), record: [] };
 }
 
+// The list of a parameter or field: that of its type, or the strings of its literal union, one list for one union.
+function listsOf(fn: FunctionIr): (type: Type, literals?: readonly string[]) => Value[] {
+  const values = valueLists(fn);
+  const domains = new Map<string, Value[]>();
+  return (type, literals) => {
+    if (!literals) return values[type];
+    const key = literals.join();
+    let list = domains.get(key);
+    if (!list) domains.set(key, (list = literals.map((value): Value => ({ type: "string", value }))));
+    return list;
+  };
+}
+
 // Every choice of one position in each list, by the sum of the positions, then by the first list's position,
 // then the second's. It gives the same array each time.
 function* choices(lengths: readonly number[]): Generator<readonly number[]> {
@@ -220,10 +233,10 @@ function* aliasCases(count: number): Generator<readonly number[]> {
 // The inputs of a target with record parameters. A slot is a scalar parameter or one modeled field of a record
 // parameter. An input that was already given is left out.
 function* recordCandidates(fn: FunctionIr): Generator<Input> {
-  const values = valueLists(fn);
-  const types = new Map(fn.fields.map(({ name, type }) => [name, type]));
-  const lists = fn.parameters.flatMap(({ type, fields }) =>
-    (type === "record" ? fields!.map((name) => values[types.get(name)!]) : [values[type]]));
+  const listOf = listsOf(fn);
+  const declared = new Map(fn.fields.map((field) => [field.name, field]));
+  const lists = fn.parameters.flatMap(({ type, fields, literals }) => (type === "record"
+    ? fields!.map((name) => listOf(declared.get(name)!.type, declared.get(name)!.literals)) : [listOf(type, literals)]));
   const count = fn.parameters.filter(({ type }) => type === "record").length;
   const given = new Set<string>();
 
@@ -272,8 +285,8 @@ function* recordCandidates(fn: FunctionIr): Generator<Input> {
 }
 
 function* scalarCandidates(fn: FunctionIr): Generator<Input> {
-  const values = valueLists(fn);
-  const lists = fn.parameters.map(({ type }) => values[type]);
+  const listOf = listsOf(fn);
+  const lists = fn.parameters.map(({ type, literals }) => listOf(type, literals));
   for (const at of choices(lists.map((list) => list.length))) {
     yield { arguments: lists.map((list, i) => list[at[i]!]!), objects: [] };
   }

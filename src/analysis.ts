@@ -475,6 +475,15 @@ const spanned = (relativePath: string, symbol: string, sourceSha256: string, spa
 // other reasons say that there is no program or no image, which leaves replay unavailable.
 const BROKEN: ReadonlySet<ReplayReason> = new Set(["wrong_engine", "engine_not_supported", "test_run_failed", "not_confined"]);
 
+// Not by the emitter's own walk, so that a fault there does not hide a missing obligation.
+function domainIds({ parameters, fields, effects }: FunctionIr): string[] {
+  return [
+    ...parameters.flatMap(({ literals }, i) => (literals ? [`domain[${i}]`] : [])),
+    ...effects.flatMap(({ parameter, field }) =>
+      (fields.some(({ name, literals }) => name === field && literals) ? [`domain[${parameter}].${field}`] : [])),
+  ];
+}
+
 // The reads of an expression and the reads and writes of a body, each with the span that its obligation has.
 // Clauses, the copies of the entry state and the writes that fill a new object have none. Both switches name
 // every node and return a value, so a new node of the IR does not compile until it is named here.
@@ -495,6 +504,7 @@ function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Need
         ...all(...e.arguments),
         ...fn.effects.map(({ id, parameter }): Needed =>
           ({ kind: "call_effect", sourceSpan: e.arguments[parameter]!.span, callee: { index, id } })),
+        ...domainIds(fn).map((id): Needed => ({ kind: "call_requires", sourceSpan: e.span, callee: { index, id } })),
         ...fn.requires.map(({ id }): Needed => ({ kind: "call_requires", sourceSpan: e.span, callee: { index, id } })),
         { kind: "call_transfer", sourceSpan: e.span, callee: { index } },
       ];
@@ -655,7 +665,11 @@ interface Lowered {
 async function lowerTarget(run: TargetRun, { found, target, check, parsed, used, needs }: Checked): Promise<Ended | Lowered> {
   const { options, project, contract, contractDigest, held, later, contracts, judged, calls, index, lines } = run;
   const { file, symbol } = contract;
-  const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
+  const signature = {
+      parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
+      ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
+      ...(check.localDomains && { localDomains: check.localDomains }),
+    };
   // The very typed form that each callee's own program is written from.
   const callees = new Map(calls.map(({ node, index }): [CallExpression, Callee] =>
     [node, { file: contracts[index]!.file, symbol: contracts[index]!.symbol, target: index, fn: judged[index]!.ir! }]));

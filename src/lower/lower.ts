@@ -250,7 +250,7 @@ export async function lowerFunction(
   target: Pick<ProjectTarget, 'node' | 'checker' | 'position' | 'span' | 'symbol'>,
   contract: Pick<TargetContract, 'requires' | 'ensures'> &
     Partial<Pick<TargetContract, 'effects' | 'effectSpans' | 'invariants'>>,
-  signature: { parameters: Parameter[]; returnType: ValueType; fields?: Field[] },
+  signature: { parameters: Parameter[]; returnType: ValueType; fields?: Field[]; returnLiterals?: readonly string[]; localDomains?: ReadonlyMap<number, readonly string[]> },
   parsed: Map<ContractClause, ParsedClause>,
   loops: readonly LoopCheck[] = [],
   callees: ReadonlyMap<CallExpression, Callee> = new Map(),
@@ -260,6 +260,7 @@ export async function lowerFunction(
   const parameters: Variable[] = signature.parameters.map((parameter, index) => ({
     kind: 'parameter', index, name: parameter.name, type: parameter.type,
     ...(parameter.type === 'record' && { fields: parameter.fields.map(({ name }) => name) }),
+    ...(parameter.type !== 'record' && parameter.literals && { literals: parameter.literals }),
   }));
   const effects = (contract.effects ?? []).map(({ root, field, mode }, n): Effect => {
     const parameter = parameters.findIndex(({ name }) => name === root);
@@ -421,7 +422,8 @@ export async function lowerFunction(
     for (const declaration of declarationList.declarations) {
       const name = identifier(declaration.name);
       const value = assignedValue(declaration.initializer!);
-      const variable: Variable = { kind: 'local', index: next++, name: name.text, type: value.type };
+      const literals = signature.localDomains?.get(name.pos);
+      const variable: Variable = { kind: 'local', index: next++, name: name.text, type: value.type, ...(literals && { literals }) };
       variables.set(symbolOf(name), variable);
       visible.names.set(name.text, variable);
       locals.push(variable);
@@ -467,6 +469,15 @@ export async function lowerFunction(
     }
     const variable = inBody.variable(identifier(assignment.left));
     out.push({ kind: 'assign', variable, value: assignedValue(assignment.right), span });
+  }
+
+  // The variables of a literal union that the body can assign.
+  function literalScope(check: LoopCheck): Variable[] {
+    return check.scope.flatMap(({ name, type, assigned, hidden }) => {
+      if (type !== 'string' || !assigned) return [];
+      const variable = hidden ? variables.get(symbolOf(hidden)) : named(name);
+      return variable?.literals ? [variable] : [];
+    }).sort((a, b) => a.index - b.index);
   }
 
   // The record variables that the body can assign or has made, with the modeled fields that their types declare.
@@ -534,11 +545,13 @@ export async function lowerFunction(
       if (condition.type !== 'boolean') throw new TypeError('the condition of a loop is not a boolean');
       const invariants = invariantsOf(check);
       const scope = recordScope(check);
+      const literal = literalScope(check);
       const statements = branch(body);
       const update: Statement[] = [];
       if (incrementor) assign(unwrapped(incrementor), position(unwrapped(incrementor)), update);
       out.push({
         kind: 'loop', index, form, test: [], condition, body: statements, update, invariants, scope,
+        ...(literal.length > 0 && { literal }),
         span: position(node),
       });
     });
@@ -621,9 +634,10 @@ export async function lowerFunction(
     parameters,
     locals,
     returnType: signature.returnType,
+    ...(signature.returnLiterals && { returnLiterals: signature.returnLiterals }),
     requires: clauses(contract.requires, false),
     ensures: clauses(contract.ensures, true),
-    fields: fields.map(({ name, type }) => ({ name, type })),
+    fields: fields.map(({ name, type, literals }) => ({ name, type, ...(literals && { literals }) })),
     effects,
     callees: called,
     body,

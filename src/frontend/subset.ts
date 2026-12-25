@@ -17,7 +17,7 @@ import { stringLiteralProblem } from './string-literal.ts';
 import type { ProjectTarget } from './project.ts';
 import type { InvariantEntry, TargetContract } from './contracts.ts';
 import {
-  followType, modeledFields, recordOf, sameRecordType, type Field, type Known, type Member, type ReadTypes, type RecordType,
+  domainType, followType, MAX_LITERALS, modeledFields, recordOf, sameRecordType, type Field, type Known, type Member, type ReadTypes, type RecordType,
 } from './records.ts';
 import { replacements } from './replaced.ts';
 
@@ -35,7 +35,8 @@ export interface Rejection {
   range: { start: number; end: number } | null;
 }
 /** A record parameter has the modeled fields that its type declares. */
-export type Parameter = { name: string; type: ValueType } | { name: string; type: 'record'; fields: Field[] };
+export type Parameter =
+  | { name: string; type: ValueType; literals?: readonly string[] } | { name: string; type: 'record'; fields: Field[] };
 export interface FunctionCheck {
   reasonCode: ReasonCode | null;
   rejections: Rejection[];
@@ -43,6 +44,10 @@ export interface FunctionCheck {
   rules: string[];
   parameters: Parameter[];
   returnType: ValueType | null;
+  /** The domain of the result, when its type is a literal union. */
+  returnLiterals?: readonly string[];
+  /** The domain of each local that is declared with a literal union, by the position of its name. */
+  localDomains?: ReadonlyMap<number, readonly string[]>;
   /** The modeled fields of the target, in their order. */
   fields: Field[];
   /** The type of each record parameter, by its name. */
@@ -154,6 +159,10 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   rejectName: Reject;
   /** The written type, or undefined after rejecting it. */
   typeOf: (node: TypeNode) => Promise<ExpressionType | undefined>;
+  /** The domain of each written type that typeOf read as a literal union. */
+  domains: Map<TypeNode, readonly string[]>;
+  /** The domain of each local that is declared with a literal union, by the position of its name. */
+  localDomains: Map<number, readonly string[]>;
   returnType?: ValueType | undefined;
   /** The names of the fields that are read, written or created. */
   modeled: Set<string>;
@@ -166,7 +175,7 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   /** Notes a type that no rule of the function need show: that of a field, or of the result of a call. */
   typed: (type: ValueType, node: Node) => void;
   /** The fields that calls bring into the function, each with the call. */
-  brought: { name: string; type: ValueType; callee: string; call: Node }[];
+  brought: { name: string; type: ValueType; literals?: readonly string[] | undefined; callee: string; call: Node }[];
   /** Whether the file itself declares a function of this name: otherwise a callee is in another file. */
   declaresFunction: (name: string) => boolean;
   /** How many loops are around the statement. */
@@ -460,16 +469,16 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
       continue;
     }
     if (parameter.type !== 'record' || typeof type === 'string') continue;
-    const fields = new Map(parameter.fields.map((field) => [field.name, field.type]));
+    const fields = new Map(parameter.fields.map((field) => [field.name, field]));
     for (const name of touched.get(parameter.name) ?? []) {
-      const wanted = fields.get(name)!;
+      const { type: wanted, literals } = fields.get(name)!;
       const member = type.members.get(name);
-      if (member?.kind !== 'value' || member.type !== wanted) {
+      if (member?.kind !== 'value' || domainType(member.type, member.literals) !== domainType(wanted, literals)) {
         refuse(argument, `${text} uses the field ${name} as a ${wanted}, which the type of this argument does not declare`);
         continue;
       }
       walk.typed(wanted, node);
-      walk.brought.push({ name, type: wanted, callee: text, call: node });
+      walk.brought.push({ name, type: wanted, literals, callee: text, call: node });
       walk.modeled.add(name);
     }
   }
@@ -491,15 +500,15 @@ function checkBrought(walk: Walk): void {
     const { name, type, callee, call } = found;
     const other = first.get(name);
     if (!other) first.set(name, found);
-    else if (other.type !== type && !refused.has(name)) {
+    else if (domainType(other.type, other.literals) !== domainType(type, found.literals) && !refused.has(name)) {
       refuse(name, call, `the field ${name} is a ${other.type} for ${other.callee} and a ${type} for ${callee}`);
     }
   }
   for (const record of new Set(walk.declared.map(({ type }) => type))) {
-    for (const [name, { type, callee, call }] of first) {
+    for (const [name, { type, literals, callee, call }] of first) {
       const member = record.members.get(name);
       if (!member || refused.has(name) || walk.reported.get(record)?.has(name)) continue;
-      if (member.kind !== 'value' || member.type !== type) {
+      if (member.kind !== 'value' || domainType(member.type, member.literals) !== domainType(type, literals)) {
         refuse(name, call, `the field ${name} is a ${type} for ${callee}, and a record type here declares it differently`);
       }
     }
@@ -616,6 +625,8 @@ async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarati
     const variable = scope.variables.get((name as Identifier).text)!;
     variable.declared = true;
     variable.type = type ? written : value;
+    const literals = type && walk.domains.get(type);
+    if (literals) walk.localDomains.set((name as Identifier).pos, literals);
     useOn(walk, 'declare', variable.type, node);
   }
 }
@@ -895,7 +906,12 @@ export async function checkFunction(
     rejectType: reject(3, 'UNSUPPORTED_TYPE'),
     typeOf: async (node) => {
       const end = await followType(node, checker, known, readable);
-      if (end?.kind === 'value') return end.type;
+      if (end?.kind === 'value') {
+        if (end.literals && end.literals.length > MAX_LITERALS) {
+          walk.reject(node, `a literal union of more than ${MAX_LITERALS} strings`);
+        } else if (end.literals) walk.domains.set(node, end.literals);
+        return end.type;
+      }
       const record = await recordOf(end, checker, known, readable, readTypes);
       if ('members' in record) return record;
       if (record.unreadable) {
@@ -907,6 +923,8 @@ export async function checkFunction(
       }
       return undefined;
     },
+    domains: new Map(),
+    localDomains: new Map(),
     modeled: new Set(),
     declared: [],
     reported: new Map(),
@@ -944,8 +962,9 @@ export async function checkFunction(
   const exports = [...modifiers ?? []].filter((modifier) => modifier.kind === SyntaxKind.ExportKeyword);
   only(walk, fn, [...exports, name, ...parameters, type, body]);
   const scope: Scope = { variables: new Map() };
-  const signature: { name: string; type: ExpressionType }[] = [];
+  const signature: { name: string; type: ExpressionType; literals?: readonly string[] }[] = [];
   const records = new Map<string, RecordType>();
+  let returnLiterals: readonly string[] | undefined;
   for (const parameter of parameters) {
     const { name, type, questionToken } = parameter;
     only(walk, parameter, [name, type, questionToken]);
@@ -958,7 +977,8 @@ export async function checkFunction(
     const variable = scope.variables.get(text);
     if (variable) variable.type = questionToken ? undefined : written;
     if (written && !questionToken) {
-      signature.push({ name: text, type: written });
+      const literals = walk.domains.get(type!);
+      signature.push({ name: text, type: written, ...(literals && { literals }) });
       place(kindOf(written), type!);
       if (typeof written !== 'string') {
         records.set(text, written);
@@ -974,6 +994,7 @@ export async function checkFunction(
     if (result && typeof result !== 'string') walk.rejectType(type, 'a record cannot be the result');
     else if (result) {
       walk.returnType = result;
+      returnLiterals = walk.domains.get(type);
       place(result, type);
     }
   } else walk.rejectType(fn, 'the result type must be written');
@@ -1071,9 +1092,11 @@ export async function checkFunction(
     reasonCode,
     rejections,
     rules: [...rulesUsed].sort(),
-    parameters: signature.map(({ name, type }): Parameter => (typeof type === 'string' ? { name, type }
+    parameters: signature.map(({ name, type, literals }): Parameter => (typeof type === 'string' ? { name, type, ...(literals && { literals }) }
       : { name, type: 'record', fields: listOf(type).fields })),
     returnType: walk.returnType ?? null,
+    ...(returnLiterals && { returnLiterals }),
+    ...(walk.localDomains.size > 0 && { localDomains: walk.localDomains }),
     fields,
     records,
     places,

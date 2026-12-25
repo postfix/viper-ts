@@ -25,10 +25,16 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
   if (values.length !== parameters.length) return `needs ${parameters.length} values`;
   const wrong = parameters.find(({ type }, i) => values[i]!.type !== type);
   if (wrong) return `needs a ${wrong.type} for ${wrong.name}`;
+  // A value outside a declared domain is no input of the target.
+  const outside = (value: Value, literals?: readonly string[]) => literals !== undefined && !literals.includes(value.value as string);
+  const stray = parameters.find((parameter, i) => parameter.type !== "record" && outside(values[i] as Value, parameter.literals));
+  if (stray) return `needs one of the strings of its type for ${stray.name}`;
   if (objects.some(({ id }, n) => id !== `o${n}`)) return "needs objects with the IDs o0, o1 and so on, in this order";
   const places = new Map(objects.map(({ id }, n) => [id, n]));
   // The fields that the types of the parameters of each used object declare, together.
   const expected: Map<string, ValueType>[] = [];
+  // By object and field.
+  const domains = new Map<string, readonly string[]>();
   const sizes: number[] = [];
   for (const [i, parameter] of parameters.entries()) {
     if (parameter.type !== "record") continue;
@@ -44,7 +50,10 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
       if (missing) return `needs the field ${missing.name} in ${ref}`;
     }
     const fields = (expected[place] ??= new Map());
-    for (const { name, type } of parameter.fields) fields.set(name, type);
+    for (const { name, type, literals } of parameter.fields) {
+      fields.set(name, type);
+      if (literals) domains.set(`${place} ${name}`, literals);
+    }
   }
   if (expected.length !== objects.length) return `has the unused object ${objects[expected.length]!.id}`;
   for (const [n, { id, fields }] of objects.entries()) {
@@ -53,6 +62,7 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
     for (const [name, type] of expected[n]!) {
       if (!Object.hasOwn(fields, name)) return `needs the field ${name} in ${id}`;
       if (fields[name]!.type !== type) return `needs a ${type} for the field ${name} of ${id}`;
+      if (outside(fields[name]!, domains.get(`${n} ${name}`))) return `needs one of the strings of its type for the field ${name} of ${id}`;
     }
   }
   return null;
