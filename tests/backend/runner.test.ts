@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import fs, { readdirSync, readFileSync } from "node:fs";
+import fs, { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runRunner } from "../../src/backend/runner.ts";
+import { emitProgram } from "../../src/silver/emit.ts";
+import { lowerControl } from "../unit/fixtures/controlled.ts";
 import { fixture, hostTools, script, temporaryFolder } from "./helpers/tools.ts";
 
 const folder = temporaryFolder();
@@ -323,4 +325,19 @@ else {
   assert.equal(got.outcome, "timeout", got.log.toString());
   assert.equal(got.exitCode, 0);
   assert.equal(got.result?.outcome, "timeout");
+});
+
+test("a method without a body is not checked, and an error inside a loop keeps the values at entry", async () => {
+  const fns = await lowerControl(`interface Cell { value: bigint }
+    export function one(): bigint { return 1n; }
+    export function f(a: Cell): bigint { let i = 0n; while (i < 3n) { i = i + one(); a.value = i; } return i; }`,
+  [{ symbol: "one", ensures: ["result === 1n"] }, { symbol: "f", effects: ["w a.value"], invariants: [["a.value === old(a.value)"]] }]);
+  const { text } = emitProgram(fns[1]!);
+  const programPath = join(work, "bodiless.vpr");
+  writeFileSync(programPath, text);
+  const got = await run(hostTools(), programPath);
+  assert.equal(got.outcome, "verification_failure", got.log.toString() + text);
+  assert.deepEqual(got.result?.checkedMembers, ["m_f"]);
+  const model = got.result!.errors[0].counterexample!;
+  assert.ok(model["v0_a"] !== undefined && model["s0_0"] !== undefined, JSON.stringify(model));
 });
