@@ -1,10 +1,10 @@
 # Confinement of the TypeScript compiler (R-SEC-03)
 
-**Status:** design, being built. Baseline: 400662a. Every number below was measured on 2026-12-25 on one host (Debian 13, kernel 7.1.13, x64) with a probe launcher that is not part of this repository.
+**Status:** built. Baseline: 400662a. Every number below was measured on 2026-12-25 on one host (Debian 13, kernel 7.1.13, x64) with a probe launcher that is not part of this repository.
 
-## What is left to build
+## The problem
 
-Replay already runs project code in a container. The TypeScript compiler runs on the host with the rights of the user. It is started in three places: `src/frontend/project.ts` (the project), `src/frontend/contracts.ts` (the clauses) and `src/evidence/replay.ts` (the compiled text). All three go behind one confinement.
+Replay already ran project code in a container. The TypeScript compiler ran on the host with the rights of the user. It is started in three places: `src/frontend/project.ts` (the project), `src/frontend/contracts.ts` (the clauses) and `src/evidence/replay.ts` (the compiled text). All three are behind one confinement.
 
 The Java runner and Z3 are not in scope: they are pinned tools that read the program Viper-TS wrote, not repository code.
 
@@ -177,7 +177,7 @@ The difference is below the noise of the measurement. The probe run is below 1 m
 |---|---|
 | `confine/confine.c` | New: launcher and probe |
 | `src/confine.ts` | New: probe, decision (`confined`, `unconfined` or failure), path and environment for the client |
-| `src/frontend/project.ts`, `src/frontend/contracts.ts`, `src/evidence/replay.ts`, `src/analysis.ts` | Take the decision as a required argument, so that no caller confines by default or forgets to; output bound |
+| `src/frontend/project.ts`, `src/frontend/contracts.ts`, `src/evidence/replay.ts`, `src/analysis.ts` | Take the program to start as a required argument (`CompilerStart`), so that no caller confines by default or forgets to; output bound |
 | `src/toolchain.ts`, `toolchain.lock.json`, `schemas/toolchain.schema.json`, `schemas/host-config.schema.json`, `schemas/command-output.schema.json` | Tool, settings, `check-env` |
 | `src/verify.ts`, `src/reproduce.ts`, `src/evidence/receipt.ts`, `schemas/receipt.schema.json` | Decision, report, comparison |
 | `.github/workflows/ci.yml` | Build the launcher, install the pinned zig by hash |
@@ -189,7 +189,7 @@ A host that verifies today needs one new setting after this change: `confinePath
 
 ## Tests
 
-`tests/unit/confine.test.ts` takes the launcher of the host configuration, or builds it where `VIPER_TS_ZIG` names a zig. It fails, and does not skip, where neither works. The attempts run through the real start: the test names a copy of the launcher as the compiler, so the launcher confines and starts it, and the copy, run with `--attack` and the targets, tries from inside. The test checks from outside that nothing happened.
+`tests/unit/confine.test.ts` builds the launcher where `VIPER_TS_ZIG` names a zig, and else takes the launcher of the host configuration. It fails, and does not skip, where neither works. The attempts run through the real start: the test names a copy of the launcher as the compiler, so the launcher confines and starts it, and the copy, run with `--attack` and the targets, tries from inside. The test checks from outside that nothing happened.
 
 | Denial | Attempt | Outside check |
 |---|---|---|
@@ -205,7 +205,7 @@ A host that verifies today needs one new setting after this change: `confinePath
 
 One control runs the copy with `--attack` directly, unconfined, and must see the attempts succeed. Without it, a probe that never tries would pass.
 
-Further tests: a launcher built from a changed copy that allows `openat` is reported as unavailable; no consent gives `CONFINEMENT_FAILED` and starts no compiler; consent gives `mode: unconfined`; consent beside a working launcher gives `confined`; another hash gives `TOOL_HASH_MISMATCH` also with consent; a compiler stand-in that writes without end is ended at the output bound; the rows of the `reproduce` table; the compiler gives the same JavaScript and spans for a corpus case confined and unconfined.
+Further tests: a stand-in whose probe report shows one attempt that was not refused, or lacks one, is reported as unavailable; no consent gives `CONFINEMENT_FAILED` and starts no compiler; consent gives `mode: unconfined`; consent beside a working launcher gives `confined`; another hash gives `TOOL_HASH_MISMATCH` also with consent; a compiler stand-in that writes without end is ended at the output bound; the rows of the `reproduce` table; the compiler gives the same JavaScript and spans for a corpus case confined and unconfined.
 
 ## Order of work
 

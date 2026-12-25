@@ -57,7 +57,7 @@ The verifier should establish that for every admitted BigInt input, if the funct
 
 The commands came with milestone M1. Milestone M2 added `number`, milestone M3 records, and milestone M4 loops and calls. What they support is described in [doc/support.md](doc/support.md).
 
-1. Install the pinned tools, build Viper-TS and the runner JAR, pull the replay image and write the host configuration, as [doc/toolchain.md](doc/toolchain.md) describes.
+1. Install the pinned tools, build Viper-TS, the runner JAR and `viper-confine`, which confines the TypeScript compiler, pull the replay image and write the host configuration, as [doc/toolchain.md](doc/toolchain.md) describes.
 2. The runner JAR is not published, so you build it yourself. It must have the SHA-256 in `toolchain.lock.json`. A mismatch is an error, not a reason to edit the lock file.
 3. Your project needs a `tsconfig.json` and TypeScript 7.1.2. In the project folder, run `npm install --prefix . --save-dev --save-exact typescript@7.1.2`. Keep `--prefix .`: without it, npm installs into a parent folder that has a `package.json` when this folder has none.
 4. Run the tool from your project folder, with the pinned Node. `VIPER_TS` is the folder where you built it:
