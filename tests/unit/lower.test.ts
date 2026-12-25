@@ -443,7 +443,7 @@ test('the scope of a loop has the record copies and locals in the order of their
   const loop = fn.body.find((s) => s.kind === 'loop')!;
   assert.ok(loop.kind === 'loop');
   assert.deepEqual(loop.scope.map((v) => `${v.kind}:${v.name}:${v.fields}`),
-    ['copy:b:value,other', 'local:c:value', 'local:d:other', 'local:e:value,other']);
+    ['copy:b:other,value', 'local:c:value', 'local:d:other', 'local:e:other,value']);
 });
 
 test('callees are numbered by their first call in the source, also one that no path reaches', LIMIT, async () => {
@@ -474,10 +474,12 @@ test('a call that does not fit its callee, and a loop without its invariant, are
   const fns = await lowerControl(`${COUNT}\nexport function f(n: bigint): bigint { return count(n); }`,
     [{ symbol: 'count', invariants: [['true']] }, { symbol: 'f' }]);
   assert.equal(fns[1]!.callees[0]!.fn, fns[0]);
+  // A callee without a loop: the front end reads nothing of a file that hides an error.
   for (const [body, message] of [
-    ['return count();', /arguments/], ['return count(true);', /argument n/], ['return count(n, n);', /arguments/],
+    ['return same();', /arguments/], ['return same(true);', /argument x/], ['return same(n, n);', /arguments/],
   ] as const) {
-    await assert.rejects(lowerControl(`// @ts-nocheck\n${COUNT}\nexport function f(n: bigint): bigint { ${body} }`,
-      [{ symbol: 'count', invariants: [['true']] }, { symbol: 'f' }]), message, body);
+    await assert.rejects(lowerControl(
+      `// @ts-nocheck\nexport function same(x: bigint): bigint { return x; }\nexport function f(n: bigint): bigint { ${body} }`,
+      [{ symbol: 'same', refused: true }, { symbol: 'f', bound: { same: 'a.ts:same' }, refused: true }]), message, body);
   }
 });

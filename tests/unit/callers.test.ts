@@ -1,5 +1,5 @@
-// Whole runs of targets that call targets (M4 design "Order of a run" and "Status of a caller"), with the
-// stand-ins of helpers/callers.ts.
+// Whole runs of targets that call targets (M4 design "Order of a run" and "Status of a caller"), with a
+// stand-in for the runner only.
 import { lengths } from "./helpers/callers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -25,15 +25,17 @@ const LIMIT = { timeout: 600_000 };
 
 // A runner that answers as Silicon would, with the outcome that `decide` gives for the member of a program.
 function standIn(decide: (member: string) => Outcome | undefined = () => undefined) {
-  // An error at the postcondition, at the position that Silicon gives: without the outermost parentheses.
-  const refused = (program: string, member: string): RunnerError[] => program.split("\n").flatMap((line, n) =>
-    (line.startsWith("  ensures (") ? [{
+  // An error at the postcondition, at the position that Silicon gives: without the outermost parentheses. The
+  // headers of the callees stand before the checked method.
+  const refused = (program: string, member: string): RunnerError[] => program.split("\n").flatMap((line, n, all) =>
+    (line.startsWith("  ensures (") && n > all.findIndex((one) => one.startsWith(`method ${member}(`)) ? [{
       kind: "postcondition.violated", reason: "assertion.false", member, message: "",
       start: { line: n + 1, column: line.indexOf("(") + 2 }, end: { line: n + 1, column: line.length },
     }] : []));
   return async (input: RunnerInput): Promise<RunnerRun> => {
     const program = readFileSync(input.programPath, "utf8");
-    const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!);
+    // Silicon does not check a method without a body, which is the header of a callee, `m<number>_<name>`.
+    const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d/.test(name));
     const precondition = program.includes("assert false");
     const given = members.map(decide).find((one) => one !== undefined);
     const errors: RunnerError[] = precondition && given === undefined
@@ -247,7 +249,7 @@ test("the gates of loops and of calls are independent, and a caller of a gated l
   const run = setup({ f: "return g(x);", g: `${LOOP} return x;`, h: "return k(x);", k: "return x;" }, {}, [], { g: entry(LOOP, ["x <= 0n"]) });
   const loops = await run({ openCapabilities: new Set([...ALL_CAPABILITIES].filter((id) => id !== "control.loop")) });
   assert.deepEqual(reasons(loops.targets), ["UNSUPPORTED_CALL", "UNSUPPORTED_SYNTAX", "PROVED", "PROVED"]);
-  // Without the loop, which cannot be lowered yet: the gate of calls alone.
+  // The gate of calls alone, without a loop.
   const calls = await setup({ f: "return g(x);", g: "return x;" })({ openCapabilities: new Set([...ALL_CAPABILITIES].filter((id) => id !== "call.closed")) });
   assert.deepEqual(reasons(calls.targets), ["UNSUPPORTED_SYNTAX", "PROVED"]);
 });

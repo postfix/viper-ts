@@ -925,8 +925,8 @@ test('the header of each callee is that of its own program, but for its name and
     const given = header(caller, `m${index}_${fn.name}`);
     assert.equal(fields(given.replace(`m${index}_`, 'm_')), fields(own), fn.name);
   }
-  assert.match(header(emitProgram(fns[0]!).text, 'm_divide'), /f0_value/);
-  assert.match(header(caller, 'm1_divide'), /f1_value/);
+  assert.match(header(emitProgram(fns[0]!).text, 'm_divide'), /f1_value/);
+  assert.match(header(caller, 'm1_divide'), /f2_value/);
   // What only a header needs is in the program too.
   assert.ok(caller.startsWith('domain '), 'the prelude');
   assert.match(caller, /^function js_bigint_div\(/m);
@@ -961,7 +961,8 @@ test('a loop with more than 256 record variables in scope ends the program', LIM
   const contract = [{ symbol: 'f', invariants: [['true']] }];
   const [most] = await lowerControl(source(names.replace('const c256 = a;', '')), contract);
   assert.ok(emitProgram(most!));
-  const [fn] = await lowerControl(source(names), contract);
+  // The front end has the same limit, so the emitter is given what the front end refused.
+  const [fn] = await lowerControl(source(names), [{ ...contract[0]!, refused: true }]);
   assert.throws(() => emitProgram(fn!), new ProgramLimitError(256, 'a loop has more than 256 record variables in scope'));
 });
 

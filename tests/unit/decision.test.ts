@@ -61,7 +61,7 @@ const needed = ({ kind, clauseId, sourceSpan }: UnjudgedObligation) => ({ kind, 
 function facts(extra: Partial<Facts> = {}): Facts {
   return {
     method: "m_f", obligations: [POST, SRC], postconditions: ["ensures[0]"], rules: ["return"],
-    enabledRules: new Set(["return", "add"]), nonVacuity: known, main: main("success"), effects: [], needed: [], calls: [], loops: [], callees: [],
+    enabledRules: new Set(["return", "add"]), nonVacuity: known, main: main("success"), effects: [], needed: [], calls: [], loops: [], lowered: [], invariants: [], callees: [],
     // Those of the obligations: the test of the divisions gives its own list.
     divisions: (extra.obligations ?? [POST, SRC]).filter(({ kind }) => kind.endsWith("_division")).map(needed), ...extra,
   };

@@ -167,10 +167,9 @@ export interface Facts {
   // The calls of the source, from callsOf, and its loops.
   calls: readonly SourcePosition[];
   loops: readonly LoopCheck[];
-  // The loops of the lowered body, and the entries of `invariants` in the contract. Without them a target has
-  // no loop, and one with a loop in `loops` or in the contract is then refused.
-  lowered?: readonly LoweredLoop[];
-  invariants?: readonly InvariantEntry[];
+  // The loops of the lowered body, and the entries of `invariants` in the contract.
+  lowered: readonly LoweredLoop[];
+  invariants: readonly InvariantEntry[];
   // What textProblem found in the program.
   text?: string;
   // Each callee of the target, with the status that it has in this run.
@@ -205,7 +204,7 @@ const OF_LOOPS_AND_CALLS: readonly string[] = ["invariant_entry", "invariant_kep
 // What the loops and calls of a target must agree on: the source, the lowered body, the finished text and the
 // obligations. Each obligation that is missing without one of them noticing could make a false PROVED.
 function closureProblem(facts: Facts, obligations: readonly Obligation[]): string | undefined {
-  const { calls, needed, callees, loops, lowered = [], invariants = [], text } = facts;
+  const { calls, needed, callees, loops, lowered, invariants, text } = facts;
   const transfers = needed.filter(({ kind }) => kind === "call_transfer");
   if (!sameMultiset(transfers.map(({ sourceSpan }) => sourceSpan), calls)) {
     return "The calls of the lowered body are not those of the source";
