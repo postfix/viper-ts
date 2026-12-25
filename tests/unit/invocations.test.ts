@@ -65,6 +65,15 @@ test("a file that a program wrote is accepted only with its start", () => {
   }
 });
 
+test("a target with a backend needs the start of its runner, also without its log", () => {
+  const without = changed((v) => (v.runs = v.runs.filter((one) => one.tool !== "runner")));
+  assert.equal(invocationProblem(without, judged({ backend: {} }), () => undefined),
+    "the container of target 0 has no replay.json");
+  assert.equal(invocationProblem(without, judged({ backend: {}, replay: { status: "failed" } }), () => undefined),
+    "targets/0 has a backend and no runner start");
+  assert.equal(invocationProblem(without, judged({ backend: {}, status: "TOOL_ERROR", replay: undefined }), () => undefined), null);
+});
+
 test("a start is accepted only with what stands for it", () => {
   // The listed starts have no precondition program.
   const all = (path: string) => (path.includes("precondition") ? undefined : hash);

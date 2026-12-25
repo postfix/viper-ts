@@ -2116,6 +2116,14 @@ test("an untouched violation repeats, and an invented or edited start does not p
   for (const [name, change] of Object.entries(refused)) {
     assert.equal(((await again(forged(change))).output as { reasonCode?: string }).reasonCode, "CORRUPT_EVIDENCE", name);
   }
+  // The receipt has the digest of a log, so the runner ran, also where the log is gone with its start.
+  const silent = forged((v) => v.runs.splice(v.runs.indexOf(of(v, "runner")), 1));
+  const listed = JSON.parse(readFileSync(join(silent, "receipt.json"), "utf8"));
+  assert.ok(listed.targets[0].backend.logDigests.length > 0);
+  listed.artifacts = listed.artifacts.filter((entry: { relativePath: string }) => entry.relativePath !== "targets/0/log.txt");
+  rmSync(join(silent, "targets/0/log.txt"));
+  writeFileSync(join(silent, "receipt.json"), JSON.stringify(listed));
+  assert.equal(((await again(silent)).output as { reasonCode?: string }).reasonCode, "CORRUPT_EVIDENCE");
   // Another engine leaves the containers out of the comparison, not out of the bundle.
   const gone = forged(refused["a container start left out beside its replay.json"]!, "docker");
   assert.equal(((await again(gone)).output as { reasonCode?: string }).reasonCode, "CORRUPT_EVIDENCE");

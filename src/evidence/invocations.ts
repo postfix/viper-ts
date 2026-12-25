@@ -91,13 +91,15 @@ export function invocationProblem(
     if (settled && (saved === undefined || log === undefined)) return `${what} has not its ${files.join(" and ")}`;
     if (saved !== undefined && inputSha256 !== saved) return `inputSha256 of ${what} is not the hash of ${files[0]}`;
   }
-  for (const [target, { status }] of targets.entries()) {
+  for (const [target, { status, backend }] of targets.entries()) {
     if (scope !== "targets" || status === "TOOL_ERROR") continue;
     for (const [name, tool] of WRITTEN) {
       if (hashOf(`targets/${target}/${name}`) !== undefined && !seen.has(`${tool} ${target}`)) {
         return `targets/${target} has ${name} and no ${tool} start`;
       }
     }
+    // `backend` is what the runner said, so it says that it ran also where its log is gone.
+    if (backend && !seen.has(`runner ${target}`)) return `targets/${target} has a backend and no runner start`;
   }
   return null;
 }
