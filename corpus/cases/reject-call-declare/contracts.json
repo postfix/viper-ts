@@ -8,6 +8,14 @@
       "ensures": [],
       "effects": [],
       "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "p",
+      "requires": [],
+      "ensures": [],
+      "effects": [],
+      "invariants": []
     }
   ]
 }

@@ -9,7 +9,17 @@
         "result === x"
       ],
       "effects": [],
-      "invariants": []
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 41,
+            "endByte": 116
+          },
+          "clauses": [
+            "true"
+          ]
+        }
+      ]
     },
     {
       "file": "src.ts",

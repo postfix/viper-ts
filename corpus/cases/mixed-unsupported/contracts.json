@@ -20,7 +20,17 @@
         "result <= 0n"
       ],
       "effects": [],
-      "invariants": []
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 119,
+            "endByte": 192
+          },
+          "clauses": [
+            "true"
+          ]
+        }
+      ]
     }
   ]
 }

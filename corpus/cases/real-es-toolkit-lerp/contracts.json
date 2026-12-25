@@ -12,7 +12,8 @@
       "ensures": [
         "!(fraction === 1) || result === stop",
         "!(fraction === 0) || result === start",
-        "!(start === stop) || result === start"
+        "!(start === stop) || result === start",
+        "!(start === 0) || result === stop * fraction"
       ],
       "effects": [],
       "invariants": []

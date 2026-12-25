@@ -17,12 +17,14 @@ export function f(): boolean {
   ok = ok && x === 10;
   ok = ok && y === 20;
   // statements/let/syntax/let-outer-inner-let-bindings.js
-  for (let x = 1, k = 0; k < 1; k = k + 1) {
-    const y = 2;
-    ok = ok && x === 1;
-    ok = ok && y === 2;
+  let u = 30;
+  let v = 40;
+  for (let u = 1, k = 0; k < 1; k = k + 1) {
+    let v = 2;
+    ok = ok && u === 1;
+    ok = ok && v === 2;
   }
-  ok = ok && x === 10;
-  ok = ok && y === 20;
+  ok = ok && u === 30;
+  ok = ok && v === 40;
   return ok;
 }

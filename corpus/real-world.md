@@ -28,6 +28,8 @@ The corpus has functions of other projects as whole, unchanged files. Only `tsco
 
 The cases of this table ran with `verify` and the real tools on 2026-12-25, on the code of `a6d4b39`: each of the 8 targets of the true cases was `PROVED`, and each of the 7 targets of the two refused cases had the reason in `manifest.json`.
 
+After the review of the contracts, the five cases `real-fullcalendar-geom`, `real-recharts-viewport`, `real-motion-repeat`, `real-es-toolkit-lerp` and `real-material-math` got stronger clauses and ran again on 2026-12-25 on the same source of Viper-TS: each of their 6 targets was `PROVED`. The contract of `real-motion-repeat` names the result of one repetition only without a delay: the two stronger clauses that were tried, with a delay, did not finish within 150 seconds.
+
 ## The search, in numbers
 
 The search ran on 2026-12-24 with the code of `52fd249`. 58 projects with TypeScript source were downloaded.

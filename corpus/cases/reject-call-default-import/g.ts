@@ -1,3 +1,5 @@
-export default function g(x: bigint): bigint {
+function g(x: bigint): bigint {
   return x;
 }
+
+export { g as default };

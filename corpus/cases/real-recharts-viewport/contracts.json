@@ -9,7 +9,8 @@
       ],
       "ensures": [
         "result >= 0 && result <= 1",
-        "!(viewport.start === 0 && viewport.end === 1) || result === 1"
+        "!(viewport.start === 0 && viewport.end === 1) || result === 1",
+        "!(viewport.start === viewport.end) || result === 0"
       ],
       "effects": [
         {

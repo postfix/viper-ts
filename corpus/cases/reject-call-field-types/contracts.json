@@ -34,18 +34,7 @@
       "symbol": "f",
       "requires": [],
       "ensures": [],
-      "effects": [
-        {
-          "root": "a",
-          "field": "value",
-          "mode": "write"
-        },
-        {
-          "root": "b",
-          "field": "value",
-          "mode": "read"
-        }
-      ],
+      "effects": [],
       "invariants": []
     }
   ]

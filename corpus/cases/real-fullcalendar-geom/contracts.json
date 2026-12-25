@@ -8,7 +8,9 @@
       "ensures": [
         "!(rect.left >= rect.right || rect.top >= rect.bottom) || !result",
         "!(point.left === rect.right || point.top === rect.bottom) || !result",
-        "!(point.left === rect.left && point.top === rect.top && rect.left < rect.right && rect.top < rect.bottom) || result"
+        "!(point.left === rect.left && point.top === rect.top && rect.left < rect.right && rect.top < rect.bottom) || result",
+        "!(point.left < rect.left || point.top < rect.top || point.left > rect.right || point.top > rect.bottom) || !result",
+        "!(point.left > rect.left && point.left < rect.right && point.top > rect.top && point.top < rect.bottom) || result"
       ],
       "effects": [
         {

@@ -22,12 +22,12 @@
         },
         {
           "loop": {
-            "startByte": 755,
-            "endByte": 866
+            "startByte": 783,
+            "endByte": 892
           },
           "clauses": [
             "ok",
-            "x === 1",
+            "u === 1",
             "k === 0 || k === 1"
           ]
         }

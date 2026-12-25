@@ -18,9 +18,11 @@ export function f(): boolean {
   // statements/function/S13.2.1_A6_T1.js
   const x = 1;
   const y = 2;
-  change(x, 10);
-  change(y, 20);
-  let ok = x === 1 && y === 2;
+  const a = 10;
+  const b = 20;
+  change(x, a);
+  change(y, b);
+  let ok = x === 1 && y === 2 && a === 10 && b === 20;
   // types/reference/S8.7_A6.js
   const n = 1;
   const m = n;

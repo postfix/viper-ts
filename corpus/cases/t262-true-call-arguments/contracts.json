@@ -4,9 +4,11 @@
     {
       "file": "src.ts",
       "symbol": "change",
-      "requires": [],
+      "requires": [
+        "arg1 === arg1"
+      ],
       "ensures": [
-        "true"
+        "result === arg1 + 1"
       ],
       "effects": [],
       "invariants": []
@@ -14,9 +16,12 @@
     {
       "file": "src.ts",
       "symbol": "addFirst2Second",
-      "requires": [],
+      "requires": [
+        "first >= 0 && first <= 1000",
+        "second >= 0 && second <= 1000"
+      ],
       "ensures": [
-        "true"
+        "result === first + second"
       ],
       "effects": [],
       "invariants": []
