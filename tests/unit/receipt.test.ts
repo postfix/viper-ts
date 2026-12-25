@@ -1200,6 +1200,7 @@ function toVersion2(receipt: any): void {
   obligation.absent = { ...obligation.absent, nodeId: "the Viper program carries no node IDs yet" };
   delete receipt.confinement;
   receipt.absent = { ...receipt.absent, confinement: "no confinement report is made yet, and no confinement is claimed" };
+  receipt.artifacts = receipt.artifacts.filter((of: any) => !/(map|resolved-contract)\.json$/.test(of.relativePath));
   listObligations(receipt);
 }
 
@@ -1483,11 +1484,12 @@ test("the schema accepts the claim, the obligations, the trace and the identity 
 });
 
 test("obligations.json may say that Z3 gave up on an UNKNOWN obligation, and on no other", () => {
-  const of = (state: string) => loadSchema("obligations")({
-    schemaVersion: 3, obligations: [{ ...loopObligation("loop_frame_kept"), state, diagnostic: "why", gaveUp: true }],
+  const of = (state: string, schemaVersion = 3) => loadSchema("obligations")({
+    schemaVersion, obligations: [{ ...loopObligation("loop_frame_kept"), state, diagnostic: "why", gaveUp: true }],
   });
   assert.equal(of("UNKNOWN"), null);
   assert.notEqual(of("REJECTED"), null);
+  assert.notEqual(of("UNKNOWN", 2), null);
 });
 
 test("an obligation of a loop or a call has exactly the fields of its kind", () => {
