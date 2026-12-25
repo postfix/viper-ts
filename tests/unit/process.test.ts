@@ -782,6 +782,28 @@ test("proc: a process whose environment is empty while it starts a program is st
   assert.ok(!running(pids[1]!), "the child was left");
 });
 
+// On a loaded computer a program file takes longer to start than a search waits, and longer than its scans take.
+// The kernel then shows an environment with no address yet: a search goes on until it can be read.
+test("proc: a process that is slower to start its program file than the search waits is still stopped", async () => {
+  // The child does not hold the output open: run() ends also when the child is left.
+  const { done, pids } = await tree("hang", { contain: "proc" }, "daemon");
+  // The program starts for twelve scans, more than end a search that has nothing left.
+  let lists = 0;
+  const signals = await searching(done, (path, text) => {
+    if (path === "/proc/loadavg") lists++;
+    if (lists > 24) return text();
+    if (path === `/proc/${pids[1]}/environ`) return "";
+    if (path !== `/proc/${pids[1]}/stat`) return text();
+    const line = text();
+    const fields = line.slice(line.lastIndexOf(")") + 2).split(" ");
+    // env_start and env_end.
+    fields[47] = fields[48] = "0";
+    return line.slice(0, line.lastIndexOf(")") + 2) + fields.join(" ");
+  });
+  assert.ok(signals.some(({ pid, signal }) => pid === pids[1] && signal === "SIGKILL"), "the child was left");
+  await gone(pids);
+});
+
 // The file that names the newest ID can be missing, or empty where it is masked, or count the IDs of
 // another PID namespace. Only the order of a search depends on it.
 for (const [name, loadavg] of [

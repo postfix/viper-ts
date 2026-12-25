@@ -318,6 +318,8 @@ interface Entry {
   // When the process started. With the process ID it names one process: an ID is used again.
   start: number;
   ended: boolean;
+  // The kernel shows no address of an environment: not yet, while the process starts a program file.
+  noEnvironment: boolean;
   // Nothing but the run's variable shows that the process belongs to the tree.
   byIdOnly?: boolean;
   // Nothing but the program's session shows it.
@@ -335,6 +337,8 @@ function readEntry(pid: number): Entry {
     session: Number(fields[3]),
     start: Number(fields[19]),
     ended: fields[0] === "Z" || fields[0] === "X",
+    // env_end, the 51st field of the line. Also 0 where the environment is refused.
+    noEnvironment: fields[48] === "0",
   };
 }
 
@@ -401,10 +405,16 @@ function procSearch() {
   // runs has waited.
   const waited = new Set<string>();
   let spent = 0;
+  // When the search that runs began, and whether its scan has seen a process that was there by then and is still
+  // starting a program file: its environment does not say yet whether it is of the tree.
+  let searchStart = Infinity;
+  let starting = false;
   // marked(), after a wait while the environment is empty: the kernel shows it so while a process
   // starts a program file. A kernel thread and a zombie always show it so, and some processes keep
   // it. Each process is waited for once. No process of the tree has session 0, as kernel threads do.
   function markedAfterStart(one: Entry): boolean {
+    // Looked at before the environment is read: an empty one that is read after this says nothing yet.
+    const unset = one.start <= searchStart && entry(one.pid)?.noEnvironment === true;
     let text = environment(one.pid);
     const key = `${one.pid} ${one.start}`;
     if (text === "" && !one.ended && one.session !== 0 && !waited.has(key) && spent < WAIT_MS) {
@@ -417,6 +427,7 @@ function procSearch() {
       }
       spent += performance.now() - from;
     }
+    starting ||= unset && text === "" && !one.ended && one.session !== 0;
     return holdsMark(text);
   }
   let leader: { pid: number; start: number } | undefined;
@@ -437,6 +448,7 @@ function procSearch() {
   // stopped. `known` holds those stopped before. `found` counts those stopped now, and
   // `complete` says that no process came or went while the scan went on.
   function scan(known: Map<number, number>): { left: Entry[]; found: number; complete: boolean } {
+    starting = false;
     const current = entry(leader!.pid);
     let inSession = false;
     const tree = new Map<number, Entry>();
@@ -517,6 +529,9 @@ function procSearch() {
     let empty = 0;
     let quiet = 0;
     spent = 0;
+    searchStart = Infinity;
+    // Where the time cannot be read, every process counts as one that was there.
+    attempt(() => (searchStart = now()));
     try {
       for (let round = 0; leader !== undefined && performance.now() < deadline; round++) {
         // First all are stopped, so that none starts another one or loses its parent
@@ -524,8 +539,11 @@ function procSearch() {
         const { left, found, complete } = scan(stopped);
         if (found > 0 && round < STOP_ROUNDS) continue;
         for (const one of left) signal(one, "SIGKILL");
-        empty = left.length === 0 ? empty + 1 : 0;
-        quiet = left.length === 0 && complete ? quiet + 1 : 0;
+        // A process that is still starting a program file can turn out to be one of the tree: it is waited for by
+        // scans, however long it takes, up to the time of the search.
+        const nothing = left.length === 0 && !starting;
+        empty = nothing ? empty + 1 : 0;
+        quiet = nothing && complete ? quiet + 1 : 0;
         if ((once && empty === 1) || quiet === QUIET_SCANS || empty === EMPTY_SCANS) break;
         pause(1);
       }
