@@ -1754,6 +1754,11 @@ test("by consent in the host configuration the compiler runs unconfined, and onl
   const confined = setup(t, { config: { allowUnconfinedCompiler: true } });
   const second = await ran(confined.options);
   assert.deepEqual([second.output.status, second.starts], ["PROVED", [launcher()]]);
+  // invocations.json says the same of the compiler in both, so a repeat of the one as the other has no difference.
+  const compilers = ({ bundle }: typeof first) => JSON.parse(bundle!.files.get("invocations.json")!.toString()).runs
+    .filter(({ tool }: { tool: string }) => tool === "compiler");
+  assert.deepEqual(compilers(second), compilers(first));
+  assert.ok(compilers(first).length > 0);
   const { version, sha256 } = realLock.tools.confine;
   assert.deepEqual(second.receipt!.confinement,
     { mode: "confined", mechanism: `TypeScript compiler: seccomp filter of viper-confine ${version}, sha256 ${sha256}` });
