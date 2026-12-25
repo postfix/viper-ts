@@ -399,7 +399,7 @@ test("a source file that changes after the first target gives SOURCE_CHANGED", L
 
 test("a target that cannot be judged ends alone, with the source of each rejection", LIMIT, async (t) => {
   const source = `${ABS}export function loop(x: bigint): bigint { while (x > 0n) { x = x - 1n; } return x; }
-export function text(x: string): string { return x; }
+export function text(x: symbol): symbol { return x; }
 export function fall(x: bigint): bigint { if (true) { return x; } }
 `;
   const cases: [Target, string, string][] = [

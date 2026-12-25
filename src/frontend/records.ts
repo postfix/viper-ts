@@ -44,6 +44,7 @@ export type Known = Map<Symbol, Followed | undefined>;
 
 const KEYWORDS = new Map<SyntaxKind, ValueType>([
   [SyntaxKind.BigIntKeyword, 'bigint'], [SyntaxKind.BooleanKeyword, 'boolean'], [SyntaxKind.NumberKeyword, 'number'],
+  [SyntaxKind.StringKeyword, 'string'],
 ]);
 
 /** Follows parentheses, aliases and imports. Undefined when more than 100 aliases stand in a row. */

@@ -1,0 +1,116 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "semantics/rules-closed.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "ecmascriptEdition",
+    "rules"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "ecmascriptEdition": {
+      "const": "2026"
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "syntax",
+          "ecmascript",
+          "capability",
+          "representation",
+          "signatures",
+          "viper",
+          "helper"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z]+(-[a-z]+)*$"
+          },
+          "syntax": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ecmascript": {
+            "type": "string",
+            "pattern": "^sec-[a-z-]+$"
+          },
+          "capability": {
+            "enum": [
+              "scalar.bool",
+              "scalar.bigint",
+              "scalar.number",
+              "scalar.string",
+              "heap.record",
+              "control.loop",
+              "call.closed"
+            ]
+          },
+          "representation": {
+            "enum": [
+              "string"
+            ]
+          },
+          "signatures": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "operands",
+                "result"
+              ],
+              "properties": {
+                "operands": {
+                  "type": "array",
+                  "maxItems": 3,
+                  "items": {
+                    "$ref": "#/definitions/type"
+                  }
+                },
+                "result": {
+                  "$ref": "#/definitions/type"
+                }
+              }
+            }
+          },
+          "viper": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "helper": {
+            "enum": [
+              "js_bigint_div",
+              "js_bigint_mod",
+              null
+            ]
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "type": {
+      "enum": [
+        "bigint",
+        "boolean",
+        "number",
+        "string",
+        "record"
+      ]
+    }
+  }
+}

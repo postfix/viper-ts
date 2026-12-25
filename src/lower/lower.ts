@@ -15,6 +15,7 @@ import type { SourcePosition } from '../evidence/receipt.ts';
 import type { CapabilityId } from '../frontend/capabilities.ts';
 import type { Clause as ContractClause, ParsedClause, TargetContract } from '../frontend/contracts.ts';
 import { numberLiteralValue } from '../frontend/number-literal.ts';
+import { stringLiteralValue } from '../frontend/string-literal.ts';
 import type { ProjectTarget } from '../frontend/project.ts';
 import type { Field, LoopCheck, Parameter } from '../frontend/subset.ts';
 import { loadSchema, parseJson } from '../json.ts';
@@ -43,10 +44,18 @@ export interface Rule {
   cases: { true: string[]; false: string[] };
 }
 
-export const { rules } = parseJson<{ rules: Rule[] }>(
-  readFileSync(new URL('../../semantics/rules.json', import.meta.url)),
-  { maxBytes: 1 << 20, validate: loadSchema('rules') },
-);
+const rulesOf = <Entry>(name: string) => parseJson<{ rules: Entry[] }>(
+  readFileSync(new URL(`../../semantics/${name}.json`, import.meta.url)),
+  { maxBytes: 1 << 20, validate: loadSchema(name) },
+).rules;
+
+// The rules of a type whose gate is closed stand apart, without a digest and without cases: the corpus cannot
+// run them. They move to rules.json before the gate opens (doc/viper-ts-strings-design.md, "Order of work").
+export const { rules } = { rules: [
+  ...rulesOf<Rule>('rules'),
+  ...rulesOf<Omit<Rule, 'digest' | 'cases'>>('rules-closed')
+    .map((rule): Rule => ({ ...rule, digest: '', cases: { true: [], false: [] } })),
+] };
 
 /**
  * The rule of an expression that is not a variable, and its signature, which gives the type of the
@@ -164,6 +173,11 @@ function expression(node: Node, names: Names): Expression {
     case SyntaxKind.TrueKeyword:
     case SyntaxKind.FalseKeyword:
       return { kind: 'literal', type: 'boolean', value: node.kind === SyntaxKind.TrueKeyword, span };
+    case SyntaxKind.StringLiteral: {
+      const file = node.getSourceFile();
+      const value = stringLiteralValue(file.text.slice(node.getStart(file), node.end));
+      return { kind: 'literal', type: 'string', value, span };
+    }
     case SyntaxKind.Identifier: {
       const variable = names.variable(node as Identifier);
       return { kind: 'variable', type: variable.type, variable, span };

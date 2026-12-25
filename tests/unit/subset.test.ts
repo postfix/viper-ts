@@ -101,8 +101,8 @@ const rulesFile = () => parseJson<{ rules: Rule[] }>(
 function representationProblems(rules: Rule[]): string[] {
   return rules.flatMap(({ id, syntax, representation, signatures }) => {
     const others = signatures.map((s) => (syntax === null ? s.result : s.operands[0]!)).filter((of) => of !== representation);
-    const suffix = /-(bigint|boolean|number|record)$/.exec(id)?.[1];
-    const base = rules.some((other) => other.id.startsWith(`${id}-`) && /^-(boolean|number|record)$/.test(other.id.slice(id.length)));
+    const suffix = /-(bigint|boolean|number|string|record)$/.exec(id)?.[1];
+    const base = rules.some((other) => other.id.startsWith(`${id}-`) && /^-(boolean|number|string|record)$/.test(other.id.slice(id.length)));
     return [
       ...others.map((of) => `${id}: a signature on ${of}, not on ${representation}`),
       ...(suffix !== undefined && suffix !== representation ? [`${id}: the representation is ${representation}`] : []),
@@ -313,7 +313,6 @@ const SYNTAX: Record<string, string> = {
   'type alias in body': fn('type T = bigint; return x;'),
   'interface in body': fn('interface T {} return x;'),
   enum: fn('enum E {} return x;'),
-  string: fn('return "a";'),
   template: fn('return `a`;'),
   regex: fn('return /a/;'),
   this: fn('return this;'),
@@ -492,6 +491,8 @@ const TYPES: Record<string, string> = {
   'variable of another type than its value': fn('const a: boolean = x; return x;'),
   'assignment of another type': fn('let a = x; a = true; return a;'),
   'return of another type': fn('return true;'),
+  'a string as a bigint': fn('return "a";'),
+  'an incremented string': fn('let a = "a"; a++; return x;'),
   'bigint condition': fn('if (x) { return x; } return y;'),
   'mixed equality': fn('return x === true;', 'boolean'),
   'ordered booleans': fn('return true < false;', 'boolean'),
@@ -511,7 +512,7 @@ test('one rejected value gives one rejection, not one for every use', LIMIT, asy
 });
 
 test('the first check in the order gives the reason, and every location is returned', LIMIT, async () => {
-  const source = 'function f(x: string): bigint { return z + +1n; }';
+  const source = 'function f(x: symbol): bigint { return z + +1n; }';
   const found = await rejected(source, 'UNSUPPORTED_SYNTAX');
   assert.deepEqual(found.rejections.map((r) => r.reasonCode), ['UNSUPPORTED_SYNTAX', 'UNSUPPORTED_SYNTAX', 'UNSUPPORTED_TYPE']);
 });
@@ -662,7 +663,7 @@ const manyUses = (uses: number, last = 'bigint', chain = 50) => ({
 
 test('an alias is followed once, however often it is used', LIMIT, async () => {
   // One question for each use, one for each further alias of the chain, and one for the import.
-  for (const [last, reasonCode] of [['bigint', null], ['string', 'UNSUPPORTED_TYPE']] as const) {
+  for (const [last, reasonCode] of [['bigint', null], ['symbol', 'UNSUPPORTED_TYPE']] as const) {
     const { source, files } = manyUses(200, last);
     const asked: string[] = [];
     const found = await check(source, undefined, { files, asked });
@@ -999,7 +1000,7 @@ const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'UNSUPPORTED
     .map((e): [string, 'UNSUPPORTED_TYPE', string] => [e, 'UNSUPPORTED_TYPE', num(`const a = ${e}; return x;`)]),
   ['a number condition', 'UNSUPPORTED_TYPE', num('if (x) { return x; } return y;')],
   ...['x ** y', '+x', '++x', '--x', 'x++', 'x--', 'x == y', 'x != y', 'x & y', 'x | y', 'x ^ y', '~x', 'x << y', 'x >> y', 'x >>> y',
-    'Object.is(x, y)', 'Number.isNaN(x)', 'Number.MAX_VALUE', 'Math.abs(x)', 'parseFloat("1")', 'NaN', 'Infinity']
+    'Object.is(x, y)', 'Number.isNaN(x)', 'Number.MAX_VALUE', 'Math.abs(x)', 'parseFloat(`1`)', 'NaN', 'Infinity']
     .map((e): [string, 'UNSUPPORTED_SYNTAX', string] => [e, 'UNSUPPORTED_SYNTAX', num(`const a = ${e}; return x;`)]),
   // As a value: as a statement of its own, `x += y` is accepted (doc/viper-ts-updates-design.md).
   ...['+=', '-=', '*=', '/=', '%=']

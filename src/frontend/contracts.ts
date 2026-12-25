@@ -280,7 +280,8 @@ export function checkClauses(
         const record = this.identifier(objectName(node));
         if (!record) return undefined;
         if (typeof record === 'string') {
-          reject(`${root} is not a record`);
+          reject(record === 'string' && field === 'length'
+            ? 'the length of a string is not supported' : `${root} is not a record`);
           return undefined;
         }
         const problem = names.field(root, field, insideOld);

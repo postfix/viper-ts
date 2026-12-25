@@ -5,7 +5,7 @@ import type { Checker } from 'typescript/async';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
   type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ObjectLiteralExpression, type ParenthesizedExpression,
-  type PrefixUnaryExpression, type PropertyAccessExpression, type PropertyAssignment, type ReturnStatement,
+  type PrefixUnaryExpression, type StringLiteral, type PropertyAccessExpression, type PropertyAssignment, type ReturnStatement,
   type ShorthandPropertyAssignment, type SourceFile, type Statement, type TypeNode, type VariableStatement,
   type ForStatement, type VariableDeclarationList, type WhileStatement,
 } from 'typescript/ast';
@@ -13,6 +13,7 @@ import type { SourcePosition } from '../evidence/receipt.ts';
 import { ruleFor, ruleOn, rules, updateOf, type Update } from '../lower/lower.ts';
 import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ValueType } from '../values.ts';
 import { numberLiteralProblem } from './number-literal.ts';
+import { stringLiteralProblem } from './string-literal.ts';
 import type { ProjectTarget } from './project.ts';
 import type { InvariantEntry, TargetContract } from './contracts.ts';
 import {
@@ -297,6 +298,12 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     case SyntaxKind.TrueKeyword:
     case SyntaxKind.FalseKeyword:
       return literal('boolean');
+    case SyntaxKind.StringLiteral: {
+      const file = node.getSourceFile();
+      const problem = stringLiteralProblem(file.text.slice(node.getStart(file), node.end), (node as StringLiteral).text);
+      if (problem) context.reject(node, problem);
+      return literal('string');
+    }
     case SyntaxKind.Identifier:
       return context.identifier(node as Identifier);
     case SyntaxKind.PropertyAccessExpression:
@@ -353,6 +360,10 @@ function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): Valu
   const object = resolve(walk, objectName(node), scope)?.type;
   if (!object) return undefined;
   const { text } = node.name as Identifier;
+  if (object === 'string' && text === 'length') {
+    walk.reject(node.name, 'the length of a string is not supported');
+    return undefined;
+  }
   if (typeof object === 'string') {
     walk.rejectType(node.name, `a ${object} has no fields`);
     return undefined;

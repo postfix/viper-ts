@@ -1,0 +1,12 @@
+{ "schemaVersion": 1, "ecmascriptEdition": "2026", "rules": [
+{"id": "literal-string", "syntax": null, "ecmascript": "sec-literals-string-literals", "capability": "scalar.string", "representation": "string", "signatures": [{"operands": [], "result": "string"}], "viper": "{0}", "helper": null},
+{"id": "equal-string", "syntax": "===", "ecmascript": "sec-equality-operators", "capability": "scalar.string", "representation": "string", "signatures": [{"operands": ["string", "string"], "result": "boolean"}], "viper": "({0} == {1})", "helper": null},
+{"id": "not-equal-string", "syntax": "!==", "ecmascript": "sec-equality-operators", "capability": "scalar.string", "representation": "string", "signatures": [{"operands": ["string", "string"], "result": "boolean"}], "viper": "({0} != {1})", "helper": null},
+{"id": "conditional-string", "syntax": null, "ecmascript": "sec-conditional-operator", "capability": "scalar.string", "representation": "string", "signatures": [{"operands": ["boolean", "string", "string"], "result": "string"}], "viper": "({0} ? {1} : {2})", "helper": null},
+{"id": "declare-string", "syntax": null, "ecmascript": "sec-let-and-const-declarations", "capability": "scalar.string", "representation": "string", "signatures": [], "viper": null, "helper": null},
+{"id": "assign-string", "syntax": null, "ecmascript": "sec-assignment-operators", "capability": "scalar.string", "representation": "string", "signatures": [], "viper": null, "helper": null},
+{"id": "return-string", "syntax": null, "ecmascript": "sec-return-statement", "capability": "scalar.string", "representation": "string", "signatures": [], "viper": null, "helper": null},
+{"id": "call-string", "syntax": null, "ecmascript": "sec-function-calls", "capability": "call.closed", "representation": "string", "signatures": [], "viper": null, "helper": null},
+{"id": "read-field-string", "syntax": null, "ecmascript": "sec-property-accessors", "capability": "heap.record", "representation": "string", "signatures": [{"operands": ["record"], "result": "string"}], "viper": "{0}.{1}", "helper": null},
+{"id": "write-field-string", "syntax": null, "ecmascript": "sec-assignment-operators", "capability": "heap.record", "representation": "string", "signatures": [], "viper": null, "helper": null}
+] }
