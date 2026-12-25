@@ -6,12 +6,16 @@ import type { FunctionIr } from "../../../src/lower/ir.ts";
 import * as emit from "../../../src/silver/emit.ts";
 
 export const lengths = new Map<string, number>();
-export const fault: { change?: (text: string) => string } = {};
+export const fault: {
+  change?: (text: string) => string;
+  program?: (program: ReturnType<typeof emit.emitProgram>) => ReturnType<typeof emit.emitProgram>;
+} = {};
 
 export function emitProgram(fn: FunctionIr, options?: { maxBytes?: number }): ReturnType<typeof emit.emitProgram> {
   const program = emit.emitProgram(fn, options);
   lengths.set(fn.name, program.text.length + emit.emitPrecondition(fn).text.length);
-  return fault.change ? { ...program, text: fault.change(program.text) } : program;
+  const changed = fault.change ? { ...program, text: fault.change(program.text) } : program;
+  return fault.program ? fault.program(changed) : changed;
 }
 
 const source = new URL("../../../src/", import.meta.url);
