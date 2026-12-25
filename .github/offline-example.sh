@@ -17,6 +17,15 @@ set -euo pipefail
 
 if [ "${1:-}" != --inside ]; then
   repository=$(cd "$(dirname "$0")/.." && pwd)
+  # Without an engine nothing would be checked.
+  if [ $# -lt 2 ]; then echo "usage: $0 <new work folder> <podman|docker>..." >&2; exit 1; fi
+  for engine in "${@:2}"; do
+    case "$engine" in podman | docker) ;; *) echo "unknown engine: $engine: podman or docker" >&2; exit 1 ;; esac
+    if [ -z "${VIPER_TS_CONTAINER_PATH:-}" ] && [ -z "$(command -v "$engine")" ]; then
+      echo "$engine is not on PATH" >&2
+      exit 1
+    fi
+  done
   work=$(mkdir "$1" && cd "$1" && pwd)
   shift
   case "$work/" in "$repository"/*) echo "the work folder is inside the checkout" >&2; exit 1 ;; esac
@@ -24,7 +33,7 @@ if [ "${1:-}" != --inside ]; then
   # What needs the network is done before it is cut: the package and its dependencies.
   (cd "$repository" && npm run build && npm pack --pack-destination "$work")
   mkdir "$work/install" "$work/project" "$work/project/src"
-  (cd "$work/install" && npm install --no-audit --no-fund "$work"/viper-ts-*.tgz)
+  (cd "$work/install" && npm install --prefix . --no-audit --no-fund "$work"/viper-ts-*.tgz)
 
   # The blocks of "## Example", in their order: the source, the contract, tsconfig.json, the installation
   # of TypeScript in the project, and the command.
@@ -39,10 +48,13 @@ for (const [i, file] of files.entries()) writeFileSync(`${work}/${file}`, blocks
 NODE
   (cd "$work/project" && bash -e "$work/typescript.sh")
 
-  isolate=${VIPER_TS_ISOLATE-"sudo --preserve-env unshare --net -- setpriv --reuid=$(id -u) --regid=$(id -g) --init-groups env PATH=$PATH HOME=$HOME"}
-  # The words of the command are meant to be split.
-  # shellcheck disable=SC2086
-  exec $isolate bash "$repository/.github/offline-example.sh" --inside "$work" "$@"
+  # Only the words of a command that the caller gives are split: PATH and HOME can have spaces.
+  if [ -n "${VIPER_TS_ISOLATE+set}" ]; then
+    read -r -a isolate <<<"$VIPER_TS_ISOLATE"
+  else
+    isolate=(sudo --preserve-env unshare --net -- setpriv "--reuid=$(id -u)" "--regid=$(id -g)" --init-groups env "PATH=$PATH" "HOME=$HOME")
+  fi
+  exec "${isolate[@]}" bash "$repository/.github/offline-example.sh" --inside "$work" "$@"
 fi
 
 work=$2

@@ -2,8 +2,10 @@
 // code blocks of the example of doc/support.md itself; these tests hold the other places to the same text.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import { test, type TestContext } from "node:test";
 import { loadSchema } from "../../src/json.ts";
 
 const networkInterfaces = () => readFileSync("/proc/net/dev", "utf8").trim().split("\n").slice(2).map((line) => line.split(":")[0]!.trim());
@@ -48,4 +50,51 @@ test("offline-example.sh refuses to run with a network", { skip: networkInterfac
   const script = new URL("../../.github/offline-example.sh", import.meta.url).pathname;
   const result = spawnSync("bash", [script, "--inside", "/nonexistent"], { encoding: "utf8", timeout: 60_000 });
   assert.deepEqual([result.status, result.stderr.split(":")[0]], [1, "there is a network"]);
+});
+
+// npm without --prefix installs into a parent folder that has a package.json, when the folder has none.
+test("every npm install line names the folder it installs into", () => {
+  const root = new URL("../../", import.meta.url);
+  const files = ["README.md", ...["doc", ".github"].flatMap((folder) =>
+    readdirSync(new URL(folder, root), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
+      .map((entry) => join(entry.parentPath, entry.name).slice(root.pathname.length)))];
+  // A command has something behind it; "`npm install`" alone is the name of the command.
+  const without = files.flatMap((file) => read(file).split("\n").flatMap((line, i) =>
+    /\bnpm install\b(?!`)/.test(line) && !line.includes("npm install --prefix ") ? [`${file}:${i + 1}`] : []));
+  assert.deepEqual(without, []);
+});
+
+const SCRIPT = new URL("../../.github/offline-example.sh", import.meta.url).pathname;
+
+// Runs offline-example.sh with stand-ins for npm and sudo, which write down what they are given, in folders
+// whose names have a space.
+function offline(t: TestContext, engines: string[]) {
+  const dir = mkdtempSync(join(tmpdir(), "viper-ts-offline-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "a bin");
+  mkdirSync(bin);
+  for (const name of ["npm", "sudo", "podman"]) {
+    writeFileSync(join(bin, name), `#!/bin/sh\nprintf '%s\\n' "$@" >> '${join(dir, name)}.log'\n`, { mode: 0o755 });
+  }
+  const PATH = [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
+  const HOME = join(dir, "a home");
+  const result = spawnSync("bash", [SCRIPT, join(dir, "work"), ...engines], { encoding: "utf8", timeout: 60_000, env: { PATH, HOME } });
+  return { ...result, dir, PATH, HOME };
+}
+
+test("offline-example.sh fails, with a message, without an engine that it knows", (t) => {
+  for (const [engines, message] of [[[], /^usage: /], [["podmen"], /^unknown engine: podmen/], [["podman", "lxc"], /^unknown engine: lxc/]] as const) {
+    const { status, stderr, dir } = offline(t, [...engines]);
+    assert.equal(status, 1, engines.join());
+    assert.match(stderr, message);
+    // Refused before anything is made.
+    assert.deepEqual(readdirSync(dir), ["a bin"]);
+  }
+});
+
+test("offline-example.sh keeps a PATH and a HOME with a space whole for the isolated commands", (t) => {
+  const { status, stderr, dir, PATH, HOME } = offline(t, ["podman"]);
+  assert.equal(status, 0, stderr);
+  const given = readFileSync(join(dir, "sudo.log"), "utf8").split("\n");
+  assert.ok(given.includes(`PATH=${PATH}`) && given.includes(`HOME=${HOME}`), given.join("\n"));
 });
