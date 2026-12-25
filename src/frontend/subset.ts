@@ -694,8 +694,11 @@ function checkLiteral(
     names.add(text);
     walk.modeled.add(text);
     const type = typeOf(walk, value, scope, depth + 1);
-    // Setting an initial field is an operation of its own. A record is no value of a field.
-    if (!type || typeof type === 'string') useOn(walk, 'initial-field', type, member);
+    // Setting an initial field is an operation of its own, on the type that the field of the variable declares, when
+    // that is known. A record is no value of a field.
+    const wanted = of && typeof of !== 'string' ? of.members.get(text) : undefined;
+    const stored = type && wanted?.kind === 'value' ? staticType(wanted.type, wanted.nullable) : type;
+    if (!type || typeof type === 'string') useOn(walk, 'initial-field', stored, member);
     if (!type) {
       complete = false;
       continue;
@@ -705,7 +708,6 @@ function checkLiteral(
       complete = false;
       continue;
     }
-    const wanted = of && typeof of !== 'string' ? of.members.get(text) : undefined;
     if (wanted?.kind === 'value' && wanted.nullable) {
       // The field holds what the type of the variable declares, so the value is wrapped.
       members.set(text, wanted);
@@ -884,6 +886,8 @@ function checkUpdate(
     return walk.rejectType(expression, `${first.id} does not accept ${kinds.join(' and ')}`);
   }
   walk.used.add(found.rule.id, expression);
+  // The result is stored in the target, which wraps it where the target can also be `null` or `undefined`.
+  if (kindOf(type) !== baseKind(type)) walk.used.add('wrap-tagged', expression);
   // The one of `++` and `--` is a literal of the type of the target.
   if (!right) walk.used.add(ruleFor(null, [], baseKind(type) as ValueType)!.rule.id, expression);
 }

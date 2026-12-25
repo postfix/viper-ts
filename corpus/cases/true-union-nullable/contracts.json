@@ -6,7 +6,7 @@
       "symbol": "f",
       "requires": [],
       "ensures": [
-        "result > 0n"
+        "m === null ? result === \"a\" : result === m"
       ],
       "effects": [],
       "invariants": []

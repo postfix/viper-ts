@@ -6,7 +6,8 @@
       "symbol": "f",
       "requires": [],
       "ensures": [
-        "result === true"
+        "result === true",
+        "\"\\u{1F600}\".length === 2"
       ],
       "effects": [],
       "invariants": []

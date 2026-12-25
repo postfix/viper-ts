@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "pick",
+      "requires": [],
+      "ensures": [
+        "result === (mode === \"a\" ? 1n : 2n)"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "result === (m === \"a\" ? 1n : 2n)"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

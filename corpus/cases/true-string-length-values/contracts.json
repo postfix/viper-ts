@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "returned",
+      "requires": [],
+      "ensures": [
+        "result === s.length",
+        "result >= 0"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "stored",
+      "requires": [],
+      "ensures": [
+        "result === s.length"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "doubled",
+      "requires": [],
+      "ensures": [
+        "result === s.length + s.length"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

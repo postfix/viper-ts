@@ -10,6 +10,7 @@ import { openProject } from '../../../src/frontend/project.ts';
 import { checkFunction } from '../../../src/frontend/subset.ts';
 import type { FunctionIr } from '../../../src/lower/ir.ts';
 import { lowerFunction } from '../../../src/lower/lower.ts';
+import { assertRules } from '../helpers/ir-rules.ts';
 import { DIRECT } from '../../../src/confine.ts';
 
 /** An effect is written as `w a.value` or `r b.value`. */
@@ -75,7 +76,8 @@ async function run(
           assert.deepEqual(check.rejections, [], contract.symbol);
           const returnType = check.returnType!;
           assert.deepEqual(checkEffects(contract, check.parameters, check.records), [], contract.symbol);
-          assert.deepEqual(checkClauses(contract, { parameters: check.parameters, returnType }, parsed).rejections, []);
+          const clauses = checkClauses(contract, { parameters: check.parameters, returnType }, parsed);
+          assert.deepEqual(clauses.rejections, []);
           const signature = {
             parameters: check.parameters, returnType, fields: check.fields,
             ...(check.returnNullable && { returnNullable: check.returnNullable }),
@@ -83,7 +85,9 @@ async function run(
             ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
             ...(check.localDomains && { localDomains: check.localDomains }),
           };
-          return lowerFunction(target, contract, signature, parsed);
+          const fn = await lowerFunction(target, contract, signature, parsed);
+          assertRules(fn, [...check.rules, ...clauses.rules]);
+          return fn;
         });
         out.push(checked ? await lowered : await lowered.then(() => 'lowered', (error: Error) => error.name));
       }

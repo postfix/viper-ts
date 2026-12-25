@@ -70,3 +70,18 @@ test('the evaluation concatenates, up to a length', () => {
   assert.equal(evaluate(add(literal('a'.repeat(65_535)), literal('b')), environment), `${'a'.repeat(65_535)}b`);
   assert.equal(evaluate(add(literal('a'.repeat(65_536)), literal('b')), environment), undefined);
 });
+
+// An update stores its result in the target, which wraps it where the target can also be `null` or `undefined`.
+test('an update of a variable or a field that can be null records the wrap', LIMIT, async (t) => {
+  const sources = [
+    'export function f(x: string | undefined): string { x += "b"; return "a"; }',
+    'export function f(n: bigint | null): bigint { if (n !== null) n++; return 1n; }',
+    'export interface C { n: bigint | null }\nexport function f(c: C): bigint { if (c.n !== null) c.n++; return 1n; }',
+  ];
+  for (const [i, source] of sources.entries()) {
+    const contracts: Parameters<typeof checked>[2] = {};
+    if (i === 2) contracts.f = { effects: [{ root: 'c', field: 'n', mode: 'write' }], invariants: [] };
+    const found = await checked(t, source, contracts);
+    assert.ok(found.rules.includes('wrap-tagged'), `${source}: ${found.rules.join()}`);
+  }
+});

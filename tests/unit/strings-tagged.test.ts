@@ -101,11 +101,11 @@ test('a narrowing in a clause is an obligation of the clause', LIMIT, async () =
 });
 
 test('arguments, initial fields and update tokens have the rule of their representation', LIMIT, async (t) => {
-  const source = `interface C { s: string; n: number }
+  const source = `interface C { s: string; n: number; o: number | null }
 export function g(s: string, x: number | null, n: number): number { return n; }
 export function f(x: number | null, n: number, s: string): number {
   if (x === null) return n;
-  const c: C = { s, n: x };
+  const c: C = { s, n: x, o: n };
   let y = x;
   y += 1;
   return g(s, n, x) + c.n;

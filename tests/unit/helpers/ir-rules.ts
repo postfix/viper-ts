@@ -1,0 +1,94 @@
+// The rules that the nodes of a lowered function need, to hold against the rules that the front end recorded: a
+// rule that the front end misses would leave a claim without a rule that its program uses.
+import assert from 'node:assert/strict';
+import type { Expression, FunctionIr, Statement, Variable } from '../../../src/lower/ir.ts';
+import { ruleFor, ruleOn, rules } from '../../../src/lower/lower.ts';
+import { isTagged } from '../../../src/values.ts';
+
+// The lowered form has no trace of a block, of an import or of how an update was written.
+const UPDATES = ['++', '--', '+=', '-=', '*=', '/=', '%=', '&&=', '||='];
+const UNSEEN = new Set(['block', 'import-function',
+  ...rules.filter(({ syntax }) => syntax !== null && UPDATES.includes(syntax)).map(({ id }) => id)]);
+
+export function loweredRules(fn: FunctionIr): Set<string> {
+  const used = new Set<string>();
+  const declared = new Set<Variable>();
+  const operation = (syntax: string | null, operands: Expression[]) => ruleFor(syntax, operands.map(({ type }) => type))!.rule.id;
+
+  function expression(e: Expression): void {
+    switch (e.kind) {
+      case 'variable': return;
+      case 'literal': {
+        if (e.value !== null && e.value !== undefined) return void used.add(ruleFor(null, [], e.type)!.rule.id);
+        // `null` and `undefined` take the tagged type that is wanted, without a node of their own.
+        if (e.type !== 'nullish') used.add('wrap-tagged');
+        return void used.add(e.value === null ? 'literal-null' : 'literal-undefined');
+      }
+      case 'wrap': used.add('wrap-tagged'); return expression(e.operand);
+      case 'narrow': used.add('narrow'); return expression(e.operand);
+      case 'length': used.add('length-string'); return expression(e.operand);
+      case 'field': return void used.add(ruleOn('read-field', e.type));
+      case 'unary': used.add(operation(e.operator, [e.operand])); return expression(e.operand);
+      case 'binary': {
+        const tagged = (e.operator === '===' || e.operator === '!==') && isTagged(e.left.type as 'bigint');
+        used.add(tagged ? (e.operator === '===' ? 'equal-tagged' : 'not-equal-tagged') : operation(e.operator, [e.left, e.right]));
+        return [e.left, e.right].forEach(expression);
+      }
+      case 'conditional': {
+        const parts = [e.condition, e.whenTrue, e.whenFalse];
+        used.add(e.type !== 'record' && isTagged(e.type) ? 'conditional-tagged' : operation(null, parts));
+        return parts.forEach(expression);
+      }
+      case 'allocate': {
+        used.add('allocate-record');
+        for (const { value } of e.fields) {
+          used.add(ruleOn('initial-field', value.type));
+          expression(value);
+        }
+        return;
+      }
+      case 'call': {
+        used.add(ruleOn('call', e.type));
+        for (const argument of e.arguments) {
+          used.add(ruleOn('argument', argument.type));
+          expression(argument);
+        }
+      }
+    }
+  }
+
+  function statement(s: Statement): void {
+    switch (s.kind) {
+      case 'assign': {
+        const { variable, value } = s;
+        // The first assignment of a local is its declaration; that of a copy is added by the lowering.
+        const first = !declared.has(variable);
+        declared.add(variable);
+        if (variable.kind === 'copy' && first) return;
+        used.add(ruleOn(variable.kind === 'local' && first ? 'declare' : 'assign', variable.type));
+        return expression(value);
+      }
+      case 'write': used.add(ruleOn('write-field', s.value.type)); return expression(s.value);
+      case 'return': used.add(ruleOn('return', fn.returnType)); return expression(s.value);
+      case 'if':
+        used.add('if');
+        expression(s.condition);
+        return [...s.thenBody, ...s.elseBody].forEach(statement);
+      case 'loop':
+        used.add(s.form);
+        expression(s.condition);
+        [...s.body, ...s.update].forEach(statement);
+        return s.invariants.forEach(({ expression: clause }) => expression(clause));
+      case 'evaluate': return expression(s.value);
+    }
+  }
+
+  fn.body.forEach(statement);
+  for (const { expression: clause } of [...fn.requires, ...fn.ensures]) expression(clause);
+  return used;
+}
+
+export function assertRules(fn: FunctionIr, recorded: Iterable<string>): void {
+  const seen = (ids: Iterable<string>) => [...new Set(ids)].filter((id) => !UNSEEN.has(id)).sort();
+  assert.deepEqual(seen(recorded), seen(loweredRules(fn)), `the rules of ${fn.name}`);
+}
