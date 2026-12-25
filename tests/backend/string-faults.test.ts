@@ -44,7 +44,9 @@ export function tinit(x: bigint | null): bigint { if (x === null) return 1n; con
 export function narrow(x: bigint | null): bigint | null { return x; }
 export function union(s: "a" | "b"): string { return s; }
 export function converted(s: string): number { return s.length; }
-export function compared(s: string): boolean { return s.length === 2; }`;
+export function compared(s: string): boolean { return s.length === 2; }
+export function joined(x: string, y: string): string { return x + y; }
+export function appended(x: string, y: string): string { let t = x; t += y; return t; }`;
 
 interface Fault { symbol: string; claim: string; form: string; wrong: string; more?: Partial<Controlled> }
 
@@ -114,6 +116,10 @@ const FAULTS: Fault[] = [
   { symbol: 'converted', claim: 'result === s.length', form: 't0 := js_num_u(js_bits64(js_str_len(v0_s)))', wrong: 't0 := js_num_u(js_bits64(0))' },
   // length-string, compared on integers
   { symbol: 'compared', claim: 'result === (s.length === 2)', form: 't0 := (js_str_len(v0_s) == 2)', wrong: 't0 := (js_str_len(v0_s) == 3)' },
+  // add-string
+  { symbol: 'joined', claim: 'result === x + y', form: 't0 := js_str_cat(v0_x, v1_y)', wrong: 't0 := js_str_cat(v1_y, v0_x)' },
+  // add-assign-string
+  { symbol: 'appended', claim: 'result === x + y', form: ':= js_str_cat(v2_t, v1_y)', wrong: ':= js_str_cat(v1_y, v2_t)' },
 ];
 
 // The claim of `narrow` is rejected: nothing says that the result is a bigint. Every other claim is true.

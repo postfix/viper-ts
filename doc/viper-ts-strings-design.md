@@ -152,7 +152,7 @@ A gate exists per capability, and a rule ID per token and operand representation
 
 | Capability | Rules |
 |---|---|
-| `scalar.string` | `literal-string`, `equal-string`, `not-equal-string`, `conditional-string`, `declare-string`, `assign-string`, `return-string`, `call-string`, `read-field-string`, `write-field-string`; step 7 `length-string`; step 8 `add-string` |
+| `scalar.string` | `literal-string`, `equal-string`, `not-equal-string`, `conditional-string`, `declare-string`, `assign-string`, `return-string`, `call-string`, `read-field-string`, `write-field-string`; step 7 `length-string`; step 8 `add-string`, `add-assign-string` |
 | `scalar.tagged` | `literal-null`, `literal-undefined`, `equal-tagged`, `not-equal-tagged`, `conditional-tagged`, `declare-tagged`, `assign-tagged`, `return-tagged`, `call-tagged`, `wrap-tagged` (a value used as a tagged value), `narrow`; step 9 `read-field-tagged`, `write-field-tagged` |
 
 Each type also has `argument-*` and `initial-field-*` rules. The rules of a call and of an argument need `call.closed`, those of a field need `heap.record`; a function with a value of a new type needs its gate through the type.
@@ -182,7 +182,7 @@ Hex keeps every code unit: no escape, no UTF-8 encoding, no normalization, no ch
 
 - `.length` is the binary64 value of the integer length, of any string expression. The typed form has a node `length`; a record field named `length` stays a field. The conversion is `js_num_u(b: JSBits64): JSNumber interpretation "(_ to_fp_unsigned 11 53) RNE"`, used as `js_num_u(js_bits64(js_str_len(s)))`. It stands in its own file, `semantics/length.vpr`, so that no number rule changes. Needs `scalar.number`.
 - No string has more than 2^53 - 1 code units (ECMA-262). A program of a function that reads `.length` states `js_str_len(x) <= 9007199254740991` for each string input, and the receipt says so. The header that stands for a callee does not state it, so no caller has to prove it.
-- `a + b` on two strings is `js_str_cat(a, b)`. JavaScript throws `RangeError` over its engine's maximum length; that is a resource failure (§1.1) and is recorded as an assumption.
+- `a + b` on two strings is `js_str_cat(a, b)`. JavaScript throws `RangeError` over its engine's maximum length; that is a resource failure (§1.1) and is recorded as an assumption. `+=` on a string is the same concatenation, with its own rule ID as every update has. The evaluation of clauses and traces builds no string of more than 65,536 code units; a longer one has no value, as a bigint over its limit has none.
 
 **What stops the solver.** One claim in each probe, Silicon with the options of a run:
 

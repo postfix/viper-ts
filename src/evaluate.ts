@@ -99,10 +99,15 @@ function bits(value: bigint): number {
   return (hex.length - 1) * 4 + 32 - Math.clz32(parseInt(hex[0]!, 16));
 }
 
+// A longer string is not built: its code units take as much room as the largest bigint. Then there is no value.
+const MAX_UNITS = MAX_BITS / 16;
+
 function binary(operator: Exclude<BinaryOperator, "&&" | "||">, a: Operand, b: Operand): Concrete | undefined {
   if (operator === "===") return a === b;
   if (operator === "!==") return a !== b;
   if (typeof a === "number") return numberBinary(operator, a, b as number);
+  // `+` is the only operator left on two strings.
+  if (typeof a === "string") return a.length + (b as string).length > MAX_UNITS ? undefined : a + (b as string);
   const x = a as bigint;
   const y = b as bigint;
   switch (operator) {
@@ -201,8 +206,11 @@ export function evaluate(expression: Expression, environment: Environment, work:
       const right = value(expression.right);
       if (right === undefined) return undefined;
       if (typeof left === "bigint" && typeof right === "bigint") work.charge(operationWork(operator, left, right));
-      // Comparing reads at most the shorter string.
-      if (typeof left === "string" && typeof right === "string") work.charge(Math.floor(Math.min(left.length, right.length) / 64));
+      // Comparing reads at most the shorter string, concatenating reads both.
+      if (typeof left === "string" && typeof right === "string") {
+        const read = operator === "+" ? left.length + right.length : Math.min(left.length, right.length);
+        work.charge(Math.floor(read / 64));
+      }
       const found = binary(operator, left, right);
       if (found !== undefined) return found;
       return none((operator === "/" || operator === "%") && right === 0n ? "division-by-zero" : "too-large");

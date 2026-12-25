@@ -482,6 +482,10 @@ Only the proof time is a setting.
 
 The limit of work counts operations, not seconds, so it ends at the same place on every computer. Only very large contracts, or clauses that compute with numbers of many thousand digits, reach it. When the search for an input stops there, the target is `INCONCLUSIVE` / `PRECONDITION_INHABITATION_UNKNOWN`; make the preconditions smaller, or give an input in the witness file. A witness that needs more work than the limit is not used, and a message names it. A replay that cannot check all its inputs or results, and finds no violation, is `failed`. A result that is too much work for its postconditions is no violation of them; an access that the effects do not allow still is one. A bundle made before these limits existed can give `mismatch` in `reproduce` when its witness needs more work.
 
+### Strings: concatenation
+
+`a + b` and `a += b` on two strings are proved as the concatenation of their code units. JavaScript throws `RangeError` for a string longer than the engine allows; a proof does not cover that, and the receipt says so.
+
 ### The length of a string
 
 This holds when `scalar.string` is open; it is closed in this version.

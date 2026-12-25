@@ -1811,3 +1811,16 @@ test("a violation on .length is replayed, and the receipt states how long a stri
   assert.match(claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text, /2\^53 - 1 code units/);
   assert.match(bundle!.files.get("targets/0/program.vpr")!.toString(), /requires js_str_len\(v0_x\) <= 9007199254740991/);
 });
+
+test("a violation on a concatenation is replayed, and the receipt says what JavaScript can throw", LIMIT, async (t) => {
+  const source = "export function abs(x: string): boolean { return x + \"b\" !== \"b\"; }\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["result === false"] }] });
+  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+  writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", ENGINE, 0o755), containerEngine: "podman" }));
+  const { exitCode, output, receipt } = await run({ ...s.options, runner: refusing });
+  assert.deepEqual([exitCode, output.status], [1, "VIOLATION"], JSON.stringify(receipt!.targets[0]));
+  const { replay, claim } = receipt!.targets[0]!;
+  assert.notEqual((replay!.witness as { value: string }[])[0]!.value, "");
+  assert.ok(claim!.features.includes("add-string"), claim!.features.join());
+  assert.match(claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text, /RangeError/);
+});
