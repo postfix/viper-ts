@@ -1,5 +1,6 @@
 // The record types that a parameter or a variable can have (M3 design "Record types").
 import assert from 'node:assert/strict';
+import { checked } from './helpers/loops.ts';
 import { test } from 'node:test';
 import { ruleFor } from '../../src/lower/lower.ts';
 import { checkSource } from './helpers/check.ts';
@@ -167,4 +168,37 @@ test('the result type alone does not select the rule of a field read', () => {
   for (const type of ['bigint', 'boolean', 'number'] as const) {
     assert.equal(ruleFor(null, ['record'], type)?.rule.id, 'read-field');
   }
+});
+
+// A callee brings its fields into the caller (M4 design "Modeled fields").
+const BUMP = 'export interface Cell { value: bigint; extra: bigint }\nexport function bump(a: Cell): bigint { a.value = a.value + 1n; const x = a.extra; return a.value; }\n';
+const WRITES = { bump: { effects: [{ root: 'a', field: 'value', mode: 'write' as const }, { root: 'a', field: 'extra', mode: 'read' as const }], invariants: [] } };
+const caller = (preamble: string, body: string) => `import { bump } from './bump.js';\n${preamble}\nexport function f(a: A): bigint {\n${body}\n}\n`;
+
+test('the fields of the effects of a callee are modeled in the caller, also when the caller never names them', LIMIT, async (t) => {
+  const found = await checked(t, caller('interface A { value: bigint; extra: bigint; other: bigint }', 'return bump(a);'), WRITES, { 'src/bump.ts': BUMP });
+  assert.deepEqual(found.rejections, []);
+  assert.deepEqual(found.fields, [{ name: 'extra', type: 'bigint' }, { name: 'value', type: 'bigint' }]);
+});
+
+test('an argument declares each field of the effects with the same value type', LIMIT, async (t) => {
+  // The compiler accepts both: `any` and a literal type are assignable to bigint.
+  for (const value of ['any', '1n']) {
+    const found = await checked(t, caller(`interface A { value: ${value}; extra: bigint }`, 'return bump(a);'), WRITES, { 'src/bump.ts': BUMP });
+    assert.equal(found.reasonCode, 'UNSUPPORTED_TYPE', JSON.stringify(found.rejections));
+    assert.match(found.rejections[0]!.message, /bump uses the field value as a bigint/);
+  }
+});
+
+test('two types that give one field two value types are UNSUPPORTED_TYPE at the call', LIMIT, async (t) => {
+  const mine = caller('interface A { value: bigint; extra: bigint }\ninterface B { value: boolean }', 'const b: B = { value: true }; return bump(a);');
+  const own = await checked(t, mine, WRITES, { 'src/bump.ts': BUMP });
+  assert.deepEqual(own.rejections.map((r) => [r.reasonCode, mine.slice(r.range!.start, r.range!.end)]), [['UNSUPPORTED_TYPE', 'bump(a)']]);
+  const differs = 'export interface Cell { value: boolean }\nexport function read(a: Cell): boolean { return a.value; }\n';
+  const two = `import { read } from './read.js';\n${caller('interface A { value: boolean; extra: bigint }\ninterface V { value: bigint; extra: bigint }',
+    'const v: V = { value: 1n, extra: 1n }; read(a); return bump(v);')}`;
+  const clash = await checked(t, two, { ...WRITES, read: { effects: [{ root: 'a', field: 'value', mode: 'read' }], invariants: [] } },
+    { 'src/bump.ts': BUMP, 'src/read.ts': differs });
+  assert.equal(clash.reasonCode, 'UNSUPPORTED_TYPE', JSON.stringify(clash.rejections));
+  assert.deepEqual(clash.rejections.map((r) => two.slice(r.range!.start, r.range!.end)), ['bump(v)']);
 });
