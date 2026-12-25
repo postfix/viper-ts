@@ -1,0 +1,1561 @@
+{
+  "schemaVersion": 1,
+  "requirements": [
+    {
+      "id": "R-SRC-01",
+      "rules": [],
+      "cases": [],
+      "tests": [
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "finds a function: its node, checker, span without the comment before it, and JavaScript"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "TARGET_NOT_FOUND: no file, not in the project, or not exactly one top-level function"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "record: the files read, their digests, and the options with paths relative to source/"
+        },
+        {
+          "file": "tests/unit/snapshot.test.ts",
+          "test": "the compiler opens a project through the callbacks"
+        },
+        {
+          "file": "tests/unit/snapshot.test.ts",
+          "test": "the compiler finds no import and no base configuration outside the project"
+        },
+        {
+          "file": "tests/unit/snapshot.test.ts",
+          "test": "keeps the exact bytes and hash, reads once and serves the saved text"
+        },
+        {
+          "file": "tests/unit/snapshot.test.ts",
+          "test": "converts a TypeScript range to byte offsets that count the byte order mark"
+        },
+        {
+          "file": "tests/unit/snapshot.test.ts",
+          "test": "refuses invalid UTF-8 and UTF-16 files without replacing bytes"
+        },
+        {
+          "file": "tests/unit/snapshot.test.ts",
+          "test": "finds a file that changed, disappeared or was linked elsewhere during the run"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a source file that changes after the first target gives SOURCE_CHANGED"
+        },
+        {
+          "file": "tests/unit/cli.test.ts",
+          "test": "verify leaves every file of the project as it was, runs none of it, and takes the inputs of --witnesses"
+        },
+        {
+          "file": "tests/unit/lower.test.ts",
+          "test": "variables are numbered in source order, and shadowed names stay separate"
+        },
+        {
+          "file": "tests/unit/lower.test.ts",
+          "test": "{ value } means the variable of its block, also when a field has the same name"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a monorepo verified from its root may use a sibling through a link"
+        }
+      ]
+    },
+    {
+      "id": "R-SRC-02",
+      "rules": [],
+      "cases": [
+        "reject-compiler-version",
+        "reject-type-error",
+        "reject-hidden-type-error",
+        "reject-cast"
+      ],
+      "tests": [
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "refuses an error from each diagnostics call for the sources, with its position"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "the project's compiler is checked before anything is opened"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "a referenced project's file takes that project's format, types and JavaScript, also when both list it"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "a target in a referenced project is judged and compiled by that project's options"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "a .js, .tsx or .d.ts target is unsupported syntax and keeps its position"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a type error ends the run for every target, with the source in the bundle"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a project with another TypeScript version is refused"
+        },
+        {
+          "file": "tests/unit/compiler.test.ts",
+          "test": "refuses another version and names it"
+        },
+        {
+          "file": "tests/unit/compiler.test.ts",
+          "test": "refuses the same version with a changed file"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected syntax: type assertion"
+        },
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "each assumption has its source and origin, and the claim is conditional on external callers"
+        }
+      ]
+    },
+    {
+      "id": "R-SRC-03",
+      "rules": [],
+      "cases": [
+        "reject-strict-off"
+      ],
+      "tests": [
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "refuses each compiler option that the rules do not allow"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "accepts a configuration without strict, target and module, and each allowed module"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "the module format: .cts is refused, and a Node format needs .mts or type module"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "a program that the project's configuration names is not run"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "a content mapper that extends brings is refused, also from a package, and runs nothing"
+        },
+        {
+          "file": "tests/replay/reproduce.test.ts",
+          "test": "outDir, rootDir and paths in another folder"
+        },
+        {
+          "file": "tests/unit/replay.test.ts",
+          "test": "only a file that runs nothing when it loads is eligible"
+        },
+        {
+          "file": "tests/unit/replay.test.ts",
+          "test": "the compiled JavaScript is checked by its syntax tree"
+        },
+        {
+          "file": "tests/unit/replay.test.ts",
+          "test": "an import that the compiler adds makes the file ineligible"
+        },
+        {
+          "file": "tests/unit/replay.test.ts",
+          "test": "replay is unavailable without a container or for a file that is not eligible"
+        },
+        {
+          "file": "tests/unit/cli.test.ts",
+          "test": "verify leaves every file of the project as it was, runs none of it, and takes the inputs of --witnesses"
+        }
+      ]
+    },
+    {
+      "id": "R-SRC-04",
+      "rules": [],
+      "cases": [
+        "reject-await",
+        "reject-replaced-in-function",
+        "reject-replaced-through-cast"
+      ],
+      "tests": [
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "TARGET_NOT_FOUND: no file, not in the project, or not exactly one top-level function"
+        },
+        {
+          "file": "tests/unit/lower.test.ts",
+          "test": "variables are numbered in source order, and shadowed names stay separate"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "the same input gives the same bytes"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "fields whose names become equal have different numbers"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected name: module constant"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected name: global"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a success that leaves out a member of the program is not accepted"
+        },
+        {
+          "file": "tests/unit/replaced.test.ts",
+          "test": "an assignment to the function through every form that compiles"
+        },
+        {
+          "file": "tests/unit/replaced.test.ts",
+          "test": "a direct eval in the file of the function"
+        },
+        {
+          "file": "tests/unit/replaced.test.ts",
+          "test": "another value is exported under the name of the function"
+        },
+        {
+          "file": "tests/unit/replaced.test.ts",
+          "test": "an export through which a loader hands out another object"
+        },
+        {
+          "file": "tests/unit/replaced.test.ts",
+          "test": "a file whose JavaScript Node does not load as a module"
+        },
+        {
+          "file": "tests/unit/replaced.test.ts",
+          "test": "a declaration that is not written into the JavaScript hides nothing"
+        }
+      ],
+      "open": "Not built (M4): the call closure. A call is refused, so no dependency of a target is verified with it."
+    },
+    {
+      "id": "R-CON-01",
+      "rules": [],
+      "cases": [
+        "reject-any",
+        "reject-heap-nested",
+        "reject-heap-optional",
+        "reject-heap-class",
+        "reject-heap-extends",
+        "reject-heap-generic",
+        "reject-heap-union",
+        "reject-heap-index-signature",
+        "reject-heap-conflict",
+        "reject-heap-getter",
+        "reject-heap-proto"
+      ],
+      "tests": [
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a true contract is PROVED, and the bundle holds what was run"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected type: literal parameter"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected type: union parameter"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "the precondition program: parameters, requires and assert false"
+        },
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "the assumptions about records, and those about a target without one as they were"
+        },
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "each assumption has its source and origin, and the claim is conditional on external callers"
+        }
+      ],
+      "open": "Not built (M4): proven call-site admission. There are no calls, so every claim rests on assumptions about the callers."
+    },
+    {
+      "id": "R-CON-02",
+      "rules": [],
+      "cases": [
+        "reject-vacuous",
+        "reject-number-vacuous",
+        "reject-heap-vacuous",
+        "open-undecided-precondition"
+      ],
+      "tests": [
+        {
+          "file": "tests/backend/proof.test.ts",
+          "test": "in_clause: contract_division ensures[0]"
+        },
+        {
+          "file": "tests/backend/proof.test.ts",
+          "test": "in_requires: contract_division requires[0]"
+        },
+        {
+          "file": "tests/backend/proof.test.ts",
+          "test": "the precondition program is proved only when no input satisfies the preconditions"
+        },
+        {
+          "file": "tests/unit/contracts.test.ts",
+          "test": "a field without an effect names the effect that it needs"
+        },
+        {
+          "file": "tests/unit/contracts.test.ts",
+          "test": "records in clauses: what is refused"
+        },
+        {
+          "file": "tests/unit/contracts.test.ts",
+          "test": "text that tries to add Viper code, or JavaScript that does something"
+        },
+        {
+          "file": "tests/unit/witness.test.ts",
+          "test": "only Silicon can say that no input exists"
+        },
+        {
+          "file": "tests/unit/witness.test.ts",
+          "test": "the work of all candidates counts together, the same at each run"
+        },
+        {
+          "file": "tests/unit/witness.test.ts",
+          "test": "one bigint parameter: the fixed values in their order"
+        },
+        {
+          "file": "tests/unit/witness.test.ts",
+          "test": "two records: different values first, apart then shared, then all values, each input once"
+        },
+        {
+          "file": "tests/unit/witness.test.ts",
+          "test": "Silicon's counterexamples count only when they satisfy the preconditions"
+        },
+        {
+          "file": "tests/unit/witness.test.ts",
+          "test": "a user witness comes first, and one that does not satisfy is skipped"
+        },
+        {
+          "file": "tests/unit/witness.test.ts",
+          "test": "the witness file gives each target its inputs, in contract order"
+        },
+        {
+          "file": "tests/unit/witness.test.ts",
+          "test": "a witness file that breaks its format is refused"
+        },
+        {
+          "file": "tests/unit/witness.test.ts",
+          "test": "a witness file names a target as contracts.json does"
+        },
+        {
+          "file": "tests/unit/witness.test.ts",
+          "test": "the witness schema refuses a wrong object ID and the field __proto__"
+        },
+        {
+          "file": "tests/unit/evaluate.test.ts",
+          "test": "equal references are one object, and two objects with equal fields are not"
+        },
+        {
+          "file": "tests/unit/evaluate.test.ts",
+          "test": "-0 and NaN in fields keep their meaning"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "impossible preconditions give VACUOUS_CONTRACT without a main proof"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a precondition program that fails ends the target; one that runs out of time does not"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "witness values are judged for each target, after its clauses"
+        },
+        {
+          "file": "tests/unit/decision.test.ts",
+          "test": "row 6: no input is known"
+        },
+        {
+          "file": "tests/unit/decision.test.ts",
+          "test": "the known input must agree with the precondition run"
+        },
+        {
+          "file": "tests/unit/cli.test.ts",
+          "test": "verify leaves every file of the project as it was, runs none of it, and takes the inputs of --witnesses"
+        },
+        {
+          "file": "tests/replay/reproduce.test.ts",
+          "test": "a match needs the saved witness file, or a witness that Silicon found"
+        },
+        {
+          "file": "tests/unit/input.test.ts",
+          "test": "each fault of an input is named"
+        }
+      ]
+    },
+    {
+      "id": "R-CON-03",
+      "rules": [],
+      "cases": [],
+      "tests": [
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "each assumption has its source and origin, and the claim is conditional on external callers"
+        },
+        {
+          "file": "tests/unit/contracts.test.ts",
+          "test": "text that tries to add Viper code, or JavaScript that does something"
+        },
+        {
+          "file": "tests/unit/contracts.test.ts",
+          "test": "a broken format is INVALID_CONTRACT"
+        },
+        {
+          "file": "tests/replay/reproduce.test.ts",
+          "test": "a proof repeats, and each edit of its bundle is noticed"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected syntax: call"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "the program of the design for two records, byte for byte"
+        },
+        {
+          "file": "tests/backend/heap-faults.test.ts",
+          "test": "a user precondition that two records differ proves a false claim"
+        },
+        {
+          "file": "tests/backend/aliases.test.ts",
+          "test": "every alias case of 2 to 4 roots is refuted by a counterexample of exactly this case"
+        }
+      ],
+      "open": "Not built (M4): invariants are refused, so no proposed invariant has proof obligations yet."
+    },
+    {
+      "id": "R-SEM-01",
+      "rules": [
+        "literal-bigint",
+        "literal-number",
+        "negate",
+        "negate-number"
+      ],
+      "cases": [
+        "reject-number-literal-digits",
+        "reject-number-literal-start",
+        "reject-number-separator-infinity"
+      ],
+      "tests": [
+        {
+          "file": "tests/unit/number-literal.test.ts",
+          "test": "the value of every form is the one that Node reads"
+        },
+        {
+          "file": "tests/backend/number-values.test.ts",
+          "test": "each form of literal has Node's value in the program"
+        },
+        {
+          "file": "tests/unit/number-prelude.test.ts",
+          "test": "the number rules use exactly the functions of the prelude"
+        },
+        {
+          "file": "tests/replay/container.test.ts",
+          "test": "the harness decodes a number to the value of its digits and encodes it back"
+        },
+        {
+          "file": "tests/unit/lower.test.ts",
+          "test": "each number rule, the number literals and the three types in one function"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "Viper compares no numbers with == or !="
+        },
+        {
+          "file": "tests/backend/heap-faults.test.ts",
+          "test": "with JavaScript equality in the frame, a change from -0 to 0 would pass"
+        },
+        {
+          "file": "tests/replay/replay.test.ts",
+          "test": "replay confirms violations that need -0 and NaN"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "refused number form: x % y"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "refused number form: x ** y"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "refused number form: Math.abs(x)"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "refused number form: Object.is(x, y)"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "refused number form: Number.isNaN(x)"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "refused number form: parseFloat(\"1\")"
+        }
+      ]
+    },
+    {
+      "id": "R-SEM-02",
+      "rules": [
+        "divide",
+        "remainder"
+      ],
+      "cases": [
+        "reject-number",
+        "reject-number-remainder"
+      ],
+      "tests": [
+        {
+          "file": "tests/backend/rules.test.ts",
+          "test": "semantics/bigint.vpr divides as Node does"
+        },
+        {
+          "file": "tests/unit/qualification.test.ts",
+          "test": "an open gate with a rule that is not qualified is refused"
+        },
+        {
+          "file": "tests/backend/proof.test.ts",
+          "test": "unguarded: source_division -"
+        },
+        {
+          "file": "tests/unit/lower.test.ts",
+          "test": "a division after a return is still in the program"
+        },
+        {
+          "file": "tests/unit/lower.test.ts",
+          "test": "mixed operands throw a TypeError"
+        },
+        {
+          "file": "tests/unit/replay.test.ts",
+          "test": "a division by zero is a violation without a clause"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "add-number-neighbor"
+        }
+      ]
+    },
+    {
+      "id": "R-SEM-03",
+      "rules": [
+        "literal-boolean",
+        "not",
+        "add",
+        "subtract",
+        "multiply",
+        "less",
+        "less-equal",
+        "greater",
+        "greater-equal",
+        "equal",
+        "not-equal",
+        "add-number",
+        "subtract-number",
+        "multiply-number",
+        "divide-number",
+        "less-number",
+        "less-equal-number",
+        "greater-number",
+        "greater-equal-number",
+        "equal-number",
+        "not-equal-number",
+        "equal-record",
+        "not-equal-record"
+      ],
+      "cases": [
+        "reject-number-condition",
+        "reject-number-nan-name"
+      ],
+      "tests": [
+        {
+          "file": "tests/unit/lower.test.ts",
+          "test": "the syntax and the operand types select a rule and its signature"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected type: added booleans"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected syntax: string"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "equal-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "not-equal-neighbor"
+        },
+        {
+          "file": "tests/backend/rule-values.test.ts",
+          "test": "Silicon proves what Node computes, for every rule"
+        },
+        {
+          "file": "tests/unit/evaluate.test.ts",
+          "test": "equal references are one object, and two objects with equal fields are not"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "Viper compares no numbers with == or !="
+        },
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "each assumption has its source and origin, and the claim is conditional on external callers"
+        }
+      ],
+      "open": "Not built: === on strings and on tagged values. These types are refused."
+    },
+    {
+      "id": "R-SEM-04",
+      "rules": [
+        "and",
+        "or",
+        "conditional",
+        "conditional-number",
+        "conditional-record"
+      ],
+      "cases": [
+        "reject-heap-compound",
+        "reject-heap-spread",
+        "reject-heap-computed-name",
+        "reject-heap-element-access",
+        "reject-heap-condition"
+      ],
+      "tests": [
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "each operation of the body is assigned to a typed temporary, left operand first"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "?:, && and || become if statements where an operand that may not be read has a check"
+        },
+        {
+          "file": "tests/unit/temporaries.test.ts",
+          "test": "the temporaries form gives what Node gives for the source"
+        },
+        {
+          "file": "tests/unit/temporaries.test.ts",
+          "test": "fields are read and written in the order in which JavaScript does it"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected syntax: assignment in expression"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "add-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected syntax: increment"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected syntax: destructured variable"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "refused record form: optional chain"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected name: used before the declaration"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected name: x = x in an inner block"
+        },
+        {
+          "file": "tests/unit/lower.test.ts",
+          "test": "variables are numbered in source order, and shadowed names stay separate"
+        }
+      ]
+    },
+    {
+      "id": "R-SEM-05",
+      "rules": [
+        "return",
+        "declare",
+        "assign"
+      ],
+      "cases": [
+        "reject-missing-return"
+      ],
+      "tests": [
+        {
+          "file": "tests/backend/proof.test.ts",
+          "test": "early_false: postcondition ensures[0]"
+        },
+        {
+          "file": "tests/backend/proof.test.ts",
+          "test": "late_false: postcondition ensures[0]"
+        },
+        {
+          "file": "tests/backend/proof.test.ts",
+          "test": "assigned: proved"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "shadowed names, locals, else if, early return and an assigned parameter"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "missing return: if without else"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "return-neighbor"
+        },
+        {
+          "file": "tests/unit/lower.test.ts",
+          "test": "an assigned parameter gets a copy, and clauses keep the parameter"
+        },
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "an obligation that failed says why, and each names its origin and source"
+        }
+      ],
+      "open": "Not built: origin metadata on every emitted statement. Only the obligations of the proof are mapped, and the program has no node IDs."
+    },
+    {
+      "id": "R-SEM-06",
+      "rules": [
+        "if",
+        "block"
+      ],
+      "cases": [
+        "reject-loop"
+      ],
+      "tests": [
+        {
+          "file": "tests/backend/statement-values.test.ts",
+          "test": "Silicon proves what Node computes, for every statement rule on bigint"
+        },
+        {
+          "file": "tests/unit/lower.test.ts",
+          "test": "if, else and else if, with and without braces"
+        },
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "each assumption has its source and origin, and the claim is conditional on external callers"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected syntax: while"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected syntax: for"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "invariants are not supported"
+        }
+      ],
+      "open": "Not built (M4): while and for loops, invariant initiation and preservation, exit postconditions, and invariants on every control transfer. Loops are refused."
+    },
+    {
+      "id": "R-SEM-07",
+      "rules": [],
+      "cases": [
+        "reject-call"
+      ],
+      "tests": [
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected syntax: call"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rejected name: own name"
+        }
+      ],
+      "open": "Not built (M4): resolved static calls, argument evaluation and permission transfer, verified callee summaries, verification of all callee contracts, rejection of cycles in the call graph, and the frame across a call. Every call is refused."
+    },
+    {
+      "id": "R-HEAP-01",
+      "rules": [
+        "read-field",
+        "write-field"
+      ],
+      "cases": [
+        "reject-heap-readonly-write"
+      ],
+      "tests": [
+        {
+          "file": "tests/unit/decision.test.ts",
+          "test": "PROVED needs one read_effect or write_effect for each access of the body"
+        },
+        {
+          "file": "tests/unit/decision.test.ts",
+          "test": "PROVED needs one permission_return for each effect and one frame for each read effect"
+        },
+        {
+          "file": "tests/unit/replay.test.ts",
+          "test": "a read needs an effect of either mode on the same object and field"
+        },
+        {
+          "file": "tests/backend/heap-faults.test.ts",
+          "test": "the writer of another field does not allow a write"
+        },
+        {
+          "file": "tests/backend/heap-faults.test.ts",
+          "test": "without the check of a write, a restored write passes"
+        },
+        {
+          "file": "tests/backend/heap-faults.test.ts",
+          "test": "the second permission without its condition proves a false claim"
+        },
+        {
+          "file": "tests/backend/heap-faults.test.ts",
+          "test": "a permission that is not returned is missing for the caller"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "each permission is conditional on every earlier root, and a parameter without an effect has none"
+        },
+        {
+          "file": "tests/unit/alias-cases.test.ts",
+          "test": "in every case of 2 to 7 roots, each object has one permission, and checks and frames fit"
+        },
+        {
+          "file": "tests/backend/aliases.test.ts",
+          "test": "2 roots with one writer: the true claim is proved and the false one rejected"
+        },
+        {
+          "file": "tests/backend/aliases.test.ts",
+          "test": "every alias case of 2 to 4 roots is refuted by a counterexample of exactly this case"
+        },
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "the assumptions about records, and those about a target without one as they were"
+        }
+      ],
+      "open": "Not built: a record of the chosen permission policy, conditional full permissions for one proof of every alias case. The receipt lists the effects and no policy; only the design states it."
+    },
+    {
+      "id": "R-HEAP-02",
+      "rules": [
+        "allocate-record"
+      ],
+      "cases": [
+        "reject-heap-returned",
+        "reject-heap-effect-root",
+        "reject-heap-effect-twice",
+        "reject-heap-effect-missing"
+      ],
+      "tests": [
+        {
+          "file": "tests/unit/effects.test.ts",
+          "test": "refused effect: no parameter"
+        },
+        {
+          "file": "tests/unit/effects.test.ts",
+          "test": "refused effect: an undeclared field"
+        },
+        {
+          "file": "tests/backend/heap-faults.test.ts",
+          "test": "without the check of a write and without the frame, a write through a reader passes"
+        },
+        {
+          "file": "tests/unit/contracts.test.ts",
+          "test": "a field without an effect names the effect that it needs"
+        },
+        {
+          "file": "tests/backend/heap-values.test.ts",
+          "test": "Silicon proves what Node computes, in every alias case"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "refused record form: a returned record"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "refused record form: a record in a literal"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "a target without a record parameter: a new object, and checks that are plainly true"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "no program has a construct with which Silicon could report a false success"
+        }
+      ]
+    },
+    {
+      "id": "R-VIP-01",
+      "rules": [],
+      "cases": [],
+      "tests": [
+        {
+          "file": "tests/unit/lower.test.ts",
+          "test": "what it does not know, it refuses with a TypeError"
+        },
+        {
+          "file": "tests/unit/number-prelude.test.ts",
+          "test": "two domains and twelve functions, each with an interpretation, and no other line"
+        },
+        {
+          "file": "tests/unit/qualification.test.ts",
+          "test": "runs that tested other content close every gate, also when the entries are written again"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "rules.json has the rules of the coverage table, with their cases and forms"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a function that needs the closed capability scalar.bool by a type is UNSUPPORTED"
+        },
+        {
+          "file": "tests/unit/contracts.test.ts",
+          "test": "text that tries to add Viper code, or JavaScript that does something"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "reserved words, and names with other characters"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "fields whose names become equal have different numbers"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "no program has a construct with which Silicon could report a false success"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "starts Java with the fixed flags and options and keeps its input open"
+        }
+      ]
+    },
+    {
+      "id": "R-VIP-02",
+      "rules": [],
+      "cases": [],
+      "tests": [
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "obligation source positions: the clause string, or the division in the source"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "the source positions of the obligations of fields"
+        },
+        {
+          "file": "tests/unit/emit.test.ts",
+          "test": "one obligation for each ensures clause and for each division or remainder"
+        },
+        {
+          "file": "tests/unit/contracts.test.ts",
+          "test": "a position covers the whole JSON string, in bytes and in UTF-16 units"
+        },
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "an obligation that failed says why, and each names its origin and source"
+        },
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "source positions name the contract file or the target's file"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "an access whose obligation is missing from the emitted ones ends as TOOL_ERROR"
+        },
+        {
+          "file": "tests/unit/decision.test.ts",
+          "test": "a missing or rejected obligation of a record is never PROVED"
+        },
+        {
+          "file": "tests/unit/decision.test.ts",
+          "test": "a result for another program or one that cannot be assigned is inconsistent"
+        },
+        {
+          "file": "tests/unit/decision.test.ts",
+          "test": "row 8: anything else"
+        },
+        {
+          "file": "tests/unit/decision.test.ts",
+          "test": "PROVED needs one source_division or contract_division for each division and remainder"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a source_division missing from the emitted obligations ends as TOOL_ERROR"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a contract_division missing from the emitted obligations ends as TOOL_ERROR"
+        }
+      ],
+      "open": "Not built: node IDs; obligations for contract checks and for completeness of the closure. Not built (M4): obligations for loop invariants and call checks."
+    },
+    {
+      "id": "R-VIP-03",
+      "rules": [],
+      "cases": [],
+      "tests": [
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a wrong or missing tool ends the run before the contracts are read"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "SIGTERM during the analysis gives exit code 143, no output, no bundle, no process and no folder"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a main proof that runs out of time replays, and is INCONCLUSIVE without a violation"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a success that leaves out a member of the program is not accepted"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a true contract is PROVED, and the bundle holds what was run"
+        },
+        {
+          "file": "tests/unit/process.test.ts",
+          "test": "run does not use a shell"
+        },
+        {
+          "file": "tests/unit/process.test.ts",
+          "test": "run passes on only the listed variables and those in env"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "starts Java with the fixed flags and options and keeps its input open"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "Java has no file in the shared /tmp folder"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "a runner that reaches the process limit is stopped and gives timeout"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "a result is not used when the runner crashed or wrote too much"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "a missing or invalid result file is an internal error"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "a result that contradicts itself or names other options is invalid"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "after exit code 3 a complete result counts and a partial one does not"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "an error names the reason that Z3 gave for its unknown answer"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "syntax-error.vpr is an input error"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "a missing Z3 is an internal error"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "a true program succeeds"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "a failed proof gives the error and its place"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "a failed proof gives counterexample values"
+        },
+        {
+          "file": "tests/unit/decision.test.ts",
+          "test": "row 1: a tool failure wins over every later row"
+        }
+      ]
+    },
+    {
+      "id": "R-VIP-04",
+      "rules": [],
+      "cases": [],
+      "tests": [
+        {
+          "file": "tests/backend/proof.test.ts",
+          "test": "abs: proved"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "a true program succeeds"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "a failed proof gives the error and its place"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "syntax-error.vpr is an input error"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "a Z3 that stops answering reaches Silicon's own limit"
+        },
+        {
+          "file": "tests/backend/number-prelude.test.ts",
+          "test": "Silicon proves what Node computes, for every function of the prelude"
+        },
+        {
+          "file": "tests/unit/number-prelude.test.ts",
+          "test": "two domains and twelve functions, each with an interpretation, and no other line"
+        },
+        {
+          "file": "tests/unit/record.test.ts",
+          "test": "tests/record.ts starts no run when the runner is not the pinned one"
+        }
+      ]
+    },
+    {
+      "id": "R-EVD-01",
+      "rules": [],
+      "cases": [],
+      "tests": [
+        {
+          "file": "tests/unit/bundle.test.ts",
+          "test": "writeBundle creates the folder and missing parents, and lists every file in the receipt"
+        },
+        {
+          "file": "tests/unit/bundle.test.ts",
+          "test": "only the owner can read a bundle"
+        },
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "PROVED needs the files of every target, and the receipt must match them"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a true contract is PROVED, and the bundle holds what was run"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "witness values are judged for each target, after its clauses"
+        },
+        {
+          "file": "tests/unit/cli.test.ts",
+          "test": "verify prints the result, exits with 0, and leaves no temporary folder"
+        },
+        {
+          "file": "tests/unit/host-code.test.ts",
+          "test": "no file of src evaluates text as code, loads a module by a computed name, or starts a program by itself"
+        },
+        {
+          "file": "tests/unit/host-code.test.ts",
+          "test": "the listed ways to run a text as code, to load another module or to start a program are found"
+        }
+      ],
+      "open": "Not built: the resolved contract and the invocation manifest in the bundle. Not built: a redacted report. Viper-TS makes none, so nothing labels one as not independently reproducible."
+    },
+    {
+      "id": "R-EVD-02",
+      "rules": [],
+      "cases": [],
+      "tests": [
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "a bundle whose file was changed is a tool error for corrupt evidence, with exit code 3"
+        },
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "obligations.json is compared as bytes"
+        },
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "a tool that fails in the repeat is a failure, not a difference"
+        },
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "each changed field of the receipt is a difference"
+        },
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "what may differ is not a difference"
+        },
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "a stored m2 bundle gives the toolchain difference and nothing else"
+        },
+        {
+          "file": "tests/replay/reproduce.test.ts",
+          "test": "failures of this computer are not statements about the bundle"
+        },
+        {
+          "file": "tests/replay/reproduce.test.ts",
+          "test": "a proof repeats, and each edit of its bundle is noticed"
+        },
+        {
+          "file": "tests/replay/reproduce.test.ts",
+          "test": "a false contract repeats with its replayed violation, and is undecided without a container"
+        },
+        {
+          "file": "tests/unit/bundle.test.ts",
+          "test": "readBundle detects a changed, missing or added file"
+        }
+      ]
+    },
+    {
+      "id": "R-SEC-01",
+      "rules": [],
+      "cases": [
+        "reject-duplicate-key"
+      ],
+      "tests": [
+        {
+          "file": "tests/unit/contracts.test.ts",
+          "test": "a broken format is INVALID_CONTRACT"
+        },
+        {
+          "file": "tests/unit/contracts.test.ts",
+          "test": "too large a file, or more than 100 targets, is INPUT_TOO_LARGE"
+        },
+        {
+          "file": "tests/unit/contracts.test.ts",
+          "test": "nesting, length and unpaired surrogates"
+        },
+        {
+          "file": "tests/unit/witness.test.ts",
+          "test": "a witness file that breaks its format is refused"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "refuses a missing or broken tsconfig.json and errors in the options"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "PATH_NOT_ALLOWED: a file that leads outside the project, also through a link"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "a program that the project's configuration names is not run"
+        },
+        {
+          "file": "tests/unit/json.test.ts",
+          "test": "parseJson refuses oversized input, also valid input"
+        },
+        {
+          "file": "tests/unit/json.test.ts",
+          "test": "parseJson refuses invalid UTF-8 instead of replacing it"
+        },
+        {
+          "file": "tests/unit/json.test.ts",
+          "test": "parseProjectJson refuses a repeated key at any depth, also written with escapes"
+        },
+        {
+          "file": "tests/unit/snapshot.test.ts",
+          "test": "refuses a link that leads outside, also from a folder listing"
+        },
+        {
+          "file": "tests/unit/snapshot.test.ts",
+          "test": "refuses a listed name that may stand for two files or folders"
+        },
+        {
+          "file": "tests/unit/bundle.test.ts",
+          "test": "writeBundle refuses a path that would leave the bundle, and writes nothing"
+        },
+        {
+          "file": "tests/unit/bundle.test.ts",
+          "test": "readBundle refuses a bundle from another person that names paths outside itself"
+        },
+        {
+          "file": "tests/unit/evaluate.test.ts",
+          "test": "work past the limit stops the evaluation before the operation that passes it"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "a result that contradicts itself or names other options is invalid"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "a result with an empty member name is invalid"
+        },
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "source positions name the contract file or the target's file"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "an unexpected exception gives INTERNAL_ERROR and keeps the targets that had finished"
+        },
+        {
+          "file": "tests/unit/process.test.ts",
+          "test": "run does not use a shell"
+        },
+        {
+          "file": "tests/unit/cli.test.ts",
+          "test": "verify loads nothing of an altered TypeScript package, and writes the receipt"
+        },
+        {
+          "file": "tests/unit/cli.test.ts",
+          "test": "reproduce loads nothing of an altered TypeScript package"
+        },
+        {
+          "file": "tests/unit/snapshot.test.ts",
+          "test": "allows 64 MiB of saved files in total, counting every path and no library file"
+        },
+        {
+          "file": "tests/unit/host-code.test.ts",
+          "test": "no file of src evaluates text as code, loads a module by a computed name, or starts a program by itself"
+        },
+        {
+          "file": "tests/unit/host-code.test.ts",
+          "test": "the listed ways to run a text as code, to load another module or to start a program are found"
+        },
+        {
+          "file": "tests/unit/cli.test.ts",
+          "test": "verify loads no module of the project, also not the project's own copy of TypeScript"
+        }
+      ]
+    },
+    {
+      "id": "R-SEC-02",
+      "rules": [],
+      "cases": [
+        "reject-paths-outside"
+      ],
+      "tests": [
+        {
+          "file": "tests/unit/toolchain.test.ts",
+          "test": "loadHostConfig refuses a tool path inside the verified project, also through a link"
+        },
+        {
+          "file": "tests/unit/toolchain.test.ts",
+          "test": "hostConfigPath uses XDG_CONFIG_HOME, else HOME, and refuses a relative folder"
+        },
+        {
+          "file": "tests/unit/toolchain.test.ts",
+          "test": "checkTools gives the resolved path of a linked Node, runner or Z3"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a tool that is inside the project is refused"
+        },
+        {
+          "file": "tests/unit/cli.test.ts",
+          "test": "a wrong verify command line gives INVALID_ARGUMENTS and writes nothing"
+        },
+        {
+          "file": "tests/unit/contracts.test.ts",
+          "test": "a broken format is INVALID_CONTRACT"
+        },
+        {
+          "file": "tests/unit/compiler.test.ts",
+          "test": "refuses the same version with a changed file"
+        },
+        {
+          "file": "tests/unit/compiler.test.ts",
+          "test": "finds the packages of a pnpm layout: a link to a store, the platform package beside it"
+        },
+        {
+          "file": "tests/unit/snapshot.test.ts",
+          "test": "the compiler gets no secret through a link, an extends or an import"
+        },
+        {
+          "file": "tests/unit/snapshot.test.ts",
+          "test": "the compiler reads a package store that uses linked folders and linked files"
+        },
+        {
+          "file": "tests/unit/snapshot.test.ts",
+          "test": "reports every other path as not found and records it"
+        },
+        {
+          "file": "tests/unit/snapshot.test.ts",
+          "test": "the compiler can neither write nor remove a file through the callbacks"
+        },
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "a file of a root that the host approved is read, recorded and repeated"
+        },
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "an approved root that is missing, is not a folder or passes through the project is refused"
+        }
+      ]
+    },
+    {
+      "id": "R-SEC-03",
+      "rules": [],
+      "cases": [],
+      "tests": [
+        {
+          "file": "tests/replay/container.test.ts",
+          "test": "there is no network"
+        },
+        {
+          "file": "tests/replay/container.test.ts",
+          "test": "no file or folder can be written"
+        },
+        {
+          "file": "tests/replay/container.test.ts",
+          "test": "host files cannot be read"
+        },
+        {
+          "file": "tests/replay/container.test.ts",
+          "test": "no host variable or credential is passed on"
+        },
+        {
+          "file": "tests/replay/container.test.ts",
+          "test": "the process is not root, has no privileges and has the limits"
+        },
+        {
+          "file": "tests/replay/container.test.ts",
+          "test": "new processes are refused at the limit"
+        },
+        {
+          "file": "tests/replay/container.test.ts",
+          "test": "the memory limit ends the process and earlier results count"
+        },
+        {
+          "file": "tests/replay/container.test.ts",
+          "test": "stand-in: the arguments for podman are those of the design"
+        },
+        {
+          "file": "tests/unit/toolchain.test.ts",
+          "test": "checkEnv names what the test run of replay did not expect"
+        },
+        {
+          "file": "tests/unit/toolchain.test.ts",
+          "test": "checkTools gives the resolved path of a linked Node, runner or Z3"
+        },
+        {
+          "file": "tests/unit/replay.test.ts",
+          "test": "the test run of replay sees from inside that nothing confines it"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a configured container program that cannot start or confine is a TOOL_ERROR of the target"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "SIGTERM during the analysis gives exit code 143, no output, no bundle, no process and no folder"
+        },
+        {
+          "file": "tests/unit/process.test.ts",
+          "test": "saveAndCleanEnvironment keeps the host values and removes everything else"
+        },
+        {
+          "file": "tests/unit/process.test.ts",
+          "test": "run stops the program and its children at the output limit"
+        },
+        {
+          "file": "tests/unit/process.test.ts",
+          "test": "run stops the program and its children at the time limit"
+        },
+        {
+          "file": "tests/unit/process.test.ts",
+          "test": "run stops children that a finished program left behind"
+        },
+        {
+          "file": "tests/unit/cli.test.ts",
+          "test": "check-env starts programs with a clean environment and its own temporary folder"
+        },
+        {
+          "file": "tests/backend/runner.test.ts",
+          "test": "a Z3 that reaches its memory limit gives out_of_memory"
+        }
+      ],
+      "open": "Not built: confinement of the compiler, which runs on the host without it and without a separate consent of the user; a report of the confinement in the receipt."
+    },
+    {
+      "id": "R-SEC-04",
+      "rules": [],
+      "cases": [],
+      "tests": [
+        {
+          "file": "tests/replay/container.test.ts",
+          "test": "no file or folder can be written"
+        },
+        {
+          "file": "tests/replay/container.test.ts",
+          "test": "host files cannot be read"
+        },
+        {
+          "file": "tests/replay/container.test.ts",
+          "test": "stand-in: output without any line feed is not parsed"
+        },
+        {
+          "file": "tests/replay/container.test.ts",
+          "test": "stand-in: reading stops after 100 refused lines"
+        },
+        {
+          "file": "tests/replay/container.test.ts",
+          "test": "lines that a module prints are refused and the results still count"
+        },
+        {
+          "file": "tests/replay/container.test.ts",
+          "test": "the harness takes the built-ins it needs before it calls the function"
+        },
+        {
+          "file": "tests/unit/replay.test.ts",
+          "test": "each fault of a line with objects gives no usable result, never a violation"
+        },
+        {
+          "file": "tests/unit/replay.test.ts",
+          "test": "only a file that runs nothing when it loads is eligible"
+        },
+        {
+          "file": "tests/unit/replay.test.ts",
+          "test": "replay is unavailable without a container or for a file that is not eligible"
+        },
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "a container run is identified by its image, module and harness"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "the JavaScript of a target is compiled from its source, not read from the output folder"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "a change that the compiler meets while it writes the JavaScript ends the target"
+        },
+        {
+          "file": "tests/unit/project.test.ts",
+          "test": "a project for which a path was refused is refused, also without a compiler error"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a type error ends the run for every target, with the source in the bundle"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a path that is refused after the targets are done leaves no target PROVED"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a rejected obligation without a container program is NOT_PROVED, with replay unavailable"
+        }
+      ]
+    }
+  ]
+}

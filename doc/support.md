@@ -92,6 +92,8 @@ A **target** is a function declaration at the top level of a `.ts` or `.mts` fil
 
 It can use only its own parameters and local variables, each after its declaration.
 
+A caller must get the body that is proved under the name of the target. So a target is `UNSUPPORTED_SYNTAX` when its file assigns the function's name (also inside another function, or through a cast such as `(g as any) = h`, unless a variable, parameter or other declaration around the assignment that stays in the JavaScript has the name), calls `eval` directly, has an export (also `export * from`) that gives another value the function's name, or exports `then` or `"module.exports"`, and when the compiled file has no `import` and no `export`, unless its `package.json` says `"type": "module"` or it is a `.mts` file. Every `export *` is followed from the file of the target to the files behind it, and the target is also refused when one leads to a module that the compiler has no file for, to a module that only a `declare module` of the project describes, to a declaration file of the project (also through a package path, such as with `paths` or a package's own name; only another package's own type files count), or to CommonJS, which includes a package whose `package.json` has no `"type": "module"`, unless its types are `.d.mts`. For an `export *` from a package, Viper-TS trusts the package's type files: an export that they leave out is not seen. Known limit: where `paths` leads to a `.ts` file of the project while Node loads another package, the target is accepted, because Viper-TS proves the file that the compiler finds.
+
 A type alias of `number`, `bigint` or `boolean` works, also an imported one and an alias of an alias.
 
 ### Project settings
@@ -297,6 +299,8 @@ Only the proof time is a setting.
 | Contract file, witness file | 1 MiB each | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
 | Referenced projects | 1,000 | `INVALID_PROJECT` |
 | Rejections listed for a target, compiler errors and paths that were not read, listed for a run | 100 each | A last line says how many more there are |
+| Diagnostics of one target; of the run | 101 and 40 KiB; 303 and 1 MiB | A last line says how many more there are |
+| One message | 500 UTF-16 units | Its middle is left out, and the message says how much |
 | Target function | 262,144 UTF-16 units | `UNSUPPORTED` |
 | `bigint` or `number` literal in a target | 10,000 UTF-16 units | `UNSUPPORTED` |
 | Clause | 10,000 UTF-16 units | `INVALID_CONTRACT` |
@@ -313,7 +317,7 @@ Only the proof time is a setting.
 | Viper program of one target | 64 MiB | `UNSUPPORTED_SYNTAX` |
 | Viper programs of one run, with the precondition programs | 256 MiB together, of which 8 MiB are kept for targets of at most 1 MiB | `UNSUPPORTED_SYNTAX` for each target that does not fit |
 | One target in `receipt.json` | 16 MiB, judged before its proof with an upper estimate | `UNSUPPORTED_SYNTAX` |
-| All targets in `receipt.json` | 48 MiB together, of which 8 MiB are kept for targets of at most 1 MiB | `UNSUPPORTED_SYNTAX` for each target that does not fit |
+| All targets in `receipt.json`, without the long values of their results | 80 MiB together, of which 8 MiB are kept for targets of at most 1 MiB | `UNSUPPORTED_SYNTAX` for each target that does not fit |
 | Records that share a field, proved in the default time | up to 8 with one written, up to 4 that are all written. Larger ones are still tried. | `INCONCLUSIVE` / `TIMEOUT` |
 | All replay inputs of one target | 8 MiB | The rest are not run |
 | Inputs that are generated | first 1,000 combinations | The search ends |
@@ -322,8 +326,9 @@ Only the proof time is a setting.
 | `bigint` value while a clause is evaluated on an input | 1,048,576 bits | The clause has no value for that input |
 | Replay container | 30 seconds, 512 MiB, 64 processes | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
 | Replay container, with its creation, start and removal | The 30 seconds above count only the function. The rest has 120 seconds, and a removal 120; at most 270 seconds for one run | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
-| One file of a bundle | 64 MiB | `EVIDENCE_WRITE_FAILED` |
-| All files of a bundle | 512 MiB. Reading such a bundle can need more than 512 MiB of memory. | `EVIDENCE_WRITE_FAILED` |
+| One file of a bundle | 64 MiB; `receipt.json` 160 MiB | `EVIDENCE_WRITE_FAILED` |
+| Values and key names of the JSON files of a bundle | 8,000,000 values in `receipt.json`, 16,000,000 in another file, 80,000,000 together, 3,000,000 key names | `verify` leaves parts out; `reproduce`: a `bundle` difference |
+| All files of a bundle | 512 MiB. Reading such a bundle can need more than 512 MiB of memory. | `verify` leaves parts out, see below. `EVIDENCE_WRITE_FAILED` when that is not enough |
 | Paths in a bundle | 100,000 files; 4,096 bytes for a path | `EVIDENCE_WRITE_FAILED` |
 
 The limit of work counts operations, not seconds, so it ends at the same place on every computer. Only very large contracts, or clauses that compute with numbers of many thousand digits, reach it. When the search for an input stops there, the target is `INCONCLUSIVE` / `PRECONDITION_INHABITATION_UNKNOWN`; make the preconditions smaller, or give an input in the witness file. A witness that needs more work than the limit is not used, and a message names it. A replay that cannot check all its inputs or results, and finds no violation, is `failed`. A result that is too much work for its postconditions is no violation of them; an access that the effects do not allow still is one. A bundle made before these limits existed can give `mismatch` in `reproduce` when its witness needs more work.
@@ -350,16 +355,12 @@ Removing files from a bundle makes `reproduce` refuse it.
 - **A long chain of `&&`, `||` or `?:` with a `bigint` division on a side that may not be read** can run out of time, because each is an `if` in the proof. In a trial with the precondition `x >= 0n`, statements `r = r && (x + 1n) / (x + 1n) === 1n;`, `r = r && (x + 2n) / (x + 2n) === 1n;` and so on, each with the next number, stood in a row: 400 of them were proved in the default time and 900 were not. A longer `--timeout-ms` proved the 900, in 104 seconds in one run on a shared computer.
 - **Multiplication or division of two `bigint` variables** can run out of time even for a true contract. One contract with `x / result` did.
 - **Monorepo packages** that link to a sibling package cannot be checked from their own folder: the run ends with `TYPE_ERROR` or `INVALID_PROJECT`. Give `--project` a `tsconfig.json` in the root folder of the monorepo, whose own `include` contains the target, for example `"include": ["packages/*/src"]`; the paths in the contract file are then relative to the root. A root file with `"files": []` and only `references` does not work: the result is `TARGET_NOT_FOUND`.
-- **Many large targets** do not fit one receipt: about 7 targets that each read a record of 4,096 fields do, and each further one ends with `UNSUPPORTED_SYNTAX` before its proof. Small targets are still proved, wherever they stand in the contract file. Use several contract files.
+- **Many large targets** do not fit one receipt: about 8 targets that each read a record of 4,096 fields do, and each further one ends with `UNSUPPORTED_SYNTAX` before its proof. Small targets are still proved, wherever they stand in the contract file. Use several contract files.
 - **A function with more than about 15,000 field reads, field writes and divisions** ends with `UNSUPPORTED_SYNTAX`, because it would have more than 16 MiB in the receipt.
 - **A source file of many megabytes** needs much memory and analysis time, because the compiler hands over the whole file. In trials with functions of 256 KiB each, a 5 MB file needed 3.2 GiB; a 10 MB file was stopped under a limit of 4 GiB and needed about 7 GiB without it, with no receipt under the limit; a 25 MB file needed 15 GiB and ended with `COMPILER_FAILED` for every target at the analysis time limit of 10 minutes. Split such a file.
-- **Some very large runs still end with no receipt** (`EVIDENCE_WRITE_FAILED` for every target), because two sizes have no limit of their own yet:
-    - The records of replay together. A target whose proof is rejected or runs out of time writes the inputs that were run, about 6 MiB for a record of 32 `bigint` fields. By that figure, about 80 such targets are more than the 512 MiB of a bundle.
-    - The messages of refused targets, when they repeat type names of many thousand characters.
-
-    Use several contract files.
-- **`reproduce` can answer `mismatch` for an honest bundle** when its targets together are close to the 48 MiB limit, and proofs end differently in the repeated run, for example by running out of time. A target is then refused in one of the two runs only.
-- **A very large project** can end with `EVIDENCE_WRITE_FAILED` and no receipt, when its list of source files or of links is longer than the limit of a file of a bundle allows.
+- **A run with very large results keeps less of them.** When all files of the bundle together would be over 512 MiB, `verify` leaves out, in this order and only as much as needed: the runs of `replay.json` files, the largest first; the middle of logs over 64 KiB; all but the first error and the counterexample of the results of failed proofs. It does the same when the JSON files would have too many values or key names. No status or reason changes. A replay that found a violation keeps the run that shows it; one that did not is then `failed`. A line of the target says what was left out, and `reproduce` answers `match` or `undecided` for such a target, as for a replay that did not finish. A `match` does not confirm the marks (`"cut": true`) or the lines about files that were cut: `reproduce` does not compare them.
+- **Judging the results of replay has no time limit of its own for a target.** Each result has 500,000 units of work. A witness file of 1 MiB with large postconditions can make this take tens of minutes; Ctrl-C ends the run.
+- **A very large project** can end with `EVIDENCE_WRITE_FAILED` and no receipt, when its list of source files or of links is longer than the limit of `receipt.json` or `links.json` allows.
 - **The runner JAR is not published.** You build it yourself, as [doc/toolchain.md](toolchain.md) describes. The build must give the SHA-256 in `toolchain.lock.json`. A mismatch is an error, not a reason to edit the lock file.
 - **Records that may be one object make proofs slow.** Up to 8 records of which one is written, 4 records that are all written, and 80 writes through one record worked in the default time.
 - **Expect timeouts** from 5 records that all write the same field, about 10 writes in turn through three records, and 32 fields with 4 records.

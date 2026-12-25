@@ -5,7 +5,7 @@ import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { openGatesOfCopy } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -742,4 +742,57 @@ if (kept.includes("/reproduce-")) {
       }
     }
   }
+});
+
+// R-SRC-01 and R-SRC-03 of the spec: no source rewrite, no emit into the project and no import that runs.
+test("verify leaves every file of the project as it was, runs none of it, and takes the inputs of --witnesses", LIMIT, async (t) => {
+  const s = setup(t, {}, JAVA);
+  const root = program(s, {}, JAVA);
+  project(s);
+  s.write("app/tsconfig.json", '{"compilerOptions":{"rootDir":".","outDir":"built"},"include":["src"]}');
+  s.write("app/src/abs.ts", 'import "dep";\nexport function abs(x: bigint): bigint {\n  return x < 0n ? -x : x;\n}\n');
+  s.write("app/built/src/abs.js", "export function abs(x) { return 0n; }\n");
+  s.write("app/node_modules/dep/package.json", '{"name":"dep","type":"module","main":"index.js","types":"index.d.ts"}');
+  s.write("app/node_modules/dep/index.d.ts", "export {};\n");
+  s.write("app/node_modules/dep/index.js", `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(s.at("ran"))}, "");\n`);
+  const inputs = [[{ type: "bigint", value: "-7" }]];
+  s.write("witnesses.json", JSON.stringify({ schemaVersion: 1, targets: [{ file: "src/abs.ts", symbol: "abs", inputs }] }));
+  const files = () => readdirSync(s.at("app"), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .sort()
+    .map((path) => `${path}\n${readFileSync(path, "utf8")}`);
+  const before = files();
+  const { exitCode, value } = await output([...VERIFY, "--witnesses", "witnesses.json"], s.env, root, s.dir);
+  assert.deepEqual([exitCode, value.status], [0, "PROVED"], JSON.stringify(value));
+  assert.deepEqual(files(), before);
+  assert.ok(!existsSync(s.at("ran")), "the imported package ran");
+  const [{ nonVacuity }] = JSON.parse(readFileSync(s.at("out/receipt.json"), "utf8")).targets;
+  assert.deepEqual([nonVacuity.method, nonVacuity.witness], ["user", inputs[0]]);
+});
+
+// R-SEC-01 of the spec: no module that the project selects is loaded into Viper-TS, its TypeScript included.
+test("verify loads no module of the project, also not the project's own copy of TypeScript", LIMIT, async (t) => {
+  const s = setup(t, {}, JAVA);
+  const root = program(s, {}, JAVA);
+  project(s);
+  // Real folders in the project: through a link, a loaded file would seem to be one of Viper-TS.
+  for (const name of ["typescript", "@typescript"]) {
+    cpSync(join(REPOSITORY, "node_modules", name), s.at(`app/node_modules/${name}`), { recursive: true, dereference: true });
+  }
+  const log = s.at("loaded");
+  const watch = s.write("watch.mjs", [
+    'import { appendFileSync } from "node:fs";',
+    'import { registerHooks } from "node:module";',
+    "registerHooks({ resolve(specifier, context, next) {",
+    "  const found = next(specifier, context);",
+    `  appendFileSync(${JSON.stringify(log)}, \`\${found.url}\\n\`);`,
+    "  return found;",
+    "} });",
+  ].join("\n"));
+  const run = await start(VERIFY, s.env, root, s.dir, ["--import", watch]).ended;
+  assert.equal(run.exitCode, 0, run.stdout + run.stderr);
+  const loaded = readFileSync(log, "utf8").split("\n");
+  assert.ok(loaded.some((url) => url.includes("/node_modules/typescript/")), "the hook saw no module of TypeScript");
+  assert.deepEqual(loaded.filter((url) => url.startsWith(`${pathToFileURL(s.at("app")).href}/`)), []);
 });

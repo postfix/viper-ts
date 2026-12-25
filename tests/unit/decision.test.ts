@@ -55,10 +55,15 @@ const broke: Replay = {
 };
 const divided: Replay = { ...broke, concreteOutcome: { threw: { name: "RangeError", message: "Division by zero" } }, clauseId: null };
 
+// What the body and the clauses say that the program has to check.
+const needed = ({ kind, clauseId, sourceSpan }: UnjudgedObligation) => ({ kind, ...(clauseId === undefined ? {} : { clauseId }), sourceSpan });
+
 function facts(extra: Partial<Facts> = {}): Facts {
   return {
     method: "m_f", obligations: [POST, SRC], postconditions: ["ensures[0]"], rules: ["return"],
-    enabledRules: new Set(["return", "add"]), nonVacuity: known, main: main("success"), effects: [], accesses: [], ...extra,
+    enabledRules: new Set(["return", "add"]), nonVacuity: known, main: main("success"), effects: [], accesses: [],
+    // Those of the obligations: the test of the divisions gives its own list.
+    divisions: (extra.obligations ?? [POST, SRC]).filter(({ kind }) => kind.endsWith("_division")).map(needed), ...extra,
   };
 }
 const is = (got: { status: Status; reasonCode: ReasonCode | null }, status: Status, reasonCode: ReasonCode | null) =>
@@ -616,5 +621,24 @@ test("a missing or rejected obligation of a record is never PROVED", () => {
     const both = main("verification_failure", [rejecting(broken), rejected]);
     const { effect: _, ...plain } = undeclared;
     is(decide(ofRecord({ main: both, replay: { ...plain, clauseId: "ensures[0]" } })), "VIOLATION", "POSTCONDITION_VIOLATED");
+  }
+});
+
+// Spec R-VIP-02: a missing expected obligation blocks acceptance.
+test("PROVED needs one source_division or contract_division for each division and remainder", () => {
+  const both = [needed(SRC), needed(CLAUSE)];
+  is(decide(facts({ obligations: [POST, SRC, CLAUSE], divisions: both })), "PROVED", null);
+  const elsewhere = { ...SRC, sourceSpan: { ...SPAN, startByte: 1 } };
+  for (const [obligations, divisions] of [
+    [[POST, CLAUSE], both], [[POST, SRC], both], [[POST], [needed(SRC)]],
+    // Two divisions of one clause stand at one place in contracts.json and are still two.
+    [[POST, SRC, CLAUSE], [...both, needed(CLAUSE)]],
+    // One that nothing needs, one at another place and one of another clause.
+    [[POST, SRC, CLAUSE], [needed(SRC)]], [[POST, elsewhere], [needed(SRC)]],
+    [[POST, CLAUSE], [{ ...needed(CLAUSE), clauseId: "requires[0]" }]],
+  ] as const) {
+    const got = decide(facts({ obligations: [...obligations], divisions: [...divisions] }));
+    is(got, "TOOL_ERROR", "RESULT_INCONSISTENT");
+    assert.match(got.diagnostics[0]!.message, /one for each division and remainder/);
   }
 });

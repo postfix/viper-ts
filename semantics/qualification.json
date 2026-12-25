@@ -21,8 +21,8 @@
   }
  ],
  "evidence": {
-  "commit": "2831987f03bc5e1ecde5759ef770626dea8eca4d41e4f5bf5a62f6600f296147",
-  "tested": "1ce81c3917df51f19ca7aa7a079225987b0a9438d3994ad28cd215081a8cd086",
+  "commit": "787ab55ceeca967b11b73ba1f509915a43b574d49d7c9a3401d3991646e89231",
+  "tested": "28c2d6a7815f944069f2a2c40081275985921afeba3edb3370d57976d2804ebd",
   "toolchain": {
    "parser": {
     "version": "7.1.2",
@@ -67,8 +67,8 @@
    },
    {
     "command": "npm run test:unit",
-    "tests": 1462,
-    "passed": 1462,
+    "tests": 1536,
+    "passed": 1536,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
@@ -83,8 +83,8 @@
    },
    {
     "command": "npm run test:corpus",
-    "tests": 250,
-    "passed": 250,
+    "tests": 253,
+    "passed": 253,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
@@ -311,11 +311,11 @@
    }
   ],
   "corpus": {
-   "cases": 227,
+   "cases": 230,
    "byMark": {
-    "prove": 103,
+    "prove": 104,
     "counterexample": 77,
-    "UNSUPPORTED_SYNTAX": 16,
+    "UNSUPPORTED_SYNTAX": 18,
     "UNSUPPORTED_TYPE": 14,
     "UNSUPPORTED_COMPILER_VERSION": 1,
     "UNSUPPORTED_COMPILER_OPTIONS": 1,
@@ -327,15 +327,15 @@
     "INVALID_PROJECT": 1
    },
    "byStatus": {
-    "PROVED": 103,
+    "PROVED": 104,
     "VIOLATION": 77,
-    "UNSUPPORTED": 33,
+    "UNSUPPORTED": 35,
     "INPUT_ERROR": 10,
     "NOT_PROVED": 1,
     "INCONCLUSIVE": 3
    },
    "byOrigin": {
-    "written": 164,
+    "written": 167,
     "review finding security-m1-3-1": 1,
     "test262 3bdf15a6e251": 62
    },

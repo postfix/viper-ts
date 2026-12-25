@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { API, DiagnosticCategory, ModuleKind, ScriptTarget, type Checker, type CompilerOptions, type Project } from "typescript/async";
 import {
   SyntaxKind, type ArrayLiteralExpression, type ExpressionStatement, type FunctionDeclaration, type Node,
-  type ObjectLiteralExpression, type PropertyAssignment, type StringLiteral,
+  type ObjectLiteralExpression, type PropertyAssignment, type SourceFile, type StringLiteral,
 } from "typescript/ast";
 import type { Diagnostic, Receipt, SourcePosition } from "../evidence/receipt.ts";
 import type { SnapshotContents } from "../evidence/bundle.ts";
@@ -65,6 +65,12 @@ export interface ProjectTarget {
   position(node: Node): SourcePosition;
   // The compiled JavaScript of the file. Left out when the compiler writes none.
   javascript?: string;
+  // Node runs the compiled file as a script, not as a module: see replaced.ts.
+  runsAsScript: boolean;
+  // The nearest package.json that gives its package a name. Inside analyze().
+  packageOf(path: string): { manifest: string; name: string } | undefined;
+  // Whether Node takes a file of the program, or what a type file stands for, as CommonJS. Inside analyze().
+  runsAsCommonJs(source: SourceFile): Promise<boolean>;
   // False for a file of the program that would crash the compiler if it were asked for. Call inside analyze().
   readable(path: string): boolean;
   // The compile target is missing or below ES2021: see numberLiteralProblem.
@@ -599,20 +605,75 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     return same[0];
   }
 
-  // The "type" of the nearest package.json. The compiler reports none for a file that it holds
-  // under a name outside node_modules.
-  function packageType(path: string): unknown {
-    for (let at = dirname(path); ; at = dirname(at)) {
+  // The nearest package.json of a folder or of one above it, and what it holds.
+  function manifestOf(folder: string): { manifest: string; held: { name?: unknown; type?: unknown } | null } | undefined {
+    for (let at = folder; ; at = dirname(at)) {
       const manifest = join(at, "package.json");
       if (files.fileExists(manifest)) {
         try {
-          return JSON.parse(files.readFile(manifest)!)?.type;
+          return { manifest, held: JSON.parse(files.readFile(manifest)!) };
         } catch {
-          return "commonjs"; // Not JSON, so the format is unknown: refuse.
+          return { manifest, held: { type: "commonjs" } }; // Not JSON, so the format is unknown: refuse.
         }
       }
       if (at === dirname(at)) return undefined;
     }
+  }
+
+  // The "type" of the nearest package.json. The compiler reports none for a file that it holds
+  // under a name outside node_modules.
+  function packageType(path: string): unknown {
+    return manifestOf(dirname(path))?.held?.type;
+  }
+
+  // A package.json without a name only marks the format of a folder inside a package.
+  function packageOf(path: string): { manifest: string; name: string } | undefined {
+    let found = manifestOf(dirname(path));
+    while (found && typeof found.held?.name !== "string") {
+      const folder = dirname(found.manifest);
+      found = folder === dirname(folder) ? undefined : manifestOf(dirname(folder));
+    }
+    snapshot.check();
+    return found && { manifest: found.manifest, name: found.held!.name as string };
+  }
+
+  // Whether the compiled text has an import or an export, as the compiler reads it. A text that would crash
+  // the compiler counts as one without.
+  async function hasModuleSyntax(name: string, javascript: string): Promise<boolean> {
+    if (crashesCompiler(javascript)) return false;
+    const lease = await api.createSourceFile(`${name}.emitted.js`, javascript);
+    try {
+      return lease.sourceFile.externalModuleIndicator !== undefined;
+    } finally {
+      await lease.dispose();
+    }
+  }
+
+  // What the compiler writes for a file, and whether Node runs that as a script. Node loads a .mts file as a
+  // module, and a .js file when it imports or exports or its package says so. The compiler also takes a file as
+  // a module that imports or exports only types, and then writes neither.
+  async function emitted(
+    program: Project["program"], name: string, source: SourceFile,
+  ): Promise<{ javascript: string | undefined; runsAsScript: boolean }> {
+    const { outputFiles } = await program.getJavaScriptEmit([name]);
+    snapshot.check();
+    const javascript = [...outputFiles].find(([output]) => /\.m?js$/.test(output))?.[1].text;
+    const runsAsScript = !name.endsWith(".mts") && !(javascript === undefined
+      ? source.externalModuleIndicator !== undefined
+      : await hasModuleSyntax(name, javascript)) && packageType(name) !== "module";
+    snapshot.check();
+    return { javascript, runsAsScript };
+  }
+
+  // A type file has no JavaScript of its own, so its name and its package say what stands behind it.
+  async function runsAsCommonJs(program: Project["program"], source: SourceFile): Promise<boolean> {
+    const name = source.fileName;
+    if (/\.c[jt]s$/.test(name)) return true;
+    if (/\.(m[jt]s|json)$/.test(name)) return false;
+    if (!source.isDeclarationFile) return (await emitted(program, name, source)).runsAsScript;
+    const commonJs = packageType(name) !== "module";
+    snapshot.check();
+    return commonJs;
   }
 
   // A file that cannot be read is left to the compiler, which then does not have it either.
@@ -717,11 +778,12 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }
     const { target } = own.program.getCompilerOptions();
     const printsSeparatedLiterals = (target ?? 0) < ScriptTarget.ES2021;
-    const { outputFiles } = await own.program.getJavaScriptEmit([name]);
-    snapshot.check();
-    const javascript = [...outputFiles].find(([output]) => /\.m?js$/.test(output))?.[1].text;
+    const { javascript, runsAsScript } = await emitted(own.program, name, source);
     return {
       symbol, relativePath: file, node, checker: own.checker, sourceSha256, span, position, readable, printsSeparatedLiterals,
+      runsAsScript,
+      packageOf,
+      runsAsCommonJs: (used) => runsAsCommonJs(own.program, used),
       ...(javascript === undefined ? {} : { javascript }),
     };
   }

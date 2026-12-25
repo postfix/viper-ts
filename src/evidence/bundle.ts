@@ -6,7 +6,7 @@ import { setImmediate as turn } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { linked } from "../frontend/links.ts";
 import { sha256 } from "../hash.ts";
-import { loadSchema, parseProjectJson } from "../json.ts";
+import { loadSchema, parseProjectJson, structureOf } from "../json.ts";
 import { interrupted, isInterrupted, onInterrupt } from "../process.ts";
 import { RECEIPT_VERSION, validateReceipt, type Artifact, type Receipt } from "./receipt.ts";
 
@@ -52,14 +52,25 @@ export class BundleError extends Error {
 // Design limits "JSON files read from a bundle", which no other file of a run exceeds either,
 // and "All files of a bundle together".
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
-const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+// receipt.json holds the values of up to 100 targets, so it may be longer than the other files.
+const MAX_RECEIPT_BYTES = 160 * 1024 * 1024;
+export const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+// Design limits "Values of the JSON files" (see structureOf). Reading a file takes memory and time for each, and a
+// bundle can come from another person. verify keeps receipt.json within its limit by what it admits.
+export const MAX_RECEIPT_MARKS = 8_000_000;
+export const MAX_FILE_MARKS = 16_000_000;
+export const MAX_BUNDLE_MARKS = 80_000_000;
+// Each name of a key that is new in its file costs several microseconds when the file is parsed, so the different
+// names of each file are counted, and added up. Field names are at most 4,096 for each target and file, and verify
+// cuts the counterexamples of failed proofs when the names would be too many.
+export const MAX_KEY_NAMES = 3_000_000;
 const SUFFIX = ".saved";
 // Design limits "Paths in a bundle", because each parent folder of each path is kept in memory.
 const MAX_FILES = 100_000;
 const MAX_PATH_BYTES = 4096;
 const MAX_PROJECT_PARTS = 100;
 const MAX_PARTS = 500_000;
-// Beside source/, a bundle has a few files for the run and at most nine for each of 100 targets.
+// Beside source/, a bundle has a few files for the run and at most eight for each of 100 targets.
 const MAX_BUNDLE_FILES = MAX_FILES + 1000;
 
 // Relative, with no empty, "." or ".." part: the same rule as "path" in the receipt schema.
@@ -77,11 +88,31 @@ function exists(path: string): boolean {
 }
 
 // The writer and the reader apply the same limits, so that no bundle is written that cannot be read.
-function checkSizes(sizes: number[], reasonCode: BundleError["reasonCode"]): void {
-  if (sizes.some((size) => size > MAX_FILE_BYTES)) throw new BundleError(reasonCode, "a file is over the size limit");
-  if (sizes.reduce((sum, size) => sum + size, 0) > MAX_TOTAL_BYTES) {
+function checkSizes(sizes: number[], reasonCode: BundleError["reasonCode"], receipt = 0): void {
+  if (sizes.some((size) => size > MAX_FILE_BYTES) || receipt > MAX_RECEIPT_BYTES) {
+    throw new BundleError(reasonCode, "a file is over the size limit");
+  }
+  if (sizes.reduce((sum, size) => sum + size, receipt) > MAX_TOTAL_BYTES) {
     throw new BundleError(reasonCode, `the files together are over ${MAX_TOTAL_BYTES} bytes`);
   }
+}
+
+// Counts the values of the JSON files of one bundle, each before it is parsed. The saved source is not parsed.
+function valueCounter(reasonCode: BundleError["reasonCode"]) {
+  let total = 0;
+  let named = 0;
+  return (path: string, bytes: Uint8Array) => {
+    if (!path.endsWith(".json") || path.startsWith("source/")) return;
+    const names = new Set<string>();
+    const { marks } = structureOf(bytes, names, MAX_KEY_NAMES - named);
+    named += names.size;
+    if (named > MAX_KEY_NAMES) throw new BundleError(reasonCode, "the JSON files have too many different keys");
+    if (marks > (path === "receipt.json" ? MAX_RECEIPT_MARKS : MAX_FILE_MARKS)) {
+      throw new BundleError(reasonCode, `${path} has too many values`);
+    }
+    total += marks;
+    if (total > MAX_BUNDLE_MARKS) throw new BundleError(reasonCode, "the JSON files have too many values together");
+  };
 }
 
 // The writer and the reader count the paths before anything is built from them.
@@ -165,8 +196,11 @@ export async function writeBundle(out: string, contents: BundleContents): Promis
 
   const write = async (): Promise<Receipt> => {
     const { receipt, entries } = layOut(contents);
-    entries.push({ path: "receipt.json", bytes: Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`) });
-    checkSizes(entries.map(({ bytes }) => bytes.length), "EVIDENCE_WRITE_FAILED");
+    const text = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);
+    checkSizes(entries.map(({ bytes }) => bytes.length), "EVIDENCE_WRITE_FAILED", text.length);
+    entries.push({ path: "receipt.json", bytes: text });
+    const count = valueCounter("EVIDENCE_WRITE_FAILED");
+    for (const { path, bytes } of entries) count(path, bytes);
     let staging: string | undefined;
     try {
       await mkdir(dirname(target), { recursive: true });
@@ -235,9 +269,9 @@ export async function filesBelow(
   return found;
 }
 
-async function readSmall(path: string): Promise<Buffer> {
+async function readSmall(path: string, max = MAX_FILE_BYTES): Promise<Buffer> {
   const stats = await lstat(path);
-  if (!stats.isFile() || stats.size > MAX_FILE_BYTES) throw new BundleError("bundle", `not a file within the size limit: ${path}`);
+  if (!stats.isFile() || stats.size > max) throw new BundleError("bundle", `not a file within the size limit: ${path}`);
   return readFile(path);
 }
 
@@ -309,11 +343,15 @@ export async function readBundle(folder: string): Promise<Bundle> {
   try {
     const found = await filesBelow(folder);
     // Before any file is read. Each file's own limit is checked when it is read.
-    checkSizes([...found.values()].map((size) => Math.min(size, MAX_FILE_BYTES)), "bundle");
+    const receiptSize = found.get("receipt.json");
     if (!found.delete("receipt.json")) throw new BundleError("bundle", "no receipt.json");
+    checkSizes([...found.values()].map((size) => Math.min(size, MAX_FILE_BYTES)), "bundle", Math.min(receiptSize!, MAX_RECEIPT_BYTES));
     let older = false;
-    const receipt = await parseProjectJson<Receipt>(await readSmall(join(folder, "receipt.json")), {
-      maxBytes: MAX_FILE_BYTES,
+    const count = valueCounter("bundle");
+    const text = await readSmall(join(folder, "receipt.json"), MAX_RECEIPT_BYTES);
+    count("receipt.json", text);
+    const receipt = await parseProjectJson<Receipt>(text, {
+      maxBytes: MAX_RECEIPT_BYTES,
       validate: (value) => {
         older = (value as { schemaVersion?: unknown } | null)?.schemaVersion === 1;
         return validateReceipt(value);
@@ -328,6 +366,7 @@ export async function readBundle(folder: string): Promise<Bundle> {
       if (!found.delete(relativePath)) throw new BundleError("bundle", `missing: ${relativePath}`);
       const bytes = await readSmall(join(folder, relativePath));
       if (bytes.length !== sizeBytes || sha256(bytes) !== hash) throw new BundleError("bundle", `changed: ${relativePath}`);
+      count(relativePath, bytes);
       if (relativePath === "links.json") {
         bundle.links = await parseProjectJson<Links>(bytes, { maxBytes: MAX_FILE_BYTES, validate: checkLinks });
       } else if (relativePath.startsWith("source/")) {

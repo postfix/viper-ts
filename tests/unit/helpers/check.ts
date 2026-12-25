@@ -28,7 +28,7 @@ export async function checkSource(
     const file = (await program.getSourceFile(join(dir, 'a.ts')))!;
     const fn = file.statements.find((s) => s.kind === SyntaxKind.FunctionDeclaration) as FunctionDeclaration;
     const readable = (path: string) => !crashesCompiler(readFileSync(path, 'utf8'));
-    return await checkFunction(file, fn, checker, { effects, invariants: [] }, { readable, printsSeparatedLiterals: false });
+    return await checkFunction(file, fn, checker, { effects, invariants: [] }, { readable, printsSeparatedLiterals: false, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
