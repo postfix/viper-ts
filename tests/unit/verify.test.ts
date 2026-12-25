@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stripNodes } from "../../src/silver/map.ts";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
@@ -122,6 +122,60 @@ async function run(options: VerifyOptions) {
   return { output, exitCode, bundle, receipt: bundle?.receipt };
 }
 
+const two = [{}, { symbol: "other" }];
+
+const TWO = { "src/abs.ts": `${ABS}export function other(x: bigint): bigint {\n  return x < 0n ? 0n : x;\n}\n` };
+
+// The output of a run that ends for a reason with scope run: every target has that reason.
+function ended(result: Awaited<ReturnType<typeof run>>, status: string, reasonCode: string, targets = 1) {
+  const { output, exitCode, receipt } = result;
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [status === "TOOL_ERROR" ? 3 : 2, status, reasonCode], JSON.stringify(output));
+  assert.deepEqual(output.targets.map((one) => [one.status, one.reasonCode]), Array(targets).fill([status, reasonCode]));
+  assert.equal(receipt!.scope, "run");
+  return receipt!;
+}
+
+// An error at each postcondition, at the position that Silicon gives: without the outermost parentheses.
+const refuseEnsures = (program: string): RunnerError[] => program.split("\n").flatMap((line, n) => (line.startsWith("  ensures (")
+  ? [{
+      kind: "postcondition.violated", reason: "assertion.false", member: "m_abs", message: "",
+      start: { line: n + 1, column: line.indexOf("(") + 2 }, end: { line: n + 1, column: line.length },
+    }]
+  : []));
+const refusing = standIn((program) => (program.includes("assert false") ? {} : { errors: refuseEnsures(program) }));
+
+function withEngine(t: TestContext, targets: Target[] = [{ ensures: ["result > 0n"] }]) {
+  const s = setup(t, { targets });
+  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+  writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", ENGINE, 0o755), containerEngine: "podman" }));
+  return s;
+}
+
+// A run failure replaces each target's reason, so no reason under `absent` may be built from it as the target's own.
+const hidden = (reasonCode: string) => `not recorded: the run ended with ${reasonCode}, which replaces the target's own result`;
+
+// The process says that it is another computer, for as long as `work` runs.
+async function onAnotherPlatform<T>(work: () => Promise<T>): Promise<T> {
+  const real = Object.getOwnPropertyDescriptor(process, "arch")!;
+  Object.defineProperty(process, "arch", { ...real, value: "arm64" });
+  try {
+    return await work();
+  } finally {
+    Object.defineProperty(process, "arch", real);
+  }
+}
+
+// The run is refused as a whole: the types that the compiler saw are not those of the project.
+function refusedProject(result: Awaited<ReturnType<typeof run>>, path: string, targets = 1) {
+  const receipt = ended(result, "INPUT_ERROR", "INVALID_PROJECT", targets);
+  assert.ok(receipt.diagnostics.some(({ message }) => message.includes(path)), JSON.stringify(receipt.diagnostics));
+}
+
+// Most of the time of a test is that of its compiler processes, and each test has its own folder, stand-ins and
+// programs: four run at once. Those after the suite run one at a time, because they replace something that the
+// whole process shares, or keep the main thread busy for so long that the others would wait for them.
+describe("verify", { concurrency: 4 }, () => {
+
 // Only reproduce sets receiptVersion, for a bundle of version 2 (evidence design "Version of the receipt").
 test("a run that repeats a version 2 bundle writes version 2 everywhere, also when it ends early", LIMIT, async (t) => {
   const cases = [[undefined, "PROVED"], [[{ ensures: ["result >="] }], "INPUT_ERROR"]] as const;
@@ -216,18 +270,6 @@ test("without the parameter of the tests, the gates of semantics/qualification.j
   assert.equal(output.status, open ? "PROVED" : "UNSUPPORTED", JSON.stringify(output));
 });
 
-const two = [{}, { symbol: "other" }];
-const TWO = { "src/abs.ts": `${ABS}export function other(x: bigint): bigint {\n  return x < 0n ? 0n : x;\n}\n` };
-
-// The output of a run that ends for a reason with scope run: every target has that reason.
-function ended(result: Awaited<ReturnType<typeof run>>, status: string, reasonCode: string, targets = 1) {
-  const { output, exitCode, receipt } = result;
-  assert.deepEqual([exitCode, output.status, output.reasonCode], [status === "TOOL_ERROR" ? 3 : 2, status, reasonCode], JSON.stringify(output));
-  assert.deepEqual(output.targets.map((one) => [one.status, one.reasonCode]), Array(targets).fill([status, reasonCode]));
-  assert.equal(receipt!.scope, "run");
-  return receipt!;
-}
-
 test("a wrong or missing tool ends the run before the contracts are read", LIMIT, async (t) => {
   const s = setup(t);
   writeFileSync(s.at("z3"), "other");
@@ -304,55 +346,6 @@ test("a contract file that cannot be read, or breaks its format or size", LIMIT,
   assert.ok(!result.bundle!.files.has("contracts.json"));
 });
 
-for (const [option, reasonCode] of [["contracts", "INVALID_CONTRACT"], ["witnesses", "INVALID_WITNESS_FILE"]] as const) {
-  test(`${option}: a path that leads through a link, or names a pipe, is refused unread`, LIMIT, async (t) => {
-    const s = setup(t);
-    s.write("private/secret.json", "TOP-SECRET-TEXT");
-    mkdirSync(s.at("packages/a"), { recursive: true });
-    // A link to the file, a linked folder inside the project and one beside it.
-    symlinkSync(s.at("private/secret.json"), s.at("app/link.json"));
-    symlinkSync(s.at("private"), s.at("app/folder"));
-    symlinkSync(s.at("private"), s.at("shared"));
-    // A link of the user's own that leads through a link in the project.
-    symlinkSync(s.at("app/folder"), s.at("mine"));
-    // Links that stay inside the project are links too.
-    s.write("app/in/secret.json", "TOP-SECRET-TEXT");
-    symlinkSync(s.at("app/in"), s.at("app/inner"));
-    // A folder that was one, and is a link now.
-    s.write("app/was/secret.json", "{}");
-    rmSync(s.at("app/was"), { recursive: true });
-    symlinkSync(s.at("private"), s.at("app/was"));
-    execFileSync("mkfifo", [s.at("app/pipe.json")]);
-    const before = process.cwd();
-    t.after(() => process.chdir(before));
-    process.chdir(s.at("packages/a"));
-    const paths = ["app/link.json", "app/folder/secret.json", "mine/secret.json", "app/inner/secret.json", "app/was/secret.json", "app/pipe.json"]
-      .map((path) => s.at(path)).concat("../../shared/secret.json", "../../app/folder/secret.json");
-    for (const [i, path] of paths.entries()) {
-      const result = await run({ ...s.options, [option]: path, out: s.at(`out/${i}`) });
-      assert.deepEqual([result.output.status, result.output.reasonCode], ["INPUT_ERROR", reasonCode], path);
-      assert.ok(!result.bundle!.files.has(`${option}.json`), path);
-      const written = [JSON.stringify(result.output), JSON.stringify(result.receipt), ...[...result.bundle!.files.values()].map(String)];
-      assert.doesNotMatch(written.join(), /TOP-SECRET/, path);
-    }
-  });
-}
-
-test("ordinary input files inside, beside and above the project work, by absolute and relative paths", LIMIT, async (t) => {
-  const s = setup(t);
-  const text = readFileSync(s.options.contracts, "utf8");
-  s.write("app/src/inside.json", text);
-  s.write("beside/contracts.json", text);
-  s.write("above.json", text);
-  const before = process.cwd();
-  t.after(() => process.chdir(before));
-  process.chdir(s.at("app"));
-  const paths = [s.at("app/src/inside.json"), "src/inside.json", s.at("beside/contracts.json"), "../beside/contracts.json", s.at("above.json"), "../above.json"];
-  for (const [i, contracts] of paths.entries()) {
-    assert.equal((await run({ ...s.options, contracts, out: s.at(`out/${i}`) })).output.status, "PROVED", contracts);
-  }
-});
-
 test("a witness file that is missing or wrong ends the run, after the contracts", LIMIT, async (t) => {
   const s = setup(t);
   let result = await run({ ...s.options, witnesses: s.at("none.json") });
@@ -375,36 +368,6 @@ test("a type error ends the run for every target, with the source in the bundle"
   assert.match(receipt.diagnostics[0]!.message, /TS2322/);
   assert.ok(receipt.inputs.snapshotDigest);
   assert.equal(result.bundle!.source.size > 0, true);
-});
-
-test("an unexpected exception gives INTERNAL_ERROR and keeps the targets that had finished", LIMIT, async (t) => {
-  const s = setup(t, { files: TWO, targets: two });
-  const runner = standIn();
-  let stderr = "";
-  t.mock.method(process.stderr, "write", (text: string) => ((stderr += text), true));
-  const result = await run({
-    ...s.options,
-    runner: async (input) => {
-      if (readFileSync(input.programPath, "utf8").includes("m_other")) throw new Error("broken \u001b\u009b");
-      return runner(input);
-    },
-  });
-  // The stack names folders of this computer, so it is only for the terminal.
-  const installation = fileURLToPath(new URL("../..", import.meta.url));
-  assert.ok(!JSON.stringify([result.receipt, result.output]).includes(installation));
-  assert.match(stderr, /^Error: broken \\u001b\\u009b\n +at .*verify\.test\.ts/);
-  const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
-  assert.match(receipt.diagnostics[0]!.message, /says nothing about the code.*broken/s);
-  const [first, second] = receipt.targets;
-  assert.deepEqual(own(first!.obligations).map((o) => o.state), ["PROVED"]);
-  assert.ok(first!.backend);
-  // An unfinished target keeps only its `target`, and that with what was found: its position and hash.
-  const { target, absent, ...rest } = second!;
-  assert.equal(absent!.claim, "not recorded: the run ended with INTERNAL_ERROR, which replaces the target's own result");
-  assert.deepEqual(rest, { status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
-  const text = TWO["src/abs.ts"];
-  const span = { start: text.indexOf("export function other"), end: text.length - 1 };
-  assert.deepEqual(target, { relativePath: "src/abs.ts", symbol: "other", sourceSha256: h(text), utf16Span: span, byteSpan: span });
 });
 
 test("a source file that changes after the first target gives SOURCE_CHANGED", LIMIT, async (t) => {
@@ -500,22 +463,6 @@ test("witness values are judged for each target, after its clauses", LIMIT, asyn
   assert.match(receipt!.targets[1]!.diagnostics[0]!.message, /needs a bigint for x/);
   assert.ok(bundle!.files.has("witnesses.json"));
 });
-
-// An error at each postcondition, at the position that Silicon gives: without the outermost parentheses.
-const refuseEnsures = (program: string): RunnerError[] => program.split("\n").flatMap((line, n) => (line.startsWith("  ensures (")
-  ? [{
-      kind: "postcondition.violated", reason: "assertion.false", member: "m_abs", message: "",
-      start: { line: n + 1, column: line.indexOf("(") + 2 }, end: { line: n + 1, column: line.length },
-    }]
-  : []));
-const refusing = standIn((program) => (program.includes("assert false") ? {} : { errors: refuseEnsures(program) }));
-
-function withEngine(t: TestContext, targets: Target[] = [{ ensures: ["result > 0n"] }]) {
-  const s = setup(t, { targets });
-  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
-  writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", ENGINE, 0o755), containerEngine: "podman" }));
-  return s;
-}
 
 test("impossible preconditions give VACUOUS_CONTRACT without a main proof", LIMIT, async (t) => {
   const s = setup(t, { targets: [{ requires: ["x > 0n", "x < 0n"] }] });
@@ -711,44 +658,6 @@ test("a tool that is inside the project is refused", LIMIT, async (t) => {
   assert.deepEqual([output.status, output.reasonCode], ["TOOL_ERROR", "INVALID_HOST_CONFIG"]);
 });
 
-test("a result that no valid receipt can hold gives a receipt with INTERNAL_ERROR", LIMIT, async (t) => {
-  const s = setup(t);
-  const runner = standIn();
-  t.mock.method(process.stderr, "write", () => true);
-  const result = await run({ ...s.options, runner: async (input) => ({ ...(await runner(input)), elapsedMs: -1 }) });
-  assert.deepEqual([result.output.status, result.output.reasonCode], ["TOOL_ERROR", "INTERNAL_ERROR"]);
-  assert.equal(result.receipt?.reasonCode, "INTERNAL_ERROR");
-});
-
-test("a work folder that cannot be removed is named, and the result stays", LIMIT, async (t) => {
-  const s = setup(t);
-  const runner = standIn();
-  let kept = "";
-  let stderr = "";
-  t.mock.method(process.stderr, "write", (text: string) => ((stderr += text), true));
-  // The message names the folder: its characters must not reach the terminal as they are.
-  const workDir = s.at("work\u001b\u009b");
-  mkdirSync(workDir);
-  try {
-    const result = await run({
-      ...s.options,
-      workDir,
-      runner: async (input) => {
-        kept = join(input.workDir, "kept");
-        mkdirSync(kept);
-        writeFileSync(join(kept, "file"), "");
-        chmodSync(kept, 0o555);
-        return runner(input);
-      },
-    });
-    assert.deepEqual([result.output.status, result.receipt!.status], ["PROVED", "PROVED"]);
-    assert.ok(stderr.includes("work\\u001b\\u009b/verify-"), stderr);
-    assert.doesNotMatch(stderr, /[\x1b\x9b]/);
-  } finally {
-    chmodSync(kept, 0o755);
-  }
-});
-
 test("an input file that cannot be read is named relative to the project, with the error code", LIMIT, async (t) => {
   const s = setup(t);
   chmodSync(s.options.contracts, 0o000);
@@ -778,15 +687,6 @@ test("a message about the host configuration names the setting and no folder", L
   }
 });
 
-test("an unexpected file system error is given by its code", LIMIT, async (t) => {
-  const s = setup(t);
-  t.mock.method(process.stderr, "write", () => true);
-  const { output, receipt } = await run({ ...s.options, runner: async () => (readFileSync(s.at("absent")), assert.fail()) });
-  assert.equal(output.reasonCode, "INTERNAL_ERROR");
-  assert.equal(output.diagnostics[0]!.message, "Viper-TS failed, which says nothing about the code. ENOENT");
-  assert.ok(!JSON.stringify(receipt).includes(s.dir), JSON.stringify(receipt));
-});
-
 test("link/../c.json is the c.json beside the link, as the path is written", LIMIT, async (t) => {
   const s = setup(t);
   // Outside the project: a link in it that leads outside would refuse the whole project.
@@ -796,23 +696,6 @@ test("link/../c.json is the c.json beside the link, as the path is written", LIM
   symlinkSync(s.at("private/sub"), s.at("beside/link"));
   const { output } = await run({ ...s.options, contracts: `${s.at("beside")}/link/../c.json` });
   assert.equal(output.status, "PROVED");
-});
-
-test("an error with a reason code that is none of the design's is an internal error", LIMIT, async (t) => {
-  const s = setup(t, { files: TWO, targets: two });
-  const runner = standIn();
-  t.mock.method(process.stderr, "write", () => true);
-  const result = await run({
-    ...s.options,
-    runner: async (input) => {
-      // Also a name that every object has.
-      if (readFileSync(input.programPath, "utf8").includes("m_other")) throw Object.assign(new Error("odd"), { reasonCode: "toString" });
-      return runner(input);
-    },
-  });
-  const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
-  // The finished target keeps its results, which the bare receipt after an invalid one would not have.
-  assert.deepEqual(own(receipt.targets[0]!.obligations).map((o) => o.state), ["PROVED"]);
 });
 
 test("the receipt names the paths in the runner's options without a folder, and the runner gets the real paths", LIMIT, async (t) => {
@@ -832,12 +715,6 @@ test("the receipt names the paths in the runner's options without a folder, and 
   assert.deepEqual(options, ["--exhaleMode=1", "--z3Exe=<z3Path>", "--tempDirectory=<temporary folder>"]);
   assert.deepEqual(given, [s.at("z3")]);
 });
-
-// The run is refused as a whole: the types that the compiler saw are not those of the project.
-function refusedProject(result: Awaited<ReturnType<typeof run>>, path: string, targets = 1) {
-  const receipt = ended(result, "INPUT_ERROR", "INVALID_PROJECT", targets);
-  assert.ok(receipt.diagnostics.some(({ message }) => message.includes(path)), JSON.stringify(receipt.diagnostics));
-}
 
 test("a path of the configuration that leads outside, with a fallback inside, refuses the project", LIMIT, async (t) => {
   const s = setup(t, {
@@ -882,25 +759,6 @@ test("a monorepo verified from its root may use a sibling through a link", LIMIT
   assert.deepEqual([output.status, output.reasonCode], ["PROVED", null], JSON.stringify(receipt));
 });
 
-test("a path that is refused after the targets are done leaves no target PROVED", LIMIT, async (t) => {
-  const s = setup(t, { files: TWO, targets: two });
-  const runner = standIn();
-  let late = false;
-  // The compiler asks for nothing new at the end of a run that a test can make, so the list is put in.
-  const refused = SourceSnapshot.prototype.refusedPaths;
-  t.mock.method(SourceSnapshot.prototype, "refusedPaths", function (this: SourceSnapshot) {
-    return late ? ["/outside/late.ts"] : refused.call(this);
-  });
-  const result = await run({
-    ...s.options,
-    runner: async (input) => {
-      late ||= readFileSync(input.programPath, "utf8").includes("m_other");
-      return runner(input);
-    },
-  });
-  refusedProject(result, "late.ts", 2);
-});
-
 test("a message of a target about the work folder names no folder", LIMIT, async (t) => {
   const s = withEngine(t);
   // A replay cannot start in a folder with a comma in its path.
@@ -927,24 +785,6 @@ test("the home folder is written as ~ also behind a link, and not at all when it
   for (const other of ["/home/me2/a", "/home/me2", "/home/me.bak/a", "/home/me-old", "/home/me_1"]) {
     assert.equal(withoutHome(other, home), other);
   }
-});
-
-// The process says that it is another computer, for as long as `work` runs.
-async function onAnotherPlatform<T>(work: () => Promise<T>): Promise<T> {
-  const real = Object.getOwnPropertyDescriptor(process, "arch")!;
-  Object.defineProperty(process, "arch", { ...real, value: "arm64" });
-  try {
-    return await work();
-  } finally {
-    Object.defineProperty(process, "arch", real);
-  }
-}
-
-test("an unsupported platform is UNSUPPORTED with exit code 2, and no tool failure", LIMIT, async (t) => {
-  const s = setup(t);
-  const result = await onAnotherPlatform(() => run(s.options));
-  assert.deepEqual([result.exitCode, result.output.status, result.output.reasonCode], [2, "UNSUPPORTED", "UNSUPPORTED_PLATFORM"]);
-  assert.equal(result.receipt!.scope, "run");
 });
 
 // §8 of the spec: all targets have a result, so none can be left out of a receipt to make the rest a proof.
@@ -1004,9 +844,6 @@ test("a PROVED bundle that its own files contradict is refused", LIMIT, async (t
   await assert.rejects(forge((_, result) => (result.checkedMembers = [])), /runner-result\.json of targets\/0/, "other members");
 });
 
-// A run failure replaces each target's reason, so no reason under `absent` may be built from it as the target's own.
-const hidden = (reasonCode: string) => `not recorded: the run ended with ${reasonCode}, which replaces the target's own result`;
-
 test("after a run failure, the reasons of a refused and a vacuous target claim nothing about how they ended", LIMIT, async (t) => {
   const source = `${TWO["src/abs.ts"]}export function loop(x: bigint): bigint { while (x > 0n) { x = x - 1n; } return x; }\n`;
   const s = setup(t, {
@@ -1028,17 +865,6 @@ test("after a run failure, the reasons of a refused and a vacuous target claim n
   }
   assert.ok(vacuous!.claim);
   assert.equal(vacuous!.absent!.backend, hidden("SOURCE_CHANGED"));
-});
-
-test("when replay throws, the receipt does not deny the program and the proof that the bundle holds", LIMIT, async (t) => {
-  const s = setup(t, { targets: [{ ensures: ["result > 0n"] }] });
-  t.mock.method(process.stderr, "write", () => true);
-  const result = await run({ ...s.options, runner: refusing, replay: () => Promise.reject(new Error("broken")) });
-  const [target] = ended(result, "TOOL_ERROR", "INTERNAL_ERROR").targets;
-  assert.ok(result.bundle!.files.has("targets/0/program.vpr"));
-  assert.ok(result.bundle!.files.has("targets/0/log.txt"));
-  assert.equal(target!.absent!.claim, hidden("INTERNAL_ERROR"));
-  assert.equal(target!.absent!.backend, hidden("INTERNAL_ERROR"));
 });
 
 // §8 "All targets have a result": also those of a run that ends before contracts.json is accepted.
@@ -1325,26 +1151,6 @@ test("the programs of one run are kept in memory up to a limit, and the targets 
   assert.deepEqual(receipt!.targets.map((one) => [one.status, one.reasonCode]),
     [["PROVED", null], ["UNSUPPORTED", "UNSUPPORTED_SYNTAX"]]);
   assert.match(receipt!.targets[1]!.diagnostics[0]!.message, /programs of one run/);
-});
-
-// M3 design "Limits of one target": receipt.json has a limit, and no target loses its result
-// because of the size of the others.
-test("targets that together would give too long a receipt end one by one, and the others keep their results", LIMIT, async (t) => {
-  const fields = Array.from({ length: 4096 }, (_, i) => `f${i}`);
-  const names = Array.from({ length: 14 }, (_, i) => `f${i}`);
-  const source = `interface C { ${fields.map((f) => `${f}: bigint`).join("; ")} }\n` + names.map((name) =>
-    `export function ${name}(a: C): bigint { let n = 0n; ${fields.map((f) => `n = a.${f};`).join("")} return n; }\n`).join("");
-  const honest = "export function honest(n: bigint): bigint { return n; }\n";
-  const targets = [...names.map((symbol) => ({ symbol, ensures: [] as string[] })), { symbol: "honest", ensures: ["result === n"] }];
-  const s = setup(t, { files: { "src/abs.ts": source + honest }, targets });
-  const { receipt } = await run(s.options);
-  assert.ok(receipt, "no receipt");
-  const reasons = receipt.targets.map((one) => one.reasonCode);
-  const kept = reasons.indexOf("UNSUPPORTED_SYNTAX");
-  // With what the targets ended with, so that a failure on another computer shows its cause.
-  assert.ok(kept >= 6, `${kept} targets kept: ${JSON.stringify(receipt.targets.map((one) => [one.reasonCode, one.diagnostics[0]?.message]))}`);
-  assert.deepEqual(reasons, [...names.map((_, i) => (i < kept ? reasons[0] : "UNSUPPORTED_SYNTAX")), null]);
-  assert.match(receipt.targets[kept]!.diagnostics[0]!.message, /more than 83886080 bytes in the receipt together/);
 });
 
 // Each target has its own share of the receipt, so that one large target does not use up that of the run.
@@ -1895,4 +1701,206 @@ test("the new parts of the receipt cut no file that version 2 kept whole", LIMIT
     else low = middle;
   }
   assert.ok(await whole(high), `version 3 cuts at ${high} bytes`);
+});
+
+}); // describe("verify")
+
+for (const [option, reasonCode] of [["contracts", "INVALID_CONTRACT"], ["witnesses", "INVALID_WITNESS_FILE"]] as const) {
+  test(`${option}: a path that leads through a link, or names a pipe, is refused unread`, LIMIT, async (t) => {
+    const s = setup(t);
+    s.write("private/secret.json", "TOP-SECRET-TEXT");
+    mkdirSync(s.at("packages/a"), { recursive: true });
+    // A link to the file, a linked folder inside the project and one beside it.
+    symlinkSync(s.at("private/secret.json"), s.at("app/link.json"));
+    symlinkSync(s.at("private"), s.at("app/folder"));
+    symlinkSync(s.at("private"), s.at("shared"));
+    // A link of the user's own that leads through a link in the project.
+    symlinkSync(s.at("app/folder"), s.at("mine"));
+    // Links that stay inside the project are links too.
+    s.write("app/in/secret.json", "TOP-SECRET-TEXT");
+    symlinkSync(s.at("app/in"), s.at("app/inner"));
+    // A folder that was one, and is a link now.
+    s.write("app/was/secret.json", "{}");
+    rmSync(s.at("app/was"), { recursive: true });
+    symlinkSync(s.at("private"), s.at("app/was"));
+    execFileSync("mkfifo", [s.at("app/pipe.json")]);
+    const before = process.cwd();
+    t.after(() => process.chdir(before));
+    process.chdir(s.at("packages/a"));
+    const paths = ["app/link.json", "app/folder/secret.json", "mine/secret.json", "app/inner/secret.json", "app/was/secret.json", "app/pipe.json"]
+      .map((path) => s.at(path)).concat("../../shared/secret.json", "../../app/folder/secret.json");
+    for (const [i, path] of paths.entries()) {
+      const result = await run({ ...s.options, [option]: path, out: s.at(`out/${i}`) });
+      assert.deepEqual([result.output.status, result.output.reasonCode], ["INPUT_ERROR", reasonCode], path);
+      assert.ok(!result.bundle!.files.has(`${option}.json`), path);
+      const written = [JSON.stringify(result.output), JSON.stringify(result.receipt), ...[...result.bundle!.files.values()].map(String)];
+      assert.doesNotMatch(written.join(), /TOP-SECRET/, path);
+    }
+  });
+}
+
+test("ordinary input files inside, beside and above the project work, by absolute and relative paths", LIMIT, async (t) => {
+  const s = setup(t);
+  const text = readFileSync(s.options.contracts, "utf8");
+  s.write("app/src/inside.json", text);
+  s.write("beside/contracts.json", text);
+  s.write("above.json", text);
+  const before = process.cwd();
+  t.after(() => process.chdir(before));
+  process.chdir(s.at("app"));
+  const paths = [s.at("app/src/inside.json"), "src/inside.json", s.at("beside/contracts.json"), "../beside/contracts.json", s.at("above.json"), "../above.json"];
+  for (const [i, contracts] of paths.entries()) {
+    assert.equal((await run({ ...s.options, contracts, out: s.at(`out/${i}`) })).output.status, "PROVED", contracts);
+  }
+});
+
+test("an unexpected exception gives INTERNAL_ERROR and keeps the targets that had finished", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const runner = standIn();
+  let stderr = "";
+  t.mock.method(process.stderr, "write", (text: string) => ((stderr += text), true));
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      if (readFileSync(input.programPath, "utf8").includes("m_other")) throw new Error("broken \u001b\u009b");
+      return runner(input);
+    },
+  });
+  // The stack names folders of this computer, so it is only for the terminal.
+  const installation = fileURLToPath(new URL("../..", import.meta.url));
+  assert.ok(!JSON.stringify([result.receipt, result.output]).includes(installation));
+  assert.match(stderr, /^Error: broken \\u001b\\u009b\n +at .*verify\.test\.ts/);
+  const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
+  assert.match(receipt.diagnostics[0]!.message, /says nothing about the code.*broken/s);
+  const [first, second] = receipt.targets;
+  assert.deepEqual(own(first!.obligations).map((o) => o.state), ["PROVED"]);
+  assert.ok(first!.backend);
+  // An unfinished target keeps only its `target`, and that with what was found: its position and hash.
+  const { target, absent, ...rest } = second!;
+  assert.equal(absent!.claim, "not recorded: the run ended with INTERNAL_ERROR, which replaces the target's own result");
+  assert.deepEqual(rest, { status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
+  const text = TWO["src/abs.ts"];
+  const span = { start: text.indexOf("export function other"), end: text.length - 1 };
+  assert.deepEqual(target, { relativePath: "src/abs.ts", symbol: "other", sourceSha256: h(text), utf16Span: span, byteSpan: span });
+});
+
+test("a result that no valid receipt can hold gives a receipt with INTERNAL_ERROR", LIMIT, async (t) => {
+  const s = setup(t);
+  const runner = standIn();
+  t.mock.method(process.stderr, "write", () => true);
+  const result = await run({ ...s.options, runner: async (input) => ({ ...(await runner(input)), elapsedMs: -1 }) });
+  assert.deepEqual([result.output.status, result.output.reasonCode], ["TOOL_ERROR", "INTERNAL_ERROR"]);
+  assert.equal(result.receipt?.reasonCode, "INTERNAL_ERROR");
+});
+
+test("a work folder that cannot be removed is named, and the result stays", LIMIT, async (t) => {
+  const s = setup(t);
+  const runner = standIn();
+  let kept = "";
+  let stderr = "";
+  t.mock.method(process.stderr, "write", (text: string) => ((stderr += text), true));
+  // The message names the folder: its characters must not reach the terminal as they are.
+  const workDir = s.at("work\u001b\u009b");
+  mkdirSync(workDir);
+  try {
+    const result = await run({
+      ...s.options,
+      workDir,
+      runner: async (input) => {
+        kept = join(input.workDir, "kept");
+        mkdirSync(kept);
+        writeFileSync(join(kept, "file"), "");
+        chmodSync(kept, 0o555);
+        return runner(input);
+      },
+    });
+    assert.deepEqual([result.output.status, result.receipt!.status], ["PROVED", "PROVED"]);
+    assert.ok(stderr.includes("work\\u001b\\u009b/verify-"), stderr);
+    assert.doesNotMatch(stderr, /[\x1b\x9b]/);
+  } finally {
+    chmodSync(kept, 0o755);
+  }
+});
+
+test("an unexpected file system error is given by its code", LIMIT, async (t) => {
+  const s = setup(t);
+  t.mock.method(process.stderr, "write", () => true);
+  const { output, receipt } = await run({ ...s.options, runner: async () => (readFileSync(s.at("absent")), assert.fail()) });
+  assert.equal(output.reasonCode, "INTERNAL_ERROR");
+  assert.equal(output.diagnostics[0]!.message, "Viper-TS failed, which says nothing about the code. ENOENT");
+  assert.ok(!JSON.stringify(receipt).includes(s.dir), JSON.stringify(receipt));
+});
+
+test("an error with a reason code that is none of the design's is an internal error", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const runner = standIn();
+  t.mock.method(process.stderr, "write", () => true);
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      // Also a name that every object has.
+      if (readFileSync(input.programPath, "utf8").includes("m_other")) throw Object.assign(new Error("odd"), { reasonCode: "toString" });
+      return runner(input);
+    },
+  });
+  const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
+  // The finished target keeps its results, which the bare receipt after an invalid one would not have.
+  assert.deepEqual(own(receipt.targets[0]!.obligations).map((o) => o.state), ["PROVED"]);
+});
+
+test("a path that is refused after the targets are done leaves no target PROVED", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const runner = standIn();
+  let late = false;
+  // The compiler asks for nothing new at the end of a run that a test can make, so the list is put in.
+  const refused = SourceSnapshot.prototype.refusedPaths;
+  t.mock.method(SourceSnapshot.prototype, "refusedPaths", function (this: SourceSnapshot) {
+    return late ? ["/outside/late.ts"] : refused.call(this);
+  });
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      late ||= readFileSync(input.programPath, "utf8").includes("m_other");
+      return runner(input);
+    },
+  });
+  refusedProject(result, "late.ts", 2);
+});
+
+test("an unsupported platform is UNSUPPORTED with exit code 2, and no tool failure", LIMIT, async (t) => {
+  const s = setup(t);
+  const result = await onAnotherPlatform(() => run(s.options));
+  assert.deepEqual([result.exitCode, result.output.status, result.output.reasonCode], [2, "UNSUPPORTED", "UNSUPPORTED_PLATFORM"]);
+  assert.equal(result.receipt!.scope, "run");
+});
+
+test("when replay throws, the receipt does not deny the program and the proof that the bundle holds", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ ensures: ["result > 0n"] }] });
+  t.mock.method(process.stderr, "write", () => true);
+  const result = await run({ ...s.options, runner: refusing, replay: () => Promise.reject(new Error("broken")) });
+  const [target] = ended(result, "TOOL_ERROR", "INTERNAL_ERROR").targets;
+  assert.ok(result.bundle!.files.has("targets/0/program.vpr"));
+  assert.ok(result.bundle!.files.has("targets/0/log.txt"));
+  assert.equal(target!.absent!.claim, hidden("INTERNAL_ERROR"));
+  assert.equal(target!.absent!.backend, hidden("INTERNAL_ERROR"));
+});
+
+// M3 design "Limits of one target": receipt.json has a limit, and no target loses its result
+// because of the size of the others.
+test("targets that together would give too long a receipt end one by one, and the others keep their results", LIMIT, async (t) => {
+  const fields = Array.from({ length: 4096 }, (_, i) => `f${i}`);
+  const names = Array.from({ length: 14 }, (_, i) => `f${i}`);
+  const source = `interface C { ${fields.map((f) => `${f}: bigint`).join("; ")} }\n` + names.map((name) =>
+    `export function ${name}(a: C): bigint { let n = 0n; ${fields.map((f) => `n = a.${f};`).join("")} return n; }\n`).join("");
+  const honest = "export function honest(n: bigint): bigint { return n; }\n";
+  const targets = [...names.map((symbol) => ({ symbol, ensures: [] as string[] })), { symbol: "honest", ensures: ["result === n"] }];
+  const s = setup(t, { files: { "src/abs.ts": source + honest }, targets });
+  const { receipt } = await run(s.options);
+  assert.ok(receipt, "no receipt");
+  const reasons = receipt.targets.map((one) => one.reasonCode);
+  const kept = reasons.indexOf("UNSUPPORTED_SYNTAX");
+  // With what the targets ended with, so that a failure on another computer shows its cause.
+  assert.ok(kept >= 6, `${kept} targets kept: ${JSON.stringify(receipt.targets.map((one) => [one.reasonCode, one.diagnostics[0]?.message]))}`);
+  assert.deepEqual(reasons, [...names.map((_, i) => (i < kept ? reasons[0] : "UNSUPPORTED_SYNTAX")), null]);
+  assert.match(receipt.targets[kept]!.diagnostics[0]!.message, /more than 83886080 bytes in the receipt together/);
 });
