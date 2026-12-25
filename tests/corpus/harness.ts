@@ -8,16 +8,18 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { runInNewContext } from "node:vm";
+import type { CallExpression } from "typescript/ast";
 import { statusOf } from "../../src/decision.ts";
 import { Work } from "../../src/evaluate.ts";
 import type { Input } from "../../src/evidence/input.ts";
 import { exitCode, type Value } from "../../src/evidence/receipt.ts";
 import { traceFunction, type Trace } from "../../src/evidence/trace.ts";
 import { candidates, satisfiesInTurns } from "../../src/evidence/witness.ts";
+import { callsOf, runOrder } from "../../src/frontend/calls.ts";
 import { parseClauses, readContracts } from "../../src/frontend/contracts.ts";
 import { openProject } from "../../src/frontend/project.ts";
-import { checkFunction } from "../../src/frontend/subset.ts";
-import { lowerFunction } from "../../src/lower/lower.ts";
+import { checkFunction, type CalleeEntry, type FunctionCheck } from "../../src/frontend/subset.ts";
+import { lowerFunction, type Callee } from "../../src/lower/lower.ts";
 import type { FunctionIr } from "../../src/lower/ir.ts";
 import type { HostEnvironment } from "../../src/process.ts";
 import { hostConfigPath, installedPrograms, loadLockFile } from "../../src/toolchain.ts";
@@ -361,13 +363,29 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
       [...requires, ...ensures, ...invariants.flatMap((entry) => entry.clauses)]);
     const left = project.analysisLeftMs();
     const parsed = await project.analyze(() => parseClauses(clauses, compiler, left));
+    // As in analysis.ts: the calls of every target give the order, so that a callee is lowered before its callers.
+    const targets = [];
     for (const contract of contracts) {
       const found = await project.target(contract.file, contract.symbol);
+      const calls = (await callsOf(found, project)).map(({ node, callee }) => {
+        if ("problem" in callee) throw new Error(`${contract.symbol}: ${callee.problem}`);
+        return { node, index: contracts.findIndex((one) => one.file === callee.file && one.symbol === callee.symbol) };
+      });
+      targets.push({ contract, found, calls });
+    }
+    const judged: { check: FunctionCheck; fn: FunctionIr }[] = [];
+    for (const index of runOrder(targets.map(({ calls }) => calls.map((call) => call.index))).order) {
+      const { contract, found, calls } = targets[index]!;
+      const entries = new Map(calls.map((call): [CallExpression, CalleeEntry] => [call.node,
+        { signature: { target: call.index, check: judged[call.index]!.check, effects: contracts[call.index]!.effects } }]));
       const check = await project.analyze(() =>
-        checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found));
+        checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries));
       if (check.reasonCode !== null) throw new Error(`${contract.symbol}: ${check.rejections[0]?.message}`);
       const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
-      const fn = await project.analyze(() => lowerFunction(found, contract, signature, parsed));
+      const callees = new Map(calls.map((call): [CallExpression, Callee] => [call.node,
+        { file: contracts[call.index]!.file, symbol: contracts[call.index]!.symbol, target: call.index, fn: judged[call.index]!.fn }]));
+      const fn = await project.analyze(() => lowerFunction(found, contract, signature, parsed, check.loops, callees));
+      judged[index] = { check, fn };
       const run = (await import(pathToFileURL(join(folder, contract.file)).href))[contract.symbol];
       let compared = 0;
       for (const input of candidates(fn)) {
@@ -381,7 +399,9 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
         // One input tells what is wrong.
         if (difference) break;
       }
-      if (compared === 0) problems.push(`${c.id} ${contract.symbol}: no input was compared`);
+      // No function of an endless case returns for any input, so there is nothing to compare there.
+      if (compared === 0 && ENDLESS[c.id] === undefined) problems.push(`${c.id} ${contract.symbol}: no input was compared`);
+      if (compared > 0 && ENDLESS[c.id] !== undefined) problems.push(`${c.id} ${contract.symbol}: the trace of an endless function ends`);
     }
   } finally {
     await project.close();
