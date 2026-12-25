@@ -97,6 +97,25 @@ for (const [body, span, message] of REFUSED) {
   });
 }
 
+// Design "Updates": the value, its literal one and so the division's obligation stand at the operation, without
+// the semicolon or the parentheses that the statement or the `for` has around it.
+test('the operation of an update has the span of the operation, and the assignment that of the statement', LIMIT, async () => {
+  const body = 'x /= y; a.value %= y; x++; a.value--; for (; x > 0n; (x /= 2n)) { } return x;';
+  const source = `${HEAD}export function f(a: Cell, x: bigint, y: bigint): bigint { ${body} }\n`;
+  const [fn] = await lowerControl(source, [{ symbol: 'f', effects: ['w a.value'], invariants: [['true']] }]);
+  const text = ({ startUtf16, endUtf16 }: { startUtf16: number; endUtf16: number }) => source.slice(startUtf16, endUtf16);
+  const divisions = emitProgram(fn!).obligations.filter(({ kind }) => kind === 'source_division');
+  assert.deepEqual(divisions.map(({ sourceSpan }) => text(sourceSpan)), ['x /= y', 'a.value %= y', 'x /= 2n']);
+  const updates = fn!.body.flatMap((s) => ((s.kind === 'assign' || s.kind === 'write') && s.value.kind === 'binary' ? [s] : []));
+  assert.deepEqual(updates.map((s) => [text(s.span), text(s.value.span),
+    s.value.kind === 'binary' && text(s.value.right.span)]), [
+    ['x /= y;', 'x /= y', 'y'],
+    ['a.value %= y;', 'a.value %= y', 'y'],
+    ['x++;', 'x++', 'x++'],
+    ['a.value--;', 'a.value--', 'a.value--'],
+  ]);
+});
+
 // Lowers `f` of two sources that differ only in how they write their updates.
 async function both(sources: string[], contracts: Controlled[]): Promise<{ text: string; obligations: unknown[] }[]> {
   return Promise.all(sources.map(async (source) => {

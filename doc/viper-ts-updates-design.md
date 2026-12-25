@@ -73,7 +73,7 @@ Two places read the syntax tree before the lowering and must count an update as 
 
 ## Spans
 
-Each node that the lowering makes for an update has the span of the whole update. The read of the target has the span of the target, and so does the `write_effect` of a field.
+Each expression that the lowering makes for an update, with the literal of `++` and `--`, has the span of the whole operation, such as `x /= e`, without the semicolon of the statement. The assignment or the field write has the span that such a statement has with `=`. The read of the target has the span of the target, and so does the `write_effect` of a field.
 
 ## Tests
 

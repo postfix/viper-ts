@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 import { lowerControl, type Controlled } from '../unit/fixtures/controlled.ts';
+import { emitProgram } from '../../src/silver/emit.ts';
 import { randomFunctions, type Argument, type Cell } from '../unit/fixtures/updates.ts';
 import { programOf, proveAll } from './fixtures/control.ts';
 import { exact, other } from './fixtures/numbers.ts';
@@ -120,7 +121,10 @@ test('a loop with i++ and s += i', LIMIT, () => proveBoth('loop', [0n, 4n].map((
 test('a division in an update has its obligation, at the whole update', LIMIT, async () => {
   const programs = [];
   for (const [i, operator] of ['/=', '%='].entries()) {
-    const fns = await lowerControl(`export function f(x: bigint, y: bigint): bigint { x ${operator} y; return x; }`, [{ symbol: 'f' }]);
+    const source = `export function f(x: bigint, y: bigint): bigint { x ${operator} y; return x; }`;
+    const fns = await lowerControl(source, [{ symbol: 'f' }]);
+    const [{ sourceSpan } = assert.fail('no division')] = emitProgram(fns[0]!).obligations.filter(({ kind }) => kind === 'source_division');
+    assert.equal(source.slice(sourceSpan.startUtf16, sourceSpan.endUtf16), `x ${operator} y`);
     programs.push(programOf(fns[0]!, `f_unguarded${i}`));
   }
   assert.deepEqual(await proveAll(folder, 'unguarded', programs), [['source_division -'], ['source_division -']]);

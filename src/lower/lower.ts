@@ -411,17 +411,19 @@ export async function lowerFunction(
 
   // An update is lowered as `x = x <operator> e`, so nothing behind this function knows the short form. The
   // old value stands on the left, so it is read before `e`, as JavaScript does it.
-  function update({ operator, target, right }: Update, span: SourcePosition, out: Statement[]): void {
+  // `span` is that of the assignment. The value and its one stand at the operation, `node`.
+  function update({ operator, target, right }: Update, node: Node, span: SourcePosition, out: Statement[]): void {
     if (target.kind !== SyntaxKind.Identifier && target.kind !== SyntaxKind.PropertyAccessExpression) {
       throw new TypeError(`cannot lower an update of ${SyntaxKind[target.kind]}`);
     }
     const left = expression(target, inBody);
+    const at = position(node);
     let other: Expression;
     if (right) other = expression(right, inBody);
-    else if (left.type === 'bigint') other = { kind: 'literal', type: 'bigint', value: 1n, span };
-    else if (left.type === 'number') other = { kind: 'literal', type: 'number', value: 1, span };
+    else if (left.type === 'bigint') other = { kind: 'literal', type: 'bigint', value: 1n, span: at };
+    else if (left.type === 'number') other = { kind: 'literal', type: 'number', value: 1, span: at };
     else throw new TypeError(`cannot lower an update of a ${left.type} by one`);
-    const value: Expression = { kind: 'binary', operator, left, right: other, type: typeOfRule(operator, [left, other]), span };
+    const value: Expression = { kind: 'binary', operator, left, right: other, type: typeOfRule(operator, [left, other]), span: at };
     if (value.type !== left.type) throw new TypeError(`cannot lower a ${value.type} in a ${left.type}`);
     if (left.kind === 'field') {
       out.push({ kind: 'write', object: left.object, field: left.field, value, span, targetSpan: left.span });
@@ -431,7 +433,7 @@ export async function lowerFunction(
   // `x = e`, `a.f = e` or an update: a statement, the `init` of a `for` or its update.
   function assign(node: Node, span: SourcePosition, out: Statement[]): void {
     const short = updateOf(node);
-    if (short) return update(short, span, out);
+    if (short) return update(short, node, span, out);
     const assignment = node as BinaryExpression;
     if (assignment.kind !== SyntaxKind.BinaryExpression || assignment.operatorToken.kind !== SyntaxKind.EqualsToken) {
       throw new TypeError(`cannot lower ${SyntaxKind[node.kind]} as an assignment`);
