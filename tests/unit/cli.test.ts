@@ -504,6 +504,31 @@ test("verify gives an exit code of 3 and its own result shape when something une
   assert.deepEqual(readdirSync(s.at("tmp")), []);
 });
 
+test("standard output and the exit code tell the seven statuses apart", LIMIT, async (t) => {
+  const reasons = {
+    PROVED: null, VIOLATION: "POSTCONDITION_VIOLATED", NOT_PROVED: "OBLIGATION_REJECTED", INCONCLUSIVE: "TIMEOUT",
+    UNSUPPORTED: "UNSUPPORTED_SYNTAX", INPUT_ERROR: "TYPE_ERROR", TOOL_ERROR: "RUNNER_FAILED",
+  } as const;
+  const codes: Record<string, number> = {};
+  await Promise.all(Object.entries(reasons).map(async ([status, reasonCode]) => {
+    const s = setup(t);
+    const result = {
+      status, reasonCode, diagnostics: [], receipt: "/out/receipt.json",
+      targets: [{ file: "src/abs.ts", symbol: "abs", status, reasonCode }],
+    };
+    const root = program(s, {
+      "src/verify.ts": `import { exitCode } from "./evidence/receipt.ts";
+export async function verify() { return { output: ${JSON.stringify(result)}, exitCode: exitCode("${status}") }; }\n`,
+    });
+    const { exitCode, value } = await output(VERIFY, s.env, root, s.dir);
+    assert.deepEqual(value, result);
+    codes[status] = exitCode!;
+  }));
+  assert.deepEqual(codes, {
+    PROVED: 0, VIOLATION: 1, NOT_PROVED: 1, INCONCLUSIVE: 2, UNSUPPORTED: 2, INPUT_ERROR: 2, TOOL_ERROR: 3,
+  });
+});
+
 // Characters that could control a terminal: C1 controls and DEL, and those that change the direction of text.
 const CONTROLS = "\x7f\x80\x9b\x9f\u061c\u200e\u200f\u202a\u202e\u2066\u2069";
 const RAW = /[\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;

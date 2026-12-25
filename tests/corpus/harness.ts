@@ -217,13 +217,13 @@ const show = (value: unknown) => JSON.stringify(value);
 const read = (value: Value): unknown =>
   value.type === "bigint" ? BigInt(value.value) : value.type === "number" ? numberOf(value.value) : value.value;
 
-// `ran` gets the status that the command printed for the whole run.
+// `ran` gets the status that the command printed for the whole run, what it printed, and the bundle folder.
 export async function runCase(
   c: CorpusCase,
   workspace: Workspace,
   command: string[],
   signal?: AbortSignal,
-  ran?: (status: string) => void,
+  ran?: (status: string, printed: any, bundle: string) => void,
 ): Promise<string[]> {
   const project = mkdtempSync(join(parentFolder(c, workspace), `${c.id}-`));
   cpSync(join(workspace.root, "corpus/cases", c.id), project, { recursive: true });
@@ -247,7 +247,7 @@ export async function runCase(
     })),
   }));
 
-  ran?.(results[0].status ?? "NO_RESULT");
+  ran?.(results[0].status ?? "NO_RESULT", printed, out);
 
   const problems: string[] = [];
   // The most important check: nothing false or unsupported may be proved.

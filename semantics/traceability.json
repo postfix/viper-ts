@@ -233,9 +233,20 @@
         {
           "file": "tests/unit/replaced.test.ts",
           "test": "a declaration that is not written into the JavaScript hides nothing"
+        },
+        {
+          "file": "tests/unit/callers.test.ts",
+          "test": "a caller is proved after its callee, which the receipt links, and its repeat matches"
+        },
+        {
+          "file": "tests/unit/callers.test.ts",
+          "test": "no proof of a caller is started when its callee is not PROVED, and each cause has its reason"
+        },
+        {
+          "file": "tests/unit/calls.test.ts",
+          "test": "modulesOf gives each file that the compiled target loads, with its JavaScript and its links"
         }
-      ],
-      "open": "Not built (M4): the call closure. A call is refused, so no dependency of a target is verified with it."
+      ]
     },
     {
       "id": "R-CON-01",
@@ -278,9 +289,16 @@
         {
           "file": "tests/unit/receipt.test.ts",
           "test": "each assumption has its source and origin, and the claim is conditional on external callers"
+        },
+        {
+          "file": "tests/backend/control-faults.test.ts",
+          "test": "a call whose requires does not hold is rejected, also without its assert"
+        },
+        {
+          "file": "tests/backend/proof.test.ts",
+          "test": "a call whose checks were taken away is rejected at its call"
         }
-      ],
-      "open": "Not built (M4): proven call-site admission. There are no calls, so every claim rests on assumptions about the callers."
+      ]
     },
     {
       "id": "R-CON-02",
@@ -434,9 +452,20 @@
         {
           "file": "tests/backend/aliases.test.ts",
           "test": "every alias case of 2 to 4 roots is refuted by a counterexample of exactly this case"
+        },
+        {
+          "file": "tests/backend/proof.test.ts",
+          "test": "each invariant and check inside a loop is rejected by its obligation"
+        },
+        {
+          "file": "tests/backend/control-faults.test.ts",
+          "test": "an ensures line of a callee changed to a stronger one proves a false claim"
+        },
+        {
+          "file": "tests/unit/decision.test.ts",
+          "test": "a caller is never PROVED unless every callee is PROVED in this run"
         }
-      ],
-      "open": "Not built (M4): invariants are refused, so no proposed invariant has proof obligations yet."
+      ]
     },
     {
       "id": "R-SEM-01",
@@ -789,9 +818,28 @@
         {
           "file": "tests/unit/subset.test.ts",
           "test": "an invariant for a function without a loop is refused"
+        },
+        {
+          "file": "tests/backend/control-values.test.ts",
+          "test": "Node's result is proved and a wrong one rejected, for while"
+        },
+        {
+          "file": "tests/backend/control-values.test.ts",
+          "test": "Node's result is proved and a wrong one rejected, for for"
+        },
+        {
+          "file": "tests/backend/proof.test.ts",
+          "test": "each invariant and check inside a loop is rejected by its obligation"
+        },
+        {
+          "file": "tests/backend/control-faults.test.ts",
+          "test": "the exit of a loop without its ! proves a false claim"
+        },
+        {
+          "file": "tests/backend/control-faults.test.ts",
+          "test": "the update of a for left out proves a false claim"
         }
-      ],
-      "open": "Not built (M4): while and for loops, invariant initiation and preservation, exit postconditions, and invariants on every control transfer. Loops are refused."
+      ]
     },
     {
       "id": "R-SEM-07",
@@ -845,9 +893,36 @@
         {
           "file": "tests/unit/subset.test.ts",
           "test": "rejected name: own name"
+        },
+        {
+          "file": "tests/backend/control-values.test.ts",
+          "test": "Node's result is proved and a wrong one rejected, for call"
+        },
+        {
+          "file": "tests/backend/control-values.test.ts",
+          "test": "Node's result is proved and a wrong one rejected, for import-function"
+        },
+        {
+          "file": "tests/unit/callers.test.ts",
+          "test": "a target that is not listed and a cycle are refused as calls that are not supported"
+        },
+        {
+          "file": "tests/unit/callers.test.ts",
+          "test": "no proof of a caller is started when its callee is not PROVED, and each cause has its reason"
+        },
+        {
+          "file": "tests/unit/trace.test.ts",
+          "test": "a call is made and judged in every place of an expression, in JavaScript's order"
+        },
+        {
+          "file": "tests/backend/control-faults.test.ts",
+          "test": "a field read moved behind a call proves a false claim"
+        },
+        {
+          "file": "tests/backend/control-faults.test.ts",
+          "test": "the frame in a header without its condition proves a false claim"
         }
-      ],
-      "open": "Not built (M4): resolved static calls, argument evaluation and permission transfer, verified callee summaries, verification of all callee contracts, rejection of cycles in the call graph, and the frame across a call. Every call is refused."
+      ]
     },
     {
       "id": "R-HEAP-01",
@@ -1063,9 +1138,17 @@
         {
           "file": "tests/unit/verify.test.ts",
           "test": "a contract_division missing from the emitted obligations ends as TOOL_ERROR"
+        },
+        {
+          "file": "tests/unit/obligations.test.ts",
+          "test": "each kind is rejected only by its own error and reason, at its position"
+        },
+        {
+          "file": "tests/unit/decision.test.ts",
+          "test": "each obligation of a loop or a call left out, added or moved is noticed"
         }
       ],
-      "open": "Not built: node IDs; obligations for contract checks and for completeness of the closure. Not built (M4): obligations for loop invariants and call checks."
+      "open": "Not built: node IDs; obligations for contract checks and for completeness of the closure."
     },
     {
       "id": "R-VIP-03",

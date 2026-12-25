@@ -730,6 +730,19 @@ The last two rows have the limits that M3 measured without loops. The false vari
 
 **Not measured:** calls and loops with the time of a whole run, many callees, and times above 60 s.
 
+**From TypeScript, through the lowering** (`tests/backend/aliases.test.ts`, 2026-12-25, the file alone on the same computer, load average about 19). Each time is one run of the runner and includes the start of Java.
+
+| Roots | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|
+| One writer, no loop, true claim | 4.2 s | 3.9 s | 4.1 s | 4.4 s | 4.8 s | 4.9 s |
+| One writer, no loop, false claim | 3.8 s | 4.1 s | 5.2 s | 7.1 s | 8.8 s | 13.8 s |
+| Every root written, no loop, true claim | 3.6 s | 4.1 s | 10.3 s | not run | not run | not run |
+| Every root written, no loop, false claim | 3.6 s | 4.4 s | 14.8 s | not run | not run | not run |
+| A loop and a call, true claim | 4.1 s | 4.8 s | 5.7 s | 6.2 s | 7.4 s | 7.2 s |
+| A loop and a call, false claim | 4.3 s | 5.5 s | 6.6 s | 10.1 s | 14.5 s | 80.5 s |
+
+A false claim with a loop, a call and 7 roots needs more than the default limit of 60 s, so a run with the default ends `INCONCLUSIVE` / `TIMEOUT` for it, not with a rejection.
+
 ### Alternatives that were measured
 
 | Alternative | Result | Why not |

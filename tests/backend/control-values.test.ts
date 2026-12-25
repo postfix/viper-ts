@@ -55,7 +55,7 @@ function contracts(one: Case, input: Value[]) {
   return { requires, right: [...fields, claim('result', result)], wrong: [...fields, claim('result', wrong)] };
 }
 
-async function programs(one: Case): Promise<{ right: Program; wrong: Program; name: string }[]> {
+async function programs(one: Case): Promise<{ id: string; right: Program; wrong: Program; name: string }[]> {
   const inputs = one.inputs.map((input) => contracts(one, input));
   const source = one.files['a.ts']!;
   const own = source.slice(source.indexOf('export function f('));
@@ -71,21 +71,43 @@ async function programs(one: Case): Promise<{ right: Program; wrong: Program; na
       const fn = lowered[one.callees.length + 2 * i + j]!;
       return programOf(fn, `${prefix}_${fn.name}`);
     });
-    return { right: right!, wrong: wrong!, name: `${one.id} ${i}` };
+    return { id: one.id, right: right!, wrong: wrong!, name: `${one.id} ${i}` };
   });
 }
 
 const all = (async () => (await Promise.all(CASES.map(programs))).flat())();
 
-test("Node's result is proved for every loop and call", LIMIT, async () => {
+// The cases of each rule of loops and calls, which are the names of these tests (semantics/qualification.json).
+const RULES: Record<string, (one: Case) => boolean> = {
+  while: (one) => Object.values(one.files).some((source) => /\bwhile \(/.test(source)),
+  for: (one) => Object.values(one.files).some((source) => /\bfor \(/.test(source)),
+  call: (one) => one.callees.length > 0 && Object.keys(one.files).length === 1,
+  'import-function': (one) => Object.keys(one.files).length > 1,
+};
+
+// Each claim is proved once, and every test of a rule reads its cases from that.
+const proofs = (async () => {
   const found = await all;
-  const rejected = await proveAll(folder, 'right', found.map(({ right }) => right));
-  assert.deepEqual(found.flatMap(({ name }, i) => (rejected[i]!.length > 0 ? [`${name}: ${rejected[i]}`] : [])), []);
+  const right = await proveAll(folder, 'right', found.map(({ right }) => right));
+  const wrong = await proveAll(folder, 'wrong', found.map(({ wrong }) => wrong));
+  return found.map(({ id, name }, i) => ({ id, name, right: right[i]!, wrong: wrong[i]! }));
+})();
+
+test('every case has a rule whose test proves it', () => {
+  assert.deepEqual(CASES.filter((one) => !Object.values(RULES).some((uses) => uses(one))).map(({ id }) => id), []);
 });
 
-test('a result that Node does not give is rejected for every loop and call', LIMIT, async () => {
-  const found = await all;
-  const rejected = await proveAll(folder, 'wrong', found.map(({ wrong }) => wrong));
-  assert.deepEqual(found.flatMap(({ name }, i) => (rejected[i]!.some((r) => r.startsWith('postcondition ')) &&
-    rejected[i]!.every((r) => r.startsWith('postcondition ')) ? [] : [`${name}: ${rejected[i]}`])), []);
-});
+// One test for each rule, each with its name in full: the qualification reads the names from this text.
+async function provedByRule(rule: string): Promise<void> {
+  const ids = new Set(CASES.filter(RULES[rule]!).map(({ id }) => id));
+  const found = (await proofs).filter(({ id }) => ids.has(id));
+  assert.ok(found.length > 0);
+  assert.deepEqual(found.flatMap(({ name, right }) => (right.length > 0 ? [`${name}: ${right}`] : [])), []);
+  assert.deepEqual(found.flatMap(({ name, wrong }) => (wrong.some((r) => r.startsWith('postcondition ')) &&
+    wrong.every((r) => r.startsWith('postcondition ')) ? [] : [`${name}: ${wrong}`])), []);
+}
+
+test("Node's result is proved and a wrong one rejected, for while", LIMIT, () => provedByRule('while'));
+test("Node's result is proved and a wrong one rejected, for for", LIMIT, () => provedByRule('for'));
+test("Node's result is proved and a wrong one rejected, for call", LIMIT, () => provedByRule('call'));
+test("Node's result is proved and a wrong one rejected, for import-function", LIMIT, () => provedByRule('import-function'));

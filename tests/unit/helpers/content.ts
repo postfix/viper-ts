@@ -8,9 +8,9 @@ import { stableStringify } from "../../../src/json.ts";
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const FOLDERS = [".github", "corpus", "runner", "schemas", "semantics", "src", "tests"];
 const FILES = ["package.json", "package-lock.json", "toolchain.lock.json", "tsconfig.json", "tsconfig.test.json"];
-// The submodule with the Silicon sources, which git lists as one entry, the file that records the hash,
-// and node_modules, which .gitignore does not name when it is a link.
-const LEFT_OUT = /(^|\/)node_modules$|^runner\/silicon$|^semantics\/qualification\.json$/;
+// The submodule with the Silicon sources, which git lists as one entry, the file that records the hash, the
+// report, which is written after the recorded runs, and node_modules, which .gitignore does not name when it is a link.
+const LEFT_OUT = /(^|\/)node_modules$|^runner\/silicon$|^semantics\/qualification\.json$|^corpus\/report\.json$/;
 
 /**
  * The hash of every file that a run tests, by its path in the repository. These are the files that git

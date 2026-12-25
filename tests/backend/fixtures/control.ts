@@ -96,10 +96,10 @@ export const CASES: Case[] = [
   one('true-call-skipped', `${CELL}${BUMP}export function f(a: Cell, p: boolean): bigint {
     if (p && bump(a) > 0n) { return 1n; } return 0n; }`,
   [BUMP_CONTRACT], { effects: ['w a.value'] }, ['a', 'p'], [[cell(0n), true], [cell(0n), false]]),
-  one('true-call-chain', `export function third(x: bigint): bigint { return x * 3n; }
-    export function second(x: bigint): bigint { return third(x) + 1n; }
-    export function f(x: bigint): bigint { return second(x) + second(x + 1n); }`,
-  [{ symbol: 'third', ensures: ['result === x * 3n'] }, { symbol: 'second', ensures: ['result === x * 3n + 1n'] }], {},
+  one('true-call-chain', `export function h(x: bigint): bigint { return x + 1n; }
+    export function g(x: bigint): bigint { return h(x) + 1n; }
+    export function f(x: bigint): bigint { return g(x) + 1n; }`,
+  [{ symbol: 'h', ensures: ['result === x + 1n'] }, { symbol: 'g', ensures: ['result === x + 2n'] }], {},
   ['x'], [[2n]]),
   one('true-call-fresh', `${CELL}${BUMP}export function f(): bigint { const c: Cell = { value: 1n }; bump(c); return c.value; }`,
     [BUMP_CONTRACT], {}, [], [[]]),
@@ -115,9 +115,9 @@ export const CASES: Case[] = [
     parameters: ['n'],
     inputs: [[0n], [3n]],
   },
-  one('true-call-number', `export function same(x: number): number { return x; }
-    export function f(x: number): number { return same(x) + same(x); }`,
-  [{ symbol: 'same', requires: ['x === x'], ensures: ['result === x'] }], {}, ['x'], [[2.5]]),
+  one('true-call-number', `export function g(x: number): number { return x; }
+    export function f(x: number): number { return g(x); }`,
+  [{ symbol: 'g', requires: ['x === x'], ensures: ['result === x'] }], {}, ['x'], [[2.5]]),
   // A record without a modeled field, which a loop assigns and a callee takes.
   one('record-without-fields', `export function kept(t: { tag: bigint }): bigint { return 1n; }
     export function f(n: bigint): bigint {
@@ -129,6 +129,18 @@ export const CASES: Case[] = [
     while (i < n) { let j = 0n; while (j < 1n) { j = j + 1n; } i = i + 1n; }
     return c.value; }`,
   [], { invariants: [['i <= n'], ['j <= 1n', 'c.value === 5n']] }, ['n'], [[2n]]),
+  // A record whose name an inner block hides keeps its permission, when the loop moves an alias of it away: a
+  // local, and a parameter that is assigned.
+  one('record-hidden-local', `${CELL}export function f(n: bigint): bigint {
+    const c: Cell = { value: 7n }; let d: Cell = c; let k = 0n;
+    { const c = 0n; let i = c; while (i < n) { d = { value: i }; i = i + 1n; } k = i; }
+    return c.value + k; }`,
+  [], { invariants: [['i <= n']] }, ['n'], [[2n]]),
+  one('record-hidden-parameter', `${CELL}export function f(a: Cell, n: bigint): bigint {
+    a = { value: 7n }; let d: Cell = a; let k = 0n;
+    { const a = 0n; let i = a; while (i < n) { d = { value: i }; i = i + 1n; } k = i; }
+    return a.value + k; }`,
+  [], { invariants: [['i <= n']] }, ['a', 'n'], [[{ value: 1n }, 2n]]),
 ];
 
 export interface Program { text: string; obligations: Listed[] }

@@ -1,0 +1,102 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "commit", "toolchainSha256", "counts", "cases", "requirements"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "toolchainSha256": { "$ref": "#/definitions/sha256" },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["byGroup", "byMark", "byStatus", "byReason", "byOrigin"],
+      "properties": {
+        "byGroup": { "$ref": "#/definitions/counts" },
+        "byMark": { "$ref": "#/definitions/counts" },
+        "byStatus": { "$ref": "#/definitions/counts" },
+        "byReason": { "$ref": "#/definitions/counts" },
+        "byOrigin": { "$ref": "#/definitions/counts" }
+      }
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "origin", "group", "mark", "rules", "requirements", "expected", "actual", "toolchainSha256", "review", "artifacts"],
+        "properties": {
+          "id": { "type": "string" },
+          "origin": { "type": "string" },
+          "group": { "type": "string" },
+          "mark": { "type": "string" },
+          "rules": { "$ref": "#/definitions/names" },
+          "requirements": { "$ref": "#/definitions/names" },
+          "expected": { "$ref": "#/definitions/result" },
+          "actual": { "$ref": "#/definitions/result" },
+          "toolchainSha256": { "$ref": "#/definitions/sha256" },
+          "review": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["role", "sha256"],
+            "properties": { "role": { "type": "string" }, "sha256": { "$ref": "#/definitions/sha256" } }
+          },
+          "artifacts": { "type": "object", "additionalProperties": { "$ref": "#/definitions/sha256" } }
+        }
+      }
+    },
+    "requirements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "rules", "tests", "cases", "asExpected"],
+        "properties": {
+          "id": { "type": "string" },
+          "rules": { "$ref": "#/definitions/names" },
+          "tests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["file", "test"],
+              "properties": { "file": { "type": "string" }, "test": { "type": "string" } }
+            }
+          },
+          "cases": { "type": "integer", "minimum": 0 },
+          "asExpected": { "type": "integer", "minimum": 0 },
+          "open": { "type": "string" }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "names": { "type": "array", "items": { "type": "string" } },
+    "counts": { "type": "object", "additionalProperties": { "type": "integer" } },
+    "reasonCode": { "type": ["string", "null"] },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "reasonCode", "targets"],
+      "properties": {
+        "status": { "type": "string" },
+        "reasonCode": { "$ref": "#/definitions/reasonCode" },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["symbol", "status", "reasonCode"],
+            "properties": {
+              "file": { "type": "string" },
+              "symbol": { "type": "string" },
+              "status": { "type": "string" },
+              "reasonCode": { "$ref": "#/definitions/reasonCode" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -28,7 +28,7 @@ The corpus has functions of other projects as whole, unchanged files. Only `tsco
 
 The cases of this table ran with `verify` and the real tools on 2026-12-25, on the code of `a6d4b39`: each of the 8 targets of the true cases was `PROVED`, and each of the 7 targets of the two refused cases had the reason in `manifest.json`.
 
-After the review of the contracts, the five cases `real-fullcalendar-geom`, `real-recharts-viewport`, `real-motion-repeat`, `real-es-toolkit-lerp` and `real-material-math` got stronger clauses and ran again on 2026-12-25 on the same source of Viper-TS: each of their 6 targets was `PROVED`. The contract of `real-motion-repeat` names the result of one repetition only without a delay: the two stronger clauses that were tried, with a delay, did not finish within 150 seconds.
+After the review of the contracts, the five cases `real-fullcalendar-geom`, `real-recharts-viewport`, `real-motion-repeat`, `real-es-toolkit-lerp` and `real-material-math` got stronger clauses and ran again on 2026-12-25 on the same source of Viper-TS: each of their 6 targets was `PROVED`. The contract of `real-motion-repeat` names the result of one repetition only without a delay: the two stronger clauses that were tried, with a delay, did not finish within 150 seconds. The proofs of `real-motion-repeat` and `real-es-toolkit-lerp` take about 120 s and 90 s on a busy 32-core computer. That is over the default limit of 60 s of `verify`; the corpus runs with 600 s.
 
 ## The search, in numbers
 

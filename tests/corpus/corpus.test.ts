@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { after, before, describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadSchema, parseJson } from "../../src/json.ts";
+import { CASES as LOOPS_AND_CALLS } from "../backend/fixtures/control.ts";
 import { FALSE_CASES, TRUE_CASES, type HeapCase } from "../backend/fixtures/heap.ts";
 import { reviewHash, treeHashes } from "../unit/helpers/content.ts";
 import type { Input } from "../../src/evidence/input.ts";
@@ -509,6 +510,26 @@ test("each copy in tests/backend/fixtures/heap.ts is its corpus case", () => {
   const listed = manifest.cases.filter((c) => c.group === "true" && c.categories?.includes("heap") && !c.id.startsWith("t262-"))
     .map((c) => c.id).filter((id) => !id.startsWith("true-heap-shorthand"));
   assert.deepEqual(TRUE_CASES.map((c) => c.id).sort(), listed.sort());
+});
+
+test("each copy in tests/backend/fixtures/control.ts is its corpus case", () => {
+  // The copy of the case over three files names them by letters.
+  const NAMES: Record<string, string> = { "a.ts": "src.ts", "b.ts": "barrel.ts", "c.ts": "count.ts" };
+  const inCorpus = new Set(manifest.cases.map((c) => c.id));
+  const copies = LOOPS_AND_CALLS.filter(({ id }) => inCorpus.has(id));
+  for (const { id, files } of copies) {
+    // A copy calls its function under test `f`: in the corpus it is the last target.
+    const { targets } = JSON.parse(read(`corpus/cases/${id}/contracts.json`).toString());
+    const { symbol } = targets.at(-1);
+    for (const [name, copy] of Object.entries(files)) {
+      const renamed = copy.replace(/'\.\/([bc])\.js'/g, (_, letter: string) => `"./${NAMES[`${letter}.ts`]!.slice(0, -3)}.js"`);
+      const source = read(`corpus/cases/${id}/${NAMES[name]}`).toString().replace(`function ${symbol}(`, "function f(");
+      assert.equal(tokens(renamed), tokens(source), `${id} ${name}`);
+    }
+  }
+  // Every true case with a loop or a call has its copy, but one whose run does not end has no result to claim.
+  const listed = manifest.cases.map((c) => c.id).filter((id) => /^true-(loop|call)-/.test(id) && !id.endsWith("-endless"));
+  assert.deepEqual(copies.map(({ id }) => id).sort(), listed.sort());
 });
 
 // Two cases at a time, so that at most two provers run.
