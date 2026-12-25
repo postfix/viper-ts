@@ -59,9 +59,11 @@ export type CalleeEntry = { signature: CalleeSignature } | { problem: string } |
 
 /**
  * A name that is in scope at a loop: what an invariant of the loop can use. A record type has only those
- * of its value fields that the function models.
+ * of its value fields that the function models. `hidden` marks an outer record variable whose name an inner
+ * block uses again, and is that name in its declaration: no invariant can name it, and the lines of the loop
+ * keep its permission all the same.
  */
-export interface LoopName { name: string; type: ExpressionType; parameter: boolean; assigned: boolean }
+export interface LoopName { name: string; type: ExpressionType; parameter: boolean; assigned: boolean; hidden?: Identifier }
 /** `scope` is in the order of the declarations. `condition` and `update` are without their outer brackets. */
 export interface LoopCheck {
   node: WhileStatement | ForStatement;
@@ -134,7 +136,11 @@ interface Variable {
   assigned?: boolean;
   /** Made at the first loop that has the variable in scope. */
   loopName?: LoopName;
+  /** The name in its declaration. */
+  at: Identifier;
 }
+
+interface Visible { variable: Variable; hidden: boolean }
 
 // One per statement list. A function body shares its scope with the parameters.
 interface Scope { parent?: Scope; variables: Map<string, Variable> }
@@ -159,7 +165,7 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   /** How many loops are around the statement. */
   inLoop: number;
   /** Each loop, in source order. */
-  loops: { node: WhileStatement | ForStatement; scope: Variable[]; condition: Node; update: Node | null }[];
+  loops: { node: WhileStatement | ForStatement; scope: Visible[]; condition: Node; update: Node | null }[];
   /** Over this number of loops the function is refused for a missing invariant, and no scope is read. */
   scopedLoops: number;
 }
@@ -564,7 +570,7 @@ function declare(walk: Walk, name: Node, scope: Scope, kind: Variable['kind']): 
   const { text } = name as Identifier;
   if (text === 'arguments' || text === 'this' || text === 'await') walk.reject(name, `the name ${text} is not supported`);
   if (scope.variables.has(text)) walk.reject(name, `${text} is declared twice`);
-  else scope.variables.set(text, { kind, declared: kind === 'parameter' });
+  else scope.variables.set(text, { kind, declared: kind === 'parameter', at: name as Identifier });
 }
 
 async function checkList(walk: Walk, statements: Iterable<Statement>, scope: Scope, depth: number): Promise<void> {
@@ -617,18 +623,19 @@ function checkAssignment(walk: Walk, at: Node, expression: Node, scope: Scope, d
 }
 
 // The variables that an invariant of a loop can name, in the order of their declaration. A declaration of an
-// inner scope hides an outer one, also before the text reaches it.
-function visible(scope: Scope): Variable[] {
+// inner scope hides an outer one, also before the text reaches it. A hidden record is listed too: the loop can
+// move its other names away, and the object must stay readable through the hidden one after the loop.
+function visible(scope: Scope): Visible[] {
   const names = new Set<string>();
-  const lists: Variable[][] = [];
+  const lists: Visible[][] = [];
   for (let at: Scope | undefined = scope; at; at = at.parent) {
-    const list: Variable[] = [];
+    const list: Visible[] = [];
     for (const [name, variable] of at.variables) {
-      if (names.has(name)) continue;
+      const hidden = names.has(name);
       names.add(name);
-      if (!variable.declared || !variable.type) continue;
+      if (!variable.declared || !variable.type || (hidden && typeof variable.type === 'string')) continue;
       variable.loopName ??= { name, type: variable.type, parameter: variable.kind === 'parameter', assigned: false };
-      list.push(variable);
+      list.push({ variable, hidden });
     }
     lists.push(list);
   }
@@ -929,7 +936,7 @@ export async function checkFunction(
   // A function that is refused is not lowered, so nothing asks for its loops.
   const loops = (found.length > 0 ? [] : walk.loops).map(({ node, scope, condition, update }): LoopCheck => {
     let held = 0;
-    const names = scope.map((variable) => {
+    const names = scope.map(({ variable, hidden }) => {
       const name = variable.loopName!;
       if (!named.has(variable)) {
         named.add(variable);
@@ -937,7 +944,7 @@ export async function checkFunction(
         if (typeof name.type !== 'string') name.type = restricted(name.type);
       }
       if (typeof name.type !== 'string' && (!name.parameter || name.assigned)) held++;
-      return name;
+      return hidden ? { ...name, hidden: variable.at } : name;
     });
     if (held > MAX_LOOP_RECORDS) {
       walk.reject(node, `more than ${MAX_LOOP_RECORDS} record variables are in scope at one loop`);

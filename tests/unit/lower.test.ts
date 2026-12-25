@@ -426,8 +426,9 @@ test('a name in an invariant is the present value, and old names the parameter',
   assert.ok(loop!.kind === 'loop');
   assert.equal(expression(loop.invariants[0]!.expression),
     '(&& (<= c2_n p2_n):boolean (>= l4_c.value:current:bigint p1_b.value:entry:bigint):boolean):boolean');
-  // Only the variables that can be named there: the hidden outer `c` is not one of them.
-  assert.deepEqual(loop.scope.map((v) => `${v.kind}:${v.name}:${v.fields}`), ['local:c:value']);
+  // The hidden outer `c` is one of them: no clause can name it, and the loop keeps its permission.
+  assert.deepEqual(loop.scope.map((v) => `${v.kind}:${v.name}:${v.index}:${v.fields}`),
+    ['local:c:3:value', 'local:c:4:value']);
 });
 
 test('the scope of a loop has the record copies and locals in the order of their declaration', LIMIT, async () => {

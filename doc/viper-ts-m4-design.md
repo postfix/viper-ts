@@ -119,7 +119,7 @@ Every sentence of the spec that names loops, calls, closure, recursion, terminat
 | D25 | The trace has no file of its own. What it found is in `receipt.json`, and nowhere else. | The receipt has everything that a file could say, and `reproduce` runs the trace again from the saved source. So the list of the bundle's files, their number and what `fit.ts` leaves out stay as they are. |
 | D26 | The v1 release conditions of the spec are conditions of M4. | Spec, lines 353 to 364, and lines 41 and 317 of the M1 design, which make them the exit of M4. |
 | D27 | What the compiler finds is not enough: every file between a call and its callee must be one that Node reads in the same way. What cannot be compared is refused. | The compiler and Viper-TS read TypeScript paths and source files. Node reads URLs, real paths and compiled files. In trials both walks agreed and Node still ran another function (`binding/out.txt`). |
-| D28 | Before a `PROVED`, the text of the program is read once more for the exit of each loop and for each assignment. | Without the exit, all code after a loop counts as proved. A missing exit gives no error and no missing obligation. |
+| D28 | Before a `PROVED`, the text of the program of every target, also of one without a loop or a call, is read once more for the exit of each loop and for each assignment. | Without the exit, all code after a loop counts as proved. A missing exit gives no error and no missing obligation. |
 
 ## Loops
 
@@ -158,7 +158,9 @@ label l_exitN
 
 The last case is needed. Without the permission line, a variable that got a new object in the loop could not be read after it (T11).
 
-**The automatic lines**, for each touched field `f` in modeled order. The **heads** are, in this order, the roots of `f` in the function (as in M3), then each record variable (`local` or `copy`) that is in scope at the loop and whose type declares `f`, in the order of their declaration.
+What an inner loop does counts for every loop around it: the fields that are touched in it, also by a clause of its invariant, its writers and the variables that it assigns.
+
+**The automatic lines**, for each touched field `f` in modeled order. The **heads** are, in this order, the roots of `f` in the function (as in M3), then each record variable (`local` or `copy`) that is in scope at the loop and whose type declares `f`, in the order of their declaration. A variable whose name an inner block uses again is one of them, although no clause can name it: without its line, a loop that gives another name of the same object a new one would keep the permission, and the object could not be read through the hidden name after the loop.
 
 1.  **Permission.** For a root, the line of M3: `invariant (p != q1 && p != q2) ==> acc(p.f)` with every earlier root. For a variable `c`: `invariant (c != p1 && c != p2 && c != d1) ==> acc(c.f)` with **every record parameter**, also those without an effect, and every earlier variable among the heads. Without anything to compare, only `acc(...)`.
 2.  **Frame.** The **writers in the loop** are the variables through which it writes `f`: the object of a write, and an argument whose parameter has the effect `write` on `f`.
@@ -167,6 +169,8 @@ The last case is needed. Without the permission line, a variable that got a new 
     *   Otherwise there is no frame line, and the user says in an invariant what stays.
     *   The comparison is Viper's `==`, also for numbers, for the reason of D6 of the M3 design.
 3.  **Read check.** For each different field read of a local or an assigned parameter in the user's clauses, the condition of the M3 check of a read: `invariant (c == r1 || (c != p1 && c != p2))`. It stands before the user's clauses, so a clause that reads `c.f` always has the permission.
+
+4.  **Reference.** For each record variable in scope at the loop that the loop assigns and that has no modeled field, `invariant c != null`. Such a variable has no permission line, which alone says that it is an object, and a call asks for that.
 
 The user's clauses follow in their order.
 
@@ -848,7 +852,7 @@ interface LoopCheck {
   node: WhileStatement | ForStatement; span: SourcePosition; scope: LoopName[];
   condition: SourcePosition; update: SourcePosition | null;   // both without outer brackets
 }
-interface LoopName { name: string; type: ExpressionType; parameter: boolean; assigned: boolean }
+interface LoopName { name: string; type: ExpressionType; parameter: boolean; assigned: boolean; hidden?: Identifier }   // hidden: an outer record, by its declaration
 // FunctionCheck gets: loops: LoopCheck[]
 // checkClauses gets, after `parsed`: loops: readonly LoopCheck[]
 

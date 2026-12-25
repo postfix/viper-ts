@@ -782,8 +782,8 @@ async function proveTarget(
     lowered: loweredLoops(ir.body),
     invariants: contract.invariants,
     callees: ir.callees.map(({ symbol, target: of }) => ({ symbol, status: targets[of]!.status })),
-    // Only a program with a loop or a call has an exit or a call to lose.
-    ...(looped && { text: textProblem(program.text, ir) }),
+    // For every target: an assignment that is left out shows in no error and no obligation.
+    text: textProblem(program.text, ir),
     divisions: divisionsOf(ir),
     postconditions: contract.ensures.map(({ id }) => id),
     effects: claimEffects,

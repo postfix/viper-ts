@@ -21,7 +21,8 @@ const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const containerEngine = process.env.VIPER_TS_CONTAINER_ENGINE ?? "podman";
 const containerPath = process.env.VIPER_TS_CONTAINER_PATH ?? `/usr/bin/${containerEngine}`;
 
-interface Case { source: string; symbol?: string; requires?: string[]; ensures: string[]; effects?: string[] }
+/** `loop` has the invariant clauses of the one `while` of the source. */
+interface Case { source: string; symbol?: string; requires?: string[]; ensures: string[]; effects?: string[]; loop?: string[] }
 
 /** `w a.value` or `r b.value`, as in the heap fixtures. */
 const effect = (text: string) => {
@@ -39,6 +40,8 @@ function silentZ3(t: TestContext) {
   return z3Path;
 }
 
+const COUNT = "export function count(n: bigint): bigint { let i = 0n; while (i < n) { i = i + 1n; } return i; }";
+
 // A project with one file for each case, and a run of verify over all of them.
 async function run(t: TestContext, cases: Record<string, Case>, more: { z3Path?: string; timeoutMs?: number; witnesses?: object[] } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-replay-test-")));
@@ -51,8 +54,22 @@ async function run(t: TestContext, cases: Record<string, Case>, more: { z3Path?:
   write("app/tsconfig.json", "{}");
   write("app/src/types.ts", "export type T = bigint;\n");
   for (const [name, { source }] of Object.entries(cases)) write(`app/src/${name}.ts`, `${source}\n`);
-  const targets = Object.entries(cases).map(([name, { symbol = "f", requires = [], ensures, effects = [] }]) =>
-    ({ file: `src/${name}.ts`, symbol, requires, ensures, effects: effects.map(effect), invariants: [] }));
+  // Where the one loop stands, as a contract names it.
+  const invariants = (source: string, clauses: string[] | undefined) => {
+    if (!clauses) return [];
+    const startByte = source.indexOf("while");
+    return [{ loop: { startByte, endByte: source.indexOf("}", startByte) + 1 }, clauses }];
+  };
+  const targets = Object.entries(cases).map(([name, { source, symbol = "f", requires = [], ensures, effects = [], loop }]) =>
+    ({ file: `src/${name}.ts`, symbol, requires, ensures, effects: effects.map(effect), invariants: invariants(source, loop) }));
+  // A case that imports `count` brings in this file and its target, after those of the cases.
+  if (Object.values(cases).some(({ source }) => source.includes('"./count.js"'))) {
+    write("app/src/count.ts", `${COUNT}\n`);
+    targets.push({
+      file: "src/count.ts", symbol: "count", requires: ["n >= 0n"], ensures: ["result === n"], effects: [],
+      invariants: invariants(COUNT, ["i <= n"]),
+    });
+  }
   symlinkSync(join(REPOSITORY, "node_modules"), join(dir, "node_modules"));
   const tools = { ...hostTools(), ...(more.z3Path && { z3Path: more.z3Path }) };
   // The lock file of the project, with the runner that the tests were given: it is not published yet.
@@ -131,6 +148,25 @@ test("replay confirms a false contract on the compiled function, or says why it 
   assert.equal(replayed("both")![0]!.violates, "ensures[0]");
   assert.equal(replayed("variable"), undefined);
   assert.equal(replayed("vacuous"), undefined);
+});
+
+test("replay runs violations after a loop and through a callee in another file, not behind a false invariant", LIMIT, async (t) => {
+  const caller = 'import { count } from "./count.js";\nexport function f(n: bigint): bigint { return count(n); }';
+  const loop = "export function f(n: bigint): bigint { let i = 0n; while (i < n) { i = i + 1n; } return i; }";
+  const requires = ["n >= 0n"];
+  const { results } = await run(t, {
+    after: { source: loop, requires, ensures: ["result === n + 1n"], loop: ["i <= n"] },
+    early: { source: loop, requires, ensures: ["result === n"], loop: ["i > 0n"] },
+    across: { source: caller, requires, ensures: ["result === n + 1n"] },
+    proved: { source: caller, requires, ensures: ["result === n"] },
+  });
+  const violation = ["VIOLATION", "POSTCONDITION_VIOLATED", "violation_found", ["0"], "ensures[0]"];
+  assert.deepEqual(ended(results.get("after")!), violation);
+  assert.deepEqual(ended(results.get("across")!), violation);
+  const early = results.get("early")!;
+  assert.deepEqual([early.status, early.reasonCode], ["NOT_PROVED", "INVARIANT_FALSE"]);
+  assert.notEqual(early.replay?.status, "violation_found");
+  assert.equal(results.get("proved")!.status, "PROVED");
 });
 
 test("a false contract whose proof runs out of time is still replayed", LIMIT, async (t) => {

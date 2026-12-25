@@ -193,7 +193,7 @@ assert (x == r1 || x == r2 || (x != p1 && x != p2 && x != p3))
 
 `r1`, `r2` are the roots of `f` for a read, and its writers for a write. `p1` to `p3` are all record parameters, also those without this field. Without a root the text is `assert ((x != p1 && x != p2 && x != p3))`. Without a record parameter the last part is `true`. The check is written for every access, also where it is plainly true, so every access has an obligation.
 
-The last part means "created in this function". That is right only while **every value of type `Ref` is a parameter, a copy of one, or the result of `new` in this method**. In M3 no other source exists: no field holds a reference, there are no calls, and a record cannot be returned. `emit.ts` has a function `newRef` as the only place that writes `new`, and `emit.test.ts` checks for every example that a `Ref` variable is assigned only from another `Ref` variable, a conditional of two, or `new`. **M4 must replace the last part** before a call can return or receive a record.
+The last part means "created in this function". That is right only while **every value of type `Ref` is a parameter, a copy of one, or the result of `new` in this method**. In M3 no other source exists: no field holds a reference, there are no calls, and a record cannot be returned. `emit.ts` has a function `newRef` as the only place that writes `new`, and `emit.test.ts` checks for every example that a `Ref` variable is assigned only from another `Ref` variable, a conditional of two, or `new`. The M4 design shows why the last part stays right: a call returns no record, and a callee cannot keep one.
 
 **Why each part is needed.** Each of these was tried, and leaving it out let Silicon prove a false program:
 
@@ -584,7 +584,7 @@ Parameters, fields, effects and accesses multiply each other in the checks, the 
 | Text of the Viper programs of one run | 256 MiB, half of all files of a bundle. They stay in memory until the bundle is written. | Before a program is kept |
 | Bytes of one target in `receipt.json`, as estimated before its proof | 16 MiB | Before the first proof of the target |
 | Values of all targets in `receipt.json`, as estimated | 6,000,000 together. A receipt has about 20 bytes to a value or more, so the bytes are reached first | Before the first proof of a target |
-| Bytes of all targets in `receipt.json`, without the long values of their results | 80 MiB together, of which the last 8 MiB are for targets of at most 1 MiB; the file may have 160 MiB | Before the first proof of a target |
+| Bytes of all targets in `receipt.json`, without the long values of their results | 80 MiB together, of which the last 8 MiB are for targets of at most 1 MiB; the file may have 185 MiB | Before the first proof of a target |
 | Clauses (`requires` and `ensures`) | 1,000 for a target, 10,000 for a run, the targets with the fewest taken first | Before any clause is parsed |
 
 The arithmetic:
@@ -592,7 +592,7 @@ The arithmetic:
 *   The receipt and the assumptions have one entry for each field of each record parameter, with both names. At most 4,096 entries and 262,144 units of names make several MiB for one target: one that reads a record of 4,096 fields has 4.9 MiB. The bound on effects and modeled fields alone would allow 256 × 4,096 entries of up to 1,000 units each.
 *   100 such targets would not fit `receipt.json`, and a run without a receipt loses every result. So before the first proof of a target, `verify` estimates what the target adds: the bytes of its claim and of its obligations, each at its longest, and an upper bound of the rest, which is the members that run, two witnesses, and the heap, accesses and returned value of a replay, all of the shape that `inputDomain` and the return type give. A target over 16 MiB ends, and so does one that does not fit what the targets before it have left of 80 MiB. A target that ends keeps nothing of its program or obligations.
 *   What decides about a target depends only on the input: project, contracts and options. The targets before it count with their estimates and not with what their proofs and replays gave, which can differ in `reproduce`. The 80 MiB leave out the long `bigint` values of the results, at most 512 KiB for a target: counted for each target, about 85 small targets would fill a limit that 100 of them pass. For each target that is still to come, 64 KiB are kept, because it can end with its diagnostics alone.
-*   16 MiB: a target of the largest sizes that are proved has less than 1 MiB. A function of 262,144 units can have 40,000 obligations, which are about 30 MiB, far above the sizes that are proved. 80 MiB for the targets and 50 MiB for the long values of 100 targets leave 30 MiB of the 160 for what the run has beside its targets.
+*   16 MiB: a target of the largest sizes that are proved has less than 1 MiB. A function of 262,144 units can have 40,000 obligations, which are about 30 MiB, far above the sizes that are proved. 80 MiB for the targets and 75 MiB for the long values of 100 targets leave 30 MiB of the 185 for what the run has beside its targets.
 *   The last 8 MiB of the 48 are for targets of at most 1 MiB, and the same holds for the 256 MiB of programs. So large targets that stand before a small one cannot take its place: a small target is lost only when the targets before it have more than 40 MiB and the small ones among them filled the rest.
 *   Each clause is parsed as a file of its own. 50,000 clauses took 26 seconds and 0.9 GB, and 250,000 ended without a receipt at 2.9 GB. A contract of one function has a few clauses.
 *   `replay.json` is written without spaces. `contracts.json` and `witnesses.json` have 1 MiB at most, and `links.json` depends on the project only.
@@ -610,10 +610,10 @@ Every part of the bundle and of the output of `verify`, with who decides how lon
 | `targets[].diagnostics` | Names in the project, the contract, the tools | 101 entries, 40 KiB, 500 units each | 4 MiB | `verify.test.ts`: a very long name; the diagnostics of one target have a limit |
 | `targets[].claim`, `obligations` | Source and contract | 16 MiB with the rest of the target | 80 MiB for all targets | `verify.test.ts`: too long a receipt; a target over its share |
 | `targets[].backend` | Members of the program; the runner, which is a trusted tool | In the 16 MiB | In the 80 MiB | `verify.test.ts`: a result does not fit |
-| `nonVacuity.witness`, `replay.witness`, `replay.concreteOutcome` | Contract, witness file, proofs, function | 512 KiB | 50 MiB beside the 80 | `verify.test.ts`: a returned value counts; `bundle.test.ts`: a receipt over 64 MiB |
+| `nonVacuity.witness`, `replay.witness`, `replay.concreteOutcome`, `trace.input`, `trace.first.state` | Contract, witness file, proofs, function | 768 KiB | 75 MiB beside the 80 | `verify.test.ts`: a returned value counts; `bundle.test.ts`: a receipt over 64 MiB |
 | `targets[].nonVacuity` and `replay`, the other fields, and `absent` | Fixed texts | In the 16 MiB | In the 80 MiB | `receipt.test.ts` |
 | `diagnostics` of the run | The compiler, paths of the project | | 303 entries, 1 MiB | `verify.test.ts`: the diagnostics of one target have a limit |
-| `inputs.dependencyDigests`, `artifacts` | The number and names of the source files | 8 files | 100,000 files, paths of 4,096 bytes; `receipt.json` 160 MiB | `bundle.test.ts`: paths |
+| `inputs.dependencyDigests`, `artifacts` | The number and names of the source files | 8 files | 100,000 files, paths of 4,096 bytes; `receipt.json` 185 MiB | `bundle.test.ts`: paths |
 | `inputs`, `options`, `toolchain`, `confinement`, the run's `absent` | Host and lock file | | Some KiB | `receipt.test.ts` |
 | Output on standard output | Contract file, and the diagnostics of the run | | 100 targets and the run's diagnostics | `verify.test.ts`: a very long name |
 | `contracts.json`, `witnesses.json` | The user | | 1 MiB each | `verify.test.ts`: a contract file that breaks its size |
@@ -630,7 +630,7 @@ When the files together would be over 512 MiB, or a limit on the values or key n
 
 A run has no receipt only in these cases:
 
-*   The list of the source files or of the links does not fit: more than the limits of the paths of a bundle, `links.json` over 64 MiB, or `receipt.json` over 160 MiB, which needs more than 30 MiB beside the targets. `EVIDENCE_WRITE_FAILED`.
+*   The list of the source files or of the links does not fit: more than the limits of the paths of a bundle, `links.json` over 64 MiB, or `receipt.json` over 185 MiB, which needs more than 30 MiB beside the targets. `EVIDENCE_WRITE_FAILED`.
 *   The files are over 512 MiB also after all that can be left out: programs of 256 MiB, 64 MiB of source, a full receipt and the runs of many violations with values of 128 KiB together. `EVIDENCE_WRITE_FAILED`.
 *   The bundle cannot be written: `--out` exists, the disk is full, or the run is interrupted.
 *   `verify` is ended for want of memory, for example by a source file of many megabytes (`doc/support.md`).
@@ -742,7 +742,7 @@ All belong to unit 2, except `runner.test.ts` (unit 1). Unit 5 creates the corpu
     | The parameter `v0_a` in place of `new(...)` | `false-heap-allocate-same` |
     | The first `ensures acc(...)` left out, then the second | `(a: Cell, b: Cell)` `a.value = 1n; return 0n;` with `w a.value`, `w b.value` and `result === 0n`, behind a second method that has the same `requires`, calls the first one and then writes `0` to `a.value` and `b.value`. The correct program is proved. The changed one is rejected in the second method only, with `assignment.failed` and `insufficient.permission`. Both roots write: a frame of `b.value` would read the field whose permission is gone, and Silicon would already find the first method ill-formed (`not.wellformed`, then `call.failed` in the second). |
 
-    The second method exists only in this test. A program of `emit.ts` never contains a call.
+    The second method exists only in this test. A program of `emit.ts` contains only calls of proved functions, see the M4 design.
 
 *   **`tests/backend/aliases.test.ts`** (create) is the alias benchmark. For 2 to 7 roots, with one writer, it proves the true contract and rejects the false one. For 2 to 4 roots it does the same when every root writes once. For 2 to 4 roots it shows, for each alias case, that a false claim is rejected with a counterexample of exactly this case. The time limit is 600 s for each run. The test prints each time. Unit 6 writes them into "Measurements".
 *   **`tests/backend/proof.test.ts`, `fixtures/shapes.ts`, `fixtures/together.ts`**: the new expression forms inside each other form, by position, and these clauses with their real meaning: `a.open`, `old(a.open)`, `a === b`, `a !== b`, `!a.open`, `a.value < 0n`, `old(a.value) < 0n`, `old(a.value) + 1n === a.value`, `(p ? a : b) === a`, `a === b ? a.open : old(b.open)`, and a frame and a returned permission with and without a condition.

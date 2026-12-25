@@ -393,9 +393,9 @@ export async function lowerFunction(
 
   // The record variables that the body can assign or has made, with the modeled fields that their types declare.
   function recordScope(check: LoopCheck): Variable[] {
-    return check.scope.flatMap(({ name, type, parameter, assigned }) => {
+    return check.scope.flatMap(({ name, type, parameter, assigned, hidden }) => {
       if (typeof type === 'string' || (parameter && !assigned)) return [];
-      const variable = named(name);
+      const variable = hidden ? variables.get(symbolOf(hidden)) : named(name);
       if (variable?.type !== 'record') throw new TypeError(`${name} is not a record variable at the loop`);
       variable.fields = fields.filter((field) => type.members.get(field.name)?.kind === 'value').map((field) => field.name);
       return [variable];
@@ -407,7 +407,7 @@ export async function lowerFunction(
     const { startByte, endByte } = check.span;
     const entry = contract.invariants?.find(({ loop }) => loop.startByte === startByte && loop.endByte === endByte);
     if (!entry) throw new TypeError(`no invariant for the loop at byte ${startByte}`);
-    const inScope = new Set(check.scope.map(({ name }) => name));
+    const inScope = new Set(check.scope.flatMap(({ name, hidden }) => hidden ? [] : [name]));
     return entry.clauses.map((clause) => {
       const current: Names = {
         span: () => clause.span,

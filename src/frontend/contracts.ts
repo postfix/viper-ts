@@ -233,7 +233,7 @@ export function checkClauses(
       rejections.push({ clause: null, message: `${id}: no loop of the function has these bytes` });
       continue;
     }
-    const scope = new Map(found.scope.map((name) => [name.name, name]));
+    const scope = new Map(found.scope.filter((name) => !name.hidden).map((name) => [name.name, name]));
     const names: Names = {
       // In `old`, only a parameter, with its value and fields at entry. Otherwise the present value.
       type: (name, insideOld) => {

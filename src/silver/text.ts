@@ -1,4 +1,4 @@
-// The check of the text of a program with loops and calls (M4 design "Obligations"). `fn` is the typed form
+// The check of the text of a program (M4 design "Obligations"). `fn` is the typed form
 // before the temporaries. It finds what gives no error and no missing obligation: an exit of a loop that is left
 // out, not negated or in a branch, behind which everything would be proved, and an assignment that is left out.
 // It takes nothing from emit.ts but the names of the variables, and does not see a line at the wrong place or

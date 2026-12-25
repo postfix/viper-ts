@@ -1,6 +1,6 @@
 // Whole runs of targets that call targets (M4 design "Order of a run" and "Status of a caller"), with a
 // stand-in for the runner only.
-import { lengths } from "./helpers/callers.ts";
+import { fault, lengths } from "./helpers/callers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -204,6 +204,18 @@ test("which target is over a limit of the run does not depend on the proof of a 
   await run();
   // The caller was lowered and sized, so its program counts also when its callee then ends it.
   for (const runner of [standIn, () => standIn(times("g"))]) await fitsExactly(run, 2, total("g", "f", "other"), runner);
+});
+
+// An assignment that is left out gives no error and no missing obligation, also in a function without a loop or
+// a call (D28).
+test("a program that lost an assignment is not PROVED, also without a loop or a call", LIMIT, async (t) => {
+  t.after(() => delete fault.change);
+  const run = setup({ f: "let y = 0n; y = x; return y;" });
+  assert.deepEqual(reasons((await run()).targets), ["PROVED"]);
+  fault.change = (text) => text.split("\n").filter((line) => !line.includes("v1_y := v0_x")).join("\n");
+  const [f] = (await run()).targets;
+  assert.deepEqual([f!.status, f!.reasonCode], ["TOOL_ERROR", "RESULT_INCONSISTENT"]);
+  assert.match(f!.diagnostics[0]!.message, /v1_y is assigned 1 times and not 2/);
 });
 
 const WITHOUT_M4: ReadonlySet<CapabilityId> = new Set([...ALL_CAPABILITIES].filter((id) => id !== "control.loop" && id !== "call.closed"));

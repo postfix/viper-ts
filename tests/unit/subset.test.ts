@@ -1047,11 +1047,13 @@ test('each loop has its span, its condition and update without brackets, and wha
     [SyntaxKind.WhileStatement, `while (((c.value < n))) ${inner}`, 'c.value < n', null],
     [SyntaxKind.ForStatement, 'for (let i = 0n; i < n; ((i = i + 1n))) { }', 'i < n', 'i = i + 1n'],
   ]);
-  const scope = (i: number) => found.loops[i]!.scope.map(({ name, type, parameter, assigned }) =>
-    [name, typeof type === 'string' ? type : [...type.members.keys()], parameter, assigned]);
-  // `a` is hidden by the inner `a`, and `later` is not declared yet. `open` is not modeled.
+  const scope = (i: number) => found.loops[i]!.scope.map(({ name, type, parameter, assigned, hidden }) =>
+    [name, typeof type === 'string' ? type : [...type.members.keys()], parameter, assigned, ...hidden ? ['hidden'] : []]);
+  // The record `a` is hidden by the inner `a`, and keeps its permission all the same. `later` is not declared yet.
+  // `open` is not modeled.
   assert.deepEqual(scope(0), [
-    ['n', 'bigint', true, true], ['b', ['value'], true, false], ['c', ['value'], false, true], ['later0', 'bigint', false, false],
+    ['n', 'bigint', true, true], ['a', ['value'], true, false, 'hidden'], ['b', ['value'], true, false],
+    ['c', ['value'], false, true], ['later0', 'bigint', false, false],
     ['a', 'bigint', false, false],
   ]);
   assert.deepEqual(scope(1), [

@@ -414,3 +414,44 @@ test("projects of other shapes repeat", { ...LIMIT, concurrency: 2 }, async (t) 
     await roundTrip(s, "UNSUPPORTED", mismatch("bundle"));
   });
 });
+
+// M4 design "Replay tests": violations after a loop and through a callee in another file, a false invariant, a
+// false precondition of a call and a proved caller, all in one run, which must then repeat.
+test("loops and calls repeat", LIMIT, async (t) => {
+  const count = "export function count(n: bigint): bigint {\n  let i = 0n;\n  while (i < n) { i = i + 1n; }\n  return i;\n}\n";
+  const main = `import { count } from "./count.js";
+export function after(n: bigint): bigint { let i = 0n; while (i < n) { i = i + 1n; } return i; }
+export function early(n: bigint): bigint { let j = 0n; while (j < n) { j = j + 1n; } return j; }
+export function across(n: bigint): bigint { return count(n); }
+export function caller(n: bigint): bigint { return count(n); }
+export function unmet(n: bigint): bigint { return count(n); }
+`;
+  // The one loop of a function, as the contract names it.
+  const loop = (source: string, symbol: string, clauses: string[]) => {
+    const startByte = source.indexOf("while", source.indexOf(`function ${symbol}(`));
+    return [{ loop: { startByte, endByte: source.indexOf("}", startByte) + 1 }, clauses }];
+  };
+  const natural = ["n >= 0n"];
+  const s = setup(t, {
+    files: { "src/count.ts": count, "src/main.ts": main },
+    targets: [
+      { ...contract("src/count.ts", "count", ["result === n"], natural), invariants: loop(count, "count", ["i <= n"]) },
+      { ...contract("src/main.ts", "after", ["result === n + 1n"], natural), invariants: loop(main, "after", ["i <= n"]) },
+      { ...contract("src/main.ts", "early", ["result === n"], natural), invariants: loop(main, "early", ["j > 0n"]) },
+      contract("src/main.ts", "across", ["result === n + 1n"], natural),
+      contract("src/main.ts", "caller", ["result === n"], natural),
+      // True for every n, but the loop of the callee asks for n >= 0: no VIOLATION, the run does the right thing.
+      contract("src/main.ts", "unmet", ["n >= 0n ? result === n : result === 0n"]),
+    ],
+  });
+  await roundTrip(s, "VIOLATION");
+  const { receipt } = await readBundle(s.at("out"));
+  assert.deepEqual(receipt.targets.map(({ status, reasonCode }) => [status, reasonCode]), [
+    ["PROVED", null],
+    ["VIOLATION", "POSTCONDITION_VIOLATED"],
+    ["NOT_PROVED", "INVARIANT_FALSE"],
+    ["VIOLATION", "POSTCONDITION_VIOLATED"],
+    ["PROVED", null],
+    ["NOT_PROVED", "CALL_PRECONDITION_FALSE"],
+  ]);
+});
