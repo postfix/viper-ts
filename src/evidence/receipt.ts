@@ -458,8 +458,15 @@ export function validateReceipt(value: unknown): string | null {
   const receipt = value as Receipt;
   // Built once: a lookup for each target must not walk the whole list again.
   const hashes = new Map(receipt.artifacts.map((artifact) => [artifact.relativePath, artifact.sha256]));
+  // Once for each target, however many callers it has: a contract can be long.
+  const digests = new Map<Claim, string>();
+  const digestOf = (claim: Claim) => {
+    let digest = digests.get(claim);
+    if (digest === undefined) digests.set(claim, digest = contractDigestOf(claim));
+    return digest;
+  };
   return checkRun(receipt) ?? checkSpans(receipt.diagnostics) ?? checkArtifacts(receipt, hashes) ?? first(receipt.targets, (target, i) => {
-    const found = checkTarget(target, i, receipt) ?? checkEvidence(target, i, receipt, hashes);
+    const found = checkTarget(target, i, receipt, digestOf) ?? checkEvidence(target, i, receipt, hashes);
     return found === null ? null : `targets/${i}: ${found}`;
   }) ?? checkCycles(receipt.targets) ?? (isDeepStrictEqual(explained(receipt), receipt) ? null : "absent or a witnessDigest does not fit the fields that are there");
 }
@@ -634,7 +641,8 @@ function domainProblem({ profile, inputDomain }: Claim): string | null {
     for (const { name, type } of parameter.fields) {
       if (names.has(name)) return `a record of inputDomain has the field ${name} twice`;
       names.add(name);
-      if (name === "__proto__" || [...name].length > 1000) {
+      // A name of more than 2,000 units has more than 1,000 characters, and is not spread into a list.
+      if (name === "__proto__" || name.length > 2000 || (name.length > 1000 && [...name].length > 1000)) {
         return "a field name of inputDomain is __proto__ or longer than 1,000 characters";
       }
       if ((types.get(name) ?? type) !== type) return `the field ${name} has two types in inputDomain`;
@@ -736,7 +744,9 @@ function invariantsProblem({ claim, target }: TargetResult): string | null {
 
 // The callees of a claim: each is another target of this receipt that is PROVED, with the contract that the
 // caller was proved with. With scope run the status of a target is that of the run.
-function calleesProblem({ claim }: TargetResult, index: number, { targets, scope }: Receipt): string | null {
+function calleesProblem(
+  { claim }: TargetResult, index: number, { targets, scope }: Receipt, digestOf: (claim: Claim) => string,
+): string | null {
   if (hasCall(claim!) !== (claim!.callees !== undefined)) return "claim.callees is there exactly with the feature call";
   const seen = new Set<number>();
   for (const { file, symbol, target, contractSha256 } of claim!.callees ?? []) {
@@ -746,7 +756,7 @@ function calleesProblem({ claim }: TargetResult, index: number, { targets, scope
     }
     if (seen.has(target)) return `claim.callees names ${symbol} twice`;
     seen.add(target);
-    if (callee.claim === undefined || contractDigestOf(callee.claim) !== contractSha256) {
+    if (callee.claim === undefined || digestOf(callee.claim) !== contractSha256) {
       return `the callee ${symbol}: contractSha256 is not that of its claim`;
     }
     if (scope === "targets" && callee.status !== "PROVED") return `the callee ${symbol} is not PROVED`;
@@ -833,6 +843,12 @@ function traceProblem(result: TargetResult, targets: TargetResult[], scope: Rece
   const clauses = invariant ? claim!.invariants?.flatMap((entry) => entry.clauses)
     : targets[claim!.callees?.[callee!]?.target ?? -1]?.claim?.preconditions;
   if (!clauses?.some(({ id }) => id === clauseId)) return "the trace names an unknown clause";
+  // A false invariant stands at its loop, which bundle.ts finds in the source, and a false requires at a call
+  // that has an obligation of that clause.
+  const loop = invariant ? claim!.invariants!.find((entry) => entry.clauses.some(({ id }) => id === clauseId))!.loop : undefined;
+  const placed = loop ? span.startByte === loop.startByte && span.endByte === loop.endByte : obligations.some((o) =>
+    o.kind === "call_requires" && o.callee?.index === callee && o.callee?.id === clauseId && isDeepStrictEqual(o.sourceSpan, span));
+  if (!placed) return "the span of trace.first is not that of the loop or the call of its clause";
   if (state && Buffer.byteLength(JSON.stringify(state)) > MAX_TRACE_STATE) return "the state of the trace is longer than 128 KiB";
   if (!wanted) return null;
   const open = obligations.some((o) => (o.state === "REJECTED" || o.state === "UNKNOWN") && (invariant
@@ -854,7 +870,7 @@ function filesProblem(files: WorkFile[] | undefined, profile: string): string | 
     ? null : "the files of executionIdentity are not sorted by name, each once";
 }
 
-function checkTarget(result: TargetResult, index: number, receipt: Receipt): string | null {
+function checkTarget(result: TargetResult, index: number, receipt: Receipt, digestOf: (claim: Claim) => string): string | null {
   const { scope, options, inputs, targets } = receipt;
   const { target, status, diagnostics, claim, obligations, backend, nonVacuity, replay } = result;
   const parts = checkParts(result, scope) ?? checkSpans(diagnostics);
@@ -866,7 +882,7 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt): str
   const numbered = (clauses: Clause[], list: string) => clauses.every((clause, i) => clause.id === `${list}[${i}]`);
   if (!numbered(claim.preconditions, "requires") || !numbered(claim.postconditions, "ensures")) return "clause IDs are not in order";
   if (claim.profile !== "m4" && (hasLoopOrCall(claim) || result.trace !== undefined)) return "a target with a loop or a call has profile m4";
-  const wrongClosure = invariantsProblem(result) ?? calleesProblem(result, index, receipt);
+  const wrongClosure = invariantsProblem(result) ?? calleesProblem(result, index, receipt, digestOf);
   if (wrongClosure !== null) return wrongClosure;
   const closure = closureOf(index, (at) => targets[at] && { file: targets[at].target.relativePath, symbol: targets[at].target.symbol, claim: targets[at].claim });
   const assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects, closure);

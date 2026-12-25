@@ -190,13 +190,14 @@ export async function analyse(
     const { order, cycles } = runOrder(resolved.map(({ calls }) => calls.flatMap(({ index }) => (index < 0 ? [] : [index]))));
     const cycleOf = new Map(cycles.flatMap((members, n) => members.map((member) => [member, n] as const)));
     const judged: Judged[] = contracts.map(() => ({}));
+    const lines = new Map<string, (at: number) => number>();
     for (const [position, index] of order.entries()) {
       const contract = contracts[index]!;
       const userInputs = witnesses[index]!;
       const { found, refused, calls } = resolved[index]!;
       const entries = new Map(calls.map((call): [CallExpression, CalleeEntry] =>
         [call.node, calleeEntry(call, index, contracts, cycleOf, judged)]));
-      const { result, counted } = await verifyTarget({ options, project, tools, work, files, index, contract, contracts, entry: targets[index]!, userInputs, container, parse, compiler, contractDigest: gathered.contractDigest, held, later: order.length - position - 1, unparsed: unparsed.get(index), found, refused, calls, entries, judged, targets });
+      const { result, counted } = await verifyTarget({ options, project, tools, work, files, index, contract, contracts, entry: targets[index]!, userInputs, container, parse, compiler, contractDigest: gathered.contractDigest, held, later: order.length - position - 1, unparsed: unparsed.get(index), found, refused, calls, entries, judged, targets, lines });
       targets[index] = { ...result, diagnostics: receiptDiagnostics(result.diagnostics, homeOf(options)) };
       // A target with a claim was counted before its proof, and so was a caller that then ended without one.
       if (result.claim === undefined && !counted) {
@@ -251,7 +252,7 @@ interface Call {
 interface Resolved { found?: ProjectTarget; refused?: ProjectError; calls: Call[] }
 
 // What the callers of a target need of it. `ir` is there when it was lowered, which depends on the input alone.
-interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim }
+interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string }
 
 // The capabilities whose gate is judged before everything that a loop or a call can bring.
 const LOOPS_AND_CALLS: readonly CapabilityId[] = ["control.loop", "call.closed"];
@@ -354,13 +355,40 @@ function loweredLoops(body: readonly Statement[]): LoweredLoop[] {
   });
 }
 
-// claim.invariants: the entries of the contract, each with the line of its loop.
-function claimInvariants(contract: TargetContract, loops: readonly LoopCheck[], { node, sourceSha256 }: ProjectTarget) {
-  const { text } = node.getSourceFile();
+const LINES_MARK = 4096;
+
+// The line of a position of the text. The text is read once, and only the count of the ends before every
+// LINES_MARK units is kept, so that a file of any number of lines takes little memory and each loop little time.
+export function lineCounter(text: string): (at: number) => number {
+  // CR LF is one end.
+  const ends = (at: number) => {
+    const unit = text.charCodeAt(at);
+    return unit === 13 || (unit === 10 && text.charCodeAt(at - 1) !== 13) || unit === 0x2028 || unit === 0x2029;
+  };
+  const marks = new Uint32Array(Math.floor(text.length / LINES_MARK) + 1);
+  for (let at = 0, count = 0; at <= text.length; at++) {
+    if (at % LINES_MARK === 0) marks[at / LINES_MARK] = count;
+    if (ends(at)) count++;
+  }
+  return (at) => {
+    let line = marks[Math.floor(at / LINES_MARK)]! + 1;
+    for (let before = at - (at % LINES_MARK); before < at; before++) if (ends(before)) line++;
+    return line;
+  };
+}
+
+// claim.invariants: the entries of the contract, each with the line of its loop. `lines` has the counter of
+// each file of the run, by its hash.
+function claimInvariants(
+  contract: TargetContract, loops: readonly LoopCheck[], { node, sourceSha256 }: ProjectTarget,
+  lines: Map<string, (at: number) => number>,
+) {
+  let lineOf = lines.get(sourceSha256);
+  if (!lineOf) lines.set(sourceSha256, lineOf = lineCounter(node.getSourceFile().text));
   return contract.invariants.map(({ id, loop, clauses }) => {
     const found = loops.find(({ span }) => span.startByte === loop.startByte && span.endByte === loop.endByte);
     if (!found) throw new TypeError(`${id} is no loop of the function`);
-    const startLine = text.slice(0, found.span.startUtf16).split(/\r\n|[\r\n\u2028\u2029]/).length;
+    const startLine = lineOf(found.span.startUtf16);
     return { id, loop: { ...loop, startLine }, sourceSha256, clauses: clauses.map(({ id, text }) => ({ id, text })) };
   });
 }
@@ -421,6 +449,7 @@ interface TargetRun {
   // All targets of the contract, what the callers of each need, and their results, in the order of the contract.
   contracts: readonly TargetContract[];
   judged: Judged[];
+  lines: Map<string, (at: number) => number>;
   targets: readonly TargetResult[];
   // The target as the project has it, or why it has none, its calls, and what its check is told about them.
   found: ProjectTarget | undefined;
@@ -628,7 +657,7 @@ interface Lowered {
 
 // The typed form, the two programs and the claim of a checked target, if the limits of the run have room for it.
 async function lowerTarget(run: TargetRun, { found, target, check, parsed, used, needs }: Checked): Promise<Ended | Lowered> {
-  const { options, project, contract, contractDigest, held, later, contracts, judged, calls, index } = run;
+  const { options, project, contract, contractDigest, held, later, contracts, judged, calls, index, lines } = run;
   const { file, symbol } = contract;
   const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
   // The very typed form that each callee's own program is written from.
@@ -644,10 +673,12 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   // The contract has them in this order, and each has passed checkEffects.
   const claimEffects = contract.effects.map(({ root, field, mode }, i) => ({ id: `effects[${i}]`, root, field, mode }));
   const linked = {
-    ...(check.loops.length > 0 && { invariants: claimInvariants(contract, check.loops, found) }),
+    ...(check.loops.length > 0 && { invariants: claimInvariants(contract, check.loops, found, lines) }),
     ...(ir.callees.length > 0 && {
       callees: ir.callees.map((one) => ({
-        file: one.file, symbol: one.symbol, target: one.target, contractSha256: contractDigestOf(judged[one.target]!.claim!),
+        file: one.file, symbol: one.symbol, target: one.target,
+        // Once for each callee, however many callers it has.
+        contractSha256: (judged[one.target]!.digest ??= contractDigestOf(judged[one.target]!.claim!)),
       })),
     }),
   };

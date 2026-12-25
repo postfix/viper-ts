@@ -849,3 +849,47 @@ test("a receipt that holds 100 traces of the longest values beside all else is w
   await writeBundle(out, input);
   assert.equal((await readBundle(out)).receipt.diagnostics[0]!.message.length, 184 * MiB);
 });
+
+// A saved source can have 64 MiB of line ends, and two targets can share it. The reader counts the lines in one
+// pass, without a list of them: with a heap of 512 MiB a list would not fit.
+test("the lines of a large saved source are counted without a list of them", { timeout: 300_000 }, async () => {
+  const out = join(folder(), "run");
+  const input = ofLoop();
+  const file = input.source!.files[0]!;
+  file.bytes = Buffer.concat([file.bytes, Buffer.alloc(60 * MiB, "\n")]);
+  file.sha256 = sha256(file.bytes);
+  const [first] = input.receipt.targets;
+  first!.target.sourceSha256 = file.sha256;
+  first!.claim!.invariants![0]!.sourceSha256 = file.sha256;
+  input.receipt.inputs.snapshotDigest = fileListDigest(input.source!.files);
+  await writeBundle(out, { ...input, receipt: explained(input.receipt) });
+  const script = `import { readBundle } from ${JSON.stringify(new URL("../../src/evidence/bundle.ts", import.meta.url).href)};
+const at = performance.now();
+await readBundle(${JSON.stringify(out)});
+console.log(Math.round(performance.now() - at), Math.round(process.resourceUsage().maxRSS / 1024));`;
+  const printed = execFileSync(process.execPath, ["--max-old-space-size=512", "--input-type=module", "-e", script], { encoding: "utf8" });
+  const [ms, mib] = printed.trim().split(" ").map(Number);
+  process.stderr.write(`readBundle of 60 MiB of line ends: ${ms} ms, ${mib} MiB at most\n`);
+  assert.ok(mib! < 1024, printed);
+});
+
+test("readBundle refuses an invented trace at a place that is not the loop", async () => {
+  const input = ofLoop();
+  const target = input.receipt.targets[0]!;
+  Object.assign(target, {
+    reasonCode: "INVARIANT_FALSE",
+    replay: { status: "unavailable" },
+    trace: {
+      status: "clause_false", input: [{ type: "bigint", value: "99" }],
+      first: {
+        kind: "invariant", clauseId: "invariants[0].clauses[0]", iteration: 777_777,
+        span: { file: "src/f.ts", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 }, state: [],
+      },
+    },
+  });
+  input.receipt.reasonCode = "INVARIANT_FALSE";
+  input.receipt.inputs.snapshotDigest = fileListDigest(input.source!.files);
+  const { absent: _, ...bare } = target;
+  input.receipt.targets[0] = bare;
+  await assert.rejects(writeBundle(join(folder(), "run"), { ...input, receipt: explained(input.receipt) }), /span/);
+});
