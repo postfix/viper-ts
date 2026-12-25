@@ -43,7 +43,7 @@
             }
           },
           "group": { "enum": ["true", "false", "rejected", "open"] },
-          "categories": { "type": "array", "items": { "enum": ["floating-point", "heap"] }, "uniqueItems": true },
+          "categories": { "type": "array", "items": { "enum": ["floating-point", "heap", "control", "call", "real-world"] }, "uniqueItems": true },
           "rules": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
           "expected": {
             "type": "object",
@@ -59,6 +59,7 @@
                   "additionalProperties": false,
                   "required": ["symbol", "status", "reasonCode"],
                   "properties": {
+                    "file": { "description": "Left out for a target in src.ts", "type": "string", "minLength": 1 },
                     "symbol": { "type": "string", "minLength": 1 },
                     "status": { "$ref": "#/definitions/status" },
                     "reasonCode": { "type": ["string", "null"] }

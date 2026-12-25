@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "g",
+      "requires": [],
+      "ensures": [
+        "a.value === old(a.value)",
+        "result === a.value"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "field": "value",
+          "mode": "write"
+        }
+      ],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "result === a.value"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "field": "value",
+          "mode": "read"
+        }
+      ],
+      "invariants": []
+    }
+  ]
+}

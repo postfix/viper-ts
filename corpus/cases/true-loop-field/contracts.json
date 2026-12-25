@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "add",
+      "requires": [
+        "n >= 0n"
+      ],
+      "ensures": [
+        "a.value === old(a.value) + n",
+        "result === a.value"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "field": "value",
+          "mode": "write"
+        }
+      ],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 100,
+            "endByte": 163
+          },
+          "clauses": [
+            "i <= n",
+            "a.value === old(a.value) + i"
+          ]
+        }
+      ]
+    }
+  ]
+}

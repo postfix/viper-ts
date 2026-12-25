@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "g",
+      "requires": [
+        "x === x"
+      ],
+      "ensures": [
+        "result === x"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "x === x"
+      ],
+      "ensures": [
+        "result === x"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

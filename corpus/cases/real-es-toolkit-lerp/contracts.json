@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src/math/lerp.ts",
+      "symbol": "lerp",
+      "requires": [
+        "start >= -1000000 && start <= 1000000",
+        "stop >= -1000000 && stop <= 1000000",
+        "fraction >= -1000000 && fraction <= 1000000"
+      ],
+      "ensures": [
+        "!(fraction === 1) || result === stop",
+        "!(fraction === 0) || result === start",
+        "!(start === stop) || result === start",
+        "!(start === 0) || result === stop * fraction"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

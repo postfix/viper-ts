@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "bump",
+      "requires": [],
+      "ensures": [
+        "a.value === old(a.value) + 1n",
+        "result === a.value"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "field": "value",
+          "mode": "write"
+        }
+      ],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "a.value < 3n"
+      ],
+      "ensures": [
+        "result === 3n"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "field": "value",
+          "mode": "write"
+        }
+      ],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 160,
+            "endByte": 184
+          },
+          "clauses": [
+            "a.value < 3n"
+          ]
+        }
+      ]
+    }
+  ]
+}

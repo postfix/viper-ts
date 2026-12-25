@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src/vs/base/common/numbers.ts",
+      "symbol": "clamp",
+      "requires": [],
+      "ensures": [
+        "true"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src/vs/base/common/numbers.ts",
+      "symbol": "rot",
+      "requires": [],
+      "ensures": [
+        "true"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src/vs/base/common/numbers.ts",
+      "symbol": "isPointWithinTriangle",
+      "requires": [],
+      "ensures": [
+        "true"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

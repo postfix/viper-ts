@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "packages/framer-motion/src/animation/sequence/utils/calc-repeat-duration.ts",
+      "symbol": "calculateRepeatDuration",
+      "requires": [
+        "duration >= 0 && duration <= 1000",
+        "repeat >= 0 && repeat <= 1000",
+        "repeatDelay >= 0 && repeatDelay <= 1000"
+      ],
+      "ensures": [
+        "result >= 0",
+        "!(repeat === 0) || result === duration",
+        "!(repeat === 1 && repeatDelay === 0) || result === duration + duration"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}
