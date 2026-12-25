@@ -1497,48 +1497,143 @@ for (const violation of [false, true]) {
   });
 }
 
-// The second target, id, as a caller of the first, abs, in both bundles.
-const CALL = { file: "src/abs.ts", symbol: "abs", target: 0, contractSha256: "0".repeat(64) };
-const caller = (bundle: Bundle) => void (target(bundle, 1).claim!.callees = [CALL]);
+// Where a caller calls. Target 1 calls target 0, and a third target, where there is one, calls what `graph` says.
+const at = (start: number) => ({ file: "src/abs.ts", startByte: start, endByte: start + 1, startUtf16: start, endUtf16: start + 1 });
+type Graph = { index: number; span: ReturnType<typeof at> }[][];
+const calls = (...callees: number[]) => callees.map((index) => ({ index, span: at(index) }));
+const ONE: Graph = [[], calls(0)];
+const CHAIN: Graph = [[], calls(0), calls(1)];
+const TWO: Graph = [[], [], calls(0, 1)];
+
+// Both bundles with the calls of `graph`, then the changes. The third target is a copy of the second.
+async function between(graph: Graph, recorded: (bundle: Bundle) => void = () => {}, repeated: (bundle: Bundle) => void = () => {}) {
+  const [a, b] = [copy(), copy()];
+  for (const [bundle, change] of [[a, recorded], [b, repeated]] as const) {
+    if (graph.length > 2) {
+      bundle.receipt.targets.push(structuredClone(target(bundle, 1)));
+      for (const [path, bytes] of [...bundle.files]) {
+        if (path.startsWith("targets/1/")) bundle.files.set(path.replace("targets/1/", "targets/2/"), bytes);
+      }
+    }
+    for (const [index, made] of graph.entries()) {
+      const claim = target(bundle, index).claim!;
+      delete claim.callees;
+      if (made.length > 0) claim.callees = made.map((one) => ({ file: "src/abs.ts", symbol: "g", target: one.index, contractSha256: "0".repeat(64) }));
+    }
+    change(bundle);
+  }
+  return differences(a, b, graph);
+}
 // As analysis.ts ends a caller whose callee is not PROVED: without a claim, a program or a file.
-const endedByCallee = (reasonCode: "CALLEE_NOT_PROVED" | "CALLEE_INCONCLUSIVE") => (bundle: Bundle) => {
-  const { target: of } = target(bundle, 1);
+const endedByCallee = (reasonCode: "CALLEE_NOT_PROVED" | "CALLEE_INCONCLUSIVE", callee = 0, index = 1) => (bundle: Bundle) => {
+  const { target: of } = target(bundle, index);
   const status = reasonCode === "CALLEE_NOT_PROVED" ? "NOT_PROVED" as const : "INCONCLUSIVE" as const;
-  bundle.receipt.targets[1] = { target: of, status, reasonCode, diagnostics: [{ message: "m", span: null }], obligations: [] };
-  for (const path of [...bundle.files.keys()]) if (path.startsWith("targets/1/")) bundle.files.delete(path);
+  bundle.receipt.targets[index] = { target: of, status, reasonCode, diagnostics: [{ message: "m", span: at(callee) }], obligations: [] };
+  for (const path of [...bundle.files.keys()]) if (path.startsWith(`targets/${index}/`)) bundle.files.delete(path);
 };
 const set = (path: string, value: string) => (bundle: Bundle) => void bundle.files.set(path, Buffer.from(value));
-const calleeRanOut = (bundle: Bundle) => {
-  const of = target(bundle);
+const ranOutAt = (index: number) => (bundle: Bundle) => {
+  const of = target(bundle, index);
   of.status = "INCONCLUSIVE";
   of.reasonCode = "TIMEOUT";
   of.backend!.decision = "timeout";
   of.obligations[0]!.state = "UNKNOWN";
-  bundle.files.set("targets/0/obligations.json", json({ schemaVersion: 2, obligations: of.obligations }));
-  bundle.files.delete("targets/0/runner-result.json");
+  bundle.files.set(`targets/${index}/obligations.json`, json({ schemaVersion: 2, obligations: of.obligations }));
+  bundle.files.delete(`targets/${index}/runner-result.json`);
 };
+// A finished proof that rejected something: a real difference from a proved one.
+const rejectedAt = (index: number) => (bundle: Bundle) => {
+  const of = target(bundle, index);
+  of.obligations[0]!.state = "REJECTED";
+  bundle.files.set(`targets/${index}/obligations.json`, json({ schemaVersion: 2, obligations: of.obligations }));
+  of.backend!.decision = "verification_failure";
+  of.status = "NOT_PROVED";
+  of.reasonCode = "OBLIGATION_REJECTED";
+  of.replay = NONE;
+};
+const calleeRanOut = ranOutAt(0);
 const both = (...changes: ((bundle: Bundle) => void)[]) => (bundle: Bundle) => changes.forEach((change) => change(bundle));
+const targetsOf = (found: Difference[], name: Difference["item"]) => found.filter((one) => one.item === name).map((one) => one.target);
 
 test("a caller that its callee ended in one run only has the difference of the callee", async () => {
   const limit = [item(0, "resource_limit"), item(1, "resource_limit")];
   const late = both(calleeRanOut, endedByCallee("CALLEE_INCONCLUSIVE"));
-  assert.deepEqual(await found(caller, late), limit);
-  assert.deepEqual(await found(late, caller), limit);
-  assert.equal(resultOf(await found(caller, late)).result, "undecided");
+  assert.deepEqual(await between(ONE, undefined, late), limit);
+  assert.deepEqual(await between(ONE, late), limit);
+  assert.equal(resultOf(await between(ONE, undefined, late)).result, "undecided");
   // The callee has no difference, so the reason of the caller alone was changed.
   for (const changed of [endedByCallee("CALLEE_NOT_PROVED"), endedByCallee("CALLEE_INCONCLUSIVE")]) {
-    assert.deepEqual(await found(changed, caller), [item(1, "status")]);
-    assert.deepEqual(await found(caller, changed), [item(1, "status")]);
+    assert.deepEqual(await between(ONE, changed), [item(1, "status")]);
+    assert.deepEqual(await between(ONE, undefined, changed), [item(1, "status")]);
   }
-  // Another reason in both runs.
+  // Another reason in both runs, and callees that do not differ.
   const [one, other] = [endedByCallee("CALLEE_NOT_PROVED"), endedByCallee("CALLEE_INCONCLUSIVE")];
-  assert.equal(resultOf(await found(one, other)).result, "mismatch");
-  assert.deepEqual(await found(one, one), []);
+  assert.equal(resultOf(await between(ONE, one, other)).result, "mismatch");
+  assert.deepEqual(await between(ONE, one, one), []);
   // A caller that was ended has no files.
-  assert.deepEqual(await found(both(one, set("targets/1/program.vpr", "x")), one), [item(1, "bundle"), item(1, "program")]);
+  assert.deepEqual(await between(ONE, both(one, set("targets/1/program.vpr", "x")), one), [item(1, "bundle"), item(1, "program")]);
   // The target is still compared.
-  assert.deepEqual(await found(both(late, (bundle) => void (target(bundle, 1).target.sourceSha256 = "0".repeat(64))), caller),
+  assert.deepEqual(await between(ONE, both(late, (bundle) => void (target(bundle, 1).target.sourceSha256 = "0".repeat(64)))),
     [item(0, "resource_limit"), item(1, "resource_limit"), item(1, "receipt")]);
+});
+
+test("a caller that has another reason because a callee ran out is undecided", async () => {
+  // The callee was rejected in the recorded run and ran out in the repeat.
+  const rejectedThen = both(rejectedAt(0), endedByCallee("CALLEE_NOT_PROVED"));
+  const lateNow = both(calleeRanOut, endedByCallee("CALLEE_INCONCLUSIVE"));
+  for (const found_ of [await between(ONE, rejectedThen, lateNow), await between(ONE, lateNow, rejectedThen)]) {
+    assert.deepEqual(found_, [item(0, "resource_limit"), item(1, "resource_limit")]);
+    assert.equal(resultOf(found_).result, "undecided");
+  }
+});
+
+test("a limit of one callee does not hide a real difference of another", async () => {
+  // Another of the two callees ran out: the same reason, at the other call.
+  const first = both(ranOutAt(0), endedByCallee("CALLEE_INCONCLUSIVE", 0, 2));
+  const second = both(ranOutAt(1), endedByCallee("CALLEE_INCONCLUSIVE", 1, 2));
+  assert.deepEqual(await between(TWO, first, second),
+    [item(0, "resource_limit"), item(1, "resource_limit"), item(2, "resource_limit")]);
+  // The first ran out in the repeat, and the recorded proof of the second is a rejected one there.
+  const mixed = both(ranOutAt(0), rejectedAt(1), endedByCallee("CALLEE_NOT_PROVED", 1, 2));
+  for (const found_ of [await between(TWO, undefined, mixed), await between(TWO, mixed)]) {
+    assert.deepEqual(targetsOf(found_, "resource_limit"), [0]);
+    assert.ok(targetsOf(found_, "status").includes(1) && targetsOf(found_, "status").includes(2), JSON.stringify(found_));
+    assert.equal(resultOf(found_).result, "mismatch");
+  }
+  // Both runs end the caller: the recorded one by a rejected callee, which the repeat proves.
+  const recorded = both(rejectedAt(1), endedByCallee("CALLEE_NOT_PROVED", 1, 2));
+  const found_ = await between(TWO, recorded, first);
+  assert.deepEqual(targetsOf(found_, "status"), [1, 2]);
+  assert.equal(resultOf(found_).result, "mismatch");
+});
+
+test("a limit at the end of a chain of calls leaves every caller undecided", async () => {
+  const late = both(ranOutAt(0), endedByCallee("CALLEE_INCONCLUSIVE", 0, 1), endedByCallee("CALLEE_INCONCLUSIVE", 1, 2));
+  const all = [item(0, "resource_limit"), item(1, "resource_limit"), item(2, "resource_limit")];
+  // PROVED against CALLEE_INCONCLUSIVE, in each direction.
+  assert.deepEqual(await between(CHAIN, undefined, late), all);
+  assert.deepEqual(await between(CHAIN, late), all);
+  const rejectedThen = both(rejectedAt(0), endedByCallee("CALLEE_NOT_PROVED", 0, 1), endedByCallee("CALLEE_NOT_PROVED", 1, 2));
+  assert.deepEqual(await between(CHAIN, rejectedThen, late), all);
+  // A reason that the recorded callees do not give is no matter of the limit.
+  const forged = both(ranOutAt(0), endedByCallee("CALLEE_INCONCLUSIVE", 0, 1), endedByCallee("CALLEE_NOT_PROVED", 1, 2));
+  assert.deepEqual(await between(CHAIN, forged), [...all.slice(0, 2), item(2, "status")]);
+  // Nor another call than the one that the rule picks, nor a result that no callee and no proof gives.
+  const elsewhere = both(ranOutAt(0), endedByCallee("CALLEE_INCONCLUSIVE", 7, 2));
+  const other = both(ranOutAt(1), endedByCallee("CALLEE_INCONCLUSIVE", 1, 2));
+  assert.deepEqual(targetsOf(await between(TWO, elsewhere, other), "receipt"), [2]);
+  const refused = both(endedByCallee("CALLEE_INCONCLUSIVE", 0, 1), (bundle) => {
+    Object.assign(target(bundle, 1), { status: "UNSUPPORTED", reasonCode: "UNSUPPORTED_CALL" });
+  });
+  assert.ok(targetsOf(await between(CHAIN, refused, late), "status").includes(1));
+});
+
+// What a receipt that only claims a limit gives its reader: never a match, and no confirmed proof.
+test("a recorded limit that the repeat does not reach is undecided for the callee and its callers", async () => {
+  const claimed = both(ranOutAt(0), endedByCallee("CALLEE_INCONCLUSIVE", 0, 1), endedByCallee("CALLEE_INCONCLUSIVE", 1, 2));
+  const found_ = await between(CHAIN, claimed);
+  assert.deepEqual(targetsOf(found_, "resource_limit"), [0, 1, 2]);
+  assert.deepEqual(resultOf(found_), { result: "undecided", exitCode: 3 });
 });
 
 const FALSE_CLAUSE: NonNullable<TargetResult["trace"]> = {

@@ -9,8 +9,9 @@ import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { BundleError, MAX_FILE_BYTES, readBundle, type Bundle } from "./evidence/bundle.ts";
 import { checkInput, fromFile, type FileInput } from "./evidence/input.ts";
 import type { replayTarget } from "./evidence/replay.ts";
-import { isLeftOutNote, isSearchNote, type Backend, type Claim, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
-import { statusOf } from "./decision.ts";
+import { isLeftOutNote, isSearchNote, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
+import type { CallsSink } from "./analysis.ts";
+import { calleeRow, statusOf, type CallAt } from "./decision.ts";
 import { loadSchema, parseProjectJson, stableStringify, type ParseOptions } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
 import { removeFolderOrName } from "./terminal.ts";
@@ -19,7 +20,7 @@ import {
   toolchainUsed, type LockFile,
 } from "./toolchain.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
-import { verify, type Recorded } from "./verify.ts";
+import { verify, type Recorded, type VerifyOptions } from "./verify.ts";
 
 export interface Difference {
   // null outside `targets`.
@@ -28,6 +29,9 @@ export interface Difference {
 }
 
 type Item = Difference["item"];
+
+// The calls of each target of the contract, as the repeated run read them.
+export type Calls = readonly (readonly CallAt[] | undefined)[];
 
 // Differences that come from this computer alone.
 const LOCAL: Item[] = ["toolchain", "replay", "resource_limit"];
@@ -157,16 +161,33 @@ function runsFit(runs: ReplayFileRun[], { claim, replay }: TargetResult): boolea
 const CALLEE_REASONS = ["CALLEE_NOT_PROVED", "CALLEE_INCONCLUSIVE", "CALLEE_FAILED"];
 const endedByCallees = ({ reasonCode, claim }: TargetResult) => claim === undefined && CALLEE_REASONS.includes(reasonCode!);
 
-// The difference of a caller that its callees ended in one run only (M4 design "reproduce"): that of a callee.
-// Each target is compared once, so `items` is given. A recorded bundle can name callees that have a cycle.
-async function calleeItem(callees: NonNullable<Claim["callees"]>, items: (index: number) => Promise<Item[]>): Promise<Item> {
-  const found: Item[] = [];
-  for (const { target } of callees) found.push(...(await items(target)));
-  return found.includes("resource_limit") ? "resource_limit" : found.includes("replay") ? "replay" : "status";
+// What a caller reports when its own result differs only because callees are undecided (M4 design "reproduce"):
+// with the recorded results of those callees in place of the repeated ones, the rule of the run gives the recorded
+// result. Undefined when it does not, so a limit of one callee hides no other difference.
+async function calleeCause(
+  calls: readonly CallAt[], a: TargetResult, recorded: Bundle, repeated: Bundle, items: (index: number) => Promise<Item[]>,
+): Promise<Item | undefined> {
+  const results = [...repeated.receipt.targets];
+  const causes = new Set<Item>();
+  for (const { index } of calls) {
+    const found = await items(index);
+    if (found.length === 0 || !found.every((one) => one === "resource_limit" || one === "replay")) continue;
+    results[index] = recorded.receipt.targets[index]!;
+    found.forEach((one) => causes.add(one));
+  }
+  const row = calleeRow(calls, results);
+  // Without such a callee, the recorded caller has its own result, which a proof gave: it has a claim.
+  const fits = row
+    ? endedByCallees(a) && a.reasonCode === row.reasonCode && isDeepStrictEqual(spans(a.diagnostics), [row.call.span])
+    : a.claim !== undefined;
+  if (!fits) return undefined;
+  return causes.has("resource_limit") ? "resource_limit" : causes.has("replay") ? "replay" : undefined;
 }
 
 // The files of one target, against each other and against the repeated run's receipt.
-async function compareTarget(index: number, recorded: Bundle, repeated: Bundle, items: (index: number) => Promise<Item[]>): Promise<Item[]> {
+async function compareTarget(
+  index: number, recorded: Bundle, repeated: Bundle, calls: Calls, items: (index: number) => Promise<Item[]>,
+): Promise<Item[]> {
   const a = recorded.receipt.targets[index]!;
   const b = repeated.receipt.targets[index]!;
   const found = new Set<Item>();
@@ -177,14 +198,19 @@ async function compareTarget(index: number, recorded: Bundle, repeated: Bundle, 
 
   const [before, after] = [endedByCallees(a), endedByCallees(b)];
   differ("bundle", before && [...recorded.files.keys()].some((path) => path.startsWith(`targets/${index}/`)));
-  // The other run got further, and its claim names the callees.
-  const callees = before !== after ? (before ? b : a).claim?.callees : undefined;
-  if (callees) {
-    // The ended run has no program, so a recorded one is forged.
-    differ("program", before && old("program.vpr") !== undefined);
-    differ("receipt", !isDeepStrictEqual(a.target, b.target));
-    found.add(await calleeItem(callees, items));
-    return order(found);
+  const ending = ({ status, reasonCode, diagnostics }: TargetResult) => [status, reasonCode, spans(diagnostics)];
+  if ((before || after) && !isDeepStrictEqual(ending(a), ending(b))) {
+    const made = calls[index] ?? [];
+    const cause = await calleeCause(made, a, recorded, repeated, items);
+    // A caller that was ended in one run has no program or claim to compare with those of the other.
+    if (cause || (before !== after && made.length > 0 && (before ? b : a).claim)) {
+      // The ended run has no program, so a recorded one is forged.
+      differ("program", before && old("program.vpr") !== undefined);
+      const rest = ({ status, reasonCode, diagnostics, ...others }: TargetResult) => others;
+      differ("receipt", before && after ? !isDeepStrictEqual(rest(a), rest(b)) : !isDeepStrictEqual(a.target, b.target));
+      found.add(cause ?? "status");
+      return order(found);
+    }
   }
 
   const ranPrecondition = old("precondition-log.txt") !== undefined && now("precondition-log.txt") !== undefined;
@@ -277,7 +303,7 @@ const ORDER: Item[] = ["bundle", "replay", "resource_limit", "program", "obligat
 const order = (found: Set<Item>) => ORDER.filter((item) => found.has(item));
 
 // Every difference between the recorded bundle and that of the repeated run.
-export async function differences(recorded: Bundle, repeated: Bundle): Promise<Difference[]> {
+export async function differences(recorded: Bundle, repeated: Bundle, calls: Calls = []): Promise<Difference[]> {
   const found: Difference[] = [];
   const run = new Set<Item>();
   const [a, b] = [recorded.receipt, repeated.receipt];
@@ -304,7 +330,7 @@ export async function differences(recorded: Bundle, repeated: Bundle): Promise<D
     if (!known) {
       // Set before the comparison starts, so that a cycle of callees ends.
       compared.set(index, Promise.resolve([]));
-      known = compareTarget(index, recorded, repeated, items);
+      known = compareTarget(index, recorded, repeated, calls, items);
       compared.set(index, known);
     }
     return known;
@@ -439,7 +465,9 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
     const witnesses = files.get("witnesses.json");
     const missed: string[] = [];
     const out = join(work, "run");
-    const { output } = await verify({
+    const calls: (readonly CallAt[])[] = [];
+    const repeat: VerifyOptions & CallsSink = {
+      onCalls: (target, made) => void (calls[target] = made),
       projectFile: join(root, projectFile),
       contracts: await write("contracts.json", contracts),
       ...(witnesses && { witnesses: await write("witnesses.json", witnesses) }),
@@ -466,7 +494,8 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
         missed: (paths) => missed.push(...paths),
       },
       recorded: receipt.targets.map((target, index) => recordedOf(target, index, recorded)),
-    });
+    };
+    const { output } = await verify(repeat);
     if (missed.length > 0) return only("bundle");
     if (output.receipt === null) return failure(output.reasonCode!);
     const repeated = await readBundle(out);
@@ -475,7 +504,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       status === "TOOL_ERROR" && receipt.targets[index]?.status !== "TOOL_ERROR");
     if (broke) return failure(broke.reasonCode!);
     if (repeated.receipt.scope === "run" && repeated.receipt.status === "TOOL_ERROR") return failure(repeated.receipt.reasonCode!);
-    return ended(await differences(recorded, repeated));
+    return ended(await differences(recorded, repeated, calls));
   } finally {
     // On a signal, the caller removes the folder around it.
     if (work !== undefined) removeFolderOrName(work);
