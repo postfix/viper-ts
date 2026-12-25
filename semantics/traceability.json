@@ -420,7 +420,7 @@
         },
         {
           "file": "tests/unit/subset.test.ts",
-          "test": "rejected syntax: call"
+          "test": "a function that calls itself has UNSUPPORTED_CALL, at the name"
         },
         {
           "file": "tests/unit/emit.test.ts",
@@ -760,7 +760,7 @@
         },
         {
           "file": "tests/unit/subset.test.ts",
-          "test": "rejected syntax: while"
+          "test": "refused in a loop: break"
         },
         {
           "file": "tests/unit/subset.test.ts",
@@ -768,7 +768,7 @@
         },
         {
           "file": "tests/unit/subset.test.ts",
-          "test": "invariants are not supported"
+          "test": "an invariant for a function without a loop is refused"
         }
       ],
       "open": "Not built (M4): while and for loops, invariant initiation and preservation, exit postconditions, and invariants on every control transfer. Loops are refused."
@@ -785,7 +785,7 @@
       "tests": [
         {
           "file": "tests/unit/subset.test.ts",
-          "test": "rejected syntax: call"
+          "test": "a function that calls itself has UNSUPPORTED_CALL, at the name"
         },
         {
           "file": "tests/unit/subset.test.ts",
