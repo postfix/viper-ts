@@ -15,9 +15,33 @@ The spec does not ask for any of the three in M5 or in another milestone. Its M5
 | `Math` | R-SEM-07: a callee is a verified function "or to a versioned, explicitly trusted and qualified primitive in the semantics registry" | Each `Math` function is such a primitive |
 | `Math` | §4.2: "Allow only qualified pure operations and logical helpers in a closed registry." | The same functions in clauses |
 | Constants | R-SRC-04: "reject external capture unless it is a qualified immutable constant." | Allowed: immutable constants only |
-| Constants | §2.1: "A module with unqualified effects or nonliteral initialization on which the target depends is not a closed target." | Literal initializer, closed module |
-| Constants | §2.1: "module initialization and other code that can affect the target are inside its semantic boundary." | Order of modules and cycles are checked |
+| Constants | §2.1: "A module with unqualified effects or nonliteral initialization on which the target depends is not a closed target." | The constant's own initializer is a literal |
+| Constants | §2.1: "module initialization and other code that can affect the target are inside its semantic boundary." | Argued below: other code cannot change what a call sees |
 | Result types | No sentence. R-SEM-05 requires "a result on all reachable normal exits", which stays. | A design choice only |
+
+## What real code needs
+
+Counted on 25 December 2026 over the 1,283 scalar functions of 53 projects that the search of [corpus/real-world.md](../corpus/real-world.md) downloaded, with its syntax scanner and, for constants, a second script that reads the declaring files at the same commits. 176 have no obstacle on `v1/batch`. 346 more are refused only because of the three things here; they are the rows below. The numbers are from a scanner that sees no types, not from `verify`. One function can be in several rows.
+
+| Obstacle | Functions | Only this group |
+|---|---|---|
+| (a) a module constant or `NaN`, `Infinity` | 126 | 39 |
+| literal initializer | 72 | 17 |
+| operators with `Math.PI` and others (`Math.PI / 180`) | 21 | 5 |
+| operators over other constants (`60 * MS`) | 9 | 4 |
+| operators over literals; `BigInt(literal)`; a `Math` constant | 2; 1; 1 | 2 in all |
+| `let`, `var`, `declare` | 9 | 1 |
+| object or array; other call; `enum`; member access; `Math` function | 5; 4; 1; 1; 2 | 7 in all |
+| import from a package or path alias; declaration not found by the script | 3; 6 | 5 in all |
+| global `NaN`, `Infinity`; another platform global | 4; 1 | 4 in all |
+| (b) `Math` | 231 | 130 |
+| `round`, `max`, `min`, `abs`, `PI` | 42, 39, 35, 31, 30 | 34, 24, 23, 19, 17 |
+| `floor`, `trunc`, `sqrt`, `ceil` | 22, 22, 14, 12 | 11, 1, 4, 8 |
+| approximated: `pow`, `cos`, `sin`, `atan2`, `log`, `tan`, `asin`, others | 21, 20, 16, 9, 8, 7, 7, at most 5 each | |
+| `random`, `fround`, `clz32` | 4, 2, 1 | |
+| (c) result type not written | 127 | 53 |
+
+For all constants of a function to be accepted: literal forms, 58 of the 126; with the computed forms below, 91. The closed-module rule of the first version of this design left 7 of the 58.
 
 ## `Math`
 
@@ -36,7 +60,9 @@ Accepted: a direct call `Math.f(…)` with `number` arguments, and a read of a v
 | `max`, `min` with 0 to 16 arguments | `max()` is `-Infinity`, `min()` is `+Infinity`; one argument is itself; more are folded from the left | literals and the binary function |
 | `E`, `LN10`, `LN2`, `LOG10E`, `LOG2E`, `PI`, `SQRT1_2`, `SQRT2` | The `Number` value of the constant | a number literal with the bits that Node has |
 
-`fp.max` and `fp.min` of the solver must not be used: they return the other operand for NaN and leave the result of two zeros open. `floor(x + 0.5)` must not be used for `round`: it is wrong for `0.49999999999999994`. In the `round` form, `c - 0.5` is exact for `|c| <= 2^52`, and above that it is never greater than `x = c`.
+`fp.max` and `fp.min` of the solver must not be used: they return the other operand for NaN and leave the result of two zeros open. `floor(x + 0.5)` must not be used for `round`: it is wrong for `0.49999999999999994`. In the `round` form, `c - 0.5` is exact for `-2^52 < c <= 2^52`. Outside that range `x` is an integer, so `c = x`, and the rounded `c - 0.5` is never greater than `x`.
+
+`sqrt` is exact: ECMAScript 2026, which the corpus names, gives `Math.sqrt(n)` as "Return 𝔽(the square root of ℝ(n))", and `sqrt` is not in its list of implementation-approximated functions.
 
 | Refused | Why | Reason code and message |
 |---|---|---|
@@ -55,10 +81,15 @@ The compiler's symbol decides, never the text. `Math` is accepted when its symbo
 
 ### A changed `Math`
 
-`Math` and its members can be assigned at run time, from any module. Two measures:
+`Math` and its members can be assigned at run time, from any module, also while modules start. Two measures.
 
-1. **Search the project.** For a target that uses `Math`, look at every source file of the program that is not a declaration file and not under `node_modules`. Each identifier whose symbol is the global `Math`, and each `globalThis.Math`, must be the object of a property access that is only read or called. Anything else refuses the target (`UNSUPPORTED_SYNTAX`, `Math is changed or passed on at <file>:<line>`): an assignment, `++`, `--` or `delete` on it or a member, also behind `as`, `!` or brackets, and `Math` as a value (`const M = Math`, `Object.defineProperty(Math, …)`). The text `Math` picks the candidates; the symbol decides. An alias cannot start without one of these mentions.
-2. **State the rest.** The search does not see `globalThis[name]`, `eval`, packages or the host. The receipt lists the assumption `intrinsic.math`: "`Math` and the functions that the target takes from it are those of ECMAScript when the target runs. The files of the project were searched for changes; other code was not."
+**1. Search the project.** It is done for a target when it, or a function that it calls directly or through others, uses `Math` in a body or a clause. It reads every source file of the program that is not a declaration file and not under `node_modules`. The target is refused (`UNSUPPORTED_SYNTAX`, `Math may be changed at <file>:<line>`) when a searched file has one of these:
+
+- An identifier whose symbol is the global `Math`, anywhere but as the object of a direct, uncast property access `Math.<name>`, where `<name>` is a member that the library declares on `Math` itself and the access is only read or called. So not `Math` as a value, not `(Math as any).abs`, not `Math!` or `Math["abs"]`, not `Math.__defineGetter__`, and not an access that is assigned: by `=`, a compound operator, `++`, `--`, `delete`, a destructuring pattern (`({ a: Math.abs } = o)`, `[Math.ceil] = [h]`) or the head of a loop (`for (Math.floor of [h])`).
+- `Math` as a property name, a binding key or a string whose symbol is not known to be another declaration (`x.Math` with `x: any`, `const { Math: M } = o`, `"Math"`).
+- The global object (`globalThis`, `window`, `self`, `global`, or `this` at the top of a file that is not a module), by symbol, used as anything but the object of a direct, uncast read of a named property that the library declares as a global and that is not a member of `Object`. A property that is again the global object, or `Math`, is judged by these rules. So `(globalThis as any).x`, `g = globalThis`, `const { Math: M } = globalThis`, `Reflect.get(globalThis, …)` and `g["Ma" + "th"]` with `g` from the global object all refuse.
+
+**2. State the rest.** The receipt lists, for every such target, the assumption `intrinsic.math`: "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript source files of the project were searched for such changes. JavaScript files, packages, `eval` and the program that loads the project were not." `Function` from a string counts as `eval`. The same text goes into `doc/support.md` when this is built.
 
 ### Viper
 
@@ -86,17 +117,16 @@ function js_math_max(a: JSNumber, b: JSNumber): JSNumber
 A constant is **qualified** when all of these hold:
 
 1. The name's symbol, through imports and re-exports by the rules "Which function a name means" (M4 design), has exactly one declaration: a `const` at the top level of a file of the project, with an identifier as its name.
-2. The initializer is a literal: a `bigint`, `number`, boolean or string literal, `null`, or the global `undefined`, or unary `-` on a `bigint` or `number` literal, in any parentheses. The value and the static type come from the literal, never from a type annotation.
-3. The declaring module is **closed**: it has only imports, export lists and re-exports, type aliases, interfaces, `declare` statements, function declarations, and `const` statements whose every declaration has an identifier and a literal initializer.
-4. The module of the function that reads it is **not in an import cycle**: following `import` and `export … from` (not `import type`) from it never reaches it again.
+2. The declaring file, and every file between it and the reader, passes the checks that M4 makes for the file of a callee: a source file that the compiler writes to JavaScript, as an ES module. A `.d.ts` file never qualifies, also when it states a value: `k.d.ts` with `export const N = 5` beside a `k.js` with `6` is refused.
+3. The initializer is a literal: a `bigint`, `number`, boolean or string literal, `null`, or the global `undefined`, or unary `-` on a `bigint` or `number` literal, in any parentheses and with `as const`, which the compiler erases. The value and the static type come from the literal, never from a type annotation.
+
+The file may contain any other code.
 
 | Refused | Why | Reason code and message |
 |---|---|---|
 | `let`, `var` | Mutable; an import is a live binding, so the value at the call is unknown | `UNSUPPORTED_SYNTAX`, `<name> is not a constant` |
-| `const` with an object, array, `Object.freeze(…)` | The binding is fixed, the fields are not; and the initializer is not a literal | the same code, `<name> holds an object, whose fields can change` |
-| `const M = N + 1n`, `BigInt(0)`, `10n as const`, a template, `NaN`, `Infinity`, `-x` | Not a literal (§2.1) | the same code, `<name> is not initialized with a literal` |
-| A module that is not closed | §2.1; top-level code could call the function before the constant exists | the same code, `<name> is declared in a module that runs other code` |
-| The reading module in an import cycle | Another module of the cycle can call an exported function before the constant exists, which throws | the same code, `<file> is in an import cycle, so <name> may not exist yet at a call` |
+| An object, array or `Object.freeze(…)` | The binding is fixed, the fields are not; and the initializer is not a literal | the same code, `<name> holds an object, whose fields can change` |
+| `N + 1n`, `BigInt(0)`, `Math.PI / 180`, a template, `NaN`, `Infinity`, `-x`, another `as` | Not a literal (§2.1); see "Computed constants" | the same code, `<name> is not initialized with a literal` |
 | `enum`, `declare const`, default import, `export *`, `ns.name` through a namespace import | No literal in one declaration, or not the accepted forms of import | `UNSUPPORTED_SYNTAX`, the existing messages |
 | Any of these in a clause | | `INVALID_CONTRACT` |
 
@@ -104,15 +134,23 @@ Constants that hold functions keep `UNSUPPORTED_CALL` (M4 design).
 
 ### Value at the time of the call
 
-A qualified constant has the value of its literal at every call:
+A proof is about calls that return normally (spec `PROVED`: partial correctness). For such a call that reads a qualified constant, the value is that of the literal:
 
-- It cannot be assigned: a `const` binding and an import are read-only. An assignment through `as any` or `eval` throws and changes nothing.
-- It exists: the reading module is in no cycle, so every module that it imports, and a closed module's own declarations, are evaluated before any code outside can call the function. A closed module has no code that could call it earlier.
-- The rule holds per function. A callee is checked for its own file when it is verified, so a chain of calls needs no extra rule.
+- A `const` binding and an import cannot be assigned. An assignment through `as any` or `eval` throws and changes nothing.
+- A function **can** run before its constant has a value: a module calls it while modules start, in a cycle or from code that stands above the `const`. Reading the constant then throws a `ReferenceError`. That call does not return normally, so no `ensures` speaks about it.
+- So the only value that a read ever gives is the value of the initializer. Other code in the file, the order of the modules and import cycles decide only whether a read throws, not what it gives.
 
-Assumption, listed in the receipt when an import crosses into `node_modules` types: a package does not import a file of the project.
+This needs `const` in the code that runs: the output is an ES module for ES2020 or later (`viper-ts-design.md`, "Compiler options and errors"), which the compiler writes with `const`. The receipt lists the assumption `module.constants`, for a target when it or a function that it calls reads one: "A constant is read as the compiler writes it, as `const` in an ES module. A bundler or another transpiler that turns `const` into `var`, as esbuild does when it bundles, lets a function read the constant before it has a value; then the proof does not hold." `module-resolution` is listed also when only a constant comes from another file.
 
-So the typed form has the literal node, marked with the constant's name. The Viper program writes the literal, as for a literal in the body, with the same checks of number and string literals (M2 D5, the strings design). A header of a callee needs no constant.
+The typed form has the literal node, marked with the constant's name. The Viper program writes the literal, as for a literal in the body, with the same checks of number and string literals (M2 D5, the strings design). A header of a callee needs no constant.
+
+### Computed constants
+
+**Not to be built until the author has read §2.1 on it.** §2.1 says: "A module with unqualified effects or nonliteral initialization on which the target depends is not a closed target." `Math.PI / 180` is nonliteral initialization on which its reader depends. It is allowed only if "unqualified" also governs "nonliteral initialization", so that a form with its own qualified rule passes, as R-SRC-04 allows "a qualified immutable constant" without saying literal. Under the other reading they stay refused, and the rest of this design is complete without them. They would add 33 of the 126 functions, most of them by operators.
+
+The design, if allowed: the initializer may be a literal, another qualified constant, a value property of `Math`, `(…)`, `as const`, unary `-`, `+ - * /` on `number` and `+ - *` on `bigint`, over such expressions. The typed form puts the expression itself where the name stands, and Viper computes it by the rules of bodies; no second evaluator decides a value. The argument above holds by induction: an operand that has no value yet makes the initializer throw, and then the binding never has one. A cycle of constants therefore only throws; the tool refuses it, because the expansion would not end. A value property of `Math` cannot be assigned, but the binding `Math` can, so the search and `intrinsic.math` apply.
+
+`BigInt(x)` with a number or `bigint` literal is exact: its value is that of the converted `Number`, so `BigInt(9007199254740993)` is `9007199254740992n` and `BigInt(1e23)` is `99999999999999991611392n`. The tool takes it from the host's own `BigInt` on the literal's `Number`. A fraction or a non-finite value is refused, because it throws; a string argument is refused. It needs the search and an own assumption `intrinsic.bigint`, with the rules and the text of `Math` for `BigInt`, because it runs while the module starts and can be replaced before. The count found one function that needs it, so it is the last step.
 
 ### Names
 
@@ -120,7 +158,7 @@ The compiler's symbol decides. A parameter or local of the same name wins, becau
 
 ## Inferred result types
 
-A function without a written result type is accepted when every `return` expression in it has the same type, and that type is `bigint`, `boolean`, `number` or `string`. The result has this type. The rule is computed from the typed returns; the compiler is never asked for the type (M1 rule).
+A function without a written result type is accepted when it has at least one `return` with a value, every `return` expression in it has the same type, and that type is `bigint`, `boolean`, `number` or `string`. The result has this type. The tool's own check that every path returns (`MISSING_RETURN`) runs also without a written type, because the compiler's error for it needs one. Async functions and generators stay refused. The rule is computed from the typed returns; the compiler is never asked for the type (M1 rule).
 
 | Refused (`UNSUPPORTED_TYPE`, `the result type must be written`) | Why |
 |---|---|
@@ -128,7 +166,7 @@ A function without a written result type is accepted when every `return` express
 | A `null`, `undefined` or nullable return | TypeScript's narrowing can give another type than the typed form, and callers need the declared domain |
 | A record | A record cannot be the result |
 
-`MISSING_RETURN`, `return;` and recursion are refused as now. A literal union gives no domain to an inferred result: the result is a `string`, which is weaker and sound. The inferred type assumes nothing: the body proves it. `runOrder` already checks a callee before its caller, so the caller has its type.
+`return;` and recursion are refused as now. TypeScript can infer a type predicate (`x is bigint`) for such a function, and a caller then type-checks only because of it. The tool does not take the predicate: the result is a `boolean`, and a caller's use of the narrowed value rests on the narrowing that the strings design proves, so it is proved or refused, never assumed. A literal union gives no domain to an inferred result: the result is a `string`, which is weaker and sound. The inferred type assumes nothing: the body proves it. `runOrder` already checks a callee before its caller, so the caller has its type.
 
 ## Rules, gates and receipt
 
@@ -137,7 +175,7 @@ One rule ID per token and operand representation, as in the strings design.
 | New gate | Rules |
 |---|---|
 | `scalar.math` | `math-abs-number`, `math-sqrt-number`, `math-floor-number`, `math-ceil-number`, `math-trunc-number`, `math-round-number`, `math-sign-number`, `math-max-number`, `math-min-number`, `math-constant-number` |
-| `module.constant` | `constant-bigint`, `constant-boolean`, `constant-number`, `constant-string`, `constant-null`, `constant-undefined` |
+| `module.constant` | `constant-bigint`, `constant-boolean`, `constant-number`, `constant-string`, `constant-null`, `constant-undefined`; computed forms add no rule, they use those of the operators |
 | `function.inferred-result` | `inferred-result-bigint`, `inferred-result-boolean`, `inferred-result-number`, `inferred-result-string` |
 
 `qualification.schema.json` lists eleven capabilities. All three gates stay closed until the last step. A target that uses one of them has profile `m5`; other receipts do not change.
@@ -149,7 +187,7 @@ The claim of a target lists `constants`: for each, name, file relative to the pr
 - **Math:** the compiled JavaScript calls the real `Math`. Replay shows a wrong rule only on the inputs that it runs, so the backend tests are the check of the rules.
 - **Clauses in the host:** `evaluate.ts` uses the built-ins of `Math`, taken when Viper-TS starts.
 - **Witness candidates:** for a target with `Math`, add `±0.5`, `±1.5`, `±2.5`, `0.49999999999999994` to the `number` literals; the values of constants are literals of the lists.
-- **Eligibility:** a file may also contain `const` statements with literal initializers, in the source and in the compiled JavaScript. An imported constant adds its file to `modulesOf`; the file is under the same rule. A closed module passes it.
+- **Eligibility:** a file may also contain `const` statements with literal initializers, in the source and in the compiled JavaScript. An imported constant adds its file to `modulesOf`; the file is under the same rule. A file with other code stays without replay, as now: its false claims end `NOT_PROVED` without a witness.
 
 ## Probes
 
@@ -162,9 +200,11 @@ The claim of a target lists `constants`: for each, name, file relative to the pr
 | Unknown `x`: `abs(x) >= 0` unless NaN, `floor(x) <= x`; two false variants | proved; rejected with `x = +0` and an integral `x` | 10 s |
 | Unknown `x`: a value clamped with `max` and `min` stays in its range; a false variant | proved; rejected with `x = NaN` | 6 s |
 | Unknown `x`: `x >= 0` gives `sqrt(x) >= 0`, and its false variant | no answer | timeout after 120 s |
-| Unknown `x`: two claims on `round` together with the two on `sqrt` | no answer; `round` alone on an unknown `x` was not probed | timeout after 120 s |
+| Unknown `x`: two claims on `round` together with the two on `sqrt` | no answer | timeout after 120 s |
+| Unknown `x`: a true and a false claim on `round` alone | proved; rejected with a negative `x` that has a fraction | 18 s |
+| Unknown `x`: `sqrt(x)` in the body, and two claims that do not speak about its value | both proved | 64 s |
 
-So a claim that needs `sqrt` of an unknown number can end `INCONCLUSIVE`, and Silicon then reports only the timeout for the whole target. `sqrt` stays accepted: the rule is exact, and replay still runs. Step 1 measures `round` alone and states the result in `doc/support.md`.
+**What happens with a claim that does not end.** As for every operation (M2): Silicon then reports only the timeout, so the target is `INCONCLUSIVE` and no other clause of it has a result. Replay still runs and can show a violation. Other targets are not touched. `sqrt` is not refused in clauses for this: the hard term is the `sqrt` in the function's body, which a refusal in clauses does not remove, and `*` and `/` on unknown numbers can make such claims too. Results per clause would need one program for each clause, a change of M2 for all operations, which this design does not make. Refusing `sqrt` altogether would leave 14 of the 231 functions that use `Math` refused. `doc/support.md` says when it is built: a claim about the value of `Math.sqrt` of an unknown number may not end, and then the whole target has no proof result.
 
 ## Tests
 
@@ -174,9 +214,14 @@ For each rule: a true and a false corpus case with independent review, a refused
 |---|---|
 | Against Node | each `Math` rule over `±0`, `±0.5`, `±0.49999999999999994`, `±2.5`, `±(2^52+1)`, `5e-324`, `±Infinity`, NaN; `max` and `min` over all pairs of `±0`, `±1`, NaN, `±Infinity` |
 | Wrong translations | `fp.max`, `round` as `floor(x + 0.5)`, `ceil` with `RTN`, a constant with another value |
+| Changed `Math`, each refused | `(globalThis as any).Math.abs = h`; `const { Math: M } = globalThis`; `Reflect.get(globalThis, "Math")`; `g["Ma" + "th"]` with `g = globalThis`; `({ a: Math.abs } = o)`; `[Math.ceil] = [h]`; `for (Math.floor of [h]) {}`; `Math.__defineGetter__("abs", f)`; the same forms for `BigInt` with `BigInt(…)` |
+| Search and assumptions | a caller and a clause of a function that uses `Math` or a constant list the assumption; a constant from another file lists `module-resolution`; a parameter `o.Math` of a declared type is not refused |
+| Constant files | `k.d.ts` beside `k.js` with another value is refused; a file with calls, a class and `let` beside a literal constant is accepted; a module that calls the reader before the `const` throws at run time and the proof stands |
+| `BigInt(…)`, when built | `9007199254740993`, `1e23`, `1.5` refused, a string refused |
+| Inferred, more | no `return` with a value; a path without `return`; async; a generator; an inferred predicate used by a caller |
 | False claims | `Math.abs(x) > 0` for `0`; `Math.round(-0.3) === 0` seen through `1 / r > 0`; `Math.max(a, b) >= a` for NaN |
-| Refused | each row of the three tables, also in a clause; `Math` shadowed by a parameter, a module `const`, an import and an augmentation; `Math.abs = …` in another module, also as `(Math as any).abs` and `const M = Math` |
-| Constants | own module and imported through a re-export; a local that shadows one; a cycle of two modules; a module with one call at its top; `let` changed by its module |
+| Refused | each row of the three tables, also in a clause; `Math` shadowed by a parameter, a module `const`, an import and an augmentation; `Math.abs = …` in another module, also as `(Math as any).abs` and `const M = Math` (more in the rows below) |
+| Constants | own module and imported through a re-export; a local that shadows one; a cycle of two modules; `let` changed by its module |
 | Inferred | one type, two types, a nullable return, a caller of an inferred callee |
 | Receipt and reproduce | a changed constant and a changed assumption are differences |
 
@@ -188,11 +233,12 @@ Single commits, each with its RED and GREEN run; gates stay closed until step 9.
 2. `Math` calls and constants of `Math` in bodies: symbol check, typed form, Viper, `scalar.math`.
 3. `Math` in clauses and invariants, and in `evaluate.ts`.
 4. The search for changes of `Math`, the assumption, witness candidates.
-5. Qualified constants of the own module in bodies: closed module, cycle check, typed form, gate.
+5. Qualified constants of the own module in bodies: declaration and file checks, typed form, assumption, gate.
 6. Imported constants, constants in clauses and invariants.
 7. Constants in receipt, `reproduce` and replay.
 8. Inferred result types.
 9. Corpus cases and their reviews, Test262, `doc/support.md`, traceability, qualification runs; then the gates open.
+10. Only after the reading of §2.1: computed constants, then `BigInt(literal)` with its search and assumption.
 
 Done when each step's tests pass, `npm run test:unit` fails only where an earlier step already failed, and after step 9 the real-world scan of `corpus/real-world.md` is run again and its counts are written there.
 
@@ -202,6 +248,8 @@ Done when each step's tests pass, `npm run test:unit` fails only where an earlie
 
 ## Open risks
 
-- **Little real code may gain.** `const _0n = BigInt(0)` is a common form and is not a literal, and a constants file with other code is not closed. Measure with the real-world scan; a later design can qualify more initializers.
-- **A changed `Math` outside the project** is an assumption, not a check.
-- **Claims on an unknown `sqrt` did not end**, and `round` on an unknown number is not yet measured; see "Probes".
+- **§2.1 and computed constants** wait for the author.
+- **A changed `Math` outside the searched files** is an assumption, not a check. The search can also refuse a project for a harmless use of the global object.
+- **A bundler that writes `var`** breaks the constant rule; it is an assumption.
+- **Claims that do not end** hide all results of their target; `sqrt` makes such claims easy to write, and one probe with `sqrt` in the body took 64 s for claims that do not speak about its value.
+- **`NaN` and `Infinity`** as globals refuse 4 functions of the count; this design does not add them.
