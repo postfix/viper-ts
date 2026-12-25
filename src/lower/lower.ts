@@ -659,7 +659,7 @@ export async function lowerFunction(
   function clauseOf(clause: ContractClause, names: Names): Clause {
     const found = parsed.get(clause);
     if (!found || 'problem' in found) throw new TypeError(`${clause.id} was not parsed`);
-    const lowered = based(expression(found.expression, names));
+    const lowered = expression(found.expression, names);
     if (lowered.type !== 'boolean') throw new TypeError(`${clause.id} is not a boolean`);
     return { id: clause.id, expression: lowered, span: clause.span };
   }

@@ -14,6 +14,10 @@ const SAMPLES = ['', 'a', 'b', 'ab', '\0', '\ud800', '\udc00', '\ud800\udc00', '
 const literal = (value: string) =>
   `"${[...Array(value.length).keys()].map((i) => `\\u${value.charCodeAt(i).toString(16).padStart(4, '0')}`).join('')}"`;
 
+// A body that compares two strings. Declared as strings, so that the compiler does not refuse two literals.
+const compare = (name: string, a: string, operator: string, b: string) =>
+  `export function ${name}(): boolean { const a: string = ${literal(a)}; const b: string = ${literal(b)}; return a ${operator} b; }`;
+
 /** The members of the methods that Silicon rejects, of the targets of one source. */
 async function rejected(source: string, examples: Example[]): Promise<Set<string>> {
   const folder = mkdtempSync(join(tmpdir(), 'viper-ts-strings-'));
@@ -29,8 +33,7 @@ async function rejected(source: string, examples: Example[]): Promise<Set<string
 
 test('=== and !== of literals: the value of Node is proved, the other one rejected', LIMIT, async () => {
   const pairs = SAMPLES.flatMap((a, i) => SAMPLES.slice(i).map((b) => [a, b] as const));
-  const source = pairs.map(([a, b], i) => `export function t${i}(): boolean { return ${literal(a)} === ${literal(b)}; }
-export function f${i}(): boolean { return ${literal(a)} !== ${literal(b)}; }`).join('\n');
+  const source = pairs.map(([a, b], i) => `${compare(`t${i}`, a, '===', b)}\n${compare(`f${i}`, a, '!==', b)}`).join('\n');
   const found = await rejected(source, pairs.flatMap(([a, b], i) => [
     { symbol: `t${i}`, ensures: [`result === ${a === b}`] },
     // The other value than Node's.
@@ -72,7 +75,6 @@ export function other(x: string): boolean { return x !== "a"; }`;
 
 test('a string of 1,000 code units is judged exactly', LIMIT, async () => {
   const long = 'a'.repeat(999);
-  const source = `export function t(): boolean { return ${literal(`${long}b`)} === ${literal(`${long}b`)}; }
-export function f(): boolean { return ${literal(`${long}b`)} === ${literal(`${long}c`)}; }`;
+  const source = `${compare('t', `${long}b`, '===', `${long}b`)}\n${compare('f', `${long}b`, '===', `${long}c`)}`;
   assert.deepEqual([...await rejected(source, [{ symbol: 't', ensures: ['result === true'] }, { symbol: 'f', ensures: ['result === true'] }])], ['m_f']);
 });
