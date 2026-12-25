@@ -10,7 +10,7 @@ export type { ValueType };
 /** Of a variable or an expression. A record is a reference to an object. */
 export type Type = ScalarType | 'record';
 
-export type UnaryOperator = '!' | '-' | 'Math.abs' | 'Math.floor' | 'Math.ceil' | 'Math.trunc' | 'Math.round' | 'Math.sign';
+export type UnaryOperator = '!' | '-' | 'Math.abs' | 'Math.sqrt' | 'Math.floor' | 'Math.ceil' | 'Math.trunc' | 'Math.round' | 'Math.sign';
 export type BinaryOperator = '+' | '-' | '*' | '/' | '%' | '<' | '<=' | '>' | '>=' | '===' | '!==' | '&&' | '||' | 'Math.max' | 'Math.min';
 
 /**

@@ -13,12 +13,12 @@ const folder = temporaryFolder();
 const LIMIT = { timeout: 900_000 };
 
 const VALUES = [0, -0, 0.5, -0.5, 0.49999999999999994, -0.49999999999999994, 2.5, -2.5, 2 ** 52 + 1, -(2 ** 52 + 1),
-  5e-324, Infinity, -Infinity, NaN];
+  2, 4, -4, 5e-324, Infinity, -Infinity, NaN];
 const PAIRED = [0, -0, 1, -1, NaN, Infinity, -Infinity];
 const operand = (value: number) => `(${written(value)})`;
 const node = (expression: string): number => new Function(`return (${expression});`)() as number;
 
-const UNARY = ['abs', 'floor', 'ceil', 'trunc', 'round', 'sign'];
+const UNARY = ['abs', 'sqrt', 'floor', 'ceil', 'trunc', 'round', 'sign'];
 const expressions: Record<string, string[]> = {
   ...Object.fromEntries(UNARY.map((name) => [name, VALUES.map((a) => `Math.${name}(${operand(a)})`)])),
   ...Object.fromEntries(['max', 'min'].map((name) =>

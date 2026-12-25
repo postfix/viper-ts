@@ -27,9 +27,9 @@ export const isDivisionByZero = ({ name, message }: { name: string; message: str
   name === "RangeError" && message === "Division by zero";
 
 // The functions of Math as they are when the verifier starts: a replayed function can replace them.
-const { abs, floor, ceil, trunc, round, sign, max, min } = Math;
+const { abs, sqrt, floor, ceil, trunc, round, sign, max, min } = Math;
 const MATH: Record<string, (x: number) => number> = {
-  "Math.abs": abs, "Math.floor": floor, "Math.ceil": ceil, "Math.trunc": trunc, "Math.round": round, "Math.sign": sign,
+  "Math.abs": abs, "Math.sqrt": sqrt, "Math.floor": floor, "Math.ceil": ceil, "Math.trunc": trunc, "Math.round": round, "Math.sign": sign,
 };
 
 const MAX_BITS = 1_048_576;

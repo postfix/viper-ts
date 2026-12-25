@@ -8,7 +8,7 @@ import { SymbolFlags, type Checker, type Symbol } from 'typescript/async';
 
 /** By function, the smallest and the largest number of arguments. */
 export const MATH_FUNCTIONS: ReadonlyMap<string, readonly [number, number]> = new Map([
-  ...['abs', 'floor', 'ceil', 'trunc', 'round', 'sign'].map((name): [string, [number, number]] => [name, [1, 1]]),
+  ...['abs', 'sqrt', 'floor', 'ceil', 'trunc', 'round', 'sign'].map((name): [string, [number, number]] => [name, [1, 1]]),
   ['max', [0, 16]], ['min', [0, 16]],
 ]);
 export const MATH_CONSTANTS: ReadonlySet<string> = new Set(['E', 'LN10', 'LN2', 'LOG10E', 'LOG2E', 'PI', 'SQRT1_2', 'SQRT2']);
@@ -17,7 +17,7 @@ const APPROXIMATED = new Set(['acos', 'acosh', 'asin', 'asinh', 'atan', 'atanh',
   'expm1', 'hypot', 'log', 'log1p', 'log2', 'log10', 'pow', 'sin', 'sinh', 'tan', 'tanh']);
 // What the library declares on `Math` itself.
 const MEMBERS = new Set([...APPROXIMATED, ...MATH_FUNCTIONS.keys(), ...MATH_CONSTANTS,
-  'random', 'clz32', 'imul', 'fround', 'f16round', 'sqrt', 'sumPrecise']);
+  'random', 'clz32', 'imul', 'fround', 'f16round', 'sumPrecise']);
 
 /** Why a call of `Math.<name>` that is not accepted is refused. */
 export const refusedCall = (name: string) => (APPROXIMATED.has(name) ? `Math.${name} has no exact meaning in ECMAScript`

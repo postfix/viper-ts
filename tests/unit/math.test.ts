@@ -13,6 +13,7 @@ const body = (value: string, parameters = 'x: number, y: number') => `export fun
 
 const ACCEPTED: Record<string, [string, string]> = {
   abs: ['Math.abs(x)', 'math-abs-number'],
+  sqrt: ['Math.sqrt(x)', 'math-sqrt-number'],
   floor: ['Math.floor(x)', 'math-floor-number'],
   ceil: ['Math.ceil(x)', 'math-ceil-number'],
   trunc: ['Math.trunc(x)', 'math-trunc-number'],
@@ -171,9 +172,9 @@ test('the rules of Math use the functions of math.vpr, each with an interpretati
 test('a clause computes the functions of Math as Node does', () => {
   const span = { file: 'contracts.json', startByte: 0, endByte: 0, startUtf16: 0, endUtf16: 0 };
   const literal = (value: number): Expression => ({ kind: 'literal', type: 'number', value, span });
-  const values = [0, -0, 0.5, -0.5, 0.49999999999999994, -0.49999999999999994, 2.5, -2.5, 2 ** 52 + 1, -(2 ** 52 + 1), 5e-324, Infinity, -Infinity, NaN];
+  const values = [0, -0, 0.5, -0.5, 0.49999999999999994, -0.49999999999999994, 2.5, -2.5, 2 ** 52 + 1, -(2 ** 52 + 1), 2, 4, -4, 5e-324, Number.MAX_VALUE, Infinity, -Infinity, NaN];
   for (const x of values) {
-    for (const name of ['abs', 'floor', 'ceil', 'trunc', 'round', 'sign'] as const) {
+    for (const name of ['abs', 'sqrt', 'floor', 'ceil', 'trunc', 'round', 'sign'] as const) {
       const found = evaluate({ kind: 'unary', operator: `Math.${name}`, type: 'number', operand: literal(x), span }, clauseEnvironment([]));
       assert.ok(Object.is(found, Math[name](x)), `${name}(${x}) is ${String(found)}`);
     }
