@@ -98,6 +98,8 @@ Viper-TS tries the confinement before the first compiler start of every `verify`
 
 To run without confinement, add `"allowUnconfinedCompiler": true` to the host configuration. This is your consent to run the compiler with all your rights. It is not an equivalent security mode: the receipt records `unconfined`. It changes nothing where confinement works.
 
+`check-env` says in `confinement.compiler` what a run would do: `confined`, `unconfined` (by this consent) or `unavailable`, which gives `"ready":false` and exit code 3. The entry `confine` under `tools` says whether the program at `confinePath` is `ok`, `missing` or a `mismatch`. The other fields of `confinement` (`mode`, `engine`, `version`, `imageDigest`) are about the replay container.
+
 ## Runner JAR
 
 The runner JAR is not published yet. `toolchain.lock.json` gives its version and SHA-256 and no address, so you build it yourself.
@@ -195,6 +197,8 @@ Then check everything. Use the first command from a checkout, and the second whe
 node dist/cli.js check-env
 viper-ts check-env
 ```
+
+With the setup above, it prints `"ready":true`, `"replay":"available"` and `"state":"ok"` for each tool, and exits with code 0.
 
 ## Replay tests
 

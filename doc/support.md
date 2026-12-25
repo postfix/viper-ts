@@ -63,11 +63,11 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 | `check-env` | Says whether the tools are installed and match the pinned versions, and whether Viper-TS can stop the programs that it starts. |
 | `verify --project <tsconfig.json> --contracts <file> --out <folder>` | Checks the targets. Optional: `--witnesses <file>`, `--timeout-ms <n>`. `--out` must not exist yet. |
 | `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), or `mismatch` or `undecided` (neither confirmed nor refuted) with exit code 3. When the bundle cannot be read or its own files contradict each other, it also prints `status` `TOOL_ERROR` with `reasonCode` `CORRUPT_EVIDENCE`. A bundle of a run that ended before any proof, such as one of a refused project, has nothing to repeat: `reproduce` prints `mismatch` and a `message` with the reason code of that run. When a tool fails, it prints `status` and `reasonCode` without `result` and exits with 3. An unsupported platform or an old receipt version gives `UNSUPPORTED` and exit code 2. |
-| `report --bundle <folder> --out <file>` | Writes a redacted report of a bundle: the statuses, the obligations and the toolchain, without the source, the contract, the inputs, the programs and the logs. It is not independently reproducible and says so, and `reproduce` answers `UNSUPPORTED` / `REDACTED_REPORT` for it. It keeps the request ID and the file and symbol names of the targets. `<file>` must not exist yet, and only you can read it. It prints `status` `WRITTEN`. |
+| `report --bundle <folder> --out <file>` | Writes a redacted report of a bundle: the statuses, the obligations and the toolchain, without the source, the contract, the inputs, the programs and the logs. It is not independently reproducible and says so, and `reproduce` answers `UNSUPPORTED` / `REDACTED_REPORT` for it. It keeps the request ID and the file and symbol names of the targets. `<file>` must not exist yet, and only you can read it. It prints `status` `WRITTEN`. It needs the host configuration, and uses only the TypeScript package of the pinned tools. It refuses a `<file>` that exists with `OUTPUT_EXISTS` (exit 2), a bundle that it cannot read with `CORRUPT_EVIDENCE` (exit 3), and a bundle of version 1 with `UNSUPPORTED_RECEIPT_VERSION` (exit 2). |
 
 `verify` prints one JSON object. A target that has diagnostics, such as a rejected one, has `diagnostics`: each entry has a `message` and, when it has a place, a `span` with the file and the position. A target without any has no `diagnostics` key. Diagnostics of the whole run, such as type errors, are in `diagnostics` beside `targets`.
 
-`check-env` answers `ready: true` and exits with 0 when proofs can run. `confinement.compiler` says what a run would do with the TypeScript compiler: `confined`, `unconfined` (by your consent) or `unavailable`, which gives `ready: false`. **This does not cover replay**, without which no `VIOLATION` can be shown: look at `replay`, and when it is `unavailable`, at `replayReason`:
+`check-env` answers `ready: true` and exits with 0 when proofs can run. `confinement.compiler` says what a run would do with the TypeScript compiler: `confined`, `unconfined` (by your consent) or `unavailable`, which gives `ready: false`. With `unavailable`, `verify` and `reproduce` end with `TOOL_ERROR` / `CONFINEMENT_FAILED` before the compiler starts: see [toolchain.md](toolchain.md#compiler-confinement) for `confinePath` and `allowUnconfinedCompiler`. The other fields of `confinement`, such as `mode`, are about the replay container. **`ready` does not cover replay**, without which no `VIOLATION` can be shown: look at `replay`, and when it is `unavailable`, at `replayReason`:
 
 | `replayReason` | Meaning | What to do |
 |---|---|---|
@@ -85,7 +85,7 @@ Put `verify` or `reproduce` before its options. Give each option once. Write a v
 
 Only the account that ran `verify` can read the bundle: its folders have mode 0700 and its files 0600. To let another account check it, give that account a copy that it can read. A bundle that cannot be read gives `CORRUPT_EVIDENCE`, as a damaged one does.
 
-A bundle made before receipt schema version 2 cannot be checked by this version: `reproduce` answers `UNSUPPORTED` / `UNSUPPORTED_RECEIPT_VERSION` with exit code 2. Repeat it with the version that made it.
+`verify` writes receipt schema version 3. `reproduce` and `report` read versions 2 and 3. A bundle of version 1 cannot be checked by this version: `reproduce` answers `UNSUPPORTED` / `UNSUPPORTED_RECEIPT_VERSION` with exit code 2. Repeat it with the version that made it.
 
 `reproduce` proves the source that is inside the bundle, not yours. To know that the result is about your file, compare `sourceSha256` in the receipt (under the target) with the output of `sha256sum` for your file.
 
@@ -314,7 +314,7 @@ export function twice(n: bigint): bigint {
 - **Where:** as a statement of its own, or as the last part of a `for`. As a value, such as `return x++` or `y = (x += 1n)`, it is refused.
 - **Types:** those of the operator. `%=` is for `bigint` only, and `&&=` and `||=` for `boolean`.
 - **Order:** the old value of the target is read before `e` is evaluated. In `a.f += g(a)`, the field is read before the call.
-- **Effects:** an update of `a.f` needs the `w` effect on it, also `a.f ||= e` when JavaScript would not write.
+- **Effects:** an update of `a.f` needs the `write` effect on it, also `a.f ||= e` when JavaScript would not write.
 - **Division:** `/=` and `%=` on `bigint` need a right side that is not zero, as `/` and `%` do.
 - **Refused:** `**=`, the shifts, `&=`, `|=`, `^=`, `??=`, an update in the first part of a `for`, and an update in brackets.
 
@@ -426,6 +426,8 @@ A proof is about the files and settings that were read in that run. It does not 
 | `async`, generators, type parameters, `export default`, `declare`, `this`, `arguments`, `await` as a name | A plain named function. |
 | `.js`, `.jsx`, `.tsx`, `.cts`, `.d.ts` files | A `.ts` or `.mts` source file. |
 | Files outside the project folder, also reached through `paths`, `extends` or a link | Keep them inside the folder of `tsconfig.json`, or approve their folder in `externalRoots`. Otherwise the run ends with `INPUT_ERROR`, see "Project settings". |
+
+Strings and tagged values (unions with a discriminant, `null` and `undefined`) are refused in v1, so `===` and `!==` on them are refused too (R-SEM-03). They are planned for milestone M5.
 
 Viper-TS also does not protect against untyped callers, supports only one TypeScript version, and has no server, plugin or result cache.
 

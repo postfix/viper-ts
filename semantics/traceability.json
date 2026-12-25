@@ -651,7 +651,7 @@
           "test": "each assumption has its source and origin, and the claim is conditional on external callers"
         }
       ],
-      "open": "Not built: === on strings and on tagged values. These types are refused."
+      "open": "Refused in v1 and planned for M5: === on strings and on tagged values, because both types are refused."
     },
     {
       "id": "R-SEM-04",
