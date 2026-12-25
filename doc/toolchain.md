@@ -95,7 +95,7 @@ PATH="$PREFIX/jdk/bin:$PATH" java -version
   cp runner/target/scala-2.13/viper-ts-runner.jar "$PREFIX/"
 ```
 
-sbt takes `java` from `PATH` and does not read `JAVA_HOME`, so both are set. `java -version` must print `Eclipse Adoptium` and `21.0.13.1`. A successful build also prints warnings and a `scala.MatchError` stack trace. What counts is the line `All tests passed` and the hash below.
+sbt takes `java` from `PATH` and does not read `JAVA_HOME`, so both are set. `java -version` must print `Temurin-21.0.13.1+2`. A successful build also prints warnings and a `scala.MatchError` stack trace. What counts is the line `All tests passed` and the hash below.
 
 A build with Java 21.0.13.1, from a clean checkout in which the Silicon submodule is unchanged and detached, gives a JAR whose SHA-256 is the one in `toolchain.lock.json`. The build stops with another Java version, or when the submodule is on another commit or on a branch. Check the result:
 
