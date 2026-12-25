@@ -152,13 +152,13 @@ For version 3, in addition to today:
 
 | Recorded against repeated | Difference |
 |---|---|
-| `map.json`, `resolved-contract.json`, byte for byte | `program`, `receipt` |
+| `map.json`, `resolved-contract.json`, byte for byte | `program`. When `claim` differs, `resolved-contract.json` follows from it and only `receipt` is reported |
 | The annotated `program.vpr` and `precondition.vpr` | `program` (as today) |
 | New obligations and `nodeId` | `obligations` (as today, and not when a limit ended one run) |
 | `claim.permissionPolicy` | `receipt` (part of `claim`) |
-| `invocations.json`: the runs of `compiler`, `runner`, `precondition` by target and tool: program, arguments, environment, config, `inputSha256` | `receipt`; the time limit and the temporary names are not compared. A `precondition` start that the repeat does not make, because the input is recorded, is compared with a proof start of the repeat. For a target with `resource_limit`, `runner` and `precondition` are compared where both runs have one, and `compiler` and `container` are not. `container` runs are not compared when replay differs or the engine is another one, and their `inputSha256` never |
+| `invocations.json`: the runs of `compiler`, `runner`, `precondition` by target and tool: program, arguments, environment, config, `inputSha256` | `receipt`; the time limit and the temporary names are not compared, nor the `inputSha256` of a target with a `program` difference. A `precondition` start that the repeat does not make, because the input is recorded, is compared with a proof start of the repeat. For a target with `resource_limit`, `runner` and `precondition` are compared where both runs have one, and `compiler` and `container` are not. `container` runs are not compared when replay differs or the engine is another one, and their `inputSha256` never |
 
-The answer of `reproduce` names what was not compared although `replay` and `resource_limit` do not explain it, in `message`, which begins `Not compared:`: the container starts under another container engine, the input of a container whose `replay.json` is absent or `cut`, and a precondition start when the repeat started no proof.
+The answer of `reproduce` names what was not compared although `replay` and `resource_limit` do not explain it, in `message`, which begins `Not compared:`: the container starts under another container engine or without one, the input of a container whose `replay.json` is absent or `cut`, and a precondition start when the repeat started no proof.
 
 ## How forged entries are refused
 
