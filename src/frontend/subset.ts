@@ -513,6 +513,8 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
   if (!walk.declaresFunction(text)) walk.used.add('import-function', node);
   const types = [...args].map((argument) => {
     const type = typeOf(walk, argument, scope, depth + 1);
+    // Passing an argument is an operation of its own, with a rule for each type.
+    useOn(walk, 'argument', type, argument);
     // A variable, so that the checks of the call and the callee name one object.
     if (type && typeof type !== 'string' && unbracketed(argument).kind !== SyntaxKind.Identifier) {
       walk.reject(argument, 'a record argument must be a variable: give it a name first');
@@ -668,6 +670,8 @@ function checkLiteral(
     names.add(text);
     walk.modeled.add(text);
     const type = typeOf(walk, value, scope, depth + 1);
+    // Setting an initial field is an operation of its own. A record is no value of a field.
+    if (!type || typeof type === 'string') useOn(walk, 'initial-field', type, member);
     if (!type) {
       complete = false;
       continue;
@@ -678,6 +682,13 @@ function checkLiteral(
       continue;
     }
     if (isTagged(type)) {
+      // Where the type of the variable declares the base type, the value is narrowed.
+      const wanted = of && typeof of !== 'string' ? of.members.get(text) : undefined;
+      if (wanted?.kind === 'value' && wanted.type === baseOf(type as ScalarType)) {
+        members.set(text, { kind: 'value', type: wanted.type, readonly: false });
+        mismatch(walk, value, type, wanted.type);
+        continue;
+      }
       walk.rejectType(value, `the field ${text} can be null or undefined, which is not supported`);
       complete = false;
       continue;
@@ -823,11 +834,15 @@ function checkUpdate(
     useOn(walk, 'assign', type, at);
   }
   const other = right ? typeOf(walk, right, scope, depth + 1) : type;
-  if (!type || !other) return;
   const baseKind = (of: ExpressionType) => {
     const kind = kindOf(of);
     return kind !== 'record' && kind !== 'nullish' && isTagged(kind) ? baseOf(kind) : kind;
   };
+  // The token is an operation of its own, beside the operator and the write. A target of a type without a
+  // rule, which is refused below, counts under the first rule of the token.
+  const own = rules.filter((rule) => rule.syntax === token);
+  walk.used.add((own.find((rule) => type && rule.representation === baseKind(type)) ?? own[0]!).id, at);
+  if (!type || !other) return;
   if (!right && baseKind(type) !== 'bigint' && baseKind(type) !== 'number') {
     return walk.rejectType(expression, `${token} needs a bigint or a number, not a ${kindOf(type)}`);
   }

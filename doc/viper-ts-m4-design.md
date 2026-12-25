@@ -172,13 +172,13 @@ What an inner loop does counts for every loop around it: the fields that are tou
 3.  **Read check.** For each different field read of a local or an assigned parameter in the user's clauses, the condition of the M3 check of a read: `invariant (c == r1 || (c != p1 && c != p2))`. It stands before the user's clauses, so a clause that reads `c.f` always has the permission.
 
 4.  **Reference.** For each record variable in scope at the loop that the loop assigns and that has no modeled field, `invariant c != null`. Such a variable has no permission line, which alone says that it is an object, and a call asks for that.
-5.  **New object.** For each record variable in scope at the loop that the loop assigns, that has a modeled field and that can hold no record parameter, `invariant !(c == p1 || c == p2)` with every record parameter. These lines stand before all other automatic lines. Without them, nothing says at the start of a round which objects such a variable is not, and a read or write through it asks for an effect on a parameter. A function without record parameters has none.
+5.  **Distinct objects.** For each record variable in scope at the loop that the loop assigns and that has a modeled field, `invariant !(c == o1 || c == o2)`, where the `o` are the record parameters and the other record variables with a common modeled field that `c` cannot be at this loop. A pair of two assigned variables stands in one of their two lines. These lines stand before all other automatic lines. Without the parameters in them, nothing says at the start of a round which objects such a variable is not, and a read or write through it asks for an effect on a parameter. Without the variables in them, the prover tries for the permission lines which variables are one object, and from about eight variables the run ends without an answer. A variable without such an object has no line.
 
-**Which variables can hold a record parameter.** A record comes only from a parameter, a variable, a conditional of these, or an object literal; no function returns one. A variable can hold a parameter when some assignment anywhere in the function gives it a parameter or a variable that can, also in one side of a conditional. The copy of an assigned parameter starts as that parameter. Every other record variable only ever holds objects that the function created, at every point of every run, so line 5 holds at the start of each loop and after each round. It is checked like every other line. A variable that can hold any one record parameter gets no line: two parameters can be one object. A variable that holds a parameter only outside the loop gets none either; the user then says in an invariant which objects it is not.
+**Which variables can be one object.** A record comes only from a parameter, a variable, a conditional of these, or an object literal; no function returns one. The lowering walks the function in the order of its statements and keeps the pairs of record variables and parameters that can be one object. Every two record parameters can. A literal gives an object that is in no pair. An assignment gives the target the pairs of its source, and the source itself; a conditional gives those of both sides. After an `if`, the pairs of both branches count. At a loop, the pairs are those at its start and those after any round, repeated until none is new. The pairs are per place: a parameter assigned after a loop takes nothing from the lines of that loop, and two variables that pass objects in a circle stay apart. A pair that is not listed is two objects in every run, and the walk uses nothing that the prover does not have there, so each line of 5 holds at the start and after each round. It is checked like every other line. Where two variables really can be one object, no line says otherwise. The walk copies all pairs at each branch and round, so it runs only for a function with at most 256 record locals. A larger function compares its variables with the record parameters only: a variable differs from them when no assignment anywhere in the function gives it a parameter, directly or through other variables. That takes time linear in the assignments.
 
 The user's clauses follow in their order.
 
-**What each part is for.** Without line 5, a loop that passes new objects from one variable to another was not proved without a clause about a parameter. Without line 2, the value of a field that only another record had written was lost (T17, `bad_touched`). Without the condition in line 2, the line was rejected, because both can be one object (T03, `bad_label_frame`). A label inside an outer loop means the last time it was passed (T04).
+**What each part is for.** Without line 5, a loop that passes new objects from one variable to another was not proved without a clause about a parameter, or with eight of them not at all. Without line 2, the value of a field that only another record had written was lost (T17, `bad_touched`). Without the condition in line 2, the line was rejected, because both can be one object (T03, `bad_label_frame`). A label inside an outer loop means the last time it was passed (T04).
 
 **Invariant clauses.** A clause of an invariant has the grammar of `ensures`, with these differences:
 
@@ -423,6 +423,8 @@ Both programs were proved, in 3.6 s and 3.8 s. With `result === old(b.value) + 3
 | `call` | `call.closed` | A call, used or dropped | `sec-function-calls` |
 | `import-function` | `call.closed` | A callee from another file | `sec-imports` |
 
+Each rule ID has one operand representation since then. `call` is the call with a `bigint` result; `call-boolean` and `call-number` are the others. Passing an argument has rules of its own, `argument`, `argument-boolean`, `argument-number` and `argument-record`, of `call.closed`, by the type of the argument.
+
 **Names.** Everything is numbered. No source name can give one of these: a source name always follows a letter, a number and `_`, or `m_`.
 
 | Part | Name |
@@ -446,7 +448,7 @@ Every walk over the typed form names each node, so a new node does not compile u
 | `invariant_entry` | Invariant clause | `invariants[i].clauses[j]` | The clause | `invariant.not.established`, `assertion.false` |
 | `invariant_kept` | Invariant clause | The same | The clause | `invariant.not.preserved`, `assertion.false` |
 | `loop_permission_entry`, `loop_permission_kept` | Automatic permission line | None | The loop | The same two errors, `insufficient.permission` |
-| `loop_frame_entry`, `loop_frame_kept` | Automatic frame line, read check, reference line and new-object line | None | The loop | The same two errors, `assertion.false` |
+| `loop_frame_entry`, `loop_frame_kept` | Automatic frame line, read check, reference line and distinct-objects line | None | The loop | The same two errors, `assertion.false` |
 | `call_effect` | Effect of the callee at each call | None | The argument | `assert.failed`, `assertion.false` |
 | `call_requires` | `requires` clause of the callee at each call | None | The call | `assert.failed`, `assertion.false` |
 | `call_transfer` | Call | None | The call | `call.precondition`, every reason |
@@ -666,7 +668,7 @@ A missing `claim.invariants`, `claim.callees` or `trace` has a reason in `absent
 `validateReceipt` checks in addition:
 
 *   Each invariant clause has exactly one `invariant_entry` and one `invariant_kept`. `claim.invariants` is there exactly when `features` has `while` or `for`, and no two entries have one loop. Each loop lies inside `target.byteSpan`, and two loops are apart or one is inside the other.
-*   `claim.callees` is there exactly when `features` has `call`, and names no function twice. Each `target` is another target of this receipt with the same file and symbol, status `PROVED` and the same `contractSha256`. The callees have no cycle. With scope `run`, where the status of the run replaces the target's own, the status of the callee is not compared.
+*   `claim.callees` is there exactly when `features` has `call`, `call-boolean` or `call-number`, and names no function twice. Each `target` is another target of this receipt with the same file and symbol, status `PROVED` and the same `contractSha256`. The callees have no cycle. With scope `run`, where the status of the run replaces the target's own, the status of the callee is not compared.
 *   For each callee, the numbers of `call_effect` and `call_requires` are the number of its `call_transfer` times the number of its effects and of its preconditions. Each callee has at least one `call_transfer`.
 *   `INVARIANT_FALSE` and `CALL_PRECONDITION_FALSE` come with `trace.status` `clause_false`, the fitting `kind`, and a clause whose obligation is `REJECTED` or `UNKNOWN`. The input passes `checkInput`. `trace.first.span` is the loop of that clause or, for a call, the span of a `call_requires` obligation of that callee and clause.
 *   A target with a `CALLEE_*` reason, `INVALID_CALLEE` or `UNSUPPORTED_CALL` has no claim.
@@ -691,7 +693,7 @@ A missing `claim.invariants`, `claim.callees` or `trace` has a reason in `absent
 
 `control.loop` and `call.closed` are closed until their rules are qualified, by the procedure of M2. `CapabilityId`, `rules.schema.json`, `qualification.schema.json` (six capabilities), `FOLDERS` and `references` in `tests/unit/helpers/qualification.ts`, and `ALL_CAPABILITIES` in `helpers/gates.ts` learn them. While a gate is closed, a target that needs it ends with `UNSUPPORTED_SYNTAX`, at the first loop or call. It shows no reason that only an open gate can give: no `MISSING_INVARIANT`, no `UNSUPPORTED_CALL` and no `INVALID_CONTRACT` of an invariant. Other refused syntax is still listed behind the message of the gate. An entry in `invariants` needs the gate of loops too. While `call.closed` is closed, no name of a callee is looked up. Both gates are independent: a loop needs only the first.
 
-`FOLDERS`: `while` has `statements/while`; `for` has `statements/for`; `call` has `expressions/call` and `statements/function`; `import-function` has `module-code`.
+`FOLDERS`: `while` has `statements/while`; `for` has `statements/for`; `call` has `expressions/call` and `statements/function`; `argument` has `expressions/call`; `import-function` has `module-code`.
 
 Every change to `src/` needs the recorded runs of all rules again.
 
@@ -1194,7 +1196,7 @@ All units go to one branch, which goes to `main` only after unit 7. Unit 1 comes
 *   The four rules are qualified, and the gates `control.loop` and `call.closed` are open.
 *   Each `INVARIANT_FALSE` of the corpus comes from the trace, and the independent reviewer has confirmed it by hand.
 *   The corpus has at least 5 functions of other projects with their licence, and the record of the search. The counts of all floors of the spec are printed by the manifest check.
-*   **The corpus is frozen:** `corpus/frozen.json` has the hash of the manifest and of each case, and a test compares them. A later change of a case needs a new entry with a reason.
+*   **The corpus is frozen:** `corpus/frozen.json` has the hash of the manifest and of each case, and a test compares them. A later change of a case needs a new entry with a reason, which `node tests/unit/helpers/frozen.ts "<reason>"` adds; no entry is written over.
 *   **The command line stands alone:** the package from `npm pack`, installed in an empty folder outside the repository, runs `check-env`, `verify` and `reproduce` on the example. Nothing is published.
 *   **Soundness review:** a reviewer who wrote none of the code tries to get a false `PROVED`, and checks the lowering of loops and calls and the header of a callee against the ECMAScript text. The findings are in `doc/m4-review.md`.
 *   **Traceability:** `traceability.test.ts` passes, and `node tests/report.ts --check` finds the report complete.

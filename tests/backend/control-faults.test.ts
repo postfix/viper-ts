@@ -115,6 +115,27 @@ fault('an ensures line of a callee changed to a stronger one proves a false clai
   [{ symbol: 'step', ensures: ['result > x'] }, { symbol: 'f', ensures: ['result === x + 1n'] }],
   (text) => replace(text, 'ensures (r_result > v0_x)', 'ensures (r_result == (v0_x + 1))'), ['postcondition ensures[0]']);
 
+// `f(a, b)` passes b on, and the claim is that of a.
+const PASSED: [type: string, contracts: Controlled[]][] = [
+  ['bigint', [{ symbol: 'id', ensures: ['result === x'] }, { symbol: 'f', ensures: ['result === a'] }]],
+  ['boolean', [{ symbol: 'id', ensures: ['result === x'] }, { symbol: 'f', ensures: ['result === a'] }]],
+  ['number', [{ symbol: 'id', requires: ['x === x'], ensures: ['result === x'] },
+    { symbol: 'f', requires: ['a === a', 'b === b'], ensures: ['result === a'] }]],
+  ['Cell', [{ symbol: 'id', effects: ['r x.value'], ensures: ['result === x.value'] },
+    { symbol: 'f', effects: ['r a.value', 'r b.value'], ensures: ['result === a.value'] }]],
+];
+test('an argument replaced by another of its type proves a false claim', LIMIT, async () => {
+  for (const [type, contracts] of PASSED) {
+    const [result, value] = type === 'Cell' ? ['bigint', 'x.value'] : [type, 'x'];
+    const source = `${type === 'Cell' ? CELL : ''}export function id(x: ${type}): ${result} { return ${value}; }
+      export function f(a: ${type}, b: ${type}): ${result} { return id(b); }`;
+    const { text, obligations } = await emitted(source, contracts);
+    assert.deepEqual(await prove(text, obligations), ['postcondition ensures[0]'], `${type}\n${text}`);
+    const got = await outcome(replace(text, 'm0_id(v1_b)', 'm0_id(v0_a)'));
+    assert.equal(got.outcome, 'success', `${type}: ${why(got)}`);
+  }
+});
+
 test('a call bound to a function of the same name in another file proves a false claim', LIMIT, async () => {
   const files = {
     'a.ts': STEP,
@@ -215,6 +236,19 @@ for (const [name, body, loops] of [
     }
   });
 }
+
+// Without the lines that say which of them are distinct, the prover tries for eight variables which are one
+// object, and gives no answer. Two of the eight have a second field, and one of the six takes from them.
+test('eight records that a loop passes in a circle are proved, and a false claim is not', LIMIT, async () => {
+  const names = Array.from({ length: 8 }, (_, i) => `c${i}`);
+  const body = `${names.map((c) => `let ${c}: Cell = { value: 1n };`).join(' ')}
+    ${rounds('i', `const t = c0; ${names.slice(1).map((c, i) => `${names[i]} = ${c};`).join(' ')} c7 = t;`)}`;
+  for (const [claim, rejected] of [['result === n', []], ['result === n + 1n', ['postcondition ensures[0]']]] as const) {
+    const { text, obligations } = await emitted(`${CELL}${HEAD} { ${body} return n; }`,
+      [{ symbol: 'f', ensures: [claim], invariants: [['0n <= i']] }]);
+    assert.deepEqual(await prove(text, obligations), rejected, text);
+  }
+});
 
 test('a record that can be a parameter gets no line that says otherwise', LIMIT, async () => {
   const source = `${CELL}${HEAD} { let d: Cell = { value: 1n }; let c: Cell = d;

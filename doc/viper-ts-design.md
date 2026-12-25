@@ -118,7 +118,7 @@ Nothing else in the spec is replaced. Where the code still does less than the sp
 |---|---|
 | R-SEC-03: confinement of the compiler, harness and emitted code, with a report of it | Only the replay container confines code, and `check-env` reports what it observed there. The receipt has the field `confinement`, which no run fills; `absent` says so. |
 | R-SEM-05, R-VIP-02: origin for every statement, obligations for contract checks and completeness | Only the obligations of the proof are mapped, each with its origin and source hash. The program has no node IDs, so `nodeId` is absent. |
-| §5: separate capability IDs for token, operand representation, typing and effect combinations | Each rule is one token with its operand types. The capabilities are six of §2: `scalar.bool`, `scalar.bigint`, `scalar.number`, `heap.record`, `control.loop` and `call.closed`. |
+| §5: separate capability IDs for token, operand representation, typing and effect combinations | Each rule ID is one token or operation with one operand representation, see `rules.json` under "Lowering". The capabilities are six of §2: `scalar.bool`, `scalar.bigint`, `scalar.number`, `heap.record`, `control.loop` and `call.closed`. |
 | R-EVD-01: resolved contract and invocation manifest in the bundle; a redacted report is labelled as not independently reproducible | The bundle has the original contracts and the options. The assumptions are in the receipt. Viper-TS makes no redacted report. |
 | R-HEAP-01: the chosen permission policy is recorded | The receipt lists the effects of a target. It has no line for the policy, which only this document states. |
 | R-SEM-03: `===` on strings and tagged values | Both types are refused. |
@@ -279,7 +279,7 @@ A container program that is configured and there, and cannot start a container o
 
 ### Capability gates and qualification
 
-A backend pass is not enough to enable a rule (spec §2 and §11). `semantics/rules.json` gives each rule one capability, `scalar.bool`, `scalar.bigint`, `scalar.number`, `heap.record`, `control.loop` or `call.closed`, and a digest of its definition: the rule without its links to cases, and the hash of the Viper file that its forms call, if any. A rule that works on more than one type belongs to `scalar.bool`; the types of its operands ask for their own capability.
+A backend pass is not enough to enable a rule (spec §2 and §11). `semantics/rules.json` gives each rule one capability, `scalar.bool`, `scalar.bigint`, `scalar.number`, `heap.record`, `control.loop` or `call.closed`, and a digest of its definition: the rule without its links to cases, and the hash of the Viper file that its forms call, if any. A rule belongs to the capability of its representation, `scalar.bigint`, `scalar.bool` for `boolean` or `scalar.number`, or to that of its construct: `heap.record` for records and fields, `control.loop` for loops and `call.closed` for calls and arguments. `block` and `if` have no representation and belong to `scalar.bool`. The types of the values ask for their own capability.
 
 `semantics/qualification.json` holds, for each capability, a gate, `open` or `closed`, and for each rule:
 
@@ -609,8 +609,7 @@ JavaScript reads one of the two sides of `c ? a : b`, and the right side of `&&`
 ```json
 { "schemaVersion": 1, "ecmascriptEdition": "2026", "rules": [
 { "id": "equal", "syntax": "===", "ecmascript": "sec-equality-operators",
-  "signatures": [ { "operands": ["bigint", "bigint"], "result": "boolean" },
-                  { "operands": ["boolean", "boolean"], "result": "boolean" } ],
+  "signatures": [ { "operands": ["bigint", "bigint"], "result": "boolean" } ],
   "viper": "({0} == {1})", "helper": null,
   "cases": { "true": ["true-shadow"], "false": ["false-assigned-parameter"] } },
 { "id": "divide", "syntax": "/", "ecmascript": "sec-multiplicative-operators",
@@ -625,7 +624,8 @@ JavaScript reads one of the two sides of `c ? a : b`, and the right side of `&&`
 ```
 
 *   `{0}`, `{1}` and `{2}` stand for the operands in source order. For a literal, `{0}` is its converted value.
-*   `signatures` lists every accepted combination of types. `conditional` has two: a `boolean` condition with two `bigint` or two `boolean` values.
+*   `signatures` lists the accepted types.
+*   A rule ID has one operand representation, `representation` (spec §5): the type of the value that it works on. Where a construct works on more than one type, the bare ID is that of `bigint` and the others end in `-boolean`, `-number` or `-record`, such as `conditional` and `conditional-boolean`. A rule that works on no value of its own (`block`, `if`, `while`, `for`, `import-function`) has `null`. Passing an argument (`argument`) and setting the initial value of a field (`initial-field`) are operations of their own, so `call` names the type of the result alone and `allocate-record` none of its fields.
 *   `helper` is `null` or the function from `semantics/bigint.vpr` that the form needs.
 *   A rule is enabled when it is in this file and the gate of its capability is open, see "Capability gates and qualification". The file is qualified only for the versions in `toolchain.lock.json`.
 *   `capability` and `digest`, which the examples above leave out, are those of "Capability gates and qualification".
@@ -715,7 +715,7 @@ The order for `number` is in the M2 design, and the order for records in the M3 
 
 #### Replay eligibility
 
-Replay runs only if the target can be called from outside its file (the rules below), its file contains only function declarations, type declarations, `import type` declarations and export lists without `from`, and the compiled JavaScript contains no import except those that the M4 design allows ("Replay across files"). In any other file, code could run at load time, so replay is `unavailable`. A target counts as exported when it has `export` or is in an export list of its own file. The harness uses the first exported name, which `as` can change. For a target that its file does not export, the module is the JavaScript that the compiler wrote, unchanged, and behind it one line of its own, `export { name };`, with the name of the function declaration, and the harness calls it by that name. The line is added only when that name is an identifier, the file exports nothing else under it, and the file does not run as a script; the other rules of this section hold for the JavaScript without the line, and the files that the target imports are not changed. The rules against a replaced function ("Scope") refuse such a target as they refuse an exported one, so the added export gives the function that was proved. The name comes from the syntax tree of the source file, and a file with `import(...)` or `import.meta` anywhere is not eligible. The compiled JavaScript is checked only for an import or load-time code that the compiler itself added. It is never used to choose the function: in a trial, valid JavaScript such as `a < b > /re/` was read as a call with type arguments, and text inside the regular expression then looked like an export of another function.
+Replay runs only if the target can be called from outside its file (the rules below), its file contains only function declarations, type declarations, `import type` declarations and export lists without `from`, and the compiled JavaScript contains no import except those that the M4 design allows ("Replay across files"). In any other file, code could run at load time, so replay is `unavailable`. A target counts as exported when it has `export` or is in an export list of its own file. The harness uses the first exported name, which `as` can change. For a target that its file does not export, the module is the JavaScript that the compiler wrote, unchanged, and behind it one line of its own, `export { name };`, with the name of the function declaration, and the harness calls it by that name. The line is added only when that name is an identifier, the file exports no other value under it (the compiler is asked, so a type under the name does not count), the file does not run as a script, and no file that replay loads, the target's own included, imports or re-exports the name from the target's file: Node refuses to load such an import of a name that is not exported, and with the line it would load. The reason is then given also for a target without a loop and a call. A namespace import and `export *`, which would show the new name too, are in no file that replay loads; the other rules of this section hold for the JavaScript without the line, and the files that the target imports are not changed. The rules against a replaced function ("Scope") refuse such a target as they refuse an exported one, so the added export gives the function that was proved. The name comes from the syntax tree of the source file, and a file with `import(...)` or `import.meta` anywhere is not eligible. The compiled JavaScript is checked only for an import or load-time code that the compiler itself added. It is never used to choose the function: in a trial, valid JavaScript such as `a < b > /re/` was read as a call with type arguments, and text inside the regular expression then looked like an export of another function.
 
 ### Interfaces
 
@@ -879,7 +879,7 @@ For `abs`, the target entry looks like this. Positions and hashes are shortened:
   "status": "PROVED", "reasonCode": null, "diagnostics": [],
   "claim": { "kind": "functional", "profile": "m2",
     "features": ["conditional", "equal", "greater-equal", "less",
-                 "literal-bigint", "negate", "or", "return", "scalar.bigint", "scalar.bool"],
+                 "literal-bigint", "negate", "or", "return", "scalar.bigint"],
     "inputDomain": [ { "name": "x", "type": "bigint" } ],
     "assumptions": [
       { "id": "typed-callers", "text": "...", "source": "viper-ts", "origin": "verifier" },
@@ -1021,6 +1021,7 @@ It uses the saved source, contracts, witnesses and options, and works in a tempo
 *   A bundle can come from another person, so every path in it is checked before a file is written. Absolute paths, `..` parts and links give a `bundle` difference.
 *   A bundle that cannot be read, or whose `scope` is `run`, gives a `bundle` difference, because there is no proof to repeat. So does a folder without a file, more than 101,000 entries, a file name that is not UTF-8, a path listed twice in `links.json`, and a saved runner result file or `toolchain.json` that does not have its form (see "Interfaces").
 *   The recorded compiler and tools must match the lock file and the installed tools. This includes the Viper-TS version, `semanticsDigest`, the Silicon and Silver commits and the replay image. Otherwise there is a `toolchain` difference. A missing or invalid host configuration also gives one.
+*   The added export ("Replay eligibility") changes the receipt. A bundle that an older build wrote for a false claim about a target that its file does not export repeats as `undecided` with a `replay` difference only when that build had the same `semanticsDigest`; otherwise as `undecided` with a `toolchain` difference. An older build cannot read a bundle that has `addedExport`, because its schema refuses the field. No release exists, so no bundle of a released version is affected.
 *   The saved source has no `typescript` package, so `reproduce` calls `verify.ts` with a parameter that skips the project compiler check.
 
 **A recorded `TOOL_ERROR`.** A bundle with a `TOOL_ERROR` proves nothing about that target. It gives `match` only when the tool fails in the same way again. Otherwise it gives `mismatch`, or `undecided` beside a `resource_limit` difference alone, and neither means that the bundle is false.
@@ -1301,6 +1302,8 @@ In `rules.json`, `syntax` is the operator for unary and binary operators and `nu
 | `block` | `{ ... }` | `true-shadow` | `false-inner-variable` | A labeled block |
 | `if` | `if (c) { ... } else { ... }` | `true-clamp` | `false-clamp-unordered` | `switch` |
 | `return` | `return x;` | `true-sign` | `false-early-return` | `return;` |
+
+The table has the rules of M1. `conditional`, `equal`, `not-equal`, `declare`, `assign` and `return` have a second ID for `boolean` since then, with the suffix `-boolean`. `rules.json` has the cases of every rule.
 
 #### Documents
 

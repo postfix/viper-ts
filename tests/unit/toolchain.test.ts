@@ -772,7 +772,12 @@ test("loadHostConfig follows as many links as the system does", (t) => {
   f.write("app/keep", "");
   symlinkSync(f.at("app/keep"), f.at("40"));
   for (let i = 39; i > 0; i--) symlinkSync(f.at(`${i + 1}`), f.at(`${i}`));
-  assert.equal(readFileSync(f.at("1"), "utf8"), "");
+  // Forty links are as many as Linux follows, and one more is refused. That the forty lead to the end is asked
+  // of realpath(3), which follows them one at a time: the kernel can start a walk again, for a change anywhere,
+  // and then counts the links a second time, so that it sometimes refuses an open of these forty with ELOOP.
+  assert.equal(realpathSync.native(f.at("1")), f.at("app/keep"));
+  symlinkSync(f.at("1"), f.at("0"));
+  assert.throws(() => readFileSync(f.at("0")), { code: "ELOOP" });
   const path = f.write("config.json", JSON.stringify({ ...hostConfig(), z3Path: f.at("1") }));
   assert.throws(() => loadHostConfig(path, f.at("app")), fails("INVALID_HOST_CONFIG"));
 });

@@ -19,5 +19,9 @@
 {"id": "return-tagged", "syntax": null, "ecmascript": "sec-return-statement", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
 {"id": "call-tagged", "syntax": null, "ecmascript": "sec-function-calls", "capability": "call.closed", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
 {"id": "wrap-tagged", "syntax": null, "ecmascript": "sec-ecmascript-language-types", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
-{"id": "narrow", "syntax": null, "ecmascript": "sec-ecmascript-language-types", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null}
+{"id": "narrow", "syntax": null, "ecmascript": "sec-ecmascript-language-types", "capability": "scalar.tagged", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
+{"id": "argument-string", "syntax": null, "ecmascript": "sec-function-calls", "capability": "call.closed", "representation": "string", "signatures": [], "viper": null, "helper": null},
+{"id": "argument-tagged", "syntax": null, "ecmascript": "sec-function-calls", "capability": "call.closed", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
+{"id": "initial-field-string", "syntax": null, "ecmascript": "sec-object-initializer", "capability": "heap.record", "representation": "string", "signatures": [], "viper": null, "helper": null},
+{"id": "initial-field-tagged", "syntax": null, "ecmascript": "sec-object-initializer", "capability": "heap.record", "representation": "tagged", "signatures": [], "viper": null, "helper": null}
 ] }

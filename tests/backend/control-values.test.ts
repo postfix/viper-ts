@@ -81,6 +81,10 @@ const all = (async () => (await Promise.all(CASES.map(programs))).flat())();
 const calls = ({ callees, files }: Case, type: string) => callees.length > 0 && Object.keys(files).length === 1 &&
   callees.some(({ symbol }) => new RegExp(`function ${symbol}\\([^)]*\\): ${type}\\b`).test(Object.values(files).join('\n')));
 
+// Whether a case of one file passes an argument of this type to a function.
+const passes = ({ callees, files }: Case, type: string) => Object.keys(files).length === 1 && callees.some(({ symbol }) =>
+  new RegExp(`function ${symbol}\\((?:[^()]*, )?\\w+: ${type}`).test(Object.values(files).join('\n')));
+
 // The cases of each rule of loops and calls, which are the names of these tests (semantics/qualification.json).
 const RULES: Record<string, (one: Case) => boolean> = {
   while: (one) => Object.values(one.files).some((source) => /\bwhile \(/.test(source)),
@@ -88,6 +92,10 @@ const RULES: Record<string, (one: Case) => boolean> = {
   call: (one) => calls(one, 'bigint'),
   'call-boolean': (one) => calls(one, 'boolean'),
   'call-number': (one) => calls(one, 'number'),
+  argument: (one) => passes(one, 'bigint\\b'),
+  'argument-boolean': (one) => passes(one, 'boolean\\b'),
+  'argument-number': (one) => passes(one, 'number\\b'),
+  'argument-record': (one) => passes(one, '(?:Cell\\b|\\{)'),
   'import-function': (one) => Object.keys(one.files).length > 1,
 };
 
@@ -118,4 +126,8 @@ test("Node's result is proved and a wrong one rejected, for for", LIMIT, () => p
 test("Node's result is proved and a wrong one rejected, for call", LIMIT, () => provedByRule('call'));
 test("Node's result is proved and a wrong one rejected, for call-boolean", LIMIT, () => provedByRule('call-boolean'));
 test("Node's result is proved and a wrong one rejected, for call-number", LIMIT, () => provedByRule('call-number'));
+test("Node's result is proved and a wrong one rejected, for argument", LIMIT, () => provedByRule('argument'));
+test("Node's result is proved and a wrong one rejected, for argument-boolean", LIMIT, () => provedByRule('argument-boolean'));
+test("Node's result is proved and a wrong one rejected, for argument-number", LIMIT, () => provedByRule('argument-number'));
+test("Node's result is proved and a wrong one rejected, for argument-record", LIMIT, () => provedByRule('argument-record'));
 test("Node's result is proved and a wrong one rejected, for import-function", LIMIT, () => provedByRule('import-function'));

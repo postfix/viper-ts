@@ -579,9 +579,9 @@ class Writer {
       this.line('declared_type', span, condition, 1, indent);
       return;
     }
-    if (line.kind === 'fresh') {
+    if (line.kind === 'distinct') {
       // Not a conjunction: Silicon would give an error at one of its parts, which is no obligation.
-      const same = line.parameters.map((parameter) => `${name} == ${viperName(parameter)}`).join(' || ');
+      const same = line.others.map((other) => `${name} == ${viperName(other)}`).join(' || ');
       this.line('loop_frame', span, `!(${same})`, 0, indent);
       return;
     }

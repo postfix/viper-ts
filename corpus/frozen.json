@@ -372,7 +372,7 @@
   },
   {
    "id": "true-update-number",
-   "sha256": "2ede078d8f55f8aec88a22ff02bb145304f7c687ac2a5a1575e3d3eb457fed3a",
+   "sha256": "a772488292c8036acc0d59cd4c83ec9345eed6af129063924886d629cf842bca",
    "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
   },
   {
@@ -387,7 +387,7 @@
   },
   {
    "id": "true-update-alias",
-   "sha256": "0e142b949bbc0cbcfb5b5efb080b2cf481370b61cc6f93de8b61831fe7b6e2fa",
+   "sha256": "b6ac3f67c627c507e7ba1cca9b0a9dcaa5f11737fd49070af0a94f6c91eff08e",
    "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
   },
   {
@@ -427,6 +427,86 @@
   },
   {
    "id": "real-mathgl-zeros",
+   "sha256": "5b10877c8bac50913fd5f4c348fc46546ff069ab6dff2ee8040f1bcd8fc90db0",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "real-mathgl-capacity",
+   "sha256": "431d0ca0db8092485091cc01ec765a5e54986f62332843dc635232a2562c1648",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "real-formatjs-weight",
+   "sha256": "a070a8b13f367dd44806522f0e8e10cf75dfbfd0bbbd9e181ceac52137ddd850",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "manifest",
+   "sha256": "dfd49b39e7f36b59e6c0bdd768aeefd8ca64b72dd468ba80a2c19bfe8beb51ce",
+   "reason": "the cases for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "true-update-number",
+   "sha256": "2ede078d8f55f8aec88a22ff02bb145304f7c687ac2a5a1575e3d3eb457fed3a",
+   "reason": "the stronger contract that the review of the case asked for"
+  },
+  {
+   "id": "true-update-alias",
+   "sha256": "0e142b949bbc0cbcfb5b5efb080b2cf481370b61cc6f93de8b61831fe7b6e2fa",
+   "reason": "the stronger contract that the review of the case asked for"
+  },
+  {
+   "id": "real-mathgl-zeros",
+   "sha256": "21cae421c7d175e6816011eefdb89ff7a74a0b21936b43219af81f278839c331",
+   "reason": "the stronger contract that the review of the case asked for"
+  },
+  {
+   "id": "real-mathgl-capacity",
+   "sha256": "2e88f1f1a7d992dfffecc61d58c54a0921cf2bdc5c70b28a47e70e173503764f",
+   "reason": "the stronger contract that the review of the case asked for"
+  },
+  {
+   "id": "real-formatjs-weight",
+   "sha256": "a557ead2848692c0405818185ac92088ff315ba4b4160a8fc3a872170c1d8427",
+   "reason": "the stronger contract that the review of the case asked for"
+  },
+  {
+   "id": "manifest",
+   "sha256": "f8d8ad09892db3d0e134edb0c3c5df43c8e3bd4d74d2b6c9051bf2f073af667a",
+   "reason": "the stronger contracts that the review asked for, and the category floating-point for each real case that uses number rules"
+  },
+  {
+   "id": "manifest",
+   "sha256": "5d3c5526ecaa6f1112ef2725cc2496471d25df12a252db26845acc0180f89e16",
+   "reason": "the review records of the 19 cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "622d8d3ac4eebb4a398266808ea2c2daa67150788cdb49a2a589142431fe8108",
+   "reason": "the case false-hidden-abs"
+  },
+  {
+   "id": "false-hidden-abs",
+   "sha256": "51c044c2ab1fcacf322342d67393313334d7d3421f2333549a8577ebf25e310a",
+   "reason": "a false claim about a function that its file does not export, which replay now runs"
+  },
+  {
+   "id": "manifest",
+   "sha256": "a305a45306ca0ab7652400fe6852a44cb8e71bd230deab7b59250cc4a2f4925c",
+   "reason": "the review record of false-hidden-abs"
+  },
+  {
+   "id": "true-update-number",
+   "sha256": "2ede078d8f55f8aec88a22ff02bb145304f7c687ac2a5a1575e3d3eb457fed3a",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "true-update-alias",
+   "sha256": "0e142b949bbc0cbcfb5b5efb080b2cf481370b61cc6f93de8b61831fe7b6e2fa",
+   "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
+  },
+  {
+   "id": "real-mathgl-zeros",
    "sha256": "21cae421c7d175e6816011eefdb89ff7a74a0b21936b43219af81f278839c331",
    "reason": "a new case for ++, -- and compound assignments (doc/viper-ts-updates-design.md)"
   },
@@ -444,11 +524,6 @@
    "id": "manifest",
    "sha256": "a305a45306ca0ab7652400fe6852a44cb8e71bd230deab7b59250cc4a2f4925c",
    "reason": "the cases for ++, -- and compound assignments (doc/viper-ts-updates-design.md), with the stronger contracts that their review asked for, and the category floating-point for each real case that uses number rules, and the review records of the 19 cases, and the case false-hidden-abs, and the review record of false-hidden-abs"
-  },
-  {
-   "id": "false-hidden-abs",
-   "sha256": "51c044c2ab1fcacf322342d67393313334d7d3421f2333549a8577ebf25e310a",
-   "reason": "a false claim about a function that its file does not export, which replay now runs"
   },
   {
    "id": "manifest",
@@ -474,6 +549,91 @@
    "id": "false-call-number",
    "sha256": "f96ec83daa9f1cd18a25258ad98b6ded520bfdeecd83948138033b18115d9d03",
    "reason": "new case for a rule ID of the split; not reviewed yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "0db0d4d3f495ed39a957aa1f476390d98730267e1ac0508c62b1baf2f84adcc0",
+   "reason": "argument and initial field have rule IDs of their own"
+  },
+  {
+   "id": "true-call-flag",
+   "sha256": "c537e6642d798af30374280c334debb8c2e0d304f7b0d2c8a9b65ce7a7424ed5",
+   "reason": "new case for a rule ID of an argument; not reviewed yet"
+  },
+  {
+   "id": "false-heap-initial-boolean",
+   "sha256": "9a4a045bc4539345e0a0840f6638b8d1d2ab1064c46916d179352510e3bf973c",
+   "reason": "new case for a rule ID of an initial field; not reviewed yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "a6a151fa5c1f3a6feaab67d4e3c359c3d021560a7cc99f74e557510c0ba84781",
+   "reason": "an update has a rule ID of its token"
+  },
+  {
+   "id": "true-update-tokens",
+   "sha256": "ef43ca3ec78ddda0d171b7d3f8569dc4aa4e140e8fbca4c64bbae947c8bbe48a",
+   "reason": "new case for the rule ID of an update; not reviewed yet"
+  },
+  {
+   "id": "false-update-number-tokens",
+   "sha256": "1c00b7d6d0deea8714c4f3cdae911908b0e6ef66d7912695ba4ff398d7bdece5",
+   "reason": "new case for the rule ID of an update; not reviewed yet"
+  },
+  {
+   "id": "false-update-integer-tokens",
+   "sha256": "058b7559f33a4600d0f30132bf61be1de30eb5bb3aeb667d303f9ba9e116c117",
+   "reason": "new case for the rule ID of an update; not reviewed yet"
+  },
+  {
+   "id": "false-update-logical",
+   "sha256": "63c9217a6bfa8b16f8d40fb0769df0df8416c1fdddf7cb079551c1eb04a12f46",
+   "reason": "new case for the rule ID of an update; not reviewed yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "991c6d634505a3ad14eb8c293b30850133e583299d7a2c1e1c82b4019465c2f5",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "t262-true-compound-assignment",
+   "sha256": "36500c96cd9c1c232243a7449c1226d6173422f205f248d75c205e91c518cb3e",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "t262-true-compound-whitespace",
+   "sha256": "afe9b8a2f7d2466696b138a7801e1ba56dbc381bebf440f7c44b785009a36b27",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "t262-true-update-number",
+   "sha256": "81bf589714030117168428e9b736047d1e1177eafe11d2e53cbf1f64bf8c2bc9",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "t262-true-update-bigint",
+   "sha256": "bda7b4d1f3f7adc119b5f0113db6284ccaa1a31e9c27404a13261c79976721a8",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "t262-true-update-whitespace",
+   "sha256": "08d2c346a279ed3d106ae200bf311249ea47a656b0a9b666d37683dfdfdbf8f0",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "t262-false-update-number",
+   "sha256": "de6718d625b6df8829254015a0366c299a188386a2ae7f49b7eb9db560bdf46a",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "t262-false-update-bigint",
+   "sha256": "4bb80c6aa2e8e7e0bd38ee6fe720f1c486183c576a23bd7c8346f70cf7630489",
+   "reason": "Test262 cases for ++, --, +=, -=, *= and /=; not reviewed yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "96ba46679cb233dc9df17a60f1eaa6e4e97a3a41669416de812725ebfc4de259",
+   "reason": "update rule IDs that three rule lists missed; review records of 192 cases"
   }
  ]
 }

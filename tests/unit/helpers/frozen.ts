@@ -1,4 +1,5 @@
-// The hashes that corpus/frozen.json holds. `node tests/unit/helpers/frozen.ts` freezes the corpus as it is.
+// The hashes that corpus/frozen.json holds. `node tests/unit/helpers/frozen.ts` freezes the corpus as it is, and
+// `node tests/unit/helpers/frozen.ts "<reason>"` adds an entry for each later change. No entry is written over.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { sha256 } from "../../../src/hash.ts";
@@ -27,11 +28,22 @@ export function current(): Hashes {
   };
 }
 
+// The hash that stands for each: the frozen one, or that of its last change.
+const standing = (frozen: Frozen) => new Map([["manifest", frozen.manifest], ...Object.entries(frozen.cases),
+  ...frozen.changes.map((one): [string, string] => [one.id, one.sha256])]);
+
+// `frozen` with an entry behind the others for each hash that no longer stands.
+export function addChanges(frozen: Frozen, now: Hashes, reason: string): Frozen {
+  if (!reason) throw new Error("a change needs a reason");
+  const stands = standing(frozen);
+  const changed = [["manifest", now.manifest] as const, ...Object.entries(now.cases)].filter(([id, sha256]) => stands.get(id) !== sha256);
+  if (changed.length === 0) throw new Error("nothing changed since the last entry");
+  return { ...frozen, changes: [...frozen.changes, ...changed.map(([id, sha256]) => ({ id, sha256, reason }))] };
+}
+
 export function frozenProblems(frozen: Frozen, now: Hashes): string[] {
   const problems = frozen.changes.filter((one) => !one.reason).map((one) => `the change of ${one.id} has no reason`);
-  // The hash that stands for each: the frozen one, or that of its last change.
-  const stands = new Map([["manifest", frozen.manifest], ...Object.entries(frozen.cases),
-    ...frozen.changes.map((one): [string, string] => [one.id, one.sha256])]);
+  const stands = standing(frozen);
   if (stands.get("manifest") !== now.manifest) problems.push("the manifest is not the frozen one");
   for (const id of new Set([...stands.keys(), ...Object.keys(now.cases)])) {
     if (id !== "manifest" && stands.get(id) !== now.cases[id]) problems.push(`case ${id} is not the frozen one`);
@@ -40,6 +52,8 @@ export function frozenProblems(frozen: Frozen, now: Hashes): string[] {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  if (existsSync(FROZEN_FILE)) throw new Error("the corpus is frozen: a change needs a new entry under `changes`, with a reason");
-  writeFileSync(FROZEN_FILE, `${JSON.stringify({ schemaVersion: 1, ...current(), changes: [] }, null, 1)}\n`);
+  const reason = process.argv[2];
+  if (existsSync(FROZEN_FILE) && reason === undefined) throw new Error("the corpus is frozen: give the reason of the change as an argument");
+  const frozen = existsSync(FROZEN_FILE) ? addChanges(readFrozen(), current(), reason!) : { schemaVersion: 1, ...current(), changes: [] };
+  writeFileSync(FROZEN_FILE, `${JSON.stringify(frozen, null, 1)}\n`);
 }

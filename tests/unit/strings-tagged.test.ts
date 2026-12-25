@@ -99,3 +99,20 @@ test('a narrowing in a clause is an obligation of the clause', LIMIT, async () =
   const found = emitProgram(f!).obligations.filter(({ kind }) => kind === 'narrowing');
   assert.deepEqual(found.map(({ clauseId }) => clauseId), ['requires[1]']);
 });
+
+test('arguments, initial fields and update tokens have the rule of their representation', LIMIT, async (t) => {
+  const source = `interface C { s: string; n: number }
+export function g(s: string, x: number | null, n: number): number { return n; }
+export function f(x: number | null, n: number, s: string): number {
+  if (x === null) return n;
+  const c: C = { s, n: x };
+  let y = x;
+  y += 1;
+  return g(s, n, x) + c.n;
+}`;
+  const found = await checked(t, source);
+  assert.deepEqual(found.rejections, []);
+  for (const id of ['argument-string', 'argument-tagged', 'argument-number', 'initial-field-string', 'initial-field-tagged',
+    'add-assign-number', 'narrow']) assert.ok(found.rules.includes(id), `${id} in ${found.rules.join()}`);
+  assert.ok(!found.rules.includes('add-assign'), found.rules.join());
+});

@@ -1188,7 +1188,60 @@ test("lines are taken in any order, and at most one for each input", LIMIT, asyn
 test("an added export is only written for a name that is an identifier", LIMIT, async (t) => {
   const { found, close } = await targets([`${F}export {};`]);
   t.after(close);
-  const { node, javascript, runsAsScript } = found[0]!;
-  const got = await eligibility({ node, javascript, runsAsScript, symbol: "f }; globalThis.x = 1; export { f" });
+  const got = await eligibility({ ...found[0]!, symbol: "f }; globalThis.x = 1; export { f" });
   assert.ok("reason" in got);
+});
+
+test("a type under the name of a target that is not exported is no value, and the export is added", LIMIT, async (t) => {
+  const { found, close } = await targets([
+    `interface T { x: bigint }\n${F}export { T as f };`,
+    `type T = bigint;\n${F}export { T as f };`,
+    `import type { T } from "./types.ts";\n${F}export { T as f };`,
+    `const g = 1n;\n${F}export { g as f };`,
+  ]);
+  t.after(close);
+  const got = await Promise.all(found.map((target) => eligibility(target)));
+  assert.deepEqual(got.slice(0, 3), Array(3).fill({ exportName: "f", addedExport: "f" }));
+  assert.ok("reason" in got[3]!);
+});
+
+// Node refuses to load a file that imports a name which its module does not export. With the added export it
+// would load.
+test("no added export when a loaded file imports or re-exports the name from the target's module", LIMIT, async (t) => {
+  const { found, close } = await targets(
+    ['import { g } from "./lib.ts";\nfunction f(x: bigint): bigint { return g(x); }\nexport {};\n'], { module: "esnext" });
+  t.after(close);
+  const lib = (line: string) => oneFile(`${line}\n${LIB}`, {
+    links: [["module.mjs", "./lib.ts", "m1.mjs"], ["m1.mjs", "./t0.ts", "module.mjs"], ["m1.mjs", "./other.ts", "m1.mjs"]],
+  });
+  const of = async (line: string) => eligibility(found[0]!, { modules: lib(line) });
+  for (const line of [
+    'import { f } from "./t0.ts";', 'import { f as k } from "./t0.ts";', 'import { "f" as k } from "./t0.ts";',
+    'import { g as k, f as l } from "./t0.ts";', 'export { f } from "./t0.ts";', 'export { f as z } from "./t0.ts";',
+  ]) {
+    assert.deepEqual(await of(line), {
+      reason: "f is not exported, and src/lib.ts imports that name from its file, which Node refuses", always: true,
+    }, line);
+  }
+  // Another name, and the same name from another file.
+  for (const line of ['import { h as f } from "./t0.ts";', 'import { f } from "./other.ts";']) {
+    assert.deepEqual(await of(line), { exportName: "f", addedExport: "f" }, line);
+  }
+  // A namespace object would show the new key, and `export *` would pass it on: replay loads neither.
+  for (const line of ['import * as m from "./t0.ts";', 'export * from "./t0.ts";']) {
+    assert.ok("reason" in (await of(line)), line);
+  }
+  // The target's file can import from itself.
+  const itself = await eligibility({ ...found[0]!, javascript: `import { f as k } from "./t0.ts";\n${found[0]!.javascript}` },
+    { modules: oneFile(LIB, { links: [["module.mjs", "./lib.ts", "m1.mjs"], ["module.mjs", "./t0.ts", "module.mjs"]] }) });
+  assert.deepEqual(itself, { reason: "f is not exported, and its own file imports that name from itself, which Node refuses", always: true });
+});
+
+test("a target that is exported keeps its way when a file imports another name", LIMIT, async (t) => {
+  const { found, close } = await targets([`import { g } from "./lib.ts";\n${F}export { f as k };\n`], { module: "esnext" });
+  t.after(close);
+  const modules = oneFile(`import { k } from "./t0.ts";\n${LIB}`, {
+    links: [["module.mjs", "./lib.ts", "m1.mjs"], ["m1.mjs", "./t0.ts", "module.mjs"]],
+  });
+  assert.deepEqual(await eligibility(found[0]!, { modules }), { exportName: "k" });
 });

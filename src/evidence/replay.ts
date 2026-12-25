@@ -6,7 +6,7 @@ import { setImmediate } from "node:timers/promises";
 import { API } from "typescript/async";
 import {
   ModifierFlags, SyntaxKind,
-  type ExportDeclaration, type FunctionDeclaration, type ImportDeclaration, type MetaProperty, type NamedExports, type Node,
+  type ExportDeclaration, type FunctionDeclaration, type ImportDeclaration, type MetaProperty, type NamedExports, type NamedImports, type Node,
   type SourceFile, type StringLiteral,
 } from "typescript/ast";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
@@ -23,7 +23,8 @@ import type { Access, Replay, Value } from "./receipt.ts";
 import { candidates, satisfiesInTurns } from "./witness.ts";
 
 // `addedExport` is the name of a line `export { name };` that the module gets behind the compiled JavaScript.
-type Eligibility = { exportName: string; addedExport?: string } | { reason: string };
+// `always` says why also for a target without a loop and a call, whose files are otherwise judged without a word.
+type Eligibility = { exportName: string; addedExport?: string } | { reason: string; always?: true };
 
 // Declarations that run nothing when the file is loaded.
 function loadsNothing(statement: Node): boolean {
@@ -75,10 +76,18 @@ const relative = (specifier: string) => specifier.startsWith("./") || specifier.
 const importsFiles = ({ statements }: SourceFile) => statements.some((statement) =>
   (statement.kind === SyntaxKind.ImportDeclaration || statement.kind === SyntaxKind.ExportDeclaration) && !loadsNothing(statement));
 
+// Whether an import or a re-export asks the other file for the name.
+function asksFor(statement: Node, name: string): boolean {
+  const { elements } = (statement.kind === SyntaxKind.ImportDeclaration
+    ? (statement as ImportDeclaration).importClause!.namedBindings
+    : (statement as ExportDeclaration).exportClause) as NamedImports | NamedExports;
+  return elements.some((element) => (element.propertyName ?? element.name).text === name);
+}
+
 // What a name in an export line can be.
 const IDENTIFIER = /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u;
 
-// Whether an export list of the file has the name in the compiled file, also for a re-export.
+// Whether an export list of the file has the name, also for a re-export, and not only for its type.
 const exportsName = ({ statements }: SourceFile, name: string) => statements.some((statement) => {
   if (statement.kind !== SyntaxKind.ExportDeclaration) return false;
   const { isTypeOnly, exportClause } = statement as ExportDeclaration;
@@ -112,9 +121,12 @@ const FOLDER = "/viper-ts-replay";
 // that inside a function body. So this check can only refuse, and what the project wrote is judged from
 // its source. The additions of the compiler stand before any code of the project. `paths` has the specifiers
 // that a file may import by name or re-export: those that lead to a file which is loaded with it.
+// `target` has the specifiers of a file that lead to the target's file. None may ask it for `addedExport`: Node
+// refuses to load a file that imports a name which is not exported, and with the added export it would load.
 async function addedByCompiler(
-  files: readonly { javascript: string; paths: ReadonlySet<string> }[], { analysisLimitMs, compiler }: CheckOptions,
-): Promise<string | undefined> {
+  files: readonly { path: string | undefined; javascript: string; paths: ReadonlySet<string>; target: ReadonlySet<string> }[],
+  addedExport: string | undefined, { analysisLimitMs, compiler }: CheckOptions,
+): Promise<Extract<Eligibility, { reason: string }> | undefined> {
   // Without type annotations a number literal stands nearer to the start than in the source, so the text
   // gets padding against the compiler's crash. Behind it, a shebang line would be a syntax error.
   const texts = new Map(files.map(({ javascript }, i) => [`${FOLDER}/module${i}.ts`, PADDING + javascript.replace(/^#!.*/, "")]));
@@ -133,13 +145,19 @@ async function addedByCompiler(
     const program = await api.createProgram([...texts.keys()], { noLib: true, noResolve: true });
     for (const [i, path] of [...texts.keys()].entries()) {
       const file = (await program.getSourceFile(path))!;
-      if ((await program.getSyntacticDiagnostics(path)).length > 0) return "the compiled JavaScript cannot be read";
+      if ((await program.getSyntacticDiagnostics(path)).length > 0) return { reason: "the compiled JavaScript cannot be read" };
+      const own = files[i]!;
+      if (addedExport !== undefined && file.statements.some((statement) =>
+        named(statement, (specifier) => own.target.has(specifier)) && asksFor(statement, addedExport))) {
+        const who = own.path === undefined ? "its own file imports that name from itself" : `${own.path} imports that name from its file`;
+        return { reason: `${addedExport} is not exported, and ${who}, which Node refuses`, always: true };
+      }
       const linked = (statement: Node) => named(statement, (specifier) => files[i]!.paths.has(specifier));
       const rest = file.statements.filter((statement) => !linked(statement));
-      if (rest.some(imports)) return "the compiled JavaScript contains an import";
+      if (rest.some(imports)) return { reason: "the compiled JavaScript contains an import" };
       const other = rest.some((statement) => statement.kind !== SyntaxKind.FunctionDeclaration &&
         !(statement.kind === SyntaxKind.ExportDeclaration && loadsNothing(statement)));
-      if (other) return "the compiled JavaScript runs code when it is loaded";
+      if (other) return { reason: "the compiled JavaScript runs code when it is loaded" };
     }
     return undefined;
   }, analysisLimitMs);
@@ -165,7 +183,7 @@ const TOO_LONG = "the file is longer than 1,048,576 UTF-16 units";
 // files that the target's file imports, named imports and re-exports by relative paths are allowed. Their
 // sources are the matter of modulesOf, which gave them.
 export async function eligibility(
-  { node, javascript, symbol, runsAsScript }: Pick<ProjectTarget, "node" | "javascript" | "symbol" | "runsAsScript">,
+  { node, javascript, symbol, runsAsScript, exportsValue }: Pick<ProjectTarget, "node" | "javascript" | "symbol" | "runsAsScript" | "exportsValue">,
   options: CheckOptions & { modules?: ReplayModules } = {},
 ): Promise<Eligibility> {
   const { modules } = options;
@@ -182,7 +200,7 @@ export async function eligibility(
   let addedExport: string | undefined;
   if (exportName === undefined) {
     // A second export of one name is a syntax error.
-    if (exportsName(node.getSourceFile(), symbol)) {
+    if (exportsName(node.getSourceFile(), symbol) && await exportsValue(symbol)) {
       return { reason: `${symbol} is not exported, and the file exports something else under that name` };
     }
     // An added export would turn a script into a module, which runs in another way.
@@ -191,18 +209,19 @@ export async function eligibility(
   }
   if (javascript === undefined) return { reason: "the compiler wrote no JavaScript" };
   if (modules && modules.files.length >= MAX_FILES) return { reason: `it needs more than ${MAX_FILES} files` };
-  const files = [{ name: "module.mjs", javascript }, ...(modules?.files ?? [])];
+  const files = [{ name: "module.mjs", path: undefined, javascript }, ...(modules?.files ?? [])];
   if (files.some((file) => file.javascript.length > MAX_FILE_LENGTH)) return { reason: TOO_LONG };
-  const added = await addedByCompiler(files.map((file) => ({
-    javascript: file.javascript,
-    paths: new Set(modules?.links.flatMap(([from, specifier]) => (from === file.name ? [specifier] : []))),
-  })), options);
-  return added === undefined ? { exportName, ...(addedExport && { addedExport }) } : { reason: added };
+  const specifiers = (from: string, to?: string) => new Set(modules?.links.flatMap((link) =>
+    (link[0] === from && (to === undefined || link[2] === to) ? [link[1]] : [])));
+  const added = await addedByCompiler(files.map(({ name, path, javascript }) => ({
+    path, javascript, paths: specifiers(name), target: specifiers(name, "module.mjs"),
+  })), addedExport, options);
+  return added ?? { exportName, ...(addedExport && { addedExport }) };
 }
 
 export interface ReplayOptions extends CheckOptions {
   fn: FunctionIr;
-  target: Pick<ProjectTarget, "node" | "javascript" | "symbol" | "runsAsScript">;
+  target: Pick<ProjectTarget, "node" | "javascript" | "symbol" | "runsAsScript" | "exportsValue">;
   // Silicon's counterexamples from the main proof, in error order, and the parameters' Viper names.
   counterexamples: readonly Record<string, string>[];
   model: readonly ModelParameter[];
@@ -420,10 +439,10 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   let eligible: Eligibility | undefined;
   if (options.modules && importsFiles(options.target.node.getSourceFile())) {
     const found = await options.modules();
-    const across = "reason" in found ? found : await eligibility(options.target, { ...options, modules: found });
+    const across: Eligibility = "reason" in found ? found : await eligibility(options.target, { ...options, modules: found });
     if (!("reason" in across)) [modules, eligible] = [found as ReplayModules, across];
     // A target with a loop or a call is told why its files cannot be loaded. For another one a refusal is as in M3.
-    else if (inM4) return notEligible(across.reason);
+    else if (inM4 || across.always) return notEligible(across.reason);
   }
   eligible ??= await eligibility(options.target, { ...options, modules: undefined });
   if ("reason" in eligible) return notEligible(eligible.reason);

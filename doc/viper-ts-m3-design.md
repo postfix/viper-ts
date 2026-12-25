@@ -130,6 +130,8 @@ The order of checks stays: syntax, names, types, returns, then the contract. In 
 | `write-field` | `null` | None: a statement rule | `null` | `sec-assignment-operators` |
 | `allocate-record` | `null` | None: a statement rule | `null` | `sec-object-initializer` |
 
+Since M4 each rule ID has one operand representation: `read-field`, `write-field` and the later `initial-field` are the IDs for `bigint`, and `read-field*`, `write-field*` and `initial-field*` stand for them with those for `boolean` and `number`, each with its one signature (`semantics/rules.json`).
+
 For `read-field`, `{1}` is the name of the Viper field. `ruleFor(null, ["record"], resultType)` selects it. The three signatures differ only in their result, so `resultType` is required, as for literals. In the state at entry, `emit.ts` writes `old({0}.{1})`.
 
 **Names.** Everything is numbered, so two source names can never give one Viper name.
@@ -462,7 +464,7 @@ Objects that the function creates are not in the input, so they are never noted.
 *   There is one `frame` obligation for each effect with mode `read`, and no other.
 *   There is exactly one `permission_return` obligation for each effect. The `clauseId` of these two kinds is the ID of an effect, and that of every other kind is the ID of a clause.
 *   `read_effect` and `write_effect` have no `clauseId`.
-*   There is a `write_effect` exactly when `claim.features` has `write-field`, and a `read_effect` only with `read-field`. The receipt has no body, so this is all that it can say about the accesses; clauses read fields without an obligation.
+*   There is a `write_effect` exactly when `claim.features` has a `write-field` rule of any type, and a `read_effect` only with a `read-field` rule of any type. The receipt has no body, so this is all that it can say about the accesses; clauses read fields without an obligation.
 *   No two obligations of one kind have the same `silverSpan`.
 *   A target with a record parameter has profile `m3`. One field name has one type in all records of `inputDomain` (D4). No field name is `__proto__` or longer than 1,000 characters.
 *   No witness and no final heap is longer than 128 KiB.

@@ -280,6 +280,14 @@ function exportsOf(file: SourceFile, checker: Checker): Promise<Map<string, Symb
   return exports;
 }
 
+// Whether the file gives its callers a value under the name: a type is not in the compiled file.
+// Call inside OpenProject.analyze().
+export async function exportsValue(file: SourceFile, name: string, checker: Checker): Promise<boolean> {
+  let symbol = (await exportsOf(file, checker)).get(name);
+  if (symbol && symbol.flags & SymbolFlags.Alias) symbol = await checker.getAliasedSymbol(symbol);
+  return symbol !== undefined && (symbol.flags & SymbolFlags.Value) !== 0;
+}
+
 type Loader = Pick<ProjectTarget, 'packageOf' | 'readable' | 'runsAsCommonJs'>;
 
 const DECLARATION = /\.d(\.[^./\\]+)?\.[cm]?ts$/;

@@ -67,18 +67,27 @@ const FOLDERS: Record<string, string[]> = {
   declare: ["statements/const", "statements/let"], assign: ["expressions/assignment"],
   block: ["statements/block", "block-scope"], if: ["statements/if"], return: ["statements/return", "block-scope/return-from"],
   "read-field": ["expressions/property-accessors", "types/reference"], "write-field": ["expressions/assignment"],
-  "allocate-record": ["expressions/object", "types/object"],
+  "allocate-record": ["expressions/object", "types/object"], "initial-field": ["expressions/object"], argument: ["expressions/call"],
   while: ["statements/while"], for: ["statements/for"], call: ["expressions/call", "statements/function"],
   "import-function": ["module-code"],
+  increment: ["expressions/postfix-increment", "expressions/prefix-increment"],
+  decrement: ["expressions/postfix-decrement", "expressions/prefix-decrement"],
+  "add-assign": ["expressions/compound-assignment"], "subtract-assign": ["expressions/compound-assignment"],
+  "multiply-assign": ["expressions/compound-assignment"], "divide-assign": ["expressions/compound-assignment"],
+  "remainder-assign": ["expressions/compound-assignment"],
+  "and-assign": ["expressions/logical-assignment"], "or-assign": ["expressions/logical-assignment"],
 };
 
 // The faults of control-faults.test.ts that each rule of loops and calls is linked to (M4 design "Rule coverage").
+// Passing an argument of each type.
+const ARGUMENT_FAULTS = ["an argument replaced by another of its type proves a false claim"];
 const RULES_OF_LOOPS_AND_CALLS: Record<string, string[]> = {
   while: ["the exit of a loop without its ! proves a false claim"],
   for: ["the update of a for left out proves a false claim"],
   call: ["a call without the check of an effect proves a caller", "a field read moved behind a call proves a false claim"],
   "call-boolean": ["a call without the check of an effect proves a caller", "a field read moved behind a call proves a false claim"],
   "call-number": ["a call without the check of an effect proves a caller", "a field read moved behind a call proves a false claim"],
+  argument: ARGUMENT_FAULTS, "argument-boolean": ARGUMENT_FAULTS, "argument-number": ARGUMENT_FAULTS, "argument-record": ARGUMENT_FAULTS,
   "import-function": ["a call bound to a function of the same name in another file proves a false claim"],
 };
 
