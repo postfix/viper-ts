@@ -39,6 +39,7 @@
         },
         "replayDetail": { "type": "string", "minLength": 1 },
         "compilerFailure": { "type": "string", "minLength": 1 },
+        "toolFailure": { "type": "string", "minLength": 1 },
         "tools": {
           "type": "array",
           "minItems": 6,
@@ -62,7 +63,7 @@
           "if": { "type": "object", "properties": { "ready": { "const": true } } },
           "then": {
             "type": "object",
-            "not": { "type": "object", "required": ["compilerFailure"] },
+            "not": { "type": "object", "anyOf": [{ "type": "object", "required": ["compilerFailure"] }, { "type": "object", "required": ["toolFailure"] }] },
             "properties": {
               "confinement": { "type": "object", "properties": { "compiler": { "enum": ["confined", "unconfined"] } } },
               "tools": {
@@ -80,6 +81,7 @@
             "type": "object",
             "anyOf": [
               { "type": "object", "required": ["compilerFailure"] },
+              { "type": "object", "required": ["toolFailure"] },
               { "type": "object", "properties": { "confinement": { "type": "object", "properties": { "compiler": { "const": "unavailable" } } } } },
               {
                 "type": "object",

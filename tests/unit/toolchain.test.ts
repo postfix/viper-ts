@@ -332,6 +332,7 @@ function environment(t: TestContext) {
     installed: s.installed,
     probeReplay: async () => undefined,
     probeCompiler: async () => undefined,
+    probeTools: async () => undefined,
     platform: "linux-x64",
     ...more,
   });
@@ -432,6 +433,27 @@ test("checkEnv starts no compiler where verify would start none", async (t) => {
   const { report } = await checkEnv(s.options({ probeCompiler: async () => assert.fail("started") }));
   assert.equal(report.ready, false);
   assert.ok("tools" in report && report.compilerFailure === undefined);
+});
+
+test("checkEnv is not ready, with the cause, when Java, the runner or Z3 does not start", async (t) => {
+  const s = environment(t);
+  const asked: unknown[] = [];
+  const probeTools: CheckEnvOptions["probeTools"] = async (paths) => (asked.push(paths), "Z3 does not start: exit code 127");
+  const { report, exitCode } = await checkEnv(s.options({ probeTools }));
+  assert.equal(exitCode, 3);
+  assert.ok("tools" in report);
+  assert.deepEqual([report.ready, report.toolFailure, report.compilerFailure], [false, "Z3 does not start: exit code 127", undefined]);
+  assert.equal(loadSchema("command-output")(report), null);
+  // The files that were hashed.
+  const real = (path: string) => realpathSync(path);
+  assert.deepEqual(asked, [{ javaPath: real(s.config.javaPath), runnerJarPath: real(s.config.runnerJarPath), z3Path: real(s.config.z3Path) }]);
+});
+
+test("checkEnv starts no proof tool where a hash is not right", async (t) => {
+  const s = environment(t);
+  s.write("z3", "other");
+  const { report } = await checkEnv(s.options({ probeTools: async () => assert.fail("started") }));
+  assert.ok("tools" in report && report.toolFailure === undefined);
 });
 
 // verify refuses such a root for every project (R-SEC-02).

@@ -69,6 +69,11 @@ export interface RunnerRun {
 const MiB = 1024 * 1024;
 // Silicon's own time limit starts only after Java and Z3 have started.
 const STOP_AFTER_MS = 30_000;
+const MAX_OUTPUT_BYTES = 16 * MiB;
+
+// Java ignores TMPDIR, and writes performance data to /tmp unless it is turned off.
+const javaArguments = (javaTemp: string, jar: string) =>
+  ["-Xss128m", "-Xmx4g", "-XX:+ExitOnOutOfMemoryError", "-XX:-UsePerfData", `-Djava.io.tmpdir=${javaTemp}`, "-jar", jar];
 
 interface ResultFile {
   bytes: Buffer | null;
@@ -141,9 +146,7 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
         // The same for every program, with and without the type number (M2 design "Solver options").
         "--proverConfigArgs=smt.relevancy=0",
       ];
-      // Java ignores TMPDIR, and writes performance data to /tmp unless it is turned off.
-      const args = ["-Xss128m", "-Xmx4g", "-XX:+ExitOnOutOfMemoryError", "-XX:-UsePerfData",
-        `-Djava.io.tmpdir=${paths.javaTemp}`, "-jar", paths.jar,
+      const args = [...javaArguments(paths.javaTemp, paths.jar),
         "--input", paths.program, "--config", paths.config, "--output", paths.output];
       return { options, args };
     };
@@ -169,7 +172,7 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
         args,
         cwd: folder,
         timeoutMs: input.timeoutMs + STOP_AFTER_MS,
-        maxOutputBytes: 16 * MiB,
+        maxOutputBytes: MAX_OUTPUT_BYTES,
         // The runner stops when its input closes, so it does not outlive Viper-TS.
         stdin: "open",
       });
@@ -194,6 +197,41 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
       log: Buffer.concat([ran.stdout, ran.stderr]),
       start,
     };
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+// For check-env: Java with the runner JAR, and Z3, are started once as a run starts them, and nothing is
+// proved. Without arguments the runner loads, says how it is called and ends with exit code 1.
+// Returns why one of them would not work here, or undefined.
+export async function probeRunner(
+  input: Pick<RunnerInput, "javaPath" | "runnerJarPath" | "z3Path" | "workDir"> & { timeoutMs?: number },
+): Promise<string | undefined> {
+  const { javaPath, runnerJarPath, z3Path, timeoutMs = STOP_AFTER_MS } = input;
+  const folder = await mkdtemp(join(resolve(input.workDir), "probe-"));
+  try {
+    const why = async (name: string, program: string, args: string[], good: (ran: RunResult) => boolean) => {
+      // A message of another program names the files by these words, not by their folders.
+      const short = (text: string) => portableMessage({
+        message: text.replaceAll(program, basename(program)).replaceAll(runnerJarPath, "<runnerJar>"),
+      }).slice(0, 300);
+      let ran: RunResult;
+      try {
+        // As for a run: the runner stops when its input closes.
+        ran = await run({ program, args, cwd: folder, timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES, stdin: "open" });
+      } catch (error) {
+        return `${name}: ${portableMessage(error)}`;
+      }
+      if (ran.ended === "timeout") return `${name}: no end within ${timeoutMs / 1000} s`;
+      if (good(ran)) return undefined;
+      const how = ran.exitCode === null ? `signal ${ran.signal}` : `exit code ${ran.exitCode}`;
+      const said = ran.stderr.toString().split("\n").find((line) => line.trim() !== "");
+      return `${name}: ${how}${said === undefined ? "" : `: ${short(said.trim())}`}`;
+    };
+    return await why("Java and the runner JAR do not start", javaPath, javaArguments(folder, runnerJarPath),
+      (ran) => ran.exitCode === 1 && ran.stderr.includes("requirement failed: usage: --input "))
+      ?? await why("Z3 does not start", z3Path, ["--version"], (ran) => ran.exitCode === 0);
   } finally {
     await rm(folder, { recursive: true, force: true });
   }

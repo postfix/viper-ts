@@ -29,14 +29,18 @@ function folder(t: TestContext) {
   return { dir, at, write };
 }
 
+// check-env starts Java with the runner JAR, and Z3: these stand-ins start as those do.
+const STARTING_JAVA = "#!/bin/sh\necho 'requirement failed: usage: --input <file.vpr>' >&2\nexit 1\n";
+const STARTING_Z3 = "#!/bin/sh\necho 'Z3 version 4.13.3'\n";
+
 // Stand-in Java, Z3 and runner, and a host configuration that names them.
-function setup(t: TestContext, more: object = {}, java = "java") {
+function setup(t: TestContext, more: object = {}, java = STARTING_JAVA) {
   const f = folder(t);
   const config = {
     schemaVersion: 1,
     javaPath: f.write("jdk/bin/java", java, 0o755),
     runnerJarPath: f.write("runner.jar", "runner"),
-    z3Path: f.write("z3", "z3"),
+    z3Path: f.write("z3", STARTING_Z3, 0o755),
     confinePath: launcher(),
     ...more,
   };
@@ -48,7 +52,7 @@ function setup(t: TestContext, more: object = {}, java = "java") {
 
 // A copy of the program, for what the command line must not be able to change: the
 // lock file, which here pins the stand-in tools, and the modules.
-function program(f: ReturnType<typeof folder>, files: Record<string, string> = {}, java = "java") {
+function program(f: ReturnType<typeof folder>, files: Record<string, string> = {}, java = STARTING_JAVA) {
   cpSync(join(REPOSITORY, "src"), f.at("program/src"), { recursive: true });
   cpSync(join(REPOSITORY, "schemas"), f.at("program/schemas"), { recursive: true });
   cpSync(join(REPOSITORY, "semantics"), f.at("program/semantics"), { recursive: true });
@@ -61,7 +65,7 @@ function program(f: ReturnType<typeof folder>, files: Record<string, string> = {
       // The design's rule for a folder, written out for the two files.
       java: { version: "21", sha256: h(`${h(java)} bin/java\n${h("modules")} lib/modules\n`) },
       runner: { version: "0.1.0", sha256: h("runner"), url: "https://example.invalid/r" },
-      z3: { version: "4.13.3", sha256: h("z3"), url: "https://example.invalid/z3" },
+      z3: { version: "4.13.3", sha256: h(STARTING_Z3), url: "https://example.invalid/z3" },
     },
   };
   f.write("program/toolchain.lock.json", JSON.stringify(lock));

@@ -22,5 +22,5 @@ for (const name of ["mkdirSync", "rmdirSync", "statSync", "writeFileSync"] as co
 syncBuiltinESMExports();
 
 let probed = false;
-const result = await checkEnv({ ...(JSON.parse(options) as CheckEnvOptions), probeReplay: async () => void (probed = true), probeCompiler: async () => undefined });
+const result = await checkEnv({ ...(JSON.parse(options) as CheckEnvOptions), probeReplay: async () => void (probed = true), probeCompiler: async () => undefined, probeTools: async () => undefined });
 process.stdout.write(JSON.stringify({ ...result, probed }));

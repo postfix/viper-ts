@@ -444,6 +444,8 @@ export interface CheckEnvOptions {
   platform?: string;
   // Starts the compiler as a run does. Returns why a run could not, or undefined.
   probeCompiler: (use: { tool: ToolState; consent: boolean }) => Promise<string | undefined>;
+  // Starts Java with the runner JAR, and Z3. Returns why one does not start, or undefined.
+  probeTools: (paths: { javaPath: string; runnerJarPath: string; z3Path: string }) => Promise<string | undefined>;
 }
 
 export type CheckEnvReport =
@@ -469,6 +471,8 @@ export type CheckEnvReport =
       replayDetail?: string;
       // Why verify could not start the compiler here, where the fields above do not say it.
       compilerFailure?: string;
+      // Why Java with the runner JAR, or Z3, would not work here although its hash is right.
+      toolFailure?: string;
       tools: Omit<ToolState, "path">[];
     }
   | { ready: false; reasonCode: ToolReasonCode | "PROC_NOT_OWN_PID_NAMESPACE" | "INTERNAL_ERROR" };
@@ -521,7 +525,11 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
     const compilerFailure = startable
       ? await options.probeCompiler({ tool: launcher, consent: config.allowUnconfinedCompiler === true })
       : undefined;
-    const ready = startable && compilerFailure === undefined;
+    const path = (name: ToolName) => tools.find((tool) => tool.name === name)!.path!;
+    const toolFailure = tools.every((tool) => tool.state === "ok" || tool.name === "confine")
+      ? await options.probeTools({ javaPath: path("java"), runnerJarPath: path("runner"), z3Path: path("z3") })
+      : undefined;
+    const ready = startable && compilerFailure === undefined && toolFailure === undefined;
     const { engine, reason, detail } = await checkReplay(found, lock.replayImage, options);
     return {
       exitCode: ready ? 0 : 3,
@@ -539,6 +547,7 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
         ...(reason === undefined ? { replay: "available" } : { replay: "unavailable", replayReason: reason }),
         ...(detail !== undefined && { replayDetail: detail }),
         ...(compilerFailure !== undefined && { compilerFailure }),
+        ...(toolFailure !== undefined && { toolFailure }),
         tools: tools.map(({ path: _, ...tool }) => tool),
       },
     };
