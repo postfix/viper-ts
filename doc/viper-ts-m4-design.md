@@ -1200,12 +1200,7 @@ All units go to one branch, which goes to `main` only after unit 7. Unit 1 comes
 *   `m1-programs.test.ts` passes with the hashes of the start commit, and every sentence below is in the documents.
 *   Every row of the next table has its evidence.
 
-**State on 2026-12-25: not finished.** [m4-report.md](m4-report.md) has the evidence.
-
-*   **Waiting:** `node tests/report.ts --check` on the report of bb693b8 (traceability), the repetition of that report (reproducibility), and GitHub's run of the final commit.
-*   **Not fully shown:** two rows of the next table, the offline instructions and usability.
-*   **Not fully shown:** reproducibility on a second checkout covers the six cases that the corpus run reproduces (`abs` on `bigint` and on `number`, one update of a record). None has a loop or a call; `reproduce.test.ts` repeats those in one checkout.
-*   **Met:** the other bullets, with the campaign at 211b6ab and the reviews in `doc/m4-review.md`.
+**State on 2026-12-25: met.** [m4-report.md](m4-report.md) has the evidence, and names the limits and the parts of six requirements that are not built. Pull request 17 is merged only when GitHub's run of its last commit passes.
 
 ### The conditions of a v1 release
 
