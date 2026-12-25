@@ -333,7 +333,7 @@ const otherEngine = (a: Bundle, b: Bundle) =>
 
 // What no comparison of two runs covers, and no reader of the bundle could check against its own files. The
 // answer says it (doc/support.md).
-async function notCompared(recorded: Bundle, repeated: Bundle): Promise<string | undefined> {
+async function notCompared(recorded: Bundle, repeated: Bundle, slowEngine: boolean): Promise<string | undefined> {
   const [a, b] = [await startsOf(recorded), await startsOf(repeated)];
   if (!a || !b) return undefined;
   const left = new Set<string>();
@@ -343,7 +343,9 @@ async function notCompared(recorded: Bundle, repeated: Bundle): Promise<string |
       if (!has && unfinishedIn(recorded.receipt, repeated.receipt).has(target!)) {
         left.add(`the container start of targets/${target}, whose replay finished in neither run`);
       }
-      if (otherEngine(recorded, repeated)) {
+      if (slowEngine) {
+        left.add("the container starts, as the container engine of this computer did not answer in time");
+      } else if (otherEngine(recorded, repeated)) {
         const none = repeated.receipt.toolchain.containerEngine === undefined;
         left.add(`the container starts, as ${none ? "this repeat has no" : "this computer has another"} container engine`);
       }
@@ -566,6 +568,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
     const root = resolve(absoluteBase, projectPath);
     const witnesses = files.get("witnesses.json");
     const missed: string[] = [];
+    let slowEngine = false;
     const out = join(work, "run");
     const calls: (readonly CallAt[])[] = [];
     const repeat: VerifyOptions & CallsSink = {
@@ -584,6 +587,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       ...(options.runner && { runner: options.runner }),
       ...(options.replay && { replay: options.replay }),
       skipProjectCompiler: true,
+      onSlowEngine: () => (slowEngine = true),
       ...(receipt.schemaVersion === 2 && { receiptVersion: 2 as const }),
       saved: {
         projectPath,
@@ -607,7 +611,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       status === "TOOL_ERROR" && receipt.targets[index]?.status !== "TOOL_ERROR");
     if (broke) return failure(broke.reasonCode!);
     if (repeated.receipt.scope === "run" && repeated.receipt.status === "TOOL_ERROR") return failure(repeated.receipt.reasonCode!);
-    return ended(await differences(recorded, repeated, calls), await notCompared(recorded, repeated));
+    return ended(await differences(recorded, repeated, calls), await notCompared(recorded, repeated, slowEngine));
   } finally {
     // On a signal, the caller removes the folder around it.
     if (work !== undefined) removeFolderOrName(work);

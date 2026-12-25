@@ -35,7 +35,7 @@
         "capabilities": { "type": "array", "items": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "heap.record", "control.loop", "call.closed"] } },
         "replay": { "enum": ["available", "unavailable"] },
         "replayReason": {
-          "enum": ["not_configured", "program_missing", "wrong_engine", "engine_not_supported", "image_missing", "test_run_failed", "not_confined"]
+          "enum": ["not_configured", "program_missing", "wrong_engine", "engine_timeout", "engine_not_supported", "image_missing", "test_run_failed", "not_confined"]
         },
         "replayDetail": { "type": "string", "minLength": 1 },
         "compilerFailure": { "type": "string", "minLength": 1 },

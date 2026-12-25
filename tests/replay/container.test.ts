@@ -144,8 +144,11 @@ describe("replay container", { concurrency: 2 }, () => {
   };
 
   slow("an endless input takes nothing from the others, also one that needs two seconds", async () => {
-    const { outcomes, failure } = await waits(120_000, 1, -1, 2000, 3);
-    assert.deepEqual(outcomes, [returned(1), null, returned(2000), returned(3)]);
+    // The one that needs two seconds comes before the endless one: in the last round it then has all the time that
+    // is left, also where a loaded computer was too slow for the round before. That it gets its turn behind an
+    // endless one is tested without the computer's clock in tests/unit/replay.test.ts.
+    const { outcomes, failure } = await waits(120_000, 1, 2000, -1, 3);
+    assert.deepEqual(outcomes, [returned(1), returned(2000), null, returned(3)]);
     assert.equal(failure, "timeout");
   });
 
@@ -488,10 +491,10 @@ process.exit(spawnSync(${JSON.stringify(engine.path)}, args, { stdio: "inherit" 
     const started = performance.now();
     const reason = await probeReplay(engine, noImage, LIMIT);
     // The inspection always has 120 seconds. Past them it has given no answer.
-    const unanswered = reason === "test_run_failed" && performance.now() - started >= 120_000;
+    const unanswered = reason === "engine_timeout" && performance.now() - started >= 120_000;
     assert.ok(reason === "image_missing" || unanswered, `${reason}`);
     // No container starts within a millisecond.
-    assert.equal(await probeReplay(engine, image, 1, 1), "test_run_failed");
+    assert.equal(await probeReplay(engine, image, 1, 1), "engine_timeout");
   });
 
   slow("a replay does not download a missing image", async () => {

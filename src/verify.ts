@@ -72,6 +72,8 @@ export interface VerifyOptions {
   parse?: typeof parseClauses;
   skipProjectCompiler?: boolean;
   saved?: Saved;
+  // Told when a repeat found the container engine too slow to say its version.
+  onSlowEngine?: () => void;
   // Only reproduce sets this, when it repeats a bundle of version 2: the run then writes that version. No
   // caller of the command line can set it.
   receiptVersion?: 2;
@@ -287,27 +289,37 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered, work: 
     environment: environment(start.program === undefined ? {} : { VIPER_TS_COMPILER: "<compiler>" }),
   });
   return {
-    lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [],
+    lock, tools, container: containerFor(answer, lock.replayImage, options), externalRoots: config.externalRoots ?? [],
     start: { ...start, started },
   };
 }
 
 export type Container = () => Promise<
-  { run: (request: ReplayRequest) => Promise<ReplayResult> } | { reason: ReplayReason; detail?: string }
+  | { run: (request: ReplayRequest) => Promise<ReplayResult> }
+  // `local`: the reason says only something about this computer, so it is not a failure of the container program.
+  | { reason: ReplayReason; detail?: string; local?: boolean }
 >;
 
 // Looks at the image and tries it only when the first replay needs it.
-function containerFor(answer: Awaited<ReturnType<typeof checkContainerEngine>>, image: string): Container {
+function containerFor(
+  answer: Awaited<ReturnType<typeof checkContainerEngine>>, image: string, { saved, onSlowEngine }: VerifyOptions,
+): Container {
   let probed: Promise<ReplayReason | undefined> | undefined;
   let detail: string | undefined;
+  // In a repeat, an engine that is too slow counts as none: a time limit here says nothing about the bundle.
+  const local = (reason: ReplayReason) => saved !== undefined && reason === "engine_timeout";
+  // Told also where the run replays nothing.
+  if ("reason" in answer && local(answer.reason)) onSlowEngine?.();
   return async () => {
-    if ("reason" in answer) return answer;
+    if ("reason" in answer) return { ...answer, local: local(answer.reason) };
     const { engine } = answer;
     // Replay never decides whether proofs can run.
     probed ??= probeReplay(engine, image, undefined, undefined, (what) => (detail = what))
       .catch((): ReplayReason => "test_run_failed");
     const reason = await probed;
-    return reason === undefined ? { run: (request) => replayInContainer(engine, image, request) } : { reason, detail };
+    if (reason === undefined) return { run: (request) => replayInContainer(engine, image, request) };
+    if (local(reason)) onSlowEngine?.();
+    return { reason, detail, local: local(reason) };
   };
 }
 

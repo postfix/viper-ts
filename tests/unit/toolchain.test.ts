@@ -16,6 +16,7 @@ import {
   loadHostConfig, loadLockFile, LOCK_PATH, requireTools, toolchainUsed, typescriptDigest,
 } from "../../src/toolchain.ts";
 import { probeCompiler } from "../../src/compiler-probe.ts";
+import { probeReplay } from "../../src/evidence/container.ts";
 import type { CheckEnvOptions, HostConfig, LockFile } from "../../src/toolchain.ts";
 import { launcher } from "./launcher.ts";
 import { HANG_MS } from "./helpers/hang.ts";
@@ -303,6 +304,45 @@ test("checkContainerEngine gives a slow program more than 30 seconds", async (t)
   writeFileSync(s.at("go"), "");
   const found = await result;
   assert.ok("engine" in found, JSON.stringify(found));
+});
+
+// A busy computer can be that slow to start the engine: the answer says so, and not that it is another program.
+test("checkContainerEngine says that a program did not answer in time", async (t) => {
+  const s = installation(t);
+  const script = `#!/bin/sh\n: >'${s.at("asleep")}'\nexec sleep 600\n`;
+  const config = { ...s.config, containerPath: s.write("engine", script, 0o755), containerEngine: "podman" as const };
+  const pause = setImmediate;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const result = checkContainerEngine(config, {});
+  while (!existsSync(s.at("asleep"))) await new Promise<void>((done) => pause(done));
+  t.mock.timers.tick(120_000);
+  assert.deepEqual(await result, { reason: "engine_timeout" });
+});
+
+// Neither the image nor the test run has failed where the clock ended it: the computer was too slow.
+test("the replay probe says that the engine did not answer in time, whichever call it was", async (t) => {
+  const s = installation(t);
+  const hang = `: >'${s.at("asleep")}'; exec sleep 600`;
+  const calls = {
+    "image inspect": `case "$1" in image) ${hang};; esac`,
+    "ps, asked when there is no image": `case "$1" in image) exit 1;; ps) ${hang};; esac`,
+    "the test run": `case "$1" in run) ${hang};; inspect) exit 1;; esac`,
+  };
+  const pause = setImmediate;
+  for (const [name, script] of Object.entries(calls)) {
+    rmSync(s.at("asleep"), { force: true });
+    const path = s.write("engine", `#!/bin/sh\n${script}\n`, 0o755);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const probed = probeReplay({ name: "podman", version: "1", path, env: {} }, "image");
+    while (!existsSync(s.at("asleep"))) await new Promise<void>((done) => pause(done));
+    // Past the longest of the limits: the test run has 150 seconds.
+    t.mock.timers.tick(150_000);
+    t.mock.timers.reset();
+    assert.equal(await probed, "engine_timeout", name);
+  }
+  // A test run that fails at once is not a matter of time.
+  const path = s.write("engine", `#!/bin/sh\ncase "$1" in run) exit 125;; inspect) exit 1;; esac\n`, 0o755);
+  assert.equal(await probeReplay({ name: "podman", version: "1", path, env: {} }, "image"), "test_run_failed");
 });
 
 test("checkContainerEngine says why there is no usable engine", async (t) => {
