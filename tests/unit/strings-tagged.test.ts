@@ -34,7 +34,6 @@ const REFUSED: Record<string, string> = {
   'two base types': 'export function f(x: bigint | string): boolean { return true; }',
   'a record in a union': 'interface C { v: bigint }\nexport function f(c: C | null): boolean { return true; }',
   'null alone': 'export function f(x: null): boolean { return true; }',
-  'a nullable field that is read': 'export function f(c: { v: bigint | null }): boolean { return c.v === null; }',
   'a variable with null alone and no type': 'export function f(): boolean { let x = null; return true; }',
   'a nullable value in a literal': 'export function f(x: bigint | null): boolean { const c = { v: x }; return true; }',
 };

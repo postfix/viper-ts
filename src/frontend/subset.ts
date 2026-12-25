@@ -196,9 +196,10 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   callees: ReadonlyMap<CallExpression, CalleeEntry>;
   rejectCall: Reject;
   /** Notes a type that no rule of the function need show: that of a field, or of the result of a call. */
-  typed: (type: ValueType, node: Node) => void;
+  typed: (type: ScalarType, node: Node) => void;
   /** The fields that calls bring into the function, each with the call. */
-  brought: { name: string; type: ValueType; literals?: readonly string[] | undefined; callee: string; call: Node }[];
+  brought: { name: string; type: ValueType; literals?: readonly string[] | undefined; nullable?: readonly Nullish[] | undefined;
+    callee: string; call: Node }[];
   /** Whether the file itself declares a function of this name: otherwise a callee is in another file. */
   declaresFunction: (name: string) => boolean;
   /** How many loops are around the statement. */
@@ -461,12 +462,11 @@ function noPlainValue(walk: Walk, node: Node, type: RecordType, text: string, me
   walk.rejectType(node, !member ? `the type of the record has no field ${text}`
     : member === 'other' ? `the field ${text} is not a bigint, boolean or number`
     : member === 'method' ? `${text} is a method`
-    : member === 'nullable' ? `the field ${text} can be null or undefined, which is not supported`
     : `the field ${text} is optional`);
 }
 
 // The type of the field in an accepted `a.f` of a function body.
-function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): ValueType | undefined {
+function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): ScalarType | undefined {
   const object = resolve(walk, objectName(node), scope)?.type;
   if (!object) return undefined;
   const { text } = node.name as Identifier;
@@ -477,8 +477,9 @@ function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): Valu
   walk.modeled.add(text);
   const member = object.members.get(text);
   if (member?.kind === 'value') {
-    walk.typed(member.type, node);
-    return member.type;
+    const type = staticType(member.type, member.nullable);
+    walk.typed(type, node);
+    return type;
   }
   noPlainValue(walk, node.name, object, text, member?.kind);
   return undefined;
@@ -575,14 +576,14 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
     if (parameter.type !== 'record' || typeof type === 'string') continue;
     const fields = new Map(parameter.fields.map((field) => [field.name, field]));
     for (const name of touched.get(parameter.name) ?? []) {
-      const { type: wanted, literals } = fields.get(name)!;
+      const { type: wanted, literals, nullable } = fields.get(name)!;
       const member = type.members.get(name);
-      if (member?.kind !== 'value' || domainType(member.type, member.literals) !== domainType(wanted, literals)) {
+      if (member?.kind !== 'value' || domainType(member.type, member.literals, member.nullable) !== domainType(wanted, literals, nullable)) {
         refuse(argument, `${text} uses the field ${name} as a ${wanted}, which the type of this argument does not declare`);
         continue;
       }
-      walk.typed(wanted, node);
-      walk.brought.push({ name, type: wanted, literals, callee: text, call: node });
+      walk.typed(staticType(wanted, nullable), node);
+      walk.brought.push({ name, type: wanted, literals, nullable, callee: text, call: node });
       walk.modeled.add(name);
     }
   }
@@ -604,15 +605,15 @@ function checkBrought(walk: Walk): void {
     const { name, type, callee, call } = found;
     const other = first.get(name);
     if (!other) first.set(name, found);
-    else if (domainType(other.type, other.literals) !== domainType(type, found.literals) && !refused.has(name)) {
+    else if (domainType(other.type, other.literals, other.nullable) !== domainType(type, found.literals, found.nullable) && !refused.has(name)) {
       refuse(name, call, `the field ${name} is a ${other.type} for ${other.callee} and a ${type} for ${callee}`);
     }
   }
   for (const record of new Set(walk.declared.map(({ type }) => type))) {
-    for (const [name, { type, literals, callee, call }] of first) {
+    for (const [name, { type, literals, nullable, callee, call }] of first) {
       const member = record.members.get(name);
       if (!member || refused.has(name) || walk.reported.get(record)?.has(name)) continue;
-      if (member.kind !== 'value' || domainType(member.type, member.literals) !== domainType(type, literals)) {
+      if (member.kind !== 'value' || domainType(member.type, member.literals, member.nullable) !== domainType(type, literals, nullable)) {
         refuse(name, call, `the field ${name} is a ${type} for ${callee}, and a record type here declares it differently`);
       }
     }
@@ -659,7 +660,7 @@ function checkLiteral(
   }
   walk.used.add('allocate-record', node);
   only(walk, node, node.properties);
-  const members = new Map<string, { kind: 'value'; type: ValueType; readonly: false }>();
+  const members = new Map<string, { kind: 'value'; type: ValueType; readonly: boolean; nullable?: readonly Nullish[] }>();
   const names = new Set<string>();
   let complete = true;
   if (node.properties.length === 0) walk.rejectType(node, 'an object literal needs a field: {} is a type without a property');
@@ -701,9 +702,15 @@ function checkLiteral(
       complete = false;
       continue;
     }
+    const wanted = of && typeof of !== 'string' ? of.members.get(text) : undefined;
+    if (wanted?.kind === 'value' && wanted.nullable) {
+      // The field holds what the type of the variable declares, so the value is wrapped.
+      members.set(text, wanted);
+      mismatch(walk, value, type, staticType(wanted.type, wanted.nullable));
+      continue;
+    }
     if (isTagged(type)) {
       // Where the type of the variable declares the base type, the value is narrowed.
-      const wanted = of && typeof of !== 'string' ? of.members.get(text) : undefined;
       if (wanted?.kind === 'value' && wanted.type === baseOf(type as ScalarType)) {
         members.set(text, { kind: 'value', type: wanted.type, readonly: false });
         mismatch(walk, value, type, wanted.type);

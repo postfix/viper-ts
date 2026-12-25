@@ -1824,3 +1824,36 @@ test("a violation on a concatenation is replayed, and the receipt says what Java
   assert.ok(claim!.features.includes("add-string"), claim!.features.join());
   assert.match(claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text, /RangeError/);
 });
+
+// As ENGINE, but the run of an input is the harness of the work folder, which also has objects and their heap.
+const HARNESS_ENGINE = ENGINE.replace('import(folder + "/module.mjs").then(', `if (request.export !== "id") {
+    const { status } = require("node:child_process").spawnSync(process.execPath, [folder + "/harness.mjs"], { input: JSON.stringify(request), stdio: ["pipe", "inherit", "inherit"] });
+    process.exit(status);
+  }
+  import(folder + "/module.mjs").then(`);
+
+// A field that can be `null` or `undefined`: its values in the witness and in the final heap, and what the
+// claim assumes of it.
+const NULLABLE_FIELD: [name: string, body: string, ensures: string, before: string, after: string][] = [
+  ["a write of null", "c.v = null; return true;", "c.v !== null || old(c.v) === null", "bigint", "null"],
+  ["a write over null", "const was = c.v; c.v = 1n; return was === null;", "result === false", "null", "bigint"],
+];
+
+for (const [name, body, ensures, before, after] of NULLABLE_FIELD) {
+  test(`a violation with a nullable field is replayed: ${name}`, LIMIT, async (t) => {
+    const source = `export interface C { v: bigint | null }\nexport function abs(c: C): boolean { ${body} }\n`;
+    const effects = [{ root: "c", field: "v", mode: "write" }];
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ symbol: "abs", ensures: [ensures], effects }] });
+    const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+    writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", HARNESS_ENGINE, 0o755), containerEngine: "podman" }));
+    const { exitCode, output, receipt } = await run({ ...s.options, runner: refusing });
+    assert.deepEqual([exitCode, output.status], [1, "VIOLATION"], JSON.stringify(receipt!.targets[0]));
+    const { replay, claim } = receipt!.targets[0]!;
+    const { objects } = replay!.witness as unknown as { objects: { fields: { v: { type: string } } }[] };
+    assert.equal(objects[0]!.fields.v.type, before);
+    const heap = replay!.concreteOutcome!.heap as unknown as { fields: { v: { type: string } } }[];
+    assert.equal(heap[0]!.fields.v.type, after);
+    assert.deepEqual(claim!.inputDomain, [{ name: "c", type: "record", fields: [{ name: "v", type: "bigint", nullable: ["null"] }] }]);
+    assert.match(claim!.assumptions.find(({ id }) => id === "domain[0].v")!.text, /a value of type bigint, or null, not a getter/);
+  });
+}

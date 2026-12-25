@@ -243,7 +243,8 @@ function* recordCandidates(fn: FunctionIr): Generator<Input> {
   const listOf = listsOf(fn);
   const declared = new Map(fn.fields.map((field) => [field.name, field]));
   const lists = fn.parameters.flatMap(({ type, fields, literals, nullable }) => (type === "record"
-    ? fields!.map((name) => listOf(declared.get(name)!.type, declared.get(name)!.literals)) : [listOf(type, literals, nullable)]));
+    ? fields!.map((name) => listOf(declared.get(name)!.type, declared.get(name)!.literals, declared.get(name)!.nullable))
+    : [listOf(type, literals, nullable)]));
   const count = fn.parameters.filter(({ type }) => type === "record").length;
   const given = new Set<string>();
 

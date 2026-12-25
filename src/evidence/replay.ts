@@ -336,7 +336,7 @@ const MAX_HEAP_TEXT = 128 * 1024;
 
 // Whether a line can be judged by what it says about objects (design "Judging"). The harness prints a final heap,
 // accesses and whether both runs agree for an input with objects, and none of them otherwise.
-function completeEffects({ objects }: Input, { heap, accesses, agree }: Outcome): boolean {
+function completeEffects(declared: FunctionIr["fields"], { objects }: Input, { heap, accesses, agree }: Outcome): boolean {
   if (objects.length === 0) return heap === undefined && accesses === undefined && agree === undefined;
   if (heap === undefined || accesses === undefined || agree !== true) return false;
   const entry = new Map(objects.map(({ id, fields }) => [id, fields]));
@@ -348,6 +348,7 @@ function completeEffects({ objects }: Input, { heap, accesses, agree }: Outcome)
   }
   // The harness prints the objects in the order of the input.
   if (heap.length !== objects.length || heapText(heap) > MAX_HEAP_TEXT) return false;
+  const byName = new Map(declared.map((field) => [field.name, field]));
   return heap.every(({ id, fields }, n) => {
     const before = objects[n]!;
     const names = Object.keys(before.fields);
@@ -355,7 +356,10 @@ function completeEffects({ objects }: Input, { heap, accesses, agree }: Outcome)
       if (!Object.hasOwn(fields, name)) return false;
       const [was, is] = [before.fields[name]!, fields[name]!];
       // A field that changed without a write that was seen: the accesses are not complete.
-      return is.type === was.type && (isDeepStrictEqual(is, was) || written.has(JSON.stringify([id, name])));
+      // A nullable field can end with another type of its domain than it began with.
+      const field = byName.get(name);
+      const kind = field?.nullable ? ([field.type, ...field.nullable] as string[]).includes(is.type) : is.type === was.type;
+      return kind && (isDeepStrictEqual(is, was) || written.has(JSON.stringify([id, name])));
     });
   });
 }
@@ -379,7 +383,7 @@ interface Judged { violates: string | null; effect?: Access; pastLimit?: true }
 // Whether a line says enough to judge what one input did, and to compare it with its trace: everything about
 // its objects, and a returned value of the result type that a receipt can hold.
 export function judgeable(fn: FunctionIr, input: Input, outcome: Outcome): boolean {
-  if (!completeEffects(input, outcome)) return false;
+  if (!completeEffects(fn.fields, input, outcome)) return false;
   if ("threw" in outcome) return true;
   const { returned } = outcome;
   // Design "Limits": a longer value is not written into the receipt.

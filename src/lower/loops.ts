@@ -338,11 +338,11 @@ export function* loopLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
     const { literals, nullable } = variable;
     yield { kind: 'domain', variable, ...(literals && { literals }), ...(nullable && { nullable }) };
   }
-  for (const { name: field, literals } of fn.fields) {
-    if (!literals || !touched.has(field)) continue;
+  for (const { name: field, literals, nullable } of fn.fields) {
+    if (!(literals || nullable) || !touched.has(field)) continue;
     for (const effect of fn.effects) {
       if (effect.field === field && effect.mode === 'write') {
-        yield { kind: 'domain', variable: fn.parameters[effect.parameter]!, field, literals };
+        yield { kind: 'domain', variable: fn.parameters[effect.parameter]!, field, ...(literals && { literals }), ...(nullable && { nullable }) };
       }
     }
   }

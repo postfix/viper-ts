@@ -1,12 +1,12 @@
 // Reads Silicon's `variables` counterexample. It is only a suggestion: replay checks what it says.
 import { isDeepStrictEqual } from "node:util";
-import { isTagged, type ScalarType, type Value, type ValueType } from "../values.ts";
+import { baseOf, isTagged, type ScalarType, type Value, type ValueType } from "../values.ts";
 import type { Input } from "./input.ts";
 
 // `name` is the Viper name of the parameter, such as v0_x. `entry` is null for a modeled field without an effect.
 export type ModelParameter =
   | { name: string; type: ScalarType }
-  | { name: string; type: "record"; fields: { name: string; type: ValueType; entry: string | null }[] };
+  | { name: string; type: "record"; fields: { name: string; type: ScalarType; entry: string | null }[] };
 
 // Z3 writes a negative number as (- 5), and Silicon writes a stored literal as -5.
 const BIGINT = /^(?:(0|-?[1-9][0-9]*)|\(- ([1-9][0-9]*)\))$/;
@@ -68,7 +68,7 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
   const values: Input["arguments"] = [];
   // By the text of the reference, in the order in which the arguments first use them. A field has null until
   // one of the parameters gives its value at entry.
-  const objects = new Map<string, { id: string; fields: Map<string, { type: ValueType; value: Value | null }> }>();
+  const objects = new Map<string, { id: string; fields: Map<string, { type: ScalarType; value: Value | null }> }>();
   for (const parameter of parameters) {
     const text = textOf(parameter.name);
     if (text === undefined) return null;
@@ -88,8 +88,10 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
       let field = object.fields.get(name);
       if (!field) object.fields.set(name, (field = { type, value: null }));
       if (entry === null) continue;
+      // A tagged value is two variables of the program, which are not read: the search gives such inputs.
+      if (isTagged(type)) return null;
       const given = textOf(entry);
-      const value = given === undefined ? null : read(given, type);
+      const value = given === undefined ? null : read(given, type as ValueType);
       if (value === null || (field.value !== null && !isDeepStrictEqual(field.value, value))) return null;
       field.value = value;
     }
@@ -97,6 +99,6 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
   return {
     arguments: values,
     objects: [...objects.values()].map(({ id, fields }) =>
-      ({ id, fields: Object.fromEntries([...fields].map(([name, { type, value }]) => [name, value ?? UNLISTED[type]])) })),
+      ({ id, fields: Object.fromEntries([...fields].map(([name, { type, value }]) => [name, value ?? UNLISTED[baseOf(type) as ValueType]])) })),
   };
 }

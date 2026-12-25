@@ -222,7 +222,7 @@ function expression(node: Node, names: Names): Expression {
         if (found) return { kind: 'length', type: 'number', operand: based(found), span };
       }
       const { object, field } = access(node as PropertyAccessExpression, names);
-      return { kind: 'field', object, field: field.name, type: field.type, state: names.state, span };
+      return { kind: 'field', object, field: field.name, type: staticType(field.type, field.nullable), state: names.state, span };
     }
     case SyntaxKind.PrefixUnaryExpression: {
       const prefix = node as PrefixUnaryExpression;
@@ -457,7 +457,8 @@ export async function lowerFunction(
         const variable = meant(symbol, name);
         value = { kind: 'variable', type: variable.type, variable, span: position(key) };
       } else throw new TypeError(`cannot lower ${SyntaxKind[member.kind]} in a literal`);
-      const type = fields.find((field) => field.name === name)?.type;
+      const field = fields.find((found) => found.name === name);
+      const type = field && staticType(field.type, field.nullable);
       if (type !== undefined) value = coerce(value, type);
       if (name === '__proto__' || names.has(name) || type !== value.type) throw new TypeError(`cannot lower the field ${name}`);
       names.add(name);
@@ -527,8 +528,9 @@ export async function lowerFunction(
     }
     if (assignment.left.kind === SyntaxKind.PropertyAccessExpression) {
       const { object, field } = access(assignment.left as PropertyAccessExpression, inBody);
-      const value = coerce(expression(assignment.right, inBody), field.type);
-      if (value.type !== field.type) throw new TypeError(`cannot lower a ${value.type} in the field ${field.name}`);
+      const type = staticType(field.type, field.nullable);
+      const value = coerce(expression(assignment.right, inBody), type);
+      if (value.type !== type) throw new TypeError(`cannot lower a ${value.type} in the field ${field.name}`);
       out.push({ kind: 'write', object, field: field.name, value, span, targetSpan: position(assignment.left) });
       return;
     }
@@ -704,7 +706,7 @@ export async function lowerFunction(
     ...(signature.returnLiterals && { returnLiterals: signature.returnLiterals }),
     requires: clauses(contract.requires, false),
     ensures: clauses(contract.ensures, true),
-    fields: fields.map(({ name, type, literals }) => ({ name, type, ...(literals && { literals }) })),
+    fields: fields.map(({ name, type, literals, nullable }) => ({ name, type, ...(literals && { literals }), ...(nullable && { nullable }) })),
     effects,
     callees: called,
     body,

@@ -480,7 +480,7 @@ function domainIds({ parameters, fields, effects }: FunctionIr): string[] {
   return [
     ...parameters.flatMap(({ literals, nullable }, i) => (literals || nullable ? [`domain[${i}]`] : [])),
     ...effects.flatMap(({ parameter, field }) =>
-      (fields.some(({ name, literals }) => name === field && literals) ? [`domain[${parameter}].${field}`] : [])),
+      (fields.some(({ name, literals, nullable }) => name === field && (literals || nullable)) ? [`domain[${parameter}].${field}`] : [])),
   ];
 }
 

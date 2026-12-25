@@ -265,7 +265,7 @@ function parameterAssumptions(
     ...parameter.fields.flatMap((field): Assumption[] => {
       const path = `${name}.${field.name}`;
       return [
-        annotated(`domain[${i}].${field.name}`, `${path} is an own data property that holds a value of type ${field.type}${one(field.literals)}, not a getter and not inherited`),
+        annotated(`domain[${i}].${field.name}`, `${path} is an own data property that holds a value of type ${field.type}${one(field.literals)}${(field.nullable ?? []).map((nullish) => `, or ${nullish}`).join("")}, not a getter and not inherited`),
         ...(written.has(key(name, field.name))
           ? [{ id: `domain[${i}].${field.name}.writable`, text: `${path} is writable`, source: "contracts.json", origin: "contract" as const }]
           : []),
@@ -684,11 +684,15 @@ function heapProblem({ claim, replay }: TargetResult): string | null {
   }
   if (heap === undefined || accesses === undefined) return null;
   const { objects } = fromFile(replay.witness!);
+  // By name, the types that a field that can be `null` or `undefined` can have.
+  const domains = new Map(claim!.inputDomain.flatMap((parameter) => (parameter.type === "record" ? parameter.fields : []))
+    .flatMap(({ name, type, nullable }): [string, readonly string[]][] => (nullable ? [[name, [type, ...nullable]]] : [])));
   const sameShape = ({ id, fields }: InputObject, n: number) => {
     const after = heap[n]!;
     const names = Object.keys(fields);
     return after.id === id && Object.keys(after.fields).length === names.length &&
-      names.every((name) => Object.hasOwn(after.fields, name) && after.fields[name]!.type === fields[name]!.type);
+      names.every((name) => Object.hasOwn(after.fields, name) &&
+        (domains.get(name)?.includes(after.fields[name]!.type) ?? after.fields[name]!.type === fields[name]!.type));
   };
   if (heap.length !== objects.length || !objects.every(sameShape)) return "replay's final heap does not fit the objects of the witness";
   if (heapText(heap) > 128 * 1024) return "replay's final heap is longer than 128 KiB";
@@ -853,7 +857,8 @@ function domainsOf({ inputDomain, effects }: Claim): string[] {
     ...effects.flatMap(({ root, field }) => {
       const i = inputDomain.findIndex(({ name }) => name === root);
       const parameter = inputDomain[i];
-      return parameter?.type === "record" && parameter.fields.find(({ name }) => name === field)?.literals
+      const found = parameter?.type === "record" ? parameter.fields.find(({ name }) => name === field) : undefined;
+      return found?.literals || found?.nullable
         ? [`domain[${i}].${field}`] : [];
     }),
   ];

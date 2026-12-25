@@ -63,12 +63,12 @@ In a clause each gives `INVALID_CONTRACT`.
 | A string, `null` or `undefined` as a condition | `UNSUPPORTED_TYPE` | `expected boolean, not string` (existing form) |
 | A union of two base types; `null` or `undefined` alone as a type; number, bigint or boolean literal types; template literal types | `UNSUPPORTED_TYPE` | `a union type holds one of bigint, boolean, number, string or string literals, and null or undefined` |
 | A union with a record type, such as `Cell \| null` | `UNSUPPORTED_TYPE` | `a record type cannot be in a union` |
-| A field that can be `null` or `undefined` (until step 9) | `UNSUPPORTED_TYPE` | `the field k can be null or undefined, which is not supported` |
+| One field name that can be `null` or `undefined` in one record type and not, or otherwise, in another | `UNSUPPORTED_TYPE` | the existing conflict message |
 | One field name with two different string types in two record types | `UNSUPPORTED_TYPE` | the existing conflict message |
 | `x?: T`, `return;`, `: void`, `?.` | unchanged | unchanged |
 | A string literal over 1,000 code units; a literal union over 100 members | `UNSUPPORTED_SYNTAX` | states the limit |
 
-A field with a nullable type is primitive too. It is refused until step 9, because each such field doubles its permissions and loop lines. Numeric and boolean literal types, unions of two base types (they need `typeof`), discriminated unions of object types and records in unions stay refused; the spec asks for none of them by name.
+A field with a nullable type is primitive too ("Fields that can be `null` or `undefined`"). Numeric and boolean literal types, unions of two base types (they need `typeof`), discriminated unions of object types and records in unions stay refused; the spec asks for none of them by name.
 
 ## Strings
 
@@ -157,7 +157,7 @@ A gate exists per capability, and a rule ID per token and operand representation
 
 Each type also has `argument-*` and `initial-field-*` rules. The rules of a call and of an argument need `call.closed`, those of a field need `heap.record`; a function with a value of a new type needs its gate through the type.
 
-The digest of a rule of `scalar.string` covers `semantics/string.vpr`, as that of a number rule covers `number.vpr`. A string field needs `heap.record` and `scalar.string`. A nullable string needs both new gates. `rules.schema.json` gets the new type names; `qualification.schema.json` gets eight capabilities instead of six. Both gates stay closed until step 10, so everything new is refused for users until then.
+The digest of a rule of `scalar.string` covers `semantics/string.vpr`, as that of a number rule covers `number.vpr`. A string field needs `heap.record` and `scalar.string`. A nullable string needs both new gates. `rules.schema.json` gets the new type names, also the nullable ones that `read-field-tagged` has as results; `qualification.schema.json` gets eight capabilities instead of six. Both gates stay closed until step 10, so everything new is refused for users until then.
 
 ## Values in files
 
@@ -237,7 +237,22 @@ For each rule: a true and a false corpus case with independent review, a refused
 
 ## Fields that can be `null` or `undefined` (step 9)
 
-A field `f: T | null` is two Viper fields, the tag and the payload, each with the permission of `f`. The domain of the tag is assumed and proved as for a field with a literal union. Before the step is done, measure and report the cost: the lines and the proof time of one program with 1, 4 and 8 such fields on two records, in a loop, against the same program with base fields. Until then such a field is refused.
+A field `f: T | null` is two Viper fields, the tag `f0t_f` and the payload `f0_f`, each with the permission of `f`. The domain of the tag is assumed and proved as for a field with a literal union. A read, a write and a field of an object literal are two assignments.
+
+- **One obligation for each effect.** A returned permission has two lines and its obligation is at the line of the payload. Every method takes and gives both, so the tag cannot be lost alone; an error at its line matches no obligation and ends the check without a proof.
+- **Frame.** A field that only a reader names keeps both parts in one line, `!(tag != old(tag) || payload != old(payload))`. Silicon splits a conjunction and gives its error at a part, which is no obligation.
+- **Loops.** The automatic invariants of a written field (permission, frame) are one for the tag and one for the payload.
+- **Replay.** A field can end with another type of its domain than it began with. A counterexample of Silicon with such a field is not read; the witness search gives the inputs.
+
+**Cost, measured.** One function with two record parameters that may be one object; its loop writes `n` fields of the first and copies each into the second. One Silicon run each on the development computer, start of the solver included.
+
+| Fields `n` | `bigint`: lines, time | `bigint \| null`: lines, time |
+|---|---|---|
+| 1 | 43, 3.8 s | 61, 7.0 s |
+| 4 | 94, 4.4 s | 160, 11.3 s |
+| 8 | 162, 6.2 s | 292, 38.9 s |
+
+A nullable field costs about two base fields in lines. The time grows faster than the lines: with 8 such fields on two records it is six times that of base fields, and near the default limit of a proof.
 
 ## Order of work
 

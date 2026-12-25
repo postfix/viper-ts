@@ -15,6 +15,7 @@ import { loopLines, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
 import { baseOf, isTagged, numberBits, stringOf, type Nullish, type ScalarType } from '../values.ts';
+const staticType = (type: string, nullable?: readonly Nullish[]) => (nullable ? `${type}?` : type) as ScalarType;
 import { listObligations, type Listed, type Site } from './obligations.ts';
 
 export interface Program {
@@ -80,7 +81,8 @@ export function modelParameters(fn: FunctionIr): ModelParameter[] {
       const n = index.get(field)!;
       // A field without an effect has no permission, so the program keeps no value of it.
       const read = allowed.has(`${parameter.index} ${field}`);
-      return { name: field, type: fn.fields[n]!.type, entry: read ? entryName(parameter.index, n) : null };
+      const { type, nullable } = fn.fields[n]!;
+      return { name: field, type: staticType(type, nullable), entry: read ? entryName(parameter.index, n) : null };
     });
     return { name, type: 'record', fields };
   });
@@ -172,13 +174,19 @@ function unlessSame(fn: FunctionIr, effect: Effect, others: Effect[]): string {
     : `(${others.map(({ parameter }) => `${root} != ${viperName(fn.parameters[parameter]!)}`).join(' && ')}) ==> `;
 }
 
-// The permission of each effect. Two parameters can be one object, so every root but the first has its
+// The name of the field that holds the tag of the field `name`, of a field that can be `null` or `undefined`.
+const tagField = (name: string) => name.replace('_', 't_');
+
+// The permissions of each effect, of a nullable field one for its tag and then one for its payload. Two parameters can be one object, so every root but the first has its
 // permission only when it is none of the earlier ones: one full permission for each real location. One at a
 // time, so that the writer counts each before the next is built.
-function* permissions(out: Writer): Generator<{ effect: Effect; text: string }> {
+function* permissions(out: Writer): Generator<{ effect: Effect; text: string; tag: boolean }> {
   for (const effects of layout(out.fn).byField.values()) {
     for (const [i, effect] of effects.entries()) {
-      yield { effect, text: `${unlessSame(out.fn, effect, effects.slice(0, i))}acc(${out.cell(effect)})` };
+      const unless = unlessSame(out.fn, effect, effects.slice(0, i));
+      const tag = out.tagCell(effect);
+      if (tag !== undefined) yield { effect, text: `${unless}acc(${tag})`, tag: true };
+      yield { effect, text: `${unless}acc(${out.cell(effect)})`, tag: false };
     }
   }
 }
@@ -244,7 +252,8 @@ class Writer {
     this.limit = limit;
     this.fn = fn;
     this.target = fn;
-    this.fields = fn.fields.map(({ name, type }) => `field ${this.fieldName(name)}: ${this.type(type)}\n`).join('');
+    this.fields = fn.fields.map(({ name, type, nullable }) => (nullable ? `field ${tagField(this.fieldName(name))}: Int\n` : '')
+      + `field ${this.fieldName(name)}: ${this.type(type)}\n`).join('');
   }
 
   fieldName(name: string): string {
@@ -256,6 +265,22 @@ class Writer {
   // The object of a parameter and one of its fields, as the program names them.
   cell({ parameter, field }: Effect): string {
     return `${viperName(this.fn.parameters[parameter]!)}.${this.fieldName(field)}`;
+  }
+
+  // The tag of the field of an effect, when that field can be `null` or `undefined`.
+  tagCell({ parameter, field }: Effect): string | undefined {
+    if (!this.nullableField(field)) return undefined;
+    return `${viperName(this.fn.parameters[parameter]!)}.${tagField(this.fieldName(field))}`;
+  }
+
+  // The names of the fields that hold the field `name`: of a nullable one, the tag and then the payload.
+  parts(name: string): string[] {
+    const payload = this.fieldName(name);
+    return this.nullableField(name) ? [tagField(payload), payload] : [payload];
+  }
+
+  private nullableField(name: string): boolean {
+    return this.target.fields.some((field) => field.name === name && field.nullable);
   }
 
   record(mark: Mark): void {
@@ -355,6 +380,10 @@ class Writer {
       this.write(' : ');
       this.part(e.whenFalse, tag, type, clauseId);
       this.write(')');
+    } else if (e.kind === 'field') {
+      // In the body a field is read only by its own assignment, behind its check.
+      if (clauseId === undefined) throw new TypeError('a field read without a check');
+      this.field(e, tag);
     } else throw new TypeError(`${e.kind} is no tagged value`);
   }
 
@@ -492,11 +521,12 @@ class Writer {
   }
 
   // `a.f`, or `old(a.f)` for the value at entry. Returns where it starts.
-  field(e: Field): number {
+  field(e: Field, tag = false): number {
     this.usesNumber ||= e.type === 'number';
     this.usesString ||= e.type === 'string';
     const start = this.text.length;
-    const [object, name] = operandsOf(e, this.fieldName(e.field)) as [Expression, string];
+    const payload = this.fieldName(e.field);
+    const [object, name] = operandsOf(e, tag ? tagField(payload) : payload) as [Expression, string];
     const read = ruleOf(e).viper!.split(/\{(\d)\}/);
     if (e.state === 'entry') this.write('old(');
     for (const [i, part] of read.entries()) {
@@ -561,10 +591,11 @@ class Writer {
       inDomain(this.domain(value, literals, nullable, tag), `domain[${i}]`);
     }
     for (const effect of callee.effects) {
-      const literals = callee.fields.find(({ name }) => name === effect.field)!.literals;
-      if (literals) {
-        const cell = `${this.atom(args[effect.parameter]!)}.${this.fieldName(effect.field)}`;
-        inDomain(this.domain(cell, literals), `domain[${effect.parameter}].${effect.field}`);
+      const { literals, nullable } = callee.fields.find(({ name }) => name === effect.field)!;
+      if (literals || nullable) {
+        const object = this.atom(args[effect.parameter]!);
+        const cells = this.parts(effect.field).map((field) => `${object}.${field}`);
+        inDomain(this.domain(cells.at(-1)!, literals, nullable, nullable && cells[0]), `domain[${effect.parameter}].${effect.field}`);
       }
     }
     for (const clause of callee.requires) {
@@ -604,8 +635,12 @@ class Writer {
   private automatic(line: LoopLine, { index, span }: Loop, indent: string): void {
     const name = viperName(line.variable);
     if (line.kind === 'domain') {
-      const condition = line.field === undefined ? this.domainOf(line.variable)
-        : this.domain(`${name}.${this.fieldName(line.field)}`, line.literals);
+      let condition: string;
+      if (line.field === undefined) condition = this.domainOf(line.variable);
+      else {
+        const cells = this.parts(line.field).map((field) => `${name}.${field}`);
+        condition = this.domain(cells.at(-1)!, line.literals, line.nullable, line.nullable && cells[0]);
+      }
       this.line('declared_type', span, condition, 1, indent);
       return;
     }
@@ -625,12 +660,14 @@ class Writer {
       this.line('loop_frame', span, `(${condition})`, 1, indent);
       return;
     }
-    const cell = `${name}.${this.fieldName(line.field)}`;
     const unless = line.unless.length === 0 ? ''
       : `(${line.unless.map((other) => `${name} != ${viperName(other)}`).join(' && ')}) ==> `;
-    if (line.kind === 'permission') this.line('loop_permission', span, `${unless}acc(${cell})`, 0, indent);
-    // Viper's `==` also for numbers, as for a frame of the whole method.
-    else this.line('loop_frame', span, `${unless}(${cell} == old[l_loop${index}](${cell}))`, unless === '' ? 1 : 0, indent);
+    for (const field of this.parts(line.field)) {
+      const cell = `${name}.${field}`;
+      if (line.kind === 'permission') this.line('loop_permission', span, `${unless}acc(${cell})`, 0, indent);
+      // Viper's `==` also for numbers, as for a frame of the whole method.
+      else this.line('loop_frame', span, `${unless}(${cell} == old[l_loop${index}](${cell}))`, unless === '' ? 1 : 0, indent);
+    }
   }
 
   // `while (true)`, which the condition leaves with a `goto` (M4 design "Loops").
@@ -662,11 +699,21 @@ class Writer {
     const name = viperName(target);
     const set = new Set(fields.map((field) => field.name));
     const modeled = this.fn.fields.filter((field) => set.has(field.name));
-    this.write(`${name} := ${newRef(modeled.map((field) => this.fieldName(field.name)))}`);
+    this.write(`${name} := ${newRef(modeled.flatMap((field) => this.parts(field.name)))}`);
     // The writes that fill a new object have no check.
     for (const field of fields) {
-      this.write(`\n${indent}${name}.${this.fieldName(field.name)} := `);
-      this.expression(field.value);
+      this.write(`\n${indent}`);
+      this.store(name, field.name, field.value, indent);
+    }
+  }
+
+  // `object.field := e`, of a nullable field its tag and then its payload.
+  private store(object: string, field: string, e: Expression, indent: string): void {
+    const [first, payload] = this.parts(field) as [string, string?];
+    if (payload !== undefined) this.tagged(`${object}.${payload}`, `${object}.${first}`, e, e.type as Type, indent);
+    else {
+      this.write(`${object}.${first} := `);
+      this.expression(e);
     }
   }
 
@@ -692,13 +739,17 @@ class Writer {
       this.write(indent);
       if (s.kind === 'write') {
         this.check(s.object, s.field, 'write', { kind: 'write_effect', sourceSpan: s.targetSpan }, indent);
-        this.write(`${viperName(s.object)}.${this.fieldName(s.field)} := `);
-        this.expression(s.value);
+        this.store(viperName(s.object), s.field, s.value, indent);
       } else if (s.kind === 'assign') {
         if (s.value.kind === 'allocate') this.allocate(s.variable, s.value, indent);
         else if (s.value.kind === 'call') this.call(s.variable, s.value, indent);
         else if (s.value.kind === 'field') {
           this.check(s.value.object, s.value.field, 'read', { kind: 'read_effect', sourceSpan: s.value.span }, indent);
+          if (isTagged(s.variable.type)) {
+            this.write(`${tagName(s.variable)} := `);
+            this.field(s.value, true);
+            this.write(`\n${indent}`);
+          }
           this.write(`${viperName(s.variable)} := `);
           this.field(s.value);
         } else if (isTagged(s.variable.type)) {
@@ -795,8 +846,8 @@ function requires(out: Writer, bounded: boolean): void {
     if (parameter.literals || parameter.nullable) out.write(`\n  requires ${out.domainOf(parameter)}`);
   }
   for (const effect of layout(out.fn).effects) {
-    const { literals } = out.fn.fields[fieldIndex(out.fn, effect.field)]!;
-    if (literals) out.write(`\n  requires ${out.domain(out.cell(effect), literals)}`);
+    const { literals, nullable } = out.fn.fields[fieldIndex(out.fn, effect.field)]!;
+    if (literals || nullable) out.write(`\n  requires ${out.domain(out.cell(effect), literals, nullable, out.tagCell(effect))}`);
   }
   if (bounded && measures(out.fn)) lengthBounds(out);
   for (const clause of out.fn.requires) {
@@ -837,13 +888,21 @@ function ensures(out: Writer, kind: 'frame' | 'permission_return', effect: Effec
 // The permissions that the caller gets back, and the fields that only readers name, which keep their values.
 function returned(out: Writer): void {
   const { fn } = out;
-  for (const { effect, text } of permissions(out)) ensures(out, 'permission_return', effect, text);
+  // One obligation for each effect, at the line of the payload. Silicon cannot lose the tag alone: every
+  // method takes and gives both. An error at its line has no obligation, so it ends the check without a proof.
+  for (const { effect, text, tag } of permissions(out)) {
+    if (tag) out.write(`\n  ensures ${text}`);
+    else ensures(out, 'permission_return', effect, text);
+  }
   const { effects, byField } = layout(fn);
   for (const effect of effects.filter(({ mode }) => mode === 'read')) {
     const writers = byField.get(effect.field)!.filter(({ mode }) => mode === 'write');
     const unless = unlessSame(fn, effect, writers);
     // Viper's `==` also for numbers: JavaScript's would miss a change from 0 to -0 and refuse a kept NaN.
-    const same = `(${out.cell(effect)} == old(${out.cell(effect)}))`;
+    // Of a nullable field both parts in one line: negated, so that Silicon does not split it.
+    const tag = out.tagCell(effect);
+    const cell = out.cell(effect);
+    const same = tag === undefined ? `(${cell} == old(${cell}))` : `!(${tag} != old(${tag}) || ${cell} != old(${cell}))`;
     ensures(out, 'frame', effect, unless + same, unless === '' ? 1 : 0);
   }
 }
@@ -867,8 +926,8 @@ function signature(out: Writer, name: string, bounded = false): void {
     declared(out.domain('r_result', returnLiterals, returnNullable, isTagged(returnType) ? 'r_result_t' : undefined));
   }
   for (const effect of layout(out.fn).effects) {
-    const { literals } = out.fn.fields[fieldIndex(out.fn, effect.field)]!;
-    if (literals && effect.mode === 'write') declared(out.domain(out.cell(effect), literals));
+    const { literals, nullable } = out.fn.fields[fieldIndex(out.fn, effect.field)]!;
+    if ((literals || nullable) && effect.mode === 'write') declared(out.domain(out.cell(effect), literals, nullable, out.tagCell(effect)));
   }
   for (const clause of out.fn.ensures) {
     out.write('\n  ensures ');

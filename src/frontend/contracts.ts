@@ -178,9 +178,9 @@ export async function parseClauses(clauses: Clause[], compiler?: string, limitMs
 /** `clause` is null when the cause is a parameter's name, and in the entry that counts the rejections not listed. */
 export interface ClauseRejection { clause: Clause | null; message: string }
 
-const recordOf = (fields: readonly { name: string; type: ValueType }[]): RecordType => ({
+const recordOf = (fields: readonly { name: string; type: ValueType; nullable?: readonly Nullish[] }[]): RecordType => ({
   declaration: undefined,
-  members: new Map(fields.map(({ name, type }) => [name, { kind: 'value', type, readonly: false }])),
+  members: new Map(fields.map(({ name, type, nullable }) => [name, { kind: 'value', type, readonly: false, ...(nullable && { nullable }) }])),
 });
 
 // Where a clause stands, and what its names mean there.
@@ -299,8 +299,8 @@ export function checkClauses(
           reject(`${root} has no field ${field}`);
           return undefined;
         }
-        used.add(ruleOn('read-field', member.type));
-        return member.type;
+        used.add(ruleOn('read-field', staticType(member.type, member.nullable)));
+        return staticType(member.type, member.nullable);
       },
       call(node: CallExpression, depth: number) {
         const { expression: callee, arguments: args } = node;

@@ -220,7 +220,7 @@ export function evaluate(expression: Expression, environment: Environment, work:
       const read = object[expression.state].get(expression.field);
       // A clause may read only fields that the contract's effects name (D7), and every input and final heap has
       // those, so another one is a defect.
-      if (typeof read !== expression.type) throw new Error(`No ${expression.type} field ${expression.field} in a clause`);
+      if (!fitsType(read, expression.type)) throw new Error(`No ${expression.type} field ${expression.field} in a clause`);
       return sized(typeof read === "bigint" ? bounded(read) : read);
     }
     case "allocate": {
@@ -250,13 +250,16 @@ export function evaluate(expression: Expression, environment: Environment, work:
   }
 }
 
+// Whether a value is one of a type. The names of the value types are those that typeof gives.
+function fitsType(value: unknown, type: string): boolean {
+  const found = typeof value === "object" ? "record" : typeof value;
+  return isTagged(type) ? found === "symbol" || found === baseOf(type as ScalarType) : found === type;
+}
+
 // A clause reads only parameters and the result. Anything else is a defect in Viper-TS, so it throws.
 function lookup({ kind, index, type }: Variable, inputs: readonly Operand[], result: Concrete | undefined): Operand | undefined {
   const value = kind === "parameter" ? inputs[index] : kind === "result" ? result : undefined;
-  // The names of the value types are those that typeof gives.
-  const found = typeof value === "object" ? "record" : typeof value;
-  const fits = isTagged(type) ? found === "symbol" || found === baseOf(type as ScalarType) : found === type;
-  if (value === undefined || !fits) throw new Error(`No ${type} value for a ${kind} in a clause`);
+  if (value === undefined || !fitsType(value, type)) throw new Error(`No ${type} value for a ${kind} in a clause`);
   return typeof value === "bigint" ? bounded(value) : value;
 }
 

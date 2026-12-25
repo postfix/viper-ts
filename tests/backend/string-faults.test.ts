@@ -13,6 +13,7 @@ const LIMIT = { timeout: 600_000 };
 
 const SOURCE = `interface C { s: string; t: string }
 interface N { v: bigint }
+interface M { w: bigint | null }
 export function lit(): string { return "ab"; }
 export function eq(x: string, y: string): boolean { return x === y; }
 export function ne(x: string, y: string): boolean { return x !== y; }
@@ -46,7 +47,11 @@ export function union(s: "a" | "b"): string { return s; }
 export function converted(s: string): number { return s.length; }
 export function compared(s: string): boolean { return s.length === 2; }
 export function joined(x: string, y: string): string { return x + y; }
-export function appended(x: string, y: string): string { let t = x; t += y; return t; }`;
+export function appended(x: string, y: string): string { let t = x; t += y; return t; }
+export function tread(m: M): bigint | null { return m.w; }
+export function twrite(m: M, x: bigint | null): boolean { m.w = x; return true; }
+export function tmade(x: bigint | null): bigint | null { const m: M = { w: x }; return m.w; }
+export function tdomain(m: M): boolean { return true; }`;
 
 interface Fault { symbol: string; claim: string; form: string; wrong: string; more?: Partial<Controlled> }
 
@@ -120,6 +125,14 @@ const FAULTS: Fault[] = [
   { symbol: 'joined', claim: 'result === x + y', form: 't0 := js_str_cat(v0_x, v1_y)', wrong: 't0 := js_str_cat(v1_y, v0_x)' },
   // add-assign-string
   { symbol: 'appended', claim: 'result === x + y', form: ':= js_str_cat(v2_t, v1_y)', wrong: ':= js_str_cat(v1_y, v2_t)' },
+  // read-field-tagged
+  { symbol: 'tread', claim: 'result === m.w', form: 't0_t := v0_m.f0t_w', wrong: 't0_t := 1', more: { effects: ['r m.w'] } },
+  // write-field-tagged
+  { symbol: 'twrite', claim: 'm.w === x', form: 'v0_m.f0t_w := v1_x_t', wrong: 'v0_m.f0t_w := 1', more: { effects: ['w m.w'] } },
+  // initial-field-tagged, of a field that can be null
+  { symbol: 'tmade', claim: 'result === x', form: '.f0t_w := v0_x_t', wrong: '.f0t_w := 1' },
+  // the domain of a field that can be null, which is an assumption
+  { symbol: 'tdomain', claim: 'm.w !== undefined', form: '  requires (v0_m.f0t_w == 0 || v0_m.f0t_w == 1)\n', wrong: '', more: { effects: ['r m.w'] } },
 ];
 
 // The claim of `narrow` is rejected: nothing says that the result is a bigint. Every other claim is true.

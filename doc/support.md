@@ -225,7 +225,8 @@ List every field of a parameter that the function reads or writes. `write` inclu
 - **Writing a field that is listed as `read` is a violation**, also when the value stays the same or is restored.
 - **New objects** need no effect: `const c = { value: 1n };`. They can be used only inside the function.
 - **`readonly` does not mean that a field stays the same.** Another parameter can refer to the same object.
-- **Field types.** Other fields, such as a string, may be in the type if the function does not use them. Optional fields, classes, `extends`, `Readonly<T>` and `| null` are refused.
+- **Field types.** Other fields, such as a string, may be in the type if the function does not use them. Optional fields, classes, `extends` and `Readonly<T>` are refused.
+- **Fields that can be null or undefined.** A field of type `T | null`, `T | undefined` or `T | null | undefined`, where `T` is `bigint`, `boolean`, `number`, `string` or a union of string literals, is read, written, compared with `===` and `!==`, and used as `T` where the program can prove that it holds a value. One field name has one such type in all record types of a function. Such a field costs more proof time: a loop that writes 8 of them on two records took 39 s, against 6 s with `bigint` fields.
 
 **What is assumed about each record.** It is an ordinary object, each used field is its own plain property with the declared type, written fields are writable, and nothing else changes it during the call. Nothing is assumed about the other fields of its type. TypeScript does not check this. It accepts, for example, `Object.freeze({ value: 1n })`, an object or class with a getter, a `Proxy`, `Object.create(other)`, and data from `JSON.parse`. A proof says nothing about calls with these, and a check of the object's fields does not make them safe.
 

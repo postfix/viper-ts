@@ -15,10 +15,10 @@ const MAX_ALIASES = 100;
 export const MAX_LITERALS = 100;
 
 export type Member =
-  // `literals`: the only strings that a literal union allows, sorted, in the form of a file.
-  | { kind: 'value'; type: ValueType; readonly: boolean; literals?: readonly string[] }
-  // `nullable`: a field that can be `null` or `undefined`, which is not supported yet.
-  | { kind: 'optional' | 'other' | 'method' | 'nullable' };
+  // `literals`: the only strings that a literal union allows, sorted, in the form of a file. `nullable`: what
+  // the field can be beside its base type, sorted.
+  | { kind: 'value'; type: ValueType; readonly: boolean; literals?: readonly string[]; nullable?: readonly Nullish[] }
+  | { kind: 'optional' | 'other' | 'method' };
 
 export interface RecordType {
   /** The interface, type literal or object literal that declares it. */
@@ -27,7 +27,7 @@ export interface RecordType {
 }
 
 /** A field that the target reads, writes, creates or names in an effect, with its one type. */
-export interface Field { name: string; type: ValueType; literals?: readonly string[] }
+export interface Field { name: string; type: ValueType; literals?: readonly string[]; nullable?: readonly Nullish[] }
 
 type End =
   // `nullable`: what the type allows beside its base type, sorted.
@@ -262,8 +262,8 @@ async function readMembers(
     members.set(named.name, postfixToken?.kind === SyntaxKind.QuestionToken ? { kind: 'optional' }
 
       : written?.kind === 'value'
-        ? written.nullable ? { kind: 'nullable' }
-        : { kind: 'value', type: written.type, ...(written.literals && { literals: written.literals }), readonly: [...modifiers ?? []].some((m) => m.kind === SyntaxKind.ReadonlyKeyword) }
+        ? { kind: 'value', type: written.type, ...(written.literals && { literals: written.literals }),
+          ...(written.nullable && { nullable: written.nullable }), readonly: [...modifiers ?? []].some((m) => m.kind === SyntaxKind.ReadonlyKeyword) }
         : { kind: 'other' });
   }
   // TypeScript accepts the value 1n for a type without a property.
@@ -271,8 +271,9 @@ async function readMembers(
 }
 
 // Two declarations of a field agree only with one type and one domain.
-export const domainType = (type: string, literals?: readonly string[]) => (literals ? `${type}:${literals.join()}` : type);
-const typeOf = (member: Member) => (member.kind === 'value' ? domainType(member.type, member.literals) : member.kind);
+export const domainType = (type: string, literals?: readonly string[], nullable?: readonly Nullish[]) =>
+  `${type}${literals ? `:${literals.join()}` : ''}${nullable ? `|${nullable.join()}` : ''}`;
+const typeOf = (member: Member) => (member.kind === 'value' ? domainType(member.type, member.literals, member.nullable) : member.kind);
 
 /** The same declaration, or equal names and value types. `readonly` is no difference. */
 export function sameRecordType(a: RecordType, b: RecordType): boolean {
@@ -302,7 +303,8 @@ export function modeledFields<At>(
   for (const [type, at] of types) {
     for (const [name, member] of type.members) {
       if (member.kind !== 'value' || !names.has(name) || first.has(name)) continue;
-      first.set(name, { name, type: member.type, ...(member.literals && { literals: member.literals }) });
+      const { type: base, literals, nullable } = member;
+      first.set(name, { name, type: base, ...(literals && { literals }), ...(nullable && { nullable }) });
       declaredAt.set(name, at);
     }
   }
@@ -310,10 +312,10 @@ export function modeledFields<At>(
   for (const [type, at] of types) {
     for (const [name, member] of type.members) {
       const field = first.get(name);
-      if (!field || typeOf(member) === domainType(field.type, field.literals) || reported.get(type)?.has(name)) continue;
-      const found = field.literals ? 'a literal union' : field.type;
+      if (!field || typeOf(member) === domainType(field.type, field.literals, field.nullable) || reported.get(type)?.has(name)) continue;
+      const found = `${field.literals ? 'a literal union' : field.type}${field.nullable ? ` or ${field.nullable.join(' or ')}` : ''}`;
       const what = member.kind === 'value' || member.kind === 'other' ? `of another type than ${found}`
-        : member.kind === 'method' ? 'a method' : member.kind === 'nullable' ? 'one that can be null or undefined' : 'optional';
+        : member.kind === 'method' ? 'a method' : 'optional';
       conflicts.push({ at, name, message: `the field ${name} is ${found} in one record type and ${what} in this one` });
     }
   }

@@ -37,6 +37,7 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
   const expected: Map<string, ValueType>[] = [];
   // By object and field.
   const domains = new Map<string, readonly string[]>();
+  const absent = new Map<string, readonly Nullish[]>();
   const sizes: number[] = [];
   for (const [i, parameter] of parameters.entries()) {
     if (parameter.type !== "record") continue;
@@ -52,9 +53,10 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
       if (missing) return `needs the field ${missing.name} in ${ref}`;
     }
     const fields = (expected[place] ??= new Map());
-    for (const { name, type, literals } of parameter.fields) {
+    for (const { name, type, literals, nullable } of parameter.fields) {
       fields.set(name, type);
       if (literals) domains.set(`${place} ${name}`, literals);
+      if (nullable) absent.set(`${place} ${name}`, nullable);
     }
   }
   if (expected.length !== objects.length) return `has the unused object ${objects[expected.length]!.id}`;
@@ -63,7 +65,7 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
     if (extra !== undefined) return `has the extra field ${extra} in ${id}`;
     for (const [name, type] of expected[n]!) {
       if (!Object.hasOwn(fields, name)) return `needs the field ${name} in ${id}`;
-      if (fields[name]!.type !== type) return `needs a ${type} for the field ${name} of ${id}`;
+      if (fields[name]!.type !== type && !absent.get(`${n} ${name}`)?.includes(fields[name]!.type as Nullish)) return `needs a ${type} for the field ${name} of ${id}`;
       if (outside(fields[name]!, domains.get(`${n} ${name}`))) return `needs one of the strings of its type for the field ${name} of ${id}`;
     }
   }

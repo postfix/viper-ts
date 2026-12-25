@@ -54,7 +54,7 @@ export type Expression = Node & { type: Type } & (
   | { kind: 'unary'; operator: UnaryOperator; operand: Expression }
   | { kind: 'binary'; operator: BinaryOperator; left: Expression; right: Expression }
   | { kind: 'conditional'; condition: Expression; whenTrue: Expression; whenFalse: Expression }
-  | { kind: 'field'; object: Variable; field: string; type: ValueType; state: State }
+  | { kind: 'field'; object: Variable; field: string; type: ScalarType; state: State }
   /** A new object. The fields are in source order. */
   | { kind: 'allocate'; fields: { name: string; value: Expression }[]; type: 'record' }
   /** A call of `FunctionIr.callees[callee]`. */
@@ -108,7 +108,7 @@ export interface FunctionIr extends Node {
   requires: Clause[];
   ensures: Clause[];
   /** The modeled fields, in their order. */
-  fields: { name: string; type: ValueType; literals?: readonly string[] }[];
+  fields: { name: string; type: ValueType; literals?: readonly string[]; nullable?: readonly Nullish[] }[];
   /** In the order of the contract. */
   effects: Effect[];
   /** The functions that the body calls, in the order of their first call. */

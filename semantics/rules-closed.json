@@ -26,5 +26,7 @@
 {"id": "initial-field-tagged", "syntax": null, "ecmascript": "sec-object-initializer", "capability": "heap.record", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
 {"id": "length-string", "syntax": null, "ecmascript": "sec-properties-of-string-instances-length", "capability": "scalar.string", "representation": "string", "signatures": [{"operands": ["string"], "result": "number"}], "viper": "js_num_u(js_bits64(js_str_len({0})))", "helper": null},
 {"id": "add-string", "syntax": "+", "ecmascript": "sec-addition-operator-plus", "capability": "scalar.string", "representation": "string", "signatures": [{"operands": ["string", "string"], "result": "string"}], "viper": "js_str_cat({0}, {1})", "helper": null},
-{"id": "add-assign-string", "syntax": "+=", "ecmascript": "sec-assignment-operators", "capability": "scalar.string", "representation": "string", "signatures": [], "viper": null, "helper": null}
+{"id": "add-assign-string", "syntax": "+=", "ecmascript": "sec-assignment-operators", "capability": "scalar.string", "representation": "string", "signatures": [], "viper": null, "helper": null},
+{"id": "read-field-tagged", "syntax": null, "ecmascript": "sec-property-accessors", "capability": "heap.record", "representation": "tagged", "signatures": [{"operands": ["record"], "result": "bigint?"}, {"operands": ["record"], "result": "boolean?"}, {"operands": ["record"], "result": "number?"}, {"operands": ["record"], "result": "string?"}], "viper": "{0}.{1}", "helper": null},
+{"id": "write-field-tagged", "syntax": null, "ecmascript": "sec-assignment-operators", "capability": "heap.record", "representation": "tagged", "signatures": [], "viper": null, "helper": null}
 ] }
