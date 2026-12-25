@@ -1278,7 +1278,8 @@ test("targets that together would give too long a receipt end one by one, and th
   assert.ok(receipt, "no receipt");
   const reasons = receipt.targets.map((one) => one.reasonCode);
   const kept = reasons.indexOf("UNSUPPORTED_SYNTAX");
-  assert.ok(kept >= 6, `${kept} targets kept`);
+  // With what the targets ended with, so that a failure on another computer shows its cause.
+  assert.ok(kept >= 6, `${kept} targets kept: ${JSON.stringify(receipt.targets.map((one) => [one.reasonCode, one.diagnostics[0]?.message]))}`);
   assert.deepEqual(reasons, [...names.map((_, i) => (i < kept ? reasons[0] : "UNSUPPORTED_SYNTAX")), null]);
   assert.match(receipt.targets[kept]!.diagnostics[0]!.message, /more than 83886080 bytes in the receipt together/);
 });
