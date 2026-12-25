@@ -890,10 +890,13 @@ class Writer {
       headers.push({ name, line: lines.length + 1 });
       block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : 'semantics/bigint.vpr');
     }
-    for (const _ of this.target.fields) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
+    for (const _ of this.target.fields.flatMap(({ name }) => this.parts(name))) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
 
     // The origin of a line is the one that holds where its text begins.
     const before = lines.length;
+    // One entry for each line: with one too few or too many, every node behind it has the origin of another line.
+    // The lines of the method are counted from its text, so only those in front of it can go wrong.
+    if (before !== prefix.split('\n').length - 1) throw new TypeError('the lines in front of the method and their origins differ in number');
     const starts: number[] = [];
     let segment = -1;
     for (let at = 0; at < this.text.length;) {
@@ -1017,7 +1020,10 @@ function returned(out: Writer): void {
   // One obligation for each effect, at the line of the payload. Silicon cannot lose the tag alone: every
   // method takes and gives both. An error at its line has no obligation, so it ends the check without a proof.
   for (const { effect, text, tag } of permissions(out)) {
-    if (tag) out.write(`\n  ensures ${text}`);
+    if (tag) {
+      out.from(effect.span, 'permission-return', 'contract', effect.id);
+      out.write(`\n  ensures ${text}`);
+    }
     else ensures(out, 'permission_return', effect, text);
   }
   const { effects, byField } = layout(fn);
