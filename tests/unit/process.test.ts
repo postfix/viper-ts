@@ -248,6 +248,18 @@ test("run keeps output that arrives shortly after the program has ended", async 
   assert.equal((await done).stdout.toString(), "started\nlate\n");
 });
 
+// A blocked main thread runs a timer that is due before it reads what has arrived in the meantime.
+test("run keeps output that arrived while the event loop was blocked past the drain time", async () => {
+  const { done, pids, pidFile } = await tree("late", { contain: "group" });
+  await reaped(pids[0]!);
+  writeFileSync(`${pidFile}.go`, "");
+  // No await: the child writes and ends, and nothing is read until the drain time has passed.
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (const deadline = Date.now() + HANG_MS; running(pids[1]!); Atomics.wait(pause, 0, 0, 5)) assert.ok(Date.now() < deadline);
+  mock.timers.tick(1000);
+  assert.equal((await done).stdout.toString(), "started\nlate\n");
+});
+
 test("run rejects, and the process lives, when no file descriptor is free", () => {
   const output = execFileSync(
     "/bin/sh", ["-c", 'ulimit -n 64 && exec "$0" "$1"', process.execPath, fixture("emfile.ts")],
