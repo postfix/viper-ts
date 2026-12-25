@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { statSync } from "node:fs";
 import { stripNodes } from "../../src/silver/map.ts";
 import { toFile } from "../../src/evidence/input.ts";
 import { createHash } from "node:crypto";
@@ -22,6 +23,7 @@ import { verify, type VerifyOptions } from "../../src/verify.ts";
 import { DIRECT } from "../../src/confine.ts";
 import { launcher } from "./launcher.ts";
 
+import { report } from "../../src/report.ts";
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-reproduce-")));
@@ -1754,4 +1756,35 @@ test("an origin of the map that the repeated run does not have is a difference",
     bundle.files.set("targets/0/map.json", json(map));
   };
   assert.deepEqual(await found(forge), [item(0, "program")]);
+});
+
+// R-EVD-01: the redacted report is the only export, and nothing of the sentinel project is in it.
+test("the redacted report of a bundle holds nothing of the project, and is not repeated", { timeout: 600_000 }, async () => {
+  const sentinel = "export function zsecretName(zsecretValue: bigint): bigint {\n  return zsecretValue + 987654321n;\n}\n";
+  const made = setup({ "tsconfig.json": "{}", "src/abs.ts": sentinel },
+    [contract("zsecretName", ["result === zsecretValue + 987654321n"])]);
+  await verify({ ...made.options, runner: standIn() });
+  const { receipt } = await readBundle(made.options.out);
+  const { lockPath, host, configPath, out } = made.options;
+  const file = `${out}.redacted.json`;
+  const options = { bundle: out, out: file, lockPath, host, configPath: configPath! };
+  assert.deepEqual(await report(options), { output: { status: "WRITTEN", report: file }, exitCode: 0 });
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const text = readFileSync(file, "utf8");
+  const value = JSON.parse(text);
+  assert.deepEqual([value.independentlyReproducible, value.requestId, value.targets[0].symbol], [false, receipt.requestId, "zsecretName"]);
+  const hashes = receipt.artifacts.map(({ sha256 }) => sha256).concat(receipt.inputs.contractDigest!,
+    h(readFileSync(join(out, "receipt.json"), "utf8")), h(sentinel));
+  for (const secret of ["zsecretValue", "987654321", root, ...hashes]) assert.ok(!text.includes(secret), secret);
+  // It is not written over, and it is not a bundle.
+  assert.equal((await report(options)).output.status, "INPUT_ERROR");
+  assert.equal(readFileSync(file, "utf8"), text);
+  const { workDir } = made.options;
+  assert.deepEqual(await reproduce({ bundle: file, lockPath, host, workDir, configPath: configPath! }),
+    { output: { status: "UNSUPPORTED", reasonCode: "REDACTED_REPORT", message: value.label }, exitCode: 2 });
+  // Another file is a bundle that cannot be read, as before.
+  const other = `${out}.other.json`;
+  writeFileSync(other, "{}");
+  assert.deepEqual((await reproduce({ bundle: other, lockPath, host, workDir, configPath: configPath! })).output,
+    { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }] });
 });

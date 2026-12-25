@@ -1,6 +1,7 @@
 // Repeats the run of a bundle and compares the two (design "`reproduce`"). A bundle can come from another
 // person: nothing in it chooses a program or an option, and nothing is written but into the temporary folder.
-import { mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { LABEL } from "./evidence/redacted.ts";
+import { mkdtemp, realpath, writeFile, lstat, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setImmediate as turn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -12,7 +13,7 @@ import type { replayTarget } from "./evidence/replay.ts";
 import { isLeftOutNote, isSearchNote, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
 import type { CallsSink } from "./analysis.ts";
 import { calleeRow, statusOf, type CallAt } from "./decision.ts";
-import { loadSchema, parseProjectJson, stableStringify, type ParseOptions } from "./json.ts";
+import { loadSchema, parseProjectJson, stableStringify, type ParseOptions, parsePlainJson } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
 import { removeFolderOrName } from "./terminal.ts";
 import {
@@ -396,7 +397,7 @@ export type ReproduceOutput =
   // It was not repeated: a tool failed, or this computer or the bundle cannot be handled.
   | { status: "TOOL_ERROR" | "UNSUPPORTED"; reasonCode: ReasonCode }
   // Only reproduce has this reason: no receipt is made for it.
-  | { status: "UNSUPPORTED"; reasonCode: "UNSUPPORTED_RECEIPT_VERSION"; message: string };
+  | { status: "UNSUPPORTED"; reasonCode: "UNSUPPORTED_RECEIPT_VERSION" | "REDACTED_REPORT"; message: string };
 
 interface Reproduced { output: ReproduceOutput; exitCode: 0 | 2 | 3 }
 
@@ -440,6 +441,22 @@ function recordedOf({ nonVacuity, replay, trace }: TargetResult, index: number, 
   };
 }
 
+const checkRedacted = loadSchema("redacted-report");
+const MAX_REDACTED_BYTES = 16 * 1024 * 1024;
+
+// Whether `path` is a redacted report, which has nothing to repeat (R-EVD-01). Anything else is left to the
+// reader of a bundle.
+async function isRedacted(path: string): Promise<boolean> {
+  try {
+    const found = await lstat(path);
+    if (!found.isFile() || found.size > MAX_REDACTED_BYTES) return false;
+    parsePlainJson(await readFile(path), { maxBytes: MAX_REDACTED_BYTES, validate: checkRedacted });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function reproduce(options: ReproduceOptions): Promise<Reproduced> {
   let lock: LockFile;
   try {
@@ -448,6 +465,9 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   } catch (error) {
     if (error instanceof ToolError) return failure(error.reasonCode);
     throw error;
+  }
+  if (await isRedacted(options.bundle)) {
+    return { output: { status: "UNSUPPORTED", reasonCode: "REDACTED_REPORT", message: LABEL }, exitCode: 2 };
   }
   // Reading a bundle parses its JSON with the TypeScript package, which runs only once its hash is checked.
   const installed = await installedToolchain(lock, options);

@@ -671,6 +671,14 @@ test("reproduce repeats the bundle of verify and prints a match, or the differen
       exitCode: 3,
       value: { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }] },
     });
+  const report = ["report", "--bundle", "out", "--out", "redacted.json"];
+  assert.deepEqual(await output(report, s.env, root, s.dir), { exitCode: 0, value: { status: "WRITTEN", report: "redacted.json" } });
+  const again = await output(report, s.env, root, s.dir);
+  assert.deepEqual([again.exitCode, again.value.reasonCode], [2, "OUTPUT_EXISTS"]);
+  const repeated = await output(["reproduce", "--bundle", "redacted.json"], s.env, root, s.dir);
+  assert.deepEqual([repeated.exitCode, repeated.value.status, repeated.value.reasonCode], [2, "UNSUPPORTED", "REDACTED_REPORT"]);
+  const missing = await output(["report", "--bundle", "out"], s.env, root, s.dir);
+  assert.deepEqual([missing.exitCode, missing.value.message], [2, "--out is missing"]);
   assert.deepEqual(readdirSync(s.at("tmp")), []);
 });
 

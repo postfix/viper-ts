@@ -1,13 +1,15 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Output of check-env, verify and reproduce, and the error objects",
+  "title": "Output of check-env, verify, reproduce and report, and the error objects",
   "oneOf": [
     { "$ref": "#/definitions/report" },
     { "$ref": "#/definitions/notChecked" },
     { "$ref": "#/definitions/invalidArguments" },
     { "$ref": "#/definitions/verify" },
     { "$ref": "#/definitions/reproduce" },
-    { "$ref": "#/definitions/notRepeated" }
+    { "$ref": "#/definitions/notRepeated" },
+    { "$ref": "#/definitions/written" },
+    { "$ref": "#/definitions/outputExists" }
   ],
   "definitions": {
     "report": {
@@ -195,6 +197,22 @@
       "properties": {
         "status": { "enum": ["TOOL_ERROR", "UNSUPPORTED"] },
         "reasonCode": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 }
+      }
+    },
+    "written": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "report"],
+      "properties": { "status": { "const": "WRITTEN" }, "report": { "type": "string", "minLength": 1 } }
+    },
+    "outputExists": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "reasonCode", "message"],
+      "properties": {
+        "status": { "const": "INPUT_ERROR" },
+        "reasonCode": { "const": "OUTPUT_EXISTS" },
         "message": { "type": "string", "minLength": 1 }
       }
     },
