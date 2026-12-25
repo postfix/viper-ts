@@ -20,6 +20,7 @@ import {
   toolchainUsed, type LockFile,
 } from "./toolchain.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
+import { invocationsDiffer, type InvocationFile } from "./evidence/invocations.ts";
 import { verify, type Recorded, type VerifyOptions } from "./verify.ts";
 
 export interface Difference {
@@ -312,6 +313,12 @@ function confinementDifference(recorded: Bundle["receipt"]["confinement"], repea
   return isDeepStrictEqual(recorded, repeated) ? null : "confinement";
 }
 
+async function startsDiffer(recorded: Bundle, repeated: Bundle, replayDiffers: ReadonlySet<number>): Promise<boolean> {
+  const [a, b] = [recorded, repeated].map(({ files }) => files.get("invocations.json"));
+  if (!a || !b) return a !== b;
+  return invocationsDiffer(await readStrict(a) as InvocationFile, await readStrict(b) as InvocationFile, replayDiffers);
+}
+
 // Every difference between the recorded bundle and that of the repeated run.
 export async function differences(recorded: Bundle, repeated: Bundle, calls: Calls = []): Promise<Difference[]> {
   const found: Difference[] = [];
@@ -347,10 +354,19 @@ export async function differences(recorded: Bundle, repeated: Bundle, calls: Cal
     }
     return known;
   };
+  const replayDiffers = new Set<number>();
   for (let index = 0; index < count; index++) {
     // A signal is handled from the event loop, so each target waits for one turn of it.
     await turn();
-    for (const item of await items(index)) found.push({ target: index, item });
+    for (const item of await items(index)) {
+      found.push({ target: index, item });
+      // Another container engine is given other arguments, and the toolchain says that it is another one.
+      if (item === "replay") replayDiffers.add(index);
+    }
+    if (!isDeepStrictEqual(a.toolchain.containerEngine, b.toolchain.containerEngine)) replayDiffers.add(index);
+  }
+  if (a.schemaVersion !== 2 && !run.has("receipt") && await startsDiffer(recorded, repeated, replayDiffers)) {
+    found.splice(run.size, 0, { target: null, item: "receipt" });
   }
   return found;
 }

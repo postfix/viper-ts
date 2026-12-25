@@ -44,6 +44,7 @@ function standIn(decide: (program: string) => { outcome?: Outcome; errors?: Runn
       ? { schemaVersion: 1 as const, outcome, siliconVersion: "1", options, checkedMembers: members, errors, elapsedMs: 1 }
       : null;
     return {
+      start: { program: "<javaPath>", arguments: ["-jar", "<runnerJar>"], environment: {} },
       outcome, result, resultBytes: result && Buffer.from(JSON.stringify(result)), failure: answered ? null : outcome,
       exitCode: answered ? 0 : null, elapsedMs: 5, budget, options, log: Buffer.from(`log of ${members.join()}`),
     };
@@ -123,6 +124,17 @@ async function found(recorded: (bundle: Bundle) => void = () => {}, repeated: (b
 }
 const target = (bundle: Bundle, index = 0) => bundle.receipt.targets[index]!;
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
+
+test("a repeat compares what was started, and not the time limit", async () => {
+  const started = (change: (value: any) => void) => (bundle: Bundle) => {
+    const value = JSON.parse(bundle.files.get("invocations.json")!.toString());
+    change(value);
+    bundle.files.set("invocations.json", json(value));
+  };
+  assert.deepEqual(await found(started((v) => (v.command.timeoutMs += 1))), []);
+  assert.deepEqual(await found(started((v) => v.runs[0].arguments.push("--runExternalCode"))), [item(null, "receipt")]);
+  assert.deepEqual(await found((bundle) => void bundle.files.delete("invocations.json")), [item(null, "receipt")]);
+});
 
 test("a repeat compares how the compiler ran, and the sender's consent is not taken over", async () => {
   const ran = (mode: "confined" | "unconfined", mechanism = "one") => (bundle: Bundle) =>

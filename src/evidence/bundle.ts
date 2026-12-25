@@ -9,6 +9,7 @@ import { sha256 } from "../hash.ts";
 import { loadSchema, parseProjectJson, structureOf } from "../json.ts";
 import { commentBytes, mapProblem, PROGRAM_NAMES, type MapFile } from "../silver/map.ts";
 import { contractProblem, type ResolvedContract } from "./contract.ts";
+import { invocationProblem, type InvocationFile } from "./invocations.ts";
 import { interrupted, isInterrupted, onInterrupt } from "../process.ts";
 import { contractDigestOf, RECEIPT_VERSION, validateReceipt, type Artifact, type Claim, type Receipt } from "./receipt.ts";
 
@@ -452,6 +453,26 @@ async function checkMaps({ targets, inputs }: Receipt, { files, source }: Bundle
   }
 }
 
+const checkInvocations = loadSchema("invocations");
+const MAX_INVOCATIONS_BYTES = 4 * 1024 * 1024;
+
+// A bundle of a run that started the prover says with what, and each proof was given the saved program.
+async function checkStarts({ files }: Bundle): Promise<void> {
+  const bytes = files.get("invocations.json");
+  if (!bytes) {
+    if ([...files.keys()].some((path) => /^targets\/\d+\/(precondition-)?log\.txt$/.test(path))) {
+      throw new BundleError("bundle", "there is a log of the runner and no invocations.json");
+    }
+    return;
+  }
+  const invocations = await parseProjectJson<InvocationFile>(bytes, { maxBytes: MAX_INVOCATIONS_BYTES, validate: checkInvocations });
+  const problem = invocationProblem(invocations, (path) => {
+    const program = files.get(path);
+    return program && sha256(program);
+  });
+  if (problem !== null) throw new BundleError("bundle", `invocations.json: ${problem}`);
+}
+
 // The bundle can come from another person: nothing in it is used before every path and hash is checked.
 export async function readBundle(folder: string): Promise<Bundle> {
   try {
@@ -499,7 +520,10 @@ export async function readBundle(folder: string): Promise<Bundle> {
     checkContent([...bundle.files, ...saved], "bundle", text.length);
     if (bundle.links) await checkRealPaths(bundle.links.links, bundle.source);
     await checkTargets(receipt, bundle);
-    if (receipt.schemaVersion !== 2) await checkMaps(receipt, bundle);
+    if (receipt.schemaVersion !== 2) {
+      await checkMaps(receipt, bundle);
+      await checkStarts(bundle);
+    }
     return bundle;
   } catch (error) {
     if (error instanceof BundleError) throw error;

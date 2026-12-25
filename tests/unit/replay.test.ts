@@ -375,7 +375,16 @@ test("a program past its limit without a line keeps its identity and replay.json
   const engine = { name: "podman" as const, version: "stand-in", path, env: { STATE: state } };
   const got = await replay({
     folder: mkdtempSync(join(state, "work-")),
-    run: (request) => replayInContainer(engine, identity.image, { ...request, timeoutMs: 500 }),
+    run: async (request) => {
+      const ran = await replayInContainer(engine, identity.image, { ...request, timeoutMs: 500 });
+      // What invocations.json says of the container: no name, folder or value of this computer.
+      const { program, arguments: given, environment, inputSha256 } = ran.start!;
+      assert.deepEqual([program, environment], ["<container program>", { STATE: "<STATE>" }]);
+      assert.ok(given.includes("--name=<container>") && given.includes("--mount=type=bind,src=<temporary folder>,dst=/work,readonly"));
+      assert.match(inputSha256!, /^[0-9a-f]{64}$/);
+      assert.doesNotMatch(JSON.stringify(ran.start), new RegExp(state));
+      return ran;
+    },
   });
   assert.equal(got.replay.status, "failed");
   assert.match(got.problem!, /timeout/);

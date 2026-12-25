@@ -1,6 +1,7 @@
 // Runs `verify`: the checks of the tools, then the analysis, then the receipt and the bundle.
 // Nothing of the `typescript` package may be loaded before the tools have passed their check, so this
 // file imports no module that reaches it. Those are loaded with analysis.ts, after requireTools.
+import { environment, Invocations, withoutPaths } from "./evidence/invocations.ts";
 import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -186,6 +187,8 @@ export interface Gathered {
   confinement?: Receipt["confinement"];
   // The paths that the compiler was refused.
   refused: Diagnostic[];
+  // What was started, for invocations.json.
+  invocations: Invocations;
 }
 
 // A target of the receipt before anything is known of it. conclude() gives it the status of the run.
@@ -213,7 +216,7 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
   if (exists(options.out)) {
     return without({ reasonCode: "OUTPUT_EXISTS", diagnostics: [{ message: `${options.out} exists`, span: null }] }, [], homeOf(options));
   }
-  const gathered: Gathered = { files: new Map(), targets: [], toolchain: toolchainUsed({}), refused: [] };
+  const gathered: Gathered = { files: new Map(), targets: [], toolchain: toolchainUsed({}), refused: [], invocations: new Invocations() };
   let failure: Failure | undefined;
   let work: string | undefined;
   const removeWork = async () => {
@@ -276,7 +279,14 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered, work: 
   gathered.confinement = confinement;
   const path = (name: string) => found.find((tool) => tool.name === name)!.path!;
   const tools: Tools = { javaPath: path("java"), runnerJarPath: path("runner"), z3Path: path("z3") };
-  return { lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [], start };
+  const started = (argv: readonly string[]) => gathered.invocations.add("compiler", {
+    program: "<compiler>", arguments: argv.map(withoutPaths),
+    environment: environment(start.program === undefined ? {} : { VIPER_TS_COMPILER: "<compiler>" }),
+  });
+  return {
+    lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [],
+    start: { ...start, started },
+  };
 }
 
 export type Container = () => Promise<
@@ -324,6 +334,10 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
   // Here for the run's diagnostics, so that their size counts below.
   const diagnostics = receiptDiagnostics([...(failure?.diagnostics ?? []), ...gathered.refused], home, ...RUN_DIAGNOSTICS);
   files.set("toolchain.json", json(gathered.toolchain));
+  if (options.receiptVersion !== 2 && gathered.invocations.runs.length > 0) {
+    const command = { name: "verify" as const, timeoutMs: options.timeoutMs, witnesses: options.witnesses !== undefined };
+    files.set("invocations.json", json({ schemaVersion: 1, command, runs: gathered.invocations.runs }));
+  }
   // receipt.json, links.json and the saved source are files of the bundle too.
   const { source } = record ?? {};
   const listed = [...files.keys(), ...(source?.files.map(({ path }) => path) ?? [])];

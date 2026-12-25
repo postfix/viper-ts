@@ -103,6 +103,7 @@ function standIn(decide: (program: string, input: RunnerInput) => { outcome?: Ou
       ? { schemaVersion: 1 as const, outcome, siliconVersion: "1", options, checkedMembers: members, errors, elapsedMs: 1 }
       : null;
     return {
+      start: { program: "<javaPath>", arguments: ["-jar", "<runnerJar>"], environment: {} },
       outcome, result, resultBytes: result && Buffer.from(JSON.stringify(result)), failure: answered ? null : outcome,
       exitCode: answered ? 0 : null, elapsedMs: 5, budget, options, log: Buffer.from(`log of ${members.join()}`),
     };
@@ -138,7 +139,7 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
     0, "PROVED", null, [{ file: "src/abs.ts", symbol: "abs", status: "PROVED", reasonCode: null }],
   ]);
   assert.deepEqual([...bundle!.files.keys()].sort(), [
-    "contracts.json", "targets/0/log.txt", "targets/0/map.json", "targets/0/obligations.json", "targets/0/program.vpr",
+    "contracts.json", "invocations.json", "targets/0/log.txt", "targets/0/map.json", "targets/0/obligations.json", "targets/0/program.vpr",
     "targets/0/resolved-contract.json", "targets/0/runner-result.json", "toolchain.json",
   ]);
   // A package.json above the temporary folder is saved too, and then source/ stands for that folder.
@@ -1673,6 +1674,33 @@ test("a bundle with a forged map or node ID is refused", LIMIT, async (t) => {
     v.origins[origin] = v.origins[origin].replace("ensures[0]", "ensures[1]");
   }));
   await forged("another-node-comment", "targets/0/program.vpr", (text) => text.replace("//@1\n", "//@2\n"));
+  await forged("no-invocations", "invocations.json", () => null);
+  await forged("another-input", "invocations.json", (text) => text.replace(/"inputSha256": ?"[0-9a-f]{64}"/, `"inputSha256": "${"0".repeat(64)}"`));
+});
+
+// R-EVD-01: the manifest names what was started, in order.
+test("the bundle lists every compiler and prover that the run started, with no path of the computer", LIMIT, async (t) => {
+  const s = setup(t);
+  const { bundle } = await run({ ...s.options, runner: standIn() });
+  const text = bundle!.files.get("invocations.json")!.toString();
+  const { command, runs } = JSON.parse(text);
+  assert.deepEqual(command, { name: "verify", timeoutMs: s.options.timeoutMs, witnesses: false });
+  assert.deepEqual([...new Set(runs.map((one: { target: number | null; tool: string }) => `${one.target} ${one.tool}`))],
+    ["null compiler", "0 runner"]);
+  const [compiler] = runs;
+  assert.deepEqual([compiler.program, compiler.arguments[0], compiler.environment.VIPER_TS_COMPILER], ["<compiler>", "--api", "<compiler>"]);
+  const proof = runs.at(-1);
+  assert.equal(proof.inputSha256, h(bundle!.files.get("targets/0/program.vpr")!.toString()));
+  assert.doesNotMatch(text, new RegExp(`${s.at("")}|${installedPrograms().typescriptPlatform}`));
+  // An input that no candidate gives is searched for by a proof of its own, with its own program.
+  const searched = setup(t, { targets: [{ requires: ["x * x === x * 7n + 98n"] }] });
+  const second = (await run({ ...searched.options, runner: standIn() })).bundle!;
+  const search = JSON.parse(second.files.get("invocations.json")!.toString()).runs
+    .find((one: { tool: string }) => one.tool === "precondition");
+  assert.equal(search.inputSha256, h(second.files.get("targets/0/precondition.vpr")!.toString()));
+  // A run of version 2 has no manifest.
+  const older = await run({ ...s.options, runner: standIn(), receiptVersion: 2, out: s.at("out/two") });
+  assert.equal(older.bundle!.files.has("invocations.json"), false);
 });
 
 // R-VIP-02: the states of the obligations that no error of Silicon judges.

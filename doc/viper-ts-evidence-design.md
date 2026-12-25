@@ -109,7 +109,7 @@ Version 3 has `claim.permissionPolicy` for every target with a claim. It is one 
 
 ## Invocation manifest (R-EVD-01)
 
-`invocations.json` in the root of the bundle lists every program that the run started, in order.
+`invocations.json` in the root of the bundle lists every compiler, runner and container program that the run started to judge its targets, in order. The checks of the toolchain before them (versions, the confinement probe, the trial of the image) are not in it: `toolchain.json` and `confinement` have their results. The compiler is recorded as `<compiler>`, confined or not, with the arguments that the client gave it. A repeat does not compare a container's environment, nor the compiler and container starts of a target whose replay differs or of a run with another container engine.
 
 ```json
 { "schemaVersion": 1,

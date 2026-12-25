@@ -1,5 +1,6 @@
 // The part of `verify` that reads the input files and the project, and judges each target. It loads the
 // `typescript` package, so verify.ts loads it only after the tools have passed their check.
+import type { Invocations } from "./evidence/invocations.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
 import { SyntaxKind, type CallExpression } from "typescript/ast";
@@ -16,6 +17,7 @@ import {
 } from "./evidence/receipt.ts";
 import { MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
+import type { ReplayRequest } from "./evidence/container.ts";
 import { replayTarget, type ReplayReport } from "./evidence/replay.ts";
 import { canonicalInput, type Input } from "./evidence/input.ts";
 import { traceTarget, type TraceReport } from "./evidence/trace.ts";
@@ -156,7 +158,7 @@ export async function analyse(
     lock: LockFile; tools: Tools; container: Container; externalRoots: readonly string[]; start: CompilerStart;
   },
 ): Promise<void> {
-  const { files, targets } = gathered;
+  const { files, targets, invocations } = gathered;
   // Of the targets that have finished, counted from the input alone: what a proof or replay gives decides about no
   // other target.
   const held = { receipt: 0, marks: 0, programs: 0 };
@@ -192,7 +194,12 @@ export async function analyse(
     const parse = async () => {
       // Asked before analyze(), during which the time that is left does not change.
       const left = project.analysisLeftMs();
-      return (parsed ??= await project.analyze(() => (options.parse ?? parseClauses)(clauses, start, compiler, left)));
+      // The clauses of all targets are parsed at once, whichever target asks first.
+      const { target } = invocations;
+      invocations.target = null;
+      parsed ??= await project.analyze(() => (options.parse ?? parseClauses)(clauses, start, compiler, left));
+      invocations.target = target;
+      return parsed;
     };
     // Each target is found and its calls are read before any is judged: they give the order of the run.
     const resolved: Resolved[] = [];
@@ -207,10 +214,11 @@ export async function analyse(
     for (const [position, index] of order.entries()) {
       const contract = contracts[index]!;
       const userInputs = witnesses[index]!;
+      invocations.target = index;
       const { found, refused, calls } = resolved[index]!;
       const entries = new Map(calls.map((call): [CallExpression, CalleeEntry] =>
         [call.node, calleeEntry(call, index, contracts, cycleOf, judged)]));
-      const { result, counted } = await verifyTarget({ options, project, tools, work, files, index, contract, contracts, entry: targets[index]!, userInputs, container, parse, compiler, start, contractDigest: gathered.contractDigest, held, later: order.length - position - 1, unparsed: unparsed.get(index), found, refused, calls, entries, judged, targets, lines });
+      const { result, counted } = await verifyTarget({ options, project, tools, work, files, index, contract, contracts, entry: targets[index]!, userInputs, container, parse, compiler, start, contractDigest: gathered.contractDigest, held, later: order.length - position - 1, unparsed: unparsed.get(index), found, refused, calls, entries, judged, targets, lines, invocations });
       targets[index] = { ...result, diagnostics: receiptDiagnostics(result.diagnostics, homeOf(options)) };
       // A target with a claim was counted before its proof, and so was a caller that then ended without one.
       if (result.claim === undefined && !counted) {
@@ -444,6 +452,7 @@ interface TargetRun {
   contractDigest: string;
   // What the targets before this one have in receipt.json and in their programs. A target that is judged adds to it.
   held: { receipt: number; marks: number; programs: number };
+  invocations: Invocations;
   // The targets after this one.
   later: number;
   // Why the clauses of this target are not parsed, when they are over a limit.
@@ -815,7 +824,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
 }
 
 async function proveTarget(
-  { options, project, tools, work, files, index, contract, userInputs, container, compiler, start, calls, targets }: TargetRun,
+  { options, project, tools, work, files, index, contract, userInputs, container, compiler, start, calls, targets, invocations }: TargetRun,
   { found, target, check, used }: Checked, { ir, program, precondition, obligations, claim, written, map }: Lowered,
 ): Promise<TargetResult> {
   const looped = check.loops.length > 0 || ir.callees.length > 0;
@@ -831,6 +840,8 @@ async function proveTarget(
     await writeFile(programPath, text);
     save(name, Buffer.from(text));
     const run = await runner({ ...tools, programPath, workDir: work, timeoutMs: options.timeoutMs });
+    const tool = name === "program.vpr" ? "runner" : "precondition";
+    if (run.start) invocations.add(tool, { ...run.start, inputSha256: sha256(Buffer.from(text)) });
     save(logName, run.log);
     if (run.resultBytes !== null) save(resultName, run.resultBytes);
     return { run, members };
@@ -910,7 +921,13 @@ async function proveTarget(
       analysisLimitMs: project.analysisLeftMs(),
       compiler,
       start,
-      ...("run" in available ? { run: available.run } : BROKEN.has(available.reason) && { broken: true }),
+      ...("run" in available ? {
+        run: async (request: ReplayRequest) => {
+          const ran = await available.run(request);
+          if (ran.start) invocations.add("container", ran.start);
+          return ran;
+        },
+      } : BROKEN.has(available.reason) && { broken: true }),
     });
     replay = report.replay;
     if (report.record) save("replay.json", recordBytes(report.record));

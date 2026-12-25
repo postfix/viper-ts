@@ -9,6 +9,8 @@ export interface CompilerStart {
   // What the client starts in the compiler's place, such as viper-confine. It finds the compiler in
   // VIPER_TS_COMPILER. Without it the compiler is started directly.
   program?: string;
+  // Told the arguments, as they were given to the program, of every compiler that was started.
+  started?: (argv: readonly string[]) => void;
 }
 
 // The compiler itself, unconfined and with the standard error of this process. Only tests pass it.

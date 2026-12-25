@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { environment, type Start } from "../evidence/invocations.ts";
 import { JsonInputError, loadSchema, parseJson } from "../json.ts";
 import { run, type RunResult } from "../process.ts";
 import { portableMessage } from "../terminal.ts";
@@ -61,6 +62,8 @@ export interface RunnerRun {
   options: string[];
   // Standard output, then standard error.
   log: Buffer;
+  // What was started, for invocations.json. A stand-in gives none.
+  start?: Start;
 }
 
 const MiB = 1024 * 1024;
@@ -121,21 +124,40 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
     const temp = join(folder, "silicon");
     const javaTemp = join(folder, "java");
     const budget = Math.ceil(input.timeoutMs / 1000);
-    const options = [
-      "--exhaleMode=1",
-      "--moreJoins=2",
-      "--numberOfParallelVerifiers=1",
-      "--numberOfErrorsToReport=0",
-      "--counterexample=variables",
-      `--z3Exe=${input.z3Path}`,
-      `--timeout=${budget}`,
-      `--tempDirectory=${temp}`,
-      "--proverArgs=-memory:4096",
-      "--disableDefaultPlugins",
-      "--reportReasonUnknown",
-      // The same for every program, with and without the type number (M2 design "Solver options").
-      "--proverConfigArgs=smt.relevancy=0",
-    ];
+    // Once with the paths of this run and once with placeholders, for invocations.json.
+    const command = (paths: { z3: string; temp: string; javaTemp: string; jar: string; program: string; config: string; output: string }) => {
+      const options = [
+        "--exhaleMode=1",
+        "--moreJoins=2",
+        "--numberOfParallelVerifiers=1",
+        "--numberOfErrorsToReport=0",
+        "--counterexample=variables",
+        `--z3Exe=${paths.z3}`,
+        `--timeout=${budget}`,
+        `--tempDirectory=${paths.temp}`,
+        "--proverArgs=-memory:4096",
+        "--disableDefaultPlugins",
+        "--reportReasonUnknown",
+        // The same for every program, with and without the type number (M2 design "Solver options").
+        "--proverConfigArgs=smt.relevancy=0",
+      ];
+      // Java ignores TMPDIR, and writes performance data to /tmp unless it is turned off.
+      const args = ["-Xss128m", "-Xmx4g", "-XX:+ExitOnOutOfMemoryError", "-XX:-UsePerfData",
+        `-Djava.io.tmpdir=${paths.javaTemp}`, "-jar", paths.jar,
+        "--input", paths.program, "--config", paths.config, "--output", paths.output];
+      return { options, args };
+    };
+    const { options, args } = command({
+      z3: input.z3Path, temp, javaTemp, jar: input.runnerJarPath, program: resolve(input.programPath), config, output,
+    });
+    const recorded = command({
+      z3: "<z3Path>", temp: "<temporary folder>", javaTemp: "<temporary folder>", jar: "<runnerJar>",
+      program: `<${basename(input.programPath)}>`, config: "<temporary folder>", output: "<temporary folder>",
+    });
+    const start: Start = {
+      program: "<javaPath>", arguments: recorded.args, environment: environment(),
+      config: { siliconOptions: recorded.options }, timeoutMs: input.timeoutMs + STOP_AFTER_MS,
+    };
     await mkdir(temp);
     await mkdir(javaTemp);
     await writeFile(config, JSON.stringify({ schemaVersion: 1, siliconOptions: options }));
@@ -144,10 +166,7 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
     try {
       ran = await run({
         program: input.javaPath,
-        // Java ignores TMPDIR, and writes performance data to /tmp unless it is turned off.
-        args: ["-Xss128m", "-Xmx4g", "-XX:+ExitOnOutOfMemoryError", "-XX:-UsePerfData",
-          `-Djava.io.tmpdir=${javaTemp}`, "-jar", input.runnerJarPath,
-          "--input", resolve(input.programPath), "--config", config, "--output", output],
+        args,
         cwd: folder,
         timeoutMs: input.timeoutMs + STOP_AFTER_MS,
         maxOutputBytes: 16 * MiB,
@@ -161,7 +180,7 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
       return {
         outcome: "internal_error", result: null, resultBytes: null,
         failure: `${what}: ${portableMessage(error)}`,
-        exitCode: null, elapsedMs: Math.round(performance.now() - started), budget, options, log: Buffer.alloc(0),
+        exitCode: null, elapsedMs: Math.round(performance.now() - started), budget, options, log: Buffer.alloc(0), start,
       };
     }
     const file = await readResult(output, options);
@@ -173,6 +192,7 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
       budget,
       options,
       log: Buffer.concat([ran.stdout, ran.stderr]),
+      start,
     };
   } finally {
     await rm(folder, { recursive: true, force: true });

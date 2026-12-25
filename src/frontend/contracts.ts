@@ -173,7 +173,7 @@ export async function parseClauses(
       const errors = await program.getSyntacticDiagnostics(name);
       parsed.set(clause, errors.length > 0 ? { problem: `TS${errors[0]!.code}: ${errors[0]!.text}` } : expressionOf(file, text));
     }
-  }, limitMs);
+  }, limitMs, start.started);
   return parsed;
 }
 
