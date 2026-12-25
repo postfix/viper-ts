@@ -4,11 +4,12 @@
 import assert from "node:assert/strict";
 import fs, { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
 import { probeCompiler } from "../../src/compiler-probe.ts";
 import { decideConfinement, DIRECT, type CompilerStart } from "../../src/confine.ts";
@@ -164,6 +165,31 @@ test("the pinned zig builds the launcher of the lock file, the same from two fol
   mkdirSync(join(dir, "a"));
   mkdirSync(join(dir, "b", "deeper"), { recursive: true });
   for (const to of ["a", "b/deeper"]) assert.equal(sha256(readFileSync(build(zig, join(dir, to)))), pin.sha256);
+});
+
+// The numbers of --attack name what it sends a signal to, and `kill` of 0 or -1 reaches every process of the
+// user. So the reading is built alone, from the same source: that program has no call that takes an ID. The
+// launcher itself is never started with such a number.
+test("--attack takes only a whole number in its range for a process ID and a port", { timeout: 600_000 }, (t) => {
+  const zig = process.env.VIPER_TS_ZIG;
+  if (!zig) return;
+  const program = join(folder(t), "numbers");
+  const source = fileURLToPath(new URL("../../confine/confine.c", import.meta.url));
+  execFileSync(zig, ["cc", "-target", "x86_64-linux-musl", "-static", "-DVIPER_CONFINE_PARSE_ONLY", "-o", program, source],
+    { timeout: 600_000, stdio: ["ignore", "ignore", "pipe"] });
+  const read = (...args: string[]) => {
+    const { status, stdout } = spawnSync(program, ["--attack", ...args], { encoding: "utf8", timeout: 60_000 });
+    return status === 0 ? stdout.trim() : status;
+  };
+  assert.equal(read(), "0 0 0 9");
+  assert.equal(read("sleeper=2", "owned=2147483647", "parent=1", "tcp=65535"), "2 2147483647 1 65535");
+  const refused = [
+    ...["sleeper", "owned"].flatMap((name) => ["-1", "0", "1"].map((value) => `${name}=${value}`)),
+    "parent=-1", "parent=0", "tcp=0", "tcp=65536",
+    ...["sleeper", "owned", "parent", "tcp"].flatMap((name) =>
+      ["", "x", "2x", " 2", "+2", "2 ", "0x10", "2147483648", "4294967295", "18446744073709551615"].map((value) => `${name}=${value}`)),
+  ];
+  for (const argument of refused) assert.equal(read(argument), 103, argument);
 });
 
 // ---- the three places that start the compiler ----
