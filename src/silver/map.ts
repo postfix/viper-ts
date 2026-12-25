@@ -153,13 +153,21 @@ export interface MapCheck {
   sourceOf: (file: string) => Uint8Array | undefined;
 }
 
+// Each saved file is hashed once, however many maps and sources name it.
+const hashes = new WeakMap<Uint8Array, string>();
+function hashOf(bytes: Uint8Array): string {
+  let hash = hashes.get(bytes);
+  if (hash === undefined) hashes.set(bytes, (hash = sha256(bytes)));
+  return hash;
+}
+
 // What a map says must be what the other saved files say: its nodes, the obligations on them and its sources.
 export function mapProblem({ map, programs, obligations, sourceOf }: MapCheck): string | null {
   const length = new Map<number, number>();
   for (const [i, { file, sha256: hash }] of map.sources.entries()) {
     const bytes = (SEMANTICS_FILES as readonly string[]).includes(file) ? Buffer.from(semanticsText(file)) : sourceOf(file);
     if (bytes === undefined) continue;
-    if (sha256(bytes) !== hash) return `the source ${file} is not the one of the map`;
+    if (hashOf(bytes) !== hash) return `the source ${file} is not the one of the map`;
     length.set(i, bytes.length);
   }
   const origins = map.origins.map((text) => {
@@ -170,35 +178,52 @@ export function mapProblem({ map, programs, obligations, sourceOf }: MapCheck): 
     if (map.sources[source] === undefined) return "an origin names no source";
     if (endByte < startByte || endByte > (length.get(source) ?? Infinity)) return "a span of the map is past its file";
   }
+  // Each node is split once, and every obligation is looked up by its ID: a forged map can have a node with as
+  // many IDs as its size allows.
+  const split = (name: ProgramName) => (map.programs[name] ?? []).map((node) => node.split(" "));
+  const nodesOf = { "program.vpr": split("program.vpr"), "precondition.vpr": split("precondition.vpr") };
+  // Where program.vpr lists each ID, with the origin of that node.
+  const placed = new Map<string, { k: number; origin: number }>();
+  for (const name of PROGRAM_NAMES) {
+    for (const [k, [, origin, ...ids]] of nodesOf[name].entries()) {
+      const listed = new Set<string>();
+      for (const id of ids) {
+        if (listed.has(id)) return `a node of the map lists the obligation ${id} twice`;
+        listed.add(id);
+        if (name === "program.vpr") placed.set(id, { k, origin: Number(origin) });
+      }
+    }
+  }
   const at = new Map(obligations.map((obligation) => [obligation.id, obligation]));
   for (const name of PROGRAM_NAMES) {
     const bytes = programs.get(name);
     if (bytes === undefined) continue;
-    const nodes = map.programs[name] ?? [];
+    const nodes = nodesOf[name];
     let k = 0;
+    // The line of the node before this one.
+    let previous = 0;
     for (const [i, line] of Buffer.from(bytes).toString().split("\n").entries()) {
       const found = /\/\/@([0-9a-z]+)$/.exec(line);
       if (!found) continue;
-      const [lineOf, origin, ...ids] = nodes[k]?.split(" ") ?? [];
+      const [lineOf, origin, ...ids] = nodes[k] ?? [];
       if (found[1] !== k.toString(36) || Number(lineOf) !== i + 1) return `the nodes of ${name} are not those of the map`;
       if (origins[Number(origin)] === undefined) return "a node names no origin";
       for (const id of ids) {
         const obligation = at.get(id);
         const line = obligation?.silverSpan.startLine ?? 0;
-        if (name !== "program.vpr" || obligation?.nodeId !== nodeId(name, k) || line > i + 1 ||
-          line <= Number(nodes[k - 1]?.split(" ")[0] ?? 0)) {
+        if (name !== "program.vpr" || obligation?.nodeId !== nodeId(name, k) || line > i + 1 || line <= previous) {
           return `the map puts the obligation ${id} on another line`;
         }
       }
+      previous = i + 1;
       k++;
     }
     if (k !== nodes.length) return `the map has a node that ${name} lacks`;
   }
   for (const { id, nodeId: node, clauseId, sourceSha256 } of obligations) {
-    const k = /^program\.vpr:([0-9a-z]+)$/.exec(node ?? "")?.[1];
-    const found = k === undefined ? undefined : map.programs["program.vpr"]?.[parseInt(k, 36)]?.split(" ");
-    if (!found?.slice(2).includes(id)) return `no node of the map has the obligation ${id}`;
-    const origin = origins[Number(found[1])]!;
+    const found = placed.get(id);
+    if (found === undefined || node !== nodeId("program.vpr", found.k)) return `no node of the map has the obligation ${id}`;
+    const origin = origins[found.origin]!;
     if (origin.clauseId !== undefined && clauseId !== undefined &&
       (origin.clauseId !== clauseId || map.sources[origin.source]!.sha256 !== sourceSha256)) {
       return `the origin of the obligation ${id} is of another clause or file`;

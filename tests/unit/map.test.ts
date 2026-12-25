@@ -1,4 +1,5 @@
 // The node IDs of a program and its map (evidence design "Node IDs and the map").
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { sha256 } from "../../src/hash.ts";
@@ -127,4 +128,60 @@ test("a map that does not say what the other files say is refused, each rule by 
   // The number in the program itself.
   const renumbered = new Map(given.programs).set("program.vpr", Buffer.from(text.replace("//@1\n", "//@z\n")));
   assert.match(mapProblem({ ...given, programs: renumbered }) ?? "accepted", /nodes of program\.vpr are not/);
+});
+
+// A forged map can list one obligation as often as its size allows: the check must not take that times its size.
+test("an ID listed twice on a node is refused, and the check reads each node once", (t) => {
+  const obligation = (id: string) => ({ id, nodeId: "program.vpr:1", sourceSha256: "a".repeat(64), silverSpan: { startLine: 2 } });
+  const check = (ids: string[]) => {
+    // The node before the other one is as long, so that a look at it for each ID shows.
+    const before = ids.map((_, i) => `p${i}`);
+    const nodes = [["1 0", ...before].join(" "), ["2 0", ...ids].join(" ")];
+    const map = { schemaVersion: 1 as const, sources: [], origins: ["0 0 0 0 0 generated block"], members: [], programs: { "program.vpr": nodes } };
+    map.sources.push({ file: "src/abs.ts", sha256: "a".repeat(64) } as never);
+    // The characters and elements that the check looks through.
+    let work = 0;
+    const { split } = String.prototype;
+    const { includes } = Array.prototype;
+    t.mock.method(String.prototype, "split", function (this: string, ...args: [string]) {
+      work += this.length;
+      return split.apply(this, args);
+    });
+    // The runner refuses to mock a method of Array.prototype.
+    Array.prototype.includes = function (this: unknown[], ...args: [unknown]) {
+      work += this.length;
+      return includes.apply(this, args);
+    };
+    const found = mapProblem({
+      map, programs: new Map([["program.vpr", Buffer.from("a//@0\nb//@1\n")]]),
+      obligations: [...before.map((id) => ({ ...obligation(id), nodeId: "program.vpr:0", silverSpan: { startLine: 1 } })),
+        ...[...new Set(ids)].map(obligation)],
+      sourceOf: () => undefined,
+    });
+    Array.prototype.includes = includes;
+    t.mock.restoreAll();
+    return { found, work, size: nodes.join("").length };
+  };
+  const twice = check(Array.from({ length: 2000 }, () => "a"));
+  assert.match(twice.found ?? "accepted", /lists the obligation a twice/);
+  const many = check(Array.from({ length: 2000 }, (_, i) => `o${i}`));
+  assert.equal(many.found, null);
+  for (const { work, size } of [twice, many]) assert.ok(work <= 4 * size, `${work} for ${size}`);
+});
+
+test("a source that the map names often is hashed once", (t) => {
+  const bytes = Buffer.from("x".repeat(1000));
+  const map = {
+    schemaVersion: 1 as const, sources: Array.from({ length: 100 }, () => ({ file: "src/abs.ts", sha256: sha256(bytes) })),
+    origins: [], members: [], programs: {},
+  };
+  const hash = Object.getPrototypeOf(createHash("sha256")) as { update: (data: unknown) => unknown };
+  const { update } = hash;
+  let times = 0;
+  t.mock.method(hash, "update", function (this: unknown, data: unknown) {
+    if (data === bytes) times++;
+    return update.call(this, data);
+  });
+  assert.equal(mapProblem({ map, programs: new Map(), obligations: [], sourceOf: () => bytes }), null);
+  assert.equal(times, 1);
 });

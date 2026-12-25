@@ -1,4 +1,5 @@
 import { assumptionsOf, contractDigestOf, PERMISSION_POLICY, explainObligation, explained, obligationsFile } from "../../src/evidence/receipt.ts";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -981,4 +982,25 @@ test("the values of receipt.json, of a map and of a bundle have their limits of 
   const map = Buffer.from(empties(20_000_000));
   for (let i = 0; i < 6; i++) count(`targets/${i}/map.json`, map);
   assert.throws(() => count("contracts.json", Buffer.from("[1]")), /together/);
+});
+
+// The hashes that readBundle has checked are used again: one hash for each file, however often it is named.
+test("a saved program is hashed once, also with a start that names its hash", async (t) => {
+  const program = Buffer.from("method m()\n");
+  const given = contents();
+  given.files.push({ path: "targets/0/log.txt", bytes: Buffer.from("log") }, { path: "invocations.json", bytes: Buffer.from(JSON.stringify({
+    schemaVersion: 1, command: { name: "verify", timeoutMs: 1000, witnesses: false },
+    runs: [{ target: 0, tool: "runner", program: "<javaPath>", arguments: [], environment: {}, inputSha256: sha256(program) }],
+  })) });
+  const out = join(folder(), "run");
+  await writeBundle(out, given);
+  const hash = Object.getPrototypeOf(createHash("sha256")) as { update: (data: unknown) => unknown };
+  const { update } = hash;
+  let times = 0;
+  t.mock.method(hash, "update", function (this: unknown, data: unknown) {
+    if (Buffer.isBuffer(data) && data.equals(program)) times++;
+    return update.call(this, data);
+  });
+  await readBundle(out);
+  assert.equal(times, 1);
 });

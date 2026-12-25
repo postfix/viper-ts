@@ -457,7 +457,7 @@ const checkInvocations = loadSchema("invocations");
 const MAX_INVOCATIONS_BYTES = 4 * 1024 * 1024;
 
 // A bundle of a run that started the prover says with what, and each proof was given the saved program.
-async function checkStarts({ files }: Bundle): Promise<void> {
+async function checkStarts({ receipt, files }: Bundle): Promise<void> {
   const bytes = files.get("invocations.json");
   if (!bytes) {
     if ([...files.keys()].some((path) => /^targets\/\d+\/(precondition-)?log\.txt$/.test(path))) {
@@ -466,10 +466,9 @@ async function checkStarts({ files }: Bundle): Promise<void> {
     return;
   }
   const invocations = await parseProjectJson<InvocationFile>(bytes, { maxBytes: MAX_INVOCATIONS_BYTES, validate: checkInvocations });
-  const problem = invocationProblem(invocations, (path) => {
-    const program = files.get(path);
-    return program && sha256(program);
-  });
+  // Those of the receipt, which readBundle has compared with each file: a program is not hashed for each start.
+  const hashes = new Map(receipt.artifacts.map((one) => [one.relativePath, one.sha256]));
+  const problem = invocationProblem(invocations, (path) => (files.has(path) ? hashes.get(path) : undefined));
   if (problem !== null) throw new BundleError("bundle", `invocations.json: ${problem}`);
 }
 

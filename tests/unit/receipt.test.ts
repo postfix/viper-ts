@@ -1174,6 +1174,7 @@ test("a receipt of version 2 or 3 is accepted, and of no other version", () => {
       obligation.absent.nodeId = "the Viper program carries no node IDs yet";
       delete receipt.confinement;
       receipt.absent.confinement = "no confinement report is made yet, and no confinement is claimed";
+      receipt.artifacts = receipt.artifacts.filter((of: any) => !/(map|resolved-contract)\.json$/.test(of.relativePath));
     }
     const listed = receipt.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json");
     listed.sha256 = sha(obligationsFile(receipt.targets[0].obligations, version));
@@ -1800,4 +1801,38 @@ test("the new obligations agree with the admission, their origin, the callees an
     const list = r.targets[1].obligations;
     list.splice(list.findIndex((o: any) => o.kind === "closure_callee"), 1);
   }), "a callee without its obligation", /closure_callee/);
+});
+
+// A version 2 receipt is repeated as version 2, which reads none of this: it would be a claim that nobody checks.
+test("a receipt of version 2 has none of the files and fields of version 3", () => {
+  const older = (change: (receipt: any) => void = () => {}) => {
+    const receipt: any = structuredClone(proved());
+    const [target] = receipt.targets;
+    receipt.schemaVersion = 2;
+    delete target.claim.permissionPolicy;
+    delete receipt.confinement;
+    receipt.absent.confinement = "no confinement report is made yet, and no confinement is claimed";
+    target.obligations = target.obligations.filter(({ kind }: { kind: ObligationKind }) => !ADDED_KINDS.has(kind));
+    for (const o of target.obligations) {
+      delete o.nodeId;
+      o.absent.nodeId = "the Viper program carries no node IDs yet";
+    }
+    receipt.artifacts = receipt.artifacts.filter((of: any) => !/map|resolved-contract|invocations/.test(of.relativePath));
+    receipt.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json").sha256 = sha(obligationsFile(target.obligations, 2));
+    change(receipt);
+    return receipt;
+  };
+  accepted(older());
+  for (const path of ["invocations.json", "targets/0/map.json", "targets/0/resolved-contract.json"]) {
+    refused(older((r) => r.artifacts.push(artifact(path))), path, /a file that version 2 does not have/);
+  }
+  const later = proved() as any;
+  refused(older((r) => ((r.confinement = later.confinement), delete r.absent.confinement)), "confinement", /version 2 has no/);
+  refused(older((r) => (r.targets[0].claim.permissionPolicy = later.targets[0].claim.permissionPolicy)), "policy", /permissionPolicy is there exactly in version 3/);
+  refused(older((r) => {
+    const [first] = r.targets[0].obligations;
+    first.nodeId = later.targets[0].obligations[0].nodeId;
+    delete first.absent.nodeId;
+    r.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json").sha256 = sha(obligationsFile(r.targets[0].obligations, 2));
+  }), "nodeId", /nodeId exactly in version 3/);
 });
