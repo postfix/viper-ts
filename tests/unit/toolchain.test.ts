@@ -303,6 +303,19 @@ test("checkContainerEngine gives a slow program more than 30 seconds", async (t)
   assert.ok("engine" in found, JSON.stringify(found));
 });
 
+// A busy computer can be that slow to start the engine: the answer says so, and not that it is another program.
+test("checkContainerEngine says that a program did not answer in time", async (t) => {
+  const s = installation(t);
+  const script = `#!/bin/sh\n: >'${s.at("asleep")}'\nexec sleep 600\n`;
+  const config = { ...s.config, containerPath: s.write("engine", script, 0o755), containerEngine: "podman" as const };
+  const pause = setImmediate;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const result = checkContainerEngine(config, {});
+  while (!existsSync(s.at("asleep"))) await new Promise<void>((done) => pause(done));
+  t.mock.timers.tick(120_000);
+  assert.deepEqual(await result, { reason: "engine_timeout" });
+});
+
 test("checkContainerEngine says why there is no usable engine", async (t) => {
   const s = installation(t);
   const reason = async (more: Partial<HostConfig>) => checkContainerEngine({ ...s.config, ...more }, {});

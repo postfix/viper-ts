@@ -392,6 +392,8 @@ export type ReplayReason =
   | "not_configured"
   | "program_missing"
   | "wrong_engine"
+  // The program did not answer in time, as on a very busy computer.
+  | "engine_timeout"
   | "engine_not_supported"
   | "image_missing"
   | "test_run_failed"
@@ -428,6 +430,7 @@ export async function checkContainerEngine(
     return { reason: "program_missing" };
   }
   const [, engine, version] = /^(podman|docker) version ([^\s,]+)/i.exec(result.stdout.toString()) ?? [];
+  if (result.ended === "timeout") return { reason: "engine_timeout" };
   if (result.exitCode !== 0 || result.ended !== "exit" || engine?.toLowerCase() !== name) return { reason: "wrong_engine" };
   return { engine: { name, version: version!, path, env } };
 }

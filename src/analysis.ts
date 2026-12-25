@@ -488,7 +488,7 @@ const spanned = (relativePath: string, symbol: string, sourceSha256: string, spa
 
 // The container program is configured and there, and cannot start a container or cannot confine one. The
 // other reasons say that there is no program or no image, which leaves replay unavailable.
-const BROKEN: ReadonlySet<ReplayReason> = new Set(["wrong_engine", "engine_not_supported", "test_run_failed", "not_confined"]);
+const BROKEN: ReadonlySet<ReplayReason> = new Set(["wrong_engine", "engine_timeout", "engine_not_supported", "test_run_failed", "not_confined"]);
 
 // The reads of an expression and the reads and writes of a body, each with the span that its obligation has.
 // Clauses, the copies of the entry state and the writes that fill a new object have none. Both switches name
