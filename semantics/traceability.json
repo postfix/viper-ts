@@ -833,7 +833,9 @@
         "reject-call-field-types",
         "reject-call-reassigned",
         "real-vscode-numbers",
-        "real-noble-modular"
+        "real-noble-modular",
+        "t262-true-call-record",
+        "t262-true-call-import"
       ],
       "tests": [
         {
