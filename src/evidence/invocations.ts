@@ -2,6 +2,7 @@
 // was given (evidence design "Invocation manifest", R-EVD-01). Each path of the computer is a placeholder.
 import { isDeepStrictEqual } from "node:util";
 import { stableStringify } from "../json.ts";
+import type { Receipt } from "./receipt.ts";
 
 export type Tool = "compiler" | "runner" | "precondition" | "container";
 
@@ -13,6 +14,8 @@ export interface Start {
   config?: { siliconOptions: string[] };
   // Of what the program was given to work on: the Viper program, or the input of the container.
   inputSha256?: string;
+  // Of the container: the export that its harness calls, which its input names beside the inputs of replay.json.
+  export?: string;
   timeoutMs?: number;
 }
 
@@ -41,36 +44,109 @@ export const withoutPaths = (argument: string) => argument.replace(/(^|=)\/[\s\S
 export const environment = (more: Record<string, string> = {}) =>
   ({ PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TMPDIR: "<temporary folder>", ...more });
 
-export const savedProgram: Partial<Record<Tool, string>> = { runner: "program.vpr", precondition: "precondition.vpr" };
+// The only program that a start of each tool names.
+const PROGRAMS: Record<Tool, string> = {
+  compiler: "<compiler>", runner: "<javaPath>", precondition: "<javaPath>", container: "<container program>",
+};
+// What a proof was given and what it wrote.
+const PROOF_FILES: Partial<Record<Tool, [program: string, log: string]>> = {
+  runner: ["program.vpr", "log.txt"], precondition: ["precondition.vpr", "precondition-log.txt"],
+};
 
-// Each inputSha256 of a proof is the hash of the program that is saved for it.
-export function invocationProblem({ runs }: InvocationFile, hashOf: (path: string) => string | undefined): string | null {
-  for (const { target, tool, inputSha256 } of runs) {
-    const name = savedProgram[tool];
-    if (name === undefined) continue;
-    const saved = hashOf(`targets/${target}/${name}`);
-    if (saved !== undefined && inputSha256 !== saved) return `inputSha256 of the ${tool} of target ${target} is not the hash of ${name}`;
+// Every start must be one that the receipt and the files of the bundle account for: its program is that of the
+// tool, a target has one proof, one precondition program and one container at most, each proof was given the
+// saved program and left its log, and a replay stands behind each start of it. A run that failed as a whole, or a
+// target whose tool failed, can lack a file.
+export function invocationProblem(
+  { runs }: InvocationFile, { scope, targets }: Pick<Receipt, "scope" | "targets">, hashOf: (path: string) => string | undefined,
+): string | null {
+  const seen = new Set<string>();
+  for (const { target, tool, program, inputSha256 } of runs) {
+    const what = `the ${tool} of target ${target}`;
+    if (program !== PROGRAMS[tool]) return `${what} has another program than ${PROGRAMS[tool]}`;
+    // Only the clauses of all targets are parsed for no target.
+    if (target === null) {
+      if (tool !== "compiler") return `${what} is of no target`;
+      continue;
+    }
+    const of = targets[target];
+    if (of === undefined) return `${what} is of no target of the receipt`;
+    const settled = scope === "targets" && of.status !== "TOOL_ERROR";
+    const replayed = of.replay !== undefined && of.replay.status !== "not_needed";
+    if ((tool === "compiler" || tool === "container") && settled && !replayed) return `${what} has no replay that would start it`;
+    if (tool === "compiler") continue;
+    if (seen.has(`${tool} ${target}`)) return `${what} is listed twice`;
+    seen.add(`${tool} ${target}`);
+    const files = PROOF_FILES[tool];
+    if (!files) {
+      // A container that is not known to have started leaves no record.
+      const unstarted = of.replay?.status === "unavailable" || of.replay?.status === "failed";
+      if (settled && hashOf(`targets/${target}/replay.json`) === undefined && !unstarted) return `${what} has no replay.json`;
+      continue;
+    }
+    const [saved, log] = files.map((name) => hashOf(`targets/${target}/${name}`));
+    if (settled && (saved === undefined || log === undefined)) return `${what} has not its ${files.join(" and ")}`;
+    if (saved !== undefined && inputSha256 !== saved) return `inputSha256 of ${what} is not the hash of ${files[0]}`;
   }
   return null;
 }
 
 // What a repeat can show of a start. The time limit and the temporary names are not part of it. A container's
-// environment is that of the computer. The compiler's program is recorded as `<compiler>` in every run, confined
-// or not, so it cannot differ.
-function compared({ target, tool, program, arguments: given, environment: variables, config, inputSha256 }: Invocation): string {
+// environment is that of the computer, and its input has the recorded witness first in a repeat: a reader makes
+// its hash from replay.json. The compiler's program is recorded as `<compiler>` in every run, confined or not, so
+// it cannot differ.
+function compared({ target, tool, program, arguments: given, environment: variables, config, inputSha256, export: called }: Invocation): string {
+  const container = tool === "container";
   return stableStringify({
-    target, tool, program, arguments: given, environment: tool === "container" ? null : variables,
-    config: config && config.siliconOptions.filter((option) => !option.startsWith("--timeout=")), inputSha256: inputSha256 ?? null,
+    target, tool, program, arguments: given, environment: container ? null : variables,
+    config: config && config.siliconOptions.filter((option) => !option.startsWith("--timeout=")),
+    inputSha256: container ? null : (inputSha256 ?? null), export: called ?? null,
   });
 }
 
+// The same for both proofs, but the name of the program and what it holds.
+const asProof = ({ program, arguments: given, environment: variables, config }: Invocation) => compared({
+  target: null, tool: "runner", program, environment: variables, ...(config && { config }),
+  arguments: given.map((one) => (one === "<precondition.vpr>" ? "<program.vpr>" : one)),
+});
+
+export interface Repeat {
+  // The targets with a `replay` difference, and those with a `resource_limit` difference.
+  replayDiffers: ReadonlySet<number>;
+  limited: ReadonlySet<number>;
+  // Those whose replay finished in neither run.
+  unfinished: ReadonlySet<number>;
+  // Another container engine, which is given other arguments.
+  otherEngine: boolean;
+}
+
+// The proof of the repeated run that stands for a precondition program that it did not run: that of the target,
+// or any other, as all are started alike.
+export function proofFor({ runs }: InvocationFile, target: number | null): Invocation | undefined {
+  const proofs = runs.filter(({ tool }) => tool === "runner" || tool === "precondition");
+  return proofs.find((one) => one.target === target) ?? proofs[0];
+}
+
+const startedBy = ({ runs }: InvocationFile) => new Set(runs.map(({ target, tool }) => `${tool} ${target}`));
+
 // Whether the repeated run started something else than the recorded one. Where the replay of a target differs,
-// its compiler and container starts do too. A precondition program that the repeat does not run, because its input
-// is recorded, is compared with nothing.
-export function invocationsDiffer(recorded: InvocationFile, repeated: InvocationFile, replayDiffers: ReadonlySet<number>): boolean {
-  const ran = new Set(repeated.runs.filter(({ tool }) => tool === "precondition").map(({ target }) => target));
-  const kept = ({ runs }: InvocationFile) => runs.filter(({ target, tool }) =>
-    !(tool === "precondition" && !ran.has(target)) &&
-    !((tool === "container" || tool === "compiler") && target !== null && replayDiffers.has(target))).map(compared).sort();
-  return recorded.command.witnesses !== repeated.command.witnesses || !isDeepStrictEqual(kept(recorded), kept(repeated));
+// its compiler and container starts do too, and where a time limit ended one run, also which proofs there are.
+// A precondition program that the repeat does not run, because its input is recorded, is compared with a proof
+// that the repeat did run.
+export function invocationsDiffer(recorded: InvocationFile, repeated: InvocationFile, { replayDiffers, limited, unfinished, otherEngine }: Repeat): boolean {
+  const [before, after] = [startedBy(recorded), startedBy(repeated)];
+  const skipped = ({ target, tool }: Invocation) => tool === "precondition" && !after.has(`${tool} ${target}`);
+  const kept = ({ runs }: InvocationFile) => runs.filter(({ target, tool }) => {
+    const open = target !== null && (replayDiffers.has(target) || limited.has(target));
+    if (tool === "container") return !(open || otherEngine || (target !== null && unfinished.has(target)));
+    if (tool === "compiler") return !open;
+    const start = `${tool} ${target}`;
+    return !(target !== null && limited.has(target) && !(before.has(start) && after.has(start))) &&
+      !(tool === "precondition" && !after.has(start));
+  }).map(compared).sort();
+  const unlike = recorded.runs.filter(skipped).some((one) => {
+    const proof = proofFor(repeated, one.target);
+    return proof !== undefined && asProof(one) !== asProof(proof);
+  });
+  return unlike || recorded.command.witnesses !== repeated.command.witnesses || !isDeepStrictEqual(kept(recorded), kept(repeated));
 }

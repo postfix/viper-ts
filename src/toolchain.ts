@@ -9,7 +9,7 @@ import { JsonInputError, loadSchema, parseJson } from "./json.ts";
 import { canStopPrograms } from "./cgroup.ts";
 import { run, type HostEnvironment } from "./process.ts";
 import { portableMessage } from "./terminal.ts";
-import { probeConfinement } from "./confine.ts";
+import { probeConfinement, type Probed } from "./confine.ts";
 
 export type ToolReasonCode =
   | "UNSUPPORTED_PLATFORM"
@@ -131,9 +131,10 @@ function* lookups(path: string, name: keyof HostConfig): Generator<string> {
 }
 
 // The real folder of an approved root. As for a tool, not one that the project decides where it leads.
-function externalRoot(path: string, projectRoot: string): string {
+// Without a project, as for check-env, only what does not depend on one is checked.
+function externalRoot(path: string, projectRoot?: string): string {
   const name = "externalRoots";
-  if ([...lookups(path, name)].some((found) => found === projectRoot || found.startsWith(join(projectRoot, sep)))) {
+  if (projectRoot !== undefined && [...lookups(path, name)].some((found) => found === projectRoot || found.startsWith(join(projectRoot, sep)))) {
     throw new ToolError("INVALID_HOST_CONFIG", `${setting(name)} names a folder inside the project`);
   }
   let real;
@@ -441,6 +442,10 @@ export interface CheckEnvOptions {
   configPath?: string;
   installed?: Installed;
   platform?: string;
+  // Starts the compiler as a run does, by what the launcher answered. Returns why a run could not, or undefined.
+  probeCompiler: (use: { tool: ToolState; consent: boolean; probed: Probed }) => Promise<string | undefined>;
+  // Starts Java with the runner JAR, and Z3. Returns why one does not start, or undefined.
+  probeTools: (paths: { javaPath: string; runnerJarPath: string; z3Path: string }) => Promise<string | undefined>;
 }
 
 export type CheckEnvReport =
@@ -464,6 +469,10 @@ export type CheckEnvReport =
       replayReason?: ReplayReason;
       // The variables, mount points and folders that the test run did not expect, by name.
       replayDetail?: string;
+      // Why verify could not start the compiler here, where the fields above do not say it.
+      compilerFailure?: string;
+      // Why Java with the runner JAR, or Z3, would not work here although its hash is right.
+      toolFailure?: string;
       tools: Omit<ToolState, "path">[];
     }
   | { ready: false; reasonCode: ToolReasonCode | "PROC_NOT_OWN_PID_NAMESPACE" | "INTERNAL_ERROR" };
@@ -472,8 +481,7 @@ export function checkPlatform(platform = `${process.platform}-${process.arch}`):
   if (platform !== "linux-x64") throw new ToolError("UNSUPPORTED_PLATFORM", `${platform} is not linux-x64`);
 }
 
-async function checkReplay(config: HostConfig, image: string, options: CheckEnvOptions) {
-  const found = await checkContainerEngine(config, options.host);
+async function checkReplay(found: Awaited<ReturnType<typeof checkContainerEngine>>, image: string, options: CheckEnvOptions) {
   if ("reason" in found) return { reason: found.reason };
   const { engine } = found;
   let detail: string | undefined;
@@ -486,11 +494,13 @@ async function checkReplay(config: HostConfig, image: string, options: CheckEnvO
   }
 }
 
-// What a run on this computer would do with the compiler.
-async function compilerConfinement(tool: ToolState, config: HostConfig): Promise<"confined" | "unconfined" | "unavailable"> {
-  if (tool.state === "mismatch") return "unavailable";
-  if ("mechanism" in await probeConfinement(tool)) return "confined";
-  return config.allowUnconfinedCompiler ? "unconfined" : "unavailable";
+// What a run on this computer would do with the compiler, and what the launcher answered, where it was asked.
+async function compilerConfinement(tool: ToolState, config: HostConfig) {
+  if (tool.state === "mismatch") return { compiler: "unavailable" as const };
+  const probed = await probeConfinement(tool);
+  const compiler = "mechanism" in probed ? "confined" as const
+    : config.allowUnconfinedCompiler ? "unconfined" as const : "unavailable" as const;
+  return { compiler, probed };
 }
 
 // Read here and not through capabilities.ts, which needs a package of the analysis.
@@ -506,10 +516,23 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
     const config = loadHostConfig(options.configPath ?? hostConfigPath(options.host));
     // Where no program could be stopped, verify starts none, so nothing is probed. Exit code 3.
     if (!canStopPrograms()) return { exitCode: 3, report: { ready: false, reasonCode: "PROC_NOT_OWN_PID_NAMESPACE" } };
+    // verify refuses these for every project.
+    for (const root of config.externalRoots ?? []) externalRoot(root);
     const tools = await checkTools(lock, config, options.installed);
-    const { engine, reason, detail } = await checkReplay(config, lock.replayImage, options);
-    const compiler = await compilerConfinement(tools.find((tool) => tool.name === "confine")!, config);
-    const ready = compiler !== "unavailable" && tools.every((tool) => tool.state === "ok" || tool.name === "confine");
+    const found = await checkContainerEngine(config, options.host);
+    const launcher = tools.find((tool) => tool.name === "confine")!;
+    const { compiler, probed } = await compilerConfinement(launcher, config);
+    const startable = compiler !== "unavailable" && tools.every((tool) => tool.state === "ok" || tool.name === "confine");
+    // As verify does, before anything of replay runs: what the engine leaves behind must not count.
+    const compilerFailure = startable
+      ? await options.probeCompiler({ tool: launcher, consent: config.allowUnconfinedCompiler === true, probed: probed! })
+      : undefined;
+    const path = (name: ToolName) => tools.find((tool) => tool.name === name)!.path!;
+    const toolFailure = tools.every((tool) => tool.state === "ok" || tool.name === "confine")
+      ? await options.probeTools({ javaPath: path("java"), runnerJarPath: path("runner"), z3Path: path("z3") })
+      : undefined;
+    const ready = startable && compilerFailure === undefined && toolFailure === undefined;
+    const { engine, reason, detail } = await checkReplay(found, lock.replayImage, options);
     return {
       exitCode: ready ? 0 : 3,
       report: {
@@ -525,6 +548,8 @@ export async function checkEnv(options: CheckEnvOptions): Promise<{ report: Chec
         capabilities: openCapabilityIds(),
         ...(reason === undefined ? { replay: "available" } : { replay: "unavailable", replayReason: reason }),
         ...(detail !== undefined && { replayDetail: detail }),
+        ...(compilerFailure !== undefined && { compilerFailure }),
+        ...(toolFailure !== undefined && { toolFailure }),
         tools: tools.map(({ path: _, ...tool }) => tool),
       },
     };

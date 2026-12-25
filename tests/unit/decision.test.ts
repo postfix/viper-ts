@@ -259,6 +259,49 @@ test("row 4: rejected obligations", () => {
   }
 });
 
+// M1 design "How a status is chosen": the two reasons with which Z3 says that it stopped looking.
+const gaveUp = (reasonUnknown: string) => ({ ...rejected, reasonUnknown });
+const proofOf = (errors: RunnerError[], extra: Partial<Facts> = {}) =>
+  decide(facts({ main: main("verification_failure", errors), ...extra }));
+
+test("row 4a: an obligation that Z3 gave up on is UNKNOWN and the target INCONCLUSIVE", () => {
+  for (const reason of ["(incomplete (theory arithmetic))", "canceled"]) {
+    const got = proofOf([gaveUp(reason)], unsettled());
+    is(got, "INCONCLUSIVE", "SOLVER_UNKNOWN");
+    assert.deepEqual(states(got), ["UNKNOWN", "UNKNOWN"]);
+    assert.deepEqual(got.obligations.map(({ gaveUp }) => gaveUp), [true, undefined]);
+    assert.match(got.diagnostics[0]!.message, /Z3 gave up/);
+    assert.equal(got.diagnostics[0]!.span, got.obligations[0]!.sourceSpan);
+    assert.equal(readMainProof(main("verification_failure", [gaveUp(reason)]), [POST]).replayDue, true);
+  }
+  // One failed check of the obligation with another reason, or with none, keeps it rejected.
+  for (const other of [gaveUp("(incomplete quantifiers)"), rejected, gaveUp("unheard of")]) {
+    for (const errors of [[other], [gaveUp("canceled"), other], [other, gaveUp("canceled")]]) {
+      const got = proofOf(errors);
+      is(got, "NOT_PROVED", "OBLIGATION_REJECTED");
+      assert.equal(states(got)[0], "REJECTED");
+      assert.equal(got.obligations[0]!.gaveUp, undefined);
+    }
+  }
+});
+
+test("row 4: a rejected obligation decides beside one that Z3 gave up on", () => {
+  const obligations = [POST, SRC, CLAUSE];
+  const division = [{ ...error("application.precondition", 3), reasonUnknown: "canceled" }];
+  is(proofOf(division, { obligations }), "INCONCLUSIVE", "SOLVER_UNKNOWN");
+  is(proofOf([...division, rejected], { obligations }), "NOT_PROVED", "OBLIGATION_REJECTED");
+  is(proofOf([error("application.precondition", 3), gaveUp("canceled")], { obligations }), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+  // A run that shows the failure is stronger than what Z3 could not decide.
+  is(proofOf([gaveUp("canceled")], { replay: broke }), "VIOLATION", "POSTCONDITION_VIOLATED");
+});
+
+// A bundle of version 2 repeats as the run that made it judged it.
+test("a receipt of version 2 has no UNKNOWN for a check that Z3 gave up on", () => {
+  const got = proofOf([gaveUp("canceled")], { receiptVersion: 2 });
+  is(got, "NOT_PROVED", "OBLIGATION_REJECTED");
+  assert.equal(states(got)[0], "REJECTED");
+});
+
 test("row 5: the proof ran out of time or memory", () => {
   const got = decide(facts({ main: main("timeout", [error("timeout", 1, { start: null, end: null, member: null })]), ...unsettled() }));
   is(got, "INCONCLUSIVE", "TIMEOUT");
@@ -315,7 +358,7 @@ test("every reason code has the status that the receipt schema gives it", () => 
       count += 1;
     }
   }
-  assert.equal(count, 44);
+  assert.equal(count, 45);
 });
 
 test("the run's status comes from the first target with the highest exit code", () => {
@@ -374,6 +417,8 @@ test("every decision can be written to a receipt", () => {
       concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: apart.objects, accesses: [toSecond] },
     },
   });
+  cases.push({ main: main("verification_failure", [gaveUp("canceled")]), replay: due },
+    { main: main("verification_failure", [gaveUp("canceled")]), replay: broke });
   const reached = new Set<ReasonCode | null>();
   for (const [i, extra] of cases.entries()) {
     const given = facts(extra);
@@ -430,7 +475,7 @@ test("every decision can be written to a receipt", () => {
   }
   // Every reason that decide() gives.
   assert.deepEqual(reached, new Set<ReasonCode | null>([
-    null, "RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "EFFECT_VIOLATED", "CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "TIMEOUT",
+    null, "RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "EFFECT_VIOLATED", "CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "TIMEOUT", "SOLVER_UNKNOWN",
     "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN", "VACUOUS_CONTRACT", "RUNNER_FAILED", "RESULT_INCONSISTENT",
   ]));
 });
@@ -771,6 +816,18 @@ test("a clause that is false on a real input gives NOT_PROVED, a rejected clause
   assert.match(open.diagnostics[0]!.message, /not followed to their end/);
 });
 
+test("a false clause of the trace comes before a give-up, and an invariant that Z3 gave up on says what the trace found", () => {
+  const rejected = refusedAt(["invariant.not.preserved", 10]);
+  const run = rejected.run;
+  const errors = run.result!.errors.map((one) => ({ ...one, reasonUnknown: "canceled" }));
+  const gaveUpOn = { ...rejected, run: { ...run, result: { ...run.result!, errors } } };
+  is(decide(looped({ main: gaveUpOn, trace: clauseFalse() })), "NOT_PROVED", "INVARIANT_FALSE");
+  const got = decide(looped({ main: gaveUpOn, trace: { status: "nothing_found" } }));
+  is(got, "INCONCLUSIVE", "SOLVER_UNKNOWN");
+  assert.deepEqual(got.diagnostics.map(({ span }) => span), [CLAUSE_SPAN, CLAUSE_SPAN]);
+  assert.match(got.diagnostics[1]!.message, /no tried input makes the clause false/);
+});
+
 test("a trace that contradicts the proof or Node is a tool failure or says nothing", () => {
   tool(decide(looped({ trace: clauseFalse() })), /trace/);
   tool(decide(looped({ main: refusedAt(["postcondition.violated", 2]), trace: { inconsistent: "Node returned 1 and the trace 2" } })),
@@ -779,4 +836,25 @@ test("a trace that contradicts the proof or Node is a tool failure or says nothi
   const elsewhere = decide(looped({ main: refusedAt(["postcondition.violated", 2]),
     trace: clauseFalse({ ...falseClause, clauseId: "invariants[0].clauses[9]" }) }));
   is(elsewhere, "NOT_PROVED", "OBLIGATION_REJECTED");
+});
+
+// R-VIP-02: how the obligations that no error of Silicon judges count in the decision.
+test("an open closure obligation, one too many and an ill-formed clause decide the status", () => {
+  const added = (kind: "closure_member" | "closure_callee" | "well_formed", n: number, more: object = {}): UnjudgedObligation =>
+    ({ id: `${kind}:${n}`, kind, sourceSpan: SPAN, silverSpan: silver(20 + n), origin: "source", sourceSha256: "a".repeat(64), ...more });
+  const given = (list: UnjudgedObligation[], more: Partial<Facts> = {}) =>
+    decide(facts({ obligations: [POST, SRC, ...list], added: list.map(needed), ...more }));
+  const members = [0, 1, 2].map((n) => added("closure_member", n));
+  const open = given(members);
+  is(open, "TOOL_ERROR", "RESULT_INCONSISTENT");
+  assert.match(open.diagnostics[0]!.message, /open although the proof succeeded/);
+  is(given(members.slice(0, 2)), "PROVED", null);
+  const extra = given(members.slice(0, 2), { added: members.slice(0, 1).map(needed) });
+  assert.match(extra.diagnostics[0]?.message ?? "none", /not those of the clauses, the admission and the closure/);
+  const callee = added("closure_callee", 0, { callee: { index: 0 } });
+  const unproved = given([callee], { callees: [{ symbol: "g", status: "NOT_PROVED" }] });
+  assert.equal(unproved.obligations.at(-1)!.state, "UNKNOWN");
+  const clause = added("well_formed", 0, { clauseId: "ensures[0]" });
+  const illFormed = main("verification_failure", [error("not.wellformed", 20, { reason: "division.by.zero" })]);
+  is(given([clause], { main: illFormed }), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
 });

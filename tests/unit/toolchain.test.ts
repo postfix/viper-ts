@@ -12,9 +12,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { test, type TestContext } from "node:test";
 import { loadSchema } from "../../src/json.ts";
 import {
-  checkContainerEngine, checkEnv, checkPlatform, checkTools, containerEnvironment, hostConfigPath, installedPrograms,
+  checkContainerEngine, checkEnv as check, checkPlatform, checkTools, containerEnvironment, hostConfigPath, installedPrograms,
   loadHostConfig, loadLockFile, LOCK_PATH, requireTools, toolchainUsed, typescriptDigest,
 } from "../../src/toolchain.ts";
+import { probeCompiler } from "../../src/compiler-probe.ts";
 import type { CheckEnvOptions, HostConfig, LockFile } from "../../src/toolchain.ts";
 import { launcher } from "./launcher.ts";
 
@@ -323,6 +324,13 @@ test("containerEnvironment passes DOCKER_HOST to Docker only", async (t) => {
   });
 });
 
+// Every answer of check-env in these tests has the form that its schema gives.
+async function checkEnv(options: CheckEnvOptions) {
+  const result = await check(options);
+  assert.equal(loadSchema("command-output")(result.report), null, JSON.stringify(result.report));
+  return result;
+}
+
 function environment(t: TestContext) {
   const s = installation(t);
   const config = { ...s.config, ...engine(s, "podman version 5.4.2") };
@@ -331,6 +339,8 @@ function environment(t: TestContext) {
     host: { XDG_CONFIG_HOME: s.at("xdg") },
     installed: s.installed,
     probeReplay: async () => undefined,
+    probeCompiler: async () => undefined,
+    probeTools: async () => undefined,
     platform: "linux-x64",
     ...more,
   });
@@ -410,6 +420,83 @@ test("checkEnv refuses a program that is not the configured engine, without prob
   assert.deepEqual([report.replay, report.replayReason], ["unavailable", "wrong_engine"]);
 });
 
+test("checkEnv is not ready, with the cause, when the compiler would not start", async (t) => {
+  const s = environment(t);
+  const asked: unknown[] = [];
+  const cause = "TypeScript failed: the compiler process was not started: hidden";
+  const { report, exitCode } = await checkEnv(s.options({ probeCompiler: async (use) => (asked.push(use), cause) }));
+  assert.equal(exitCode, 3);
+  assert.ok("tools" in report);
+  assert.deepEqual([report.ready, report.compilerFailure, report.confinement.compiler], [false, cause, "confined"]);
+  assert.equal(loadSchema("command-output")(report), null);
+  // The launcher as a run finds it, and the consent of the host configuration.
+  assert.equal(asked.length, 1);
+  const { tool, consent } = asked[0] as { tool: { name: string; state: string }; consent: boolean };
+  assert.deepEqual([tool.name, tool.state, consent], ["confine", "ok", false]);
+});
+
+test("checkEnv starts no compiler where verify would start none", async (t) => {
+  const s = environment(t);
+  rmSync(s.config.z3Path);
+  const { report } = await checkEnv(s.options({ probeCompiler: async () => assert.fail("started") }));
+  assert.equal(report.ready, false);
+  assert.ok("tools" in report && report.compilerFailure === undefined);
+});
+
+test("checkEnv is not ready, with the cause, when Java, the runner or Z3 does not start", async (t) => {
+  const s = environment(t);
+  const asked: unknown[] = [];
+  const probeTools: CheckEnvOptions["probeTools"] = async (paths) => (asked.push(paths), "Z3 does not start: exit code 127");
+  const { report, exitCode } = await checkEnv(s.options({ probeTools }));
+  assert.equal(exitCode, 3);
+  assert.ok("tools" in report);
+  assert.deepEqual([report.ready, report.toolFailure, report.compilerFailure], [false, "Z3 does not start: exit code 127", undefined]);
+  assert.equal(loadSchema("command-output")(report), null);
+  // The files that were hashed.
+  const real = (path: string) => realpathSync(path);
+  assert.deepEqual(asked, [{ javaPath: real(s.config.javaPath), runnerJarPath: real(s.config.runnerJarPath), z3Path: real(s.config.z3Path) }]);
+});
+
+test("checkEnv starts no proof tool where a hash is not right", async (t) => {
+  const s = environment(t);
+  s.write("z3", "other");
+  const { report } = await checkEnv(s.options({ probeTools: async () => assert.fail("started") }));
+  assert.ok("tools" in report && report.toolFailure === undefined);
+});
+
+// The launcher is asked once, so that the compiler probe cannot answer otherwise than the report.
+test("checkEnv decides the confinement once and starts the compiler by that decision", async (t) => {
+  const s = environment(t);
+  const [good] = execFileSync(s.config.confinePath!, ["--probe"], { encoding: "utf8", env: {} }).trim().split("\n");
+  // Gives a good report to its first probe only, and then starts the compiler.
+  const asked = s.at("asked");
+  const script = `#!/bin/sh
+case "$1" in --probe) echo >>'${asked}'; [ "$(wc -l <'${asked}')" -eq 1 ] && echo '${good}' || echo '{}'; exit 0;; esac
+exec "$VIPER_TS_COMPILER" "$@"
+`;
+  s.lock.tools.confine = { ...s.lock.tools.confine!, sha256: h(script) };
+  const configPath = s.write("once.json", JSON.stringify({ ...s.config, confinePath: s.write("launcher", script, 0o755) }));
+  mkdirSync(s.at("probe"));
+  const { report, exitCode } = await checkEnv(s.options({
+    configPath, probeCompiler: (use) => probeCompiler({ ...use, folder: s.at("probe") }),
+  }));
+  assert.ok("tools" in report);
+  assert.deepEqual([exitCode, report.ready, report.confinement.compiler, report.compilerFailure], [0, true, "confined", undefined]);
+  assert.equal(readFileSync(asked, "utf8"), "\n");
+});
+
+// verify refuses such a root for every project (R-SEC-02).
+test("checkEnv refuses an approved root that verify would refuse", async (t) => {
+  const s = environment(t);
+  for (const [i, root] of [s.at("no-such-folder"), s.config.z3Path].entries()) {
+    const configPath = s.write(`roots-${i}.json`, JSON.stringify({ ...s.config, externalRoots: [root] }));
+    assert.deepEqual(await checkEnv(s.options({ configPath })),
+      { exitCode: 3, report: { ready: false, reasonCode: "INVALID_HOST_CONFIG" } }, root);
+  }
+  const configPath = s.write("roots-ok.json", JSON.stringify({ ...s.config, externalRoots: [s.at("xdg")] }));
+  assert.equal((await checkEnv(s.options({ configPath }))).exitCode, 0);
+});
+
 test("checkEnv gives only the reason code when it cannot check the tools", async (t) => {
   const s = environment(t);
   // §8 of the spec: an unsupported environment is UNSUPPORTED, which is exit code 2 and not a tool failure.
@@ -441,6 +528,7 @@ for (const [cgroup, name] of [["none", "is not ready"], ["group", "is ready"]] a
     const fixture = fileURLToPath(new URL("fixtures/checkenv.ts", import.meta.url));
     const output = JSON.parse(execFileSync(
       process.execPath, [fixture, cgroup, JSON.stringify(s.options({ configPath }))], { encoding: "utf8", timeout: 60_000 }));
+    assert.equal(loadSchema("command-output")(output.report), null, JSON.stringify(output.report));
     if (cgroup === "group") {
       assert.deepEqual([output.exitCode, output.report.ready, output.report.replay, output.probed], [0, true, "available", true]);
       return;

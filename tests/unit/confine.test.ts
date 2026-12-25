@@ -10,6 +10,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { probeCompiler } from "../../src/compiler-probe.ts";
 import { decideConfinement, DIRECT, type CompilerStart } from "../../src/confine.ts";
 import { eligibility } from "../../src/evidence/replay.ts";
 import { parseClauses } from "../../src/frontend/contracts.ts";
@@ -353,4 +354,27 @@ test("without a cgroup and a /proc that shows memory, no compiler is started", L
   status = () => `NSpid:\t${process.pid}\nThreads:\t1\nVmRSS:\t1 kB\n`;
   await assert.rejects(opened(), failed(/^TypeScript failed: the compiler process was not started: the proc file system does not show the memory of a process/));
   assert.equal(fs.existsSync(join(dir, "started")), false);
+});
+
+// check-env starts the compiler by the function of verify, so it gives verify's answer.
+test("the compiler probe of check-env gives the refusal that a run would give", LIMIT, async (t) => {
+  const tool: ToolState = { name: "confine", state: "ok", version: "1", sha256: sha256(readFileSync(launcher())), path: launcher() };
+  const probe = () => probeCompiler({ tool, consent: false, folder: folder(t) });
+  assert.equal(await probe(), undefined);
+  const read = fs.readFileSync;
+  const refused = () => { throw Object.assign(new Error(), { code: "EACCES" }); };
+  fs.readFileSync = ((path: string, encoding: "utf8") =>
+    path === "/proc/self/cgroup" || path === "/proc/self/status" ? refused() : read(path, encoding)) as typeof fs.readFileSync;
+  syncBuiltinESMExports();
+  t.after(() => { fs.readFileSync = read; syncBuiltinESMExports(); });
+  assert.match((await probe())!, /^TypeScript failed: the compiler process was not started: .*proc file system.*/);
+});
+
+// The probe compiles one line: it has the time of the other tools of check-env, not that of an analysis.
+test("the compiler probe of check-env ends a compiler that does not answer", LIMIT, async (t) => {
+  const dir = folder(t);
+  const compiler = join(dir, "compiler");
+  writeFileSync(compiler, "#!/bin/sh\nexec sleep 100\n", { mode: 0o755 });
+  const answer = await probeCompiler({ tool: { name: "confine", state: "missing" }, consent: true, folder: folder(t), compiler });
+  assert.equal(answer, "TypeScript failed: the analysis time limit was reached");
 });

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "x > 0n && y > 0n && z > 0n"
+      ],
+      "ensures": [
+        "x * x * x + y * y * y !== z * z * z"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

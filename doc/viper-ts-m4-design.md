@@ -588,6 +588,7 @@ A difference gives `TOOL_ERROR` / `RESULT_INCONSISTENT`: one of the two does not
 | The trace has a false invariant clause | `NOT_PROVED` / `INVARIANT_FALSE` |
 | The trace has a false `requires` clause at a call | `NOT_PROVED` / `CALL_PRECONDITION_FALSE` |
 | Neither, and every rejected obligation is a `contract_division`, also one in an invariant | `NOT_PROVED` / `CONTRACT_NOT_WELL_DEFINED`, as today |
+| Neither, and Z3 gave up on every check that failed (M1 design "How a status is chosen") | `INCONCLUSIVE` / `SOLVER_UNKNOWN` |
 | Neither, and another obligation is rejected | `NOT_PROVED` / `OBLIGATION_REJECTED`. The message adds for an invariant: "no tried input makes the clause false, so it may be true and too weak to prove". When the trace is `not_finished`, it also says that some inputs were not followed to their end. |
 | Neither, and the time ran out | `INCONCLUSIVE` / `TIMEOUT`, as today |
 

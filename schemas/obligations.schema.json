@@ -8,6 +8,8 @@
     "schemaVersion": { "enum": [2, 3] },
     "obligations": { "type": "array", "items": { "$ref": "#/definitions/obligation" } }
   },
+  "if": { "type": "object", "properties": { "schemaVersion": { "const": 2 } } },
+  "then": { "type": "object", "properties": { "obligations": { "type": "array", "items": { "type": "object", "not": { "type": "object", "required": ["gaveUp"] } } } } },
   "definitions": {
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "absent": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } },
@@ -93,6 +95,7 @@
         "silverSpan": { "$ref": "#/definitions/viperPosition" },
         "state": { "enum": ["PROVED", "REJECTED", "UNKNOWN", "NOT_RUN", "UNSUPPORTED"] },
         "diagnostic": { "type": "string", "minLength": 1 },
+        "gaveUp": { "const": true },
         "origin": { "enum": ["source", "contract"] },
         "sourceSha256": { "$ref": "#/definitions/sha256" },
         "nodeId": { "type": "string", "pattern": "^program\\.vpr:[0-9a-z]+$" },
@@ -129,6 +132,10 @@
           "if": { "type": "object", "properties": { "state": { "enum": ["PROVED", "NOT_RUN"] } } },
           "then": { "type": "object", "not": { "type": "object", "required": ["diagnostic"] } },
           "else": { "type": "object", "required": ["diagnostic"] }
+        },
+        {
+          "if": { "type": "object", "required": ["gaveUp"] },
+          "then": { "type": "object", "properties": { "state": { "const": "UNKNOWN" } } }
         }
       ]
     }

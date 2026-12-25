@@ -22,7 +22,7 @@ export type ReasonCode =
   | "RESULT_INCONSISTENT" | "EVIDENCE_WRITE_FAILED" | "CONFINEMENT_FAILED"
   // M4: loops and calls.
   | "MISSING_INVARIANT" | "UNSUPPORTED_CALL" | "INVALID_CALLEE" | "CALLEE_FAILED" | "CALLEE_NOT_PROVED"
-  | "CALLEE_INCONCLUSIVE" | "INVARIANT_FALSE" | "CALL_PRECONDITION_FALSE";
+  | "CALLEE_INCONCLUSIVE" | "INVARIANT_FALSE" | "CALL_PRECONDITION_FALSE" | "SOLVER_UNKNOWN";
 
 export type { Value };
 
@@ -97,6 +97,9 @@ export type ObligationKind =
 
 export interface Access { operation: "read" | "write"; object: string; field: string }
 
+// What the diagnostic of an obligation that Z3 gave up on ends with.
+export const GAVE_UP_NOTE = "; Z3 gave up on it";
+
 export interface Obligation {
   id: string;
   kind: ObligationKind;
@@ -109,6 +112,9 @@ export interface Obligation {
   state: "PROVED" | "REJECTED" | "UNKNOWN" | "NOT_RUN" | "UNSUPPORTED";
   // Why it is not proved. Left out for PROVED and NOT_RUN.
   diagnostic?: string;
+  // Of an UNKNOWN obligation in version 3: Z3 gave up on every check of it that failed, so none says that it
+  // can be false.
+  gaveUp?: true;
   // Whether the source or a contract clause asks for it.
   origin: "source" | "contract";
   // Of the file that sourceSpan is in.
@@ -506,7 +512,9 @@ export function validateReceipt(value: unknown): string | null {
   return checkRun(receipt) ?? checkSpans(receipt.diagnostics) ?? checkArtifacts(receipt, hashes) ?? first(receipt.targets, (target, i) => {
     const found = checkVersion(target, receipt) ?? checkTarget(target, i, receipt, digestOf) ?? checkEvidence(target, i, receipt, hashes);
     return found === null ? null : `targets/${i}: ${found}`;
-  }) ?? checkCycles(receipt.targets) ?? (isDeepStrictEqual(explained(receipt), receipt) ? null : "absent or a witnessDigest does not fit the fields that are there");
+  }) ?? checkCycles(receipt.targets) ??
+    laterProblem(receipt) ??
+    (isDeepStrictEqual(explained(receipt), receipt) ? null : "absent or a witnessDigest does not fit the fields that are there");
 }
 
 function first<T>(items: T[], check: (item: T, index: number) => string | null): string | null {
@@ -517,12 +525,23 @@ function first<T>(items: T[], check: (item: T, index: number) => string | null):
   return null;
 }
 
-function checkVersion({ claim, obligations }: TargetResult, { schemaVersion }: Receipt): string | null {
+function checkVersion({ claim, obligations, reasonCode }: TargetResult, { schemaVersion }: Receipt): string | null {
+  if (schemaVersion === 2 && reasonCode === "SOLVER_UNKNOWN") return "version 2 has no SOLVER_UNKNOWN";
+  if (schemaVersion === 2 && obligations.some(({ gaveUp }) => gaveUp)) return "an obligation of version 2 has no gaveUp";
   if (claim !== undefined && (claim.permissionPolicy !== undefined) !== (schemaVersion !== 2)) {
     return "claim.permissionPolicy is there exactly in version 3";
   }
   return obligations.every((obligation) => (obligation.nodeId !== undefined) === (schemaVersion !== 2)) ? null
     : "an obligation has a nodeId exactly in version 3";
+}
+
+// checkVersion looks at the fields of each target that only version 3 has. These are the rest. A version 2 bundle
+// is repeated as version 2, which makes none of them, so nothing would check one.
+function laterProblem({ schemaVersion, confinement, artifacts }: Receipt): string | null {
+  if (schemaVersion !== 2) return null;
+  if (confinement !== undefined) return "version 2 has no confinement report";
+  const file = artifacts.find(({ relativePath }) => NEW_IN_3.test(relativePath));
+  return file ? `a file that version 2 does not have: ${file.relativePath}` : null;
 }
 
 // Design "Exit codes": the run's status comes from the first target with the highest exit code,
@@ -547,6 +566,7 @@ function checkSpans(diagnostics: Diagnostic[]): string | null {
 
 // The files that a bundle may hold (design "Bundle"). Another one could make a statement that nobody checks.
 const NAMED = /^((contracts|toolchain|witnesses|links|invocations)\.json|source\/[\s\S]*\.saved|targets\/(0|[1-9][0-9]*)\/((program|precondition)\.vpr|(map|resolved-contract|obligations|runner-result|precondition-result|replay)\.json|(precondition-)?log\.txt))$/;
+const NEW_IN_3 = /^(invocations\.json|targets\/[0-9]+\/(map|resolved-contract)\.json)$/;
 
 function checkArtifacts(receipt: Receipt, hashes: Map<string, string>): string | null {
   if (hashes.size !== receipt.artifacts.length) return "an artifact is listed twice";
@@ -643,14 +663,17 @@ function checkParts({ target, status, reasonCode, claim, obligations, backend, n
   if ((claim !== undefined && backend === undefined && nonVacuity?.status === "witness_found") || (backend !== undefined && replay === undefined)) {
     return "a target that had not finished keeps only its target, status, reason and diagnostics";
   }
-  if (status === "VIOLATION" && backend?.decision === "verification_failure" && !obligations.some(refutes)) {
-    return "VIOLATION after a verification failure needs a rejected obligation";
+  const failed = obligations.some((obligation) => refutes(obligation) || obligation.gaveUp);
+  if (status === "VIOLATION" && backend?.decision === "verification_failure" && !failed) {
+    return "VIOLATION after a verification failure needs a rejected obligation, or one that Z3 gave up on";
   }
   // With scope run the status no longer says how the target ended.
-  const replayDue =
-    backend?.decision === "timeout" || backend?.decision === "out_of_memory" || obligations.some(refutes);
+  if (reasonCode === "SOLVER_UNKNOWN" && (obligations.some(refutes) || !obligations.some(({ gaveUp }) => gaveUp))) {
+    return "SOLVER_UNKNOWN is for obligations that Z3 gave up on, without a rejected one";
+  }
+  const replayDue = backend?.decision === "timeout" || backend?.decision === "out_of_memory" || failed;
   if (scope === "targets" && status !== "TOOL_ERROR" && replayDue && replay?.status === "not_needed") {
-    return "replay follows a rejected obligation, a timeout and out of memory";
+    return "replay follows a rejected obligation, one that Z3 gave up on, a timeout and out of memory";
   }
   return null;
 }

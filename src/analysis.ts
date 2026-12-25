@@ -564,7 +564,8 @@ function invariantsOf(statements: Statement[]): Extract<Statement, { kind: "loop
 // The contract of a target as it was read, from its typed form and its claim.
 function resolvedContract(ir: FunctionIr, claim: Claim, file: string, symbol: string): ResolvedContract {
   const read = new Map([...ir.requires, ...ir.ensures, ...invariantsOf(ir.body)].map((clause) => [clause.id, clause]));
-  const resolved = ({ id, text }: { id: string; text: string }) => resolvedClause(read.get(id)!, text);
+  const assigned = new Set(ir.locals.flatMap(({ kind, index }) => (kind === "copy" ? [index] : [])));
+  const resolved = ({ id, text }: { id: string; text: string }) => resolvedClause(read.get(id)!, text, assigned);
   return {
     schemaVersion: 1,
     target: { file, symbol },
@@ -891,6 +892,7 @@ async function proveTarget(
     // From the lowered body itself, before the temporaries and the program that makes the obligations.
     needed: neededOf(ir),
     ...(map && { added: addedOf(ir, program.members.length) }),
+    ...(options.receiptVersion && { receiptVersion: options.receiptVersion }),
     calls: calls.map(({ span }) => span),
     loops: check.loops,
     lowered: loweredLoops(ir.body),
@@ -928,7 +930,7 @@ async function proveTarget(
   }
 
   const main = await prove("program.vpr", "runner-result.json", "log.txt", { ...program, text: written.program });
-  const proof = readMainProof(main, obligations);
+  const proof = readMainProof(main, obligations, options.receiptVersion);
   let replay: Replay = { status: "not_needed" };
   let confinementFailure: string | undefined;
   if (proof.replayDue) {

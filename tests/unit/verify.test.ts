@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { ENGINE } from "./helpers/engine.ts";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -506,22 +507,6 @@ const refuseEnsures = (program: string): RunnerError[] => program.split("\n").fl
     }]
   : []));
 const refusing = standIn((program) => (program.includes("assert false") ? {} : { errors: refuseEnsures(program) }));
-
-// A container program that runs the module of the work folder with this process's Node.
-const ENGINE = `#!${process.execPath}
-const args = process.argv.slice(2);
-if (args[0] === "--version") console.log("podman version 5.0.0");
-if (args[0] === "run") {
-  const folder = args.find((one) => one.startsWith("--mount=")).match(/src=([^,]+)/)[1];
-  const request = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-  // The test run of replay: this stand-in runs on the host and answers it as a confined container would.
-  if (request.export === "id") return console.log(JSON.stringify({ index: 0, returned: request.inputs[0][0] }));
-  import(folder + "/module.mjs").then((module) => request.inputs.forEach((input, index) => {
-    const value = module[request.export](...input.map((one) => (one.type === "bigint" ? BigInt(one.value) : one.value)));
-    console.log(JSON.stringify({ index, returned: { type: typeof value, value: typeof value === "bigint" ? String(value) : value } }));
-  }));
-}
-`;
 
 function withEngine(t: TestContext, targets: Target[] = [{ ensures: ["result > 0n"] }]) {
   const s = setup(t, { targets });
@@ -1244,6 +1229,15 @@ test("a record target has its effects, objects and assumptions in the claim, and
     ["read_effect", null], ["read_effect", null], ["write_effect", null],
   ]);
   assert.match(stripNodes(bundle!.files.get("targets/0/program.vpr")!.toString()), /^field f0_value: Int$/m);
+  const resolved = JSON.parse(bundle!.files.get("targets/0/resolved-contract.json")!.toString());
+  const contracts = bundle!.files.get("contracts.json")!;
+  const at = ({ startByte, endByte }: { startByte: number; endByte: number }) => contracts.subarray(startByte, endByte).toString();
+  assert.deepEqual(resolved.effects.map(({ span, ...effect }: { span: never }) => effect), claim!.effects);
+  for (const { span, field } of resolved.effects) assert.ok(at(span).includes(field), at(span));
+  const [ensures] = resolved.clauses;
+  assert.ok(at(ensures.span).includes(ensures.text), at(ensures.span));
+  assert.equal(ensures.expression,
+    "(if (=== a:record b:record) (=== result:bigint (+ entry:b.value:bigint 1:bigint)) (=== result:bigint entry:b.value:bigint))");
 });
 
 // A copy of the program that loses an obligation of one access: its own emitter is not the only witness that
@@ -1735,6 +1729,8 @@ test("the bundle lists every compiler and prover that the run started, with no p
   const search = JSON.parse(second.files.get("invocations.json")!.toString()).runs
     .find((one: { tool: string }) => one.tool === "precondition");
   assert.equal(search.inputSha256, h(second.files.get("targets/0/precondition.vpr")!.toString()));
+  assert.match(second.files.get("targets/0/precondition.vpr")!.toString(), /\/\/@0$/m);
+  assert.ok(JSON.parse(second.files.get("targets/0/map.json")!.toString()).programs["precondition.vpr"].length > 0);
   // A run of version 2 has no manifest.
   const older = await run({ ...s.options, runner: standIn(), receiptVersion: 2, out: s.at("out/two") });
   assert.equal(older.bundle!.files.has("invocations.json"), false);
@@ -1819,8 +1815,8 @@ test("the resolved contract of a target with strings quotes each string by its u
   const s = setup(t, { files: TEXT, targets: [{ requires: ["x.length > 1"], ensures: ['result !== "a b"'] }] });
   const { bundle } = await run({ ...s.options, runner: standIn() });
   const resolved = JSON.parse(bundle!.files.get("targets/0/resolved-contract.json")!.toString());
-  assert.deepEqual([resolved.requires[0].expression, resolved.ensures[0].expression],
-    ["(> (length x:string) 1:number)", "(!== result:string 006100200062:string)"]);
+  assert.deepEqual(resolved.clauses.map((one: { expression: string }) => one.expression),
+    ["(> (length x:string) 3ff0000000000000:number)", "(!== result:string 006100200062:string)"]);
 });
 
 test("a target with a string has profile m5, and its receipt names the meaning of the strings", LIMIT, async (t) => {
@@ -2114,4 +2110,90 @@ export function abs(y: bigint | null, n: bigint): boolean { const z = g(null); l
   ] });
   const { output, receipt } = await run(s.options);
   assert.equal(receipt?.targets[0]!.reasonCode, "INVALID_CONTRACT", JSON.stringify(receipt?.targets[0] ?? output));
+});
+
+// What version 3 adds takes no room when verify makes a bundle smaller: a log is not cut for it.
+test("fitBundle counts no byte, value or key name of the new files", () => {
+  const result = Buffer.from(JSON.stringify({ schemaVersion: 1, outcome: "verification_failure", siliconVersion: "1", options: [],
+    checkedMembers: [], elapsedMs: 1, errors: [{ kind: "k", reason: null, member: null, start: null, end: null, message: "",
+      counterexample: Object.fromEntries(Array.from({ length: 10_000 }, (_, i) => [`k${i}`, ""])) }] }));
+  const log = Buffer.alloc(200_000, "x");
+  const map = Buffer.from(JSON.stringify(Object.fromEntries(Array.from({ length: 50_000 }, (_, i) => [`m${i}`, [1, 2]]))));
+  const program = Buffer.from("x//@0\n".repeat(30_000));
+  const files = new Map<string, Uint8Array>([["targets/0/log.txt", log], ["targets/0/runner-result.json", result],
+    ["targets/0/map.json", map], ["targets/0/program.vpr", program]]);
+  // Hashes: the difference of two large buffers takes minutes to print.
+  const hashes = () => Object.fromEntries([...files].map(([path, bytes]) => [path, h(Buffer.from(bytes).toString())]));
+  const unchanged = hashes();
+  // Each limit has a little room over what the two files of version 2 need.
+  assert.ok(result.length > 64 * 1024, "a result that could be made smaller");
+  fitBundle(files, [{ diagnostics: [] }] as never[], { bytes: log.length + result.length + 60_000, marks: 30_000, keys: 15_000 });
+  assert.deepEqual(hashes(), unchanged);
+});
+
+// Version 2 has a give-up as a rejected obligation: what version 3 says of it takes no room of version 2.
+test("fitBundle counts no byte of what version 3 says of a give-up", () => {
+  const found = "Silicon: postcondition.violated (assertion.false)";
+  const obligations = (gaveUp: boolean) => Array.from({ length: 1000 }, (_, i) => ({
+    id: `postcondition:${i}`, kind: "postcondition" as const, origin: "contract" as const,
+    ...(gaveUp ? { state: "UNKNOWN" as const, gaveUp: true as const, diagnostic: `${found}; Z3 gave up on it` }
+      : { state: "REJECTED" as const, diagnostic: found }),
+  })) as never[];
+  const log = Buffer.alloc(200_000, "x");
+  const files = new Map<string, Uint8Array>([["targets/0/log.txt", log], ["targets/0/obligations.json", obligationsFile(obligations(true))]]);
+  const older = log.length + obligationsFile(obligations(false)).length;
+  fitBundle(files, [{ diagnostics: [], obligations: obligations(true), backend: undefined }] as never[], { bytes: older, marks: 80_000_000 });
+  assert.equal(files.get("targets/0/log.txt")!.length, log.length);
+});
+
+// A target that is not PROVED needs no map for its receipt, so only the reader of the map refuses it.
+test("a bundle of a target that was not proved without its map or resolved contract, or with another form, is refused", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ ensures: ["result > 0n"] }] });
+  const { bundle } = await run({ ...s.options, runner: refusing });
+  assert.equal(bundle!.receipt.targets[0]!.status, "NOT_PROVED");
+  for (const name of ["map.json", "resolved-contract.json"]) {
+    for (const [why, text] of [["gone", null], ["another form", `{"extra":1,${bundle!.files.get(`targets/0/${name}`)!.toString().slice(1)}`]] as const) {
+      const out = s.at(`forged/${name} ${why}`);
+      cpSync(s.options.out, out, { recursive: true });
+      const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
+      const at = receipt.artifacts.findIndex((of: { relativePath: string }) => of.relativePath === `targets/0/${name}`);
+      if (text === null) {
+        rmSync(join(out, "targets/0", name));
+        receipt.artifacts.splice(at, 1);
+      } else {
+        writeFileSync(join(out, "targets/0", name), text);
+        Object.assign(receipt.artifacts[at], { sha256: h(text), sizeBytes: Buffer.byteLength(text) });
+      }
+      writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
+      await assert.rejects(readBundle(out), (error: { reasonCode?: string }) => error.reasonCode === "bundle", `${name} ${why}`);
+    }
+  }
+});
+
+test("the resolved contract says that ensures reads an assigned parameter at entry", LIMIT, async (t) => {
+  const source = "export function abs(x: bigint): bigint {\n  x = x + 1n;\n  return x;\n}\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["x >= old(x)", "result === x"] }] });
+  const { bundle } = await run({ ...s.options, runner: standIn() });
+  const { clauses } = JSON.parse(bundle!.files.get("targets/0/resolved-contract.json")!.toString());
+  assert.deepEqual(clauses.map((one: { expression: string }) => one.expression),
+    ["(>= entry:x:bigint entry:x:bigint)", "(=== result:bigint entry:x:bigint)"]);
+});
+
+// Evidence design "Limits": what version 3 adds takes no room of a limit that version 2 had, so nothing is cut
+// earlier. The smallest limit at which version 2 keeps the whole replay record keeps it in version 3 too.
+test("the new parts of the receipt cut no file that version 2 kept whole", LIMIT, async (t) => {
+  const s = setup(t);
+  let runs = 0;
+  const whole = async (maxBundleBytes: number, more: Partial<VerifyOptions> = {}) => {
+    const options = { ...s.options, out: s.at(`out/${runs++}`), runner: timingOut, replay: recorded(200, false), maxBundleBytes, ...more };
+    const { output } = await verify(options);
+    return output.receipt !== null && !replayFile(await readBundle(options.out)).includes('"cut":true');
+  };
+  let [low, high] = [0, 250_000];
+  while (high - low > 1) {
+    const middle = (low + high) >> 1;
+    if (await whole(middle, { receiptVersion: 2 })) high = middle;
+    else low = middle;
+  }
+  assert.ok(await whole(high), `version 3 cuts at ${high} bytes`);
 });
