@@ -155,6 +155,7 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   ]);
   // A target without a loop or a call keeps the profile of M3.
   assert.deepEqual([target!.claim!.profile, target!.claim!.effects], ["m3", []]);
+  assert.equal(target!.claim!.permissionPolicy!.id, "guarded-exclusive");
   assert.deepEqual(target!.claim!.postconditions, [{ id: "ensures[0]", text: "result >= 0n" }]);
   assert.deepEqual(target!.claim!.inputDomain, [{ name: "x", type: "bigint" }]);
   assert.deepEqual(target!.obligations.map((o) => [o.id, o.state]), [["postcondition:0", "PROVED"]]);

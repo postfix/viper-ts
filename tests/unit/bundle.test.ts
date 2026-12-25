@@ -1,4 +1,4 @@
-import { assumptionsOf, explainObligation, explained, obligationsFile } from "../../src/evidence/receipt.ts";
+import { assumptionsOf, PERMISSION_POLICY, explainObligation, explained, obligationsFile } from "../../src/evidence/receipt.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -662,7 +662,7 @@ function ofRecord(asked: unknown): BundleContents {
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: hash, utf16Span: { start: 0, end: 1 }, byteSpan: { start: 0, end: 1 } },
         ...outcome, diagnostics: [],
         claim: {
-          kind: "functional", profile: "m3", features: ["heap.record"], inputDomain: domain,
+          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m3", features: ["heap.record"], inputDomain: domain,
           assumptions: assumptionsOf("src/f.ts", domain, [], [EFFECT]), conditionalOn: "external-callers",
           preconditions: [], postconditions: [{ id: "ensures[0]", text: "true" }], effects: [EFFECT],
         },
@@ -799,7 +799,7 @@ function ofLoop(
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: sha256(bytes), utf16Span: end, byteSpan: end },
         ...outcome, diagnostics: [],
         claim: {
-          kind: "functional", profile: "m4", features: ["control.loop", "while"], inputDomain,
+          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m4", features: ["control.loop", "while"], inputDomain,
           assumptions: assumptionsOf("src/f.ts", inputDomain, [], [], { loops: [`src/f.ts:${loop.startLine} in f`], imports: false }),
           conditionalOn: "external-callers", preconditions: [], postconditions: [{ id: "ensures[0]", text: "true" }], effects: [],
           invariants: [{ id: "invariants[0]", loop, sourceSha256: sha256(bytes), clauses: [{ id: clauseId, text: "n >= 0n" }] }],

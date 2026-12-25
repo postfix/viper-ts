@@ -226,7 +226,19 @@
         "postconditions": { "$ref": "#/definitions/clauses" },
         "effects": { "type": "array", "maxItems": 4096, "items": { "$ref": "#/definitions/effect" } },
         "invariants": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/invariant" } },
-        "callees": { "type": "array", "minItems": 1, "maxItems": 99, "items": { "$ref": "#/definitions/callee" } }
+        "callees": { "type": "array", "minItems": 1, "maxItems": 99, "items": { "$ref": "#/definitions/callee" } },
+        "permissionPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "locations", "readEffects", "returned", "ownershipTransfer"],
+          "properties": {
+            "id": { "const": "guarded-exclusive" },
+            "locations": { "const": "one full permission for each actual location: the permission of each effect root of a field is assumed only when the root is none of the earlier roots of that field" },
+            "readEffects": { "const": "a read effect also takes a full permission; a frame keeps its field" },
+            "returned": { "const": "every permission is returned to the caller" },
+            "ownershipTransfer": { "const": "none" }
+          }
+        }
       },
       "allOf": [
         {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileListDigest, sha256 } from "../../src/hash.ts";
 import type { RunnerError, RunnerRun, Outcome } from "../../src/backend/runner.ts";
-import { assumptionsOf, explained, obligationsFile, validateReceipt, type NonVacuity, type ReasonCode, type Receipt, type Replay, type Status } from "../../src/evidence/receipt.ts";
+import { assumptionsOf, PERMISSION_POLICY, explained, obligationsFile, validateReceipt, type NonVacuity, type ReasonCode, type Receipt, type Replay, type Status } from "../../src/evidence/receipt.ts";
 import { decide, readMainProof, readPrecondition, runDecision, statusOf, type Facts, type UnjudgedObligation } from "../../src/decision.ts";
 import type { Input } from "../../src/evidence/input.ts";
 import type { ObligationKind } from "../../src/evidence/receipt.ts";
@@ -396,7 +396,7 @@ test("every decision can be written to a receipt", () => {
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: sha, utf16Span: { start: 0, end: 1 }, byteSpan: { start: 0, end: 1 } },
         status, reasonCode, diagnostics, obligations,
         claim: {
-          kind: "functional", profile: "m3", features: claimed.length > 0 ? ["read-field", "return", "write-field"] : given.rules, inputDomain,
+          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m3", features: claimed.length > 0 ? ["read-field", "return", "write-field"] : given.rules, inputDomain,
           assumptions: assumptionsOf("src/f.ts", inputDomain, [], claimed), conditionalOn: "external-callers",
           preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: claimed,
         },

@@ -10,7 +10,7 @@ import {
   calleeRow, type CallAt,
 } from "./decision.ts";
 import {
-  assumptionsOf, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
+  assumptionsOf, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
   type Claim, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
   type Status, type TargetResult,
 } from "./evidence/receipt.ts";
@@ -692,6 +692,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     postconditions: texts(contract.ensures),
     effects: claimEffects,
     ...linked,
+    ...(options.receiptVersion === undefined && { permissionPolicy: PERMISSION_POLICY }),
   };
   // Also when the target is over a limit below: its callers are judged by the input alone.
   Object.assign(judged[index]!, { ir, claim });
@@ -721,7 +722,9 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   const traced = check.loops.length > 0 || ir.callees.length > 0
     ? [...ir.parameters, ...ir.locals, ...ir.callees.flatMap(({ fn }) => fn.parameters)] : undefined;
   const results = resultBytes(claim.inputDomain, check.returnType!, program.members, traced);
-  const stated = receiptText({ target, claim, obligations: unjudged });
+  // Counted without what version 3 adds, so that no target is refused for it (evidence design "Limits").
+  const { permissionPolicy: _, ...counted } = claim;
+  const stated = receiptText({ target, claim: counted, obligations: unjudged });
   const size = Buffer.byteLength(stated) + results.short;
   // A proved obligation has one absent field more than the unproved one of the estimate.
   const marks = structureOf(Buffer.from(stated)).marks + 2 * obligations.length + results.marks;

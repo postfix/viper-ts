@@ -41,6 +41,16 @@ export type Absent = Record<string, string>;
 // R-CON-03: each assumption names where it is stated and who introduced it.
 export interface Assumption { id: string; text: string; source: string; origin: "verifier" | "type-annotation" | "contract" }
 
+// R-HEAP-01: the permission policy that every program uses (M3 design "Permissions and checks"). Version 2
+// claims have none.
+export const PERMISSION_POLICY = {
+  id: "guarded-exclusive",
+  locations: "one full permission for each actual location: the permission of each effect root of a field is assumed only when the root is none of the earlier roots of that field",
+  readEffects: "a read effect also takes a full permission; a frame keeps its field",
+  returned: "every permission is returned to the caller",
+  ownershipTransfer: "none",
+} as const;
+
 export interface Claim {
   kind: "functional" | "safety-only";
   profile: "m1" | "m2" | "m3" | "m4";
@@ -57,6 +67,8 @@ export interface Claim {
   invariants?: ClaimInvariant[];
   // Only for a target with a call, in the order of the first call.
   callees?: ClaimCallee[];
+  // In every claim of version 3.
+  permissionPolicy?: typeof PERMISSION_POLICY;
 }
 
 export interface ClaimInvariant {
@@ -468,7 +480,7 @@ export function validateReceipt(value: unknown): string | null {
     return digest;
   };
   return checkRun(receipt) ?? checkSpans(receipt.diagnostics) ?? checkArtifacts(receipt, hashes) ?? first(receipt.targets, (target, i) => {
-    const found = checkTarget(target, i, receipt, digestOf) ?? checkEvidence(target, i, receipt, hashes);
+    const found = checkPolicy(target, receipt) ?? checkTarget(target, i, receipt, digestOf) ?? checkEvidence(target, i, receipt, hashes);
     return found === null ? null : `targets/${i}: ${found}`;
   }) ?? checkCycles(receipt.targets) ?? (isDeepStrictEqual(explained(receipt), receipt) ? null : "absent or a witnessDigest does not fit the fields that are there");
 }
@@ -479,6 +491,11 @@ function first<T>(items: T[], check: (item: T, index: number) => string | null):
     if (found !== null) return found;
   }
   return null;
+}
+
+function checkPolicy({ claim }: TargetResult, { schemaVersion }: Receipt): string | null {
+  return claim === undefined || (claim.permissionPolicy !== undefined) === (schemaVersion !== 2) ? null
+    : "claim.permissionPolicy is there exactly in version 3";
 }
 
 // Design "Exit codes": the run's status comes from the first target with the highest exit code,

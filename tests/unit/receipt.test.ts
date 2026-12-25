@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { assumptionsOf, exitCode, explained, obligationsFile, validateReceipt, type Obligation, type ObligationKind, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
+import { assumptionsOf, PERMISSION_POLICY, exitCode, explained, obligationsFile, validateReceipt, type Obligation, type ObligationKind, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
 import { fileListDigest } from "../../src/hash.ts";
 import { stableStringify } from "../../src/json.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -33,7 +33,7 @@ function abs(): TargetResult {
     target: { relativePath: "src/abs.ts", symbol: "abs", sourceSha256: hash, utf16Span: { start: 0, end: 68 }, byteSpan: { start: 0, end: 68 } },
     status: "PROVED", reasonCode: null, diagnostics: [],
     claim: {
-      kind: "functional", profile: "m2", features: ["negate", "return"], inputDomain: [{ name: "x", type: "bigint" }],
+      kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m2", features: ["negate", "return"], inputDomain: [{ name: "x", type: "bigint" }],
       assumptions: [...ASSUMPTIONS], conditionalOn: "external-callers",
       preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: [],
     },
@@ -1115,11 +1115,19 @@ test("a receipt of version 2 or 3 is accepted, and of no other version", () => {
   for (const version of [2, 3] as const) {
     const receipt: any = proved();
     receipt.schemaVersion = version;
+    if (version === 2) delete receipt.targets[0].claim.permissionPolicy;
     const listed = receipt.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json");
     listed.sha256 = sha(obligationsFile(receipt.targets[0].obligations, version));
     accepted(receipt);
   }
   for (const version of [1, 4]) refused(change(proved, (r) => (r.schemaVersion = version)), `version ${version}`);
+});
+
+// R-HEAP-01: the chosen permission policy is recorded, in every claim of a version 3 receipt.
+test("a claim of version 3 states the permission policy, and only that one", () => {
+  refused(change(proved, (r) => delete r.targets[0].claim.permissionPolicy), "no policy", /permissionPolicy/);
+  refused(change(proved, (r) => (r.targets[0].claim.permissionPolicy.returned = "none")), "another policy");
+  refused(change(proved, (r) => (r.schemaVersion = 2)), "a policy in version 2", /permissionPolicy/);
 });
 
 // Written by verify before the records work, without a change by hand.
