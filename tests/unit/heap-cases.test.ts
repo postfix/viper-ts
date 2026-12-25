@@ -8,6 +8,7 @@ import { checkClauses, parseClauses, readContracts } from '../../src/frontend/co
 import { checkEffects } from '../../src/frontend/effects.ts';
 import { openProject } from '../../src/frontend/project.ts';
 import { checkFunction } from '../../src/frontend/subset.ts';
+import { DIRECT } from '../../src/confine.ts';
 
 interface Case {
   id: string;
@@ -32,13 +33,13 @@ test('19 refused heap cases end in these checks', () => {
 async function checks(id: string): Promise<{ reasonCode: string | null; rules: string[] }> {
   const folder = new URL(`cases/${id}/`, corpus);
   const [contract] = await readContracts(readFileSync(new URL('contracts.json', folder)));
-  const project = await openProject({ projectFile: fileURLToPath(new URL('tsconfig.json', folder)), projectCompiler: 'skip' });
+  const project = await openProject({ projectFile: fileURLToPath(new URL('tsconfig.json', folder)), projectCompiler: 'skip', start: DIRECT });
   try {
     const found = await project.target(contract!.file, contract!.symbol);
     const check = await project.analyze(() => checkFunction(found.node.getSourceFile(), found.node, found.checker, contract!, found));
     if (check.reasonCode !== null) return { reasonCode: check.reasonCode, rules: check.rules };
     if (checkEffects(contract!, check.parameters, check.records).length > 0) return { reasonCode: 'INVALID_CONTRACT', rules: [] };
-    const parsed = await parseClauses([...contract!.requires, ...contract!.ensures]);
+    const parsed = await parseClauses([...contract!.requires, ...contract!.ensures], DIRECT);
     const clauses = checkClauses(contract!, { parameters: check.parameters, returnType: check.returnType! }, parsed);
     return {
       reasonCode: clauses.rejections.length > 0 ? 'INVALID_CONTRACT' : null,

@@ -18,6 +18,7 @@ import { replayTarget } from "../../src/evidence/replay.ts";
 import type { Value } from "../../src/values.ts";
 import { differences, reproduce, resultOf, type Difference, type ReproduceOptions } from "../../src/reproduce.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
+import { DIRECT } from "../../src/confine.ts";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -647,7 +648,7 @@ test("a target whose bytes under the contract's name and under the compiler's na
   const missed: string[] = [];
   const project = await openProject({
     projectFile: join(dir, "tsconfig.json"),
-    projectCompiler: "skip",
+    projectCompiler: "skip", start: DIRECT,
     source: {
       projectPath: ".",
       files: [

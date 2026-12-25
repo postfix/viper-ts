@@ -584,10 +584,10 @@ test("the clauses are read within the analysis time that the run has left", LIMI
   const compilers: (string | undefined)[] = [];
   await run({
     ...s.options,
-    parse: async (clauses, compiler, limitMs) => {
+    parse: async (clauses, start, compiler, limitMs) => {
       given.push(limitMs);
       compilers.push(compiler);
-      return parseClauses(clauses, compiler, limitMs);
+      return parseClauses(clauses, start, compiler, limitMs);
     },
   });
   const [left] = given;
@@ -1331,7 +1331,7 @@ test("a target with more than 1,000 clauses ends before they are parsed, and the
   ];
   const s = setup(t, { files: { "src/abs.ts": source }, targets });
   let parsed = 0;
-  const { receipt } = await run({ ...s.options, parse: (clauses, compiler, limit) => (parsed += clauses.length, parseClauses(clauses, compiler, limit)) });
+  const { receipt } = await run({ ...s.options, parse: (clauses, start, compiler, limit) => (parsed += clauses.length, parseClauses(clauses, start, compiler, limit)) });
   assert.deepEqual(receipt!.targets.map((one) => one.reasonCode), ["UNSUPPORTED_SYNTAX", null]);
   assert.match(receipt!.targets[0]!.diagnostics[0]!.message, /more than 1000 clauses/);
   assert.equal(parsed, 1);
@@ -1343,7 +1343,7 @@ test("the targets of one run have at most 10,000 clauses parsed, and those with 
   const targets = [...names, "honest"].map((symbol) => ({ symbol, requires: Array<string>(symbol === "honest" ? 1 : 1000).fill("p"), ensures: [] }));
   const s = setup(t, { files: { "src/abs.ts": source }, targets });
   let parsed = 0;
-  const { receipt } = await run({ ...s.options, parse: (clauses, compiler, limit) => (parsed += clauses.length, parseClauses(clauses, compiler, limit)) });
+  const { receipt } = await run({ ...s.options, parse: (clauses, start, compiler, limit) => (parsed += clauses.length, parseClauses(clauses, start, compiler, limit)) });
   assert.deepEqual(receipt!.targets.map((one) => one.reasonCode),
     [...names.map((_, i) => (i < 9 ? null : "UNSUPPORTED_SYNTAX")), null]);
   assert.match(receipt!.targets[9]!.diagnostics[0]!.message, /more than 10000 clauses/);

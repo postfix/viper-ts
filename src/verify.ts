@@ -11,6 +11,7 @@ import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { runDecision, statusOf } from "./decision.ts";
 import { BundleError, MAX_BUNDLE_MARKS, MAX_FILE_MARKS, MAX_KEY_NAMES, MAX_RECEIPT_MARKS, MAX_TOTAL_BYTES, writeBundle } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
+import { DIRECT } from "./confine.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import type { Input } from "./evidence/input.ts";
 import { explained, explainTarget, exitCode, RECEIPT_VERSION, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
@@ -268,7 +269,7 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
   if ("engine" in answer) gathered.toolchain = toolchainUsed({ lock, tools: found, engine: answer.engine, semanticsDigest });
   const path = (name: string) => found.find((tool) => tool.name === name)!.path!;
   const tools: Tools = { javaPath: path("java"), runnerJarPath: path("runner"), z3Path: path("z3") };
-  return { lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [] };
+  return { lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [], start: DIRECT };
 }
 
 export type Container = () => Promise<

@@ -10,6 +10,7 @@ import { openProject } from '../../../src/frontend/project.ts';
 import { checkFunction } from '../../../src/frontend/subset.ts';
 import type { FunctionIr } from '../../../src/lower/ir.ts';
 import { lowerFunction } from '../../../src/lower/lower.ts';
+import { DIRECT } from '../../../src/confine.ts';
 
 /** An effect is written as `w a.value` or `r b.value`. */
 export interface Example { symbol: string; requires?: string[]; ensures?: string[]; effects?: string[] }
@@ -50,13 +51,13 @@ async function run(
         ({ root: clauseSpan(symbol, `effects[${n}].root`), field: clauseSpan(symbol, `effects[${n}].field`) })),
       invariants: [] };
   });
-  const parsed = await parseClauses(contracts.flatMap((c) => [...c.requires, ...c.ensures]));
+  const parsed = await parseClauses(contracts.flatMap((c) => [...c.requires, ...c.ensures]), DIRECT);
   const dir = mkdtempSync(join(tmpdir(), 'viper-ts-lower-'));
   try {
     writeFileSync(join(dir, 'tsconfig.json'),
       '{"compilerOptions":{"strict":true,"target":"es2022","module":"es2022","allowUnreachableCode":true},"files":["a.ts"]}');
     writeFileSync(join(dir, 'a.ts'), source);
-    const project = await openProject({ projectFile: join(dir, 'tsconfig.json'), projectCompiler: 'skip' });
+    const project = await openProject({ projectFile: join(dir, 'tsconfig.json'), projectCompiler: 'skip', start: DIRECT });
     try {
       const out: (FunctionIr | string)[] = [];
       for (const contract of contracts) {

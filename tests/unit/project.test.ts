@@ -10,6 +10,7 @@ import { API, DiagnosticCategory, Program } from "typescript/async";
 import { openProject, ProjectError, watched, type OpenOptions, type OpenProject, type ProjectTarget } from "../../src/frontend/project.ts";
 import { sha256 } from "../../src/hash.ts";
 import { SnapshotError } from "../../src/frontend/snapshot.ts";
+import { DIRECT } from "../../src/confine.ts";
 
 // Each test starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: 300_000 };
@@ -43,7 +44,7 @@ function folder(t: TestContext, files: Record<string, string>) {
 }
 
 async function open(t: TestContext, projectFile: string, options: Partial<OpenOptions> = {}) {
-  const project = await openProject({ projectFile, projectCompiler: "skip", ...options });
+  const project = await openProject({ projectFile, projectCompiler: "skip", start: DIRECT, ...options });
   t.after(() => project.close());
   return project;
 }

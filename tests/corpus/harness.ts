@@ -26,6 +26,7 @@ import { hostConfigPath, installedPrograms, loadLockFile } from "../../src/toolc
 import { numberOf, numberText } from "../../src/values.ts";
 import { reviewHash, treeHashes } from "../unit/helpers/content.ts";
 import { openGatesOfCopy } from "../unit/helpers/gates.ts";
+import { DIRECT } from "../../src/confine.ts";
 
 interface Result {
   status: string;
@@ -356,13 +357,13 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
   writeFileSync(join(folder, "package.json"), '{"type":"module"}');
   const contracts = await readContracts(readFileSync(join(folder, "contracts.json")));
   const compiler = join(installedPrograms().typescriptPlatform, "lib", "tsc");
-  const project = await openProject({ projectFile: join(folder, "tsconfig.json"), projectCompiler: "skip", externalRoots: [] });
+  const project = await openProject({ projectFile: join(folder, "tsconfig.json"), projectCompiler: "skip", start: DIRECT, externalRoots: [] });
   const problems: string[] = [];
   try {
     const clauses = contracts.flatMap(({ requires, ensures, invariants }) =>
       [...requires, ...ensures, ...invariants.flatMap((entry) => entry.clauses)]);
     const left = project.analysisLeftMs();
-    const parsed = await project.analyze(() => parseClauses(clauses, compiler, left));
+    const parsed = await project.analyze(() => parseClauses(clauses, DIRECT, compiler, left));
     // As in analysis.ts: the calls of every target give the order, so that a callee is lowered before its callers.
     const targets = [];
     for (const contract of contracts) {

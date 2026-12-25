@@ -9,8 +9,12 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { DIRECT, type CompilerStart } from "../../src/confine.ts";
+import { eligibility } from "../../src/evidence/replay.ts";
+import { parseClauses } from "../../src/frontend/contracts.ts";
+import { openProject } from "../../src/frontend/project.ts";
 import { sha256 } from "../../src/hash.ts";
-import { loadLockFile, LOCK_PATH } from "../../src/toolchain.ts";
+import { installedPrograms, loadLockFile, LOCK_PATH } from "../../src/toolchain.ts";
 import { build, launcher } from "./launcher.ts";
 
 const LIMIT = { timeout: 120_000 };
@@ -150,4 +154,62 @@ test("the pinned zig builds the launcher of the lock file, the same from two fol
   mkdirSync(join(dir, "a"));
   mkdirSync(join(dir, "b", "deeper"), { recursive: true });
   for (const to of ["a", "b/deeper"]) assert.equal(sha256(readFileSync(build(zig, join(dir, to)))), pin.sha256);
+});
+
+// ---- the three places that start the compiler ----
+
+// The program that the client starts: it notes the compiler that it was given, then becomes viper-confine.
+function noting(t: TestContext) {
+  const dir = folder(t);
+  const log = join(dir, "log");
+  const program = join(dir, "start");
+  writeFileSync(program, `#!/bin/sh\necho "$VIPER_TS_COMPILER" >> '${log}'\nexec '${launcher()}' "$@"\n`, { mode: 0o755 });
+  const starts = () => readFileSync(log, "utf8").trim().split("\n");
+  return { start: { program }, starts };
+}
+
+// Of each process that this one has started: 2 is a process under a seccomp filter.
+const seccompOfChildren = () => readdirSync("/proc/self/task")
+  .flatMap((task) => readFileSync(`/proc/self/task/${task}/children`, "utf8").split(" ").filter(Boolean))
+  .map((pid) => /^Seccomp:\s*(\d)$/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"))![1]);
+
+const SOURCE = "export function f(x: bigint): bigint {\n  return x < 0n ? -x : x;\n}\n";
+
+async function judged(t: TestContext, start: CompilerStart) {
+  const dir = folder(t);
+  writeFileSync(join(dir, "tsconfig.json"), "{}");
+  writeFileSync(join(dir, "f.ts"), SOURCE);
+  const project = await openProject({ projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip", start });
+  const target = await project.target("f.ts", "f");
+  const running = seccompOfChildren();
+  const [eligible, parsed] = [
+    await eligibility(target, { start }),
+    await parseClauses([{ id: "c", text: "result >= 0n", span: { file: "contracts.json", startByte: 0, endByte: 0, startUtf16: 0, endUtf16: 0 } }], start),
+  ];
+  // Before the next call counts the children of this process.
+  await project.close();
+  return { running, javascript: target.javascript, span: target.span, eligible, // The nodes hold their client: what was read of each clause is compared.
+    parsed: [...parsed.values()].map((clause) => ("problem" in clause ? clause.problem : clause.expression.kind)) };
+}
+
+test("the project, the clauses and the replay check each start the compiler confined, with the same answers", LIMIT, async (t) => {
+  const direct = await judged(t, DIRECT);
+  assert.deepEqual(direct.running, ["0"]);
+  const { start, starts } = noting(t);
+  const confined = await judged(t, start);
+  assert.deepEqual(confined.running, ["2"]);
+  const tsc = join(installedPrograms().typescriptPlatform, "lib", "tsc");
+  assert.deepEqual(starts(), [tsc, tsc, tsc]);
+  for (const key of ["javascript", "span", "eligible", "parsed"] as const) assert.deepEqual(confined[key], direct[key], key);
+  assert.ok(confined.javascript);
+});
+
+test("a compiler that writes more than the output limit is ended", LIMIT, async (t) => {
+  const dir = folder(t);
+  writeFileSync(join(dir, "tsconfig.json"), "{}");
+  const compiler = join(dir, "compiler");
+  writeFileSync(compiler, "#!/bin/sh\nhead -c 3000000 /dev/zero\nexec sleep 60\n", { mode: 0o755 });
+  const options = { projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip" as const, start: DIRECT, compiler };
+  await assert.rejects(openProject({ ...options, outputLimitBytes: 1_000_000, analysisLimitMs: 50_000 }),
+    { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler wrote more than 1000000 bytes" });
 });
