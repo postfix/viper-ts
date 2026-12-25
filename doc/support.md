@@ -438,8 +438,8 @@ Only the proof time is a setting.
 | `if` statements in a row that are proved in the default time | about 300 on `bigint`, about 15 that each calculate with a `number`, depending on the contract and the computer | `INCONCLUSIVE` / `TIMEOUT` |
 | Memory for a proof | up to about 12 GiB: 4 GiB Java and 4 GiB for each of two Z3 processes | `INCONCLUSIVE` / `OUT_OF_MEMORY` |
 | TypeScript analysis of a run | 10 minutes | `TOOL_ERROR` / `COMPILER_FAILED` |
-| Memory for the TypeScript compiler | 4 GiB. In a cgroup of its own the kernel holds it, which needs a group that Viper-TS has to itself; elsewhere Viper-TS looks every 100 ms. `viper-confine` allows no more than 6 GiB of address space | `TOOL_ERROR` / `COMPILER_FAILED` |
-| Threads of the TypeScript compiler | 4096 | `TOOL_ERROR` / `COMPILER_FAILED` |
+| Memory for the TypeScript compiler | 4 GiB. In a cgroup of its own the kernel holds it, which needs a group that Viper-TS has to itself; elsewhere Viper-TS looks every 100 ms. There the bound rests on `/proc`, also for root, and the compiler does not start, or is ended, where `/proc` does not show its memory (such as under gVisor). `viper-confine` allows no more than 6 GiB of address space | `TOOL_ERROR` / `COMPILER_FAILED` |
+| Threads of the TypeScript compiler | 4096. For root, only Viper-TS keeps this limit, by `/proc` | `TOOL_ERROR` / `COMPILER_FAILED` |
 | Output of the TypeScript compiler | 1 GiB | `TOOL_ERROR` / `COMPILER_FAILED` |
 | TypeScript packages of the project | 512 MiB and 20,000 entries | `UNSUPPORTED` / `UNSUPPORTED_COMPILER_VERSION` |
 | A `package.json` read in the search for the compiler | 1 MiB | `UNSUPPORTED` / `UNSUPPORTED_COMPILER_VERSION` |

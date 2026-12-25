@@ -243,7 +243,8 @@ static int confine(const char *allowed, int *landlock) {
   if (!failed) failed = limit(RLIMIT_AS, SPACE_LIMIT);
   if (!failed) failed = limit(RLIMIT_STACK, STACK_LIMIT);
   if (!failed) failed = limit(RLIMIT_NOFILE, FILES_LIMIT);
-  if (!failed) failed = tasks() ? limit(RLIMIT_NPROC, tasks() + MORE_TASKS) : LIMITS;
+  unsigned long running = tasks();
+  if (!failed) failed = running ? limit(RLIMIT_NPROC, running + MORE_TASKS) : LIMITS;
   /* A core dump would be a file that the compiler chooses the contents of. */
   if (!failed) failed = limit(RLIMIT_CORE, 0);
   if (!failed) failed = only_execute(allowed, landlock);

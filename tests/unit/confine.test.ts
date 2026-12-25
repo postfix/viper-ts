@@ -2,9 +2,10 @@
 // as the compiler, so the launcher confines it and starts it as it starts the compiler, and the copy, which has an
 // empty environment, tries what must be refused. A control runs the same attempts unconfined: they succeed there.
 import assert from "node:assert/strict";
+import fs, { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ import { test, type TestContext } from "node:test";
 import { decideConfinement, DIRECT, type CompilerStart } from "../../src/confine.ts";
 import { eligibility } from "../../src/evidence/replay.ts";
 import { parseClauses } from "../../src/frontend/contracts.ts";
-import { openProject } from "../../src/frontend/project.ts";
+import { compilerView, openProject } from "../../src/frontend/project.ts";
 import { sha256 } from "../../src/hash.ts";
 import { installedPrograms, loadLockFile, LOCK_PATH, type ToolState } from "../../src/toolchain.ts";
 import { build, launcher } from "./launcher.ts";
@@ -289,4 +290,67 @@ test("a compiler that holds more memory or makes more threads than it may is end
     { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process reached its memory limit" });
   await assert.rejects(opened("setInterval(() => 0, 1000)", { threadLimit: 3 }),
     { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process made more than 3 threads" });
+});
+
+// A main thread that ends while others run leaves a zombie whose status shows no memory.
+test("a compiler that has ended is not taken for one whose memory /proc does not show", LIMIT, async (t) => {
+  // Each look at a real child that ends by itself, until it has: before it is reaped and after.
+  for (let run = 0; run < 300; run++) {
+    const child = spawn("/bin/true", { stdio: "ignore" });
+    const exited = once(child, "exit");
+    const view = compilerView(child.pid!);
+    // Nothing reaps the child while this loop runs, so it stays a zombie with one thread.
+    for (let seen = view(); Object.keys(seen).length > 0; seen = view()) assert.equal(seen.unseen, undefined);
+    assert.match(readFileSync(`/proc/${child.pid}/status`, "utf8"), /^State:\s*Z/m);
+    await exited;
+    assert.deepEqual(view(), {});
+  }
+});
+
+test("a compiler that runs while /proc does not show its memory is ended", LIMIT, async (t) => {
+  const dir = folder(t);
+  writeFileSync(join(dir, "tsconfig.json"), "{}");
+  const compiler = join(dir, "compiler");
+  writeFileSync(compiler, `#!/bin/sh\nexec '${process.execPath}' -e 'setInterval(() => 0, 1000)'\n`, { mode: 0o755 });
+  const read = fs.readFileSync;
+  t.after(() => shows(undefined));
+  // What /proc shows of every process but this one.
+  function shows(status: (() => string) | undefined) {
+    fs.readFileSync = status === undefined ? read : ((path: string, encoding: "utf8") =>
+      /^\/proc\/\d+\/status$/.test(path) ? status() : read(path, encoding)) as typeof fs.readFileSync;
+    syncBuiltinESMExports();
+  }
+  const opened = () => openProject({
+    projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip", start: DIRECT, compiler, analysisLimitMs: 30_000,
+  });
+  const failed = (why: string) => ({ reasonCode: "COMPILER_FAILED", message: `TypeScript failed: the memory limit of the compiler process cannot be kept: ${why}` });
+  shows(() => "State:\tZ (zombie)\nThreads:\t2\n");
+  await assert.rejects(opened(), failed("its main thread has ended and others run"));
+  shows(() => "State:\tS (sleeping)\nThreads:\t2\n");
+  await assert.rejects(opened(), failed("the proc file system does not show its memory"));
+  shows(() => { throw Object.assign(new Error(), { code: "EACCES" }); });
+  await assert.rejects(opened(), failed("its status in the proc file system cannot be read (EACCES)"));
+});
+
+// Without a cgroup the watch is all that bounds the memory, so no compiler starts where it cannot work.
+test("without a cgroup and a /proc that shows memory, no compiler is started", LIMIT, async (t) => {
+  const dir = folder(t);
+  writeFileSync(join(dir, "tsconfig.json"), "{}");
+  const compiler = join(dir, "compiler");
+  writeFileSync(compiler, `#!/bin/sh\n: > '${join(dir, "started")}'\n`, { mode: 0o755 });
+  const read = fs.readFileSync;
+  const refused = () => { throw Object.assign(new Error(), { code: "EACCES" }); };
+  let status: () => string = refused;
+  fs.readFileSync = ((path: string, encoding: "utf8") =>
+    path === "/proc/self/cgroup" ? refused() : path === "/proc/self/status" ? status() : read(path, encoding)) as typeof fs.readFileSync;
+  syncBuiltinESMExports();
+  t.after(() => { fs.readFileSync = read; syncBuiltinESMExports(); });
+  const opened = () => openProject({ projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip", start: DIRECT, compiler });
+  const failed = (message: RegExp) => ({ reasonCode: "COMPILER_FAILED", message });
+  // Such as a proc file system that this user may not read, and one of another PID namespace.
+  await assert.rejects(opened(), failed(/^TypeScript failed: the compiler process was not started: .*proc file system.*/));
+  // Such as gVisor, which shows no swap.
+  status = () => `NSpid:\t${process.pid}\nThreads:\t1\nVmRSS:\t1 kB\n`;
+  await assert.rejects(opened(), failed(/^TypeScript failed: the compiler process was not started: the proc file system does not show the memory of a process/));
+  assert.equal(fs.existsSync(join(dir, "started")), false);
 });

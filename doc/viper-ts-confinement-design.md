@@ -95,6 +95,7 @@ Under the probe filter, all 358 folders of `corpus/cases` gave the same targets,
 * **File metadata.** A hostile compiler can learn whether a path exists and report it in a diagnostic, which ends up in the receipt.
 * **`execve`.** Without Landlock, as described above.
 * **Memory between two looks.** Without a cgroup, a hostile compiler can hold more than 4 GiB until Viper-TS looks at it, 100 ms later at most while Viper-TS is not busy, and never more than the address space of 6 GiB.
+* **No kernel limit without a cgroup.** There the bound of 4 GiB rests on Viper-TS reading the `proc` file system, for root as for any user, and the bound of the kernel is the address space of 6 GiB.
 * **Threads as root.** The kernel does not apply the limit of tasks to root. Viper-TS still ends a compiler with more than 4096 threads.
 * **Crash text.** With standard error dropped, a compiler that crashes says only that its process ended.
 
@@ -111,6 +112,8 @@ Under the probe filter, all 358 folders of `corpus/cases` gave the same targets,
 | Threads | `RLIMIT_NPROC`: the tasks of the computer at the start and 4096 more, because the kernel counts all tasks of the user. `watch()` ends a compiler with more than 4096 threads. |
 | Time | The analysis limit of the run, as today. `PR_SET_PDEATHSIG` ends the compiler when Viper-TS is killed. |
 | Output | New: `watch()` counts the bytes on the client's `process.stdout` and ends the compiler above 1 GiB with `COMPILER_FAILED`. The client library sets no bound. |
+
+**Where the watch cannot see.** Without a cgroup with a memory limit, no compiler starts where the `proc` file system cannot be read, shows another PID namespace, or lacks `VmRSS`, `VmSwap` or `Threads`: `TOOL_ERROR` / `COMPILER_FAILED` names the cause. While a compiler runs, a status that cannot be read, that lacks these fields, or that is a zombie with other threads (only the main thread has ended, and the others hold the memory) ends it, once it has stayed so for 50 ms. A compiler that has ended is a zombie with one thread, or gone. The kernel does not apply `RLIMIT_NPROC` to root, so for root without a cgroup the watch is also all that bounds the threads.
 
 **Why `RLIMIT_DATA` is not enough.** It counts private writable mappings, not shared ones and not stacks. A `MAP_FIXED` mapping over a reservation also passes it (measured on kernel 7.1.13: 1 GiB mapped under a limit of 256 MiB), which is how the Go runtime takes its heap. The kernel counts only the growth of the address space there, and lets `mprotect` pass where the address space limit is reached too. So the bound that the kernel holds is `RLIMIT_AS`, and the bound of 4 GiB without a cgroup is that of `watch()`. A limit of 4 GiB on the address space would hold 4 GiB without it, and would refuse projects whose compiler now needs between 2.8 GiB and 4 GiB of heap.
 
