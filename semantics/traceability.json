@@ -1791,6 +1791,18 @@
         },
         {
           "file": "tests/unit/confine.test.ts",
+          "test": "a compiler that has ended is not taken for one whose memory /proc does not show"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "a compiler that runs while /proc does not show its memory is ended"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "without a cgroup and a /proc that shows memory, no compiler is started"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
           "test": "the decision is confined only when the probe shows every attempt refused"
         },
         {
