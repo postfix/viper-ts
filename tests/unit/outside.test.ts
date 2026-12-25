@@ -34,6 +34,7 @@ const runner = async (input: RunnerInput): Promise<RunnerRun> => {
   const result = { schemaVersion: 1 as const, outcome, siliconVersion: "1", options, checkedMembers: [member], errors, elapsedMs: 1 };
   return {
     outcome, result, resultBytes: Buffer.from(JSON.stringify(result)), failure: null,
+    start: { program: "<javaPath>", arguments: ["-jar", "<runnerJar>"], environment: {} },
     exitCode: 0, elapsedMs: 5, budget: Math.ceil(input.timeoutMs / 1000), options, log: Buffer.from("log"),
   };
 };
