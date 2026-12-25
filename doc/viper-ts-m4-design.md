@@ -1194,7 +1194,7 @@ All units go to one branch, which goes to `main` only after unit 7. Unit 1 comes
 *   The four rules are qualified, and the gates `control.loop` and `call.closed` are open.
 *   Each `INVARIANT_FALSE` of the corpus comes from the trace, and the independent reviewer has confirmed it by hand.
 *   The corpus has at least 5 functions of other projects with their licence, and the record of the search. The counts of all floors of the spec are printed by the manifest check.
-*   **The corpus is frozen:** `corpus/frozen.json` has the hash of the manifest and of each case, and a test compares them. A later change of a case needs a new entry with a reason.
+*   **The corpus is frozen:** `corpus/frozen.json` has the hash of the manifest and of each case, and a test compares them. A later change of a case needs a new entry with a reason, which `node tests/unit/helpers/frozen.ts "<reason>"` adds; no entry is written over.
 *   **The command line stands alone:** the package from `npm pack`, installed in an empty folder outside the repository, runs `check-env`, `verify` and `reproduce` on the example. Nothing is published.
 *   **Soundness review:** a reviewer who wrote none of the code tries to get a false `PROVED`, and checks the lowering of loops and calls and the header of a callee against the ECMAScript text. The findings are in `doc/m4-review.md`.
 *   **Traceability:** `traceability.test.ts` passes, and `node tests/report.ts --check` finds the report complete.
