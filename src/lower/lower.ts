@@ -5,10 +5,10 @@
 import { readFileSync } from 'node:fs';
 import {
   NodeFlags, SyntaxKind, tokenToString, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
-  type ConditionalExpression, type ExpressionStatement, type Identifier, type IfStatement, type Node, type NumericLiteral,
-  type ObjectLiteralExpression, type ParenthesizedExpression, type PrefixUnaryExpression, type PropertyAccessExpression,
+  type ConditionalExpression, type ExpressionStatement, type ForStatement, type Identifier, type IfStatement, type Node,
+  type NumericLiteral, type ObjectLiteralExpression, type ParenthesizedExpression, type PrefixUnaryExpression, type PropertyAccessExpression,
   type PropertyAssignment, type ReturnStatement, type ShorthandPropertyAssignment, type Statement as SyntaxStatement,
-  type VariableStatement,
+  type VariableDeclarationList, type VariableStatement, type WhileStatement,
 } from 'typescript/ast';
 import type { SourcePosition } from '../evidence/receipt.ts';
 import type { CapabilityId } from '../frontend/capabilities.ts';
@@ -78,6 +78,8 @@ interface Names {
   fields: readonly Field[];
   /** Only in a clause: the names inside `old`. */
   old?: Names;
+  /** Only in the body: what a call becomes. */
+  call?(node: CallExpression): Expression;
 }
 
 // A name as the only thing that stands there. Symbols are looked up by position, so `x.b` would pass for `x`.
@@ -155,7 +157,12 @@ function expression(node: Node, names: Names): Expression {
     }
     case SyntaxKind.CallExpression: {
       const { expression: callee, questionDotToken, arguments: args } = node as CallExpression;
-      if (!names.old || questionDotToken || identifier(callee).text !== 'old' || args.length !== 1) break;
+      // In the body `old` is a name like any other.
+      if (!names.old) {
+        if (!names.call) break;
+        return names.call(node as CallExpression);
+      }
+      if (questionDotToken || identifier(callee).text !== 'old' || args.length !== 1) break;
       // Every field in it is read at entry. A variable means the same in both states.
       return expression(args[0]!, names.old);
     }
@@ -186,13 +193,13 @@ function scan(body: Node): { identifiers: Identifier[]; assigned: Identifier[]; 
  */
 export async function lowerFunction(
   target: Pick<ProjectTarget, 'node' | 'checker' | 'position' | 'span' | 'symbol'>,
-  contract: Pick<TargetContract, 'requires' | 'ensures'> & Partial<Pick<TargetContract, 'effects' | 'effectSpans'>>,
+  contract: Pick<TargetContract, 'requires' | 'ensures'> &
+    Partial<Pick<TargetContract, 'effects' | 'effectSpans' | 'invariants'>>,
   signature: { parameters: Parameter[]; returnType: ValueType; fields?: Field[] },
   parsed: Map<ContractClause, ParsedClause>,
   loops: readonly LoopCheck[] = [],
   callees: ReadonlyMap<CallExpression, Callee> = new Map(),
 ): Promise<FunctionIr> {
-  if (loops.length > 0 || callees.size > 0) throw new TypeError('loops and calls are not built yet');
   const { node: fn, checker, position } = target;
   const fields = signature.fields ?? [];
   const parameters: Variable[] = signature.parameters.map((parameter, index) => ({
@@ -257,7 +264,62 @@ export async function lowerFunction(
     state: 'current',
     fields,
     variable: (name) => meant(symbolOf(name), name.text),
+    call,
   };
+
+  // A node is known by its place: the caller of lowerFunction found it in another walk of the tree.
+  const place = (node: Node) => `${node.pos}:${node.end}`;
+
+  // The callees, numbered in the order of their first call in the source.
+  const called: Callee[] = [];
+  const calls = new Map<string, number>();
+  for (const [node, callee] of [...callees].sort(([a], [b]) => a.pos - b.pos)) {
+    let index = called.findIndex(({ file, symbol }) => file === callee.file && symbol === callee.symbol);
+    if (index < 0) index = called.push(callee) - 1;
+    calls.set(place(node), index);
+  }
+  const lowered = new Set<string>();
+
+  function call(node: CallExpression): Expression {
+    const index = calls.get(place(node));
+    if (index === undefined) throw new TypeError('cannot lower a call without its callee');
+    if (node.questionDotToken) throw new TypeError('cannot lower ?.');
+    lowered.add(place(node));
+    const { symbol, fn: callee } = called[index]!;
+    const args = [...node.arguments].map((argument) => expression(argument, inBody));
+    if (args.length !== callee.parameters.length) throw new TypeError(`cannot lower ${args.length} arguments for ${symbol}`);
+    for (const [i, argument] of args.entries()) {
+      const { name, type } = callee.parameters[i]!;
+      // A record is passed by its name: the effects of the callee are checked on a variable.
+      if (argument.type !== type || (type === 'record' && argument.kind !== 'variable')) {
+        throw new TypeError(`cannot lower the argument ${name} of ${symbol}`);
+      }
+    }
+    // The program of the caller has the fields that a callee may touch, with the same types.
+    for (const { field } of callee.effects) {
+      const type = callee.fields.find(({ name }) => name === field)?.type;
+      if (type === undefined || fields.find(({ name }) => name === field)?.type !== type) {
+        throw new TypeError(`cannot lower a call of ${symbol}, which has an effect on ${field}`);
+      }
+    }
+    return { kind: 'call', callee: index, arguments: args, type: callee.returnType, span: position(node) };
+  }
+
+  // The variables in scope, by name, for the clauses of the invariants.
+  interface Visible { parent?: Visible; names: Map<string, Variable> }
+  let visible: Visible = {
+    names: new Map(parameters.map((parameter, i) => [parameter.name, variables.get(symbolOf(declared[i]!))!])),
+  };
+  const named = (text: string, scope: Visible | undefined = visible): Variable | undefined =>
+    scope && (scope.names.get(text) ?? named(text, scope.parent));
+  function scoped<T>(run: () => T): T {
+    visible = { parent: visible, names: new Map() };
+    const result = run();
+    visible = visible.parent!;
+    return result;
+  }
+  const checks = new Map(loops.map((check) => [place(check.node), check]));
+  let loopCount = 0;
 
   // The whole value of a variable: only here an object literal stands for a new object.
   function assignedValue(node: Node): Expression {
@@ -294,29 +356,127 @@ export async function lowerFunction(
     for (const statement of statements) lowerStatement(statement, out);
     return out;
   }
-  // A branch of an `if`, with or without braces.
+  // A branch of an `if` or the body of a loop, with or without braces.
   const branch = (node: SyntaxStatement | undefined): Statement[] =>
-    !node ? [] : list(node.kind === SyntaxKind.Block ? (node as Block).statements : [node], []);
+    !node ? [] : scoped(() => list(node.kind === SyntaxKind.Block ? (node as Block).statements : [node], []));
+
+  function declare(declarationList: VariableDeclarationList, out: Statement[]): void {
+    const kind = declarationList.flags & (NodeFlags.Let | NodeFlags.Const | NodeFlags.Using);
+    if (kind !== NodeFlags.Let && kind !== NodeFlags.Const) throw new TypeError('cannot lower a declaration but let and const');
+    for (const declaration of declarationList.declarations) {
+      const name = identifier(declaration.name);
+      const value = assignedValue(declaration.initializer!);
+      const variable: Variable = { kind: 'local', index: next++, name: name.text, type: value.type };
+      variables.set(symbolOf(name), variable);
+      visible.names.set(name.text, variable);
+      locals.push(variable);
+      out.push({ kind: 'assign', variable, value, span: position(declaration) });
+    }
+  }
+
+  // `x = e` or `a.f = e`: a statement, the `init` of a `for` or its update.
+  function assign(node: Node, span: SourcePosition, out: Statement[]): void {
+    const assignment = node as BinaryExpression;
+    if (assignment.kind !== SyntaxKind.BinaryExpression || assignment.operatorToken.kind !== SyntaxKind.EqualsToken) {
+      throw new TypeError(`cannot lower ${SyntaxKind[node.kind]} as an assignment`);
+    }
+    if (assignment.left.kind === SyntaxKind.PropertyAccessExpression) {
+      const { object, field } = access(assignment.left as PropertyAccessExpression, inBody);
+      const value = expression(assignment.right, inBody);
+      if (value.type !== field.type) throw new TypeError(`cannot lower a ${value.type} in the field ${field.name}`);
+      out.push({ kind: 'write', object, field: field.name, value, span, targetSpan: position(assignment.left) });
+      return;
+    }
+    const variable = inBody.variable(identifier(assignment.left));
+    out.push({ kind: 'assign', variable, value: assignedValue(assignment.right), span });
+  }
+
+  // The record variables that the body can assign or has made, with the modeled fields that their types declare.
+  function recordScope(check: LoopCheck): Variable[] {
+    return check.scope.flatMap(({ name, type, parameter, assigned }) => {
+      if (typeof type === 'string' || (parameter && !assigned)) return [];
+      const variable = named(name);
+      if (variable?.type !== 'record') throw new TypeError(`${name} is not a record variable at the loop`);
+      variable.fields = fields.filter((field) => type.members.get(field.name)?.kind === 'value').map((field) => field.name);
+      return [variable];
+    }).sort((a, b) => a.index - b.index);
+  }
+
+  // A name in a clause means the present value, also of an assigned parameter; inside `old` it means the parameter.
+  function invariantsOf(check: LoopCheck): Clause[] {
+    const { startByte, endByte } = check.span;
+    const entry = contract.invariants?.find(({ loop }) => loop.startByte === startByte && loop.endByte === endByte);
+    if (!entry) throw new TypeError(`no invariant for the loop at byte ${startByte}`);
+    const inScope = new Set(check.scope.map(({ name }) => name));
+    return entry.clauses.map((clause) => {
+      const current: Names = {
+        span: () => clause.span,
+        state: 'current',
+        fields,
+        variable({ text }) {
+          const variable = inScope.has(text) ? named(text) : undefined;
+          if (!variable) throw new TypeError(`${text} is not allowed in ${clause.id}`);
+          return variable;
+        },
+      };
+      const old: Names = {
+        ...current,
+        state: 'entry',
+        variable(node) {
+          // A local has a higher index than every parameter.
+          const parameter = parameters[current.variable(node).index];
+          if (!parameter) throw new TypeError(`old(${node.text}) is not allowed in ${clause.id}`);
+          return parameter;
+        },
+      };
+      return clauseOf(clause, { ...current, old });
+    });
+  }
+
+  function loop(node: SyntaxStatement, out: Statement[]): void {
+    const check = checks.get(place(node));
+    if (!check) throw new TypeError('cannot lower a loop that was not checked');
+    checks.delete(place(node));
+    const form = node.kind === SyntaxKind.WhileStatement ? 'while' : 'for';
+    const index = loopCount++;
+    scoped(() => {
+      let test: Node;
+      let body: SyntaxStatement;
+      let incrementor: Node | undefined;
+      if (form === 'while') ({ expression: test, statement: body } = node as WhileStatement);
+      else {
+        const header = node as ForStatement;
+        if (!header.condition) throw new TypeError('cannot lower a for without a condition');
+        const { initializer } = header;
+        if (initializer?.kind === SyntaxKind.VariableDeclarationList) declare(initializer as VariableDeclarationList, out);
+        else if (initializer) assign(unwrapped(initializer), position(unwrapped(initializer)), out);
+        ({ condition: test, statement: body, incrementor } = header as ForStatement & { condition: Node });
+      }
+      const condition = expression(test, inBody);
+      if (condition.type !== 'boolean') throw new TypeError('the condition of a loop is not a boolean');
+      const invariants = invariantsOf(check);
+      const scope = recordScope(check);
+      const statements = branch(body);
+      const update: Statement[] = [];
+      if (incrementor) assign(unwrapped(incrementor), position(unwrapped(incrementor)), update);
+      out.push({
+        kind: 'loop', index, form, test: [], condition, body: statements, update, invariants, scope,
+        span: position(node),
+      });
+    });
+  }
 
   function lowerStatement(node: SyntaxStatement, out: Statement[]): void {
     const span = () => position(node);
     switch (node.kind) {
       case SyntaxKind.VariableStatement: {
         const { modifiers, declarationList } = node as VariableStatement;
-        const kind = declarationList.flags & (NodeFlags.Let | NodeFlags.Const | NodeFlags.Using);
-        if (modifiers || (kind !== NodeFlags.Let && kind !== NodeFlags.Const)) break;
-        for (const declaration of declarationList.declarations) {
-          const name = identifier(declaration.name);
-          const value = assignedValue(declaration.initializer!);
-          const variable: Variable = { kind: 'local', index: next++, name: name.text, type: value.type };
-          variables.set(symbolOf(name), variable);
-          locals.push(variable);
-          out.push({ kind: 'assign', variable, value, span: position(declaration) });
-        }
+        if (modifiers) break;
+        declare(declarationList, out);
         return;
       }
       case SyntaxKind.Block:
-        list((node as Block).statements, out);
+        scoped(() => list((node as Block).statements, out));
         return;
       case SyntaxKind.IfStatement: {
         const { expression: test, thenStatement, elseStatement } = node as IfStatement;
@@ -324,36 +484,46 @@ export async function lowerFunction(
         out.push({ kind: 'if', condition, thenBody: branch(thenStatement), elseBody: branch(elseStatement), span: span() });
         return;
       }
+      case SyntaxKind.WhileStatement:
+      case SyntaxKind.ForStatement:
+        loop(node, out);
+        return;
       case SyntaxKind.ReturnStatement:
         out.push({ kind: 'return', value: expression((node as ReturnStatement).expression!, inBody), span: span() });
         return;
       case SyntaxKind.ExpressionStatement: {
-        const assignment = (node as ExpressionStatement).expression as BinaryExpression;
-        if (assignment.kind !== SyntaxKind.BinaryExpression || assignment.operatorToken.kind !== SyntaxKind.EqualsToken) break;
-        if (assignment.left.kind === SyntaxKind.PropertyAccessExpression) {
-          const { object, field } = access(assignment.left as PropertyAccessExpression, inBody);
-          const value = expression(assignment.right, inBody);
-          if (value.type !== field.type) throw new TypeError(`cannot lower a ${value.type} in the field ${field.name}`);
-          out.push({ kind: 'write', object, field: field.name, value, span: span(), targetSpan: position(assignment.left) });
+        const { expression: written } = node as ExpressionStatement;
+        const inner = unwrapped(written);
+        // A call whose value is dropped.
+        if (inner.kind === SyntaxKind.CallExpression) {
+          const value = call(inner as CallExpression) as Extract<Expression, { kind: 'call' }>;
+          out.push({ kind: 'evaluate', value, span: span() });
           return;
         }
-        const variable = inBody.variable(identifier(assignment.left));
-        out.push({ kind: 'assign', variable, value: assignedValue(assignment.right), span: span() });
+        assign(written, span(), out);
         return;
       }
-    }
-    if (node.kind === SyntaxKind.WhileStatement || node.kind === SyntaxKind.ForStatement) {
-      throw new TypeError('loops and calls are not built yet');
     }
     throw new TypeError(`cannot lower ${SyntaxKind[node.kind]}`);
   }
 
   list((fn.body as Block).statements, body);
 
+  // Nothing that was checked is left out.
+  if (checks.size > 0 || (contract.invariants?.length ?? 0) !== loopCount) {
+    throw new TypeError('the loops and the invariants of the target do not fit');
+  }
+  if (lowered.size !== callees.size) throw new TypeError('a call of the target was not lowered');
+
   const result: Variable = { kind: 'result', index: -1, name: 'result', type: signature.returnType };
-  const clauses = (list: ContractClause[], ensures: boolean): Clause[] => list.map((clause) => {
+  function clauseOf(clause: ContractClause, names: Names): Clause {
     const found = parsed.get(clause);
     if (!found || 'problem' in found) throw new TypeError(`${clause.id} was not parsed`);
+    const lowered = expression(found.expression, names);
+    if (lowered.type !== 'boolean') throw new TypeError(`${clause.id} is not a boolean`);
+    return { id: clause.id, expression: lowered, span: clause.span };
+  }
+  const clauses = (list: ContractClause[], ensures: boolean): Clause[] => list.map((clause) => {
     const inClause = (allowResult: boolean): Names => ({
       span: () => clause.span,
       state: 'current',
@@ -364,10 +534,7 @@ export async function lowerFunction(
         return variable;
       },
     });
-    const names: Names = { ...inClause(ensures), old: ensures ? { ...inClause(false), state: 'entry' } : undefined };
-    const lowered = expression(found.expression, names);
-    if (lowered.type !== 'boolean') throw new TypeError(`${clause.id} is not a boolean`);
-    return { id: clause.id, expression: lowered, span: clause.span };
+    return clauseOf(clause, { ...inClause(ensures), old: ensures ? { ...inClause(false), state: 'entry' } : undefined });
   });
 
   return {
@@ -380,7 +547,7 @@ export async function lowerFunction(
     ensures: clauses(contract.ensures, true),
     fields: fields.map(({ name, type }) => ({ name, type })),
     effects,
-    callees: [],
+    callees: called,
     body,
   };
 }

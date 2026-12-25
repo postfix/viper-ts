@@ -6,6 +6,7 @@ import { runRunner, type RunnerRun } from '../../src/backend/runner.ts';
 import type { FunctionIr } from '../../src/lower/ir.ts';
 import { emitPrecondition, emitProgram } from '../../src/silver/emit.ts';
 import { judgeProof, preconditionErrors } from '../../src/silver/obligations.ts';
+import { lowerControl, type Controlled } from '../unit/fixtures/controlled.ts';
 import { lower, type Example } from '../unit/fixtures/lowered.ts';
 import { FORMS, HEAP_FORMS, method, NUMBER_FIELD_FORMS, NUMBER_FORMS, shapes, type Form, type Shape } from './fixtures/shapes.ts';
 import { together } from './fixtures/together.ts';
@@ -279,4 +280,126 @@ test('a frame and a returned permission are rejected at their positions, with an
   assert.deepEqual(judged.obligations.flatMap((o, i) => (o.state === 'REJECTED'
     ? [`${obligations[i]!.member} ${o.kind} ${o.clauseId}`] : [])),
   FAULTS.map(([kind, , , clause], i) => `m_g${i} ${kind} ${clause}`), text);
+});
+
+// Every form of a clause as the invariant of a loop. An error of an invariant is at the same place at the
+// start and after a round; the text of each entry error is that of its clause.
+function inLoop(fn: FunctionIr): FunctionIr {
+  const { span } = fn;
+  return {
+    ...fn, ensures: [], body: [{
+      kind: 'loop', form: 'while', index: 0, test: [], condition: { kind: 'literal', type: 'boolean', value: false, span },
+      body: [], update: [], invariants: fn.ensures, scope: [], span,
+    }, ...fn.body],
+  };
+}
+
+for (const { of, sample, numbers, edit } of SAMPLES) {
+  test(`each clause form in an invariant is rejected at its position${of}`, LIMIT, async () => {
+    let errors = 0;
+    // In groups: the time of one program grows much faster than the number of its loops.
+    for (let at = 0; at < sample.length; at += 60) {
+      const part = sample.slice(at, at + 60);
+      const { text, obligations } = together(part.map(({ shape, i }) => inLoop(method(`s${i}`, shape, true))));
+      if (at === 0) assert.equal(text.includes('domain JSNumber'), numbers);
+      const got = await prove(edit(text));
+      assert.equal(got.outcome, 'verification_failure', got.log.toString() + JSON.stringify(got.result?.errors.slice(0, 3)));
+      const lines = text.split('\n');
+      const stray = got.result!.errors.filter((error) => obligations.filter((o) => o.kind === 'invariant_entry' &&
+        error.kind === 'invariant.not.established' &&
+        o.silverSpan.startLine === error.start!.line && o.silverSpan.startColumn === error.start!.column &&
+        o.silverSpan.endLine === error.end!.line && o.silverSpan.endColumn === error.end!.column).length !== 1);
+      assert.deepEqual(stray.map((e) => `${e.kind} ${e.start!.column}-${e.end!.column} ${lines[e.start!.line - 1]}`), []);
+      assert.deepEqual(judgeProof(obligations, got).unmatched, []);
+      errors += got.result!.errors.length;
+    }
+    assert.ok(errors > sample.length * 0.8, `${errors} errors`);
+  });
+}
+
+// Each line and check of a loop or a call. `rejected` requires each error to be at exactly one obligation.
+const CELLS = `interface Cell { value: bigint }
+export function half(x: bigint): bigint { return x; }
+export function zero(a: Cell): bigint { a.value = 0n; return 0n; }
+`;
+const HALF: Controlled = { symbol: 'half', requires: ['x >= 0n'] };
+const ZERO: Controlled = { symbol: 'zero', effects: ['w a.value'], ensures: ['a.value === 0n'] };
+
+// name, parameters, body and contract of a caller, and what Silicon rejects.
+const INSIDE: [string, string, string, Omit<Controlled, 'symbol'>, string[]][] = [
+  ['entry', 'n: bigint', 'let i = n; while (i > 0n) { i = i - 1n; }',
+    { invariants: [['i >= 0n']] }, ['invariant_entry invariants[0].clauses[0]']],
+  ['kept', 'n: bigint', 'let i = 0n; while (i < n) { i = i - 1n; }', { invariants: [['((i >= 0n))']] },
+    ['invariant_kept invariants[0].clauses[0]']],
+  ['kept_field', 'a: Cell, n: bigint', 'for (let i = 0n; i < n; i = i + 1n) { a.value = a.value + 1n; }',
+    { effects: ['w a.value'], invariants: [['old(a.value) === a.value']] }, ['invariant_kept invariants[0].clauses[0]']],
+  ['nested', 'n: bigint', 'let i = 0n; while (i < n) { let j = 0n; while (j < n) { j = j + 1n; i = i - 1n; } i = i + 1n; }',
+    { invariants: [['i >= 0n'], ['i >= 0n']] }, ['invariant_kept invariants[1].clauses[0]']],
+  ['call_effect', 'a: Cell, b: Cell, n: bigint', 'let i = 0n; while (i < n) { zero(b); i = i + 1n; }',
+    { effects: ['w a.value', 'r b.value'], invariants: [['true']] }, ['frame effects[1]', 'call_effect -']],
+  ['call_requires', 'n: bigint', 'let i = 0n; while (i < n) { i = i + half(i - 1n); }', { invariants: [['true']] },
+    ['call_requires -']],
+  // The check of a read of a local: \`c\` is the object of \`b\`, whose field the function may not read.
+  ['read_line', 'a: Cell, b: Cell', 'const c = b; while (false) { }', { effects: ['r a.value'], invariants: [['c.value === c.value']] },
+    ['loop_frame_entry -']],
+];
+
+test('each invariant and check inside a loop is rejected by its obligation', LIMIT, async () => {
+  const source = CELLS + INSIDE.map(([name, parameters, body]) =>
+    `export function ${name}(${parameters}): bigint { ${body} return 0n; }`).join('\n');
+  const programs = (await lowerControl(source,
+    [HALF, ZERO, ...INSIDE.map(([symbol, , , contract]) => ({ symbol, ...contract }))])).slice(2);
+  const found: [string, string[]][] = [];
+  for (const [i, fn] of programs.entries()) found.push([INSIDE[i]![0], await rejected(fn)]);
+  assert.deepEqual(found, INSIDE.map(([name, , , , expected]) => [name, expected]));
+});
+
+// A line that no source program can make false: a statement without a check, put into the body. A permission
+// line is tested where both roots are written: a frame line reads its field, and without the permission Silicon
+// would call the frame line not well-formed.
+const WRITES = 'a.value = 1n; b.value = 1n;';
+const READS = 'const x = a.value;';
+const LINE_FAULTS: [string, 'start' | 'round', string, string[], string][] = [
+  ['loop_permission_entry', 'start', 'exhale acc(v0_a.f0_value)', ['w a.value', 'w b.value'], WRITES],
+  ['loop_permission_entry', 'start', 'if (v1_b != v0_a) { exhale acc(v1_b.f0_value) }', ['w a.value', 'w b.value'], WRITES],
+  ['loop_permission_kept', 'round', 'exhale acc(v0_a.f0_value)', ['w a.value', 'w b.value'], WRITES],
+  ['loop_permission_kept', 'round', 'if (v1_b != v0_a) { exhale acc(v1_b.f0_value) }', ['w a.value', 'w b.value'], WRITES],
+  ['loop_frame_kept', 'round', 'v0_a.f0_value := v0_a.f0_value + 1', ['r a.value', 'w b.value'], READS],
+  ['loop_frame_kept', 'round', 'if (v1_b != v0_a) { v1_b.f0_value := v1_b.f0_value + 1 }', ['w a.value', 'r b.value'], READS],
+];
+
+test('each permission line and frame line of a loop is rejected at its position', LIMIT, async () => {
+  for (const [i, [kind, when, statement, effects, body]] of LINE_FAULTS.entries()) {
+    const fns = await lowerControl(`interface Cell { value: bigint }
+      export function f(a: Cell, b: Cell, p: boolean): bigint { while (p) { ${body} } return 0n; }`,
+    [{ symbol: 'f', effects, invariants: [['true']] }]);
+    const { text, obligations } = emitProgram(fns[0]!);
+    const before = when === 'start' ? '  label l_loop0\n' : '  }\n  label l_exit0\n';
+    assert.ok(text.includes(before), text);
+    const faulty = text.replace(before, `  ${statement}\n${before}`);
+    const line = text.slice(0, text.indexOf(before)).split('\n').length;
+    const shifted = obligations.map((o) => (o.silverSpan.startLine < line ? o : {
+      ...o, silverSpan: { ...o.silverSpan, startLine: o.silverSpan.startLine + 1, endLine: o.silverSpan.endLine + 1 },
+    }));
+    const run = await prove(faulty);
+    assert.equal(run.outcome, 'verification_failure', `${i}: ${run.log}\n${faulty}`);
+    const judged = judgeProof(shifted, run);
+    assert.deepEqual(judged.unmatched, [], faulty);
+    assert.deepEqual([...new Set(judged.obligations.filter((o) => o.state === 'REJECTED').map((o) => o.kind))], [kind],
+      `${i}: ${faulty}`);
+  }
+});
+
+test('a call whose checks were taken away is rejected at its call', LIMIT, async () => {
+  const fns = await lowerControl(`${CELLS}export function f(a: Cell, b: Cell): bigint { return zero(b); }`,
+    [HALF, ZERO, { symbol: 'f', effects: ['w a.value'] }]);
+  const { text, obligations } = emitProgram(fns.at(-1)!);
+  // The check is left in its place and says nothing, so that no position moves.
+  const faulty = text.replace(/^  assert .*v1_b.*\n(?=  t\d+ := )/m, '  assert true\n');
+  assert.notEqual(faulty, text);
+  const run = await prove(faulty);
+  assert.equal(run.outcome, 'verification_failure', run.log.toString() + faulty);
+  const judged = judgeProof(obligations, run);
+  assert.deepEqual(judged.unmatched, [], faulty);
+  assert.deepEqual(judged.obligations.filter((o) => o.state === 'REJECTED').map((o) => o.kind), ['call_transfer'], faulty);
 });

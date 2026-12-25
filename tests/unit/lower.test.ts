@@ -4,6 +4,7 @@ import { SyntaxKind, type Node } from 'typescript/ast';
 import type { Expression, FunctionIr, Statement, Variable } from '../../src/lower/ir.ts';
 import { emitProgram } from '../../src/silver/emit.ts';
 import { ruleFor } from '../../src/lower/lower.ts';
+import { lowerControl, type Controlled } from './fixtures/controlled.ts';
 import { clauseSpan, lower, lowerUnchecked } from './fixtures/lowered.ts';
 
 const LIMIT = { timeout: 600_000 };
@@ -20,7 +21,7 @@ function expression(e: Expression): string {
       return `(? ${expression(e.condition)} ${expression(e.whenTrue)} ${expression(e.whenFalse)}):${e.type}`;
     case 'field': return `${object(e.object)}.${e.field}:${e.state}:${e.type}`;
     case 'allocate': return `{${e.fields.map(({ name, value }) => `${name}: ${expression(value)}`).join(', ')}}`;
-    case 'call': throw new TypeError('no test of calls yet');
+    case 'call': return `call${e.callee}(${e.arguments.map(expression).join(', ')}):${e.type}`;
   }
 }
 const object = (v: Variable) => `${v.kind[0]}${v.index}_${v.name}`;
@@ -29,7 +30,12 @@ const statements = (list: Statement[]): unknown[] => list.map((s) =>
     : s.kind === 'return' ? `return ${expression(s.value)}`
     : s.kind === 'write' ? `${object(s.object)}.${s.field} = ${expression(s.value)}`
       : s.kind === 'if' ? { if: expression(s.condition), then: statements(s.thenBody), else: statements(s.elseBody) }
-      : s.kind);
+      : s.kind === 'evaluate' ? `evaluate ${expression(s.value)}`
+      : {
+        [s.form]: expression(s.condition), index: s.index, test: statements(s.test), body: statements(s.body),
+        update: statements(s.update), invariants: s.invariants.map((c) => `${c.id} ${expression(c.expression)}`),
+        scope: s.scope.map((v) => `${object(v)}{${v.fields?.join(' ')}}`),
+      });
 const summary = (fn: FunctionIr) => ({
   parameters: fn.parameters.map(name),
   locals: fn.locals.map(name),
@@ -46,7 +52,9 @@ async function one(source: string, requires: string[] = [], ensures: string[] = 
 // subset.ts and contracts.ts refuse all of these first. A TypeError reaches the caller of analyze()
 // as INTERNAL_ERROR; another error would count as a failure of the compiler.
 test('what it does not know, it refuses with a TypeError', LIMIT, async () => {
-  const bodies = ['x.b = 1n;', 'x[0] = 1n;', 'x! = 1n;', 'x += 1n;', 'var y = 1n;', 'throw x;'];
+  const bodies = ['x.b = 1n;', 'x[0] = 1n;', 'x! = 1n;', 'x += 1n;', 'var y = 1n;', 'throw x;',
+    // A loop and a call that no check stands behind.
+    'while (x > 0n) { }', 'for (;;) { }', 'body0(x);', 'const y = body0(x);'];
   const heads = ['(x: bigint = 1n)', '(x?: bigint)', '(...x: bigint[])', '(readonly x: bigint)', '({ x }: { x: bigint })'];
   const declarations = [
     ...bodies.map((body, i) => `function body${i}(x: bigint): bigint { ${body} return x; }`),
@@ -368,4 +376,108 @@ test('{ value } means the variable of its block, also when a field has the same 
     'l5_d = {value: l2_value}',
     'return (+ l3_c.value:current:bigint l5_d.value:current:bigint):bigint',
   ]);
+});
+
+const COUNT = 'export function count(n: bigint): bigint { let i = 0n; while (i < n) { i = i + 1n; } return i; }';
+
+test('a for is its init and then a loop with its update; loops are numbered in source order', LIMIT, async () => {
+  const fn = (await lowerControl(`export function f(n: bigint): bigint {
+    let s = 0n;
+    for (let i = 0n, j = 1n; i < n; i = i + j) { while (s < i) { s = s + 1n; } }
+    for (s = 0n; s < n;) { s = s + 1n; }
+    return s;
+  }`, [{ symbol: 'f', invariants: [['i <= n'], ['s <= i + j'], ['s >= 0n']] }])).at(-1)!;
+  assert.deepEqual(summary(fn).body, [
+    'l1_s = 0:bigint', 'l2_i = 0:bigint', 'l3_j = 1:bigint',
+    {
+      for: '(< l2_i p0_n):boolean', index: 0, test: [],
+      body: [{
+        while: '(< l1_s l2_i):boolean', index: 1, test: [], body: ['l1_s = (+ l1_s 1:bigint):bigint'], update: [],
+        invariants: ['invariants[1].clauses[0] (<= l1_s (+ l2_i l3_j):bigint):boolean'], scope: [],
+      }],
+      update: ['l2_i = (+ l2_i l3_j):bigint'],
+      invariants: ['invariants[0].clauses[0] (<= l2_i p0_n):boolean'], scope: [],
+    },
+    'l1_s = 0:bigint',
+    {
+      for: '(< l1_s p0_n):boolean', index: 2, test: [], body: ['l1_s = (+ l1_s 1:bigint):bigint'], update: [],
+      invariants: ['invariants[2].clauses[0] (>= l1_s 0:bigint):boolean'], scope: [],
+    },
+    'return l1_s',
+  ]);
+});
+
+test('brackets around the condition, the init and the update of a loop change nothing', LIMIT, async () => {
+  const lowered = async (loop: string) => (await lowerControl(
+    `export function f(n: bigint): bigint { let i = 0n; ${loop} return i; }`, [{ symbol: 'f', invariants: [['i <= n']] }])).at(-1)!;
+  const bare = summary(await lowered('for (i = 1n; i < n; i = i + 1n) { } while (i < n) { }  '.replace(/ while.*$/, '')));
+  const bracketed = summary(await lowered('for ((i = 1n); ((i < n)); ((i = i + 1n))) { }'));
+  assert.deepEqual(bracketed, bare);
+});
+
+test('a name in an invariant is the present value, and old names the parameter', LIMIT, async () => {
+  const fn = (await lowerControl(`interface Cell { value: bigint }
+  export function f(a: Cell, b: Cell, n: bigint): bigint {
+    let c = a;
+    { const c = b; while (n > 0n) { n = n - 1n; c.value = n; } }
+    return c.value;
+  }`, [{ symbol: 'f', effects: ['w a.value', 'w b.value'], invariants: [['n <= old(n) && c.value >= old(b.value)']] }])).at(-1)!;
+  const [, , , loop] = fn.body;
+  assert.ok(loop!.kind === 'loop');
+  assert.equal(expression(loop.invariants[0]!.expression),
+    '(&& (<= c2_n p2_n):boolean (>= l4_c.value:current:bigint p1_b.value:entry:bigint):boolean):boolean');
+  // Only the variables that can be named there: the hidden outer `c` is not one of them.
+  assert.deepEqual(loop.scope.map((v) => `${v.kind}:${v.name}:${v.fields}`), ['local:c:value']);
+});
+
+test('the scope of a loop has the record copies and locals in the order of their declaration', LIMIT, async () => {
+  const fn = (await lowerControl(`interface Cell { value: bigint; other: bigint }
+  export function f(a: Cell, b: Cell): bigint {
+    const n = 0n;
+    let c: { value: bigint } = a;
+    b = c === b ? b : a;
+    const d = { other: n };
+    for (let e = a; c === b;) { c = e; }
+    return d.other;
+  }`, [{ symbol: 'f', effects: ['w a.value'], invariants: [['true']] }])).at(-1)!;
+  const loop = fn.body.find((s) => s.kind === 'loop')!;
+  assert.ok(loop.kind === 'loop');
+  assert.deepEqual(loop.scope.map((v) => `${v.kind}:${v.name}:${v.fields}`),
+    ['copy:b:value,other', 'local:c:value', 'local:d:other', 'local:e:value,other']);
+});
+
+test('callees are numbered by their first call in the source, also one that no path reaches', LIMIT, async () => {
+  const source = `export function one(x: bigint): bigint { return x + 1n; }
+    export function two(x: bigint): bigint { return x + 2n; }
+    export function three(x: bigint): bigint { return x + 3n; }
+    export function f(x: bigint): bigint {
+      for (let i = two(x); i < x; i = one(i)) { three(i); }
+      return old(x);
+      return one(two(x));
+    }
+    export function old(x: bigint): bigint { return x; }`;
+  const contracts: Controlled[] = [
+    { symbol: 'one' }, { symbol: 'two' }, { symbol: 'three' }, { symbol: 'old' }, { symbol: 'f', invariants: [['true']] },
+  ];
+  const fn = (await lowerControl(source, contracts)).at(-1)!;
+  assert.deepEqual(fn.callees.map(({ file, symbol, target }) => `${file} ${symbol} ${target}`),
+    ['a.ts two 1', 'a.ts one 0', 'a.ts three 2', 'a.ts old 3']);
+  const [init, loop, first, second] = summary(fn).body as [string, Record<string, unknown>, string, string];
+  assert.equal(init, 'l1_i = call0(p0_x):bigint');
+  assert.deepEqual([loop.body, loop.update], [['evaluate call2(l1_i):bigint'], ['l1_i = call1(l1_i):bigint']]);
+  // In the body `old` is a function like any other.
+  assert.equal(first, 'return call3(p0_x):bigint');
+  assert.equal(second, 'return call1(call0(p0_x):bigint):bigint');
+});
+
+test('a call that does not fit its callee, and a loop without its invariant, are refused', LIMIT, async () => {
+  const fns = await lowerControl(`${COUNT}\nexport function f(n: bigint): bigint { return count(n); }`,
+    [{ symbol: 'count', invariants: [['true']] }, { symbol: 'f' }]);
+  assert.equal(fns[1]!.callees[0]!.fn, fns[0]);
+  for (const [body, message] of [
+    ['return count();', /arguments/], ['return count(true);', /argument n/], ['return count(n, n);', /arguments/],
+  ] as const) {
+    await assert.rejects(lowerControl(`// @ts-nocheck\n${COUNT}\nexport function f(n: bigint): bigint { ${body} }`,
+      [{ symbol: 'count', invariants: [['true']] }, { symbol: 'f' }]), message, body);
+  }
 });

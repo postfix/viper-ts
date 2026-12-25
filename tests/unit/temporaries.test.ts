@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 import type { Expression, Statement, Variable } from '../../src/lower/ir.ts';
 import { inTemporaries } from '../../src/lower/temporaries.ts';
+import { lowerControl } from './fixtures/controlled.ts';
 import { lower } from './fixtures/lowered.ts';
 
 // A record is an object with fields; `any` keeps the reads and writes of the interpreter short.
@@ -149,6 +150,116 @@ test('fields are read and written in the order in which JavaScript does it', { t
       };
       assert.deepStrictEqual(outcomeOf((args) => run(body, args)), outcomeOf((args) => real(...args)),
         `${sources[i]} with ${first}, ${second}, ${same}, ${p}`);
+    }
+  }
+});
+
+// A record that notes each read of a field, and the object under it.
+const RAW = Symbol('raw');
+function noted(name: string, raw: { value: bigint }, log: string[]) {
+  return new Proxy(raw, {
+    get(target, field) {
+      if (field === RAW) return target;
+      log.push(`read ${name}.${String(field)}`);
+      return Reflect.get(target, field);
+    },
+  });
+}
+
+// Runs a body in temporaries with loops and calls. A call is one step: the callee itself runs without notes.
+function traced(body: Statement[], parameters: Value[], call: (callee: number, args: Value[]) => Value, log: string[]) {
+  const store = new Map<Variable, Value>();
+  const read = (variable: Variable) => (variable.kind === 'parameter' ? parameters[variable.index] : store.get(variable))!;
+  const atom = (e: Expression): Value => (e.kind === 'literal' ? e.value : read((e as { variable: Variable }).variable));
+  const operation = (e: Expression): Value => {
+    switch (e.kind) {
+      case 'unary': return e.operator === '!' ? !atom(e.operand) : -(atom(e.operand) as number);
+      case 'binary': return OPERATIONS[e.operator]!(atom(e.left), atom(e.right));
+      case 'conditional': return [atom(e.whenTrue), atom(e.whenFalse)][atom(e.condition) ? 0 : 1]!;
+      case 'field': {
+        // Only the records of the parameters are noted, as in Node.
+        if (e.object.kind === 'parameter') log.push(`read ${e.object.name}.${e.field}`);
+        return (read(e.object) as Record<string, any>)[e.field];
+      }
+      case 'allocate': return Object.fromEntries(e.fields.map(({ name, value }) => [name, atom(value)]));
+      case 'call': return call(e.callee, e.arguments.map(atom));
+      default: return atom(e);
+    }
+  };
+  let rounds = 0;
+  const list = (statements: Statement[]): { returned: Value } | undefined => {
+    for (const s of statements) {
+      if (s.kind === 'assign') store.set(s.variable, operation(s.value));
+      else if (s.kind === 'write') (read(s.object) as Record<string, any>)[s.field] = atom(s.value);
+      else if (s.kind === 'return') return { returned: atom(s.value) };
+      else if (s.kind === 'if') {
+        const found = list(atom(s.condition) ? s.thenBody : s.elseBody);
+        if (found) return found;
+      } else if (s.kind === 'loop') {
+        for (;;) {
+          assert.ok(rounds++ < 100);
+          list(s.test);
+          if (!atom(s.condition)) break;
+          list(s.body);
+          list(s.update);
+        }
+      } else assert.fail('a dropped call is in no temporary');
+    }
+    return undefined;
+  };
+  return list(body)!.returned;
+}
+
+const CALLEES = `interface Cell { value: bigint }
+export function bump(a: Cell): bigint { a.value = a.value + 1n; return a.value; }
+export function minus(x: bigint, y: bigint): bigint { return x - y; }
+`;
+const CALLED: [string, string][] = [
+  ['operands', 'return a.value - bump(a) + a.value * bump(b);'],
+  ['and_or', 'if (p && bump(a) > 0n || b.value > 2n && bump(b) > 0n || bump(a) < 0n) { return a.value; } return b.value;'],
+  ['conditional', 'return p ? bump(a) + b.value : a.value + bump(b);'],
+  ['calls', 'return minus(a.value, bump(a)) * minus(bump(b), b.value) + minus(minus(bump(a), a.value), bump(b));'],
+  ['write', 'a.value = bump(a) + a.value; b.value = bump(b); return a.value;'],
+  ['literal', 'const c = { value: a.value }; const d = { value: bump(a) }; const e = { value: a.value }; return c.value - d.value + e.value;'],
+  ['condition', 'while (a.value < 6n && bump(a) < b.value + 4n) { bump(b); } return a.value;'],
+  ['update', 'let s = 0n; for (let i = bump(a); i < bump(b) + 3n; i = i + bump(a)) { s = s + a.value; } return s;'],
+  ['dropped', 'bump(a); minus(a.value, bump(b)); return b.value;'],
+];
+
+test('the typed form reads and calls in the order in which Node does, also in the condition of a loop', { timeout: 600_000 }, async () => {
+  const source = CALLEES + CALLED.map(([name, body]) =>
+    `export function ${name}(a: Cell, b: Cell, p: boolean): bigint { ${body} }`).join('\n');
+  const invariants = (body: string) => (/\b(while|for) \(/.test(body) ? [['true']] : []);
+  const lowered = await lowerControl(source, [
+    { symbol: 'bump', effects: ['w a.value'] }, { symbol: 'minus' },
+    ...CALLED.map(([symbol, body]) => ({ symbol, effects: ['w a.value', 'w b.value'], invariants: invariants(body) })),
+  ]);
+  for (const [i, [name, body]] of CALLED.entries()) {
+    const fn = lowered[i + 2]!;
+    const { body: temporaries } = inTemporaries(fn.body);
+    const java = new Function('a', 'b', 'p', 'bump', 'minus', body) as (...args: unknown[]) => Value;
+    for (const [x, y, same, p] of [[0n, 0n, false, true], [1n, 4n, false, false], [2n, 2n, true, true], [-1n, 3n, true, false]] as const) {
+      const why = `${name} with ${x}, ${y}, ${same}, ${p}`;
+      const run = (typed: boolean) => {
+        const log: string[] = [];
+        const a = { value: x as bigint };
+        const b = same ? a : { value: y as bigint };
+        const bump = (cell: any) => {
+          const raw = cell[RAW] ?? cell;
+          log.push(`call bump(${raw === a ? 'a' : 'b'})`);
+          return ++raw.value === undefined ? 0n : raw.value;
+        };
+        const minus = (l: bigint, r: bigint) => {
+          log.push(`call minus(${l}, ${r})`);
+          return l - r;
+        };
+        const result = typed
+          ? traced(temporaries, [a, b, p], (callee, args) => (fn.callees[callee]!.symbol === 'bump'
+            ? bump(args[0]) : minus(args[0] as bigint, args[1] as bigint)), log)
+          : java(noted('a', a, log), same ? noted('b', a, log) : noted('b', b, log), p, bump, minus);
+        return { result, log, a: a.value, b: b.value };
+      };
+      assert.deepEqual(run(true), run(false), why);
     }
   }
 });

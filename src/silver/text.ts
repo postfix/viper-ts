@@ -1,7 +1,83 @@
-// The check of the text of a program with loops and calls (M4 design). `fn` is the typed form before the
-// temporaries.
-import type { FunctionIr } from '../lower/ir.ts';
+// The check of the text of a program with loops and calls (M4 design "Obligations"). `fn` is the typed form
+// before the temporaries. It finds what gives no error and no missing obligation: an exit of a loop that is left
+// out, not negated or in a branch, behind which everything would be proved, and an assignment that is left out.
+// It takes nothing from emit.ts but the names of the variables, and does not see a line at the wrong place or
+// with a wrong value.
+import type { FunctionIr, Statement } from '../lower/ir.ts';
+import { viperName } from './emit.ts';
 
 export function textProblem(text: string, fn: FunctionIr): string | undefined {
-  throw new TypeError('loops and calls are not built yet');
+  // Of each loop, the text of a literal condition, or null for one that a temporary or a variable holds.
+  const conditions = new Map<number, string | null>();
+  // The assignments that each local and copy has, and the lines that the program has for them.
+  const wanted = new Map(fn.locals.map((local) => [viperName(local), 0]));
+  const written = new Map(wanted);
+  function count(s: Statement): void {
+    if (s.kind === 'assign') {
+      const name = viperName(s.variable);
+      wanted.set(name, (wanted.get(name) ?? 0) + 1);
+    } else if (s.kind === 'if') {
+      s.thenBody.forEach(count);
+      s.elseBody.forEach(count);
+    } else if (s.kind === 'loop') {
+      conditions.set(s.index, s.condition.kind === 'literal' ? String(s.condition.value) : null);
+      s.body.forEach(count);
+      s.update.forEach(count);
+    }
+  }
+  fn.body.forEach(count);
+
+  // The target's method is the last one: those in front of it are the callees, which have no body.
+  const all = text.split('\n');
+  const lines = all.slice(all.findLastIndex((line) => line.startsWith('method '))).map((line) => line.trim());
+  // The open blocks. Of the body of a loop, its number and how many exits it has.
+  const blocks: ({ loop: number; exits: number } | null)[] = [];
+  const begun = new Set<number>();
+  const ended = new Set<number>();
+  let opening: number | undefined;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const assigned = /^(\w+) := /.exec(line)?.[1];
+    if (assigned !== undefined && written.has(assigned)) written.set(assigned, written.get(assigned)! + 1);
+
+    const label = /^label l_loop(\d+)$/.exec(line);
+    if (label) {
+      const loop = Number(label[1]);
+      if (!conditions.has(loop) || begun.has(loop) || lines[++i] !== 'while (true)') return `loop ${loop} does not begin once`;
+      begun.add(loop);
+      opening = loop;
+    } else if (opening !== undefined) {
+      if (line === '{') {
+        blocks.push({ loop: opening, exits: 0 });
+        opening = undefined;
+      } else if (!line.startsWith('invariant ')) return `loop ${opening} has no body`;
+    } else if (/\bwhile\b/.test(line) && !/^(requires|ensures|method) /.test(line)) {
+      return 'a while that belongs to no loop';
+    } else if (line.startsWith('if (!')) {
+      const block = blocks.at(-1);
+      if (!block) return 'an exit that is not directly in the body of a loop';
+      const condition = /^if \(!(\w+)\) \{$/.exec(line)?.[1];
+      const expected = conditions.get(block.loop);
+      const fits = expected === null ? condition !== 'true' && condition !== 'false' : condition === expected;
+      if (condition === undefined || !fits) return `loop ${block.loop} does not leave on its negated condition`;
+      if (lines[++i] !== `goto l_exit${block.loop}` || lines[++i] !== '}') return `loop ${block.loop} has a wrong exit`;
+      block.exits++;
+    } else if (/\bgoto l_exit/.test(line) || /^label l_exit/.test(line)) {
+      return 'a jump or a label of an exit at a wrong place';
+    } else if (line === '} else {') {
+      if (blocks.at(-1) !== null) return 'an else that belongs to no if';
+    } else if (line === '}') {
+      const block = blocks.pop();
+      if (block) {
+        if (block.exits !== 1) return `loop ${block.loop} has ${block.exits} exits`;
+        if (lines[++i] !== `label l_exit${block.loop}`) return `loop ${block.loop} has no label behind its body`;
+        ended.add(block.loop);
+      }
+    } else if (line.endsWith('{')) blocks.push(null);
+  }
+  if (ended.size !== conditions.size) return 'a loop is missing';
+  for (const [name, assignments] of wanted) {
+    if (written.get(name) !== assignments) return `${name} is assigned ${written.get(name) ?? 0} times and not ${assignments}`;
+  }
+  return undefined;
 }
