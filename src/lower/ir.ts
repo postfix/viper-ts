@@ -10,8 +10,8 @@ export type { ValueType };
 /** Of a variable or an expression. A record is a reference to an object. */
 export type Type = ScalarType | 'record';
 
-export type UnaryOperator = '!' | '-';
-export type BinaryOperator = '+' | '-' | '*' | '/' | '%' | '<' | '<=' | '>' | '>=' | '===' | '!==' | '&&' | '||';
+export type UnaryOperator = '!' | '-' | 'Math.abs' | 'Math.floor' | 'Math.ceil' | 'Math.trunc' | 'Math.round' | 'Math.sign';
+export type BinaryOperator = '+' | '-' | '*' | '/' | '%' | '<' | '<=' | '>' | '>=' | '===' | '!==' | '&&' | '||' | 'Math.max' | 'Math.min';
 
 /**
  * One object for each variable: every use holds the same object.
@@ -79,7 +79,8 @@ export type Statement = Node & (
     literal?: Variable[];
   }
   /** A call whose value is not used. */
-  | { kind: 'evaluate'; value: Extract<Expression, { kind: 'call' }> }
+  // A call whose value is dropped: of a function, or of `Math`.
+  | { kind: 'evaluate'; value: Expression }
 );
 
 export interface Clause extends Node {
@@ -113,5 +114,7 @@ export interface FunctionIr extends Node {
   effects: Effect[];
   /** The functions that the body calls, in the order of their first call. */
   callees: Callee[];
+  /** The target, or a function that it calls, uses `Math`: replay then tries more numbers. */
+  math?: true;
   body: Statement[];
 }

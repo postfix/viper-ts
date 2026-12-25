@@ -70,12 +70,13 @@ async function run(
             return lowerFunction(target, contract, { parameters, returnType: 'bigint' }, parsed);
           }
           const file = target.node.getSourceFile();
-          const { readable, printsSeparatedLiterals } = target;
-          const check = await checkFunction(file, target.node, target.checker, contract, { readable, printsSeparatedLiterals, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined });
+          const { readable, printsSeparatedLiterals, isLibrary } = target;
+          const check = await checkFunction(file, target.node, target.checker, contract, { readable, printsSeparatedLiterals, isLibrary, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined },
+            new Map(), { math: true });
           assert.deepEqual(check.rejections, [], contract.symbol);
           const returnType = check.returnType!;
           assert.deepEqual(checkEffects(contract, check.parameters, check.records), [], contract.symbol);
-          assert.deepEqual(checkClauses(contract, { parameters: check.parameters, returnType }, parsed).rejections, []);
+          assert.deepEqual(checkClauses(contract, { parameters: check.parameters, returnType, ...(check.math && { math: true }) }, parsed).rejections, []);
           const signature = {
             parameters: check.parameters, returnType, fields: check.fields,
             ...(check.returnNullable && { returnNullable: check.returnNullable }),

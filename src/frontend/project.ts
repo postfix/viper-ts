@@ -23,6 +23,7 @@ import { checkProjectCompiler, CompilerError } from "./compiler.ts";
 import { clientOptions, type CompilerStart } from "../confine.ts";
 import { crashesCompiler } from "./precheck.ts";
 import { replacements, exportsValue } from "./replaced.ts";
+import { declaredGlobals, mathChangeIn } from "./math.ts";
 import { createTree, procIsOwn, type Tree } from "../cgroup.ts";
 import { kernelPath, shortPath, SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
 
@@ -82,6 +83,10 @@ export interface ProjectTarget {
   runsAsCommonJs(source: SourceFile): Promise<boolean>;
   // False for a file of the program that would crash the compiler if it were asked for. Call inside analyze().
   readable(path: string): boolean;
+  // Whether a file of the program is a library file of the compiler. Inside analyze().
+  isLibrary(path: string): Promise<boolean>;
+  // The first place in the TypeScript sources of the project that can change `Math`. Inside analyze().
+  mathChange(): Promise<{ file: string; line: number } | undefined>;
   // The compile target is missing or below ES2021: see numberLiteralProblem.
   printsSeparatedLiterals: boolean;
 }
@@ -1125,6 +1130,44 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     return found;
   }
 
+  const libraryFiles = new Map<Project, Map<string, Promise<boolean>>>();
+  function isLibrary(own: Project, path: string): Promise<boolean> {
+    let known = libraryFiles.get(own);
+    if (!known) libraryFiles.set(own, known = new Map());
+    let found = known.get(path);
+    if (!found) {
+      known.set(path, found = (async () => {
+        const file = await own.program.getSourceFile(path);
+        return file !== undefined && await own.program.isSourceFileDefaultLibrary(file);
+      })());
+    }
+    return found;
+  }
+
+  // Design "A changed Math": every TypeScript source file of every program of the run that is no declaration file
+  // and is in no package. The same answer for every target, so it is found once.
+  let mathSearch: Promise<{ file: string; line: number } | undefined> | undefined;
+  async function searchMath() {
+    const sources = new Map<string, { own: Project; source: SourceFile | undefined }>();
+    for (const own of projects) {
+      for (const name of await own.program.getSourceFileNames()) {
+        if (sources.has(name) || installed(name) || !/\.[cm]?tsx?$/.test(name) || /\.d(\.[^./]+)?\.[cm]?ts$/.test(name)) continue;
+        sources.set(name, { own, source: snapshot.own(() => readable(name)) ? await own.program.getSourceFile(name) : undefined });
+      }
+    }
+    const declared = new Set([...sources.values()].flatMap(({ source }) => (source ? declaredGlobals(source) : [])));
+    for (const name of [...sources.keys()].sort()) {
+      const { own, source } = sources.get(name)!;
+      const written = relative(snapshot.root, name).split(sep).join("/");
+      // A file that the compiler cannot read cannot be searched.
+      if (!source) return { file: written, line: 1 };
+      if (source.isDeclarationFile) continue;
+      const found = await mathChangeIn(own.checker, (path) => isLibrary(own, path), source, declared);
+      if (found) return { file: written, line: source.text.slice(0, found.getStart(source)).split(/\r\n|[\r\n\u2028\u2029]/).length };
+    }
+    return undefined;
+  }
+
   async function find(file: string, symbol: string): Promise<ProjectTarget> {
     const path = resolve(snapshot.root, file);
     if (outside(snapshot.root, path) || snapshot.leadsOutside(path)) {
@@ -1214,6 +1257,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       exportsValue: (name) => run(() => exportsValue(node.getSourceFile(), name, own.checker)),
       packageOf,
       runsAsCommonJs: (used) => runsAsCommonJs(own.program, used),
+      isLibrary: (path) => isLibrary(own, path),
+      mathChange: () => (mathSearch ??= searchMath()),
       ...(javascript === undefined ? {} : { javascript }),
     };
     origins.set(opened, { own, name });

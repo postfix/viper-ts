@@ -26,6 +26,12 @@ export type Operand = Concrete | RecordObject;
 export const isDivisionByZero = ({ name, message }: { name: string; message: string }) =>
   name === "RangeError" && message === "Division by zero";
 
+// The functions of Math as they are when the verifier starts: a replayed function can replace them.
+const { abs, floor, ceil, trunc, round, sign, max, min } = Math;
+const MATH: Record<string, (x: number) => number> = {
+  "Math.abs": abs, "Math.floor": floor, "Math.ceil": ceil, "Math.trunc": trunc, "Math.round": round, "Math.sign": sign,
+};
+
 const MAX_BITS = 1_048_576;
 const BOUND = 1n << BigInt(MAX_BITS);
 
@@ -135,6 +141,8 @@ function numberBinary(operator: string, x: number, y: number): number | boolean 
     case "<=": return x <= y;
     case ">": return x > y;
     case ">=": return x >= y;
+    case "Math.max": return max(x, y);
+    case "Math.min": return min(x, y);
   }
   // No rule accepts another operator on numbers.
   throw new Error(`No operator ${operator} on numbers`);
@@ -190,7 +198,8 @@ export function evaluate(expression: Expression, environment: Environment, work:
       if (operand === undefined) return undefined;
       if (typeof operand === "bigint") work.charge(Math.floor(words(operand) / 8));
       // The minus of a bigint and of a number; TypeScript has no type for "either of the two".
-      return expression.operator === "!" ? !operand : -(operand as number);
+      if (expression.operator === "!") return !operand;
+      return expression.operator === "-" ? -(operand as number) : MATH[expression.operator]!(operand as number);
     }
     case "conditional": {
       const condition = value(expression.condition);

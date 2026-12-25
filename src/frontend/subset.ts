@@ -3,6 +3,7 @@
 import { dirname, relative } from 'node:path';
 import type { Checker } from 'typescript/async';
 import { otherUndefineds, undefinedIsHidden } from './global-undefined.ts';
+import { libraryMaths, MATH_CONSTANTS, MATH_FUNCTIONS, mathIsHidden, refusedCall } from './math.ts';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
   type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ObjectLiteralExpression, type ParenthesizedExpression,
@@ -60,6 +61,8 @@ export interface FunctionCheck {
   returnNullable?: readonly Nullish[];
   /** Set when `undefined` in a clause would not be the global one. */
   undefinedHidden?: true;
+  /** Set when a clause can use `Math`: it is read, and the name means that of the library at the function. */
+  math?: true;
   /** By the position of its name, each local that is declared with a type that limits or widens its values. */
   localDomains?: ReadonlyMap<number, Declared>;
   /** The modeled fields of the target, in their order. */
@@ -157,6 +160,8 @@ export interface ExpressionContext {
   checks: { count: number };
   /** Whether this `undefined` is the global one. */
   globalUndefined(node: Identifier): boolean;
+  /** Whether this `Math` is that of the library, and is read. */
+  math(node: Identifier): boolean;
 }
 
 interface Variable {
@@ -181,6 +186,8 @@ interface Scope { parent?: Scope; variables: Map<string, Variable> }
 interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' | 'printsSeparatedLiterals'> {
   /** The positions of the identifiers `undefined` of the target that are not the global one. */
   otherUndefineds: ReadonlySet<number>;
+  /** The positions of the identifiers `Math` of the target that mean that of the library. */
+  maths: ReadonlySet<number>;
   rejectName: Reject;
   /** The written type, or undefined after rejecting it. */
   typeOf: (node: TypeNode) => Promise<ExpressionType | undefined>;
@@ -192,6 +199,9 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   returnType?: ScalarType | undefined;
   /** The type of each returned value of a function whose result type is not written, when such a result is read. */
   returned?: ExpressionType[];
+  /** Such a function has a return whose value has no type, and a call of a function that is itself refused. */
+  untypedReturn?: true;
+  refusedCall?: true;
   /** The names of the fields that are read, written or created. */
   modeled: Set<string>;
   /** The record types of the parameters and then of the variables, each with what a rejection points at. */
@@ -335,6 +345,43 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     context.checks.count += 1;
     context.used.add('narrow', node);
   };
+  // `Math.f(…)`, `access` being `Math.f`. The arguments of `max` and `min` are folded from the left, so each one
+  // after the second is one level deeper.
+  function mathCall(node: CallExpression, access: PropertyAccessExpression): ExpressionType | undefined {
+    const { questionDotToken, typeArguments, arguments: args } = node;
+    const { text } = access.name as Identifier;
+    if (questionDotToken || access.questionDotToken) return refuse('Math?. is not supported');
+    if (typeArguments) return refuse('type arguments are not supported');
+    const arity = MATH_FUNCTIONS.get(text);
+    if (!arity) return refuse(refusedCall(text));
+    const [least, most] = arity;
+    if (args.length < least || args.length > most) {
+      return refuse(`Math.${text} is supported only with ${least === most ? `${least} argument` : `${least} to ${most} arguments`}`);
+    }
+    const level = depth + Math.max(1, args.length - 1);
+    if (level > MAX_DEPTH) return refuse(`more than ${MAX_DEPTH} nested levels`);
+    const types = [...args].map((argument) => checkExpression(context, argument, level));
+    if (types.includes(undefined)) return undefined;
+    const kinds = (types as ExpressionType[]).map(kindOf);
+    const bases = kinds.map((kind) => (kind !== 'record' && kind !== 'nullish' && isTagged(kind) ? baseOf(kind) : kind));
+    if (bases.some((base) => base !== 'number')) {
+      context.rejectType(node, `math-${text}-number does not accept ${kinds.join(' and ')}`);
+      return undefined;
+    }
+    for (const [i, base] of bases.entries()) if (base !== kinds[i]) narrow();
+    context.used.add(`math-${text}-number`, node);
+    return 'number';
+  }
+  const refuse = (message: string) => {
+    context.reject(node, message);
+    return undefined;
+  };
+  // `Math.f`, where `Math` is that of the library.
+  const ofMath = (access: Node): access is PropertyAccessExpression => {
+    if (access.kind !== SyntaxKind.PropertyAccessExpression) return false;
+    const { expression } = access as PropertyAccessExpression;
+    return expression.kind === SyntaxKind.Identifier && (expression as Identifier).text === 'Math' && context.math(expression as Identifier);
+  };
   // `a.f`, or `.length` of a string, which may be any expression.
   function propertyOf(access: PropertyAccessExpression): ExpressionType | undefined {
     const { expression, name } = access;
@@ -421,6 +468,15 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       }
       return context.identifier(node as Identifier);
     case SyntaxKind.PropertyAccessExpression:
+      if (ofMath(node)) {
+        const { text } = node.name as Identifier;
+        if (node.questionDotToken) return refuse('Math?. is not supported');
+        if (!MATH_CONSTANTS.has(text)) {
+          return refuse(MATH_FUNCTIONS.has(text) ? `Math.${text} is supported only as a call` : refusedCall(text));
+        }
+        context.used.add('math-constant-number', node);
+        return 'number';
+      }
       // A field read is one level of nesting.
       if (depth >= MAX_DEPTH) {
         context.reject(node, `more than ${MAX_DEPTH} nested levels`);
@@ -450,8 +506,11 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       if (problem) context.reject(node, problem);
       return literal('number');
     }
-    case SyntaxKind.CallExpression:
+    case SyntaxKind.CallExpression: {
+      const { expression: callee } = node as CallExpression;
+      if (ofMath(callee)) return mathCall(node as CallExpression, callee);
       if (context.call) return context.call(node as CallExpression, depth);
+    }
   }
   // A literal that stands where it is allowed never reaches this.
   context.reject(node, node.kind === SyntaxKind.ObjectLiteralExpression
@@ -507,7 +566,8 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
   const { reject, rejectType, used, printsSeparatedLiterals } = walk;
   const checks = { count: 0 };
   const globalUndefined = (node: Identifier) => !walk.otherUndefineds.has(node.pos);
-  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined,
+  const math = (node: Identifier) => walk.maths.has(node.pos);
+  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined, math,
     differs: (name: string, node: Node) => { walk.differing.push({ name, node }); } };
   return checkExpression(context, node, depth);
 }
@@ -550,6 +610,7 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
   });
   if (!('signature' in entry)) {
     if ('problem' in entry) walk.rejectCall(expression, entry.problem);
+    else walk.refusedCall = true;
     return undefined;
   }
   const { check, effects } = entry.signature;
@@ -994,6 +1055,7 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
       // Without a written type, the value names the rule of the return.
       const inferred = walk.returned && expression && walk.inLoop === 0 ? typeOf(walk, expression, scope, depth) : undefined;
       if (inferred) walk.returned!.push(inferred);
+      else if (walk.returned && expression) walk.untypedReturn = true;
       useOn(walk, 'return', walk.returned ? inferred : walk.returnType, node);
       if (walk.inLoop > 0) return walk.reject(node, 'return is not supported inside a loop');
       if (!expression) return walk.reject(node, 'return needs a value');
@@ -1005,7 +1067,11 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
       const { expression } = node as ExpressionStatement;
       only(walk, node, [expression]);
       if (expression.kind === SyntaxKind.CallExpression) {
-        checkCall(walk, expression as CallExpression, scope, depth);
+        // A call of `Math` is checked as the value that it is: what it computes is dropped.
+        const { expression: callee } = expression as CallExpression;
+        const object = callee.kind === SyntaxKind.PropertyAccessExpression ? (callee as PropertyAccessExpression).expression : undefined;
+        if (object?.kind === SyntaxKind.Identifier && walk.maths.has(object.pos)) typeOf(walk, expression, scope, depth);
+        else checkCall(walk, expression as CallExpression, scope, depth);
         return;
       }
       const forms = 'the only supported expression statements are calls, assignments with = to a variable or a field, ' +
@@ -1037,6 +1103,8 @@ function returns(statements: Iterable<Statement>, depth = 0): boolean {
 export interface Extensions {
   /** A result type that is not written. */
   inferResult?: boolean;
+  /** `Math`. */
+  math?: boolean;
 }
 
 const UNWRITTEN = 'the result type must be written';
@@ -1046,7 +1114,7 @@ export async function checkFunction(
   contract: { effects: readonly { root: string; field: string }[]; invariants: readonly Pick<InvariantEntry, 'loop' | 'clauses'>[] },
   // `position` is needed for a function with a loop.
   target: Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals' | 'runsAsScript' | 'runsAsCommonJs' | 'packageOf'> &
-    Partial<Pick<ProjectTarget, 'position'>>,
+    Partial<Pick<ProjectTarget, 'position' | 'isLibrary'>>,
   callees: ReadonlyMap<CallExpression, CalleeEntry> = new Map(),
   extensions: Extensions = {},
 ): Promise<FunctionCheck> {
@@ -1078,6 +1146,7 @@ export async function checkFunction(
   };
   const walk: Walk = {
     otherUndefineds: await otherUndefineds(checker, fn),
+    maths: extensions.math ? await libraryMaths(checker, target.isLibrary!, fn) : new Set(),
     reject: reject(1, 'UNSUPPORTED_SYNTAX'),
     rejectName: reject(2, 'UNSUPPORTED_SYNTAX'),
     rejectType: reject(3, 'UNSUPPORTED_TYPE'),
@@ -1195,7 +1264,9 @@ export async function checkFunction(
     // Not left to the compiler, which accepts `{ if (true) { return x; } }`.
     if (!returns((body as Block).statements)) reject(4, 'MISSING_RETURN')(fn, 'a path can reach the end without a value');
   } else walk.reject(fn, 'a function without a body is not supported');
-  if (walk.returned) {
+  // A value of a refused function has no type, so writing the result type would not help. The result stays unknown,
+  // and the run names the callee.
+  if (walk.returned && !(walk.refusedCall && walk.untypedReturn)) {
     // One base type for every return: the compiler is not asked what it infers, and it can infer more, such as a
     // type predicate. The body proves the result, so nothing is assumed.
     const kinds = new Set(walk.returned.map(kindOf));
@@ -1304,6 +1375,7 @@ export async function checkFunction(
     returnType: walk.returnType ? baseOf(walk.returnType) as ValueType : null,
     ...(returnNullable && { returnNullable }),
     ...(await undefinedIsHidden(checker, fn) && { undefinedHidden: true as const }),
+    ...(extensions.math && !await mathIsHidden(checker, target.isLibrary!, fn) && { math: true as const }),
     ...(returnLiterals && { returnLiterals }),
     ...(walk.localDomains.size > 0 && { localDomains: walk.localDomains }),
     fields,

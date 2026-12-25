@@ -56,7 +56,8 @@
               "heap.record",
               "control.loop",
               "call.closed",
-              "function.inferred-result"
+              "function.inferred-result",
+              "scalar.math"
             ]
           },
           "representation": {
@@ -101,6 +102,10 @@
             "enum": [
               "js_bigint_div",
               "js_bigint_mod",
+              "js_math_max",
+              "js_math_min",
+              "js_math_round",
+              "js_math_sign",
               null
             ]
           }

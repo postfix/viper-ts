@@ -90,7 +90,8 @@ const own = <T extends { kind: string }>(obligations: T[]) => obligations.filter
 function standIn(decide: (program: string, input: RunnerInput) => { outcome?: Outcome; errors?: RunnerError[] } = () => ({})) {
   return async (input: RunnerInput): Promise<RunnerRun> => {
     const program = stripNodes(readFileSync(input.programPath, "utf8"));
-    const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!);
+    // Silicon does not report a header of a callee, a method without a body.
+    const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d+_/.test(name));
     const precondition = program.includes("assert false");
     const given = decide(program, input);
     const errors = given.errors ?? (precondition && given.outcome === undefined
@@ -2210,4 +2211,92 @@ test("a target without a written result type has profile m5 and names its rule",
   const second = await run({ ...s.options, runner: standIn(), openCapabilities: closed, out: s.at("out/closed") });
   assert.deepEqual([second.receipt!.targets[0]!.reasonCode, second.receipt!.targets[0]!.diagnostics.map(({ message }) => message)],
     ["UNSUPPORTED_TYPE", ["the result type must be written"]]);
+});
+
+// M5 design "A changed Math": the search of the project and the assumption intrinsic.math, for a target that uses
+// Math itself, in a clause alone or through a function that it calls.
+const MATH_SOURCE = `export function half(x: number): number { return Math.max(x, 0, 1); }
+export function caller(x: number): number { return half(x); }
+export function clause(x: number): number { return x; }
+export function none(x: number): number { return x; }
+`;
+const MATH_TARGETS: Target[] = [
+  { file: "src/math.ts", symbol: "half", ensures: ["Math.round(result) === result || Math.PI > 3"] },
+  { file: "src/math.ts", symbol: "caller", ensures: [] },
+  { file: "src/math.ts", symbol: "clause", ensures: ["Math.sign(result) === Math.sign(x)"] },
+  { file: "src/math.ts", symbol: "none", ensures: [] },
+];
+
+test("a target that uses Math, and its caller, list intrinsic.math and have the Math functions in their program", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/math.ts": MATH_SOURCE }, targets: MATH_TARGETS });
+  const { receipt, output } = await run(s.options);
+  const targets = receipt!.targets;
+  assert.deepEqual(targets.map(({ status }) => status), targets.map(() => "PROVED"), JSON.stringify(output));
+  const assumed = targets.map(({ claim }) => claim!.assumptions.filter(({ id }) => id === "intrinsic.math").length);
+  assert.deepEqual(assumed, [1, 1, 1, 0]);
+  assert.match(targets[0]!.claim!.assumptions.find(({ id }) => id === "intrinsic.math")!.text,
+    /^`Math` and the functions that the target takes from it are those of ECMAScript .* were not\.$/);
+  assert.deepEqual(targets.map(({ claim }) => /semantics\/math\.vpr/.test(claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text)),
+    [true, true, true, false]);
+  assert.deepEqual(targets.map(({ claim }) => claim!.profile), ["m5", "m4", "m5", "m3"]);
+  const program = readFileSync(join(s.options.out, "targets/0/program.vpr"), "utf8");
+  assert.match(program, /domain JSMath/);
+  // Folded from the left: the second call takes what the first gave.
+  assert.equal(program.match(/:= js_math_max\(/g)?.length, 2);
+  assert.match(program, /js_math_round\(r_result\)/);
+  assert.doesNotMatch(readFileSync(join(s.options.out, "targets/3/program.vpr"), "utf8"), /JSMath|js_math/);
+});
+
+test("a change of Math anywhere in the project refuses the targets that use Math, and no other", LIMIT, async (t) => {
+  const files = { "src/math.ts": MATH_SOURCE, "src/other.ts": "Math.abs = (x: number) => x;\n" };
+  const s = setup(t, { files, targets: MATH_TARGETS });
+  const { receipt } = await run(s.options);
+  const refused = ["UNSUPPORTED_SYNTAX", "Math may be changed at src/other.ts:1"];
+  assert.deepEqual(receipt!.targets.map(({ reasonCode, diagnostics }) => (reasonCode === null ? null : [reasonCode, diagnostics[0]!.message])),
+    [refused, refused, refused, null]);
+});
+
+test("with the gate of Math closed, no target searches or calls it", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/math.ts": MATH_SOURCE }, targets: MATH_TARGETS });
+  const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.math"));
+  const { receipt } = await run({ ...s.options, openCapabilities });
+  assert.deepEqual(receipt!.targets.map(({ status }) => status), ["UNSUPPORTED", "UNSUPPORTED", "INPUT_ERROR", "PROVED"],
+    JSON.stringify(receipt!.targets.map(({ diagnostics }) => diagnostics)));
+});
+
+// Writing the result type of the caller would not help: what is refused is the callee.
+test("a caller without a written result type, of a refused function, names the refused callee", LIMIT, async (t) => {
+  const source = `export function g(x: bigint): bigint { return x ** 2n; }
+export function direct(x: bigint) { return g(x); }
+export function held(x: bigint) { const a = g(x); return a; }
+`;
+  const targets = ["g", "direct", "held"].map((symbol) => ({ file: "src/c.ts", symbol, ensures: [] }));
+  const s = setup(t, { files: { "src/c.ts": source }, targets });
+  const { receipt } = await run(s.options);
+  const message = "the called function g of src/c.ts is UNSUPPORTED (UNSUPPORTED_SYNTAX), so no proof of this function was started";
+  assert.deepEqual(receipt!.targets.slice(1).map(({ reasonCode, diagnostics }) => [reasonCode, diagnostics.map((one) => one.message)]),
+    [["UNSUPPORTED_CALL", [message]], ["UNSUPPORTED_CALL", [message]]]);
+});
+
+test("Math stands in a loop invariant and in a dropped call with a call inside; a refused form in a clause is INVALID_CONTRACT", LIMIT, async (t) => {
+  const source = `export function id(x: number): number { return x; }
+export function f(x: number): number { let y = x; while (y > 1) { Math.abs(id(y)); y = Math.floor(y / 2); } return y; }
+export function g(x: number): number { return x; }
+export function h(x: number): number { return x; }
+`;
+  const loop = { startByte: source.indexOf("while"), endByte: source.indexOf(" return y") };
+  const targets: Target[] = [
+    { file: "src/m.ts", symbol: "id", ensures: [] },
+    { file: "src/m.ts", symbol: "f", ensures: [], invariants: [{ loop, clauses: ["Math.abs(y) === Math.abs(y) || y !== y"] }] },
+    { file: "src/m.ts", symbol: "g", ensures: ["Math.pow(result, 2) >= 0"] },
+    { file: "src/m.ts", symbol: "h", ensures: ["Math.abs === Math.abs"] },
+  ];
+  const s = setup(t, { files: { "src/m.ts": source }, targets });
+  const { receipt } = await run(s.options);
+  const found = receipt!.targets.map(({ status, reasonCode, diagnostics }) => [status, reasonCode, diagnostics.map((one) => one.message)]);
+  assert.deepEqual(found.slice(0, 2), [["PROVED", null, []], ["PROVED", null, []]], JSON.stringify(found));
+  assert.deepEqual(found.slice(2), [
+    ["INPUT_ERROR", "INVALID_CONTRACT", ["ensures[0]: Math.pow has no exact meaning in ECMAScript"]],
+    ["INPUT_ERROR", "INVALID_CONTRACT", ["ensures[0]: Math.abs is supported only as a call", "ensures[0]: Math.abs is supported only as a call"]],
+  ]);
 });

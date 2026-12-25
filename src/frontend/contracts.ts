@@ -200,8 +200,9 @@ interface Names {
 /** The content rules. Every rejection is INVALID_CONTRACT for the target. checkEffects comes first. */
 export function checkClauses(
   contract: TargetContract,
-  { parameters, returnType, returnNullable, undefinedHidden }: {
+  { parameters, returnType, returnNullable, undefinedHidden, math }: {
     parameters: Parameter[]; returnType: ValueType; returnNullable?: readonly Nullish[]; undefinedHidden?: boolean;
+    math?: boolean;
   },
   parsed: Map<Clause, ParsedClause>,
   loops: readonly LoopCheck[] = [],
@@ -267,6 +268,7 @@ export function checkClauses(
       checks,
       // A parameter or a local of the name is what the clause means by it.
       globalUndefined: () => !undefinedHidden && names.type('undefined', insideOld) === undefined,
+      math: () => math === true && names.type('Math', insideOld) === undefined,
       // A clause is not compiled, so no name of the compiler's can change it.
       printsSeparatedLiterals: false,
       sameRecords: false,

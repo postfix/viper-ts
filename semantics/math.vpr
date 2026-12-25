@@ -1,0 +1,23 @@
+domain JSMath interpretation (SMTLIB: "(_ FloatingPoint 11 53)") {
+  function js_math_abs(a: JSNumber): JSNumber interpretation "fp.abs"
+  function js_math_floor(a: JSNumber): JSNumber interpretation "fp.roundToIntegral RTN"
+  function js_math_ceil(a: JSNumber): JSNumber interpretation "fp.roundToIntegral RTP"
+  function js_math_trunc(a: JSNumber): JSNumber interpretation "fp.roundToIntegral RTZ"
+  function js_math_negative(a: JSNumber): Bool interpretation "fp.isNegative"
+}
+function js_math_max(a: JSNumber, b: JSNumber): JSNumber
+{
+  !js_num_eq(a, a) ? a : (!js_num_eq(b, b) ? b : (js_num_gt(a, b) ? a : (js_num_gt(b, a) ? b : (js_math_negative(a) ? b : a))))
+}
+function js_math_min(a: JSNumber, b: JSNumber): JSNumber
+{
+  !js_num_eq(a, a) ? a : (!js_num_eq(b, b) ? b : (js_num_lt(a, b) ? a : (js_num_lt(b, a) ? b : (js_math_negative(a) ? a : b))))
+}
+function js_math_round(a: JSNumber): JSNumber
+{
+  js_num_gt(js_num_sub(js_math_ceil(a), js_num(js_bits64(4602678819172646912))), a) ? js_num_sub(js_math_ceil(a), js_num(js_bits64(4607182418800017408))) : js_math_ceil(a)
+}
+function js_math_sign(a: JSNumber): JSNumber
+{
+  js_num_gt(a, js_num(js_bits64(0))) ? js_num(js_bits64(4607182418800017408)) : (js_num_lt(a, js_num(js_bits64(0))) ? js_num(js_bits64(13830554455654793216)) : a)
+}

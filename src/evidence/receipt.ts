@@ -298,10 +298,15 @@ function parameterAssumptions(
 
 // What the closure of a target, the target with the functions that it calls, adds to its assumptions
 // (M4 design "Assumptions"). `loops` names each loop by file and line, and `more` counts those not named.
-export interface Closure { loops: readonly string[]; more?: number; imports: boolean }
+// Design "A changed Math": what the search of the project leaves open.
+const INTRINSIC_MATH = "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript source files of the project were searched for such changes. JavaScript files, packages, `eval` and the program that loads the project were not.";
+// Added to trusted-tools for such a target.
+const TRUSTED_MATH = "The same holds for the meaning of semantics/math.vpr";
+
+export interface Closure { loops: readonly string[]; more?: number; imports: boolean; math?: boolean }
 const MAX_LOOPS_NAMED = 100;
 
-export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "invariants" | "callees"> | undefined }
+export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "invariants" | "callees"> & { features?: readonly string[] } | undefined }
 
 // The closure of target `index`, the target first and then its callees in the order of their first call, each
 // once. A receipt that has not passed its checks can name anything, and a cycle.
@@ -309,6 +314,7 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
   const loops: string[] = [];
   let more = 0;
   let imports = false;
+  let math: boolean = false;
   const seen = new Set<number>();
   const own = member(index)?.file;
   const walk = (at: number) => {
@@ -317,6 +323,7 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     const found = member(at);
     if (!found) return;
     imports ||= found.file !== own;
+    math ||= found.claim?.features?.includes("scalar.math") === true;
     const invariants = found.claim?.invariants ?? [];
     const named = invariants.slice(0, MAX_LOOPS_NAMED - loops.length);
     for (const { loop } of named) loops.push(`${found.file}:${loop.startLine} in ${found.symbol}`);
@@ -324,14 +331,14 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     for (const { target } of found.claim?.callees ?? []) walk(target);
   };
   walk(index);
-  return { loops, more, imports };
+  return { loops, more, imports, ...(math ? { math } : {}) };
 }
 
 // The contract of a function, as the claim of a caller links it.
 export const contractDigestOf = ({ inputDomain, preconditions, postconditions, effects }: Claim) =>
   sha256(Buffer.from(stableStringify({ inputDomain, preconditions, postconditions, effects })));
 
-function closureAssumptions({ loops, more = 0, imports }: Closure): Assumption[] {
+function closureAssumptions({ loops, more = 0, imports, math }: Closure): Assumption[] {
   const found: Assumption[] = [];
   const own = (id: string, text: string) => found.push({ id, text, source: "viper-ts", origin: "verifier" });
   if (loops.length > 0) {
@@ -342,6 +349,7 @@ function closureAssumptions({ loops, more = 0, imports }: Closure): Assumption[]
   if (imports) {
     own("module-resolution", "at run time each import leads to the JavaScript that the compiler writes for the file that it found, and nothing changes how modules are loaded");
   }
+  if (math) own("intrinsic.math", INTRINSIC_MATH);
   return found;
 }
 
@@ -352,10 +360,11 @@ export function assumptionsOf(
 ): Assumption[] {
   const records = domain.some(({ type }) => type === "record");
   const written = new Set(effects.flatMap(({ root, field, mode }) => (mode === "write" ? [key(root, field)] : [])));
+  const trusted = [...(strings ? [TRUSTED_STRINGS] : []), ...(closure.math ? [TRUSTED_MATH] : [])];
   return [
     ...ASSUMPTIONS.map((assumption) =>
       (records && assumption.id === "typed-callers" ? { ...assumption, text: TYPED_RECORD_CALLERS }
-        : strings && assumption.id === "trusted-tools" ? { ...assumption, text: `${assumption.text}. ${TRUSTED_STRINGS}` }
+        : trusted.length > 0 && assumption.id === "trusted-tools" ? { ...assumption, text: [assumption.text, ...trusted].join(". ") }
           : assumption)),
     ...domain.flatMap((parameter, i) => parameterAssumptions(file, parameter, i, written)),
     ...preconditions.map(({ id, text }): Assumption =>
@@ -455,7 +464,8 @@ const hasCall = (claim: Claim) => usesAny(claim, "call");
 const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
 // Strings, tagged values and the forms of M5, which the profile m5 brings.
 const isM5 = (claim: Claim) =>
-  hasStrings(claim) || claim.features.includes("scalar.tagged") || claim.features.includes("function.inferred-result");
+  hasStrings(claim) || claim.features.includes("scalar.tagged") || claim.features.includes("function.inferred-result") ||
+  claim.features.includes("scalar.math");
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;
 
 export function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"] = "targets"): TargetResult {
