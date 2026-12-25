@@ -67,6 +67,9 @@ export interface VerifyOptions {
   parse?: typeof parseClauses;
   skipProjectCompiler?: boolean;
   saved?: Saved;
+  // Only reproduce sets this, when it repeats a bundle of version 2: the run then writes that version. No
+  // caller of the command line can set it.
+  receiptVersion?: 2;
   // By the place of the target in contracts.json.
   recorded?: readonly (Recorded | undefined)[];
 }
@@ -330,7 +333,7 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
   });
   const run = reason ?? runDecision(targets);
   const receipt = explained<Omit<Receipt, "artifacts">>({
-    schemaVersion: RECEIPT_VERSION,
+    schemaVersion: options.receiptVersion ?? RECEIPT_VERSION,
     requestId: randomUUID(),
     ...run,
     // A project that could not be opened has its refused paths in the failure already.

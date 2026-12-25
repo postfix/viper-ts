@@ -66,7 +66,7 @@ function proved(): Receipt {
 
 function unsealed(): Receipt {
   return {
-    schemaVersion: 2, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+    schemaVersion: 3, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
     status: "PROVED", reasonCode: null, diagnostics: [], scope: "targets",
     inputs: {
       snapshotDigest: fileListDigest([{ path: "src/abs.ts", sha256: hash }, { path: "tsconfig.json", sha256: hash }]), contractDigest: hash, effectiveConfigDigest: hash, dependencyDigests: [],
@@ -1109,6 +1109,17 @@ test("a violation with one shared object keeps the assumptions of a proof, with 
     without.targets[0].claim.assumptions.splice(at, 1);
     refused(without, `assumption ${at} removed`, /assumptions/);
   }
+});
+
+test("a receipt of version 2 or 3 is accepted, and of no other version", () => {
+  for (const version of [2, 3] as const) {
+    const receipt: any = proved();
+    receipt.schemaVersion = version;
+    const listed = receipt.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json");
+    listed.sha256 = sha(obligationsFile(receipt.targets[0].obligations, version));
+    accepted(receipt);
+  }
+  for (const version of [1, 4]) refused(change(proved, (r) => (r.schemaVersion = version)), `version ${version}`);
 });
 
 // Written by verify before the records work, without a change by hand.

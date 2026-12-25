@@ -112,6 +112,19 @@ async function run(options: VerifyOptions) {
   return { output, exitCode, bundle, receipt: bundle?.receipt };
 }
 
+// Only reproduce sets receiptVersion, for a bundle of version 2 (evidence design "Version of the receipt").
+test("a run that repeats a version 2 bundle writes version 2 everywhere, also when it ends early", LIMIT, async (t) => {
+  const cases = [[undefined, "PROVED"], [[{ ensures: ["result >="] }], "INPUT_ERROR"]] as const;
+  for (const [targets, status] of cases) {
+    const s = setup(t, targets && { targets: [...targets].map((target) => ({ ensures: [...target.ensures] })) });
+    const { output, bundle, receipt } = await run({ ...s.options, receiptVersion: 2 });
+    assert.equal(output.status, status);
+    assert.equal(receipt!.schemaVersion, 2);
+    const list = bundle!.files.get("targets/0/obligations.json");
+    if (list) assert.equal(JSON.parse(list.toString()).schemaVersion, 2);
+  }
+});
+
 test("a true contract is PROVED, and the bundle holds what was run", LIMIT, async (t) => {
   const s = setup(t);
   const { output, exitCode, bundle, receipt } = await run(s.options);
@@ -130,7 +143,7 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   assert.equal(receipt!.inputs.contractDigest, h(readFileSync(s.options.contracts, "utf8")));
   assert.deepEqual(receipt!.options, { timeoutMs: 60_000 });
   assert.deepEqual(receipt!.inputs.externalRoots, []);
-  assert.equal(receipt!.schemaVersion, 2);
+  assert.equal(receipt!.schemaVersion, 3);
   assert.deepEqual(Object.keys(receipt!.toolchain).sort(), [
     "compiler", "frontend", "jvm", "node", "parser", "replayImage", "runner", "semanticsDigest", "silicon", "silver", "z3",
   ]);
