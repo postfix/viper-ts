@@ -17,6 +17,7 @@ import {
   checkManifest, compareWithTrace, createWorkspace, floors, runCase, totals, unreviewed, viperTs,
   type CorpusCase, type Manifest, type Rule,
 } from "./harness.ts";
+import { HANG_MS } from "../unit/helpers/hang.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const read = (path: string) => readFileSync(join(root, path));
@@ -30,7 +31,7 @@ after(() => {
 });
 
 // Starting a process takes long on a busy machine.
-const LIMIT = { timeout: 300_000 };
+const LIMIT = { timeout: HANG_MS };
 const byId = (id: string) => manifest.cases.find((c) => c.id === id)!;
 
 interface Answer {

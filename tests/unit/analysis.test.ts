@@ -106,10 +106,14 @@ test("lineCounter gives the line of each position, with every kind of line end",
   }
 });
 
-test("lineCounter does not read the file again for each loop", { timeout: 60_000 }, () => {
-  const lineOf = lineCounter("\n".repeat(16 * 1024 * 1024));
-  const at = performance.now();
-  for (let i = 0; i < 1000; i++) assert.equal(lineOf(16 * 1024 * 1024 - i), 16 * 1024 * 1024 - i + 1);
-  // A pass for each would take minutes.
-  assert.ok(performance.now() - at < 5000);
+// The reads of the file are counted. The counter gets an object that has only what it may use of a text.
+test("lineCounter does not read the file again for each loop", () => {
+  const length = 16 * 1024 * 1024;
+  let reads = 0;
+  const text = { length, charCodeAt: (at: number) => (reads++, at >= 0 && at < length ? 10 : NaN) };
+  const lineOf = lineCounter(text as unknown as string);
+  reads = 0;
+  for (let i = 0; i < 1000; i++) assert.equal(lineOf(length - i), length - i + 1);
+  // From the nearest mark on, two reads at most for each place. A pass for each loop would make 16 * 10^9.
+  assert.ok(reads <= 1000 * 2 * 4096, `${reads} reads`);
 });

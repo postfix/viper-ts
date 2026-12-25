@@ -10,6 +10,7 @@ import { openGatesOfCopy } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
 import { loadSchema } from "../../src/json.ts";
 import { launcher } from "./launcher.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const validate = loadSchema("command-output");
@@ -86,7 +87,7 @@ function start(args: string[], env: Record<string, string>, root = REPOSITORY, c
     env,
     stdio: ["ignore", "pipe", "pipe"],
     // So that a defect fails the test and leaves no process. Only a real hang reaches it, also on a busy machine.
-    timeout: 300_000,
+    timeout: HANG_MS,
     killSignal: "SIGKILL",
   });
   let stdout = "";
@@ -231,7 +232,7 @@ test("SIGTERM during a check gives exit code 143, no output, and leaves nothing"
   });
   const f = folder(t);
   seen = f.at("seen");
-  const s = setup(t, engine(f, "exec sleep 60"));
+  const s = setup(t, engine(f, "exec sleep 600"));
   const { child, ended } = start(["check-env"], s.env);
   while (!existsSync(seen) && child.exitCode === null && child.signalCode === null) await new Promise((done) => setTimeout(done, 20));
   child.kill("SIGTERM");
@@ -291,7 +292,7 @@ test("SIGTERM during the test run removes the container and every folder", LIMIT
   });
   const f = folder(t);
   started = f.at("started");
-  const s = setup(t, replayEngine(f, { run: `echo $$ > ${f.at("pid")}; mv ${f.at("pid")} ${started}; exec sleep 60` }));
+  const s = setup(t, replayEngine(f, { run: `echo $$ > ${f.at("pid")}; mv ${f.at("pid")} ${started}; exec sleep 600` }));
   const { child, ended } = start(["check-env"], s.env);
   while (!existsSync(started) && child.exitCode === null && child.signalCode === null) {
     await new Promise((done) => setTimeout(done, 20));

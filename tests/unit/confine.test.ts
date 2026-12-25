@@ -18,8 +18,9 @@ import { compilerView, openProject } from "../../src/frontend/project.ts";
 import { sha256 } from "../../src/hash.ts";
 import { installedPrograms, loadLockFile, LOCK_PATH, type ToolState } from "../../src/toolchain.ts";
 import { build, launcher } from "./launcher.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
-const LIMIT = { timeout: 120_000 };
+const LIMIT = { timeout: HANG_MS };
 
 type Report = Record<string, string>;
 
@@ -40,7 +41,7 @@ const alive = ({ pid }: ChildProcess) => !/^\d+ \(.*\) [ZX] /.test(readFileSync(
 
 async function start(program: string, args: string[], env: Record<string, string>) {
   // Descriptor 3 stands for one that the parent left open.
-  const child = spawn(program, args, { env, stdio: ["ignore", "pipe", "pipe", "pipe"], timeout: 60_000, killSignal: "SIGKILL" });
+  const child = spawn(program, args, { env, stdio: ["ignore", "pipe", "pipe", "pipe"], timeout: HANG_MS, killSignal: "SIGKILL" });
   let stdout = "", stderr = "";
   child.stdout!.on("data", (data: Buffer) => (stdout += data));
   child.stderr!.on("data", (data: Buffer) => (stderr += data));
@@ -218,9 +219,9 @@ test("a compiler that writes more than the output limit is ended", LIMIT, async 
   const dir = folder(t);
   writeFileSync(join(dir, "tsconfig.json"), "{}");
   const compiler = join(dir, "compiler");
-  writeFileSync(compiler, "#!/bin/sh\nhead -c 3000000 /dev/zero\nexec sleep 60\n", { mode: 0o755 });
+  writeFileSync(compiler, "#!/bin/sh\nhead -c 3000000 /dev/zero\nexec sleep 600\n", { mode: 0o755 });
   const options = { projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip" as const, start: DIRECT, compiler };
-  await assert.rejects(openProject({ ...options, outputLimitBytes: 1_000_000, analysisLimitMs: 50_000 }),
+  await assert.rejects(openProject({ ...options, outputLimitBytes: 1_000_000, analysisLimitMs: HANG_MS }),
     { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler wrote more than 1000000 bytes" });
 });
 
@@ -284,7 +285,7 @@ test("a compiler that holds more memory or makes more threads than it may is end
     const compiler = join(dir, "compiler");
     writeFileSync(compiler, `#!/bin/sh\nexec '${process.execPath}' -e '${code}'\n`, { mode: 0o755 });
     return openProject({
-      projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip", start: DIRECT, compiler, analysisLimitMs: 50_000, ...limits,
+      projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip", start: DIRECT, compiler, analysisLimitMs: HANG_MS, ...limits,
     });
   };
   await assert.rejects(opened("const held = Buffer.alloc(400e6, 1); setInterval(() => held, 1000)", { memoryLimitBytes: 200e6 }),
@@ -322,7 +323,7 @@ test("a compiler that runs while /proc does not show its memory is ended", LIMIT
     syncBuiltinESMExports();
   }
   const opened = () => openProject({
-    projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip", start: DIRECT, compiler, analysisLimitMs: 30_000,
+    projectFile: join(dir, "tsconfig.json"), projectCompiler: "skip", start: DIRECT, compiler, analysisLimitMs: HANG_MS,
   });
   const failed = (why: string) => ({ reasonCode: "COMPILER_FAILED", message: `TypeScript failed: the memory limit of the compiler process cannot be kept: ${why}` });
   shows(() => "State:\tZ (zombie)\nThreads:\t2\n");
@@ -374,7 +375,7 @@ test("the compiler probe of check-env gives the refusal that a run would give", 
 test("the compiler probe of check-env ends a compiler that does not answer", LIMIT, async (t) => {
   const dir = folder(t);
   const compiler = join(dir, "compiler");
-  writeFileSync(compiler, "#!/bin/sh\nexec sleep 100\n", { mode: 0o755 });
+  writeFileSync(compiler, "#!/bin/sh\nexec sleep 600\n", { mode: 0o755 });
   const answer = await probeCompiler({ tool: { name: "confine", state: "missing" }, consent: true, folder: folder(t), compiler });
   assert.equal(answer, "TypeScript failed: the analysis time limit was reached");
 });

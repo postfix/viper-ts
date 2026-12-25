@@ -12,9 +12,10 @@ import { sha256 } from "../../src/hash.ts";
 import { SnapshotError } from "../../src/frontend/snapshot.ts";
 import { DIRECT } from "../../src/confine.ts";
 import { gone as ended } from "./helpers/gone.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
 // Each test starts a compiler, which on a busy machine takes long.
-const LIMIT = { timeout: 300_000 };
+const LIMIT = { timeout: HANG_MS };
 
 // The paths under which the snapshot holds the files of the project. It names them from the lowest
 // folder that contains all files read, which can be above <dir> when a parent folder has a package.json.
@@ -1734,11 +1735,11 @@ test("many refused targets leave no listeners on the compiler's process", LIMIT,
 const SCOPE = ["--user", "--scope", "-q", "-p", "Delegate=yes", "-p", "MemoryMax=2G", "-p", "TasksMax=256", "--"];
 
 test("the compiler runs under a memory limit, and reaching it is named", {
-  timeout: 600_000, skip: spawnSync("systemd-run", [...SCOPE, "true"]).status !== 0 && "systemd-run cannot make a cgroup of its own here",
+  timeout: 2 * HANG_MS, skip: spawnSync("systemd-run", [...SCOPE, "true"]).status !== 0 && "systemd-run cannot make a cgroup of its own here",
 }, () => {
   const opened = (bytes: number, ...more: string[]) => JSON.parse(execFileSync("systemd-run",
     [...SCOPE, process.execPath, fileURLToPath(new URL("fixtures/compiler-memory.ts", import.meta.url)), String(bytes), ...more],
-    { encoding: "utf8", timeout: 500_000 }));
+    { encoding: "utf8", timeout: HANG_MS }));
   assert.deepEqual(opened(1 << 30), { opened: true });
   assert.deepEqual(opened(1 << 22), { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process reached its memory limit" });
   // Also where the /proc of another PID namespace is not searched: the group and its limit stay.

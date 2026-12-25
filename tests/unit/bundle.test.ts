@@ -12,6 +12,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BundleError, filesBelow, pathsProblem, readBundle, writeBundle, type BundleContents, type Links, type SnapshotContents, checkContent, checkSizes, contentBytes, valueCounter } from "../../src/evidence/bundle.ts";
 import { fileListDigest, sha256 } from "../../src/hash.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
 const root = mkdtempSync(join(tmpdir(), "viper-ts-bundle-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -208,7 +209,7 @@ test("a signal that arrives with the last file written leaves no folder", async 
     await writeBundle(${JSON.stringify(join(parent, "run"))}, input);
     console.log("answered");
   `;
-  const child = spawn(process.execPath, ["--input-type=module", "--eval", script], { timeout: 60_000 });
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", script], { timeout: HANG_MS });
   let output = "";
   child.stdout.on("data", (data) => (output += data));
   assert.deepEqual(await once(child, "close"), [143, null]);
@@ -236,7 +237,7 @@ test("writeBundle does not start after a signal, also while an earlier cleanup s
     setInterval(() => {}, 1000);
     process.kill(process.pid, "SIGTERM");
   `;
-  const child = spawn(process.execPath, ["--input-type=module", "--eval", script], { timeout: 20000 });
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", script], { timeout: HANG_MS });
   let output = "";
   child.stdout.on("data", (data) => (output += data));
   assert.deepEqual(await once(child, "close"), [143, null]);
@@ -754,7 +755,7 @@ test("a receipt over the limit of the other files is written and read", async ()
 // file is read, so their number has a limit for the writer and the reader.
 const empties = (marks: number) => `[${"{},".repeat(marks / 2 - 1)}{}]`;
 
-test("a JSON file with too many values is refused before it is parsed, and is not written", { timeout: 120_000 }, async () => {
+test("a JSON file with too many values is refused before it is parsed, and is not written", { timeout: HANG_MS }, async () => {
   const parent = folder();
   const input = contents();
   input.files[0] = { path: "contracts.json", bytes: Buffer.from(empties(17_000_000)) };
@@ -762,7 +763,7 @@ test("a JSON file with too many values is refused before it is parsed, and is no
   assert.deepEqual(listing(parent), []);
 });
 
-test("a forged receipt.json with millions of values is refused by their number", { timeout: 120_000 }, async () => {
+test("a forged receipt.json with millions of values is refused by their number", { timeout: HANG_MS }, async () => {
   const out = join(folder(), "run");
   await writeBundle(out, contents());
   const receipt = readFileSync(join(out, "receipt.json"), "utf8");
@@ -770,7 +771,7 @@ test("a forged receipt.json with millions of values is refused by their number",
   await assert.rejects(readBundle(out), /too many values/);
 });
 
-test("forged files of a bundle are refused by the number of their values, also all together", { timeout: 300_000 }, async () => {
+test("forged files of a bundle are refused by the number of their values, also all together", { timeout: HANG_MS }, async () => {
   const out = join(folder(), "run");
   const input = contents();
   input.files = [...NAMES, "contracts.json", "targets/0/map.json"].map((path) => ({ path, bytes: Buffer.from("{}") }));
@@ -792,7 +793,7 @@ test("forged files of a bundle are refused by the number of their values, also a
 });
 
 // Each new name of a key costs the engine several microseconds when a file is parsed.
-test("files with too many different keys are refused before they are parsed", { timeout: 120_000 }, async () => {
+test("files with too many different keys are refused before they are parsed", { timeout: HANG_MS }, async () => {
   const out = join(folder(), "run");
   const input = contents();
   const keys = Array.from({ length: 1_600_000 }, (_, i) => `"${i.toString(36)}":""`).join(",");
@@ -889,7 +890,7 @@ test("readBundle compares the invariants of a claim with contracts.json and the 
 });
 
 // M4 design "Receipt": a trace adds two long values to each target.
-test("a receipt that holds 100 traces of the longest values beside all else is written and read", { timeout: 300_000 }, async () => {
+test("a receipt that holds 100 traces of the longest values beside all else is written and read", { timeout: HANG_MS }, async () => {
   const out = join(folder(), "run");
   const input = contents();
   // 80 MiB for the targets, 75 MiB of long values and 30 MiB for the rest of the run are at most 185 MiB.
@@ -900,7 +901,7 @@ test("a receipt that holds 100 traces of the longest values beside all else is w
 
 // A saved source can have 64 MiB of line ends, and two targets can share it. The reader counts the lines in one
 // pass, without a list of them: with a heap of 512 MiB a list would not fit.
-test("the lines of a large saved source are counted without a list of them", { timeout: 300_000 }, async () => {
+test("the lines of a large saved source are counted without a list of them", { timeout: HANG_MS }, async () => {
   const out = join(folder(), "run");
   const input = ofLoop();
   const file = input.source!.files[0]!;

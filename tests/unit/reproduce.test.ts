@@ -28,6 +28,7 @@ import { launcher } from "./launcher.ts";
 
 import { report } from "../../src/report.ts";
 import { withStart } from "./helpers/started.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-reproduce-")));
@@ -1995,7 +1996,7 @@ test("a signal during the write of a report leaves no half of it", { timeout: 60
     setTimeout(() => {}, 1000);
   `);
   const before = readdirSync(at("out")).sort();
-  const { status, signal, stderr } = spawnSync(process.execPath, [at("child.mjs")], { timeout: 60_000 });
+  const { status, signal, stderr } = spawnSync(process.execPath, [at("child.mjs")], { timeout: HANG_MS });
   assert.ok(status === 130 || signal === "SIGINT", `${status} ${signal} ${stderr}`);
   const left = readdirSync(at("out")).sort().filter((name) => !before.includes(name));
   // Nothing, or the whole report: never a part of it, and no temporary file.
