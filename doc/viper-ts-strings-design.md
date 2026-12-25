@@ -183,6 +183,8 @@ Run first, under the prover lock, each under 60 s. If 1 or 2 fails, stop and rep
 2. The longest literal whose proof stays under 5 s; lower the 1,000 limit to it.
 3. The position that Silicon reports for a failed `js_narrow_*` precondition.
 
+**Result of probe 1, 25 December 2026: failed.** With `smt.relevancy=0`, Silicon reaches no answer within 15 s for two true claims: `a == Seq(111, 110)` implies `a != Seq(111, 102, 102)`, and a precondition `a == Seq(1, 2, 3, 4, 5)` implies the same as postcondition. Without the option it proves them in 4 s and 6 s, start of Java included. One-unit literals, variables and the false claims tried gave the expected answer with and without it. Probes 2 and 3 are open. The representation or the options must be decided before step 1.
+
 ## Tests
 
 For each rule: a true and a false corpus case with independent review, a refused neighbour, a wrong translation that a backend test rejects, and the Test262 files that apply.
