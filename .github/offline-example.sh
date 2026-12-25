@@ -35,6 +35,7 @@ if [ "${1:-}" != --inside ]; then
   case "$work/" in "$repository"/*) echo "the work folder is inside the checkout" >&2; exit 1 ;; esac
 
   # What needs the network is done before it is cut: the package and its dependencies.
+  # `npm pack` builds the launcher of the package first (prepack).
   (cd "$repository" && npm run build && npm pack --pack-destination "$work")
   mkdir "$work/install" "$work/project" "$work/project/src"
   (cd "$work/install" && npm install --prefix . --no-audit --no-fund "$work"/viper-ts-*.tgz)

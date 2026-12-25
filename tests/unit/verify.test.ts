@@ -1808,8 +1808,10 @@ test("by consent in the host configuration the compiler runs unconfined, and onl
 
 test("without confinePath the launcher of the package confines the compiler", LIMIT, async (t) => {
   const s = setup(t, { config: { confinePath: undefined } });
-  const { output, receipt, starts } = await ran(s.options);
-  assert.deepEqual([output.status, starts], ["PROVED", [installedPrograms().launcher]], JSON.stringify(output));
+  // The launcher of this computer stands in for the one of a package, which only packing builds.
+  const installed = { ...installedPrograms(), launcher: launcher() };
+  const { output, receipt, starts } = await ran({ ...s.options, installed });
+  assert.deepEqual([output.status, starts], ["PROVED", [installed.launcher]], JSON.stringify(output));
   assert.equal(receipt!.confinement!.mode, "confined");
 });
 

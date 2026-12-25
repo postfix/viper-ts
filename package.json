@@ -7,9 +7,11 @@
   "type": "module",
   "engines": { "node": "24.24.0" },
   "bin": { "viper-ts": "dist/cli.js" },
-  "files": ["dist", "schemas", "semantics", "toolchain.lock.json", "prebuilt", "NOTICE"],
+  "files": ["dist", "schemas", "semantics", "toolchain.lock.json", "prebuilt/linux-x64", "NOTICE"],
   "scripts": {
-    "build": "confine/package.sh && tsc -p tsconfig.test.json && tsc -p tsconfig.json && cp src/evidence/*.mjs dist/evidence/",
+    "build": "tsc -p tsconfig.test.json && tsc -p tsconfig.json && cp src/evidence/*.mjs dist/evidence/",
+    "build:launcher": "confine/package.sh",
+    "prepack": "npm run build:launcher",
     "test:unit": "node --test --test-timeout=600000 tests/unit/*.test.ts",
     "test:backend": "node --test --test-concurrency=2 --test-timeout=900000 tests/backend/*.test.ts",
     "test:replay": "node --test --test-timeout=2800000 tests/replay/*.test.ts",

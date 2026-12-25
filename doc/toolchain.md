@@ -2,6 +2,8 @@
 
 Viper-TS runs on Linux x64 only. It does not download tools: you install them outside any project that you verify, and name them in a host configuration file. [`toolchain.lock.json`](../toolchain.lock.json) pins the versions and SHA-256 hashes. `viper-ts check-env` compares each tool with that file.
 
+Nobody but you (and root) may be able to write to the folder where Viper-TS is installed or to the folders of the tools. Each tool is checked and then started, so a file that is replaced after the check would be started. This holds for the `viper-confine` of the package, for `confinePath` and for every other tool.
+
 The examples install into `/opt/viper-ts`. Any other folder outside the projects you verify works: set `PREFIX` to it. Run the command blocks in this order, in one shell, from the root of a Viper-TS checkout. The first block sets `PREFIX`, which later blocks use. No block leaves you in another folder.
 
 ## Memory
@@ -17,7 +19,7 @@ A proof can use about 12 GiB of memory: a 4 GiB Java heap, and 4 GiB for each of
 | Java | Eclipse Temurin JDK 21.0.13.1+2 | Official Linux x64 build |
 | Z3 | 4.13.3 | `z3-4.13.3-x64-glibc-2.35.zip`, which needs glibc 2.35 or later |
 | Runner JAR | 0.1.0 | Not published yet; see "Runner JAR" |
-| `viper-confine` | 1 | Built by `npm run build` from `confine/confine.c` with zig 0.17.1; see "Compiler confinement" |
+| `viper-confine` | 1 | Built by `npm run build:launcher` from `confine/confine.c` with zig 0.17.1; see "Compiler confinement" |
 | Replay image | `node:24.24.0-bookworm-slim` | Pulled by digest with Podman or Docker |
 
 ## Download, check and unpack
@@ -58,7 +60,15 @@ The lock file hashes the whole Java folder and the whole TypeScript packages, so
 
 ## Build Viper-TS
 
-The build needs zig 0.17.1, which builds `viper-confine`:
+```sh
+export PATH="$PREFIX/node/bin:$PATH"
+npm ci
+npm run build
+```
+
+`npm ci` installs TypeScript 7.1.2. Run Viper-TS with the Node from this folder, because the tool checks hash the Node program that runs it.
+
+The compiler confinement needs `viper-confine`, which is built with zig 0.17.1:
 
 ```sh
 (cd "$PREFIX/downloads" &&
@@ -67,17 +77,13 @@ The build needs zig 0.17.1, which builds `viper-confine`:
   mkdir -p "$PREFIX/zig" &&
   tar -xJf "$PREFIX/downloads/zig-x86_64-linux-0.17.1.tar.xz" -C "$PREFIX/zig" --strip-components=1
 
-export PATH="$PREFIX/node/bin:$PATH"
 export VIPER_TS_ZIG="$PREFIX/zig/zig"
-npm ci
-npm run build
+npm run build:launcher
 ```
 
-`npm run build` puts `viper-confine` and its two licence texts into `prebuilt/linux-x64/`, which is not committed, and keeps them only when the program has the hash in `toolchain.lock.json`. Without `VIPER_TS_ZIG` it stops and says so.
+It puts the program and its two licence texts into `prebuilt/linux-x64/`, which is not committed, and keeps them only when the program has the hash in `toolchain.lock.json`. Without `VIPER_TS_ZIG` it stops and says so. `npm run build` does not need zig.
 
-`npm ci` installs TypeScript 7.1.2. Run Viper-TS with the Node from this folder, because the tool checks hash the Node program that runs it.
-
-To use Viper-TS as an installed command, pack the built checkout and install the package in another folder. `viper-ts` there runs with the `node` on `PATH`, which must be the pinned one:
+To use Viper-TS as an installed command, pack the built checkout and install the package in another folder. `npm pack` runs `build:launcher` itself, so it needs `VIPER_TS_ZIG` too. `viper-ts` there runs with the `node` on `PATH`, which must be the pinned one:
 
 ```sh
 VIPER_TS=$PWD
@@ -91,7 +97,7 @@ export PATH="$PREFIX/viper-ts/node_modules/.bin:$PATH"
 
 ## Compiler confinement
 
-Viper-TS starts the TypeScript compiler through `viper-confine`, which allows it no network, no new process and no open file but its own streams (R-SEC-03, [design](viper-ts-confinement-design.md)). `npm run build` builds it, and the package of `npm pack` carries it in `prebuilt/linux-x64/`, so a user of the package needs no zig.
+Viper-TS starts the TypeScript compiler through `viper-confine`, which allows it no network, no new process and no open file but its own streams (R-SEC-03, [design](viper-ts-confinement-design.md)). `npm run build:launcher` builds it, and the package of `npm pack` carries it in `prebuilt/linux-x64/`, so a user of the package needs no zig.
 
 Without `confinePath` in the host configuration that program is used. `confinePath` names another one, outside the verified project, and always wins. Either is accepted only with the hash in `toolchain.lock.json`. To build one outside the checkout, run `confine/build.sh "$VIPER_TS_ZIG" <folder>` from the root of the checkout, with a folder that exists.
 

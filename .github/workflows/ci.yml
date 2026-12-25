@@ -41,8 +41,8 @@ jobs:
           echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
       - name: Check Node against the lock file
         run: echo "$(jq -r .tools.node.sha256 toolchain.lock.json)  $(command -v node)" | sha256sum -c -
-      # `npm run build` builds viper-confine of the package with it, and so do the unit tests. Both compare its
-      # hash with the lock file.
+      # `npm run build:launcher` builds viper-confine of the package with it, and so do the unit tests. Both compare
+      # its hash with the lock file.
       - name: Install zig
         run: |
           cd "$RUNNER_TEMP"
@@ -53,6 +53,7 @@ jobs:
           echo "VIPER_TS_ZIG=$RUNNER_TEMP/zig/zig" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run build
+      - run: npm run build:launcher
       - run: npm run test:unit
       # The step above has no cgroup that it may write to and tests the way without one. Here the tests of
       # started programs run in a cgroup of their own user, and none may be skipped. Ubuntu forbids the

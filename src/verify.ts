@@ -28,7 +28,7 @@ import { onInterrupt, type HostEnvironment } from "./process.ts";
 import { portableMessage, printStack, removeFolderOrName, shortened } from "./terminal.ts";
 import {
   checkContainerEngine, checkPlatform, checkTools, folderDigest, hostConfigPath, loadHostConfig, loadLockFile,
-  requireTools, toolchainUsed, type ReplayReason, type ToolchainUsed,
+  requireTools, toolchainUsed, type Installed, type ReplayReason, type ToolchainUsed,
 } from "./toolchain.ts";
 
 // What reproduce knows about a target from the bundle that it repeats.
@@ -54,6 +54,7 @@ export interface VerifyOptions {
   workDir: string;
   // Only tests pass these, and reproduce passes some of them on. No option or environment variable may reach them.
   configPath?: string;
+  installed?: Installed;
   compiler?: string;
   openCapabilities?: ReadonlySet<CapabilityId>;
   /** The bytes of the Viper programs that one run may keep. Only for tests. */
@@ -268,7 +269,7 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered, work: 
   // a tool may be, and the approved roots are those of the receipt. So the checks against a project are of verify only.
   const projectRoot = options.saved ? undefined : projectRootOf(options.projectFile);
   const config = loadHostConfig(options.configPath ?? hostConfigPath(options.host), projectRoot);
-  const found = await checkTools(lock, config);
+  const found = await checkTools(lock, config, options.installed);
   gathered.toolchain = toolchainUsed({ lock, tools: found, semanticsDigest });
   requireTools(found);
   // Recorded also when nothing is replayed. It does not affect a proof.

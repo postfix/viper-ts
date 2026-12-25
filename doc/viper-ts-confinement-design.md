@@ -183,7 +183,7 @@ The difference is below the noise of the measurement. The probe run is below 1 m
 * The program links musl and zig's compiler runtime statically, both under the MIT licence. Their licence texts lie beside the built program; `doc/toolchain.md` names them. `NOTICE` does not change: nothing is published.
 * `toolchain.lock.json`: `tools.confine` with `version` and `sha256`. Host configuration: `confinePath`, optional, outside the project like the other tools.
 * Like the runner JAR it is not published: users build it, and CI builds it. A binary is not committed, because nobody could review it.
-* So that a user of the npm package needs no C toolchain, `npm run build` puts the launcher and the two licence texts into the package as `prebuilt/linux-x64/` (`confine/package.sh`, with the zig that `VIPER_TS_ZIG` names; it keeps nothing with another hash). Where the host configuration has no `confinePath`, that file is used, and it is accepted only with the hash of `toolchain.lock.json`, as any other. An explicit `confinePath` wins, also where it leads to nothing.
+* So that a user of the npm package needs no C toolchain, `npm run build:launcher` puts the launcher and the two licence texts into `prebuilt/linux-x64/` of the package (`confine/package.sh`, with the zig that `VIPER_TS_ZIG` names; it keeps nothing with another hash). `npm pack` runs it (`prepack`), so no package is packed without it; `npm run build` needs no zig. Where the host configuration has no `confinePath`, that file is used, and it is accepted only with the hash of `toolchain.lock.json`, as any other. An explicit `confinePath` wins, also where it leads to nothing.
 
 ## Files
 
