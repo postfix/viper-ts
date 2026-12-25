@@ -122,13 +122,19 @@ export function receiptDiagnostics(
   return [...kept, { message: `${left} more diagnostics are not listed`, span: null }];
 }
 
-// The last guard for what goes into the receipt, which is made to be passed on. No message names a tool by
-// its path, but a text can still name a file: the home folder is then written as ~.
+// What can follow a folder in a message: the rest of a path, or what ends it in a sentence. Before any other
+// character, such as in /home/me2 or /home/me.bak, the name is that of another folder.
+const NAME_END = "(?=$|[/'\"`\\s:,;()\\[\\]{}<>]|\\.(?:\\s|$))";
+
+// The last guard for what goes into the receipt, which is made to be passed on, and into the output. No message
+// names a tool by its path, but a text can still name a file: the home folder is then written as ~.
 export function withoutHome(text: string, home: string): string {
   let shortened = text;
   // As given, and as it is when its links are followed. "/" as a home folder would replace every separator.
   for (const folder of [home, projectRootOf(join(home, "x"))]) {
-    if (folder !== undefined && folder.length > 1) shortened = shortened.split(join(folder, "/")).join("~/");
+    if (folder === undefined || folder.length <= 1) continue;
+    const literal = join(folder, ".").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    shortened = shortened.replace(new RegExp(literal + NAME_END, "g"), "~");
   }
   return shortened;
 }
@@ -290,7 +296,7 @@ const summary = ({ target, status, reasonCode, diagnostics }: TargetResult) => (
 function without({ reasonCode, diagnostics }: Failure, targets: TargetResult[], home: string) {
   const status = statusOf(reasonCode);
   const output: VerifyOutput = {
-    status, reasonCode, diagnostics, receipt: null,
+    status, reasonCode, diagnostics: receiptDiagnostics(diagnostics, home, ...RUN_DIAGNOSTICS), receipt: null,
     targets: targets.map((target) => summary({ ...target, status, reasonCode, diagnostics: receiptDiagnostics(target.diagnostics, home) })),
   };
   return { output, exitCode: exitCode(status) };

@@ -235,6 +235,23 @@ test("an existing --out directory gives OUTPUT_EXISTS and nothing is written", L
   assert.deepEqual(readdirSync(s.at("out/run")), ["keep"]);
 });
 
+// Without a receipt the run's diagnostics are all that is printed, and they name --out.
+test("an output without a receipt has the home folder as ~", LIMIT, async (t) => {
+  const s = setup(t);
+  const options = { ...s.options, host: { HOME: s.dir } };
+  s.write("out/run/keep", "kept");
+  for (const [out, message] of [[s.at("out/run"), "~/out/run exists"], [s.dir, "~ exists"]] as const) {
+    const { output } = await run({ ...options, out });
+    assert.deepEqual(output.diagnostics, [{ message, span: null }]);
+  }
+  // A file stands where a folder of --out has to be made.
+  s.write("blocked", "a file");
+  const { output } = await run({ ...options, out: s.at("blocked/run") });
+  assert.equal(output.reasonCode, "EVIDENCE_WRITE_FAILED");
+  assert.match(output.diagnostics[0]!.message, /~\/blocked/);
+  assert.ok(!JSON.stringify(output).includes(s.dir), JSON.stringify(output));
+});
+
 test("a bundle that cannot be written gives EVIDENCE_WRITE_FAILED without a receipt", LIMIT, async (t) => {
   const s = setup(t);
   s.write("out", "a file");
@@ -885,6 +902,13 @@ test("the home folder is written as ~ also behind a link, and not at all when it
   assert.equal(withoutHome(`${s.at("real")}/a`, s.at("linked")), "~/a");
   assert.equal(withoutHome(`${s.at("linked")}/a`, s.at("linked")), "~/a");
   assert.equal(withoutHome("/etc/a", "/"), "/etc/a");
+  // The folder itself, where its name ends; another folder whose name begins with it stays.
+  const home = "/home/me";
+  assert.equal(withoutHome("mkdir '/home/me'", home), "mkdir '~'");
+  assert.equal(withoutHome("/home/me exists, not /home/me: see /home/me.", `${home}/`), "~ exists, not ~: see ~.");
+  for (const other of ["/home/me2/a", "/home/me2", "/home/me.bak/a", "/home/me-old", "/home/me_1"]) {
+    assert.equal(withoutHome(other, home), other);
+  }
 });
 
 // The process says that it is another computer, for as long as `work` runs.
