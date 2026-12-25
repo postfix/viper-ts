@@ -155,6 +155,8 @@ A gate exists per capability, and a rule ID per token and operand representation
 | `scalar.string` | `literal-string`, `equal-string`, `not-equal-string`, `conditional-string`, `declare-string`, `assign-string`, `return-string`, `call-string`, `read-field-string`, `write-field-string`; step 7 `length-string`; step 8 `add-string` |
 | `scalar.tagged` | `literal-null`, `literal-undefined`, `equal-tagged`, `not-equal-tagged`, `conditional-tagged`, `declare-tagged`, `assign-tagged`, `return-tagged`, `call-tagged`, `wrap-tagged` (a value used as a tagged value), `narrow`; step 9 `read-field-tagged`, `write-field-tagged` |
 
+Each type also has `argument-*` and `initial-field-*` rules. The rules of a call and of an argument need `call.closed`, those of a field need `heap.record`; a function with a value of a new type needs its gate through the type.
+
 The digest of a rule of `scalar.string` covers `semantics/string.vpr`, as that of a number rule covers `number.vpr`. A string field needs `heap.record` and `scalar.string`. A nullable string needs both new gates. `rules.schema.json` gets the new type names; `qualification.schema.json` gets eight capabilities instead of six. Both gates stay closed until step 10, so everything new is refused for users until then.
 
 ## Values in files
