@@ -74,7 +74,7 @@ The commands came with milestone M1. Milestone M2 added `number`, milestone M3 r
 
 `check-env` answers `"ready":true` when proofs can run. `report` writes a redacted report of a bundle that you can pass on without the source.
 
-The result bundle contains a generated Viper program, original-source mappings, verification obligations and decisions, recorded assumptions, toolchain identities, and a JSON receipt that `reproduce` can check. When a counterexample can be concretely replayed, it also contains the witness and observed violation. The receipt has schema version 3: a proof in it is conditional on external callers keeping the listed assumptions, and every field that it lacks has a reason under `absent`. `reproduce` also checks a bundle of version 2, and answers one of version 1 with `UNSUPPORTED_RECEIPT_VERSION`.
+The result bundle contains a generated Viper program, original-source mappings, verification obligations and decisions, recorded assumptions, toolchain identities, and a JSON receipt that `reproduce` can check. When a counterexample can be concretely replayed, it also contains the witness and observed violation. New receipts use schema version 4 and record the declared or inferred return type in each target claim. A proof is conditional on external callers keeping the listed assumptions. The receipt explains missing evidence under `absent`. `reproduce` also checks bundles with version 2 or 3 receipts and answers one of version 1 with `UNSUPPORTED_RECEIPT_VERSION`.
 
 ### New in M4
 

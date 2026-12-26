@@ -22,6 +22,10 @@ This is the plan for the parts of R-SEM-05, R-VIP-02, R-HEAP-01 and R-EVD-01 tha
 
 ## Version of the receipt
 
+**Current implementation (schema version 4).** New receipts require `claim.result` in every target claim. It records the declared or inferred return type and any `null` or `undefined` alternatives. The reader checks its agreement with the return rules and capabilities recorded in `features`. Versions 2 and 3 omit `claim.result` and remain readable. `reproduce` uses the internal `receiptVersion?: 2 | 3` option to repeat older bundles in their recorded format. Each `targets/<n>/obligations.json` uses the receipt version. Redacted reports and saved replay records use their own schema versions, 1 and 2 respectively.
+
+**Original version 3 design.** The rest of this document records the version 3 plan.
+
 A new run writes receipt `schemaVersion` 3. `obligations.json` carries the same number. Version 3 is also the version of the confinement report of `next/confine`, which adds its field to it; this branch owns the version change. The reader accepts 2 and 3. Version 1 keeps its message `UNSUPPORTED_RECEIPT_VERSION`.
 
 *   For a version 2 bundle, the schema, `validateReceipt`, the obligation kinds, the `absent` texts and `checkTargets` stay as they are today. The stored `m2` and `m3` receipts stay accepted byte for byte.

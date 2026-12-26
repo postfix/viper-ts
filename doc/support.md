@@ -86,7 +86,9 @@ Put `verify` or `reproduce` before its options. Give each option once. Write a v
 
 Only the account that ran `verify` can read the bundle: its folders have mode 0700 and its files 0600. To let another account check it, give that account a copy that it can read. A bundle that cannot be read gives `CORRUPT_EVIDENCE`, as a damaged one does.
 
-`verify` writes receipt schema version 3. `reproduce` and `report` read versions 2 and 3. A bundle of version 1 cannot be checked by this version: `reproduce` answers `UNSUPPORTED` / `UNSUPPORTED_RECEIPT_VERSION` with exit code 2. Repeat it with the version that made it.
+`verify` writes receipt schema version 4. Each `targets/<n>/obligations.json` file carries the receipt's schema version. `reproduce` and `report` read versions 2, 3 and 4. When `reproduce` repeats a proof, it writes and compares a temporary bundle in the recorded receipt version. `report` writes a redacted report with its own schema version 1 and omits `claim.result`. When concrete replay saves a `replay.json` file, the file uses its own schema version 2.
+
+For a version 1 receipt, `reproduce` and `report` answer `UNSUPPORTED` / `UNSUPPORTED_RECEIPT_VERSION` with exit code 2. Repeat it with the version that made it.
 
 `reproduce` proves the source that is inside the bundle, not yours. To know that the result is about your file, compare `sourceSha256` in the receipt (under the target) with the output of `sha256sum` for your file.
 
@@ -415,7 +417,7 @@ The replay container confines the code that is run. `viper-confine` confines the
 
 A confined compiler gets the project's files only through Viper-TS. It cannot open a file, use the network, start a process or signal one, and its standard error is dropped, so a compiler that crashes says only that its process ended. It can still ask for the names, sizes, times and link targets of files on your computer (`stat`, `readlink`) and report them in a message. On a kernel without Landlock it can also run another program, which stays under the same limits.
 
-The receipt says in `confinement` how the compiler ran: `mode` is `confined` or `unconfined`, and `mechanism` names `viper-confine` with its hash, or your consent. A receipt of version 2 has no such report. The `absent` field of a receipt gives a reason for every field that it lacks, except `toolchain.codeDigest`, which receipts of older builds do not have. After a failure of the whole run, the reason for a field of a target only says that the run's result replaced the target's own.
+The receipt says in `confinement` how the compiler ran: `mode` is `confined` or `unconfined`, and `mechanism` names `viper-confine` with its hash, or your consent. Versions 3 and 4 record confinement once it has been decided. Version 2 omits the report. Each version 4 claim has `claim.result` with the declared or inferred return type in `type` and any `null` or `undefined` alternatives in `nullable`. Versions 2 and 3 omit `claim.result`. The `absent` field explains missing evidence, such as a missing confinement report or a proof that never ran. Older builds can omit `toolchain.codeDigest` without an `absent` entry. After a failure of the whole run, the reason for a field of a target only says that the run's result replaced the target's own.
 
 A proof is about the files and settings that were read in that run. It does not replace tests.
 
