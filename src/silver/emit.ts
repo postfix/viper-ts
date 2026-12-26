@@ -11,7 +11,7 @@ import type { SourcePosition, ViperPosition } from '../evidence/receipt.ts';
 import type { ModelParameter } from '../evidence/model.ts';
 import type { Effect, ElementEffect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
 import { comparesLengths, integralConstant, isLength, lengthConstants } from '../lower/lengths.ts';
-import { isElementLine, loopLines, type ElementLine, type Loop, type LoopLine } from '../lower/loops.ts';
+import { allocatedTypes, isElementLine, loopLines, type ElementLine, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { countersOf, type CounterValue, type Counters } from '../lower/counters.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
@@ -122,7 +122,7 @@ export function stringLiteral(value: string): string {
 type Field = Extract<Expression, { kind: 'field' }>;
 // Every expression with a rule. An object literal and a call are no operands: they are written by their own
 // statements.
-type Operation = Exclude<Expression, { kind: 'variable' | 'allocate' | 'call' | 'wrap' | 'narrow' }>;
+type Operation = Exclude<Expression, { kind: 'variable' | 'allocate' | 'array-literal' | 'call' | 'wrap' | 'narrow' }>;
 
 type Equality = Extract<Expression, { kind: 'binary' }>;
 // `===` or `!==` on tagged values, which no rule writes: it compares the tags, and the payloads of two values.
@@ -222,13 +222,22 @@ function total(e: unknown): boolean {
 
 const elementField = (type: ValueType) => `js_el_${type}`;
 const locations = (type: ValueType) => `js_locs_${type}`;
+// The same set in a method that allocates arrays of the type, which grows; and the set as it was before a loop.
+const grownSet = (type: ValueType) => `js_set_${type}`;
+const setBefore = (loop: number, type: ValueType) => `js_old${loop}_${type}`;
+
+/** The method without a body that gives a new array its length and one permission for each element. */
+export const initialiser = (type: string, length: number) => `method js_init_array_${type}_${length}(c: Ref)\n`
+  + `  ensures js_length(c) == ${length}\n`
+  + Array.from({ length }, (_, k) => `  ensures acc(js_slot(c, ${k}).js_el_${type})\n`).join('');
 const typeOfElements = (array: Type) => elementOf(array as ArrayKind);
-const everyLocation = (type: ValueType) =>
-  `forall l: Ref :: {l.${elementField(type)}} l in ${locations(type)} ==> acc(l.${elementField(type)})`;
+const everyLocation = (type: ValueType, set = locations(type)) =>
+  `forall l: Ref :: {l.${elementField(type)}} l in ${set} ==> acc(l.${elementField(type)})`;
 
 // The element types that the target reads or has an effect on.
 function elementTypes(fn: FunctionIr): ValueType[] {
   const types = new Set((fn.elementEffects ?? []).map(({ parameter }) => typeOfElements(fn.parameters[parameter]!.type)));
+  for (const type of allocatedTypes(fn.body)) types.add(type);
   const walk = (node: unknown): void => {
     if (typeof node !== 'object' || node === null) return;
     const one = node as Expression;
@@ -288,6 +297,7 @@ function withArguments(e: Expression, args: Expression[]): Expression {
       return { ...e, object: object.variable };
     }
     case 'allocate':
+    case 'array-literal':
     case 'call': throw new TypeError(`${e.kind} in a clause`);
   }
 }
@@ -322,6 +332,10 @@ class Writer {
   private readonly target: FunctionIr;
   // While true, what is written has no obligation: a callee's header, and the text of its clause at a call.
   private silent = false;
+
+  // The element types of which the method that is proved makes arrays, and the initialisers that it calls.
+  grown: ReadonlySet<ValueType> = new Set();
+  private readonly initialisers = new Set<string>();
 
   private readonly limit: number;
   // From which offset of the method's text each origin holds, in the order of the offsets.
@@ -577,7 +591,7 @@ class Writer {
       this.write(viperName(e.variable));
       return start;
     }
-    if (e.kind === 'allocate') throw new TypeError('an object literal is not the whole value of a variable');
+    if (e.kind === 'allocate' || e.kind === 'array-literal') throw new TypeError('a literal is not the whole value of a variable');
     if (e.kind === 'call') throw new TypeError('a call is not the whole value of a temporary');
     if (e.kind === 'wrap') throw new TypeError('a tagged value stands only in an equality or a statement');
     if (e.kind === 'narrow') return this.narrow(e, clauseId);
@@ -845,18 +859,27 @@ class Writer {
     return { roots, made: others.length === 0 ? 'true' : others.join(' && ') };
   }
 
+  /** The set of locations of the type in the body of the method. */
+  private set(type: ValueType): string {
+    return this.grown.has(type) ? grownSet(type) : locations(type);
+  }
+
   // The lines of the elements and arrays of a loop. A quantified line has no brackets to leave out.
   private arrayLine(line: ElementLine, { index, span }: Loop, indent: string): void {
     this.usesArrays = true;
     if ('type' in line) {
+      if (line.kind === 'element-subset') {
+        this.line('loop_frame', span, `${setBefore(index, line.type)} subset ${this.set(line.type)}`, 0, indent);
+        return;
+      }
       if (line.kind === 'element-permission') {
-        this.line('loop_permission', span, everyLocation(line.type), 0, indent);
+        this.line('loop_permission', span, everyLocation(line.type, this.set(line.type)), 0, indent);
         return;
       }
       const field = elementField(line.type);
       const unwritten = line.written.map((variable) => ` && js_slot_a(l) != ${viperName(variable)}`).join('');
       this.line('loop_frame', span,
-        `forall l: Ref :: {l.${field}} l in ${locations(line.type)}${unwritten} ==> l.${field} == old[l_loop${index}](l.${field})`, 0, indent);
+        `forall l: Ref :: {l.${field}} l in ${line.since ? setBefore(index, line.type) : this.set(line.type)}${unwritten} ==> l.${field} == old[l_loop${index}](l.${field})`, 0, indent);
       return;
     }
     const name = viperName(line.variable);
@@ -867,7 +890,7 @@ class Writer {
     else if (line.kind === 'array-length') this.line('loop_frame', span, `js_ix_length(${length})`, 0, indent);
     else if (line.kind === 'array-within') {
       this.line('loop_frame', span,
-        `forall k: Int :: {js_slot(${name}, k)} 0 <= k && k < ${length} ==> js_slot(${name}, k) in ${locations(typeOfElements(line.variable.type))}`,
+        `forall k: Int :: {js_slot(${name}, k)} 0 <= k && k < ${length} ==> js_slot(${name}, k) in ${this.set(typeOfElements(line.variable.type))}`,
         0, indent);
     } else {
       const { roots, made } = this.elementAccess(line.variable, 'write' in line && line.write ? 'write' : 'read');
@@ -926,6 +949,9 @@ class Writer {
     }
     const inner = `${indent}  `;
     this.from(loop.span, 'loop-structure');
+    for (const type of allocatedTypes([loop.test, loop.body, loop.update])) {
+      this.write(`${setBefore(loop.index, type)} := ${this.set(type)}\n${indent}`);
+    }
     this.write(`label l_loop${loop.index}\n${indent}while (true)`);
     for (const line of loopLines(this.fn, loop)) this.automatic(line, loop, indent);
     // A counter has its key, or it is below 0, where no access is allowed (M6 design "Indexes").
@@ -971,6 +997,24 @@ class Writer {
     }
   }
 
+  // A new array, its length and permissions, its values, and its locations (M6 design "Literals").
+  allocateArray(target: Variable, { elements, type }: Extract<Expression, { kind: 'array-literal' }>, indent: string): void {
+    this.usesArrays = true;
+    const name = viperName(target);
+    const element = elementOf(type);
+    this.usesNumber ||= element === 'number';
+    this.usesString ||= element === 'string';
+    const count = elements.length;
+    this.initialisers.add(initialiser(element, count));
+    this.write(`${name} := ${newRef([])}\n${indent}js_init_array_${element}_${count}(${name})\n${indent}assert js_ix_literal(${count})`);
+    const slots = elements.map((_, k) => `js_slot(${name}, ${k})`);
+    for (const [k, value] of elements.entries()) {
+      this.write(`\n${indent}${slots[k]}.${elementField(element)} := `);
+      this.expression(value);
+    }
+    if (count > 0) this.write(`\n${indent}${grownSet(element)} := ${grownSet(element)} union Set(${slots.join(', ')})`);
+  }
+
   // `object.field := e`, of a nullable field its tag and then its payload.
   private store(object: string, field: string, e: Expression, indent: string): void {
     const [first, payload] = this.parts(field) as [string, string?];
@@ -989,7 +1033,7 @@ class Writer {
       this.record({ ...found, start: facts, end: this.text.length });
       return;
     }
-    const form = e.kind === 'element' || e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
+    const form = e.kind === 'element' || e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'array-literal' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
       : isTaggedEquality(e) || comparesLengths(e) ? '()' : ruleOf(e).viper!;
     const inner = form.startsWith('(') && form.endsWith(')') ? 1 : 0;
     this.record({ ...found, start, end: this.text.length - inner });
@@ -1064,6 +1108,7 @@ class Writer {
         this.writeElement(s, indent);
       } else if (s.kind === 'assign') {
         if (s.value.kind === 'allocate') this.allocate(s.variable, s.value, indent);
+        else if (s.value.kind === 'array-literal') this.allocateArray(s.variable, s.value, indent);
         else if (s.value.kind === 'call') this.call(s.variable, s.value, indent);
         else if (s.value.kind === 'element') this.element(s.variable, s.value, indent);
         else if (s.value.kind === 'field') {
@@ -1125,6 +1170,31 @@ class Writer {
     });
   }
 
+  // The sets that the literals of the method add to, each a local that starts as the parameter, and those of
+  // the loops that hold what stood before them.
+  growingSets(body: Statement[], indent: string): void {
+    const types = allocatedTypes(body);
+    this.grown = new Set(types);
+    for (const type of types) {
+      this.from(this.fn.span, 'declaration');
+      this.write(`${indent}var ${grownSet(type)}: Set[Ref]\n`);
+      this.from(this.fn.span, 'entry-value');
+      this.write(`${indent}${grownSet(type)} := ${locations(type)}\n`);
+    }
+    const loops = (list: Statement[]): void => {
+      for (const s of list) {
+        if (s.kind === 'if') [s.thenBody, s.elseBody].forEach(loops);
+        if (s.kind !== 'loop') continue;
+        for (const type of allocatedTypes([s.test, s.body, s.update])) {
+          this.from(s.span, 'declaration');
+          this.write(`${indent}var ${setBefore(s.index, type)}: Set[Ref]\n`);
+        }
+        loops(s.body);
+      }
+    };
+    loops(body);
+  }
+
   declareEntries(indent: string): void {
     for (const { name, type, span } of this.entryValues()) {
       this.from(span, 'declaration');
@@ -1161,7 +1231,8 @@ class Writer {
     const math = this.usesMath || this.usesArrays;
     const prefix = (number ? `${PRELUDE}\n` : '') + (string ? `${STRING_PRELUDE}\n` : '')
       + (unsigned ? `${LENGTH_PRELUDE}\n` : '') + (math ? `${MATH_PRELUDE}\n` : '')
-      + (this.usesArrays ? `${ARRAY_PRELUDE}\n${INDEX_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
+      + (this.usesArrays ? `${ARRAY_PRELUDE}\n${INDEX_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields
+      + [...this.initialisers].sort().join('');
     const members = [...used.map(([name]) => name), method];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
 
@@ -1190,6 +1261,9 @@ class Writer {
     }
     const declared = [...this.target.fields.flatMap(({ name }) => this.parts(name)), ...elementTypes(this.target)];
     for (const _ of declared) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
+    for (const text of [...this.initialisers].sort()) {
+      for (let i = text.split('\n').length - 1; i > 0; i--) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
+    }
 
     // The origin of a line is the one that holds where its text begins.
     const before = lines.length;
@@ -1443,6 +1517,7 @@ export function emitProgram(
     for (const declaration of out.declarations(local)) out.write(`  var ${declaration}\n`);
   }
   out.assignEntries('  ');
+  out.growingSets(body, '  ');
   if (fn.parameters.some(({ type }) => isArray(type))) out.counters = countersOf(body);
   out.statements(body, '  ');
   out.from(fn.span, 'block');

@@ -86,6 +86,9 @@ function literals(expression: Expression, found: (bigint | number | string)[]): 
     case "conditional":
       for (const part of [expression.condition, expression.whenTrue, expression.whenFalse]) literals(part, found);
       return;
+    case "array-literal":
+      for (const value of expression.elements) literals(value, found);
+      return;
     case "allocate":
       for (const { value } of expression.fields) literals(value, found);
       return;

@@ -5,7 +5,7 @@ import type { Checker } from 'typescript/async';
 import { otherUndefineds, undefinedIsHidden } from './global-undefined.ts';
 import { libraryMaths, MATH_CONSTANTS, MATH_FUNCTIONS, mathIsHidden, refusedCall } from './math.ts';
 import {
-  NodeFlags, SyntaxKind, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
+  NodeFlags, SyntaxKind, type ArrayLiteralExpression, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
   type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ObjectLiteralExpression, type ParenthesizedExpression,
   type ElementAccessExpression, type NonNullExpression, type PrefixUnaryExpression, type StringLiteral, type PropertyAccessExpression, type PropertyAssignment, type ReturnStatement,
   type ShorthandPropertyAssignment, type SourceFile, type Statement, type TypeNode, type VariableStatement,
@@ -14,7 +14,7 @@ import {
 import type { SourcePosition } from '../evidence/receipt.ts';
 import { ruleFor, ruleOn, rules, updateOf, type Update } from '../lower/lower.ts';
 import { elementOf, isArray, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ArrayKind, type ValueType, baseOf, isTagged, type Nullish, type ScalarType } from '../values.ts';
-import { constantRules, MAX_BIGINT_LITERAL, type Constant, type ConstantUse } from './constants.ts';
+import { bare, constantRules, MAX_BIGINT_LITERAL, type Constant, type ConstantUse } from './constants.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import { stringLiteralProblem } from './string-literal.ts';
 import type { ProjectTarget } from './project.ts';
@@ -56,7 +56,7 @@ export type Parameter =
   | { name: string; type: 'array'; element: ValueType; length?: number };
 
 /** What a declared type allows: the values of its base type, or of its literals, and its `nullable`. */
-export interface Declared { type: ScalarType; literals?: readonly string[] | undefined; nullable?: readonly Nullish[] | undefined }
+export interface Declared { type: ScalarType | ArrayKind; literals?: readonly string[] | undefined; nullable?: readonly Nullish[] | undefined }
 
 /** The static type of a parameter, result or variable with this base type. */
 const DIFFERENT_RECORDS = 'the two sides of ? : have different record types';
@@ -125,6 +125,7 @@ export const MAX_FUNCTION_LENGTH = 262_144;
 const MAX_LOOP_RECORDS = 256;
 // M6 design "Limits of one target": the array parameters and variables of one function.
 const MAX_ARRAYS = 16;
+const MAX_LITERAL_ELEMENTS = 32;
 // Design limit "Rejections listed for one target": a receipt could not hold hundreds of thousands.
 const MAX_REJECTIONS = 100;
 
@@ -161,6 +162,8 @@ export interface ExpressionContext {
   /** Gets the ID of each rule used, with the node that uses it. A set of the IDs is enough for that. */
   used: { add(rule: string, node: Node): unknown };
   identifier(node: Identifier): ExpressionType | undefined;
+  /** Arrays are read: a refused literal says where one may stand. */
+  arraysOpen?: boolean;
   /** `a[e]` of an element of the type. */
   element?(type: ValueType, node: ElementAccessExpression): void;
   /** `a.f`, after the check of its form. */
@@ -241,6 +244,8 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
     callee: string; call: Node }[];
   /** Whether the file itself declares a function of this name: otherwise a callee is in another file. */
   declaresFunction: (name: string) => boolean;
+  /** Whether the gate of arrays is open. */
+  arraysOpen: boolean;
   /** The array parameters and variables so far. */
   arrays: number;
   /** The length of each written tuple type that typeOf read. */
@@ -580,6 +585,8 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
   // A literal that stands where it is allowed never reaches this.
   context.reject(node, node.kind === SyntaxKind.ObjectLiteralExpression
     ? 'an object literal may only be the whole value of a variable or of an assignment to a variable'
+    : node.kind === SyntaxKind.ArrayLiteralExpression && context.arraysOpen
+    ? 'an array literal may only be the whole value of a variable or of an assignment to a variable'
     : `${SyntaxKind[node.kind]} is not supported`);
   return undefined;
 }
@@ -647,7 +654,7 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
   const checks = { count: 0 };
   const globalUndefined = (node: Identifier) => !walk.otherUndefineds.has(node.pos);
   const math = (node: Identifier) => walk.maths.has(node.pos);
-  const context = { reject, rejectType, used, identifier, property, element, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined, math,
+  const context = { reject, rejectType, used, identifier, property, element, arraysOpen: walk.arraysOpen, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined, math,
     differs: (name: string, node: Node) => { walk.differing.push({ name, node }); } };
   return checkExpression(context, node, depth);
 }
@@ -807,6 +814,61 @@ function literalOf(node: Node): ObjectLiteralExpression | undefined {
   return inner.kind === SyntaxKind.ObjectLiteralExpression ? inner as ObjectLiteralExpression : undefined;
 }
 
+/** The array literal that stands, also in parentheses or with `as const`, as the whole value of a variable. */
+export function arrayLiteralOf(node: Node): ArrayLiteralExpression | undefined {
+  const inner = bare(node);
+  return inner.kind === SyntaxKind.ArrayLiteralExpression ? inner as ArrayLiteralExpression : undefined;
+}
+
+// The type of an array literal (M6 design "Types" and "Literals"): that of the variable that gets it, when it is
+// known, and otherwise the one type of its values.
+function checkArrayLiteral(
+  walk: Walk, node: ArrayLiteralExpression, scope: Scope, depth: number, of: ExpressionType | undefined,
+): ArrayKind | undefined {
+  if (depth >= MAX_DEPTH) {
+    walk.reject(node, `more than ${MAX_DEPTH} nested levels`);
+    return undefined;
+  }
+  walk.used.add('allocate-array', node);
+  only(walk, node, node.elements);
+  if (node.elements.length > MAX_LITERAL_ELEMENTS) {
+    walk.reject(node, `an array literal of more than ${MAX_LITERAL_ELEMENTS} values`);
+    return undefined;
+  }
+  const wanted = typeof of === 'string' && isArray(of) ? elementOf(of) : undefined;
+  let element: ValueType | undefined = wanted;
+  let complete = true;
+  for (const member of node.elements) {
+    if (member.kind === SyntaxKind.OmittedExpression || member.kind === SyntaxKind.SpreadElement) {
+      walk.reject(member, member.kind === SyntaxKind.SpreadElement
+        ? 'spread is not supported' : 'an array literal with a hole is not supported');
+      complete = false;
+      continue;
+    }
+    const type = typeOf(walk, member, scope, depth + 1);
+    if (type === undefined) complete = false;
+    else if (typeof type !== 'string' || isArray(type)) {
+      walk.rejectType(member, 'an array holds bigint, boolean, number or string values');
+      complete = false;
+    } else if (wanted) {
+      useOn(walk, 'initial-element', wanted, member);
+      mismatch(walk, member, type, wanted);
+    } else if (isTagged(type as ScalarType)) {
+      walk.rejectType(member, 'an array of a nullable type or of a literal union is not supported');
+      complete = false;
+    } else {
+      element ??= type as ValueType;
+      useOn(walk, 'initial-element', element, member);
+      if (type !== element) walk.rejectType(member, `the values of an array have one type, not ${element} and ${type}`);
+    }
+  }
+  if (element === undefined) {
+    if (complete) walk.rejectType(node, 'an array literal without a value needs a written type');
+    return undefined;
+  }
+  return `${element}[]`;
+}
+
 // The record type of an object literal. `of` is the type of the variable that gets it, when that is known.
 function checkLiteral(
   walk: Walk, node: ObjectLiteralExpression, scope: Scope, depth: number, of: ExpressionType | undefined,
@@ -892,6 +954,8 @@ function checkLiteral(
 
 // The type of the whole value of a variable: a literal or an expression.
 function assigned(walk: Walk, node: Node, scope: Scope, depth: number, of: ExpressionType | undefined): ExpressionType | undefined {
+  const array = walk.arraysOpen ? arrayLiteralOf(node) : undefined;
+  if (array) return checkArrayLiteral(walk, array, scope, depth, of);
   const literal = literalOf(node);
   return literal ? checkLiteral(walk, literal, scope, depth, of) : typeOf(walk, node, scope, depth);
 }
@@ -923,6 +987,10 @@ async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarati
     const variable = scope.variables.get((name as Identifier).text)!;
     variable.declared = true;
     variable.type = type ? written : value;
+    // An empty literal does not show which array it is.
+    if (typeof variable.type === 'string' && isArray(variable.type) && initializer && arrayLiteralOf(initializer)) {
+      walk.localDomains.set((name as Identifier).pos, { type: variable.type });
+    }
     if (typeof variable.type === 'string' && isArray(variable.type) && ++walk.arrays === MAX_ARRAYS + 1) {
       walk.reject(declaration, `more than ${MAX_ARRAYS} array parameters and variables`);
     }
@@ -1334,6 +1402,7 @@ export async function checkFunction(
     domains: new Map(),
     nullables: new Map(),
     lengths: new Map(),
+    arraysOpen: !!extensions.arrays,
     arrays: 0,
     localDomains: new Map(),
     modeled: new Set(),

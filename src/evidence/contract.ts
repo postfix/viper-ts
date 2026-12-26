@@ -46,6 +46,7 @@ export function resolvedExpression(e: Expression, assigned: ReadonlySet<number> 
     // The object is named as anywhere else, in brackets: its name alone can stand for two.
     case "field": return `${e.state === "entry" ? "entry:" : ""}(${named(e.object)}).${e.field}:${e.type}`;
     case "allocate":
+    case "array-literal":
     case "call": throw new TypeError(`a clause cannot have a ${e.kind}`);
   }
 }

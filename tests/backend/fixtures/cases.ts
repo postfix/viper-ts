@@ -41,8 +41,14 @@ export async function vacuity(folder: string, name: string, all: Record<string, 
   const { text } = together(programs, (method) => method
     .replace(/^ {2}\}\n {2}label l_exit/gm, '    assert false\n  }\n  label l_exit')
     .replace(/^ {2}label l_end$/m, '  label l_end\n  assert false'));
-  const got = await run(folder, name, text);
+  // And directly behind what a literal assumes of its new array.
+  let made = 0;
+  const probed = text.replace(/^( +)js_init_array_\w+\(\w+\)\n +assert js_ix_literal\(\d+\)$/gm, (lines, indent: string) => {
+    made++;
+    return `${lines}\n${indent}assert false`;
+  });
+  const got = await run(folder, name, probed);
   assert.equal(got.outcome, 'verification_failure', got.log.toString());
   const loops = cases.reduce((sum, [, c]) => sum + (c.invariants?.length ?? 0), 0);
-  assert.equal(got.result!.errors.length, cases.length + loops, got.log.toString());
+  assert.equal(got.result!.errors.length, cases.length + loops + made, got.log.toString());
 }

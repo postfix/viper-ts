@@ -64,6 +64,7 @@ export type Expression = Node & { type: Type } & (
   | { kind: 'field'; object: Variable; field: string; type: ScalarType; state: State }
   /** A new object. The fields are in source order. */
   | { kind: 'allocate'; fields: { name: string; value: Expression }[]; type: 'record' }
+  | { kind: 'array-literal'; elements: Expression[]; type: ArrayKind }
   /** A call of `FunctionIr.callees[callee]`. */
   | { kind: 'call'; callee: number; arguments: Expression[] }
 );

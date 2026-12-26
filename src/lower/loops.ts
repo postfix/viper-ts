@@ -26,9 +26,12 @@ export type LoopLine =
 
 /** The lines for the elements and arrays of a loop. */
 export type ElementLine =
+  // `element-subset` and `since`: a loop that allocates keeps the locations that stood before it, and its frame
+  // line is about those.
+  | { kind: 'element-subset'; type: ValueType }
   | { kind: 'element-permission'; type: ValueType }
   // `written` are the arrays of the type that the loop writes, whose elements the line leaves out.
-  | { kind: 'element-frame'; type: ValueType; written: Variable[] }
+  | { kind: 'element-frame'; type: ValueType; written: Variable[]; since: boolean }
   // Of an array variable that the loop reads: its locations are among those of the method (`within`). Of one that
   // it also assigns, that it is an array, how long it can be, and that the effects still allow the read.
   | { kind: 'array-reference' | 'array-bound' | 'array-length' | 'array-within'; variable: Variable }
@@ -84,6 +87,7 @@ function useOf(fn: FunctionIr, loop: Loop): Use {
           expression(value);
         }
         return;
+      case 'array-literal': return e.elements.forEach(expression);
       case 'call':
         e.arguments.forEach(expression);
         for (const { parameter, field, mode } of fn.callees[e.callee]!.fn.effects) {
@@ -291,6 +295,7 @@ function clauseReads(loop: Loop): Map<string, Set<Variable>> {
         if (e.object.kind !== 'parameter') reads.set(e.field, (reads.get(e.field) ?? new Set()).add(e.object));
         return;
       case 'allocate':
+      case 'array-literal':
       case 'call': throw new TypeError(`${e.kind} in a clause`);
     }
   }
@@ -317,9 +322,47 @@ function arraysAssigned(root: unknown): Map<Variable, number> {
   return counts;
 }
 
-// The element types of the arrays that the function reads, writes or has an effect on: those with a set of locations.
+/** The element types of the literals with a value below `root`: a set of their locations grows there. */
+export function allocatedTypes(root: unknown): ValueType[] {
+  const types = new Set<ValueType>();
+  visit(root, (node) => {
+    const e = node as Extract<Expression, { kind: 'array-literal' }>;
+    if (e.kind === 'array-literal' && e.elements.length > 0) types.add(elementOf(e.type));
+  });
+  return [...types].sort();
+}
+
+// The variables that only ever hold arrays that the function made: each value is a literal or another of these.
+function madeArrays(fn: FunctionIr): Set<Variable> {
+  // What each variable gets: true for a literal, or the variable that it copies.
+  const sources = new Map<Variable, (Variable | boolean)[]>();
+  // A temporary holds one value at a time, and is read directly behind its assignment.
+  const temporaries = new Map<Variable, Variable | boolean>();
+  visit(fn.body, (node) => {
+    const s = node as Extract<Statement, { kind: 'assign' }>;
+    if (s.kind !== 'assign' || !isArray(s.variable.type)) return;
+    const from = s.value.kind === 'array-literal' ? true : s.value.kind !== 'variable' ? false
+      : s.value.variable.kind === 'temporary' ? temporaries.get(s.value.variable) ?? false : s.value.variable;
+    if (s.variable.kind === 'temporary') temporaries.set(s.variable, from);
+    else sources.set(s.variable, [...sources.get(s.variable) ?? [], from]);
+  });
+  const made = new Set(sources.keys());
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const variable of made) {
+      if (sources.get(variable)!.some((from) => from !== true && (from === false || !made.has(from)))) {
+        made.delete(variable);
+        changed = true;
+      }
+    }
+  }
+  return made;
+}
+
+// The element types of the arrays that the function reads, writes, makes or has an effect on: those with a set of locations.
 function reachedTypes(fn: FunctionIr): Set<ValueType> {
   const types = new Set((fn.elementEffects ?? []).map(({ parameter }) => elementOf(fn.parameters[parameter]!.type as ArrayKind)));
+  for (const type of allocatedTypes(fn.body)) types.add(type);
   visit(fn.body, (node) => {
     if (node.kind === 'element' || node.kind === 'write-element') {
       types.add(elementOf((node as Extract<Expression, { kind: 'element' }>).array.type as ArrayKind));
@@ -343,6 +386,17 @@ function writtenFrom(fn: FunctionIr, loop: Loop): Set<Variable> {
   return written;
 }
 
+// What the lines of each loop need of the whole function, found once: a walk for each loop would take the time of
+// loops times size.
+interface Arrays { assigned: Map<Variable, number>; made: Set<Variable>; reached: Set<ValueType> }
+const wholes = new WeakMap<FunctionIr, Arrays>();
+
+function arraysOf(fn: FunctionIr): Arrays {
+  let found = wholes.get(fn);
+  if (!found) wholes.set(fn, found = { assigned: arraysAssigned(fn.body), made: madeArrays(fn), reached: reachedTypes(fn) });
+  return found;
+}
+
 // The lines for the elements and arrays of a loop (M6 design "Loops").
 function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
   const reached = new Set<Variable>();
@@ -351,8 +405,12 @@ function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
   // The types with a written array that no line can name: one in a temporary, or one that the loop assigns.
   const unnamed = new Set<ValueType>();
   const parts = [loop.test, loop.condition, loop.body, loop.update, loop.invariants.map(({ expression }) => expression)];
-  const all = arraysAssigned(fn.body);
+  const { assigned: all, made, reached: located } = arraysOf(fn);
   const inside = arraysAssigned(parts);
+  // A variable that is assigned only in the loop is declared there, and holds nothing at its start.
+  const before = (variable: Variable) => variable.kind === 'parameter' || (all.get(variable) ?? 0) > (inside.get(variable) ?? 0);
+  const allocated = allocatedTypes(parts);
+  for (const type of allocated) types.add(type);
   visit(parts, (node) => {
     if (node.kind !== 'element' && node.kind !== 'write-element') return;
     const { array } = node as Extract<Expression, { kind: 'element' }>;
@@ -362,11 +420,11 @@ function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
     const named = array.kind === 'variable' && array.variable.kind !== 'temporary' ? array.variable : undefined;
     if (named) reached.add(named);
     if (node.kind !== 'write-element') return;
+    // An array that the loop made is in no location of its start: the frame line says nothing about it.
+    if (named && !before(named) && made.has(named)) return;
     if (named) written.add(named);
     if (!named || inside.has(named)) unnamed.add(type);
   });
-  // A variable that is assigned only in the loop is declared there, and holds nothing at its start.
-  const before = (variable: Variable) => variable.kind === 'parameter' || (all.get(variable) ?? 0) > (inside.get(variable) ?? 0);
   // Every variable that the loop assigns has its lines, also one that only the code behind it reads.
   const assigned = [...inside.keys()].filter(before);
   const arrays = [...new Set([...reached].filter(before).concat(assigned))].sort((a, b) => a.index - b.index);
@@ -377,9 +435,10 @@ function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
     yield { kind: 'array-bound', variable };
     yield { kind: 'array-length', variable };
   }
+  for (const type of allocated) yield { kind: 'element-subset', type };
   for (const type of sorted) yield { kind: 'element-permission', type };
-  const located = reachedTypes(fn);
-  const writes = writtenFrom(fn, loop);
+  // Only of an array that the loop assigns is the mode of the access asked.
+  const writes = assigned.length > 0 ? writtenFrom(fn, loop) : new Set<Variable>();
   for (const variable of arrays) {
     if (!located.has(elementOf(variable.type as ArrayKind))) continue;
     yield { kind: 'array-within', variable };
@@ -387,7 +446,8 @@ function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
   }
   for (const type of sorted) {
     if (unnamed.has(type)) continue;
-    yield { kind: 'element-frame', type, written: [...written].filter((variable) => elementOf(variable.type as ArrayKind) === type) };
+    yield { kind: 'element-frame', type, since: allocated.includes(type),
+      written: [...written].filter((variable) => elementOf(variable.type as ArrayKind) === type) };
   }
 }
 

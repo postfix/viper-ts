@@ -52,6 +52,14 @@ export function loweredRules(fn: FunctionIr): Set<string> {
         }
         return;
       }
+      case 'array-literal': {
+        used.add('allocate-array');
+        for (const value of e.elements) {
+          used.add(ruleOn('initial-element', value.type));
+          expression(value);
+        }
+        return;
+      }
       case 'call': {
         used.add(ruleOn('call', e.type));
         for (const argument of e.arguments) {

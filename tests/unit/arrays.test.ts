@@ -59,7 +59,7 @@ const refused: Record<string, [source: string, reason: string, message: RegExp]>
   'array in a field': ['(p: { v: bigint[] }): bigint { return p.v; }', 'UNSUPPORTED_TYPE', /the field v/],
   method: ['(a: bigint[]): number { a.push(1n); return 0; }', 'UNSUPPORTED_SYNTAX', /call/],
   'for of': ['(a: bigint[]): number { for (const x of a) { return 0; } return 1; }', 'UNSUPPORTED_SYNTAX', /ForOfStatement/],
-  spread: ['(a: bigint[]): number { const c = [...a]; return 0; }', 'UNSUPPORTED_SYNTAX', /ArrayLiteralExpression/],
+  spread: ['(a: bigint[]): number { const c = [...a]; return 0; }', 'UNSUPPORTED_SYNTAX', /spread is not supported/],
   'length written': ['(a: bigint[]): number { a.length = 0; return 0; }', 'UNSUPPORTED_SYNTAX', /length of an array/],
   'length updated': ['(a: bigint[]): number { a.length++; return 0; }', 'UNSUPPORTED_SYNTAX', /length of an array/],
   'another property': ['(a: bigint[]): number { return a.size; }', 'UNSUPPORTED_SYNTAX', /only the property length/],

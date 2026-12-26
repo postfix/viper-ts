@@ -30,7 +30,8 @@ function mustBeSkipped(e: Expression): boolean {
     // It has a check.
     case 'narrow': return true;
     // A literal is only the whole value of a variable, never an operand.
-    case 'allocate': throw new TypeError('an object literal inside an expression');
+    case 'allocate':
+    case 'array-literal': throw new TypeError('a literal inside an expression');
     case 'call': return true;
   }
 }
@@ -115,6 +116,10 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
       // The values in source order, then the object. emit.ts sets the fields in that order.
       case 'allocate':
         operation = { ...e, fields: e.fields.map((field) => ({ name: field.name, value: value(field.value, out) })) };
+        break;
+      // The values in source order, then the array.
+      case 'array-literal':
+        operation = { ...e, elements: e.elements.map((element) => value(element, out)) };
         break;
       case 'call':
         operation = { ...e, arguments: e.arguments.map((argument) => value(argument, out)) };

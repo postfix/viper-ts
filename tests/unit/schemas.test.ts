@@ -50,8 +50,9 @@ function standIn({ main = () => undefined, precondition }: Answers) {
   return async (input: RunnerInput): Promise<RunnerRun> => {
     const program = stripNodes(readFileSync(input.programPath, "utf8"));
     const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!)
-      // Silicon lists the members with a body; the fact functions of semantics/index.vpr have none.
-      .filter((name) => !/^m\d/.test(name) && !/^js_ix_(literal|length|whole|compare|add|sub)$/.test(name));
+      // Silicon lists the members with a body; the fact functions of semantics/index.vpr and the initialisers of
+      // arrays have none.
+      .filter((name) => !/^m\d/.test(name) && !/^js_ix_(literal|length|whole|compare|add|sub)$/.test(name) && !/^js_init_array_/.test(name));
     const member = members.at(-1)!;
     const probe = program.includes("assert false");
     const answer = probe ? precondition : members.map(main).find((one) => one !== undefined);
@@ -146,7 +147,7 @@ const CASES: Record<string, Case> = {
   stray: { answers: all("stray"), expected: ["RESULT_INCONSISTENT"] },
   vacuous: { contracts: { f: { requires: ["x > 0n && x < 0n"] } }, answers: { precondition: "success" }, expected: ["VACUOUS_CONTRACT"] },
   unknownInput: { contracts: { f: { requires: ["x * x === 2n"] } }, answers: { precondition: "timeout" }, expected: ["PRECONDITION_INHABITATION_UNKNOWN"] },
-  syntax: { bodies: { f: "const y = [x]; return x;" }, expected: ["UNSUPPORTED_SYNTAX"] },
+  syntax: { bodies: { f: "const y = [...[x]]; return x;" }, expected: ["UNSUPPORTED_SYNTAX"] },
   type: { source: "export function f(x: symbol): symbol {\n  return x;\n}\n", expected: ["UNSUPPORTED_TYPE"] },
   noReturn: { bodies: { f: "while (true) { x = x + 1n; }" }, expected: ["MISSING_RETURN"] },
   calls: { bodies: CALL, expected: ["PROVED", "PROVED"] },
@@ -175,6 +176,19 @@ const CASES: Record<string, Case> = {
   arrayWritten: {
     source: "export function f(a: bigint[], x: bigint): bigint {\n  a[0] = x;\n  a[1]! += 1n;\n  return x;\n}\n",
     contracts: { f: { requires: ["a.length > 1"], ensures: ["result === x"], effects: [{ root: "a", elements: true, mode: "write" }] } },
+    expected: ["PROVED"],
+    older: null,
+  },
+  // A literal, also in a loop: a new array needs no effect, and the loop has its own lines.
+  arrayMade: {
+    source: "export function f(x: bigint): bigint {\n  const c = [x, 2n];\n  for (let i = 0; i < 2; i++) {\n    const d = [c[0]!];\n    d[0] = x;\n  }\n  return c[1]!;\n}\n",
+    contracts: {
+      f: (source: string) => {
+        const loop = "for (let i = 0; i < 2; i++) {\n    const d = [c[0]!];\n    d[0] = x;\n  }";
+        const startByte = source.indexOf(loop);
+        return { ensures: ["result === 2n"], invariants: [{ loop: { startByte, endByte: startByte + loop.length }, clauses: ["i >= 0"] }] };
+      },
+    },
     expected: ["PROVED"],
     older: null,
   },

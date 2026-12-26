@@ -77,6 +77,7 @@ function prepared(root: Expression): Prepared {
       case "binary": return { ...node, left: inner(node.left), right: inner(node.right) };
       case "conditional":
         return { ...node, condition: inner(node.condition), whenTrue: inner(node.whenTrue), whenFalse: inner(node.whenFalse) };
+      case "array-literal": return { ...node, elements: node.elements.map(inner) };
       case "allocate": return { ...node, fields: node.fields.map(({ name, value }) => ({ name, value: inner(value) })) };
       case "call": {
         const at = sites.push({ callee: node.callee, span: node.span, level }) - 1;

@@ -62,7 +62,7 @@ const CASES: Record<string, Case> = {
   },
   // The line of a counter is rejected at its own position, at the start and after a round.
   counterAtStart: {
-    source: one('let s = 0n; let i = a.length + 4294967295; while (s < 1n) { s = a[0]!; i -= 1; } return s;'),
+    source: one('let s = 0n; let i = a.length + 4294967295; while (s < 1n && i >= 0) { s = a[0]!; i -= 1; } return s;'),
     requires: ['a.length >= 1'], effects: read, invariants: [['true']], rejected: ['loop_index_entry'],
   },
   counterAfterRound: {

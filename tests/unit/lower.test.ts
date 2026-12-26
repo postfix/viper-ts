@@ -20,6 +20,7 @@ function expression(e: Expression): string {
     case 'narrow': return `narrow(${expression(e.operand)}):${e.type}`;
     case 'length': return `length(${expression(e.operand)})`;
     case 'array-length': return `array-length(${expression(e.operand)})`;
+    case 'array-literal': return `[${e.elements.map(expression).join(', ')}]:${e.type}`;
     case 'element': return `element(${expression(e.array)}, ${expression(e.index)}):${e.type}`;
     case 'binary': return `(${e.operator} ${expression(e.left)} ${expression(e.right)}):${e.type}`;
     case 'conditional':

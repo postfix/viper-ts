@@ -250,6 +250,12 @@ export function evaluate(expression: Expression, environment: Environment, work:
       if (!fitsType(read, expression.type)) throw new Error(`No ${expression.type} field ${expression.field} in a clause`);
       return sized(typeof read === "bigint" ? bounded(read) : read);
     }
+    case "array-literal": {
+      // A clause cannot create an object.
+      if (!environment.allocate) throw new TypeError("A clause creates an object");
+      const list = expression.elements.map(value) as (Concrete | undefined)[];
+      return list.includes(undefined) ? undefined : { entry: [], current: list };
+    }
     case "allocate": {
       // A clause cannot create an object.
       if (!environment.allocate) throw new TypeError("A clause creates an object");

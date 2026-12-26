@@ -6,7 +6,7 @@ import { isGlobalUndefined } from '../frontend/global-undefined.ts';
 import { baseOf, isArray, elementOf, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
 import { readFileSync } from 'node:fs';
 import {
-  NodeFlags, SyntaxKind, tokenToString, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
+  NodeFlags, SyntaxKind, tokenToString, type ArrayLiteralExpression, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
   type ConditionalExpression, type ExpressionStatement, type ForStatement, type Identifier, type IfStatement, type Node,
   type NumericLiteral, type ObjectLiteralExpression, type ParenthesizedExpression, type PostfixUnaryExpression, type PrefixUnaryExpression,
   type PropertyAccessExpression, type ElementAccessExpression, type NonNullExpression,
@@ -20,7 +20,7 @@ import type { Constant } from '../frontend/constants.ts';
 import { numberLiteralValue } from '../frontend/number-literal.ts';
 import { stringLiteralValue } from '../frontend/string-literal.ts';
 import type { ProjectTarget } from '../frontend/project.ts';
-import { staticType, type Declared, type Field, type LoopCheck, type Parameter } from '../frontend/subset.ts';
+import { arrayLiteralOf, staticType, type Declared, type Field, type LoopCheck, type Parameter } from '../frontend/subset.ts';
 import { loadSchema, parseJson } from '../json.ts';
 import { numberBits } from '../values.ts';
 import type {
@@ -510,7 +510,9 @@ export async function lowerFunction(
   let loopCount = 0;
 
   // The whole value of a variable: only here an object literal stands for a new object.
-  function assignedValue(node: Node): Expression {
+  function assignedValue(node: Node, wanted?: Type): Expression {
+    const literal = arrayLiteralOf(node);
+    if (literal) return arrayLiteral(literal, wanted);
     const inner = unwrapped(node);
     if (inner.kind !== SyntaxKind.ObjectLiteralExpression) return expression(node, inBody);
     const names = new Set<string>();
@@ -546,6 +548,16 @@ export async function lowerFunction(
   }
   let next = parameters.length;
 
+  // The values of a literal as the element type of its variable, or as the type of the first one.
+  function arrayLiteral(node: ArrayLiteralExpression, wanted: Type | undefined): Expression {
+    const values = [...node.elements].map((member) => expression(member, inBody));
+    const element = wanted && isArray(wanted) ? elementOf(wanted) : values[0] && based(values[0]).type as ValueType;
+    if (element === undefined) throw new TypeError('cannot lower an array literal without a type');
+    const elements = values.map((value) => coerce(value, element));
+    if (elements.some((value) => value.type !== element)) throw new TypeError('cannot lower an array literal of two types');
+    return { kind: 'array-literal', type: `${element}[]`, elements, span: position(node) };
+  }
+
   function list(statements: Iterable<SyntaxStatement>, out: Statement[]): Statement[] {
     for (const statement of statements) lowerStatement(statement, out);
     return out;
@@ -559,8 +571,8 @@ export async function lowerFunction(
     if (kind !== NodeFlags.Let && kind !== NodeFlags.Const) throw new TypeError('cannot lower a declaration but let and const');
     for (const declaration of declarationList.declarations) {
       const name = identifier(declaration.name);
-      const value = assignedValue(declaration.initializer!);
       const declared = signature.localDomains?.get(name.pos);
+      const value = assignedValue(declaration.initializer!, declared?.type);
       const { literals, nullable } = declared ?? {};
       const type = declared?.type ?? value.type;
       const variable: Variable = {
@@ -625,7 +637,7 @@ export async function lowerFunction(
       return;
     }
     const variable = inBody.variable(identifier(assignment.left));
-    out.push({ kind: 'assign', variable, value: coerce(assignedValue(assignment.right), variable.type), span });
+    out.push({ kind: 'assign', variable, value: coerce(assignedValue(assignment.right, variable.type), variable.type), span });
   }
 
   // The variables of a literal union that the body can assign.

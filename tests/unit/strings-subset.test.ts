@@ -106,7 +106,7 @@ test('a rule outside semantics/rules.json is one of a closed type', () => {
   // `null` and `undefined` are literals of no base type, so their IDs name the value.
   for (const { id, representation } of staged) {
     // `.length` and the elements of an array have the names that the M6 design gives them.
-    assert.ok(id.endsWith(`-${representation}`) || /^(literal|constant)-(null|undefined)$/.test(id) || id === 'narrow' || id === 'array-length' || /^read-element(-boolean|-number|-string)?$/.test(id), id);
+    assert.ok(id.endsWith(`-${representation}`) || /^(literal|constant)-(null|undefined)$/.test(id) || id === 'narrow' || id === 'array-length' || /^(read|write|initial)-element(-boolean|-number|-string)?$/.test(id), id);
     // Closed by the type, or, for a form of an open type such as an inferred bigint result, by the rule itself.
     const gates = [capabilityOf(representation === 'tagged' ? 'nullish' : representation === 'array' ? 'bigint[]' : representation)!,
       capabilityOf(id)!];
