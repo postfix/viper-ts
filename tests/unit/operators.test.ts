@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { clauseEnvironment, evaluate } from '../../src/evaluate.ts';
+import { candidates as inputsOf } from '../../src/evidence/witness.ts';
 import type { BinaryOperator, Expression } from '../../src/lower/ir.ts';
 import { emitProgram } from '../../src/silver/emit.ts';
 import { rules } from '../../src/lower/lower.ts';
 import { EDGES, randomNumbers } from '../backend/fixtures/bit-values.ts';
 import { lower } from './fixtures/lowered.ts';
 import { checked } from './helpers/loops.ts';
+import { numberText } from '../../src/values.ts';
 
 const span = { file: 'contracts.json', startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
 const literal = (value: number): Expression => ({ kind: 'literal', type: 'number', value, span });
@@ -60,6 +62,19 @@ test('each compound form on a number counts under its own ID and that of the ope
     assert.deepEqual(found.rejections, [], token);
     assert.ok(found.rules.includes(own) && found.rules.includes(rule), `${token}: ${found.rules.join()}`);
   }
+});
+
+test('each compound form on a number field of a record is accepted too, and its edges are tried', LIMIT, async (t) => {
+  const field = (token: string) => `interface Cell { n: number }\nexport function f(c: Cell, y: number): number { c.n ${token} y; return c.n; }`;
+  for (const [token, own, rule] of COMPOUND) {
+    const found = await checked(t, field(token), {}, {});
+    assert.deepEqual(found.rejections, [], token);
+    assert.ok(found.rules.includes(own) && found.rules.includes(rule), `${token}: ${found.rules.join()}`);
+  }
+  const [fn] = await lower(field('&='), [{ symbol: 'f' }]);
+  const tried = new Set<string>();
+  for (const input of inputsOf(fn!)) tried.add((input.arguments[1] as { value: string }).value);
+  assert.ok(tried.has(numberText(2 ** 32 + 1)));
 });
 
 const bits = () => readFileSync(new URL('../../semantics/bits.vpr', import.meta.url), 'utf8');
