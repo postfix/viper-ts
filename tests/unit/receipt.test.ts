@@ -1896,6 +1896,43 @@ test('a target with an array trusts the meaning of its three semantics files', (
   assert.ok(trusted!.text.includes('The same holds for the meaning of semantics/array.vpr, semantics/element.vpr and semantics/index.vpr, with the facts that relate array keys to numbers'), trusted!.text);
 });
 
+// An array receipt, hand-made: f reads an element of a and writes one of b.
+function elements(): TargetResult {
+  const domain = [{ name: "a", type: "array" as const, element: "bigint" as const }, { name: "b", type: "array" as const, element: "bigint" as const }];
+  const effects = [
+    { id: "effects[0]", root: "a", elements: true as const, mode: "read" as const },
+    { id: "effects[1]", root: "b", elements: true as const, mode: "write" as const },
+  ];
+  const base = abs();
+  return {
+    ...base,
+    claim: {
+      ...base.claim!, profile: "m6", features: ["heap.array", "read-element", "write-element"], inputDomain: domain,
+      assumptions: assumptionsOf("src/abs.ts", domain, [], effects, { loops: [], imports: false }, false, true), effects,
+    },
+    obligations: [
+      obligation("postcondition", 0, "ensures[0]"), obligation("frame", 0, "effects[0]"), obligation("permission_return", 0, "effects[0]"),
+      obligation("read_effect", 0), obligation("write_effect", 0), obligation("element_frame", 0),
+    ],
+    nonVacuity: { method: "candidate", status: "witness_found", witness: {
+      arguments: [{ type: "record" as const, ref: "o0" }, { type: "record" as const, ref: "o0" }],
+      objects: [{ id: "o0", elements: [] }],
+    }, limitReached: false },
+  };
+}
+
+test("a proved array receipt is refused without the element_frame of its element type, and with more lines than its types", () => {
+  accepted(ended(elements()));
+  const edited = (edit: (t: any) => void) => endedAfter(elements(), edit);
+  const message = /element_frame or element_return/;
+  refused(edited((t) => (t.obligations = t.obligations.filter((o: Obligation) => o.kind !== "element_frame"))), "no element_frame", message);
+  refused(edited((t) => t.obligations.push(obligation("element_frame", 1))), "a second element_frame of one type", message);
+  // A type that no effect names has its element_return; this claim can name at most three such types.
+  accepted(edited((t) => t.obligations.push(obligation("element_return", 0))));
+  refused(edited((t) => t.obligations.push(...[0, 1, 2, 3].map((n) => obligation("element_return", n)))), "too many element_return", message);
+  refused(updated((t) => t.obligations.push(obligation("element_return", 0))), "a target without an array", message);
+});
+
 test("effectObligationsFit looks at each array parameter a few times, not once for each effect on elements", () => {
   const n = 2000;
   const domain = Array.from({ length: n }, (_, i) => watched({ name: `a${i}`, type: "array" as const, element: "bigint" as const }, ["name"]));

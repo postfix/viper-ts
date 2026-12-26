@@ -687,6 +687,28 @@ export const ADDED_KINDS: ReadonlySet<ObligationKind> = new Set(KINDS.slice(KIND
 const refutes = ({ kind, state }: Obligation) => state === "REJECTED" && kind !== "precondition_admission";
 
 /**
+ * Whether the element_frame and element_return obligations can be those of the claim. A method has one
+ * element_frame for each element type of its array parameters that it reaches, so at least for those with an
+ * effect; and one element_return for a reached type without an effect. Which types are reached is in the body,
+ * so `decide` has the exact number.
+ */
+function elementLinesFit(
+  obligations: readonly Pick<Obligation, "kind">[],
+  effects: readonly Pick<Claim["effects"][number], "root" | "elements">[], domain: Claim["inputDomain"],
+): boolean {
+  const places = new Map(domain.map((parameter) => [parameter.name, parameter] as const).reverse());
+  const given = new Set(domain.flatMap((parameter) => (parameter.type === "array" ? [parameter.element] : [])));
+  const named = new Set(effects.flatMap(({ root, elements }) => {
+    const parameter = elements ? places.get(root) : undefined;
+    return parameter?.type === "array" ? [parameter.element] : [];
+  }));
+  const count = (kind: ObligationKind) => obligations.filter((o) => o.kind === kind).length;
+  const frames = count("element_frame");
+  // There are four element types.
+  return frames >= named.size && frames <= given.size && count("element_return") <= (given.size === 0 ? 0 : 4 - named.size);
+}
+
+/**
  * Whether there is one frame obligation for each effect with mode read, and one permission_return for each
  * effect on a field. Elements of one type share one set of locations, and so one permission_return, under the
  * first effect on elements of that type. Silicon cannot show that the line of one is missing, so this list is what shows it (design
@@ -1179,6 +1201,7 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   const wrongCalls = loopsAndCallsProblem(result, targets);
   if (wrongCalls !== null) return wrongCalls;
   if (!effectObligationsFit(obligations, claim.effects, claim.inputDomain)) return "not one frame or permission_return obligation for each effect that needs one";
+  if (!elementLinesFit(obligations, claim.effects, claim.inputDomain)) return "not the element_frame or element_return obligations of the arrays of the claim";
   // The body is not here. The features say whether it writes a field, and whether it or a clause reads one.
   const has = (kind: ObligationKind) => obligations.some((o) => o.kind === kind);
   if (has("write_effect") !== usesAny(claim, "write-field", "write-element")) {

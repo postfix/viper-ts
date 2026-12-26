@@ -617,7 +617,6 @@ function resolvedContract(ir: FunctionIr, claim: Claim, file: string, symbol: st
   };
 }
 
-/** The obligations that version 3 adds, from the lowered body and the number of members of the program. */
 /** The lines of elements that a method needs and that no effect and no clause has (M6 design "Loops"). */
 export function elementLinesOf(ir: FunctionIr): ("element_frame" | "element_return")[] {
   const typeOf = (parameter: number) => elementOf(ir.parameters[parameter]!.type as ArrayKind);
@@ -628,6 +627,7 @@ export function elementLinesOf(ir: FunctionIr): ("element_frame" | "element_retu
   ]);
 }
 
+/** The obligations that version 3 adds, from the lowered body and the number of members of the program. */
 export function addedOf(ir: FunctionIr, members: number): Needed[] {
   const calls = neededOf(ir).filter(({ kind }) => kind === "call_transfer");
   return [

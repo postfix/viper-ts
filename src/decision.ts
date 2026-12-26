@@ -414,15 +414,16 @@ export function decide(facts: Facts): Decision {
     const ofClause = ({ kind, clauseId }: Obligation) =>
       kind === "contract_division" || kind === "contract_index" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
     if (refused.every(ofClause)) return end("CONTRACT_NOT_WELL_DEFINED");
+    // A fact of the translation that Silicon did not find can be why another obligation fails, so it is always said.
+    const ours = refused.filter(({ kind }) => kind === "translation_check").map(({ sourceSpan }) => ({
+      message: "Viper-TS could not show a fact of its own translation, which says nothing about your code", span: sourceSpan,
+    }));
     // An index that was not shown to be inside the array is a failure to admit the domain (M6 design).
     const outside = refused.filter(({ kind }) => kind === "index_bounds");
     if (outside.length > 0) {
       const message = "the index was not shown to be a whole number from 0 to below the length";
-      return { ...end("INDEX_NOT_IN_BOUNDS"), diagnostics: outside.map(({ sourceSpan }) => ({ message, span: sourceSpan })) };
+      return { ...end("INDEX_NOT_IN_BOUNDS"), diagnostics: [...ours, ...outside.map(({ sourceSpan }) => ({ message, span: sourceSpan }))] };
     }
-    const ours = refused.filter(({ kind }) => kind === "translation_check").map(({ sourceSpan }) => ({
-      message: "Viper-TS could not show a fact of its own translation, which says nothing about your code", span: sourceSpan,
-    }));
     return { ...end("OBLIGATION_REJECTED"), diagnostics: [...ours, ...trace ? weakInvariant(trace, refused) : []] };
   }
   const undecided = obligations.filter(({ gaveUp }) => gaveUp);

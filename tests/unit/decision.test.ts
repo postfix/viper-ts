@@ -674,6 +674,18 @@ test("PROVED needs one element_frame and element_return for each that the arrays
   is(decide(facts({ obligations: all })), "TOOL_ERROR", "RESULT_INCONSISTENT");
 });
 
+// A fact of the translation in front of an access can be why its index is not shown to be inside.
+test("a rejected translation_check is reported also beside a rejected index_bounds", () => {
+  const line = (kind: "index_bounds" | "translation_check", at: number): UnjudgedObligation =>
+    ({ id: `${kind}:0`, kind, sourceSpan: SPAN, silverSpan: silver(at), origin: "source", sourceSha256: "a".repeat(64) });
+  const got = decide(facts({
+    obligations: [POST, SRC, line("index_bounds", 30), line("translation_check", 31)],
+    main: main("verification_failure", [error("assert.failed", 30), error("assert.failed", 31)]),
+  }));
+  assert.equal(got.reasonCode, "INDEX_NOT_IN_BOUNDS");
+  assert.deepEqual(got.diagnostics.map(({ message }) => message.slice(0, 9)).sort(), ["Viper-TS ", "the index"]);
+});
+
 test("two obligations of one kind at one place in the Viper program are never PROVED", () => {
   const list = Object.values(OWN);
   const shared = list.map((one) => (one === OWN.second ? { ...one, silverSpan: OWN.first.silverSpan } : one));

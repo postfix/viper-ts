@@ -20,6 +20,7 @@ const MADE = 'd.length >= 1';
 const THROUGH = (body: string, start = '[0n]', key = 0) =>
   `const d = ${start}; for (let i = 0; i < 2; i++) { const c = d; c[${key}] = 1n; ${body} } return a[0]!;`;
 const plusOne = ['result === old(a[0]) + 1n'];
+const EITHER = 'let d = [0n]; for (let i = 0; i < 2; i++) { if (i === 0) { d = a; } else { d = [2n]; } } return a[0]!;';
 const read = ['r a.[]'];
 const write = ['w a.[]'];
 const same = ['result === old(a[0])'];
@@ -90,6 +91,9 @@ const CASES: Record<string, Case> = {
     source: one(THROUGH('', '[0n, 1n, 2n]', 2)), requires: long, effects: read, ensures: plusOne, invariants: [['i >= 0']],
     rejected: ['postcondition'],
   },
+  // The variable is the given array in one round and a new one in the next: each part of its loop line holds once.
+  either: { source: one(EITHER), requires: long, effects: read, ensures: same, invariants: [['i >= 0']] },
+  eitherWrong: { source: one(EITHER), requires: long, effects: read, ensures: plusOne, invariants: [['i >= 0']], rejected: ['postcondition'] },
   afterEmpty: { source: one('let c: bigint[] = []; c = [x]; return c[0]!;', 'x: bigint'), ensures: ['result === x'] },
   emptyHasNone: { source: one('const c: bigint[] = []; return c[0]!;', 'x: bigint'), rejected: ['index_bounds'] },
 };
