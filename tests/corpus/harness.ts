@@ -390,7 +390,9 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
       const entries = new Map(calls.map((call): [CallExpression, CalleeEntry] => [call.node,
         { signature: { target: call.index, check: judged[call.index]!.check, effects: contracts[call.index]!.effects } }]));
       const check = await project.analyze(() =>
-        checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries));
+        checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries,
+          // The corpus runs with every gate open.
+          { inferResult: true, math: true }));
       if (check.reasonCode !== null) throw new Error(`${contract.symbol}: ${check.rejections[0]?.message}`);
       const signature = {
       parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
@@ -398,6 +400,7 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
       ...(check.undefinedHidden && { undefinedHidden: true }),
       ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
       ...(check.localDomains && { localDomains: check.localDomains }),
+      ...(check.math && { math: true }),
     };
       const callees = new Map(calls.map((call): [CallExpression, Callee] => [call.node,
         { file: contracts[call.index]!.file, symbol: contracts[call.index]!.symbol, target: call.index, fn: judged[call.index]!.fn }]));
