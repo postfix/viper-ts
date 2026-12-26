@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "!result || x === y || (x !== x && y !== y)",
+        "x === x || y === y || result",
+        "x !== 0 || y !== 0 || result === (1 / x === 1 / y)"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}
