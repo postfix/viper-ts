@@ -1,31 +1,19 @@
 // Loops over arrays in Silicon (M6 design "Loops" and "Indexes"). Every method that is proved has a twin with one
 // thing wrong, and `assert false` at the end of each loop body and of the method fails, so that no line of a loop
 // contradicts another.
-import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { judgeProof } from '../../src/silver/obligations.ts';
-import { lowerControl, type Controlled } from '../unit/fixtures/controlled.ts';
-import { run, together } from './fixtures/together.ts';
+import { judged, one, vacuity, type Case } from './fixtures/cases.ts';
 import { temporaryFolder } from './helpers/tools.ts';
 
 const folder = temporaryFolder();
 const LIMIT = { timeout: 900_000 };
 
-interface Case {
-  source: string;
-  requires?: string[];
-  ensures?: string[];
-  effects?: string[];
-  invariants: string[][];
-  /** The kinds of the obligations that Silicon rejects; none for a method that is proved. */
-  rejected?: string[];
-}
-
 const UP = 'let n = 0n; for (let i = 0; i < a.length; i++) { n = a[i]!; } return n;';
 const DOWN = 'let n = 0n; for (let i = a.length - 1; i >= 0; i -= 2) { n = a[i]!; } return n;';
 const KEPT = 'for (let i = 0; i < a.length; i++) { const x = a[i]!; } return a[0]!;';
 const OTHER = 'let n = 0n; let c = a; for (let i = 0; i < c.length; i++) { n = c[i]!; c = b; } return n;';
-const one = (body: string, parameters = 'a: bigint[]') => `(${parameters}): bigint { ${body} }`;
+const ASSIGNED = 'let c = a; let i = 0; while (i < 3) { c = b; i++; } return c[0]!;';
+const TWO = 'a: bigint[], b: bigint[]';
 const read = ['r a.[]'];
 const both = ['r a.[]', 'r b.[]'];
 
@@ -59,32 +47,31 @@ const CASES: Record<string, Case> = {
     source: one(KEPT), requires: ['a.length >= 1'], effects: read, invariants: [['i >= 0', 'a[1.5] === a[1.5]']],
     rejected: ['contract_index'],
   },
+  // A variable that the loop assigns and only the code behind it reads, also through a copy and an inner loop.
+  assigned: { source: one(ASSIGNED, TWO), requires: ['a.length >= 1 && b.length >= 1'], effects: both, invariants: [['c.length >= 1']] },
+  assignedWrong: {
+    source: one(ASSIGNED, TWO), requires: ['a.length >= 1'], effects: both, invariants: [['true']], rejected: ['index_bounds'],
+  },
+  assignedCopy: {
+    source: one('let c = a; let s = 0n; let i = 0; while (i < 3) { const d = c; c = b; s = d[0]!; i++; } return c[0]!;', TWO),
+    requires: ['a.length >= 1 && b.length >= 1'], effects: both, invariants: [['c.length >= 1']],
+  },
+  assignedInner: {
+    source: one('let c = a; let s = 0n; let i = 0; while (i < 3) { let j = 0; while (j < 2) { c = b; j++; } s = c[0]!; i++; } return s;', TWO),
+    requires: ['a.length >= 1 && b.length >= 1'], effects: both, invariants: [['c.length >= 1'], ['c.length >= 1']],
+  },
+  // The line of a counter is rejected at its own position, at the start and after a round.
+  counterAtStart: {
+    source: one('let s = 0n; let i = a.length + 4294967295; while (s < 1n) { s = a[0]!; i -= 1; } return s;'),
+    requires: ['a.length >= 1'], effects: read, invariants: [['true']], rejected: ['loop_index_entry'],
+  },
+  counterAfterRound: {
+    source: one('let s = 0n; let i = 0; while (s < 1n) { s = a[0]!; i++; } return s;'),
+    requires: ['a.length >= 1'], effects: read, invariants: [['true']], rejected: ['loop_index_kept'],
+  },
+  fromNegativeZero: { source: one(UP.replace('let i = 0', 'let i = -0')), effects: read, invariants: [['i >= 0']] },
 };
 
-const source = (cases: [string, Case][]) => cases.map(([name, { source }]) => `export function ${name}${source}`).join('\n');
-const contracts = (cases: [string, Case][]): Controlled[] => cases.map(([symbol, { requires, ensures, effects, invariants }]) =>
-  ({ symbol, invariants, ...(requires && { requires }), ...(ensures && { ensures }), ...(effects && { effects }) }));
+test('a loop over an array: each proved method has a rejected twin', LIMIT, () => judged(folder, 'loops', CASES));
 
-test('a loop over an array: each proved method has a rejected twin', LIMIT, async () => {
-  const cases = Object.entries(CASES);
-  const programs = await lowerControl(source(cases), contracts(cases));
-  const { text, obligations } = together(programs);
-  const got = await run(folder, 'loops', text);
-  assert.equal(got.outcome, 'verification_failure', got.log.toString());
-  const judged = judgeProof(obligations, got);
-  assert.deepEqual(judged.unmatched, [], got.log.toString());
-  const rejected = judged.obligations.flatMap((o, i) => (o.state === 'REJECTED' ? [`${obligations[i]!.member} ${o.kind}`] : []));
-  assert.deepEqual([...new Set(rejected)], cases.flatMap(([name, c]) => (c.rejected ?? []).map((kind) => `m_${name} ${kind}`)));
-});
-
-test('what a loop over an array assumes is not contradictory', LIMIT, async () => {
-  const cases = Object.entries(CASES).filter(([, c]) => !c.rejected);
-  const programs = await lowerControl(source(cases), contracts(cases));
-  const { text } = together(programs, (method) => method
-    .replace(/^ {2}\}\n {2}label l_exit/gm, '    assert false\n  }\n  label l_exit')
-    .replace(/^ {2}label l_end$/m, '  label l_end\n  assert false'));
-  const got = await run(folder, 'loops-vacuity', text);
-  assert.equal(got.outcome, 'verification_failure', got.log.toString());
-  const loops = cases.reduce((sum, [, c]) => sum + c.invariants.length, 0);
-  assert.equal(got.result!.errors.length, cases.length + loops, got.log.toString());
-});
+test('what a loop over an array assumes is not contradictory', LIMIT, () => vacuity(folder, 'loops-vacuity', CASES));
