@@ -2,6 +2,10 @@
 // exact forms of js_num_rem_integers. Each claim is a query of its own, so that the duration that the test runner
 // reports for it is its time. No assertion reads a clock: whoever chooses the form reads the times.
 //
+// A trial, not a test of the recorded suite (its name does not end in .test.ts): run it with `node --test` and its path.
+// Run once on 2026-12-26 at a load of about 100: `bvurem` proved all seven claims, the one on two integers in 154 s.
+// `trunc` gave no result for that claim in the runner's 600 s and agreed on the other six. `bvurem` stays.
+//
 // What M1 asks for besides this: `assert false` after calls is in operators-prelude.test.ts, constant values are in
 // operator-values.test.ts, and the replay of a false claim is that of the false cases of the corpus.
 import assert from 'node:assert/strict';

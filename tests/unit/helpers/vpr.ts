@@ -182,7 +182,11 @@ const uncommented = (source: string) => source.replace(/^\s*\/\/.*$/gm, '');
 
 /** A call of a function with a body, of the files of semantics/ with these names and of `text` behind them. */
 export function functionsOf(files: string[], text = ''): (name: string, args: Value[]) => Value {
-  return load(uncommented(`${textOf(files)}\n${text}`)).call;
+  const { call, parts } = load(uncommented(`${textOf(files)}\n${text}`));
+  for (const { declared, part, body } of parts) {
+    if (body && /^  (requires|ensures) /m.test(part.slice(0, body.index))) throw new Error(`${declared} has a requires or ensures line`);
+  }
+  return call;
 }
 
 /** The `ensures` lines of `name`, read from the files of semantics/ with these names. */

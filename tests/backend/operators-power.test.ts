@@ -14,19 +14,25 @@ const LIMIT = { timeout: 900_000 };
 const why = (got: RunnerRun) => got.log.toString() + JSON.stringify(got.result?.errors.slice(0, 5));
 
 const BASES = [-3n, -1n, 0n, 1n, 2n];
-// Literal exponents have a product up to 64 and the recursion above it; `b` always the recursion.
+// Literal exponents have a product up to 64 and the recursion above it; `b` always the recursion. Silicon unfolds a
+// recursive function once for each call that the program names (review 32-1), so a claim about an exponent that is not
+// a literal up to 64 is one step of the recursion. The values of those are compared with Node by
+// tests/unit/power.test.ts.
 const FORMS: [name: string, expression: string, exponents: bigint[]][] = [
   ['square', 'a ** 2n', [0n]], ['zeroth', 'a ** 0n', [0n]], ['first', 'a ** 1n', [0n]], ['product', 'a ** 64n', [0n]],
-  ['recursion', 'a ** 65n', [0n]], ['by', 'a ** b', [0n, 1n, 2n, 5n]],
+  ['recursion', 'a ** 66n', [0n]], ['by', 'a ** b', [0n, 1n, 2n, 5n]],
 ];
 const node = (expression: string, a: bigint, b: bigint) => new Function('a', 'b', `return (${expression});`)(a, b) as bigint;
 
 const cases = FORMS.flatMap(([name, expression, exponents]) => BASES.flatMap((a, i) => exponents.flatMap((b, j) =>
   (['right', 'wrong'] as const).map((kind): { example: Example; source: string } => {
     const symbol = `${kind}_${name}_${i}_${j}`;
-    const value = node(expression, a, b) + (kind === 'wrong' ? 1n : 0n);
+    const off = kind === 'wrong' ? 1n : 0n;
+    // One step, with the call below it in the clause; `a ** 0n` is 1n by one unfolding, so it keeps its value.
+    const step = name === 'recursion' ? 'a ** 65n * a' : name === 'by' && b > 0n ? 'a * a ** (b - 1n)' : undefined;
+    const claim = step === undefined ? `result === ${node(expression, a, b) + off}n` : `result === ${step}${off ? ' + 1n' : ''}`;
     return {
-      example: { symbol, requires: [`a === ${a}n`, `b === ${b}n`], ensures: [`result === ${value}n`] },
+      example: { symbol, requires: [`a === ${a}n`, `b === ${b}n`], ensures: [claim] },
       source: `export function ${symbol}(a: bigint, b: bigint): bigint { return ${expression}; }`,
     };
   }))));
