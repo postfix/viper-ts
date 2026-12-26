@@ -696,6 +696,8 @@
         "true-tagged-undefined-not-null",
         "true-nullable-union-loop",
         "true-union-argument",
+        "true-tagged-argument-wrapped",
+        "true-tagged-argument-narrowed",
         "true-string-length-values",
         "true-tagged-null-and-undefined",
         "true-tagged-boolean-null",
