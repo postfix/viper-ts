@@ -992,7 +992,7 @@ async function proveTarget(
   const save = (name: string, bytes: Uint8Array) => files.set(`targets/${index}/${name}`, bytes);
   const runner = options.runner ?? runRunner;
   // Writes a program and runs it. The files of the run are evidence also when it gives nothing.
-  const prove = async (name: string, resultName: string, logName: string, { text, members }: Program) => {
+  const prove = async (name: string, resultName: string, logName: string, { text, members, preconditionClauses }: Program) => {
     const programPath = join(folder, name);
     await writeFile(programPath, text);
     save(name, Buffer.from(text));
@@ -1001,7 +1001,7 @@ async function proveTarget(
     if (run.start) invocations.add(tool, { ...run.start, inputSha256: sha256(Buffer.from(text)) });
     save(logName, run.log);
     if (run.resultBytes !== null) save(resultName, run.resultBytes);
-    return { run, members };
+    return { run, members, ...(preconditionClauses && { preconditionClauses }) };
   };
 
   const model = modelParameters(ir);

@@ -31,6 +31,20 @@ test('a quantified postcondition span excludes the emitter wrapper parentheses',
     'forall q0_i: Int :: {js_slot(v0_a, q0_i)} 0 <= q0_i && q0_i < js_length(v0_a) ==> ((js_slot(v0_a, q0_i).js_el_bigint > 0))');
 });
 
+test('the precondition program carries only quantified requires spans with their target member', async () => {
+  const [fn] = await lowerControl(
+    'export function f(a: bigint[]): bigint { return 0n; }',
+    [{ symbol: 'f', requires: ['a.length >= 0', 'forall(i, 0, a.length, a[i] > 0n)'], effects: ['r a.[]'] }],
+  );
+
+  const precondition = emitPrecondition(fn!);
+  assert.equal(precondition.preconditionClauses?.length, 1);
+  const clause = precondition.preconditionClauses![0]!;
+  assert.equal(clause.member, 'm_f');
+  const line = precondition.text.split('\n')[clause.silverSpan.startLine - 1]!;
+  assert.match(line.slice(clause.silverSpan.startColumn - 1, clause.silverSpan.endColumn - 1), /forall q0_i: Int/);
+});
+
 test('number range bounds and comparisons use checked Int keys and emit range obligations', async () => {
   const [fn] = await lowerControl(
     'export function f(a: bigint[], b: bigint[], n: number): bigint { return 0n; }',

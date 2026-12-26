@@ -26,6 +26,8 @@ export interface Program extends Mapped {
   headers: { name: string; line: number; callee?: number }[];
   /** Every method and function in the program. */
   members: string[];
+  /** Quantified requires clauses, for classifying their precondition-probe errors. */
+  preconditionClauses?: { member: string; silverSpan: ViperPosition }[];
 }
 
 // The text of a program can be as large as a file of a bundle, which holds it. It is ASCII: one byte a unit.
@@ -1788,6 +1790,11 @@ export function emitPrecondition(fn: FunctionIr): Program {
   out.write('  assert false\n');
   out.from(fn.span, 'block');
   out.write('}\n');
-  const { offset: _, ...program } = out.program(`m_${plain(fn.name)}`);
-  return program;
+  const { offset, ...program } = out.program(`m_${plain(fn.name)}`);
+  const position = positions(program.text);
+  const quantified = new Set(fn.requires.filter(({ expression }) => quantifiersOf(expression).length > 0).map(({ id }) => id));
+  const preconditionClauses = out.clauses.filter(({ clauseId }) => quantified.has(clauseId!)).map(({ start, end }) => ({
+    member: program.members.at(-1)!, silverSpan: position(offset + start, offset + end),
+  }));
+  return { ...program, preconditionClauses };
 }

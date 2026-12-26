@@ -8,7 +8,7 @@ import type { FileInput } from "./evidence/input.ts";
 import {
   effectObligationsFit, exitCode, explainObligation, ADDED_KINDS, sharedPosition,
   type Claim, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type SourcePosition,
-  type Status,
+  type Status, type ViperPosition,
 } from "./evidence/receipt.ts";
 import type { TraceReport } from "./evidence/trace.ts";
 import type { InvariantEntry } from "./frontend/contracts.ts";
@@ -91,7 +91,11 @@ export function runDecision(targets: readonly Outcomes[]): Outcomes {
 }
 
 // One run of a Viper program, with every method and function that the program has.
-export interface ProgramRun { run: RunnerRun; members: string[] }
+export interface ProgramRun {
+  run: RunnerRun;
+  members: string[];
+  preconditionClauses?: { member: string; silverSpan: ViperPosition }[];
+}
 
 export interface ToolFailure { reasonCode: "RUNNER_FAILED" | "RESULT_INCONSISTENT" | "CONFINEMENT_FAILED"; message: string }
 
@@ -136,7 +140,7 @@ export function readPrecondition(program: ProgramRun): Precondition {
   if (outcome === "timeout" || outcome === "out_of_memory") return { kind: "limit", limit: outcome };
   if (outcome === "success") return { kind: "impossible" };
   const { errors } = result!;
-  const [other] = preconditionErrors(errors);
+  const [other] = preconditionErrors(errors, program.preconditionClauses);
   if (other !== undefined) return { kind: "tool_error", ...inconsistent(`Unexpected error in the precondition program: ${other.kind}`) };
   return { kind: "not_shown", counterexamples: counterexamplesOf(errors) };
 }

@@ -512,6 +512,30 @@ test("a precondition program without members says nothing", () => {
   assert.equal(got.kind, "tool_error");
 });
 
+test("only an insufficient-permission error inside a mapped quantified requires defers to the main proof", () => {
+  const quantifiedRequires = [{
+    member: "m_f",
+    silverSpan: { startLine: 10, startColumn: 3, endLine: 10, endColumn: 50 },
+  }];
+  const notWellFormed = (extra: Partial<RunnerError> = {}) => error("not.wellformed", 10, {
+    reason: "insufficient.permission", start: { line: 10, column: 15 }, end: { line: 10, column: 28 }, ...extra,
+  });
+  const read = (errors: RunnerError[]) => readPrecondition({
+    ...pre("verification_failure", errors), preconditionClauses: quantifiedRequires,
+  });
+
+  assert.equal(read([notWellFormed()]).kind, "not_shown");
+  for (const wrong of [
+    notWellFormed({ member: "m_other" }),
+    notWellFormed({ start: { line: 10, column: 2 } }),
+    notWellFormed({ reason: "assertion.false" }),
+    error("assignment.failed", 10, { reason: "insufficient.permission" }),
+  ]) {
+    assert.equal(read([wrong]).kind, "tool_error");
+  }
+  assert.equal(read([notWellFormed(), error("assignment.failed", 20)]).kind, "tool_error");
+});
+
 test("a run target whose status does not fit its reason code is an internal error", () => {
   const proved = { status: "PROVED" as const, reasonCode: null };
   for (const target of [

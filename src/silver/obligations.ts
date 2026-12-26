@@ -128,6 +128,11 @@ export function judgeProof<T extends Listed>(obligations: T[], run: Pick<RunnerR
 }
 
 /** The errors of the precondition program that do not only mean "not shown to be impossible". */
-export function preconditionErrors(errors: RunnerError[]): RunnerError[] {
-  return errors.filter(({ kind }) => kind !== 'assert.failed' && kind !== 'application.precondition');
+export function preconditionErrors(
+  errors: RunnerError[], clauses: readonly { member: string; silverSpan: ViperPosition }[] = [],
+): RunnerError[] {
+  return errors.filter((error) => error.kind !== 'assert.failed' && error.kind !== 'application.precondition' && !(
+    error.kind === 'not.wellformed' && error.reason === 'insufficient.permission' && clauses.some(({ member, silverSpan }) =>
+      error.member === member && inside(error, silverSpan))
+  ));
 }
