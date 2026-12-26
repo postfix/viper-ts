@@ -259,3 +259,17 @@ test('an invariant does not take a local named Number for the library\'s', LIMIT
   const { rejections, rules: used } = await checkClauses(full, signature, await parseClauses(invariants[0]!.clauses, DIRECT), found.loops);
   assert.ok(rejections.length > 0 && !used.includes('number-is-nan'), JSON.stringify(rejections));
 });
+
+// A member of the library that has no rule is named as for `Math`, however it is used.
+const REFUSED_MEMBERS: Record<string, [expression: string, message: string]> = {
+  'a constant': ['Number.NaN', 'Number.NaN is not supported'],
+  'a call': ['Number.parseFloat("1")', 'Number.parseFloat is not supported'],
+  'a member of Object': ['Object.keys({ a: 1 }).length', 'Object.keys is not supported'],
+};
+for (const [name, [expression, message]] of Object.entries(REFUSED_MEMBERS)) {
+  test(`a member without a rule is refused by its name: ${name}`, LIMIT, async (t) => {
+    const source = `export function f(x: number): unknown { return ${expression}; }`;
+    const found = await check(await project(t, source), { f: { ...NONE } }, 'f', 'src/main.ts', new Set(), { constants: true });
+    assert.deepEqual(found.rejections.map((one) => one.message).filter((one) => /^(Number|Object)/.test(one)), [message], JSON.stringify(found.rejections));
+  });
+}

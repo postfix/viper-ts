@@ -376,7 +376,9 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     const { text } = access.name as Identifier;
     if (questionDotToken || access.questionDotToken) return refuse('Number?. is not supported');
     if (typeArguments) return refuse('type arguments are not supported');
-    if (!Object.hasOwn(NUMBER_PREDICATES, text)) return refuse(`Number.${text} is not a function`);
+    if (!Object.hasOwn(NUMBER_PREDICATES, text)) {
+      return refuse(text === 'MAX_SAFE_INTEGER' ? `Number.${text} is not a function` : `Number.${text} is not supported`);
+    }
     const rule = NUMBER_PREDICATES[text]!;
     if (args.length !== 1) return refuse(`Number.${text} is supported only with 1 argument`);
     if (depth >= MAX_DEPTH) return refuse(`more than ${MAX_DEPTH} nested levels`);
@@ -402,6 +404,8 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
   function sameValue(node: CallExpression, access: PropertyAccessExpression): ExpressionType | undefined {
     const { questionDotToken, typeArguments, arguments: args } = node;
     if (questionDotToken || access.questionDotToken) return refuse('Object?. is not supported');
+    const { text } = access.name as Identifier;
+    if (text !== 'is') return refuse(`Object.${text} is not supported`);
     if (typeArguments) return refuse('type arguments are not supported');
     if (args.length !== 2) return refuse('Object.is is supported only with 2 arguments');
     return operation('Object.is', [...args]);
@@ -537,11 +541,16 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
         context.used.add('math-constant-number', node);
         return 'number';
       }
-      if (ofObject(node)) return refuse('Object.is is supported only as a call');
+      if (ofObject(node)) {
+        const { text } = node.name as Identifier;
+        return refuse(text === 'is' ? 'Object.is is supported only as a call' : `Object.${text} is not supported`);
+      }
       if (ofNumber(node)) {
         const { text } = node.name as Identifier;
         if (node.questionDotToken) return refuse('Number?. is not supported');
-        if (text !== 'MAX_SAFE_INTEGER') return refuse(`Number.${text} is supported only as a call`);
+        if (text !== 'MAX_SAFE_INTEGER') {
+          return refuse(Object.hasOwn(NUMBER_PREDICATES, text) ? `Number.${text} is supported only as a call` : `Number.${text} is not supported`);
+        }
         context.used.add('number-max-safe-integer', node);
         return literal('number');
       }

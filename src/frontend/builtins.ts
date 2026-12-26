@@ -20,16 +20,16 @@ const MEMBERS: Readonly<Record<string, readonly string[]>> = {
 
 const named = (text: string) => Object.hasOwn(GLOBAL_NUMBERS, text);
 
-// The access of which `node`, an identifier `Number` or `Object`, is the object, when it names a member that is read.
+// The access of which `node`, an identifier `Number` or `Object`, is the object.
 function memberAccess(node: Identifier): PropertyAccessExpression | undefined {
   const access = node.parent as PropertyAccessExpression;
-  return access.kind === SyntaxKind.PropertyAccessExpression && access.expression === node
-    && MEMBERS[node.text]!.includes((access.name as Identifier).text) ? access : undefined;
+  return access.kind === SyntaxKind.PropertyAccessExpression && access.expression === node ? access : undefined;
 }
 
 /**
  * The positions of the identifiers under `root` that mean a global value of the library, and of each `Number`
- * that means the library's, in front of a member that only the library declares.
+ * that means the library's, in front of a member. A member that is read must be one that only the library declares;
+ * any other is marked too, so that the refusal names the member.
  */
 export async function libraryGlobals(checker: Checker, isLibrary: IsLibrary, root: Node): Promise<Set<number>> {
   const found: Identifier[] = [];
@@ -52,8 +52,9 @@ export async function libraryGlobals(checker: Checker, isLibrary: IsLibrary, roo
   for (const [i, node] of found.entries()) {
     if (!await isLibrarySymbol(symbols[i], node.text, isLibrary)) continue;
     if (Object.hasOwn(MEMBERS, node.text)) {
-      const member = await checker.getSymbolAtLocation((memberAccess(node)!.name));
-      if (!await isLibrarySymbol(member, (memberAccess(node)!.name as Identifier).text, isLibrary)) continue;
+      const { name } = memberAccess(node)!;
+      const { text: member } = name as Identifier;
+      if (MEMBERS[node.text]!.includes(member) && !await isLibrarySymbol(await checker.getSymbolAtLocation(name), member, isLibrary)) continue;
     }
     result.add(node.pos);
   }
