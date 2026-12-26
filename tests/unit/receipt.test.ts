@@ -944,10 +944,10 @@ test("a receipt has a write_effect exactly with the feature write-field, and a r
 
 test("the rules for a field of a boolean or a number are those of a write and of a read too", () => {
   const features = (...list: string[]) => (t: any) => (t.claim.features = [...list, "scalar.bigint"].sort());
-  for (const type of ["boolean", "number"]) {
-    accepted(updated(features("heap.record", `read-field-${type}`, `write-field-${type}`)));
-    refused(updated(features("heap.record", `read-field-${type}`)), "a write_effect without a write", /write-field/);
-    refused(updated(features("heap.record", `write-field-${type}`)), "a read_effect without a read", /read-field/);
+  for (const [type, of] of [["boolean", "scalar.bool"], ["number", "scalar.number"]] as const) {
+    accepted(updated(features("heap.record", of, `read-field-${type}`, `write-field-${type}`)));
+    refused(updated(features("heap.record", of, `read-field-${type}`)), "a write_effect without a write", /write-field/);
+    refused(updated(features("heap.record", of, `write-field-${type}`)), "a read_effect without a read", /read-field/);
   }
 });
 
@@ -1918,7 +1918,7 @@ const constFunctions = (g: any, f: any) => {
   }
 };
 const withMath = (g: any) => {
-  adds(g.claim, "math-abs-number", "scalar.math");
+  adds(g.claim, "math-abs-number", "scalar.math", "scalar.number");
   g.claim.profile = "m5";
 };
 function forgery(why: string, edit: (g: any, f: any) => void, message: RegExp, base?: (g: any, f: any) => void) {
@@ -1959,8 +1959,10 @@ test("profile m4 is only that of a target with a loop or a call", () => {
   refused(plainWith("m4", WRITTEN), "m4 without a loop or a call", /profile m4/);
 });
 
-test("the rule import-function stands exactly with a callee in another file", () => {
-  forgery("an import without another file", (_, f) => adds(f.claim, "import-function"), /import-function/);
+test("the rule import-function stands with each callee in another file, and only with a callee", () => {
+  forgery("an import without a callee", (g) => adds(g.claim, "import-function"), /import-function/);
+  // An import can lead back to the own file, so beside a callee of it the rule is accepted.
+  assert.equal(validateReceipt(forged((_, f) => adds(f.claim, "import-function"))), null);
 });
 
 test("the constant rules are those of the types of claim.constants", () => {
@@ -1973,4 +1975,30 @@ test("the constant rules are those of the types of claim.constants", () => {
     drops(g.claim, "constant-bigint");
     adds(g.claim, "constant-string", "scalar.string");
   }, /constant-/, constant);
+});
+
+test("a stored receipt of version 2 cannot gain a rule of the profile m5", () => {
+  const receipt = JSON.parse(readFileSync(new URL("fixtures/m3-bundles/proved/receipt.json", import.meta.url), "utf8"));
+  assert.equal(validateReceipt(receipt), null);
+  const claim = receipt.targets[0].claim;
+  claim.features = [...claim.features, "math-abs-number"].sort();
+  assert.match(validateReceipt(receipt) ?? "accepted", /version 2/);
+});
+
+test("with a tagged value a claim may name a base type that no other field of it names", () => {
+  const tagged = (g: any) => {
+    adds(g.claim, "return-tagged", "scalar.tagged", "scalar.string");
+    g.claim.profile = "m5";
+  };
+  assert.equal(validateReceipt(forged(() => {}, tagged)), null);
+});
+
+test("a claim has the capability of the type that each of its rules works on", () => {
+  forgery("a call that gives a string", (_, f) => {
+    drops(f.claim, "scalar.string");
+    f.claim.profile = "m4";
+  }, /capabilities/, (_, f) => {
+    adds(f.claim, "call-string", "scalar.string");
+    f.claim.profile = "m5";
+  });
 });

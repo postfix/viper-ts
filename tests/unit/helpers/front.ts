@@ -24,7 +24,7 @@ const root = fileURLToPath(new URL("../../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
 
 // A runner that finds every program correct, but for the `assert false` that asks whether a precondition can hold.
-async function standIn(input: RunnerInput): Promise<RunnerRun> {
+export async function standIn(input: RunnerInput): Promise<RunnerRun> {
   const program = stripNodes(readFileSync(input.programPath, "utf8"));
   const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d+_/.test(name));
   const errors = program.includes("assert false")
@@ -95,6 +95,8 @@ export async function differences(c: CorpusCase, workspace: ReturnType<typeof cr
     if (REFUSED.has(status) && !OF_THE_PROVER.has(reasonCode!) && (output.status !== status || output.reasonCode !== reasonCode)) {
       found.push(`the run: recorded ${status} ${reasonCode}, the front end gives ${output.status} ${output.reasonCode}`);
     }
+    // The bundle writer checks the receipt, and a receipt that it refuses ends the run with this.
+    if (output.reasonCode === "INTERNAL_ERROR") found.push(`the run: ${JSON.stringify(output)}`);
     const features: string[][] = [];
     for (const [i, want] of c.expected.targets.entries()) {
       const got = output.targets[i];

@@ -2,7 +2,7 @@
 // is open in semantics/qualification.json: that of each type of its signature and that of each rule
 // that it or a clause uses. No option, environment variable or project file takes part.
 import { readFileSync } from 'node:fs';
-import { rules } from '../lower/lower.ts';
+import { RULES as rules } from '../lower/rules.ts';
 import { loadSchema, parseJson } from '../json.ts';
 import type { Type } from '../lower/ir.ts';
 import type { Parameter } from './subset.ts';
@@ -49,15 +49,6 @@ export function capabilitiesOf(rulesUsed: readonly string[], types: readonly Typ
   return { capabilities: [...new Set([...byType, ...byRule])].sort(), byType };
 }
 
-// The types of the inputs of a claim, those of the fields of its records too: what a receipt says of the types
-// of its function.
-export function inputTypes(domain: readonly Parameter[]): Type[] {
-  const typeOf = ({ type, nullable }: { type: string; nullable?: readonly string[] | undefined }) =>
-    (nullable ? `${type}?` : type) as Type;
-  return domain.flatMap((parameter) =>
-    (parameter.type === 'record' ? ['record' as const, ...parameter.fields.map(typeOf)] : [typeOf(parameter)]));
-}
-
 /** The names in the features of a claim that are capabilities. Every other name is the ID of a rule. */
 export const CAPABILITY_IDS: ReadonlySet<string> =
   new Set<string>([...Object.values(OF_TYPE), ...rules.map((rule) => rule.capability)]);
@@ -77,3 +68,34 @@ const M5_CAPABILITIES: ReadonlySet<string> = new Set([
 /** The profile of a claim. A target of m3 has neither what m5 brings nor a loop or a call. */
 export const profileOf = (features: readonly string[], loopOrCall: boolean): 'm3' | 'm4' | 'm5' =>
   (features.some((feature) => M5_CAPABILITIES.has(feature)) ? 'm5' : loopOrCall ? 'm4' : 'm3');
+
+// The types of the inputs of a claim, those of the fields of its records too.
+export function inputTypes(domain: readonly Parameter[]): Type[] {
+  const typeOf = ({ type, nullable }: { type: string; nullable?: readonly string[] | undefined }) =>
+    (nullable ? `${type}?` : type) as Type;
+  return domain.flatMap((parameter) =>
+    (parameter.type === 'record' ? ['record' as const, ...parameter.fields.map(typeOf)] : [typeOf(parameter)]));
+}
+
+const BASE_CAPABILITIES: ReadonlySet<string> = new Set(['scalar.bool', 'scalar.bigint', 'scalar.number', 'scalar.string']);
+
+/**
+ * Whether the capabilities of a claim can be those of its rules and of the types that it names: the types of its
+ * inputs, and the type that each rule works on (`call-string` works on a string). The claim has no result type and
+ * no types of locals. A base type below `| null` or `| undefined` can stand in those alone, so a claim with
+ * scalar.tagged may have more base capabilities than these, and one that lacks or has too many of those is not
+ * noticed.
+ */
+export function capabilitiesFit(features: readonly string[], domain: readonly Parameter[]): boolean {
+  const used = features.filter((feature) => !CAPABILITY_IDS.has(feature));
+  const names = new Set(used);
+  const worksOn = rules.flatMap(({ id, representation }) => (names.has(id) && representation !== null ? [representation] : []));
+  // `tagged` is no type of a value: the rule says that there is a tagged one, of a base type that it does not name.
+  const tagged: CapabilityId[] = (worksOn as readonly string[]).includes('tagged') ? ['scalar.tagged'] : [];
+  const derived = new Set<string>([
+    ...capabilitiesOf(used, [...inputTypes(domain), ...worksOn.filter(isType)]).capabilities, ...tagged,
+  ]);
+  const claimed = new Set(features.filter((feature) => CAPABILITY_IDS.has(feature)));
+  return [...derived].every((id) => claimed.has(id)) &&
+    [...claimed].every((id) => derived.has(id) || (claimed.has('scalar.tagged') && BASE_CAPABILITIES.has(id)));
+}

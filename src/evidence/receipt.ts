@@ -1,7 +1,7 @@
 // The receipt (design "Receipt"). schemas/receipt.schema.json holds the rules for each part and the
 // fields that link to each other; this file adds the rules that compare one list with another.
 import { isDeepStrictEqual } from "node:util";
-import { capabilitiesOf, CAPABILITY_IDS, inputTypes, profileOf, RULE_IDS } from "../frontend/capabilities.ts";
+import { capabilitiesFit, capabilitiesOf, CAPABILITY_IDS, profileOf, RULE_IDS } from "../frontend/capabilities.ts";
 import { fileListDigest, sha256 } from "../hash.ts";
 import type { Parameter, ValueType } from "../frontend/subset.ts";
 import { loadSchema, stableStringify } from "../json.ts";
@@ -871,10 +871,12 @@ function calleesProblem(
     }
     if (scope === "targets" && callee.status !== "PROVED") return `the callee ${symbol} is not PROVED`;
   }
+  // An import can lead back to the file of the target, through itself or a re-export, and no field says whether
+  // a callee was named through one. So import-function beside callees of the own file only is accepted.
   const own = targets[index]!.target.relativePath;
-  if (claim!.features.includes("import-function") !== (claim!.callees ?? []).some(({ file }) => file !== own)) {
-    return "the feature import-function and a callee in another file come together";
-  }
+  const imports = claim!.features.includes("import-function");
+  if (!imports && claim!.callees?.some(({ file }) => file !== own)) return "a callee in another file needs the feature import-function";
+  if (imports && claim!.callees === undefined) return "the feature import-function without a callee";
   return null;
 }
 
@@ -1014,15 +1016,13 @@ function traceProblem(result: TargetResult, targets: TargetResult[], scope: Rece
 
 export const MAX_TRACE_STATE = 128 * 1024;
 
-// The capabilities of a claim are those of its rules and of the types of its inputs, as the run that writes it
-// derives them.
+// The capabilities of a claim are those of its rules and of the types that it names.
 function featuresProblem({ features, inputDomain }: Claim): string | null {
   const used = features.filter((feature) => !CAPABILITY_IDS.has(feature));
   const unknown = used.find((feature) => !RULE_IDS.has(feature));
   if (unknown !== undefined) return `the feature ${unknown} is no rule and no capability`;
-  const expected = [...used, ...capabilitiesOf(used, inputTypes(inputDomain)).capabilities].sort();
-  return isDeepStrictEqual(features, expected) ? null
-    : "the capabilities in features are not those of its rules and of the types of its inputs";
+  return capabilitiesFit(features, inputDomain) ? null
+    : "the capabilities in features are not those of its rules and of the types that it names";
 }
 
 // The constants of a claim stand with their rules, each once, in the order of their files and places.
@@ -1095,8 +1095,12 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   const wrongConstants = constantsProblem(claim);
   if (wrongConstants !== null) return wrongConstants;
   // Version 2 wrote one ID, such as `return`, for every type of value, so its capabilities cannot be derived from
-  // the IDs of today. No version 2 receipt has the profile m5.
-  const wrongFeatures = receipt.schemaVersion === 2 && claim.profile !== "m5" ? null : featuresProblem(claim);
+  // the IDs of today. No version 2 receipt has the profile m5, or a rule that brings it.
+  const old = receipt.schemaVersion === 2 && claim.profile !== "m5";
+  if (old && profileOf(capabilitiesOf(claim.features, []).capabilities, false) === "m5") {
+    return "a claim of version 2 has no rule of the profile m5";
+  }
+  const wrongFeatures = old ? null : featuresProblem(claim);
   if (wrongFeatures !== null) return wrongFeatures;
 
   const count = KINDS.map(() => 0);
