@@ -199,7 +199,7 @@ Each fact is a Viper function without a body that returns `true` and states an i
 
 In the records group one more: the stop, `while (true) invariant true` with an empty body, only as the last statement of a block `if (nd<n> && 0 <= j<n> && j<n> < js_length(c))` whose other statement is the one `assert`.
 
-`inhale` and `assume` stay forbidden everywhere. `textProblem` in `src/silver/text.ts` returns a problem for a call of such a method on any other line, and it accepts a loop without a number only as a stop, with its `nd<n>` and `j<n>` used in no other block. `tests/unit/emit.test.ts` counts one stop for each array argument, field and call site that needs one, and compares the two prelude texts and each body-less method with the allowed texts and refuses every other function or method without a body.
+`inhale` and `assume` stay forbidden everywhere. `textProblem` in `src/silver/text.ts` returns a problem for a call of such a method on any other line, and it accepts a loop without a number only as a stop, with its `nd<n>` and `j<n>` used in no other block. `tests/unit/emit.test.ts` counts one stop for each array argument, field and call site that needs one, and compares the texts of the prelude files and each body-less method with the allowed texts and refuses every other function or method without a body.
 
 ## Indexes
 
@@ -215,7 +215,7 @@ x := js_slot(a, js_to_index(t)).js_el_number
 
 The bound is written as a negated disjunction and not as a conjunction: Silicon reports a failed conjunction at the part that fails, and the obligation is then not found at its position.
 
-With the text of the two files as above, read, fill, countdown, swap, literal and twelve reads are proved and their false forms rejected (`Z-*`, `out-Z.log`).
+With the text of `array.vpr` and `index.vpr` as above, read, fill, countdown, swap, literal and twelve reads are proved and their false forms rejected (`Z-*`, `out-Z.log`).
 
 *   **`-0`** is the key 0: `a[-0]` is `a[0]` (`ToString(-0)` is `"0"`).
 *   **A fraction, a negative number, NaN, an infinity** make the obligation false (`N-fraction_false`, `N-negative_false`).
@@ -367,7 +367,7 @@ So a write of `a[0].value` needs the third form with `write` and no second entry
 
 A clause can use `a.length`, `a[e]`, `old(a[e])`, `old(a.length)`, `a === b`, and in the records group `a[e].f`. `old(a.length)` equals `a.length`.
 
-A clause that reads `a[e]` must be well-defined (spec 161): the index is inside the array in every state that satisfies the earlier clauses and the domain. This is the obligation `contract_index`, checked like `contract_division`. A plain read of the location is not enough: `js_slot(a, js_to_index(x))` is readable also for `x = 1.5`, as `js_to_index` gives some key, so the clause would be well-defined and speak about a real element where JavaScript reads `undefined`. In an `ensures` that is a false proof. So a clause reads an element through a function of `semantics/element.vpr`, one for each element type:
+A clause that reads `a[e]` must be well-defined (spec 161): the index is inside the array in every state that satisfies the earlier clauses and the domain. This is the obligation `contract_index`, checked like `contract_division`. A plain read of the location is not such a check. An index that is no whole number, or is negative, has no key, and nothing states what `js_to_index` gives for it. A simple translation of a constant gives it key 0, as a body does, and `a[1.5]` then reads a real element where JavaScript reads `undefined`: in an `ensures` that is a false proof. So a clause reads an element through a function of `semantics/element.vpr`, one for each element type:
 
 ```viper
 function js_ix_key(x: JSNumber): Int
@@ -383,10 +383,24 @@ function js_ix_get_bigint(a: Ref, k: Int): Int
 }
 ```
 
+The file has one such function for each field that a clause can read, all with the same two preconditions on the location they read:
+
+| Group | Function | Result |
+|---|---|---|
+| plain | `js_ix_get_<type>(a, k)` | `js_slot(a, k).js_el_<type>` |
+| tagged | `js_ix_tag_<type>(a, k)` | `js_slot(a, k).js_el_tag_<type>` |
+| tagged | `js_ix_value_<type>(a, k)` | `js_slot(a, k).js_el_<type>_value` |
+| records | `js_ix_get_ref(a, k)` | `js_slot(a, k).js_el_ref` |
+
+The plain group writes the first row; each later group adds its rows when it is built. A tagged element in a clause is the pair of the two functions with the same key, and it is used as a tagged field of M5 is, with `narrowing` for a use as the base value. A record element is `js_ix_get_ref(a, k)`, and `a[e].f` is the field of that reference, `js_ix_get_ref(a, k).f`, or its two tagged fields. The read of `f` needs the set permission of the records group: the reference is in `js_objs_f` by the entry line for elements. `old(a[e].f)` puts the whole expression in `old`. No trial has run the tagged or records functions in a clause; the steps that build them must run one, with the index `1.5` rejected.
+
 A constant index passes its key, `-1` for a constant that is no index; any other index passes `js_ix_key(x)`. For an `x` that is no index the test of `js_ix_key` cannot be proved, as it is false in the model of the facts, so the precondition fails. A failed precondition is `contract_index`.
 
 *   The index facts are written as the first conjuncts of the clause, and only for an index that reads no element and cannot fail: they stand outside whatever guards the read. A fact is `true`, so it does not strengthen a `requires`.
-*   In a clause the array of `a[e]` is a name. `old(a)[0]` is refused; `old(a[0])` says it.
+*   So an index that reads an element, as in `a[b[0]]`, has no facts, and such a clause ends `CONTRACT_NOT_WELL_DEFINED` also where it is well-defined. `doc/support.md` says so.
+*   In a clause the array of `a[e]` is a name. `old(a)[0]` is refused; `old(a[0])` says it. `old(a[0]).f` is refused too; `old(a[0].f)` says it.
+*   **A read below a tagged comparison is refused.** The strings design writes a tagged `===`, `!==` or `? :` as a conditional on the tags, so what stands below it is checked only when the tags let it be evaluated: with `n` `undefined`, `n !== a[1.5]` would be true without a check of the read, and in Node it is false. So in such a comparison or conditional, a read of an element with a plain type and a plain field `a[e].f` are refused with `INVALID_CONTRACT`, as a division there is. A tagged element and a tagged field may stand there, as their tag is read first and without a condition.
+*   **One obligation for each read.** A tagged element is written as several calls for one read in the source. Its `contract_index` stands at the first call of `js_ix_tag_<type>`; the other calls of that read have none.
 *   So `requires i >= 0 && i < a.length && Math.trunc(i) === i` comes before a clause with `a[i]`.
 
 There is no quantifier. A contract can speak about single elements and not about all of them. A loop that writes `a[i]` for every `i` can prove that each access is in bounds, and nothing about the values afterwards. Open point O1: the design after M6, and `doc/support.md` names it as not supported.
@@ -413,7 +427,9 @@ The header of a callee gets the same ghost sets and lines. Its `ensures` must sa
 ensures forall l: Ref :: {l.f} l in js_locs_f && js_slot_a(l) != w ==> l.f == old(l.f)
 ```
 
-with `w` the written roots of the callee, and without the condition when it writes none. The caller passes its set, which holds the locations of all its arrays, so no permission is lost and none is assumed. The call checks of M4 (`call_requires`, `call_effect`) apply to element effects. A literal is no argument; give it a name first. Trials: after `set0(a)`, `b[0]` is unchanged with `a != b` and the claim without it is rejected (`N-call`, `N-call_false`, 4 s).
+with `w` the written roots of the callee, and without the condition when it writes none. The caller passes its set, which holds the locations of all its arrays, so no permission is lost and none is assumed. The call checks of M4 (`call_requires`, `call_effect`) apply to element effects.
+
+**A callee's `requires` that reads an element** is asserted at the call with the arguments in place of the parameters, and so it needs what a clause in the callee has: the index facts for its indexes as first conjuncts, and the reads through the functions of "Clauses". An argument is a variable or a literal; a literal index is a constant and passes its key. A read that fails there belongs to the `call_requires` obligation of that clause at that call. Its error stands at the read inside the `assert`, and `obligations.ts` compares exact positions for this kind, so it gets one rule more: `application.precondition` at a position inside the text of that `assert` belongs to its `call_requires`. The target is `NOT_PROVED`. The callee's own target has already shown `contract_index`, so this happens only when an earlier clause fails at the call or a fact is missing. A literal is no argument; give it a name first. Trials: after `set0(a)`, `b[0]` is unchanged with `a != b` and the claim without it is rejected (`N-call`, `N-call_false`, 4 s).
 
 ## Order of evaluation
 
@@ -550,9 +566,9 @@ The likely cause of the first row, not shown by a proof: with the pinned option 
 |---|---|
 | Wrong translations | a clause that reads an element by its location without the function, with the index `1.5`; two stops that share `nd` and `j`, with arrays of equal length (records); a length not tied to the array; `a[-0]` as another key than `a[0]`; a loop frame that names the written root's locations as unchanged; a callee header without the unchanged line; two representations of one array accepted; a fact with `<` for `<=`; a literal that reuses an old location |
 | Vacuity | for each true backend program, separate programs with `assert false` at its end, at the end of each loop body, in each branch, after each call and after each allocation; each is rejected. The part of a stop behind its `assert` is exempt: it ends there by design. A contradiction inside a body or a branch is not seen at the end. A permission taken twice is accepted by Silicon and proves everything; one trial generator made that mistake. |
-| Against Node | every element rule over indexes `0`, `-0`, `1`, `0.5`, `-1`, NaN, `Infinity`, `length - 1`, `length`; element values as for their types |
+| Against Node | every element rule, in a body and in a clause, over indexes `0`, `-0`, `1`, `0.5`, `1.5`, `-1`, NaN, `Infinity`, `length - 1`, `length`; element values as for their types. In a clause, Node's evaluation gives a value and the proof accepts the clause as well-defined only for a whole index inside the array. |
 | Facts | `index-facts.test.ts`, see "Prelude" |
-| Unit | each refused row of "Goal and scope"; D7 for parameters, variables and arguments; `contract_index`; each row of the two tables of "Effects"; programs of targets without arrays unchanged byte for byte |
+| Unit | each refused row of "Goal and scope"; a plain element or field read below a tagged comparison or conditional; D7 for parameters, variables and arguments; `contract_index`; each row of the two tables of "Effects"; programs of targets without arrays unchanged byte for byte |
 | Replay | one shared array, `-0` and NaN as elements, an out-of-range write, an undeclared write, a hole |
 
 **Corpus.** These cases and their expected results are fixed before the campaign (spec 341). `a`, `b` are `bigint[]` unless written; "read a" and "write a" are effects on the elements; every function with a literal index has `requires` that the array is long enough.
@@ -563,6 +579,13 @@ The likely cause of the first row, not shown by a proof: with the pinned option 
 | `true-negzero` | `return a[-0];` read a | ensures `result === a[0]` | `PROVED` |
 | `false-fraction` | `return a[0.5];` read a | ensures `a.length > 0` | `NOT_PROVED` / `INDEX_NOT_IN_BOUNDS` |
 | `false-past-end` | `return a[a.length];` read a | ensures `a.length > 0` | `NOT_PROVED` / `INDEX_NOT_IN_BOUNDS` |
+| `true-clause-guard` | `(a, i: number) return 0n;` read a | requires `a.length > 0`, `i !== 0 \|\| a[i] === a[0]` | `PROVED` |
+| `bad-clause-requires` | the same function | requires `i === 1.5 && a.length > 1`, `a[i] === a[i]` | `NOT_PROVED` / `CONTRACT_NOT_WELL_DEFINED` |
+| `bad-clause-ensures` | the same function | requires `i === 1.5 && a.length > 1`; ensures `a[i] === a[i]` | `NOT_PROVED` / `CONTRACT_NOT_WELL_DEFINED` |
+| `bad-clause-invariant` | a loop that changes only its counter, read a | requires `a.length > 1`; invariant `a[1.5] === a[1.5]` | `NOT_PROVED` / `CONTRACT_NOT_WELL_DEFINED` |
+| `bad-clause-old` | `return 0n;` read a | requires `a.length > 1`; ensures `old(a[1.5]) === old(a[1.5])` | `NOT_PROVED` / `CONTRACT_NOT_WELL_DEFINED` |
+| `bad-clause-tagged-compare` | `(a, n: bigint \| undefined) return 0n;` read a | requires `a.length > 1`; ensures `n !== a[1.5]` | `INVALID_CONTRACT` |
+| `bad-clause-past-end` | `return 0n;` read a | ensures `a[a.length] === a[a.length]` | `NOT_PROVED` / `CONTRACT_NOT_WELL_DEFINED` |
 | `false-not-whole` | `true-get` without `Math.trunc` | the same | `NOT_PROVED` / `INDEX_NOT_IN_BOUNDS` |
 | `true-alias` | `a[0] = 1n; return b[0];` write a, read b | ensures `(a === b && result === 1n) \|\| (a !== b && result === old(b[0]))` | `PROVED` |
 | `false-alias` | the same | ensures `result === old(b[0])` | `VIOLATION` |
