@@ -155,3 +155,19 @@ test('a trace that reads outside an array ends with no value and is no differenc
   const node = { returned: { type: 'undefined' as const }, heap: [{ id: 'o0', length: 1, elements: { 0: big(5) } }], accesses: [], agree: true };
   assert.deepEqual(await traceTarget(fn!, [input], [node]), { status: 'not_finished' });
 });
+
+test('the candidates have the lengths that a clause names, and elements that fit their own parts', LIMIT, async () => {
+  const SIX = '[bigint, bigint, bigint, bigint, bigint, bigint]';
+  const cases: [string, string[]][] = [
+    ['a: bigint[]', ['a.length >= 5']], ['a: bigint[]', ['a.length === 4']], ['a: bigint[]', ['6 < a.length && a[5] === 7n']],
+    ['a: bigint[], b: bigint[]', ['a.length === 4 && b.length === 9 && a !== b']],
+    [`t: ${SIX}`, [[0, 1, 2, 3, 4, 5].map((k) => `t[${k}] > 0n`).join(' && ')]],
+  ];
+  for (const [signature, requires] of cases) {
+    const [fn] = await lower(`export function f(${signature}): boolean { return true; }`,
+      [{ symbol: 'f', requires, effects: [...signature.matchAll(/(\w+):/g)].map((found) => `r ${found[1]}.[]`) }]);
+    let found = false;
+    for (const input of candidates(fn!)) found ||= satisfies(fn!.requires, input);
+    assert.ok(found, requires.join());
+  }
+});
