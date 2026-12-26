@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 // `Math` (doc/viper-ts-m5-rest-design.md, "Math"): the accepted functions and constants, which `Math` the name
 // means, and the search of the project for code that changes it.
 import {
@@ -30,32 +31,102 @@ export const refusedCall = (name: string) => (APPROXIMATED.has(name) ? `Math.${n
 /** Whether a file of the program is one of the library files of the compiler. */
 export type IsLibrary = (path: string) => Promise<boolean>;
 
-const pathsOf = (symbol: Symbol) => symbol.declarations.map((declaration) => declaration.path);
+// The files that declare the symbol, each once: a symbol can have as many declarations as the project likes.
+const declaringFiles = new WeakMap<Symbol, readonly string[]>();
+function pathsOf(symbol: Symbol): readonly string[] {
+  let paths = declaringFiles.get(symbol);
+  if (!paths) declaringFiles.set(symbol, paths = [...new Set(symbol.declarations.map((declaration) => declaration.path))]);
+  return paths;
+}
 
 // `Math` of the library: no file of the project or of a package declares it, or adds to it.
 async function isLibraryMath(symbol: Symbol | undefined, isLibrary: IsLibrary): Promise<boolean> {
   if (symbol?.name !== 'Math' || symbol.declarations.length === 0) return false;
-  for (const path of new Set(pathsOf(symbol))) if (!await isLibrary(path)) return false;
+  for (const path of pathsOf(symbol)) if (!await isLibrary(path)) return false;
   return true;
 }
 
+/**
+ * The work of the search, counted so that tests can bound it without a clock: the nodes and types that were
+ * looked at, and the most of them between two turns of the event loop.
+ */
+export const searchWork = { steps: 0, longest: 0, sinceTurn: 0 };
+const count = () => {
+  searchWork.steps++;
+  searchWork.longest = Math.max(searchWork.longest, ++searchWork.sinceTurn);
+};
+// The event loop gets its turn after this much work, so that the time limit and Ctrl+C take effect.
+const WORK_BETWEEN_TURNS = 5_000;
+const due = () => searchWork.sinceTurn >= WORK_BETWEEN_TURNS;
+async function turn(): Promise<void> {
+  searchWork.sinceTurn = 0;
+  await setImmediate();
+}
+
 // Without recursion, as expressions nest freely.
-function nodesOf(root: Node, wanted: (node: Node) => boolean, skip: (node: Node) => boolean = () => false): Node[] {
-  const found: Node[] = [];
+// `visit` says whether the children of the node are walked too.
+async function walk(root: Node, visit: (node: Node) => boolean): Promise<void> {
   const todo: Node[] = [root];
   for (let node = todo.pop(); node; node = todo.pop()) {
-    if (skip(node)) continue;
-    if (wanted(node)) found.push(node);
+    if (due()) await turn();
+    count();
+    if (!visit(node)) continue;
     const children: Node[] = [];
     node.forEachChild((child) => { children.push(child); });
     for (let i = children.length - 1; i >= 0; i--) todo.push(children[i]!);
   }
+}
+
+async function nodesOf(root: Node, wanted: (node: Node) => boolean): Promise<Node[]> {
+  const found: Node[] = [];
+  await walk(root, (node) => {
+    if (wanted(node)) found.push(node);
+    return true;
+  });
   return found;
+}
+
+/**
+ * The nodes of the file that are read: those the compiler writes JavaScript for, and after them each decorator that
+ * stands on a declaration without JavaScript, with what it writes. One walk of each node.
+ */
+async function readNodes(file: SourceFile): Promise<Node[]> {
+  const written: Node[] = [];
+  const decorators: Node[] = [];
+  const todo: { node: Node; read: Node[] | undefined }[] = [{ node: file, read: written }];
+  for (let next = todo.pop(); next; next = todo.pop()) {
+    if (due()) await turn();
+    count();
+    const { node } = next;
+    let { read } = next;
+    if (writesNothing(node)) read = undefined;
+    else if (!read && node.kind === SyntaxKind.Decorator) read = decorators;
+    read?.push(node);
+    const children: Node[] = [];
+    node.forEachChild((child) => { children.push(child); });
+    for (let i = children.length - 1; i >= 0; i--) todo.push({ node: children[i]!, read });
+  }
+  for (const node of decorators) written.push(node);
+  return written;
+}
+
+/** The answer of `step` for `node`, or for the first ancestor that has one. Each node is asked once. */
+function climbed<T>(answers: WeakMap<Node, T>, node: Node, step: (node: Node) => T | undefined): T {
+  const path: Node[] = [];
+  let answer = answers.get(node);
+  while (answer === undefined) {
+    count();
+    path.push(node);
+    answer = step(node);
+    if (answer === undefined) answer = answers.get(node = node.parent);
+  }
+  for (const passed of path) answers.set(passed, answer);
+  return answer;
 }
 
 /** The positions of the identifiers `Math` under `root` that mean the `Math` of the library. */
 export async function libraryMaths(checker: Checker, isLibrary: IsLibrary, root: Node): Promise<Set<number>> {
-  const found = nodesOf(root, (node) => node.kind === SyntaxKind.Identifier && (node as Identifier).text === 'Math') as Identifier[];
+  const found = await nodesOf(root, (node) => node.kind === SyntaxKind.Identifier && (node as Identifier).text === 'Math') as Identifier[];
   if (found.length === 0) return new Set();
   const symbols = await checker.getSymbolAtLocation(found);
   const result = new Set<number>();
@@ -104,55 +175,59 @@ function writesNothing(node: Node): boolean {
 }
 
 /** The names of `Math` and of the global object that `file` declares without JavaScript, as identifiers. */
-export function declaredNames(file: SourceFile): Identifier[] {
-  const statements = nodesOf(file, (node) => (writesNothing(node) && declaredOnly(node)));
-  return statements.flatMap((statement) => nodesOf(statement, (node) => {
-    const { name } = node as unknown as { name?: Identifier };
-    return name?.kind === SyntaxKind.Identifier && WATCHED.has(name.text) && (node.kind === SyntaxKind.VariableDeclaration
-      || node.kind === SyntaxKind.FunctionDeclaration || node.kind === SyntaxKind.ClassDeclaration
-      || node.kind === SyntaxKind.ModuleDeclaration || node.kind === SyntaxKind.EnumDeclaration);
-  }).map((node) => (node as unknown as { name: Identifier }).name));
+export async function declaredNames(file: SourceFile): Promise<Identifier[]> {
+  // None of these stands inside another: TS1038 refuses `declare` there.
+  const names: Identifier[] = [];
+  for (const statement of await nodesOf(file, (node) => writesNothing(node) && declaredOnly(node))) {
+    await walk(statement, (node) => {
+      const { name } = node as unknown as { name?: Identifier };
+      if (name?.kind === SyntaxKind.Identifier && WATCHED.has(name.text) && (node.kind === SyntaxKind.VariableDeclaration
+        || node.kind === SyntaxKind.FunctionDeclaration || node.kind === SyntaxKind.ClassDeclaration
+        || node.kind === SyntaxKind.ModuleDeclaration || node.kind === SyntaxKind.EnumDeclaration)) names.push(name);
+      return true;
+    });
+  }
+  return names;
 }
 
 const isAssignment = (kind: SyntaxKind) => kind >= SyntaxKind.FirstAssignment && kind <= SyntaxKind.LastAssignment;
 
 // Whether the expression `node` is written: by an assignment, also inside a pattern, `++`, `--` or `delete`, or as
 // the target of a loop.
-function written(node: Node): boolean {
-  for (;;) {
-    const parent = node.parent;
-    switch (parent.kind) {
-      case SyntaxKind.ParenthesizedExpression:
-      case SyntaxKind.AsExpression:
-      case SyntaxKind.SatisfiesExpression:
-      case SyntaxKind.TypeAssertionExpression:
-      case SyntaxKind.NonNullExpression:
-      case SyntaxKind.ArrayLiteralExpression:
-      case SyntaxKind.ObjectLiteralExpression:
-      case SyntaxKind.SpreadElement:
-      case SyntaxKind.SpreadAssignment:
-        break;
-      case SyntaxKind.PropertyAssignment:
-        if ((parent as unknown as { initializer: Node }).initializer !== node) return false;
-        break;
-      case SyntaxKind.BinaryExpression: {
-        const { left, operatorToken } = parent as BinaryExpression;
-        return left === node && isAssignment(operatorToken.kind);
-      }
-      case SyntaxKind.ForOfStatement:
-      case SyntaxKind.ForInStatement:
-        return (parent as unknown as { initializer: Node }).initializer === node;
-      case SyntaxKind.DeleteExpression:
-        return true;
-      case SyntaxKind.PrefixUnaryExpression:
-      case SyntaxKind.PostfixUnaryExpression: {
-        const { operator } = parent as unknown as { operator: SyntaxKind };
-        return operator === SyntaxKind.PlusPlusToken || operator === SyntaxKind.MinusMinusToken;
-      }
-      default:
-        return false;
+const writes = new WeakMap<Node, boolean>();
+const written = (node: Node): boolean => climbed(writes, node, writtenHere);
+// The answer at this node, or nothing when that of its parent is the answer.
+function writtenHere(node: Node): boolean | undefined {
+  const parent = node.parent;
+  switch (parent.kind) {
+    case SyntaxKind.ParenthesizedExpression:
+    case SyntaxKind.AsExpression:
+    case SyntaxKind.SatisfiesExpression:
+    case SyntaxKind.TypeAssertionExpression:
+    case SyntaxKind.NonNullExpression:
+    case SyntaxKind.ArrayLiteralExpression:
+    case SyntaxKind.ObjectLiteralExpression:
+    case SyntaxKind.SpreadElement:
+    case SyntaxKind.SpreadAssignment:
+      return undefined;
+    case SyntaxKind.PropertyAssignment:
+      return (parent as unknown as { initializer: Node }).initializer === node ? undefined : false;
+    case SyntaxKind.BinaryExpression: {
+      const { left, operatorToken } = parent as BinaryExpression;
+      return left === node && isAssignment(operatorToken.kind);
     }
-    node = parent;
+    case SyntaxKind.ForOfStatement:
+    case SyntaxKind.ForInStatement:
+      return (parent as unknown as { initializer: Node }).initializer === node;
+    case SyntaxKind.DeleteExpression:
+      return true;
+    case SyntaxKind.PrefixUnaryExpression:
+    case SyntaxKind.PostfixUnaryExpression: {
+      const { operator } = parent as unknown as { operator: SyntaxKind };
+      return operator === SyntaxKind.PlusPlusToken || operator === SyntaxKind.MinusMinusToken;
+    }
+    default:
+      return false;
   }
 }
 
@@ -175,10 +250,8 @@ const wraps = (kind: SyntaxKind) => kind === SyntaxKind.ParenthesizedExpression 
   || kind === SyntaxKind.SatisfiesExpression || kind === SyntaxKind.TypeAssertionExpression || kind === SyntaxKind.NonNullExpression;
 
 // The outermost of the parentheses and casts around `node`, which write no JavaScript of their own.
-function unwrapped(node: Node): Node {
-  while (wraps(node.parent.kind)) node = node.parent;
-  return node;
-}
+const outermost = new WeakMap<Node, Node>();
+const unwrapped = (node: Node): Node => climbed(outermost, node, (at) => wraps(at.parent.kind) ? undefined : at);
 
 // Whether a property of this name of the global object leads neither to `Math` nor to the global object.
 const harmless = (name: string) => name !== 'Math' && !GLOBAL_OBJECTS.has(name) && !OF_OBJECT.has(name);
@@ -245,17 +318,20 @@ function isValue(node: Node): boolean {
  * With another `name`, whether it is or holds the library type of that name.
  */
 export function globalTypes(checker: Checker, isLibrary: IsLibrary, name = 'Window'): (type: Type) => Promise<boolean> {
-  const known = new Map<number, Promise<boolean>>();
+  // A type is kept as none only after a search that found nothing: it then saw all that each of them leads to.
+  const known = new Map<number, boolean>();
   const any = async (types: readonly Type[], seen: Set<number>) => {
     for (const type of types) if (await look(type, seen)) return true;
     return false;
   };
   async function look(type: Type, seen: Set<number>): Promise<boolean> {
-    if (seen.has(type.id)) return false;
+    if (due()) await turn();
+    count();
+    if (seen.has(type.id) || known.get(type.id) === false) return false;
     seen.add(type.id);
     const symbol = await type.getSymbol();
     if (symbol?.name === 'globalThis' && symbol.declarations.length === 0) return true;
-    if (symbol?.name === name) for (const path of new Set(pathsOf(symbol))) if (await isLibrary(path)) return true;
+    if (symbol?.name === name) for (const path of pathsOf(symbol)) if (await isLibrary(path)) return true;
     if (type.isUnionType() || type.isIntersectionType()) return any(await type.getTypes(), seen);
     if (await any(await type.getAliasTypeArguments(), seen)) return true;
     if (isTypeReference(type) && await any(await checker.getTypeArguments(type), seen)) return true;
@@ -265,9 +341,13 @@ export function globalTypes(checker: Checker, isLibrary: IsLibrary, name = 'Wind
     }
     return any(await type.getBaseTypes() ?? [], seen);
   }
-  return (type) => {
+  return async (type) => {
     let found = known.get(type.id);
-    if (!found) known.set(type.id, found = look(type, new Set()));
+    if (found !== undefined) return found;
+    const seen = new Set<number>();
+    found = await look(type, seen);
+    if (found) known.set(type.id, true);
+    else for (const id of seen) known.set(id, false);
     return found;
   };
 }
@@ -280,31 +360,36 @@ export interface Search {
   declared: ReadonlySet<number>;
 }
 
+// What has been decided for the symbols and types of a search, for all its files.
+const answered = new WeakMap<Search, {
+  own: Map<number, boolean>;
+  built: Map<string, boolean>;
+  harmless: Map<number, boolean>;
+  isMathType: (type: Type) => Promise<boolean>;
+}>();
+// What gives `this` a value of its own.
+const OWN_THIS = new Set([
+  SyntaxKind.FunctionDeclaration, SyntaxKind.FunctionExpression, SyntaxKind.ClassDeclaration, SyntaxKind.ClassExpression,
+  SyntaxKind.MethodDeclaration, SyntaxKind.Constructor, SyntaxKind.GetAccessor, SyntaxKind.SetAccessor,
+]);
+
 /**
  * The first place in `file` that can change `Math` or give the global object to other code. `this` at the top of a
  * file without imports and exports is the global object where the file runs as a script.
  */
-export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared }: Search, file: SourceFile): Promise<Node | undefined> {
-  const nodes = nodesOf(file, () => true, writesNothing);
-  // A decorator is read also on a declaration that the compiler does not write.
-  for (const skipped of nodesOf(file, writesNothing)) {
-    for (const decorator of nodesOf(skipped, (node) => node.kind === SyntaxKind.Decorator)) {
-      nodes.push(...nodesOf(decorator, () => true, writesNothing));
-    }
-  }
+export async function mathChangeIn(search: Search, file: SourceFile): Promise<Node | undefined> {
+  const { checker, isLibrary, isGlobalType, declared } = search;
+  let answers = answered.get(search);
+  if (!answers) answered.set(search, answers = { own: new Map(), built: new Map(), harmless: new Map(), isMathType: globalTypes(checker, isLibrary, 'Math') });
+  const { isMathType } = answers;
+  const nodes = await readNodes(file);
   const script = !file.statements.some((statement) => statement.kind === SyntaxKind.ImportDeclaration
     || statement.kind === SyntaxKind.ExportDeclaration || statement.kind === SyntaxKind.ExportAssignment
     || modifiersOf(statement).some(({ kind }) => kind === SyntaxKind.ExportKeyword));
   // `this` that no function or class gives its own value.
-  const topThis = (node: Node) => {
-    for (let at = node.parent; at.kind !== SyntaxKind.SourceFile; at = at.parent) {
-      if (at.kind === SyntaxKind.FunctionDeclaration || at.kind === SyntaxKind.FunctionExpression
-        || at.kind === SyntaxKind.ClassDeclaration || at.kind === SyntaxKind.ClassExpression
-        || at.kind === SyntaxKind.MethodDeclaration || at.kind === SyntaxKind.Constructor
-        || at.kind === SyntaxKind.GetAccessor || at.kind === SyntaxKind.SetAccessor) return false;
-    }
-    return true;
-  };
+  const atTop = new WeakMap<Node, boolean>();
+  const topThis = (node: Node) => climbed(atTop, node.parent, (at) => at.kind === SyntaxKind.SourceFile ? true
+    : OWN_THIS.has(at.kind) ? false : undefined);
   const values = nodes.filter(isValue);
   const types = new Map<Node, Type>();
   for (const [i, type] of (values.length > 0 ? await checker.getTypeAtLocation(values) : []).entries()) types.set(values[i]!, type);
@@ -317,10 +402,15 @@ export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared 
   // that only says what exists.
   const own = async (symbol: Symbol | undefined) => {
     if (!symbol || symbol.declarations.length === 0 || declared.has(symbol.id)) return false;
-    for (const path of new Set(pathsOf(symbol))) {
-      if (path.includes('/node_modules/') || /\.d(\.[^./]+)?\.[cm]?ts$/.test(path) || await isLibrary(path)) return false;
+    let found = answers.own.get(symbol.id);
+    if (found !== undefined) return found;
+    found = true;
+    for (const path of pathsOf(symbol)) {
+      if (path.includes('/node_modules/') || /\.d(\.[^./]+)?\.[cm]?ts$/.test(path) || await isLibrary(path)) found = false;
+      if (!found) break;
     }
-    return true;
+    answers.own.set(symbol.id, found);
+    return found;
   };
   // The symbols of the name. `{ Math }` names a property, and its value is the variable behind it.
   const meant = async (node: Node) => {
@@ -342,6 +432,8 @@ export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared 
   // such a value may a property `Math` be named: the type of any other, such as `this` in a function or the target
   // of an event, does not say whether it is the global object.
   const built = async (expression: Node, depth = 0): Promise<boolean> => {
+    if (due()) await turn();
+    count();
     if (depth > 16) return false;
     while (wraps(expression.kind)) expression = (expression as unknown as { expression: Node }).expression;
     switch (expression.kind) {
@@ -368,6 +460,13 @@ export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared 
       if (pathsOf(symbol).some((path) => path.includes('/node_modules/'))) return true;
     }
     if (!symbol || symbol.declarations.length === 0 || declared.has(symbol.id)) return false;
+    // The answer depends only on the symbol and on the depth that is left, so each pair is decided once.
+    const key = `${symbol.id} ${depth}`;
+    let found = answers.built.get(key);
+    if (found === undefined) answers.built.set(key, found = await builtDeclarations(symbol, depth));
+    return found;
+  };
+  const builtDeclarations = async (symbol: Symbol, depth: number): Promise<boolean> => {
     for (const handle of symbol.declarations) {
       const declaration = await handle.resolve();
       if (!declaration) return false;
@@ -394,10 +493,16 @@ export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared 
     return true;
   };
 
-  const isMathType = globalTypes(checker, isLibrary, 'Math');
   // Whether the type says what it is, and that is neither the global object nor `Math`.
   const harmlessType = async (type: Type | undefined): Promise<boolean> => {
     if (!type || type.flags & (TypeFlags.Any | TypeFlags.Unknown)) return false;
+    let found = answers.harmless.get(type.id);
+    if (found === undefined) answers.harmless.set(type.id, found = await harmlessParts(type));
+    return found;
+  };
+  const harmlessParts = async (type: Type): Promise<boolean> => {
+    if (due()) await turn();
+    count();
     if (isTypeParameter(type)) return harmlessType(await checker.getConstraintOfTypeParameter(type));
     if (isIndexedAccessType(type) || isConditionalType(type) || isSubstitutionType(type)) return false;
     if (type.isUnionType() || type.isIntersectionType()) {
@@ -439,6 +544,8 @@ export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared 
   };
 
   for (const node of nodes) {
+    if (due()) await turn();
+    count();
     // A value that has the type of the global object, whatever its name is.
     if (isValue(node) && await holdsGlobal(node) && !staysInside(node)) return node;
     if (node.kind === SyntaxKind.ThisKeyword && script && topThis(node) && !staysInside(node)) return node;
