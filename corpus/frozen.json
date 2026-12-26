@@ -874,6 +874,21 @@
    "id": "open-string-loop",
    "sha256": "86104af34f16d0a62fc5ec9bd27902a45706bfa5548d57ce894e8b2adbc5511c",
    "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "a4f68e9d73eb9d4e6cdbbaef0bd788c4d73f8d5d9f90ee0c01507f599e968512",
+   "reason": "Two cases for an argument that is wrapped or narrowed, each with an independent review record"
+  },
+  {
+   "id": "true-tagged-argument-wrapped",
+   "sha256": "a9dc4834b2e0d503ad735d0ceab3ccd56c67fc37f815e637b75008a104753ba9",
+   "reason": "Two cases for an argument that is wrapped or narrowed, each with an independent review record"
+  },
+  {
+   "id": "true-tagged-argument-narrowed",
+   "sha256": "cda0c0694ef1efc8610132defce9c2f60bab2ae4655f50242e9966dac7dd17dd",
+   "reason": "Two cases for an argument that is wrapped or narrowed, each with an independent review record"
   }
  ]
 }
