@@ -466,6 +466,22 @@ async function fitsOne({ exact, around }: ReturnType<typeof patternsOf>, text: s
 // What an import can name that loads no code.
 const ASSET = /\.(json|css|s[ac]ss|less|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp3|mp4|webm|ogg|wav|html|txt|md)$/;
 
+// Each string in double quotes that follows `require(` in the text, and whether `)` follows it. Read by hand:
+// an expression takes a step of its stack for each escape, and a string can have millions.
+export function requiredStrings(javascript: string): { literal: string; closed: boolean }[] {
+  const found: { literal: string; closed: boolean }[] = [];
+  const call = 'require("';
+  // A string ends at the first `"` after `(`, as no backslash stands before it. So the next call that can begin a
+  // string has its quote at that end or behind it, and each place of the text is read once.
+  for (let at = javascript.indexOf(call), end = 0; at >= 0; at = javascript.indexOf(call, Math.max(at + 1, end - call.length + 1))) {
+    const start = at + call.length - 1;
+    end = start + 1;
+    while (end < javascript.length && javascript[end] !== '"' && javascript[end] !== "\n") end += javascript[end] === "\\" ? 2 : 1;
+    if (javascript[end] === '"') found.push({ literal: javascript.slice(start, end + 1), closed: javascript[end + 1] === ")" });
+  }
+  return found;
+}
+
 // Whether one of the texts, which are sorted, starts with `prefix`.
 function someStartsWith(sorted: readonly string[], prefix: string): boolean {
   let low = 0;
@@ -1588,9 +1604,9 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     try {
       const written = new Set(loadedSpecifiers(lease.sourceFile).map(({ text }) => stem(text)));
       // The strings of each `require(` of the text, collected once for all the imports of the file.
-      const strings = [...javascript.matchAll(/require\((?=("[^"\\\n]*(?:\\.[^"\\\n]*)*")(\)?))/g)];
-      const called = new Set(strings.filter((found) => found[2]).map((found) => found[1]!));
-      const opened = rewrites ? strings.map((found) => found[1]!).sort() : [];
+      const strings = requiredStrings(javascript);
+      const called = new Set(strings.filter(({ closed }) => closed).map(({ literal }) => literal));
+      const opened = rewrites ? strings.map(({ literal }) => literal).sort() : [];
       // The compiler can call require() by another name, such as __require.
       return (specifier) => written.has(stem(specifier)) || called.has(JSON.stringify(specifier)) ||
         (rewrites && someStartsWith(opened, `${JSON.stringify(stem(specifier)).slice(0, -1)}.`));

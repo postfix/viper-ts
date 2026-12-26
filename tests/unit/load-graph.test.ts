@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { searchWork } from '../../src/frontend/math.ts';
+import { requiredStrings } from '../../src/frontend/project.ts';
 import { project } from './helpers/loops.ts';
 
 const LIMIT = { timeout: 600_000 };
@@ -80,4 +81,25 @@ test('a name of declare module without a star is looked up, not compared with ev
   const before = searchWork.steps;
   assert.equal(await early(t, many(2000, (i) => `import 'q${i}';`), { 'src/amb.d.ts': amb }), undefined);
   assert.ok(searchWork.steps - before <= 100_000, `${searchWork.steps - before} steps`);
+});
+
+// The JavaScript is asked for each `require(` in it, also where a string of the file only looks like one.
+test('a string with millions of escapes that begins like a require() call is read', LIMIT, async (t) => {
+  const specifier = 'data:text/javascript,0';
+  const said = await early(t, `import ${JSON.stringify(specifier)};\nexport const s = 'require("${'\\n'.repeat(5_000_000)}';`);
+  assert.ok(said?.includes(`imports ${JSON.stringify(specifier)}`), said ?? 'accepted');
+});
+
+test('the strings of require() calls are read, also where many of them never end', LIMIT, async () => {
+  assert.deepEqual(requiredStrings('require("a");require("b\\"c" + x);require("d\n");require("e\\\\")'), [
+    { literal: '"a"', closed: true }, { literal: '"b\\"c"', closed: false }, { literal: '"e\\\\"', closed: true },
+  ]);
+  // The quote of a call can be the end of the string of the call before it.
+  assert.deepEqual(requiredStrings(`const s = 'require("x' + require("y");`), [
+    { literal: `"x' + require("`, closed: false }, { literal: '"y"', closed: true },
+  ]);
+  // Each of these begins a string that the end of its line cuts off.
+  assert.equal(requiredStrings('require("x\n'.repeat(1_000_000)).length, 0);
+  // Here each string ends at the quote of the next call, and only the last one never ends.
+  assert.equal(requiredStrings('require("'.repeat(1_000_000)).length, 999_999);
 });
