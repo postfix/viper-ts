@@ -6,7 +6,7 @@ import { fileListDigest, sha256 } from "../hash.ts";
 import type { Parameter, ValueType } from "../frontend/subset.ts";
 import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
-import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value, stringOf, type Nullish } from "../values.ts";
+import { isNullish, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value, stringOf, type Nullish } from "../values.ts";
 import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type InputObject } from "./input.ts";
 import type { FalseClause, TraceReport } from "./trace.ts";
 
@@ -1089,6 +1089,12 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
     return "a span ends before it starts";
   }
   if (claim === undefined) return null;
+  if (claim.result && replay?.status === "violation_found" && replay.concreteOutcome && "returned" in replay.concreteOutcome) {
+    const returned = replay.concreteOutcome.returned.type;
+    if (isNullish(returned) ? !claim.result.nullable?.includes(returned) : returned !== claim.result.type) {
+      return "replay's returned value fits claim.result";
+    }
+  }
   const numbered = (clauses: Clause[], list: string) => clauses.every((clause, i) => clause.id === `${list}[${i}]`);
   if (!numbered(claim.preconditions, "requires") || !numbered(claim.postconditions, "ensures")) return "clause IDs are not in order";
   const domain = claim.inputDomain.flatMap((parameter) => (parameter.type === "record" ? parameter.fields : [parameter]));
