@@ -1,0 +1,73 @@
+// The bitwise operators and shifts on bigint against Node, the whole way: parser, typed form, Viper, Silicon
+// (doc/viper-ts-operators-design.md).
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { RunnerRun } from '../../src/backend/runner.ts';
+import { judgeProof } from '../../src/silver/obligations.ts';
+import { lower, type Example } from '../unit/fixtures/lowered.ts';
+import { run, together } from './fixtures/together.ts';
+import { temporaryFolder } from './helpers/tools.ts';
+
+const folder = temporaryFolder();
+const LIMIT = { timeout: 900_000 };
+const why = (got: RunnerRun) => got.log.toString() + JSON.stringify(got.result?.errors.slice(0, 5));
+
+// The form, and the operands: values on both sides of zero, a mask that cuts, counts of both signs.
+const VALUES = [-9n, -1n, 0n, 5n, 2n ** 70n + 3n];
+const FORMS: [name: string, expression: string, counts: bigint[]][] = [
+  ['not', '~a', [0n]], ['mask', 'a & 255n', [0n]], ['mask_left', '7n & a', [0n]],
+  ['left', 'a << 3n', [0n]], ['left_back', 'a << -3n', [0n]], ['right', 'a >> 3n', [0n]], ['right_back', 'a >> -3n', [0n]],
+  ['left_by', 'a << b', [0n, 3n, -3n, 70n]], ['right_by', 'a >> b', [0n, 3n, -3n, 70n]],
+];
+const node = (expression: string, a: bigint, b: bigint) => new Function('a', 'b', `return (${expression});`)(a, b) as bigint;
+const literal = (value: bigint) => `${value}n`;
+
+const cases = FORMS.flatMap(([name, expression, counts]) => VALUES.flatMap((a, i) => counts.flatMap((b, j) =>
+  (['right', 'wrong'] as const).map((kind): { example: Example; source: string } => {
+    const symbol = `${kind}_${name}_${i}_${j}`;
+    const value = node(expression, a, b) + (kind === 'wrong' ? 1n : 0n);
+    return {
+      example: { symbol, requires: [`a === ${literal(a)}`, `b === ${literal(b)}`], ensures: [`result === ${literal(value)}`] },
+      source: `export function ${symbol}(a: bigint, b: bigint): bigint { return ${expression}; }`,
+    };
+  }))));
+// The compound forms.
+for (const [name, operator, b] of [['and_to', '&=', 15n], ['left_to', '<<=', 4n], ['right_to', '>>=', 2n]] as const) {
+  for (const kind of ['right', 'wrong'] as const) {
+    const symbol = `${kind}_${name}_0_0`;
+    const value = node(`((r) => (r ${operator} b, r))(a)`, -77n, b) + (kind === 'wrong' ? 1n : 0n);
+    cases.push({
+      example: { symbol, requires: ['a === -77n'], ensures: [`result === ${literal(value)}`] },
+      source: `export function ${symbol}(a: bigint): bigint { let r = a; r ${operator} ${literal(b)}; return r; }`,
+    });
+  }
+}
+
+test("Silicon proves what Node computes for each form on bigint, and rejects the next value", LIMIT, async () => {
+  const programs = await lower(cases.map(({ source }) => source).join('\n'), cases.map(({ example }) => example));
+  const { text, obligations } = together(programs);
+  const got = await run(folder, 'bigint_bits', text);
+  assert.equal(got.outcome, 'verification_failure', why(got));
+  const judged = judgeProof(obligations, got);
+  assert.deepEqual(judged.unmatched, [], why(got));
+  for (const fn of programs) assert.ok(got.result!.checkedMembers.includes(`m_${fn.name}`), fn.name);
+  const rejected = judged.obligations.flatMap((o, i) => (o.state === 'REJECTED' ? [obligations[i]!.member] : []));
+  assert.deepEqual(rejected.sort(), programs.filter((fn) => fn.name.startsWith('wrong_')).map((fn) => `m_${fn.name}`).sort());
+});
+
+// A fault in each shift helper: the claims of the variable counts must then fail.
+const FAULTS: [string, string, string][] = [
+  ['a power starts at 2', 'n == 0 ? 1 :', 'n == 0 ? 2 :'],
+  ['a negative count multiplies', 'x \\ js_bigint_two_to(-n)', 'x * js_bigint_two_to(-n)'],
+];
+for (const [i, [fault, from, to]] of FAULTS.entries()) {
+  test(`Silicon rejects a claim when ${fault}`, LIMIT, async () => {
+    const programs = (await lower(cases.map(({ source }) => source).join('\n'), cases.map(({ example }) => example)))
+      .filter((fn) => fn.name.startsWith('right_left_by_'));
+    const { text } = together(programs);
+    assert.equal(text.split(from).length, 2, from);
+    const got = await run(folder, `shift_fault${i}`, text.replace(from, to));
+    assert.equal(got.outcome, 'verification_failure', why(got));
+    assert.ok(got.result!.errors.every((error) => error.kind === 'postcondition.violated'), why(got));
+  });
+}
