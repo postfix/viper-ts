@@ -1,9 +1,11 @@
 // Arrays, the whole way: parser, typed form, Viper, Silicon (M6 design). Every true clause has a false twin,
 // and a method whose end is to be reachable fails with `assert false` there, so no assumption is contradictory.
 import assert from 'node:assert/strict';
+import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 import type { FunctionIr } from '../../src/lower/ir.ts';
 import { judgeProof } from '../../src/silver/obligations.ts';
+import { lowerControl } from '../unit/fixtures/controlled.ts';
 import { lower } from '../unit/fixtures/lowered.ts';
 import { run, together } from './fixtures/together.ts';
 import { temporaryFolder } from './helpers/tools.ts';
@@ -12,8 +14,13 @@ const folder = temporaryFolder();
 const LIMIT = { timeout: 900_000 };
 
 /** Runs the methods in one program and gives the clauses, or kinds, that Silicon rejected. */
-async function rejected(name: string, programs: FunctionIr[], by: 'clause' | 'kind' = 'clause'): Promise<string[]> {
-  const { text, obligations } = together(programs);
+async function rejected(
+  name: string,
+  programs: FunctionIr[],
+  by: 'clause' | 'kind' = 'clause',
+  edit?: (method: string, fn: FunctionIr) => string,
+): Promise<string[]> {
+  const { text, obligations } = together(programs, edit);
   const got = await run(folder, name, text);
   assert.ok(got.outcome === 'success' || got.outcome === 'verification_failure', got.log.toString());
   const judged = judgeProof(obligations, got);
@@ -213,4 +220,145 @@ test('a clause that read the location itself would accept the index 1.5', LIMIT,
   assert.ok(!text.includes('js_ix_get_boolean(v0_a'), text);
   const got = await run(folder, 'direct-read', text);
   assert.equal(got.outcome, 'success', got.log.toString());
+});
+
+test('array rules match Node and Silicon rejects each wrong emitted translation', LIMIT, async () => {
+  const source: string[] = [];
+  const examples: { symbol: string; requires?: string[]; ensures?: string[]; effects?: string[] }[] = [];
+  const mutations = new Map<string, (method: string) => string>();
+  const pair = (name: string, declaration: string, contract: Omit<(typeof examples)[number], 'symbol'>,
+    mutate: (method: string) => string) => {
+    for (const symbol of [name, `${name}Wrong`]) {
+      source.push(declaration.replaceAll('$name', symbol));
+      examples.push({ symbol, ...contract });
+    }
+    mutations.set(`${name}Wrong`, mutate);
+  };
+  const replace = (method: string, before: string, after: string) => {
+    assert.ok(method.includes(before), before);
+    return method.replace(before, after);
+  };
+  const all = (name: string, declaration: string, contract: Omit<(typeof examples)[number], 'symbol'>,
+    mutate: (method: string) => string) => pair(name, declaration, contract, mutate);
+
+  all('same', 'export function $name(a: bigint[], b: bigint[]): boolean { return a === b; }',
+    { ensures: ['result === (a === b)'] }, (method) => replace(method, 'v0_a == v1_b', 'v0_a != v1_b'));
+  all('different', 'export function $name(a: bigint[], b: bigint[]): boolean { return a !== b; }',
+    { ensures: ['result === (a !== b)'] }, (method) => replace(method, 'v0_a != v1_b', 'v0_a == v1_b'));
+  all('lengthValue', 'export function $name(a: bigint[]): number { return a.length; }',
+    { ensures: ['result === a.length'] }, (method) => {
+      const before = method.match(/(^\s*\w+ := )js_of_index\(js_length\(v0_a\)\)/m);
+      assert.ok(before, 'body assignment of array length');
+      return method.replace(before[0], `${before[1]}js_of_index(js_length(v0_a) + 1)`);
+    });
+  all('branch', 'export function $name(flag: boolean, a: bigint[], b: bigint[]): bigint { const c = flag ? a : b; return c[0]!; }',
+    { requires: ['a.length === 1', 'b.length === 1', 'a[0] !== b[0]'],
+      ensures: ['result === (flag ? a[0] : b[0])'], effects: ['r a.[]', 'r b.[]'] },
+    (method) => {
+      const before = method.match(/(^\s*\w+ := )\((v\d+_flag) \? (v\d+_a) : (v\d+_b)\)/m);
+      assert.ok(before, 'array-valued conditional assignment');
+      return method.replace(before[0], `${before[1]}(${before[2]} ? ${before[4]} : ${before[3]})`);
+    });
+
+  source.push(
+    'export function pick(a: bigint[]): bigint { return a[0]!; }',
+    'export function declareAlias(a: bigint[], b: bigint[]): bigint { const c = a; return c[0]!; }',
+    'export function declareAliasWrong(a: bigint[], b: bigint[]): bigint { const c = a; return c[0]!; }',
+    'export function assignAlias(a: bigint[], b: bigint[]): bigint { let c = a; c = b; return pick(c); }',
+    'export function assignAliasWrong(a: bigint[], b: bigint[]): bigint { let c = a; c = b; return pick(c); }',
+    'export function callAliasWrong(a: bigint[], b: bigint[]): bigint { let c = a; c = b; return pick(c); }',
+  );
+  examples.push({ symbol: 'pick', requires: ['a.length === 1'], ensures: ['result === a[0]'], effects: ['r a.[]'] });
+  const declareContract = { requires: ['a.length === 1', 'b.length === 1', 'a[0] !== b[0]'],
+    ensures: ['result === a[0]'], effects: ['r a.[]', 'r b.[]'] };
+  examples.push({ symbol: 'declareAlias', ...declareContract }, { symbol: 'declareAliasWrong', ...declareContract });
+  const aliasContract = { requires: ['a.length === 1', 'b.length === 1', 'a[0] !== b[0]'],
+    ensures: ['result === b[0]'], effects: ['r a.[]', 'r b.[]'] };
+  examples.push({ symbol: 'assignAlias', ...aliasContract }, { symbol: 'assignAliasWrong', ...aliasContract },
+    { symbol: 'callAliasWrong', ...aliasContract });
+  mutations.set('declareAliasWrong', (method) => {
+    const before = method.match(/(\bv\d+_c := )v0_a/);
+    assert.ok(before, 'declared array initializer from a');
+    return method.replace(before[0], `${before[1]}v1_b`);
+  });
+  mutations.set('assignAliasWrong', (method) => {
+    const before = method.match(/(\bv\d+_c := )v1_b/);
+    assert.ok(before, 'local array assignment from b');
+    return method.replace(before[0], `${before[1]}v0_a`);
+  });
+  mutations.set('callAliasWrong', (method) => {
+    const before = method.match(/(\bm\d+_pick\()(\w+)(,)/);
+    assert.ok(before, 'array argument to the emitted pick callee');
+    return method.replace(before[0], `${before[1]}v0_a${before[3]}`);
+  });
+
+  const types = [
+    { name: 'Bigint', type: 'bigint', a: 3n, b: 7n, value: 11n, literals: ['3n', '7n'] },
+    { name: 'Boolean', type: 'boolean', a: false, b: true, value: true, literals: ['false', 'true'] },
+    { name: 'Number', type: 'number', a: 3, b: 7, value: 11, literals: ['3', '7'] },
+    { name: 'String', type: 'string', a: 'left', b: 'right', value: 'written', literals: ['"left"', '"right"'] },
+  ] as const;
+  for (const { name, type, literals } of types) {
+    all(`read${name}`, `export function $name(a: ${type}[]): ${type} { return a[1]!; }`,
+      { requires: ['a.length === 2', 'a[0] !== a[1]', ...(type === 'number' ? ['a[1] === a[1]'] : [])],
+        ensures: ['result === a[1]'], effects: ['r a.[]'] },
+      (method) => {
+        const before = method.match(new RegExp(`(^\\s*\\w+ := )js_slot\\(v0_a, 1\\)\\.js_el_${type}`, 'm'));
+        assert.ok(before, `${type} body read assignment`);
+        return method.replace(before[0], `${before[1]}js_slot(v0_a, 0).js_el_${type}`);
+      });
+    all(`write${name}`, `export function $name(a: ${type}[], value: ${type}): ${type} { a[0] = value; return a[0]!; }`,
+      { requires: ['a.length === 2', 'a[0] !== value', ...(type === 'number' ? ['value === value'] : [])],
+        ensures: ['result === value', 'a[0] === value'], effects: ['r a.[]', 'w a.[]'] },
+      (method) => replace(method, `js_slot(v0_a, 0).js_el_${type} :=`, `js_slot(v0_a, 1).js_el_${type} :=`));
+    const [first, second] = literals;
+    const expected = type === 'string' ? '"right"' : second;
+    all(`initial${name}`, `export function $name(): ${type} { const c: ${type}[] = [${first}, ${second}]; return c[1]!; }`,
+      { ensures: [`result === ${expected}`] },
+      (method) => {
+        const before = method.match(new RegExp(`js_slot\\((\\w+), 1\\)\\.js_el_${type} :=`));
+        assert.ok(before, `${type} initial element assignment`);
+        return method.replace(before[0], `js_slot(${before[1]}, 0).js_el_${type} :=`);
+      });
+  }
+  all('allocate', 'export function $name(): boolean { const a = [3n]; const b = [7n]; return a === b; }',
+    { ensures: ['result === false'] }, (method) => {
+      const allocations = [...method.matchAll(/^\s*(t\d+) := new\(\)$/gm)];
+      assert.equal(allocations.length, 2, 'two emitted fresh array allocations');
+      const first = method.match(new RegExp(`^\\s*(v\\d+_a) := ${allocations[0]![1]}$`, 'm'));
+      const second = method.match(new RegExp(`^\\s*(v\\d+_b) := ${allocations[1]![1]}$`, 'm'));
+      assert.ok(first && second, 'local references assigned from both allocated arrays');
+      return method.replace(second[0], `${second[1]} := ${first[1]}`);
+    });
+
+  const program = source.join('\n');
+  const inNode = (symbol: string, ...arguments_: unknown[]): unknown => {
+    const javascript = stripTypeScriptTypes(program.replaceAll('export function', 'function'));
+    const fn = new Function(`${javascript}\nreturn ${symbol};`) as () => (...values: unknown[]) => unknown;
+    return fn()(...arguments_);
+  };
+  const identical = [types[0].a];
+  assert.equal(inNode('same', identical, identical), true);
+  assert.equal(inNode('different', [types[0].a], [types[0].b]), true);
+  assert.equal(inNode('lengthValue', [types[0].a, types[0].b]), 2);
+  assert.equal(inNode('branch', true, [types[0].a], [types[0].b]), types[0].a);
+  assert.equal(inNode('branch', false, [types[0].a], [types[0].b]), types[0].b);
+  assert.equal(inNode('declareAlias', [types[0].a], [types[0].b]), types[0].a);
+  assert.equal(inNode('assignAlias', [types[0].a], [types[0].b]), types[0].b);
+  assert.equal(inNode('pick', [types[0].b]), types[0].b);
+  for (const { name, a, b, value } of types) {
+    const values = [a, b];
+    assert.equal(inNode(`read${name}`, values, 1), b, `${name} read`);
+    const target = [a, b];
+    assert.equal(inNode(`write${name}`, target, value), value, `${name} write`);
+    assert.equal(target[0], value, `${name} write side effect`);
+    assert.equal(inNode(`initial${name}`), b, `${name} initial element`);
+  }
+  assert.equal(inNode('allocate'), false);
+
+  const programs = await lowerControl(program, examples);
+  const edit = (method: string, fn: FunctionIr) => mutations.get(fn.name)?.(method) ?? method;
+  const rejectedMembers = await rejected('array-rule-mutations', programs, 'kind', edit);
+  assert.deepEqual(rejectedMembers.sort(), [...mutations.keys()].map((name) =>
+    `m_${name} postcondition`).sort());
 });
