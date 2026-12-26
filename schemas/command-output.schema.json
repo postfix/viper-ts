@@ -32,10 +32,10 @@
           }
         },
         "toolTrust": { "const": "pinned_hash" },
-        "capabilities": { "type": "array", "items": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "heap.record", "control.loop", "call.closed"] } },
+        "capabilities": { "type": "array", "items": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant"] } },
         "replay": { "enum": ["available", "unavailable"] },
         "replayReason": {
-          "enum": ["not_configured", "program_missing", "wrong_engine", "engine_not_supported", "image_missing", "test_run_failed", "not_confined"]
+          "enum": ["not_configured", "program_missing", "wrong_engine", "engine_timeout", "engine_not_supported", "image_missing", "test_run_failed", "not_confined"]
         },
         "replayDetail": { "type": "string", "minLength": 1 },
         "compilerFailure": { "type": "string", "minLength": 1 },
@@ -102,7 +102,8 @@
         "name": { "enum": ["typescript", "node", "java", "runner", "z3", "confine"] },
         "state": { "enum": ["ok", "missing", "mismatch"] },
         "version": { "type": "string", "minLength": 1 },
-        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "source": { "enum": ["configured", "packaged"] }
       },
       "if": { "type": "object", "properties": { "state": { "const": "ok" } } },
       "then": { "type": "object", "required": ["version", "sha256"] },

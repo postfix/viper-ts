@@ -32,13 +32,14 @@ function install(t: TestContext, built: string | undefined, launcher = "launcher
   // Stands in for the build with the zig of the download.
   write("workspace/confine/build.sh", `#!/bin/sh\nprintf ${launcher} > "$2/viper-confine"\n`, 0o755);
   mkdirSync(join(dir, "temp"));
+  write("github-env", "");
   const { status, stderr } = spawnSync("bash", [SCRIPT], { encoding: "utf8", env: {
     PATH: `${join(dir, "bin")}:${process.env.PATH}`, GITHUB_WORKSPACE: join(dir, "workspace"),
     RUNNER_TEMP: join(dir, "temp"), XDG_CONFIG_HOME: join(dir, "config"),
     JDK_URL: "https://localhost/jdk", JDK_SHA256: sha("x"), Z3_ZIP_SHA256: sha("x"),
-    ZIG_URL: "https://localhost/zig", ZIG_SHA256: sha("x"),
+    ZIG_URL: "https://localhost/zig", ZIG_SHA256: sha("x"), GITHUB_ENV: join(dir, "github-env"),
   } });
-  return { status, stderr, config: join(dir, "config/viper-ts/config.json") };
+  return { status, stderr, config: join(dir, "config/viper-ts/config.json"), env: () => readFileSync(join(dir, "github-env"), "utf8"), dir };
 }
 
 test("install-tools installs the runner JAR that was built", (t) => {
@@ -70,4 +71,11 @@ test("install-tools builds viper-confine, configures it and refuses one of anoth
   const other = install(t, "built", "changed");
   assert.notEqual(other.status, 0);
   assert.equal(existsSync(other.config), false);
+});
+
+// The next steps of the job build the package, which needs the zig.
+test("install-tools names its zig to the later steps of the job", (t) => {
+  const { status, stderr, env, dir } = install(t, "built");
+  assert.equal(status, 0, stderr);
+  assert.equal(env(), `VIPER_TS_ZIG=${join(dir, "temp/tools/zig/zig")}\n`);
 });

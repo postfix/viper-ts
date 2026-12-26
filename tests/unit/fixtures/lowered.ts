@@ -10,6 +10,7 @@ import { openProject } from '../../../src/frontend/project.ts';
 import { checkFunction } from '../../../src/frontend/subset.ts';
 import type { FunctionIr } from '../../../src/lower/ir.ts';
 import { lowerFunction } from '../../../src/lower/lower.ts';
+import { assertRules } from '../helpers/ir-rules.ts';
 import { DIRECT } from '../../../src/confine.ts';
 
 /** An effect is written as `w a.value` or `r b.value`. */
@@ -70,14 +71,28 @@ async function run(
             return lowerFunction(target, contract, { parameters, returnType: 'bigint' }, parsed);
           }
           const file = target.node.getSourceFile();
-          const { readable, printsSeparatedLiterals } = target;
-          const check = await checkFunction(file, target.node, target.checker, contract, { readable, printsSeparatedLiterals, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined });
+          const { readable, printsSeparatedLiterals, isLibrary, constants } = target;
+          const check = await checkFunction(file, target.node, target.checker, contract, { readable, printsSeparatedLiterals, isLibrary, constants, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined },
+            new Map(), { inferResult: true, constants: true });
           assert.deepEqual(check.rejections, [], contract.symbol);
           const returnType = check.returnType!;
           assert.deepEqual(checkEffects(contract, check.parameters, check.records), [], contract.symbol);
-          assert.deepEqual(checkClauses(contract, { parameters: check.parameters, returnType }, parsed).rejections, []);
-          const signature = { parameters: check.parameters, returnType, fields: check.fields };
-          return lowerFunction(target, contract, signature, parsed);
+          const signature = {
+            parameters: check.parameters, returnType, fields: check.fields,
+            ...(check.returnNullable && { returnNullable: check.returnNullable }),
+            ...(check.undefinedHidden && { undefinedHidden: true }),
+            ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
+            ...(check.localDomains && { localDomains: check.localDomains }),
+            ...(check.constants && { constants: check.constants }),
+            ...(check.math && { math: true }),
+          };
+          // The clauses are typed by the same signature as the lowering, as in analysis.ts: a result that can be
+          // null or undefined is tagged, and no clause then wraps it.
+          const clauses = checkClauses(contract, signature, parsed);
+          assert.deepEqual(clauses.rejections, []);
+          const fn = await lowerFunction(target, contract, signature, parsed);
+          assertRules(fn, [...check.rules, ...clauses.rules]);
+          return fn;
         });
         out.push(checked ? await lowered : await lowered.then(() => 'lowered', (error: Error) => error.name));
       }

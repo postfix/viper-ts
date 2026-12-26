@@ -4,7 +4,7 @@ Viper-TS checks that a TypeScript function meets a contract that you write. It p
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
 
-There are six capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `heap.record`, `control.loop` and `call.closed`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
+There are eleven capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math` and `module.constant`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. Every capability is open in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
 
 ## Example
 
@@ -67,16 +67,17 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 
 `verify` prints one JSON object. A target that has diagnostics, such as a rejected one, has `diagnostics`: each entry has a `message` and, when it has a place, a `span` with the file and the position. A target without any has no `diagnostics` key. Diagnostics of the whole run, such as type errors, are in `diagnostics` beside `targets`.
 
-`check-env` answers `ready: true` and exits with 0 when proofs can run. `confinement.compiler` says what a run would do with the TypeScript compiler: `confined`, `unconfined` (by your consent) or `unavailable`, which gives `ready: false`. With `unavailable`, `verify` and `reproduce` end with `TOOL_ERROR` / `CONFINEMENT_FAILED` before the compiler starts: see [toolchain.md](toolchain.md#compiler-confinement) for `confinePath` and `allowUnconfinedCompiler`. The other fields of `confinement`, such as `mode`, are about the replay container. When the tools are in order, `check-env` also starts the compiler as a run does: if that fails, it answers `ready: false` and says why in `compilerFailure`. It also starts Java with the runner JAR, and Z3, once each, without a proof and with 30 seconds for each; when one does not start or ends with an error, `ready` is `false` and `toolFailure` gives the cause. **`ready` does not cover replay**, without which no `VIOLATION` can be shown: look at `replay`, and when it is `unavailable`, at `replayReason`:
+`check-env` answers `ready: true` and exits with 0 when proofs can run. `confinement.compiler` says what a run would do with the TypeScript compiler: `confined`, `unconfined` (by your consent) or `unavailable`, which gives `ready: false`. With `unavailable`, `verify` and `reproduce` end with `TOOL_ERROR` / `CONFINEMENT_FAILED` before the compiler starts: see [toolchain.md](toolchain.md#compiler-confinement) for `confinePath` and `allowUnconfinedCompiler`. Without `confinePath` the `viper-confine` of the package is used; the `source` of the tool `confine` says which one it was. The other fields of `confinement`, such as `mode`, are about the replay container. When the tools are in order, `check-env` also starts the compiler as a run does: if that fails, it answers `ready: false` and says why in `compilerFailure`. It also starts Java with the runner JAR, and Z3, once each, without a proof and with 10 minutes for each; when one does not start or ends with an error, `ready` is `false` and `toolFailure` gives the cause. **`ready` does not cover replay**, without which no `VIOLATION` can be shown: look at `replay`, and when it is `unavailable`, at `replayReason`:
 
 | `replayReason` | Meaning | What to do |
 |---|---|---|
 | `not_configured` | The host configuration names no container program. | Add `containerPath` and `containerEngine`: see [toolchain.md](toolchain.md#host-configuration). |
 | `program_missing` | The program at `containerPath` cannot be started. | Correct the path, or install Podman or Docker. |
 | `wrong_engine` | The program did not answer as the engine that `containerEngine` names. | Set `containerEngine` to the engine that the program is, or name the right program. |
+| `engine_timeout` | The program did not answer in time, as on a very busy computer: it was asked for its version or for the image, or ran the test run in a container. | Run the command again when the computer is less busy. If it stays, run the program by hand, with `--version` and `run --rm` with the image. `reproduce` then repeats as without an engine, also when only the replay itself does not start in time, and its `message` says so; a target that was recorded as failed by the container program counts as failed again. |
 | `engine_not_supported` | Reserved. This version does not print it. | |
 | `image_missing` | The engine has no copy of the replay image. | Pull it: see [toolchain.md](toolchain.md#replay-image). |
-| `test_run_failed` | The test run in a container failed or did not end. | Run the container program by hand, for example `podman run --rm` with the image, and repair what it reports. A comma in the path of `TMPDIR` also gives this. |
+| `test_run_failed` | The test run in a container failed. | Run the container program by hand, for example `podman run --rm` with the image, and repair what it reports. A comma in the path of `TMPDIR` also gives this. |
 | `not_confined` | The test run saw from inside that the container does not confine it. `replayDetail` names what it did not expect, when that was the cause. | Remove that setting, for example `env` or `volumes` in `containers.conf`. See "When a failing input can be shown". |
 
 Put `verify` or `reproduce` before its options. Give each option once. Write a value that starts with `-` as `--option=value`. Only `check-env` accepts `--json`. A wrong command line gives `INVALID_ARGUMENTS` and exit code 2.
@@ -93,7 +94,7 @@ Only the account that ran `verify` can read the bundle: its folders have mode 07
 
 `match` does not confirm message texts, logs, the solver's counterexamples, or inputs in `replay.json` that only one of the two runs has. It holds for the saved files only. It does not show that the sender's project, or yours, has no other file that the compiler would take first, or that a path which the bundle shows as an ordinary file or folder is not a link there.
 
-A start in `invocations.json` must have its counterpart in the bundle: the program that a proof was given and its log, and a replay for each start of the compiler and the container. Some things cannot be compared, and the answer then names them in `message`, which begins `Not compared:`: the container starts when your computer has another container engine than the sender's, or the repeat has none (their arguments are still checked against those of Podman and Docker), the input of a container whose `replay.json` is absent or cut, and the start of a precondition program when the repeat started no proof. Never compared are the time limits of the starts, the temporary names, the values of the container's environment, and, in a `resource_limit` or `replay` difference, the compiler and container starts of that target. A variable that the sender added to the container's environment is not found.
+A start in `invocations.json` must have its counterpart in the bundle: the program that a proof was given and its log, and a replay for each start of the compiler and the container. Some things cannot be compared, and the answer then names them in `message`, which begins `Not compared:`: the container starts when your computer has another container engine than the sender's, or the repeat has none or one that did not answer in time (their arguments are still checked against those of Podman and Docker), the input of a container whose `replay.json` is absent or cut, the compiler start of a replay that did not finish in either run and that only one of the two runs has, and the start of a precondition program when the repeat started no proof. Never compared are the time limits of the starts, the temporary names, the values of the container's environment, and, in a `resource_limit` or `replay` difference, the compiler and container starts of that target. A variable that the sender added to the container's environment is not found.
 
 The bundle sets the proof time, up to an hour for each solver run. To stop sooner, press Ctrl+C or give `--timeout-ms`.
 
@@ -109,7 +110,7 @@ A bundle with a `TOOL_ERROR` proves nothing about that target. It gives `match` 
 
 A **target** is a function declaration at the top level of a `.ts` or `.mts` file, with or without `export`. It can contain:
 
-- `number`, `boolean` and `bigint` parameters and results. The result type must be written.
+- `number`, `boolean` and `bigint` parameters and results. The result type must be written (see also "Result types that are not written").
 - `const` and `let` with a start value. A `let` can be assigned again, as a statement of its own.
 - Blocks, `if` and `else`, and `return` with a value, also early. Every path must return.
 - `!`, `&&`, `||`, the conditional operator, parentheses, unary `-`.
@@ -175,7 +176,7 @@ The names `NaN` and `Infinity` and functions such as `Number.isNaN` cannot be us
 
 - **A comparison with NaN is false, also `===`.** `result !== 0 / 0` is always true and checks nothing. Write `result === result`. `!(x > y)` is not the same as `x <= y`.
 - **Results are rounded.** `0.1 + 0.2 === 0.3` is false. `x + 1 > x` is false for `9007199254740992`.
-- **Two types in one operator are refused**, such as `x + 1n`. A number is not a condition: write `x !== 0 && x === x`, which, as JavaScript does, is false for `0`, `-0` and NaN. `%` on numbers, `Math` and the members of `Number` are refused too.
+- **Two types in one operator are refused**, such as `x + 1n`. A number is not a condition: write `x !== 0 && x === x`, which, as JavaScript does, is false for `0`, `-0` and NaN. `%` on numbers, `Math` (see "`Math`") and the members of `Number` are refused too.
 - **TypeScript refuses some comparisons.** After `const a = 5`, `a === 6` is the type error TS2367. Write `const a: number = 5`.
 - **Literals.** A decimal literal with more than 20 significant digits is refused when JavaScript engines may read it differently. Under `target` ES2020 or without a `target`, a literal with `_` that is too large for a number, such as `1_0e400`, is refused.
 - **A number literal at the start of a file** can crash the compiler, for example `const MAX = 1e18;` in the first line. Such a target is refused. A type alias that is imported from such a file is refused too. Put a comment in front of the number.
@@ -230,7 +231,8 @@ List every field of a parameter that the function reads or writes. `write` inclu
 - **Writing a field that is listed as `read` is a violation**, also when the value stays the same or is restored.
 - **New objects** need no effect: `const c = { value: 1n };`. They can be used only inside the function.
 - **`readonly` does not mean that a field stays the same.** Another parameter can refer to the same object.
-- **Field types.** Other fields, such as a string, may be in the type if the function does not use them. Optional fields, classes, `extends`, `Readonly<T>` and `| null` are refused.
+- **Field types.** Other fields, such as a string, may be in the type if the function does not use them. Optional fields, classes, `extends` and `Readonly<T>` are refused.
+- **Fields that can be null or undefined.** A field of type `T | null`, `T | undefined` or `T | null | undefined`, where `T` is `bigint`, `boolean`, `number`, `string` or a union of string literals, is read, written, compared with `===` and `!==`, and used as `T` where the program can prove that it holds a value. Such a field needs `scalar.tagged`, and for a string also `scalar.string`. One field name has one such type in all record types of a function. Such a field costs more proof time: a loop that writes 8 of them on two records took 39 s, against 6 s with `bigint` fields.
 
 **What is assumed about each record.** It is an ordinary object, each used field is its own plain property with the declared type, written fields are writable, and nothing else changes it during the call. Nothing is assumed about the other fields of its type. TypeScript does not check this. It accepts, for example, `Object.freeze({ value: 1n })`, an object or class with a getter, a `Proxy`, `Object.create(other)`, and data from `JSON.parse`. A proof says nothing about calls with these, and a check of the object's fields does not make them safe.
 
@@ -337,7 +339,7 @@ A function can call another one of the project when both are in the same `contra
 - **Refused with `UNSUPPORTED_SYNTAX`:** methods (`a.m()`), `import * as m` with `m.g()`, a function in a local variable or a parameter, or as an argument, `g?.()`, `new`, and tagged templates.
 - **A clause cannot call a function.** Only `old(...)` is allowed: `INVALID_CONTRACT`.
 
-A call behind a `return` counts too. When a file imports functions of another file, the receipt has the assumption `module-resolution`: at run time each import leads to the JavaScript that the compiler writes for the file that it found.
+A call behind a `return` counts too. When a file imports functions of another file, the receipt has the assumption `module-resolution`: at run time each import leads to the JavaScript that the compiler writes for the file that it found. A receipt has the same assumption for every target that uses a module constant, also one of the same file, and for its callers: a replaced file or a loader that called the function before the constant's file had run would get a `ReferenceError`, never a wrong value. For those targets the assumption also says that packages and files outside the project are not searched for such a call.
 
 ## What each status means
 
@@ -383,7 +385,7 @@ To report `VIOLATION`, Viper-TS compiles the function and runs it in a container
 - a container program and the pinned image are set up;
 - the path of the temporary folder (`TMPDIR`) has no comma; with one, `check-env` reports `test_run_failed`;
 - a target that its file does not export is run too: the module then gets the line `export { name };` behind the compiled JavaScript, and the receipt names it in `replay.executionIdentity.addedExport`. For such a target, the file exports no other value under that name (a type is fine), and no loaded file imports or re-exports the name from the target's file, which Node would refuse to load;
-- its file holds only functions, type declarations, `import type`, named imports and `export { ... }`, also with `from`, and no `import(...)` or `import.meta`;
+- its file holds only functions, type declarations, `import type`, named imports and `export { ... }`, also with `from`, and `const` statements with literal initializers, in the source and in the compiled JavaScript, and no `import(...)` or `import.meta`;
 - each import that is left in the compiled file has a relative path that names a file of the project, under the path that the source has, and that file meets the same rules, at most 100 files in all. A path that `rewriteRelativeImportExtensions` changes, a file of a package and a file behind a link do not fit;
 - each file is at most 1,048,576 UTF-16 units long.
 
@@ -399,6 +401,7 @@ These checks have limits. A file of yours that is mounted over `/etc/hostname`, 
 
 No call from outside the listed functions is checked, so a proof holds only for callers that keep the assumptions. The receipt says so (`conditionalOn: "external-callers"`). It lists each assumption with its text, the file that states it and where it comes from: each parameter type, each `requires` clause, and these:
 
+- **`Math` is that of ECMAScript.** A target that uses `Math` has the assumption `intrinsic.math`, see "`Math`".
 - **Callers respect the types.** JavaScript code that passes a string or `undefined` is not covered. For records, more is assumed: see "Records".
 - **Termination is not proved.** For a function that has a loop, or calls one that has, the receipt also names each such loop (`loops-may-not-end`).
 - **Resource limits are not modelled.** A real run can end because memory is full or a `bigint` is too large for Node.
@@ -420,10 +423,10 @@ A proof is about the files and settings that were read in that run. It does not 
 
 | Not supported | Write instead |
 |---|---|
-| Strings, arrays, unions, literal types, and objects other than the records described above | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
+| Arrays, other unions and literal types, and objects other than the records described above | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
 | Computed types: `typeof x`, `NonNullable<bigint>`, `true \| false` | `number`, `bigint` or `boolean`, or an alias of one. |
 | Recursion, `break`, `continue`, `return` in a loop, calls to functions that are not listed | Use a variable in the condition; list the function with its contract. See "Loops" and "Calls". |
-| Module constants and globals | A literal, or a parameter with a `requires` clause. |
+| Module constants that are not literals, and globals | A literal, or a parameter with a `requires` clause. |
 | `x++` or `x += 1n` as a value, assignment inside an expression | A statement of its own in front: `x++;` |
 | `**=`, `<<=`, `>>=`, `>>>=`, `&=`, `\|=`, `^=`, `??=` | The long form, where its operator is supported. |
 | `==`, `!=` | `===`, `!==` |
@@ -435,7 +438,7 @@ A proof is about the files and settings that were read in that run. It does not 
 | `.js`, `.jsx`, `.tsx`, `.cts`, `.d.ts` files | A `.ts` or `.mts` source file. |
 | Files outside the project folder, also reached through `paths`, `extends` or a link | Keep them inside the folder of `tsconfig.json`, or approve their folder in `externalRoots`. Otherwise the run ends with `INPUT_ERROR`, see "Project settings". |
 
-Strings and tagged values (unions with a discriminant, `null` and `undefined`) are refused in v1, so `===` and `!==` on them are refused too (R-SEM-03). They are planned for milestone M5.
+Strings and tagged values (unions with `null` or `undefined`) need the capabilities `scalar.string` and `scalar.tagged`. Both are open in this version.
 
 Viper-TS also does not protect against untyped callers, supports only one TypeScript version, and has no server, plugin or result cache.
 
@@ -500,6 +503,60 @@ Only the proof time is a setting.
 | Paths in a bundle | 100,000 files; 4,096 bytes for a path | `EVIDENCE_WRITE_FAILED` |
 
 The limit of work counts operations, not seconds, so it ends at the same place on every computer. Only very large contracts, or clauses that compute with numbers of many thousand digits, reach it. When the search for an input stops there, the target is `INCONCLUSIVE` / `PRECONDITION_INHABITATION_UNKNOWN`; make the preconditions smaller, or give an input in the witness file. A witness that needs more work than the limit is not used, and a message names it. A replay that cannot check all its inputs or results, and finds no violation, is `failed`. A result that is too much work for its postconditions is no violation of them; an access that the effects do not allow still is one. A bundle made before these limits existed can give `mismatch` in `reproduce` when its witness needs more work.
+
+When the system refuses Java a thread, a process or memory, as at a limit of tasks, or refuses to start the compiler, the failure says `the system refused a new thread, process or memory`. What a compiler that has started writes to standard error is discarded, so when the system refuses it a thread the failure says only that the compiler process ended. With no free tasks at all, Node can wait for ever while it starts, before any code of Viper-TS runs, and no limit of Viper-TS can end it then. A caller that runs Viper-TS automatically should set a time limit of its own.
+
+### Strings: concatenation
+
+`a + b` and `a += b` on two strings are proved as the concatenation of their code units. A side that can be `null` or `undefined` by its type is proved only where the proof shows that it is a string there, by a guard or a precondition. Otherwise the target is `NOT_PROVED`: JavaScript would convert the value to the text `"null"` or `"undefined"`, which Viper-TS does not model. JavaScript throws `RangeError` for a string longer than the engine allows; a proof does not cover that, and the receipt says so.
+
+### The length of a string
+
+`.length` is a `number`. The solver keeps the length as an integer, and Viper-TS converts it to a `number` where the number is needed. `===`, `!==`, `<`, `<=`, `>` and `>=` between two lengths, or between a length and a whole number written as a constant (`s.length > 0`, `a.length === b.length`), need no conversion and are proved fast.
+
+Everything else converts: arithmetic on a length, a length that you store, pass or return, and a comparison with a number variable or a fraction. Such a claim can end with `TIMEOUT` although it is true, because Z3 has to decide it bit by bit, through the conversion of a 64-bit integer to binary64. Measured with 40 seconds:
+
+| Claim about `return s.length` or `return s.length + 1` | Result |
+|---|---|
+| `result >= 0`, `result > 0` for `s.length + 1`, `result === s.length` for a stored length | proved in about 4 s |
+| `s === "" \|\| result > 0` | proved in about 14 s |
+| `result > s.length` for `s.length + 1` | not proved |
+| `result <= 9007199254740991` | not proved |
+
+So write a bound or an order of lengths with `.length` itself in the clause (`s.length <= 9007199254740991`), not with the converted result.
+
+### `Math`
+
+`Math.abs`, `max`, `min`, `floor`, `ceil`, `trunc`, `sign`, `round` and `sqrt` take `number` values, and `Math.PI`, `E`, `LN2`, `LN10`, `LOG2E`, `LOG10E`, `SQRT2` and `SQRT1_2` are numbers, in bodies, clauses and invariants. A claim about the value of `Math.sqrt` of an unknown number may not end, and then the whole target has no proof result.
+
+The receipt of a target that uses `Math`, itself or through a call, has the assumption `intrinsic.math`: "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript source files that the compiler loads for the project, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: JavaScript files, packages, files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project."
+
+The search refuses the target with `Math may be changed at <file>:<line>` at any use that it does not understand, also when nothing is changed there:
+
+- **A declaration of your own** under `Math` or a name of the global object counts only when the file that uses the name declares it itself, without `declare`, with `const`, `let` or `var`, as a parameter, as a function with a body or as a class. An import, a namespace, an enum and every other declaration under such a name is taken for the global one, so a use that is no plain read of a member of `Math` refuses the target, also where nothing is changed. The way around is another name.
+- **Names that the compiler writes:** a `.tsx` file with JSX is refused when `jsxFactory`, `jsxFragmentFactory`, `reactNamespace` or an `@jsx` or `@jsxFrag` in a comment before the first statement has one of these names as any of its parts (`Math.max` too), or is anything but names of ASCII letters, digits, `_` and `$` joined by dots, and with `emitDecoratorMetadata` a file with a decorator is refused when one of its types names one of them.
+- **`Math`** may only be read or called as `Math.<name>`. `const m = Math`, `const { abs } = Math` and `Math[name]` are refused.
+- **A property `Math`** that the project declares may be named, as `o.Math` or `o["Math"]`, only where the project itself builds `o` (an object literal, a class or namespace, `new` of its own class, or a `const` that holds one of these) or `o` is an imported namespace or package object. On `this`, a parameter, a `let` or the result of a call it refuses, because these can be the global object under another type.
+- **The global object** (`globalThis`, `window`, `self`, `global`, `frames`, `top`, `parent`, `defaultView`, `opener`, and every value of type `Window` or `typeof globalThis`) may be tested with `typeof` or compared with `undefined` or `null`, and a fixed name other than `Math` and those above may be read, called, written, deleted or tested with `in` through it. It is refused as a value of its own (`isWorker(self)`, `const w = window`), with a computed name and in a destructuring.
+- **The names** above, as properties of another object or keys of a destructuring that the project does not declare, are judged by the declared type: `rect.top` (a `number`) and `el.parent` (an element) are accepted. They refuse the target where the object or the property is `any`, `unknown` or a type that is not known, or the property can be the global object or `Math`. In an assignment pattern (`({ top } = rect)`) only the outermost level with `=` is judged so; a deeper one refuses.
+
+### Module constants
+
+A body, a clause and an invariant may name a module constant, of the file of the function or imported:
+
+- **The constant** is one `const` declaration at the top level of a file of the project, with a literal: a `bigint`, a `number`, a string, `true`, `false`, `null` or `undefined`, with `-` on a `bigint` or a `number`, in parentheses or with `as const`. Computed constants, objects, arrays, `let` and `var` are refused. So is a name written with a `\u{…}` escape of more than six digits.
+- **The files** have to run nothing: the file that declares the constant, for an imported one each file between it and the file of the function, and each file that one of these loads. Such a file has only imports and re-exports of files that run nothing, export lists, types, interfaces, `declare` statements, function declarations and `const` statements with literals. An import of a package, a declaration file beside JavaScript and an import that the compiler rewrites are refused.
+- **No early call:** a target whose calls read a constant is refused when a file of an import cycle that loads it (or a callee) runs code when it is loaded, as that code can call the function before the file of the constant has run. Cycles of files that only import, export and declare are accepted. A file that loads the function, or that such a file loads, also refuses the target, beside a cycle or not, when it has an import that leads to code of the project which Viper-TS cannot follow: a relative path, or a path through `imports`, `exports`, `paths` or `declare module`, that the module resolution of the compiler takes to no source file of the project. A `declare module` does not say where an import leads. Imports of Node's own modules, of packages and of assets are not such imports. An import is one of an asset when the compiler takes no script or declaration file for it and it ends like one (with a query or a fragment too); a name of `imports`, which begins with `#`, and a name of the project's own package are none. Where the JavaScript loads the import with `require()`, as in a CommonJS file, only a name that ends in `.json` is an asset: Node runs every other file as JavaScript. A name with a scheme other than `node:`, such as `data:`, is never one. So a declaration file of its own for an asset, such as `x.css.d.ts`, refuses the target. A package that is linked into `node_modules` from a folder inside the project, as in a workspace, must be part of the project's sources: where the compiler takes it for declaration files, the target is refused. **Packages and files outside the project are not searched**: one of them could call the function before the constant's file has run.
+- **Imports** are named imports and re-exports, as for calls. A default import, `import * as` and `export *` do not give a constant.
+- **Names:** a parameter or a local variable of the same name wins. In a clause `result` and `old` never name a constant.
+
+The claim of a target lists its constants with their values, so another value is another claim. A reader of a bundle holds each name to its place in the saved source; the value is what `reproduce` checks, which reads the source again. And the receipt has the assumption `module-resolution`, see "Calls". Replay runs such files: a `const` statement with literals runs nothing.
+
+### Result types that are not written
+
+A function without a written result type is accepted when it has at least one `return` with a value, every `return` expression has the same type, and that type is `bigint`, `boolean`, `number` or `string` (a `string` also needs `scalar.string`). Every path must still return, and a caller has the inferred type. Where TypeScript infers a type predicate (`x is bigint`), Viper-TS does not take it: the result is a `boolean`, and a caller has to prove what it narrows.
+
+Refused with `UNSUPPORTED_TYPE`, `the result type must be written`: returns of two types, a `null`, `undefined` or nullable return, and a record. Async functions and generators stay refused. A literal union gives no domain to an inferred result: it is a `string`.
 
 ## Before you share a bundle
 

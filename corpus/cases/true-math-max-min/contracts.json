@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "max",
+      "requires": [],
+      "ensures": [
+        "!(a >= b) || result === a",
+        "!(a <= b) || result === b",
+        "(a === a && b === b) || result !== result",
+        "a !== 0 || b !== 0 || (1 / a < 0 && 1 / b < 0) || 1 / result > 0"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "min",
+      "requires": [],
+      "ensures": [
+        "!(a <= b) || result === a",
+        "!(a >= b) || result === b",
+        "(a === a && b === b) || result !== result",
+        "a !== 0 || b !== 0 || (1 / a > 0 && 1 / b > 0) || 1 / result < 0"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "most",
+      "requires": [],
+      "ensures": [
+        "!(a >= b && a >= c) || result === a",
+        "!(b >= a && b >= c) || result === b",
+        "!(c >= a && c >= b) || result === c",
+        "(a === a && b === b && c === c) || result !== result"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "least",
+      "requires": [],
+      "ensures": [
+        "!(a <= b && a <= c) || result === a",
+        "!(b <= a && b <= c) || result === b",
+        "!(c <= a && c <= b) || result === c",
+        "(a === a && b === b && c === c) || result !== result"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

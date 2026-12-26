@@ -7,7 +7,9 @@ import { loadSchema } from "../../src/json.ts";
 import { emitPrecondition, emitProgram } from "../../src/silver/emit.ts";
 import { mapProblem, MapBuilder, semanticsText, stripNodes, type MapFile } from "../../src/silver/map.ts";
 import { EXAMPLES, SOURCE } from "./fixtures/examples.ts";
+import { lowerControl } from "./fixtures/controlled.ts";
 import { lower } from "./fixtures/lowered.ts";
+import { resolvedExpression } from "../../src/evidence/contract.ts";
 
 const LIMIT = { timeout: 600_000 };
 
@@ -66,6 +68,92 @@ test("a line has the span and the reason of what caused it", LIMIT, async () => 
   assert.deepEqual(of(/^ {2}ensures/).span, [startByte, endByte]);
   assert.deepEqual(map.file().members.map(({ name, node }) => [name, node.split(":")[0]]), program.headers.map(({ name }) => [name, "program.vpr"]));
 });
+
+// Every form that strings and values that can be null or undefined add to a program: each line has an origin, the
+// added texts of semantics/ keep theirs, and each obligation has a node.
+test("the programs of strings, lengths and tagged values have a node for every line with text", LIMIT, async () => {
+  const [, fn] = await lowerControl(`export interface C { u: string | null; k: "a" | "b" }
+export function opt(c: C, x: string | null, k: "a" | "b"): string | null { c.u = x; c.k = k; return x; }
+export function f(c: C, s: string, x: bigint | undefined, t: string | null): string | null {
+  const d: C = { u: t, k: "a" };
+  let out: string | null = opt(c, t, "b");
+  let i = 0n;
+  while (i < 1n) { c.u = s + "a"; out = d.u; i++; }
+  if (x !== undefined) i = x + 1n;
+  const m: number = s.length + 1;
+  return s.length > 0 ? c.u : out;
+}`, [
+    { symbol: "opt", effects: ["w c.u", "w c.k"] },
+    { symbol: "f", effects: ["w c.u", "w c.k"], requires: ['s === "q"', "s.length === 1"], ensures: ["result !== null || true"],
+      invariants: [["i >= 0n"]] },
+  ]);
+  const program = emitProgram(fn!);
+  const map = new MapBuilder((file) => sha256(file));
+  const all = [...program.obligations, ...program.added.map((one, i) => ({ ...one, id: one.id ?? `added:${i}` }))];
+  for (const [name, one, obligations] of [["program.vpr", program, all], ["precondition.vpr", emitPrecondition(fn!), []]] as const) {
+    assert.equal(stripNodes(map.add(name, one, obligations)), one.text);
+    const lines = one.text.split("\n");
+    for (const [i, origin] of one.lines.entries()) assert.ok(origin || lines[i] === "" || map.fromSemantics(lines[i]!), `${name}: ${lines[i]}`);
+    // No line has the origin of its neighbour: a field of a tagged value has two lines.
+    for (const [i, line] of lines.entries()) {
+      const reason = /^field /.test(line) ? "field-declaration" : /^method /.test(line) ? "method-header"
+        : /^ {2}ensures acc\(/.test(line) ? "permission-return" : undefined;
+      if (reason) assert.equal(one.lines[i]?.reason, reason, `${name} line ${i + 1}: ${line}`);
+    }
+  }
+  assert.equal(loadSchema("map")(map.file()), null);
+  for (const { id, silverSpan } of all) assert.ok(map.nodeOf("program.vpr", silverSpan.startLine), id);
+  for (const kind of ["narrowing", "declared_type", "declared_type_entry", "declared_type_kept"]) {
+    assert.ok(program.obligations.some((one) => one.kind === kind), kind);
+  }
+  for (const one of [program, emitPrecondition(fn!)]) assert.equal(one.lines.length, one.text.split("\n").length - 1);
+  const files = new Set(map.file().sources.map(({ file }) => file));
+  for (const file of ["semantics/string.vpr", "semantics/length.vpr", "semantics/tagged.vpr", "semantics/number.vpr"]) assert.ok(files.has(file), file);
+  assert.deepEqual(fn!.requires.map(({ expression }) => resolvedExpression(expression)),
+    ["(=== s:string 0071:string)", "(=== (length s:string) 3ff0000000000000:number)"]);
+});
+
+// A field that can be null or undefined has two `field` lines. Each node of the map has to have the origin of its
+// own line: a shift by one still reads back, but it is not the map that reproduce makes.
+const FIELD_CASES: [string, string, { effects: string[]; ensures: string[] }][] = [
+  ["one nullable field that is only read", "export interface A { t: bigint | null }\nexport function f(a: A): bigint { return 1n; }",
+    { effects: ["r a.t"], ensures: ["a.t === null || result === 1n"] }],
+  ["two nullable fields, one written and one read",
+    "export interface A { t: bigint | null; u: string | null }\nexport function f(a: A): bigint { a.t = null; return 1n; }",
+    { effects: ["w a.t", "r a.u"], ensures: ["a.u === null || result === 1n"] }],
+  ["one nullable field that is only written", "export interface A { t: bigint | undefined }\nexport function f(a: A): bigint { a.t = 2n; return 1n; }",
+    { effects: ["w a.t"], ensures: ["result === 1n"] }],
+];
+
+// The reason that the text of a line shows.
+const REASONS: [RegExp, string][] = [
+  [/^field /, "field-declaration"], [/^method /, "method-header"], [/^ {2}requires \S+ != null$/, "non-null"],
+  [/^ {2}requires acc\(/, "permission"], [/^ {2}requires \(/, "requires"], [/^ {2}ensures acc\(/, "permission-return"],
+  [/^ {2}ensures !?\(\S+ (!=|==) old\(/, "frame"],
+];
+
+for (const [name, source, contract] of FIELD_CASES) {
+  test(`each node has the origin of its own line: ${name}`, LIMIT, async () => {
+    const [fn] = await lowerControl(source, [{ symbol: "f", ...contract }]);
+    const program = emitProgram(fn!);
+    for (const [file, one, obligations] of [["program.vpr", program, program.obligations], ["precondition.vpr", emitPrecondition(fn!), []]] as const) {
+      const map = new MapBuilder((source) => sha256(source));
+      const lines = map.add(file, one, obligations).split("\n").map((line) => stripNodes(line));
+      assert.equal(one.lines.length, one.text.split("\n").length - 1, "one entry for each line");
+      const { origins, programs } = map.file();
+      let shown = 0;
+      for (const node of programs[file]!) {
+        const [line, origin] = node.split(" ").map(Number);
+        const text = lines[line! - 1]!;
+        const expected = REASONS.find(([form]) => form.test(text))?.[1];
+        if (expected === undefined) continue;
+        assert.equal(origins[origin!]!.split(" ")[6], expected, `${file} line ${line}: ${text}`);
+        shown++;
+      }
+      assert.equal(shown, lines.filter((text) => REASONS.some(([form]) => form.test(text))).length);
+    }
+  });
+}
 
 test("a line with text and without an origin is refused", () => {
   const map = new MapBuilder((file) => sha256(file));

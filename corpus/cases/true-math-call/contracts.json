@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "unit",
+      "requires": [
+        "Math.abs(x) <= 1"
+      ],
+      "ensures": [
+        "result === x",
+        "Math.abs(result) <= 1"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "Math.abs(x) <= 1"
+      ],
+      "ensures": [
+        "result === Math.abs(x)",
+        "Math.max(result, 0) === result"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

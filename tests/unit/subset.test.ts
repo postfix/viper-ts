@@ -101,13 +101,69 @@ const COVERAGE: [string, string | null, string, string][] = [
   ['remainder-assign', '%=', 'true-update-division', 'false-update-integer-tokens'],
   ['and-assign', '&&=', 'true-update-logical', 'false-update-logical'],
   ['or-assign', '||=', 'true-update-logical', 'false-update-logical'],
+  ['literal-string', null, 'true-string-flow', 'false-string-flow'],
+  ['equal-string', '===', 'true-string-flow', 'false-string-flow'],
+  ['not-equal-string', '!==', 'true-string-flow', 'false-string-flow'],
+  ['conditional-string', null, 'true-string-flow', 'false-string-flow'],
+  ['declare-string', null, 'true-string-flow', 'false-string-flow'],
+  ['assign-string', null, 'true-string-flow', 'false-string-flow'],
+  ['return-string', null, 'true-string-flow', 'false-string-flow'],
+  ['call-string', null, 'true-string-call', 'false-string-call'],
+  ['read-field-string', null, 'true-string-call', 'false-string-call'],
+  ['write-field-string', null, 'true-string-call', 'false-string-call'],
+  ['literal-null', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['literal-undefined', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['equal-tagged', '===', 'true-tagged-flow', 'false-tagged-flow'],
+  ['not-equal-tagged', '!==', 'true-tagged-flow', 'false-tagged-flow'],
+  ['conditional-tagged', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['declare-tagged', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['assign-tagged', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['return-tagged', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['call-tagged', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['wrap-tagged', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['narrow', null, 'true-tagged-undefined', 'false-tagged-narrow'],
+  ['argument-string', null, 'true-string-call', 'false-string-call'],
+  ['argument-tagged', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['initial-field-string', null, 'true-string-call', 'false-string-call'],
+  ['initial-field-tagged', null, 'true-tagged-field', 'false-tagged-field'],
+  ['length-string', null, 'true-string-length', 'false-string-length'],
+  ['add-string', '+', 'true-string-concat', 'false-string-concat'],
+  ['add-assign-string', '+=', 'true-string-concat', 'false-string-concat'],
+  ['read-field-tagged', null, 'true-tagged-field', 'false-tagged-field'],
+  ['write-field-tagged', null, 'true-tagged-field', 'false-tagged-field'],
+  ['inferred-result-bigint', null, 'true-inferred-result', 'false-inferred-result'],
+  ['inferred-result-boolean', null, 'true-inferred-result', 'false-inferred-result'],
+  ['inferred-result-number', null, 'true-inferred-result', 'false-inferred-result'],
+  ['inferred-result-string', null, 'true-inferred-result', 'false-inferred-result'],
+  ['math-abs-number', 'Math.abs', 'true-math-abs-sign', 'false-math-abs'],
+  ['math-sqrt-number', 'Math.sqrt', 'true-math-sqrt-constant', 'false-math-sqrt'],
+  ['math-floor-number', 'Math.floor', 'true-math-rounding', 'false-math-floor'],
+  ['math-ceil-number', 'Math.ceil', 'true-math-rounding', 'false-math-ceil'],
+  ['math-trunc-number', 'Math.trunc', 'true-math-rounding', 'false-math-trunc'],
+  ['math-round-number', 'Math.round', 'true-math-rounding', 'false-math-round'],
+  ['math-sign-number', 'Math.sign', 'true-math-abs-sign', 'false-math-sign'],
+  ['math-max-number', 'Math.max', 'true-math-max-min', 'false-math-max'],
+  ['math-min-number', 'Math.min', 'true-math-max-min', 'false-math-min'],
+  ['math-constant-number', 'Math.constant', 'true-math-sqrt-constant', 'false-math-constant'],
+  ['constant-bigint', null, 'true-constant-own', 'false-constant-own'],
+  ['constant-boolean', null, 'true-constant-own', 'false-constant-imported'],
+  ['constant-number', null, 'true-constant-own', 'false-constant-imported'],
+  ['constant-string', null, 'true-constant-own', 'false-constant-imported'],
+  ['constant-null', null, 'true-constant-own', 'false-constant-nullish'],
+  ['constant-undefined', null, 'true-constant-own', 'false-constant-nullish'],
 ];
 // The rules that no signature selects: those of the statements, fields written, literals of objects and calls.
 const STATEMENT_RULES = ['declare', 'declare-boolean', 'declare-number', 'declare-record', 'assign', 'assign-boolean', 'assign-number',
   'assign-record', 'block', 'if', 'return', 'return-boolean', 'return-number', 'write-field', 'write-field-boolean', 'write-field-number',
   'allocate-record', 'initial-field', 'initial-field-boolean', 'initial-field-number', 'while', 'for', 'call', 'call-boolean', 'call-number',
   'argument', 'argument-boolean', 'argument-number', 'argument-record', 'import-function',
-  'increment', 'increment-number', 'decrement', 'decrement-number', 'add-assign', 'add-assign-number', 'subtract-assign', 'subtract-assign-number', 'multiply-assign', 'multiply-assign-number', 'divide-assign', 'divide-assign-number', 'remainder-assign', 'and-assign', 'or-assign'];
+  'increment', 'increment-number', 'decrement', 'decrement-number', 'add-assign', 'add-assign-number', 'subtract-assign', 'subtract-assign-number', 'multiply-assign', 'multiply-assign-number', 'divide-assign', 'divide-assign-number', 'remainder-assign', 'and-assign', 'or-assign',
+  'constant-bigint', 'constant-boolean', 'constant-number', 'constant-string', 'constant-null', 'constant-undefined',
+  'inferred-result-bigint', 'inferred-result-boolean', 'inferred-result-number', 'inferred-result-string', 'math-constant-number',
+  'declare-string', 'assign-string', 'return-string', 'call-string', 'write-field-string', 'literal-null',
+  'literal-undefined', 'equal-tagged', 'not-equal-tagged', 'conditional-tagged', 'declare-tagged', 'assign-tagged',
+  'return-tagged', 'call-tagged', 'wrap-tagged', 'narrow', 'argument-string', 'argument-tagged',
+  'initial-field-string', 'initial-field-tagged', 'add-assign-string', 'write-field-tagged'];
 
 interface Rule {
   id: string; syntax: string | null; ecmascript: string; viper: string | null; helper: string | null;
@@ -126,9 +182,11 @@ const rulesFile = () => parseJson<{ rules: Rule[] }>(
 // is that of bigint where a construct has more than one representation.
 function representationProblems(rules: Rule[]): string[] {
   return rules.flatMap(({ id, syntax, representation, signatures }) => {
-    const others = signatures.map((s) => (syntax === null ? s.result : s.operands[0]!)).filter((of) => of !== representation);
-    const suffix = /-(bigint|boolean|number|record)$/.exec(id)?.[1];
-    const base = rules.some((other) => other.id.startsWith(`${id}-`) && /^-(boolean|number|record)$/.test(other.id.slice(id.length)));
+    const others = signatures.map((s) => (syntax === null && id !== 'length-string' ? s.result : s.operands[0]!))
+      // A type with a tag is written as its value with a `?`.
+      .map((of) => (of.endsWith('?') ? 'tagged' : of)).filter((of) => of !== representation);
+    const suffix = /-(bigint|boolean|number|string|tagged|record)$/.exec(id)?.[1];
+    const base = rules.some((other) => other.id.startsWith(`${id}-`) && /^-(boolean|number|string|tagged|record)$/.test(other.id.slice(id.length)));
     return [
       ...others.map((of) => `${id}: a signature on ${of}, not on ${representation}`),
       ...(suffix !== undefined && suffix !== representation ? [`${id}: the representation is ${representation}`] : []),
@@ -152,6 +210,9 @@ test('each rule ID has one operand representation', () => {
 // SPEC-DRAFT section 5: a rule needs the capability of its representation. Those listed here need another one.
 const HEAP = ['heap.record', 'a field of an object: the object needs the capability of records, and the type of the value its own'] as const;
 const CALL = ['call.closed', 'a call or an argument: the construct is that of calls, and the type of the value needs its own'] as const;
+const MATH = ['scalar.math', 'a function or constant of Math: the construct has its own capability'] as const;
+const INFERRED = ['function.inferred-result', 'a result type that is not written: the construct has its own capability'] as const;
+const CONSTANT = ['module.constant', 'a name of a module constant: the construct has its own capability'] as const;
 const OTHER_CAPABILITY: Record<string, readonly [capability: string, reason: string]> = {
   'read-field': HEAP, 'read-field-boolean': HEAP, 'read-field-number': HEAP,
   'write-field': HEAP, 'write-field-boolean': HEAP, 'write-field-number': HEAP,
@@ -159,6 +220,29 @@ const OTHER_CAPABILITY: Record<string, readonly [capability: string, reason: str
   call: CALL, 'call-boolean': CALL, 'call-number': CALL,
   argument: CALL, 'argument-boolean': CALL, 'argument-number': CALL, 'argument-record': CALL,
   'import-function': CALL,
+  'constant-bigint': CONSTANT,
+  'constant-boolean': CONSTANT,
+  'constant-number': CONSTANT,
+  'constant-string': CONSTANT,
+  'constant-null': CONSTANT,
+  'constant-undefined': CONSTANT,
+  'inferred-result-bigint': INFERRED,
+  'inferred-result-boolean': INFERRED,
+  'inferred-result-number': INFERRED,
+  'inferred-result-string': INFERRED,
+  'math-abs-number': MATH,
+  'math-sqrt-number': MATH,
+  'math-floor-number': MATH,
+  'math-ceil-number': MATH,
+  'math-trunc-number': MATH,
+  'math-round-number': MATH,
+  'math-sign-number': MATH,
+  'math-max-number': MATH,
+  'math-min-number': MATH,
+  'math-constant-number': MATH,
+  'read-field-string': HEAP, 'write-field-string': HEAP, 'initial-field-string': HEAP,
+  'read-field-tagged': HEAP, 'write-field-tagged': HEAP, 'initial-field-tagged': HEAP,
+  'call-string': CALL, 'call-tagged': CALL, 'argument-string': CALL, 'argument-tagged': CALL,
   block: ['scalar.bool', 'no value: it belongs to the first capability, with the other statement of every program, if'],
   if: ['scalar.bool', 'no value of its own: its condition is a boolean'],
   while: ['control.loop', 'no value: the construct is that of loops'],
@@ -166,7 +250,7 @@ const OTHER_CAPABILITY: Record<string, readonly [capability: string, reason: str
 };
 
 test('each rule ID needs the capability of its representation, or is listed with its reason', () => {
-  const OF: Record<string, string> = { bigint: 'scalar.bigint', boolean: 'scalar.bool', number: 'scalar.number', record: 'heap.record' };
+  const OF: Record<string, string> = { bigint: 'scalar.bigint', boolean: 'scalar.bool', number: 'scalar.number', string: 'scalar.string', tagged: 'scalar.tagged', record: 'heap.record' };
   const { rules } = rulesFile();
   const found = rules.map(({ id, representation }) => [id, capabilitiesOf([id], []).capabilities.join(),
     OTHER_CAPABILITY[id]?.[0] ?? OF[representation ?? '']]);
@@ -189,14 +273,15 @@ test('rules.json has the rules of the coverage table, with their cases and forms
     const statement = STATEMENT_RULES.includes(id);
     assert.equal(rule.viper === null, statement, id);
     assert.equal(rule.signatures.length === 0, statement, id);
-    assert.equal(rule.helper, id === 'divide' ? 'js_bigint_div' : id === 'remainder' ? 'js_bigint_mod' : null, id);
+    const math = /^math-(trunc|round|sign|max|min)-number$/.exec(id)?.[1];
+    assert.equal(rule.helper, id === 'divide' ? 'js_bigint_div' : id === 'remainder' ? 'js_bigint_mod' : math ? `js_math_${math}` : null, id);
   }
 });
 
 const api = new API({ cwd: tmpdir(), runExternalCode: false });
 after(() => api.close());
 
-const SYMBOL_QUESTIONS = ['getSymbolAtLocation', 'getAliasedSymbol', 'getShorthandAssignmentValueSymbol', 'getExportsOfModule'];
+const SYMBOL_QUESTIONS = ['getSymbolAtLocation', 'getAliasedSymbol', 'getShorthandAssignmentValueSymbol', 'getExportsOfModule', 'resolveName'];
 
 // Type errors are left in: project.ts stops on them, and the check must not rely on that.
 async function check(
@@ -345,20 +430,27 @@ test('with one gate closed at a time, a function is read unless it needs that ca
     boolean: `export function f(x: boolean): boolean { ${body} }`,
     number: `export function f(x: number): number { ${body} }`,
     record: 'interface C { v: bigint }\nexport function f(a: C, b: C): bigint { let c = a; c = b; return c.v; }',
+    string: `export function f(x: string): string { ${body} }`,
+    tagged: `export function f(x: boolean | null): boolean | null { ${body} }`,
   };
   const needs = await Promise.all(Object.entries(sources).map(async ([name, source]) => {
     const found = await accepted(source);
     return [name, capabilitiesOf(found.rules, [...found.places.keys()].filter(isType)).capabilities] as const;
   }));
   const read = (open: ReadonlySet<CapabilityId>) => needs.filter(([, wanted]) => wanted.every((id) => open.has(id))).map(([name]) => name);
-  const every = ['bigint', 'boolean', 'number', 'record'];
+  const every = ['bigint', 'boolean', 'number', 'record', 'string', 'tagged'];
   assert.deepEqual(read(ALL_CAPABILITIES), every);
   const without: Record<CapabilityId, string[]> = {
-    'scalar.bool': ['bigint', 'number', 'record'],
-    'scalar.bigint': ['boolean', 'number'],
-    'scalar.number': ['bigint', 'boolean', 'record'],
-    'heap.record': ['bigint', 'boolean', 'number'],
+    'scalar.bool': ['bigint', 'number', 'record', 'string'],
+    'scalar.bigint': ['boolean', 'number', 'string', 'tagged'],
+    'scalar.number': ['bigint', 'boolean', 'record', 'string', 'tagged'],
+    'scalar.string': ['bigint', 'boolean', 'number', 'record', 'tagged'],
+    'scalar.tagged': ['bigint', 'boolean', 'number', 'record', 'string'],
+    'heap.record': ['bigint', 'boolean', 'number', 'string', 'tagged'],
     'control.loop': every,
+    'scalar.math': every,
+    'function.inferred-result': every,
+    'module.constant': every,
     'call.closed': every,
   };
   assert.deepEqual(Object.keys(without).sort(), [...ALL_CAPABILITIES].sort());
@@ -436,7 +528,6 @@ const SYNTAX: Record<string, string> = {
   'type alias in body': fn('type T = bigint; return x;'),
   'interface in body': fn('interface T {} return x;'),
   enum: fn('enum E {} return x;'),
-  string: fn('return "a";'),
   template: fn('return `a`;'),
   regex: fn('return /a/;'),
   this: fn('return this;'),
@@ -575,8 +666,81 @@ const NEIGHBORS: Record<string, string> = {
   'or-assign': cell('return a.open ||= true;', 'boolean'),
   'import-function': `import * as m from './m.js';\n${fn('return m.count(x);')}`,
 };
-const TYPE_NEIGHBORS = ['not', 'and', 'or', 'conditional', 'conditional-boolean', 'literal-bigint', 'less', 'less-equal', 'greater', 'greater-equal',
-  'conditional-record', 'conditional-number', 'initial-field-boolean', 'add-number', 'divide-number', 'less-number', 'less-equal-number', 'greater-number', 'greater-equal-number'];
+// A function of two strings, and of two values that can be null.
+const str = (body: string, result = 'string') => `export function f(x: string, y: string): ${result} {\n${body}\n}\n`;
+const tagged = (body: string, result = 'bigint | null') => `export function f(x: bigint | null, y: bigint | null): ${result} {\n${body}\n}\n`;
+const texts = (body: string) => `interface S { s: string; v: bigint | null }\nexport function f(a: S, b: S): string {\n${body}\n}\n`;
+
+Object.assign(NEIGHBORS, {
+  'literal-string': str('return `a`;'),
+  'equal-string': str('return x == y;', 'boolean'),
+  'not-equal-string': str('return x != y;', 'boolean'),
+  'conditional-string': str('return x ? x : y;'),
+  'declare-string': str('let z: string; z = x; return z;'),
+  'assign-string': str('let a = x, b = y; a = b = x; return a;'),
+  'return-string': str('return;'),
+  'call-string': str('return f(x, y);'),
+  'argument-string': str('return f(x, ...y);'),
+  'read-field-string': texts('return a["s"];'),
+  'write-field-string': texts('return a.s ||= "b";'),
+  'literal-null': tagged('return x == null;', 'boolean'),
+  'literal-undefined': tagged('return void 0;', 'undefined'),
+  'equal-tagged': tagged('return x == y;', 'boolean'),
+  'not-equal-tagged': tagged('return x != y;', 'boolean'),
+  'conditional-tagged': tagged('return x ? x : y;'),
+  'declare-tagged': tagged('let z: bigint | null; z = x; return z;'),
+  'assign-tagged': tagged('let a = x, b = y; a = b = x; return a;'),
+  'return-tagged': tagged('return;', 'bigint | undefined'),
+  'call-tagged': tagged('return f(x, y);'),
+  'wrap-tagged': tagged('const c: bigint | string | null = 1n; return x;'),
+  narrow: tagged('return x!;', 'bigint'),
+  'argument-tagged': tagged('return f(x, ...y);'),
+  'initial-field-string': texts('const c = { get s() { return "a"; } }; return a.s;'),
+  'initial-field-tagged': texts('const c = { get v() { return null; } }; return a.s;'),
+  'length-string': str('return x["length"];', 'number'),
+  'add-string': str('return x + 1;'),
+  'add-assign-string': str('return x += y;'),
+  'read-field-tagged': texts('return a["v"] === null ? a.s : b.s;'),
+  'write-field-tagged': texts('a.v ??= 1n; return a.s;'),
+});
+
+// A function of one number, and one without a written result type.
+const math = (body: string, result = 'number') => `export function f(x: number, y: number): ${result} {\n${body}\n}\n`;
+const unwritten = (body: string) => `export function f(x: bigint, y: boolean) {\n${body}\n}\n`;
+
+Object.assign(NEIGHBORS, {
+  'inferred-result-bigint': unwritten('if (y) return x; return y;'),
+  'inferred-result-boolean': unwritten('if (y) return y; return x;'),
+  'inferred-result-number': unwritten('if (y) return 1; return x;'),
+  'inferred-result-string': unwritten('if (y) return "a"; return null;'),
+  'math-abs-number': math('return Math["abs"](x);'),
+  'math-sqrt-number': math('return Math.cbrt(x);'),
+  'math-floor-number': math('const f = Math.floor; return x;'),
+  'math-ceil-number': math('return Math?.ceil(x);'),
+  'math-trunc-number': math('const { trunc } = Math; return x;'),
+  'math-round-number': math('return Math.fround(x);'),
+  'math-sign-number': math('return Math.sign(...[x]);'),
+  'math-max-number': math('return Math.max(x, ...[y]);'),
+  'math-min-number': math('return Math.hypot(x, y);'),
+  'math-constant-number': math('return Math["PI"];'),
+});
+
+// A module variable that is no constant with a literal.
+const module = (declaration: string, type: string) => `${declaration}\nexport function f(): ${type} { return K; }\n`;
+
+Object.assign(NEIGHBORS, {
+  'constant-bigint': module('let K = 1n;', 'bigint'),
+  'constant-boolean': module('var K = true;', 'boolean'),
+  'constant-number': module('const K = 1 + 1;', 'number'),
+  'constant-string': module('const K = `a`;', 'string'),
+  'constant-null': module('const [K] = [null];', 'null'),
+  'constant-undefined': module('declare const K: undefined;', 'undefined'),
+});
+
+const TYPE_NEIGHBORS = ['literal-boolean', 'not', 'and', 'or', 'conditional', 'conditional-boolean', 'literal-bigint', 'less', 'less-equal', 'greater', 'greater-equal',
+  'conditional-record', 'initial-field-boolean', 'initial-field-number', 'conditional-number', 'add-number', 'divide-number', 'less-number', 'less-equal-number', 'greater-number', 'greater-equal-number',
+  'conditional-string', 'conditional-tagged', 'wrap-tagged', 'add-string',
+  'inferred-result-bigint', 'inferred-result-boolean', 'inferred-result-number', 'inferred-result-string'];
 
 for (const { id } of rulesFile().rules) {
   test(`${id}-neighbor`, LIMIT, async () => {
@@ -622,7 +786,8 @@ const NAMES: Record<string, string> = {
 
 for (const [name, source] of Object.entries(NAMES)) {
   test(`rejected name: ${name}`, LIMIT, async () => {
-    assert.equal((await rejected(source, 'UNSUPPORTED_SYNTAX')).rejections.length, 1);
+    // The global `undefined` is an expression, so what refuses it is its type.
+    assert.equal((await rejected(source, name === 'global' ? 'UNSUPPORTED_TYPE' : 'UNSUPPORTED_SYNTAX')).rejections.length, 1);
   });
 }
 
@@ -645,6 +810,8 @@ const TYPES: Record<string, string> = {
   'variable of another type than its value': fn('const a: boolean = x; return x;'),
   'assignment of another type': fn('let a = x; a = true; return a;'),
   'return of another type': fn('return true;'),
+  'a string as a bigint': fn('return "a";'),
+  'an incremented string': fn('let a = "a"; a++; return x;'),
   'bigint condition': fn('if (x) { return x; } return y;'),
   'mixed equality': fn('return x === true;', 'boolean'),
   'ordered booleans': fn('return true < false;', 'boolean'),
@@ -664,7 +831,7 @@ test('one rejected value gives one rejection, not one for every use', LIMIT, asy
 });
 
 test('the first check in the order gives the reason, and every location is returned', LIMIT, async () => {
-  const source = 'function f(x: string): bigint { return z + +1n; }';
+  const source = 'function f(x: symbol): bigint { return z + +1n; }';
   const found = await rejected(source, 'UNSUPPORTED_SYNTAX');
   assert.deepEqual(found.rejections.map((r) => r.reasonCode), ['UNSUPPORTED_SYNTAX', 'UNSUPPORTED_SYNTAX', 'UNSUPPORTED_TYPE']);
 });
@@ -815,7 +982,7 @@ const manyUses = (uses: number, last = 'bigint', chain = 50) => ({
 
 test('an alias is followed once, however often it is used', LIMIT, async () => {
   // One question for each use, one for each further alias of the chain, and one for the import.
-  for (const [last, reasonCode] of [['bigint', null], ['string', 'UNSUPPORTED_TYPE']] as const) {
+  for (const [last, reasonCode] of [['bigint', null], ['symbol', 'UNSUPPORTED_TYPE']] as const) {
     const { source, files } = manyUses(200, last);
     const asked: string[] = [];
     const found = await check(source, undefined, { files, asked });
@@ -1152,7 +1319,7 @@ const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'UNSUPPORTED
     .map((e): [string, 'UNSUPPORTED_TYPE', string] => [e, 'UNSUPPORTED_TYPE', num(`const a = ${e}; return x;`)]),
   ['a number condition', 'UNSUPPORTED_TYPE', num('if (x) { return x; } return y;')],
   ...['x ** y', '+x', '++x', '--x', 'x++', 'x--', 'x == y', 'x != y', 'x & y', 'x | y', 'x ^ y', '~x', 'x << y', 'x >> y', 'x >>> y',
-    'Object.is(x, y)', 'Number.isNaN(x)', 'Number.MAX_VALUE', 'Math.abs(x)', 'parseFloat("1")', 'NaN', 'Infinity']
+    'Object.is(x, y)', 'Number.isNaN(x)', 'Number.MAX_VALUE', 'Math.abs(x)', 'NaN', 'Infinity']
     .map((e): [string, 'UNSUPPORTED_SYNTAX', string] => [e, 'UNSUPPORTED_SYNTAX', num(`const a = ${e}; return x;`)]),
   // As a value: as a statement of its own, `x += y` is accepted (doc/viper-ts-updates-design.md).
   ...['+=', '-=', '*=', '/=', '%=']
@@ -1160,6 +1327,8 @@ const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'UNSUPPORTED
   ['**=', 'UNSUPPORTED_SYNTAX', num('x **= y; return x;')],
   ['%= on number', 'UNSUPPORTED_TYPE', num('x %= y; return x;')],
   ['a call of a global', 'UNSUPPORTED_CALL', num('const a = parseFloat(x); return x;')],
+  // A string literal is in the subset, so only the call is refused.
+  ['parseFloat("1")', 'UNSUPPORTED_CALL', num('const a = parseFloat("1"); return x;')],
   ['a literal type', 'UNSUPPORTED_TYPE', 'export function f(x: 0 | 1): number { return x; }'],
   ['a union', 'UNSUPPORTED_TYPE', 'export function f(x: number | bigint): number { return 0; }'],
   ['an optional parameter', 'UNSUPPORTED_TYPE', 'export function f(x?: number): number { return 0; }'],
@@ -1468,7 +1637,7 @@ const BAD_CALLS: Record<string, [body: string, reasonCode: string, span: string,
   'a later variable': ['const c = g(n); const g = 1n; return c;', 'UNSUPPORTED_SYNTAX', 'g'],
   'a function as an argument': ['return g(g);', 'UNSUPPORTED_SYNTAX', 'g'],
   'a spread': ['return g(...[n]);', 'UNSUPPORTED_SYNTAX', '...[n]'],
-  undefined: ['return g(undefined);', 'UNSUPPORTED_SYNTAX', 'undefined'],
+  undefined: ['return g(undefined);', 'UNSUPPORTED_TYPE', 'undefined'],
   'too few arguments': ['return g();', 'UNSUPPORTED_SYNTAX', 'g()'],
   'another type': ['return g(q);', 'UNSUPPORTED_TYPE', 'q'],
   'a boolean from a callee where a bigint stands': ['return p(q);', 'UNSUPPORTED_TYPE', 'p(q)'],

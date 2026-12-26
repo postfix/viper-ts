@@ -19,7 +19,7 @@ type Value = bigint | boolean | number;
 type Cells = Record<string, Value>;
 
 // The values of each type in the two sets; each place takes the next one.
-const VALUES: Record<ValueType, Value[][]> = {
+const VALUES: Record<Exclude<ValueType, 'string'>, Value[][]> = {
   bigint: [[2n, 5n, 11n, 23n], [-3n, 0n, -1n, 4n]],
   boolean: [[true, false], [false, true]],
   number: [[0.5, 3, -2.25, 7], [-0, NaN, 0, Infinity]],
@@ -54,7 +54,10 @@ function inputs(one: HeapCase, fn: FunctionIr): Input[] {
       // Every value of the boolean parameters.
       for (let bits = 0; bits < 2 ** scalarBooleans; bits++) {
         let next = 0;
-        const value = (type: ValueType) => VALUES[type][set]![next++ % VALUES[type][set]!.length]!;
+        const value = (type: ValueType) => {
+          const list = VALUES[type as keyof typeof VALUES][set]!;
+          return list[next++ % list.length]!;
+        };
         const objects: Cells[] = [];
         for (const [i, parameter] of records.entries()) {
           const object = (objects[alias[i]!] ??= {});
@@ -63,7 +66,7 @@ function inputs(one: HeapCase, fn: FunctionIr): Input[] {
         let boolean = 0;
         const args = fn.parameters.map((p) => {
           if (p.type === 'record') return objects[alias[records.indexOf(p)]!]!;
-          return p.type === 'boolean' ? Boolean((bits >> boolean++) & 1) : value(p.type);
+          return p.type === 'boolean' ? Boolean((bits >> boolean++) & 1) : value(p.type as ValueType);
         });
         const requires = fn.parameters.flatMap((p, i) => (p.type === 'record' ? [] : [claim(p.name, args[i] as Value)]));
         for (const [i, a] of records.entries()) {

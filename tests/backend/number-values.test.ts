@@ -14,11 +14,12 @@ import { exact, other, VALUES, written } from './fixtures/numbers.ts';
 import { run, together } from './fixtures/together.ts';
 import { hostTools, script, temporaryFolder } from './helpers/tools.ts';
 
-interface Rule { id: string; syntax: string | null; signatures: { operands: string[]; result: string }[] }
+interface Rule { id: string; capability: string; syntax: string | null; signatures: { operands: string[]; result: string }[] }
 const { rules } = JSON.parse(readFileSync(new URL('../../semantics/rules.json', import.meta.url), 'utf8')) as { rules: Rule[] };
 // read-field-number has a number signature, but its operand is a record: it has its own test below.
-const NUMBER = rules.filter((rule) => rule.signatures.some((s) =>
-  !s.operands.includes('record') && [...s.operands, s.result].includes('number')));
+// The rules of `Math` have their own cases in math.test.ts.
+const NUMBER = rules.filter((rule) => rule.capability !== 'scalar.math' && rule.signatures.some((s) =>
+  !s.operands.includes('record') && !s.operands.includes('string') && [...s.operands, s.result].includes('number')));
 
 const folder = temporaryFolder();
 const LIMIT = { timeout: 900_000 };

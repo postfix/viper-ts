@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "b === null ? result === false : result === b"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

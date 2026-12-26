@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import childProcess from "node:child_process";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -13,6 +17,7 @@ import { SnapshotError } from "../../src/frontend/snapshot.ts";
 import { DIRECT } from "../../src/confine.ts";
 import { gone as ended } from "./helpers/gone.ts";
 import { HANG_MS } from "./helpers/hang.ts";
+import { waitFor } from "./helpers/wait.ts";
 
 // Each test starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: HANG_MS };
@@ -452,8 +457,9 @@ const tick = () => new Promise<void>((done) => {
 // Passes the analysis time limit once the stand-in runs, without waiting for it.
 async function pastLimit(t: TestContext, hangs: ReturnType<typeof standIn>, request: () => Promise<unknown>) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const outcome = assert.rejects(request(), rejected("COMPILER_FAILED", /time/));
-  while (hangs.pid() === undefined) await tick();
+  const asked = request();
+  const outcome = assert.rejects(asked, rejected("COMPILER_FAILED", /time/));
+  await waitFor(() => hangs.pid() !== undefined, "the stand-in runs", asked);
   t.mock.timers.tick(10 * 60_000);
   await outcome;
   t.mock.timers.reset();
@@ -487,6 +493,31 @@ test("COMPILER_FAILED: a compiler that exits, and one that does not answer in th
   const hangs = standIn(t, p, "exec sleep 1000");
   rmSync(p.at("compiler.pid"));
   await pastLimit(t, hangs, () => open(t, p.at("tsconfig.json"), { compiler: hangs.script }));
+});
+
+test("COMPILER_FAILED: a compiler that the system refuses to start says so, and names no path", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", ...OK });
+  // Node throws for ENOMEM. For EAGAIN it gives a child without a process ID, with a negative exit code and its
+  // streams, and emits the error in the next tick.
+  let throws = false;
+  const spawned = t.mock.method(childProcess, "spawn", (program: string) => {
+    const code = throws ? "ENOMEM" : "EAGAIN";
+    const error = Object.assign(new Error(`spawn ${program} ${code}`), { code, syscall: `spawn ${program}` });
+    if (throws) throw error;
+    const child = Object.assign(new EventEmitter(), {
+      pid: undefined, exitCode: -11, signalCode: null, stdin: new PassThrough(), stdout: new PassThrough(), kill: () => false,
+    });
+    process.nextTick(() => child.emit("error", error));
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { spawned.mock.restore(); syncBuiltinESMExports(); });
+  const expected = { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process was not started: the system refused a new thread, process or memory" };
+  for (throws of [false, true]) {
+    await assert.rejects(open(t, p.at("tsconfig.json")), expected);
+    // Also for a caller that leaves the compiler's text out.
+    await assert.rejects(watched(new API({ cwd: "/" }), async () => {}), expected);
+  }
 });
 
 test("COMPILER_FAILED: a compiler that dies during a later request, which would stay open forever", LIMIT, async (t) => {
@@ -1261,6 +1292,49 @@ test("a path that is refused after the project was opened ends the run at the la
   (project.snapshot.callbacks as { fileExists(path: string): boolean }).fileExists(join(project.snapshot.root, "../late.ts"));
   await project.target("a.ts", "f");
   assert.throws(() => project.snapshot.verifyUnchanged(), { reasonCode: "INVALID_PROJECT", message: /not read: ..\/late\.ts/ });
+});
+
+// A busy computer can take long to end a process. A request that fails before the compiler's end is known is
+// still that end: not a fault of Viper-TS, and not a message of its own. The clock and what /proc shows of the
+// compiler's threads are given here: one that has begun to exit, and takes longer than any wait by the clock.
+test("watched: a request that fails while its compiler ends is reported as that end", LIMIT, async (t) => {
+  const read = fs.readFileSync;
+  const list = fs.readdirSync;
+  let pid = 0;
+  const task = () => `/proc/${pid}/task`;
+  fs.readFileSync = ((path: string, encoding: "utf8") =>
+    path === `${task()}/1/stat` ? `${pid} (tsc) R 1 1 1 0 -1 4 0 0` : read(path, encoding)) as typeof fs.readFileSync;
+  fs.readdirSync = ((path: string, options?: never) => (path === task() ? ["1"] : list(path, options))) as typeof fs.readdirSync;
+  const turns = async () => {
+    for (let i = 0; i < 100; i++) await new Promise((done) => setImmediate(done));
+  };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.readFileSync = read;
+    fs.readdirSync = list;
+    t.mock.timers.reset();
+    syncBuiltinESMExports();
+  });
+  for (const error of [new TypeError("closed"), new Error("closed")]) {
+    const client: { process?: ChildProcess; connect(): Promise<void>; close(): Promise<void> } = {
+      connect: async () => {
+        client.process = spawn("/bin/sleep", ["600"], { stdio: ["ignore", "pipe", "ignore"] });
+        pid = client.process.pid!;
+      },
+      close: async () => {},
+    };
+    let settled = false;
+    const answer = watched({ client } as never, async () => { throw error; }).finally(() => (settled = true));
+    void answer.catch(() => {});
+    t.after(() => void client.process?.kill("SIGKILL"));
+    await turns();
+    t.mock.timers.tick(60_000);
+    await turns();
+    assert.equal(settled, false, "the end of the compiler was not waited for");
+    client.process!.kill("SIGKILL");
+    await assert.rejects(answer, { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process ended" });
+  }
 });
 
 test("watched leaves out the compiler's text, which can name any folder", LIMIT, async (t) => {

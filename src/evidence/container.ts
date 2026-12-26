@@ -428,11 +428,16 @@ export async function probeReplay(
   const forget = onInterrupt(async () => deleteFolder());
   try {
     const inspected = await run(command(engine, folder, ["image", "inspect", image]));
-    // No exit code: it was stopped at a limit, so it gave no answer about the image.
+    // Stopped at its time limit: that says nothing about the engine or the image, only that the computer was too
+    // slow. The same holds for each call below.
+    if (inspected.ended === "timeout") return "engine_timeout";
+    // No exit code: it was stopped, so it gave no answer about the image.
     if (inspected.exitCode === null) return "test_run_failed";
     // An engine that cannot even list its containers is broken, not without the image.
     if (inspected.exitCode !== 0) {
-      return (await run(command(engine, folder, ["ps", "--quiet"]))).exitCode === 0 ? "image_missing" : "test_run_failed";
+      const listed = await run(command(engine, folder, ["ps", "--quiet"]));
+      if (listed.ended === "timeout") return "engine_timeout";
+      return listed.exitCode === 0 ? "image_missing" : "test_run_failed";
     }
     const seven: Value = { type: "bigint", value: "7" };
     // Beside the work folder, which alone the container gets.
@@ -445,8 +450,10 @@ export async function probeReplay(
     const same = outcome !== null && "returned" in outcome && JSON.stringify(outcome.returned) === JSON.stringify(seven);
     const open = outcome !== null && "returned" in outcome && JSON.stringify(outcome.returned) === JSON.stringify({ type: "bigint", value: "-1" });
     const extra = outcome !== null && "threw" in outcome && outcome.threw.name === NOT_EXPECTED ? outcome.threw.message : undefined;
-    if (failure === null && extra !== undefined) found?.(extra);
-    if (failure === null && (open || extra !== undefined)) return "not_confined";
+    if ((failure === null || failure === "timeout") && extra !== undefined) found?.(extra);
+    // What it saw does not depend on the clock, so it counts also where the clock then stopped the run.
+    if ((failure === null || failure === "timeout") && (open || extra !== undefined)) return "not_confined";
+    if (failure === "timeout") return "engine_timeout";
     return failure === null && same ? undefined : "test_run_failed";
   } finally {
     deleteFolder();

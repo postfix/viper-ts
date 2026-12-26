@@ -12,6 +12,8 @@ const {
   preventExtensions, defineProperty: reflectDefineProperty,
 } = Reflect;
 const { defineProperty } = Object;
+const { fromCharCode } = String;
+const { charCodeAt } = String.prototype;
 
 // A number travels as the 16 hex digits of its bits, never as a decimal text.
 const view = new DataView(new ArrayBuffer(8));
@@ -25,6 +27,15 @@ function decode({ type, value }) {
     case "number":
       view.setBigUint64(0, BigInt(`0x${value}`));
       return view.getFloat64(0);
+    case "string": {
+      let text = "";
+      for (let i = 0; i < value.length; i += 4) text += fromCharCode(Number(`0x${value.slice(i, i + 4)}`));
+      return text;
+    }
+    case "null":
+      return null;
+    case "undefined":
+      return undefined;
     default:
       throw new Error(`Unknown type of an input: ${type}`);
   }
@@ -37,10 +48,20 @@ function numberDigits(value) {
   return view.getBigUint64(0).toString(16).padStart(16, "0");
 }
 
+// Four hex digits for each UTF-16 code unit, unit by unit, so that a lone surrogate stays as it is.
+function stringDigits(value) {
+  let text = "";
+  for (let i = 0; i < value.length; i++) text += Reflect.apply(charCodeAt, value, [i]).toString(16).padStart(4, "0");
+  return text;
+}
+
 function encode(value) {
   if (typeof value === "bigint") return { type: "bigint", value: String(value) };
   if (typeof value === "boolean") return { type: "boolean", value };
   if (typeof value === "number") return { type: "number", value: numberDigits(value) };
+  if (typeof value === "string") return { type: "string", value: stringDigits(value) };
+  if (value === null) return { type: "null" };
+  if (value === undefined) return { type: "undefined" };
   return { type: "other" };
 }
 

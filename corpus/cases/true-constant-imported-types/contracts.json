@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "big",
+      "requires": [],
+      "ensures": [
+        "result === 10n"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "half",
+      "requires": [],
+      "ensures": [
+        "result === 0.5"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "on",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "tag",
+      "requires": [],
+      "ensures": [
+        "result === \"t\""
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "none",
+      "requires": [],
+      "ensures": [
+        "b || result === null",
+        "!b || result === x"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "missing",
+      "requires": [],
+      "ensures": [
+        "b || result === undefined",
+        "!b || result === x"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

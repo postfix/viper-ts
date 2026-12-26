@@ -891,7 +891,7 @@ test('the obligations of loops and calls: kind, callee, source and position', LI
   const [evaluate, returned] = both!.body;
   assert.ok(evaluate!.kind === 'evaluate' && returned!.kind === 'return' && returned.value.kind === 'call');
   const calls = [evaluate.value, returned.value];
-  const argument = (i: number) => calls[i]!.arguments[0]!.span;
+  const argument = (i: number) => (calls[i] as Extract<typeof calls[number], { kind: 'call' }>).arguments[0]!.span;
   assert.deepEqual(listed(both), [
     ['call_effect:0', null, { index: 0, id: 'effects[0]' }, 'v0_a == v0_a || v0_a == v1_b || (v0_a != v0_a && v0_a != v1_b)', argument(0)],
     ['call_effect:1', null, { index: 0, id: 'effects[0]' }, 'v1_b == v0_a || v1_b == v1_b || (v1_b != v0_a && v1_b != v1_b)', argument(1)],

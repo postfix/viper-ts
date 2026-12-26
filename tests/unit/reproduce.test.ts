@@ -8,13 +8,14 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, test, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { MAX_RECEIPT_MARKS, readBundle, type Bundle } from "../../src/evidence/bundle.ts";
+import { NOT_RUN } from "../../src/evidence/invocations.ts";
 import type { TargetResult } from "../../src/evidence/receipt.ts";
 import { openProject } from "../../src/frontend/project.ts";
-import { explained, witnessDigest } from "../../src/evidence/receipt.ts";
+import { contractDigestOf, explained, leftOutNote, witnessDigest } from "../../src/evidence/receipt.ts";
 import { loadSchema, structureOf } from "../../src/json.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 import type { ReplayRequest, ReplayResult } from "../../src/evidence/container.ts";
@@ -29,6 +30,7 @@ import { launcher } from "./launcher.ts";
 import { report } from "../../src/report.ts";
 import { withStart } from "./helpers/started.ts";
 import { HANG_MS } from "./helpers/hang.ts";
+import { programsEnded, waitFor } from "./helpers/wait.ts";
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-reproduce-")));
@@ -146,8 +148,10 @@ function listStarts(bundle: Bundle) {
     if (claim && index > 0 && !value.runs.some((one: { target: number; tool: string }) => one.target === index && one.tool === "runner")) {
       value.runs.push({ ...value.runs.find((one: { tool: string }) => one.tool === "runner"), target: index });
     }
-    if (!replay || replay.status === "not_needed") continue;
-    value.runs.push({ target: index, tool: "compiler", program: "<compiler>", arguments: ["--api"], environment: {} });
+    // An unavailable replay here is one without a container program, which starts nothing.
+    if (!replay || replay.status === "not_needed" || replay.status === "unavailable") continue;
+    // Every compiler start of a run is the same, as that of the clauses.
+    value.runs.push({ ...value.runs.find((one: { target: number | null; tool: string }) => one.target === null && one.tool === "compiler"), target: index });
     if (replay.executionIdentity) {
       value.runs.push({ target: index, tool: "container", program: "<container program>", arguments: ["run"], environment: {},
         export: "abs", inputSha256: h(`${inputsSent++}`) });
@@ -358,6 +362,19 @@ test("replay that ran in only one of the two runs is a replay difference", async
     ran(bundle);
     target(bundle).target.sourceSha256 = "0".repeat(64);
   }, lacking("unavailable")), [item(0, "replay"), item(0, "receipt")]);
+});
+
+// The problem that would say whether the compiler was started can be left out, for the size of the bundle.
+test("a compiler start beside a problem that was left out for size is no difference", async () => {
+  const cut = (started: boolean) => (bundle: Bundle) => {
+    rejected(bundle, { status: "unavailable" });
+    target(bundle).diagnostics.push(leftOutNote("some diagnostics were left out"));
+    if (!started) return;
+    const value = JSON.parse(bundle.files.get("invocations.json")!.toString());
+    value.runs.push({ ...value.runs.find((one: { tool: string }) => one.tool === "compiler"), target: 0 });
+    bundle.files.set("invocations.json", json(value));
+  };
+  assert.deepEqual(await found(cut(true), cut(false)), []);
 });
 
 test("a proof that ran out of time or memory in one run is a resource_limit difference", async () => {
@@ -1598,7 +1615,7 @@ test("a bundle whose results are past the limit of work is matched by the repeat
   const run = async ({ inputs }: ReplayRequest): Promise<ReplayResult> => ({
     identity: { ...IDENTITY, files: [] }, started: true, failure: null,
     outcomes: (inputs as { arguments: Value[]; objects: typeof objects }[]).map(({ arguments: [, x, p], objects }): ReplayResult["outcomes"][number] =>
-      (p!.value
+      ((p as { value: unknown }).value
         ? { returned: { type: "bigint", value: "7" }, heap: [{ id: "o0", fields: { v: { type: "bigint" as const, value: "5" } } }], accesses: [{ operation: "write", object: "o0", field: "v" }], agree: true }
         : { returned: x as Value, heap: objects, accesses: [], agree: true })),
   });
@@ -2107,6 +2124,204 @@ test("the bundle of a run whose container engine fails at every command is read 
   assert.ok((output as { reasonCode?: string }).reasonCode !== "CORRUPT_EVIDENCE", JSON.stringify(output));
 });
 
+// A time limit of this computer says nothing about the bundle.
+const SLOW_ENGINES = {
+  "does not say its version": "",
+  "does not say whether it has the image": `case "$1" in --version) echo "podman version 5.0.0"; exit;; esac`,
+  "does not end the test run": `case "$1" in --version) echo "podman version 5.0.0"; exit;; image) exit 0;; inspect) exit 1;; rm) exit;; esac`,
+};
+for (const [slow, answers] of Object.entries(SLOW_ENGINES)) test(`a repeat where the container engine ${slow} in time is undecided`, { timeout: HANG_MS }, async (t) => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [contract("abs", ["result >= 0n"])]);
+  writeFileSync(at("engine"), ENGINE, { mode: 0o755 });
+  const config = JSON.parse(readFileSync(options.configPath!, "utf8"));
+  writeFileSync(options.configPath!, JSON.stringify({ ...config, containerPath: at("engine"), containerEngine: "podman" }));
+  const runner = standIn((program) => (program.includes("assert false") || !program.includes(">= 0") ? {} : { outcome: "timeout" }));
+  await verify({ ...options, runner });
+  const { out, lockPath, host, workDir, configPath } = options;
+  assert.equal((await readBundle(out)).receipt.targets[0]!.replay?.status, "violation_found");
+  writeFileSync(at("engine"), `#!/bin/sh\n${answers}\n: >'${at("asleep")}'\nexec sleep 600\n`, { mode: 0o755 });
+  await programsEnded();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const answer = reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner });
+  await waitFor(() => existsSync(at("asleep")), "the engine sleeps", answer);
+  t.mock.timers.tick(150_000);
+  t.mock.timers.reset();
+  const output = (await answer).output as { result?: string; differences?: { item: string }[]; message?: string };
+  assert.equal(output.result, "undecided", JSON.stringify(output));
+  assert.ok(output.differences!.some(({ item }) => item === "replay"), JSON.stringify(output));
+  assert.equal(output.message, "Not compared: the container starts, as the container engine of this computer did not answer in time");
+});
+
+// The engine of the tests, which does not answer when the replay itself asks it to run the container, or ends
+// there with `exit`. The test run of check-env and the replay probe it does like the engine itself.
+const failsReplay = (real: string, exit?: number) => `#!/bin/sh
+case "$1" in run) case "$*" in *viper-ts-probe-*) ;; *) ${exit === undefined ? "HANG" : `exit ${exit}`};; esac;; inspect) exit 1;; esac
+exec '${real}' "$@"
+`;
+
+// verify or reproduce of one false claim, with the container engine that the computer then has. "slow" does not
+// say its version before the time limit, which the test passes; "wrong" is another program; a script stands in
+// for itself.
+function falseClaim(t: TestContext, { more = "", compilerOptions = {}, files = {}, callers = [] as string[] } = {}) {
+  const { at, options } = setup({ "tsconfig.json": JSON.stringify({ compilerOptions }), "src/abs.ts": `export function abs(x: bigint): bigint {\n  return x;\n}\n${more}`, ...files },
+    // Each caller calls the one before it.
+    ["abs", ...callers].map((symbol) => contract(symbol, ["result >= 0n"])));
+  const runner = standIn((program) => (program.includes("assert false") || !program.includes(">= 0") ? {} : { outcome: "timeout" }));
+  const config = JSON.parse(readFileSync(options.configPath!, "utf8"));
+  const pause = setImmediate;
+  const on = async <T>(engine: string, action: () => Promise<T>): Promise<T> => {
+    const found = engine === "none" ? {} : { containerPath: at("engine"), containerEngine: "podman" };
+    writeFileSync(options.configPath!, JSON.stringify({ ...config, ...found }));
+    rmSync(at("asleep"), { force: true });
+    const hang = `: >'${at("asleep")}'; exec sleep 600`;
+    writeFileSync(at("real"), ENGINE, { mode: 0o755 });
+    const script = engine === "late" ? failsReplay(at("real")).replace("HANG", hang)
+      : engine === "broken" ? failsReplay(at("real"), 125)
+      // Seen running during the replay, and then out of time.
+      : engine === "running" ? failsReplay(at("real")).replace("inspect) exit 1", "inspect) echo running").replace("HANG", hang)
+      : engine === "normal" ? ENGINE : engine === "wrong" ? "#!/bin/sh\necho hello\n"
+      : engine === "slow" ? `#!/bin/sh\n${hang}\n` : engine.replaceAll("HANG", hang);
+    if (engine !== "none") writeFileSync(at("engine"), script, { mode: 0o755 });
+    if (!script.includes(at("asleep"))) return action();
+    await programsEnded();
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let ended = false;
+    const answer = action().finally(() => (ended = true));
+    while (!existsSync(at("asleep")) && !ended) await new Promise<void>((done) => pause(done));
+    if (engine === "running") {
+      // The engine is asked after a second, and the time of the program starts when it says that the container runs.
+      const timers = t.mock.method(globalThis, "setTimeout");
+      t.mock.timers.tick(1000);
+      while (!timers.mock.calls.some((call) => call.arguments[1] === 30_000) && !ended) await new Promise<void>((done) => pause(done));
+      timers.mock.restore();
+    }
+    t.mock.timers.tick(150_000);
+    t.mock.timers.reset();
+    return answer;
+  };
+  const { out, lockPath, host, workDir, configPath } = options;
+  const recorded = (engine: string) => on(engine, () => verify({ ...options, runner }));
+  const repeated = async (engine: string) => (await on(engine, () =>
+    reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner })))
+    .output as { result?: string; differences?: { item: string }[]; reasonCode?: string; message?: string };
+  return { at, out, recorded, repeated };
+}
+
+// A tool that failed in the recorded run and fails in the same way again gives a match, also where the clock of
+// this computer is what ends it now. One that did not fail then says nothing about the bundle.
+for (const [then, now, result] of [
+  ["slow", "slow", "match"], ["wrong", "slow", "match"], ["normal", "slow", "undecided"], ["none", "slow", "match"],
+  ["slow", "normal", "undecided"],
+] as const) {
+  test(`recorded engine ${then}, repeated engine ${now}: ${result}`, { timeout: HANG_MS }, async (t) => {
+    const claim = falseClaim(t);
+    await claim.recorded(then);
+    const output = await claim.repeated(now);
+    assert.equal(output.result, result, JSON.stringify(output));
+  });
+}
+
+// An engine can pass its test run and then be too slow for the replay. That too is a time limit of this computer.
+// An engine that fails there at once is broken, and a test run that saw no confinement stays refused.
+for (const [then, now, result] of [
+  ["normal", "late", "undecided"], ["late", "late", "match"], ["normal", "broken", "CONFINEMENT_FAILED"],
+] as const) {
+  test(`recorded engine ${then}, repeated engine ${now}: ${result}`, { timeout: HANG_MS }, async (t) => {
+    const claim = falseClaim(t);
+    await claim.recorded(then);
+    const output = await claim.repeated(now);
+    assert.equal(output.result ?? output.reasonCode, result, JSON.stringify(output));
+    if (result === "undecided") assert.match(output.message ?? "nothing", /did not answer in time$/);
+  });
+}
+
+// Whether a replay that did not finish got as far as the compiler depends on each computer.
+for (const [then, now] of [["none", "late"], ["none", "running"], ["running", "slow"], ["running", "none"]] as const) {
+  test(`recorded engine ${then}, repeated engine ${now}: the compiler start of one run is no difference`, { timeout: HANG_MS }, async (t) => {
+    const claim = falseClaim(t);
+    await claim.recorded(then);
+    const output = await claim.repeated(now);
+    assert.equal(output.result, "match", JSON.stringify(output));
+    assert.match(output.message ?? "nothing", /the compiler start of the replay of targets\/0, which only one of the two runs has/);
+  });
+}
+
+// A file that the compiler's output makes ineligible: the replay starts the compiler and does not run.
+test("a file that replay does not run, recorded with an engine and repeated without one, is no difference", { timeout: HANG_MS }, async (t) => {
+  // The compiler adds an import of its helpers for `using`.
+  const claim = falseClaim(t, { more: "export function g() { using r = null; }\n", compilerOptions: { importHelpers: true, target: "es2022", lib: ["esnext"] },
+    // What the compiler needs to see of the helpers that it imports.
+    files: {
+      "node_modules/tslib/package.json": '{"name":"tslib","types":"index.d.ts"}',
+      "node_modules/tslib/index.d.ts": "export declare function __addDisposableResource(env: any, value: any, async: boolean): any;\nexport declare function __disposeResources(env: any): any;\n",
+    } });
+  await claim.recorded("normal");
+  const [target] = (await readBundle(claim.out)).receipt.targets;
+  assert.equal(target!.replay?.status, "unavailable", JSON.stringify(target));
+  assert.ok(target!.diagnostics.some(({ message }) => message.startsWith(NOT_RUN)), JSON.stringify(target!.diagnostics));
+  assert.ok(JSON.parse(readFileSync(join(claim.out, "invocations.json"), "utf8")).runs.some((one: any) => one.tool === "compiler" && one.target === 0));
+  const output = await claim.repeated("none");
+  assert.equal(output.result, "match", JSON.stringify(output));
+});
+
+// Only a record that is known to allow a compiler start does. Another wording of a diagnostic, as an older
+// version might have, allows none.
+test("a compiler start added beside a diagnostic of another wording is a difference", { timeout: HANG_MS }, async (t) => {
+  const claim = falseClaim(t);
+  await claim.recorded("none");
+  const receipt = JSON.parse(readFileSync(join(claim.out, "receipt.json"), "utf8"));
+  receipt.targets[0].diagnostics[0].message = "Replay has no container program";
+  writeFileSync(join(claim.out, "receipt.json"), JSON.stringify(receipt));
+  const value = JSON.parse(readFileSync(join(claim.out, "invocations.json"), "utf8"));
+  value.runs.push({ ...value.runs.find((one: any) => one.tool === "compiler"), target: 0 });
+  resave(claim.out, "invocations.json", JSON.stringify(value));
+  const output = await claim.repeated("none");
+  assert.equal(output.result, "mismatch", JSON.stringify(output));
+});
+
+// A caller is ended by what its callee is, which depends on the computer when the callee's replay does.
+const CALLERS = { more: "export function g(x: bigint): bigint {\n  return abs(x);\n}\nexport function h(x: bigint): bigint {\n  return g(x);\n}\n", callers: ["g", "h"] };
+for (const [then, now] of [["none", "normal"], ["normal", "none"]] as const) {
+  test(`callers of a claim, recorded engine ${then}, repeated engine ${now}: undecided`, { timeout: HANG_MS }, async (t) => {
+    const claim = falseClaim(t, CALLERS);
+    await claim.recorded(then);
+    const reasons = (await readBundle(claim.out)).receipt.targets.map((one) => one.reasonCode);
+    assert.deepEqual(reasons.slice(1), Array(2).fill(then === "none" ? "CALLEE_INCONCLUSIVE" : "CALLEE_NOT_PROVED"), reasons.join());
+    const output = await claim.repeated(now);
+    assert.equal(output.result, "undecided", JSON.stringify(output));
+  });
+}
+
+// `absent` follows from the other fields, so a reader takes no other text.
+test("a forged absent text of an ended caller is refused", { timeout: HANG_MS }, async (t) => {
+  const claim = falseClaim(t, CALLERS);
+  await claim.recorded("none");
+  const receipt = JSON.parse(readFileSync(join(claim.out, "receipt.json"), "utf8"));
+  const [field] = Object.keys(receipt.targets[2].absent);
+  receipt.targets[2].absent[field!] += " and more";
+  writeFileSync(join(claim.out, "receipt.json"), JSON.stringify(receipt));
+  const output = await claim.repeated("none");
+  assert.equal(output.reasonCode, "CORRUPT_EVIDENCE", JSON.stringify(output));
+});
+
+// The start of one run is still checked: against the record of that run, and against what a repeat starts.
+for (const [then, now, name, forge] of [
+  ["none", "none", "added to a run without a container engine", (runs: any[]) => runs.push({ ...runs.find((one) => one.tool === "compiler"), target: 0 })],
+  ["running", "none", "changed, where the repeat starts none", (runs: any[]) => runs.find((one) => one.tool === "compiler" && one.target === 0).arguments.push("--x")],
+  ["late", "late", "changed, where the repeat starts one", (runs: any[]) => runs.find((one) => one.tool === "compiler" && one.target === 0).arguments.push("--x")],
+] as const) {
+  test(`a compiler start ${name} is a difference`, { timeout: HANG_MS }, async (t) => {
+    const claim = falseClaim(t);
+    await claim.recorded(then);
+    const value = JSON.parse(readFileSync(join(claim.out, "invocations.json"), "utf8"));
+    forge(value.runs);
+    resave(claim.out, "invocations.json", JSON.stringify(value));
+    const output = await claim.repeated(now);
+    assert.equal(output.result, "mismatch", JSON.stringify(output));
+  });
+}
+
 // R-EVD-01: a start that nothing in the bundle stands for is not accepted.
 test("an untouched violation repeats, and an invented or edited start does not pass", { timeout: 600_000 }, async () => {
   const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
@@ -2185,4 +2400,99 @@ test("an untouched violation repeats, and an invented or edited start does not p
   writeFileSync(at("bare.json"), JSON.stringify(bare));
   const without = (await reproduce({ bundle: out, lockPath, host, workDir, configPath: at("bare.json"), openCapabilities: ALL_CAPABILITIES, runner })).output;
   assert.equal((without as { message?: string }).message, "Not compared: the container starts, as this repeat has no container engine");
+});
+
+test("a bundle with constants repeats from its saved source, and a changed constant is a difference", { timeout: 600_000 }, async () => {
+  const project = (value: string) => proved({ "src/k.ts": `export const K = ${value};\n`,
+    "src/abs.ts": 'import { K } from "./k.js";\nexport function abs(x: bigint): bigint {\n  return x + K - K;\n}\n' });
+  const { out, repeat } = await project("5n");
+  const repeated = async () => (await reproduce(repeat)).output as { reasonCode?: string; differences?: Difference[] };
+  // Without the project: the constants are read again from the saved source.
+  assert.deepEqual((await repeated()).differences, []);
+  const [five, six] = [await readBundle(out), await readBundle((await project("6n")).out)];
+  assert.notDeepEqual(target(five).claim!.constants, target(six).claim!.constants);
+  const found = await differences(five, six);
+  assert.ok(found.some(({ target: of, item: name }) => of === 0 && name === "receipt"), JSON.stringify(found));
+  // A constant that the receipt states otherwise does not fit the files of the bundle.
+  rewrite(out, (receipt) => { receipt.targets[0].claim.constants[0].value.value = "6"; });
+  // The digest of the contract has the value.
+  await assert.rejects(readBundle(out), /contractSha256 are not those of the claim/);
+  assert.equal((await repeated()).reasonCode, "CORRUPT_EVIDENCE");
+});
+
+// The reader of a bundle holds the name of a constant to the saved source; its value only `reproduce` checks, which
+// reads the source with the compiler again.
+test("a receipt whose constant is not at its place in the saved source is corrupt, also with its digest", { timeout: 600_000 }, async () => {
+  const { out } = await proved({ "src/k.ts": "export const M = 6n;\nexport const N = 5n;\n",
+    "src/abs.ts": 'import { N } from "./k.js";\nexport function abs(x: bigint): bigint {\n  return x + N - N;\n}\n' });
+  await readBundle(out);
+  // With the digest of the contract made to fit, as one who writes the bundle can.
+  const forge = async (change: (constant: any) => void) => {
+    const copy = `${out}-${forged++}`;
+    cpSync(out, copy, { recursive: true });
+    rewrite(copy, (receipt) => {
+      const { claim } = receipt.targets[0];
+      const old = contractDigestOf(claim);
+      change(claim.constants[0]);
+      const path = "targets/0/resolved-contract.json";
+      const text = readFileSync(join(copy, path), "utf8").replace(old, contractDigestOf(claim));
+      writeFileSync(join(copy, path), text);
+      Object.assign(receipt.artifacts.find((of: any) => of.relativePath === path), { sha256: h(text), sizeBytes: Buffer.byteLength(text) });
+    });
+    return readBundle(copy);
+  };
+  let forged = 0;
+  await forge(() => {});
+  for (const change of [
+    (constant: any) => (constant.name = "M"), (constant: any) => (constant.file = "src/abs.ts"),
+    (constant: any) => (constant.span.startByte -= 1), (constant: any) => (constant.span.startByte += 1),
+    // The declaration of another constant.
+    (constant: any) => Object.assign(constant.span, { startByte: 13, endByte: 19 }),
+    // A name that only begins like the one at the place.
+    (constant: any) => (constant.name = "N = 5"),
+  ]) {
+    await assert.rejects(forge(change), /the constants of targets\/0 are not those of the saved source/, String(change));
+  }
+});
+
+// The bundle chooses the spans, so the reader reads of each one only what its name can need, and the cost does not
+// grow with the number of constants times the size of the file.
+test("the reader of a bundle decodes of a constant's span only the bytes that its name can need", { timeout: 600_000 }, async (t) => {
+  // Each letter of the names is written with its longest escape, so a name needs every byte of them. The second
+  // name is the first one with one more such letter behind it.
+  const name = "\\u{00004E}\\u{00004F}";
+  const k = `export const ${name} = 5n;\nexport const ${name}\\u{000061} = 5n;\n// ${"x".repeat(10_000)}\n`;
+  const { out } = await proved({ "src/k.ts": k,
+    "src/abs.ts": 'import { NO } from "./k.js";\nexport function abs(x: bigint): bigint {\n  return x + NO - NO;\n}\n' });
+  const size = Buffer.byteLength(k);
+  let copies = 0;
+  // A copy whose constant has another span, with the digest of the contract made to fit.
+  const spanned = (change: (span: { startByte: number; endByte: number }) => void) => {
+    const copy = `${out}-span-${copies++}`;
+    cpSync(out, copy, { recursive: true });
+    rewrite(copy, (receipt) => {
+      const { claim } = receipt.targets[0];
+      const old = contractDigestOf(claim);
+      change(claim.constants[0].span);
+      const path = "targets/0/resolved-contract.json";
+      const text = readFileSync(join(copy, path), "utf8").replace(old, contractDigestOf(claim));
+      writeFileSync(join(copy, path), text);
+      Object.assign(receipt.artifacts.find((of: any) => of.relativePath === path), { sha256: h(text), sizeBytes: Buffer.byteLength(text) });
+    });
+    return copy;
+  };
+  const long = spanned((span) => (span.endByte = size));
+  const decoded: number[] = [];
+  const original = Buffer.prototype.toString;
+  t.mock.method(Buffer.prototype, "toString", function (this: Buffer, ...args: [BufferEncoding?, number?, number?]) {
+    if (this.length === size && args.length === 3) decoded.push(args[2]! - args[1]!);
+    return original.apply(this, args);
+  });
+  await readBundle(long);
+  // Ten bytes for each of the two letters and for what follows them, and four before the declaration.
+  assert.ok(decoded.length > 0 && Math.max(...decoded) <= 30, JSON.stringify(decoded));
+  // What follows the name is still read when both are written with the longest escapes.
+  const longer = k.indexOf(name, k.indexOf(name) + 1);
+  await assert.rejects(readBundle(spanned((span) => Object.assign(span, { startByte: longer, endByte: size }))),
+    /the constants of targets\/0 are not those of the saved source/);
 });

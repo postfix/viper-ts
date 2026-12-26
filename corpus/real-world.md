@@ -20,7 +20,7 @@ The corpus has functions of other projects as whole, unchanged files. Only `tsco
 | `real-mathgl-capacity` | visgl/math.gl | `fef167e1eb753ef577e0b349d4fd450964053a99` | `modules/geospatial/src/line-network/build-line-network.ts` | `getHashCapacity` | `9c8765853e28118c1ffce6a928877a894d7ecd88192eb4d186cfae62a1029ecf` | MIT: `licenses/math.gl-geospatial-LICENSE`, the licence of the package `modules/geospatial` | Copyright (c) 2017 Uber Technologies, Inc.; Copyright (c) vis.gl contributors |
 | `real-formatjs-weight` | formatjs/formatjs | `518311caca19c1e7af0e8811fcab9da2fa8fe601` | `packages/intl-collator/scripts/parse-uca.ts` | `isUCAVariableWeight` | `d853a5be85487e003cb86908a58294144652b42528fc770432ab208fbbabed12` | MIT: `licenses/formatjs-intl-collator-LICENSE.md`, the licence of the package `packages/intl-collator` | Copyright 2026 FormatJS |
 
-- The two cases of `microsoft/vscode` 1.95.0 and `paulmillr/noble-curves` 1.6.0 are refused. Their functions need more than the subset, and no source is changed to make one fit.
+- The two cases of `microsoft/vscode` 1.95.0 and `paulmillr/noble-curves` 1.6.0 are refused as whole cases. `rot` of vscode (`%` on `number`) and the four functions of noble-curves need more than the subset. `clamp` and `isPointWithinTriangle` of vscode are accepted, with a contract that says only `true`. No source is changed to make one fit.
 - The other cases are true claims about functions that `verify` accepts unchanged.
 - `material-color-utilities` is under the Apache License 2.0 and has no NOTICE file at the recorded commit.
 - `es-toolkit` has a NOTICE file, which is about its test suite and `es-toolkit/compat`; `src/math/lerp.ts` is in neither.
@@ -29,7 +29,7 @@ The corpus has functions of other projects as whole, unchanged files. Only `tsco
 
 ## Run of the cases
 
-The cases of this table without `real-mathgl-zeros`, `real-mathgl-capacity` and `real-formatjs-weight` ran with `verify` and the real tools on 2026-12-25, on the code of `a6d4b39`: each of the 8 targets of the true cases was `PROVED`, and each of the 7 targets of the two refused cases had the reason in `manifest.json`.
+The cases of this table without `real-mathgl-zeros`, `real-mathgl-capacity` and `real-formatjs-weight` ran with `verify` and the real tools on 2026-12-25, on the code of `a6d4b39`: each of the 8 targets of the true cases was `PROVED`, and each of the 7 targets of the two refused cases had the reason that `manifest.json` gave at that commit.
 
 After the review of the contracts, the five cases `real-fullcalendar-geom`, `real-recharts-viewport`, `real-motion-repeat`, `real-es-toolkit-lerp` and `real-material-math` got stronger clauses and ran again on 2026-12-25 on the same source of Viper-TS: each of their 6 targets was `PROVED`. The contract of `real-motion-repeat` names the result of one repetition only without a delay: the two stronger clauses that were tried, with a delay, did not finish within 150 seconds. The proofs of `real-motion-repeat` and `real-es-toolkit-lerp` take about 120 s and 90 s on a busy 32-core computer. That is over the default limit of 60 s of `verify`; the corpus runs with 600 s.
 
@@ -54,6 +54,30 @@ The search ran on 2026-12-24 with the code of `52fd249`. 58 projects with TypeSc
 - **M4 as designed accepts none of the loops of these projects.** 110 of the 1,283 scalar functions have a `for` or `while`. All but 11 use `i++` or an operator such as `+=`, which M4 refuses, and those 11 need other refused syntax. The nearest are `getHashCapacity` of math.gl (`while (capacity < count) capacity *= 2;`) and `countTrailingZeros` of math.gl, a `bigint` loop with `n /= 2n; count++`.
 - **What refuses the most**, counted by the scanner in the 1,283 scalar functions: a result type that is not written (473 functions), module constants (467), `Math.*` (423), bitwise operators (105), `++` and `+=` (166), `%` (113). Each one is the only obstacle of, on M3 and on M4: `Math.*` 104 and 110, module constants 21 and 23, result types 30 and 32, bitwise operators 33 and 35, `++` and `+=` 6 and 10, `%` 26 and 32. M4 alone takes the scalar functions without an obstacle from 98 to 106; M4 with `Math.*`, module constants and missing result types would take them to 389 (30 %). These are expectations from the scanner and the design, not results of `verify`.
 - The contracts of the search had no independent check. Those of the cases in the corpus have the review records of `manifest.json`.
+
+## Strings, `Math`, result types and module constants together
+
+This run is of 2026-12-26 with the code of `57e0f7d`, on all 1,283 scalar functions of the search. It is the front end of `verify` only: no prover ran, so **accepted** means that a proof would be tried, not that anything is proved. In that version the gates of `scalar.string`, `scalar.tagged`, `scalar.math`, `function.inferred-result` and `module.constant` were closed.
+
+| Gates open beside the shipped ones | Accepted | Newly accepted | Projects |
+|---|---|---|---|
+| none | 58 | | 16 |
+| strings and nullable values (`scalar.string`, `scalar.tagged`) | 58 | 0 | 16 |
+| `scalar.math` | 102 | 44 | 22 |
+| `function.inferred-result` | 68 | 10 | 20 |
+| `module.constant` | 58 | 0 | 16 |
+| all of these | 116 | 58 | 26 |
+
+- **Together:** 4 of the 58 newly accepted functions need more than one of these. Of the 116, 46 use `Math`, 14 a result type that is not written, 2 a string and 2 a module constant. No function that is accepted as shipped is refused with every gate open.
+- **What remains, with every gate open:** 794 functions are in files that do not compile (for 611 a module cannot be found), 8 are not found as targets, 7 have a loop, which needs an invariant, and 358 are refused as unsupported. 116 and these 358 are 474 functions that compile and were judged without a missing invariant.
+- **The most frequent first messages of the 358:** only a call `name(...)` of a function is supported (53), an operator that is not supported (51), a constant that comes through a file which runs other code (30), and a `Math` method that has no exact meaning in ECMAScript (29, among them `sin` 8, `pow` 6 and `atan2` 6). A constant that is not a literal is the first message of 7, a result type that must be written of 3. A message is only the first obstacle: the function can have others.
+
+Limits of these counts:
+
+- **Empty contracts.** No function has a `requires` or `ensures` clause, and no loop has an invariant. What a proof would give is not known.
+- **The files are those of the search.** Each file was compiled with the files that it imports by a relative path, under one `strict` configuration and without packages, not under the project's own.
+- **The early-call rule is a lower bound.** The rules on early calls and on imports that are not read refused no function here, and they are asked only for a function that uses a constant. A file that imports one of these files was not looked at, so a cycle through such a file is not seen. Whole projects were not counted.
+- **The files are not a random sample**, as above.
 
 ## Refusals of `verify`, by first message
 

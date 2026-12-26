@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import childProcess, { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, afterEach, beforeEach, mock, test } from "node:test";
+import { after, afterEach, beforeEach, mock, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { replayInContainer } from "../../src/evidence/container.ts";
+import { createTree } from "../../src/cgroup.ts";
 import { run } from "../../src/process.ts";
 import { checkContainerEngine, type HostConfig } from "../../src/toolchain.ts";
 import { HANG_MS } from "./helpers/hang.ts";
+import { programsEnded, waitFor } from "./helpers/wait.ts";
 
 // Whether a group can be made below the own cgroup, found without the code under test.
 const ownGroup = join("/sys/fs/cgroup", /^0::(.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1] ?? "none");
@@ -27,7 +30,11 @@ const writable = (() => {
 // No time limit and no drain time of run() passes unless a test says so with tick().
 // Nothing here then depends on how fast the machine is.
 const realSetTimeout = globalThis.setTimeout;
-beforeEach(() => mock.timers.enable({ apis: ["setTimeout"] }));
+// A program that a test before left running must have ended: see programsEnded().
+beforeEach(async () => {
+  await programsEnded();
+  mock.timers.enable({ apis: ["setTimeout"] });
+});
 const started: number[] = [];
 afterEach(() => {
   mock.timers.reset();
@@ -123,15 +130,6 @@ function running(pid: number): boolean {
   }
 }
 
-async function until(condition: () => boolean, what: string): Promise<void> {
-  // Only a guard against a test that would never end.
-  const deadline = Date.now() + HANG_MS;
-  while (!condition()) {
-    assert.ok(Date.now() < deadline, `timed out: ${what}`);
-    await new Promise((resolve) => realSetTimeout(resolve, 10));
-  }
-}
-
 let trees = 0;
 // Returns when the program and its child have started. `done` is run()'s result.
 async function tree(mode: string, more: Partial<Parameters<typeof run>[0]> = {}, child = "same") {
@@ -140,16 +138,16 @@ async function tree(mode: string, more: Partial<Parameters<typeof run>[0]> = {},
     program: process.execPath, args: [fixture("tree.ts"), pidFile, mode, child],
     cwd: folder, timeoutMs: 5000, maxOutputBytes: 1 << 20, ...more,
   });
-  await until(() => existsSync(pidFile), "the tree has started");
+  await waitFor(() => existsSync(pidFile), "the tree has started", done);
   const pids: number[] = JSON.parse(readFileSync(pidFile, "utf8"));
   started.push(...pids);
   return { done, pids, pidFile };
 }
 
 // The process has ended and Node has collected it, so run() has handled its exit.
-const reaped = (pid: number) => until(() => !existsSync(`/proc/${pid}`), `not reaped: ${pid}`);
+const reaped = (pid: number) => waitFor(() => !existsSync(`/proc/${pid}`), `not reaped: ${pid}`);
 
-const gone = (pids: number[]) => until(() => !pids.some(running), `still running: ${pids}`);
+const gone = (pids: number[]) => waitFor(() => !pids.some(running), `still running: ${pids}`);
 
 test("run stops the program and its children at the time limit", async () => {
   const { done, pids } = await tree("hang");
@@ -163,21 +161,49 @@ test("run stops the program and its children at the time limit", async () => {
   await gone(pids);
 });
 
-// No await: the event loop must not see the program end before the test goes on.
-function blockUntilEnded(pidFile: string): void {
+// Stands for a spawn that the system refuses, as at its limit of open files: Node gives a child without a process ID and,
+// for this error, without streams, and says why in the next tick.
+function refuseSpawn(t: TestContext): void {
+  const spawned = mock.method(childProcess, "spawn", () => {
+    const child = new EventEmitter() as ChildProcess;
+    process.nextTick(() => child.emit("error", Object.assign(new Error("spawn /bin/sh EMFILE"), { code: "EMFILE" })));
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    spawned.mock.restore();
+    syncBuiltinESMExports();
+  });
+}
+
+test("a wait for what a program writes ends with the error of its start", async (t) => {
+  refuseSpawn(t);
+  const options = { program: "/bin/sh", args: [], cwd: folder, timeoutMs: 5000, maxOutputBytes: 100 };
+  await assert.rejects(tree("hang"), { code: "EMFILE" });
+  await assert.rejects(blockUntilEnded(join(folder, "never"), run(options)), { code: "EMFILE" });
+  // Work that ends without what was waited for, as a command that reports its failed start and exits.
+  await assert.rejects(waitFor(() => false, "the file", Promise.resolve("done")), /ended before the file: 'done'/);
+});
+
+// `done` is run()'s result. A start that failed is told in the next tick, which the event loop reaches before it can
+// see a started program end. After that nothing waits: it must not see the program end before the test goes on.
+async function blockUntilEnded(pidFile: string, done: Promise<unknown>): Promise<void> {
+  await Promise.race([done, new Promise<void>((resolve) => process.nextTick(resolve))]);
   const pause = new Int32Array(new SharedArrayBuffer(4));
-  const ended = () =>
-    existsSync(pidFile) && /\) Z /.test(readFileSync(`/proc/${readFileSync(pidFile, "utf8").trim()}/stat`, "utf8"));
+  const ended = () => {
+    const pid = existsSync(pidFile) ? /^(\d+)\n$/.exec(readFileSync(pidFile, "utf8"))?.[1] : undefined;
+    return pid !== undefined && /\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+  };
   for (const deadline = Date.now() + HANG_MS; !ended(); Atomics.wait(pause, 0, 0, 5)) assert.ok(Date.now() < deadline);
 }
 
 test("run reports a program that ended before the limit was handled as exit", async () => {
   const pidFile = join(folder, "ended");
   const done = run({
-    program: "/bin/sh", args: ["-c", 'echo $$ > "$0.part"; mv "$0.part" "$0"; echo done', pidFile],
+    program: "/bin/sh", args: ["-c", 'echo $$ > "$0"; echo done', pidFile],
     cwd: folder, timeoutMs: 5000, maxOutputBytes: 100,
   });
-  blockUntilEnded(pidFile);
+  await blockUntilEnded(pidFile, done);
   mock.timers.tick(5000);
   const result = await done;
   assert.equal(result.ended, "exit");
@@ -188,10 +214,10 @@ test("run reports a program that ended before the limit was handled as exit", as
 test("run reports cut output as output_limit, also when the limit was handled late", async () => {
   const pidFile = join(folder, "cut");
   const done = run({
-    program: "/bin/sh", args: ["-c", 'echo $$ > "$0.part"; mv "$0.part" "$0"; echo abcdef', pidFile],
+    program: "/bin/sh", args: ["-c", 'echo $$ > "$0"; echo abcdef', pidFile],
     cwd: folder, timeoutMs: 5000, maxOutputBytes: 3,
   });
-  blockUntilEnded(pidFile);
+  await blockUntilEnded(pidFile, done);
   mock.timers.tick(5000);
   const result = await done;
   assert.equal(result.stdout.toString(), "abc");
@@ -271,12 +297,12 @@ test("run rejects, and the process lives, when no file descriptor is free", () =
 function parent(mode: string, way = "", kind = "same") {
   const own = mkdtempSync(join(folder, "parent-"));
   const child = spawn(process.execPath, [fixture("parent.ts"), own, mode, way, kind], { stdio: "inherit" });
-  const exit = new Promise<number | null>((resolve) => child.on("exit", resolve));
+  const exit = new Promise<number | null>((resolve, reject) => child.on("exit", resolve).on("error", reject));
   // Not the timeout option of spawn(): its timer is the mocked one here.
   realSetTimeout(() => child.kill("SIGKILL"), guard.timeout).unref();
   const read = (name: string) => (existsSync(join(own, name)) ? readFileSync(join(own, name), "utf8") : "");
   const pids = async (): Promise<number[]> => {
-    await until(() => read("a") !== "" && read("b") !== "", "the trees have started");
+    await waitFor(() => read("a") !== "" && read("b") !== "", "the trees have started", exit);
     const all = [...JSON.parse(read("a")), ...JSON.parse(read("b"))];
     // Stopped after the test, also when the parent left them behind.
     started.push(...all);
@@ -292,7 +318,7 @@ for (const [signal, second, code] of signals) {
     try {
       const all = await pids();
       child.kill(signal);
-      await until(() => read("log") !== "", "the first cleanup has run");
+      await waitFor(() => read("log") !== "", "the first cleanup has run", exit);
       child.kill(second);
       writeFileSync(join(own, "go"), "");
       assert.equal(await exit, code);
@@ -782,6 +808,67 @@ test("proc: a process whose environment is empty while it starts a program is st
   assert.ok(!running(pids[1]!), "the child was left");
 });
 
+// On a loaded computer a program file takes longer to start than a search waits, and longer than its scans take.
+// The kernel then shows an environment with no address yet: a search goes on until it can be read.
+test("proc: a process that is slower to start its program file than the search waits is still stopped", async () => {
+  // The child does not hold the output open: run() ends also when the child is left.
+  const { done, pids } = await tree("hang", { contain: "proc" }, "daemon");
+  // The program starts for twelve scans, more than end a search that has nothing left.
+  let lists = 0;
+  const signals = await searching(done, (path, text) => {
+    if (path === "/proc/loadavg") lists++;
+    if (lists > 24) return text();
+    if (path === `/proc/${pids[1]}/environ`) return "";
+    if (path !== `/proc/${pids[1]}/stat`) return text();
+    const line = text();
+    const fields = line.slice(line.lastIndexOf(")") + 2).split(" ");
+    // env_start and env_end.
+    fields[47] = fields[48] = "0";
+    return line.slice(0, line.lastIndexOf(")") + 2) + fields.join(" ");
+  });
+  assert.ok(signals.some(({ pid, signal }) => pid === pids[1] && signal === "SIGKILL"), "the child was left");
+  await gone(pids);
+});
+
+// A program start that never ends must not cost every stop of the tree the whole time of a search.
+test("proc: a process that used up one search while starting its program file is not waited for again", async () => {
+  const tree = createTree("proc");
+  tree.spawn((env) => {
+    const child = spawn("/bin/sleep", ["600"], { detached: true, stdio: "ignore", env: { ...env } });
+    started.push(child.pid!);
+    return child;
+  });
+  const stuck = foreigner();
+  const read = fs.readFileSync;
+  // The search's clock moves only where it reads the entry of the process that does not finish its start.
+  const clock = { now: 0 };
+  const files = mock.method(fs, "readFileSync", ((path: string, options: "utf8") => {
+    const text = read(path, options) as string;
+    if (path !== `/proc/${stuck}/stat`) return text;
+    clock.now += 100;
+    const fields = text.slice(text.lastIndexOf(")") + 2).split(" ");
+    // env_start and env_end.
+    fields[47] = fields[48] = "0";
+    return text.slice(0, text.lastIndexOf(")") + 2) + fields.join(" ");
+  }) as typeof fs.readFileSync);
+  const now = mock.method(performance, "now", () => ++clock.now);
+  const seen = lists();
+  try {
+    tree.kill();
+    const first = seen.count() / 2;
+    assert.ok(first > 10, `the first search ended after ${first} scans`);
+    tree.kill();
+    const second = seen.count() / 2 - first;
+    assert.ok(second <= 5, `the second search took ${second} scans`);
+  } finally {
+    seen.restore();
+    files.mock.restore();
+    now.mock.restore();
+    syncBuiltinESMExports();
+    tree.close();
+  }
+});
+
 // The file that names the newest ID can be missing, or empty where it is masked, or count the IDs of
 // another PID namespace. Only the order of a search depends on it.
 for (const [name, loadavg] of [
@@ -1034,7 +1121,7 @@ test("proc: a process of another user is not looked up", async () => {
 test("proc: a thread is not taken for a process", async () => {
   const { done, pids } = await tree("hang", { contain: "proc" }, "daemon");
   const tasks = () => readdirSync(`/proc/${pids[1]}/task`).map(Number).filter((id) => id !== pids[1]);
-  await until(() => tasks().length > 0, "the child has threads");
+  await waitFor(() => tasks().length > 0, "the child has threads");
   const threads = tasks();
   const last = Math.max(...threads);
   const opened: string[] = [];
@@ -1177,7 +1264,7 @@ test("proc: a program whose entry cannot be read is killed, and run() fails", as
       /entry of the program in proc cannot be read \(EMFILE\)/,
     );
   });
-  await until(() => holding(marker).length === 0, "the program was left");
+  await waitFor(() => holding(marker).length === 0, "the program was left");
 });
 
 test("cgroup: a program whose entry cannot be read runs, and the result says what is not searched for", { skip: skip("cgroup") }, async () => {

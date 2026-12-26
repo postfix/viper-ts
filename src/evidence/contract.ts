@@ -2,7 +2,7 @@
 // expression with its types (evidence design "Resolved contract"). This file loads nothing of `typescript`.
 import { isDeepStrictEqual } from "node:util";
 import type { Clause, Expression, Variable } from "../lower/ir.ts";
-import { numberText } from "../values.ts";
+import { numberText, stringText } from "../values.ts";
 import type { Claim, SourcePosition } from "./receipt.ts";
 
 export interface ResolvedClause { id: string; span: SourcePosition; text: string; expression: string }
@@ -32,7 +32,11 @@ export function resolvedExpression(e: Expression, assigned: ReadonlySet<number> 
   };
   switch (e.kind) {
     case "literal":
-      return `${typeof e.value === "number" ? numberText(e.value) : e.value}:${e.type}`;
+      return `${typeof e.value === "number" ? numberText(e.value) : typeof e.value === "string" ? stringText(e.value) : e.value}:${e.type}`;
+    // A value of the base type where a tagged one is wanted, a tagged one used as its base type, and a length.
+    case "wrap":
+    case "narrow": return `(${e.kind} ${of(e.operand)}):${e.type}`;
+    case "length": return `(length ${of(e.operand)})`;
     case "variable": return `${named(e.variable)}:${e.type}`;
     case "unary": return `(${e.operator} ${of(e.operand)})`;
     case "binary": return `(${e.operator} ${of(e.left)} ${of(e.right)})`;

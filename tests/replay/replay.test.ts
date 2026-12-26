@@ -109,7 +109,7 @@ const number = (value: number) => ({ type: "number", value: numberText(value) })
 
 // The parts of a target that say how it ended.
 const ended = ({ status, reasonCode, replay }: TargetResult) =>
-  [status, reasonCode, replay?.status, (replay?.witness as Value[] | undefined)?.map(({ value }) => String(value)), replay?.clauseId];
+  [status, reasonCode, replay?.status, (replay?.witness as Value[] | undefined)?.map((found) => String((found as { value?: unknown }).value)), replay?.clauseId];
 
 test("replay confirms a false contract on the compiled function, or says why it cannot run", LIMIT, async (t) => {
   const violation = (witness: string, clause = "ensures[0]") =>
@@ -128,7 +128,9 @@ test("replay confirms a false contract on the compiled function, or says why it 
     then: { symbol: "then", source: ABS.replace("function f(", "function then("), ensures: ["result > 0n"] },
     division: { source: "export function f(x: bigint): bigint { return 1n / x; }", ensures: ["result === result"] },
     vacuous: { source: ABS, requires: ["x > 0n", "x < 0n"], ensures: ["result > 0n"] },
-    variable: { source: `const one = 1n;\n${ABS}`, ensures: ["result > 0n"] },
+    variable: { source: `let one = 1n;\n${ABS}`, ensures: ["result > 0n"] },
+    // A constant with a literal is no other code: Node runs the file (M5 design, "Replay and witnesses").
+    constant: { source: `const one = 1n;\n${ABS}`, ensures: ["result > 0n"] },
     reexport: { source: `export type { T } from "./types.js";\n${ABS}`, ensures: ["result > 0n"] },
     typed: { source: `import { type T } from "./types.js";\n${ABS}`, ensures: ["result > 0n"] },
   };
@@ -142,6 +144,7 @@ test("replay confirms a false contract on the compiled function, or says why it 
     division: ["VIOLATION", "RUNTIME_ERROR", "violation_found", ["0"], null],
     vacuous: ["INPUT_ERROR", "VACUOUS_CONTRACT", undefined, undefined, undefined],
     variable: unavailable,
+    constant: violation("0"),
     // These two import only types: Node loads no other file for them, so replay runs them.
     reexport: violation("0"),
     typed: violation("0"),

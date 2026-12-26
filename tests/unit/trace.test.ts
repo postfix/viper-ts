@@ -171,7 +171,7 @@ test("if takes one branch, and a variable of a branch or a body is new each time
     kind: "invariant", clauseId: "invariants[0].clauses[0]", span: at(10), iteration: 2,
     state: [{ name: "n", value: big(3n) }, { name: "i", value: big(11n) }],
   });
-  assert.equal(got.end === "returned" && got.value.value, "11");
+  assert.equal(got.end === "returned" && (got.value as { value: unknown }).value, "11");
 });
 
 test("an inner loop counts its rounds from the start of the loop each time it is entered", () => {

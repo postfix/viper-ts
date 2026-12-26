@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { BundleError, filesBelow, pathsProblem, readBundle, writeBundle, type BundleContents, type Links, type SnapshotContents, checkContent, checkSizes, contentBytes, valueCounter } from "../../src/evidence/bundle.ts";
 import { fileListDigest, sha256 } from "../../src/hash.ts";
 import { HANG_MS } from "./helpers/hang.ts";
+import { waitFor } from "./helpers/wait.ts";
 
 const root = mkdtempSync(join(tmpdir(), "viper-ts-bundle-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -164,13 +165,13 @@ function writer(out: string): string {
 }
 
 // Resolves when the staging folder beside the target holds a file, so the write has started.
-async function writing(parent: string): Promise<void> {
-  for (;;) {
+async function writing(parent: string, closed: Promise<unknown>): Promise<void> {
+  await waitFor(() => {
     const staging = readdirSync(parent).find((name) => name !== "run");
-    if (staging !== undefined && readdirSync(join(parent, staging)).length > 0) return;
+    if (staging !== undefined && readdirSync(join(parent, staging)).length > 0) return true;
     assert.ok(!existsSync(join(parent, "run")), "the bundle was complete before it could be interrupted");
-    await new Promise(setImmediate);
-  }
+    return false;
+  }, "the write has started", closed);
 }
 
 test("an interrupted write leaves no folder, and the caller gets no answer", async () => {
@@ -180,7 +181,7 @@ test("an interrupted write leaves no folder, and the caller gets no answer", asy
     let output = "";
     child.stdout.on("data", (data) => (output += data));
     const closed = once(child, "close");
-    await writing(parent);
+    await writing(parent, closed);
     child.kill(signal);
     assert.deepEqual(await closed, [exit, null]);
     assert.equal(output, "");
@@ -251,8 +252,9 @@ test("a target that appears during the write is left alone", async () => {
   const out = join(parent, "run");
   const input = contents();
   for (let i = 0; i < 500; i++) input.source!.files.push(saved(`f${i}`, "x"));
-  const rejected = assert.rejects(writeBundle(out, input), code("OUTPUT_EXISTS"));
-  await writing(parent);
+  const written = writeBundle(out, input);
+  const rejected = assert.rejects(written, code("OUTPUT_EXISTS"));
+  await writing(parent, written);
   mkdirSync(out);
   await rejected;
   assert.deepEqual(listing(parent), ["run"]);

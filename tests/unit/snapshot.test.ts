@@ -1233,3 +1233,17 @@ test('the compiler can neither write nor remove a file through the callbacks', (
   // "noop" makes the compiler drop what it would write or remove.
   assert.deepEqual([callbacks.writeFile, callbacks.removeFile], [serverFS.noop, serverFS.noop]);
 });
+
+// check() is asked after each step of the compiler, so its cost must not grow with the files that it has seen.
+test('check() builds the saved contents again only when a path was added since it last passed', (t) => {
+  const p = project(t, { 'app/a.ts': '', 'app/x.saved/b.ts': '' });
+  p.fs.readFile(p.at('app/a.ts'));
+  const built = t.mock.method(p.snapshot, 'contents');
+  for (let i = 0; i < 3; i++) p.snapshot.check();
+  p.fs.readFile(p.at('app/a.ts'));
+  p.snapshot.check();
+  assert.equal(built.mock.callCount(), 1);
+  // A path that is added later is still checked, and its refusal stays.
+  p.fs.readFile(p.at('app/x.saved/b.ts'));
+  for (let i = 0; i < 2; i++) assert.throws(() => p.snapshot.check(), reason('INVALID_PROJECT'));
+});

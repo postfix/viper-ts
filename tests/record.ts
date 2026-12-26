@@ -1,7 +1,7 @@
 // Runs the five required runs on a clean commit and writes what they gave into
 // semantics/qualification.json, then the rule entries: `node tests/record.ts <folder for the logs>`.
 // It writes nothing when a test that semantics/traceability.json links did not run and pass.
-// Only this step writes the evidence. It needs the host configuration of the real tools.
+// Only this step writes the evidence. It needs the host configuration of the real tools, and VIPER_TS_ZIG.
 import { execFileSync, spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -9,10 +9,12 @@ import { fileURLToPath } from "node:url";
 import { checkContainerEngine, checkTools, hostConfigPath, loadHostConfig, loadLockFile, requireTools, toolchainUsed } from "../src/toolchain.ts";
 import { testedHash } from "./unit/helpers/content.ts";
 import { inputs, linkedOf, passedLinks, REQUIRED_RUNS, writeQualification, type Reference, type Run } from "./unit/helpers/qualification.ts";
-import { readTraceability, unpassed } from "./unit/helpers/traceability.ts";
+import { readTraceability, unpassed, unpassedInRun } from "./unit/helpers/traceability.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 if (process.argv[2] === undefined) throw new Error("usage: node tests/record.ts <folder for the logs>");
+// Without it the test of a real pack is skipped, and a recorded run may not skip it.
+if (!process.env.VIPER_TS_ZIG) throw new Error("set VIPER_TS_ZIG to zig 0.17.1 (doc/toolchain.md) for a recorded run");
 const logs = resolve(process.argv[2]);
 mkdirSync(logs, { recursive: true });
 
@@ -65,6 +67,14 @@ for (const command of REQUIRED_RUNS) {
   runs.push({ command, ...counts });
   passed.push(...passedTests);
   failed.push(...failedTests);
+  const suite = command.match(/^npm run test:(unit|backend|corpus|replay)$/)?.[1] as "unit" | "backend" | "corpus" | "replay" | undefined;
+  if (suite !== undefined) {
+    const missing = unpassedInRun(suite, traced, passedTests, counts.skippedTests, failedTests);
+    if (missing.length > 0) {
+      const names = missing.map(({ file, test }) => `${file}: ${test}`).join("\n");
+      throw new Error(`these tests of semantics/traceability.json did not pass, failed or were skipped:\n${names}`);
+    }
+  }
   console.log(`${counts.tests} tests, ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped`);
 }
 

@@ -3,14 +3,15 @@
 // the state `entry`.
 import type { SourcePosition } from '../evidence/receipt.ts';
 import type { ValueType } from '../frontend/subset.ts';
+import type { Nullable, Nullish, ScalarType } from '../values.ts';
 import type { Callee } from './lower.ts';
 
 export type { ValueType };
 /** Of a variable or an expression. A record is a reference to an object. */
-export type Type = ValueType | 'record';
+export type Type = ScalarType | 'record';
 
-export type UnaryOperator = '!' | '-';
-export type BinaryOperator = '+' | '-' | '*' | '/' | '%' | '<' | '<=' | '>' | '>=' | '===' | '!==' | '&&' | '||';
+export type UnaryOperator = '!' | '-' | 'Math.abs' | 'Math.sqrt' | 'Math.floor' | 'Math.ceil' | 'Math.trunc' | 'Math.round' | 'Math.sign';
+export type BinaryOperator = '+' | '-' | '*' | '/' | '%' | '<' | '<=' | '>' | '>=' | '===' | '!==' | '&&' | '||' | 'Math.max' | 'Math.min';
 
 /**
  * One object for each variable: every use holds the same object.
@@ -29,6 +30,10 @@ export interface Variable {
   type: Type;
   /** Of a record parameter: the modeled fields that its type declares. */
   fields?: string[];
+  /** A parameter of a literal union: the only strings that it has at entry, sorted, in the form of a file. */
+  literals?: readonly string[];
+  /** Of a tagged type: what it can be beside its base type. */
+  nullable?: readonly Nullish[];
 }
 
 /** In a clause, `span` is the clause's whole JSON string in contracts.json. */
@@ -38,12 +43,19 @@ interface Node { span: SourcePosition }
 export type State = 'entry' | 'current';
 
 export type Expression = Node & { type: Type } & (
-  | { kind: 'literal'; value: bigint | boolean | number }
+  /** `constant` names the module constant that the literal is the value of. */
+  | { kind: 'literal'; value: bigint | boolean | number | string | null | undefined; constant?: string }
+  /** A value of the base type where a tagged value is wanted. */
+  | { kind: 'wrap'; type: Nullable; operand: Expression }
+  /** `.length` of a string. */
+  | { kind: 'length'; type: 'number'; operand: Expression }
+  /** A tagged value used as its base type: an obligation proves that it holds a value. */
+  | { kind: 'narrow'; type: ValueType; operand: Expression }
   | { kind: 'variable'; variable: Variable }
   | { kind: 'unary'; operator: UnaryOperator; operand: Expression }
   | { kind: 'binary'; operator: BinaryOperator; left: Expression; right: Expression }
   | { kind: 'conditional'; condition: Expression; whenTrue: Expression; whenFalse: Expression }
-  | { kind: 'field'; object: Variable; field: string; type: ValueType; state: State }
+  | { kind: 'field'; object: Variable; field: string; type: ScalarType; state: State }
   /** A new object. The fields are in source order. */
   | { kind: 'allocate'; fields: { name: string; value: Expression }[]; type: 'record' }
   /** A call of `FunctionIr.callees[callee]`. */
@@ -64,9 +76,12 @@ export type Statement = Node & (
   | {
     kind: 'loop'; index: number; form: 'while' | 'for'; test: Statement[]; condition: Expression; body: Statement[];
     update: Statement[]; invariants: Clause[]; scope: Variable[];
+    /** The variables of a literal union in scope that the body can assign. */
+    literal?: Variable[];
   }
   /** A call whose value is not used. */
-  | { kind: 'evaluate'; value: Extract<Expression, { kind: 'call' }> }
+  // A call whose value is dropped: of a function, or of `Math`.
+  | { kind: 'evaluate'; value: Expression }
 );
 
 export interface Clause extends Node {
@@ -89,14 +104,18 @@ export interface FunctionIr extends Node {
   parameters: Variable[];
   /** The `local` and `copy` variables, in the order in which they are declared in the program. */
   locals: Variable[];
-  returnType: ValueType;
+  returnType: ScalarType;
+  returnLiterals?: readonly string[];
+  returnNullable?: readonly Nullish[];
   requires: Clause[];
   ensures: Clause[];
   /** The modeled fields, in their order. */
-  fields: { name: string; type: ValueType }[];
+  fields: { name: string; type: ValueType; literals?: readonly string[]; nullable?: readonly Nullish[] }[];
   /** In the order of the contract. */
   effects: Effect[];
   /** The functions that the body calls, in the order of their first call. */
   callees: Callee[];
+  /** The target, or a function that it calls, uses `Math`: replay then tries more numbers. */
+  math?: true;
   body: Statement[];
 }

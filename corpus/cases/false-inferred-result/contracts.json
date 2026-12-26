@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "next",
+      "requires": [
+        "x === x"
+      ],
+      "ensures": [
+        "result > x"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "double",
+      "requires": [
+        "n >= 0n"
+      ],
+      "ensures": [
+        "result > n"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "only",
+      "requires": [],
+      "ensures": [
+        "result === a"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "suffix",
+      "requires": [],
+      "ensures": [
+        "result === s"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

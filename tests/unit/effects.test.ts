@@ -6,7 +6,7 @@ import { checkEffects, covers } from '../../src/frontend/effects.ts';
 import { checkSource } from './helpers/check.ts';
 
 const LIMIT = { timeout: 600_000 };
-const SOURCE = `interface Cell { value: bigint; readonly id: number; name: string; next?: bigint; show(): string }
+const SOURCE = `interface Cell { value: bigint; readonly id: number; name: symbol; next?: bigint; show(): string }
 export function f(a: Cell, b: Cell, n: bigint): bigint { a = b; return n; }`;
 
 async function check(effects: { root: string; field: string; mode: string }[], escape = false) {

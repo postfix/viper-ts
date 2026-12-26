@@ -47,16 +47,28 @@ test("a link to a file or a test name that does not exist is found", () => {
 test("a generated test name is found only for a value that the file or the rules have", () => {
   const link = (name: string) =>
     changed((copy) => entry(copy, "R-SRC-01").tests.push({ file: "tests/unit/subset.test.ts", test: name }));
-  assert.equal(link("rejected syntax: call"), "");
+  assert.equal(link("rejected syntax: export default"), "");
   assert.equal(link("rejected syntax: for of"), "");
   assert.equal(link("equal-neighbor"), "");
   assert.match(link("rejected syntax: no such form"), /no test/);
+  assert.match(link("rejected syntax: string"), /no test/);
+  assert.match(link("rejected syntax: call"), /no test/);
+  assert.match(link("rejected syntax: for o"), /no test/);
   assert.match(link("no-such-rule-neighbor"), /no test/);
 });
 
 test("a requirement that the design lists as not built needs open", () => {
-  assert.match(changed((copy) => delete entry(copy, "R-SEM-03").open), /R-SEM-03: the design lists it as not built, and it has no open/);
-  assert.match(changed((copy) => (copy.design = copy.design.replace("| R-SEM-03:", "| R-SRC-01, R-SEM-03:"))), /R-SRC-01: the design lists/);
+  const row = "|---|---|\n";
+  const listed = (copy: Parameters<Parameters<typeof changed>[0]>[0], ids: string) => {
+    const at = copy.design.indexOf(row, copy.design.indexOf("These parts are not built as the spec says yet:")) + row.length;
+    copy.design = `${copy.design.slice(0, at)}| ${ids}: a part | It is refused. |\n${copy.design.slice(at)}`;
+  };
+  assert.match(changed((copy) => listed(copy, "R-SEM-03")), /R-SEM-03: the design lists it as not built, and it has no open/);
+  assert.match(changed((copy) => listed(copy, "R-SRC-01, R-SEM-03")), /R-SRC-01: the design lists/);
+  assert.equal(changed((copy) => {
+    listed(copy, "R-SEM-03");
+    entry(copy, "R-SEM-03").open = "A part is refused.";
+  }), "");
   assert.match(changed((copy) => (copy.design = "no table")), /the design has no table/);
 });
 

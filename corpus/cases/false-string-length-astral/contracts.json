@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "\"\\u{1F600}\".length === 1"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

@@ -16,6 +16,14 @@
    "gate": "open"
   },
   {
+   "id": "scalar.string",
+   "gate": "open"
+  },
+  {
+   "id": "scalar.tagged",
+   "gate": "open"
+  },
+  {
    "id": "heap.record",
    "gate": "open"
   },
@@ -26,11 +34,23 @@
   {
    "id": "call.closed",
    "gate": "open"
+  },
+  {
+   "id": "function.inferred-result",
+   "gate": "open"
+  },
+  {
+   "id": "scalar.math",
+   "gate": "open"
+  },
+  {
+   "id": "module.constant",
+   "gate": "open"
   }
  ],
  "evidence": {
-  "commit": "880bd7e48d08c2f29bbe47abc05f31bf7becae96e37c5373b2b05b10679f101b",
-  "tested": "c4b315dac671016ed339ea42b603dad3b8e2e88327b8ef5cae8c98caa3c7cc16",
+  "commit": "9f9b06104d6d0d92d6f6f249f1a71c35541a7e0d654f02ec593eff23a2bad6be",
+  "tested": "f68694ccd01c16eb762bbf4ba352d4e614a6acc341eaf51d894842ea456464ba",
   "toolchain": {
    "parser": {
     "version": "7.1.2",
@@ -75,24 +95,24 @@
    },
    {
     "command": "npm run test:unit",
-    "tests": 2149,
-    "passed": 2149,
+    "tests": 3158,
+    "passed": 3158,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
    },
    {
     "command": "npm run test:backend",
-    "tests": 267,
-    "passed": 267,
+    "tests": 305,
+    "passed": 305,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
    },
    {
     "command": "npm run test:corpus",
-    "tests": 410,
-    "passed": 410,
+    "tests": 510,
+    "passed": 510,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
@@ -550,40 +570,360 @@
     "test": "or-assign-neighbor"
    },
    {
+    "file": "tests/backend/string-values.test.ts",
+    "test": "=== and !== of literals"
+   },
+   {
+    "file": "tests/backend/string-faults.test.ts",
+    "test": "a wrong form of each rule of strings and tagged values"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "literal-string-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "equal-string-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "not-equal-string-neighbor"
+   },
+   {
+    "file": "tests/backend/string-values.test.ts",
+    "test": "parameters, fields, choices, assignments and old"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "conditional-string-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "declare-string-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "assign-string-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "return-string-neighbor"
+   },
+   {
+    "file": "tests/backend/string-values.test.ts",
+    "test": "a string that a call passes and returns is the one of Node"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "call-string-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "read-field-string-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "write-field-string-neighbor"
+   },
+   {
+    "file": "tests/backend/tagged-values.test.ts",
+    "test": "a literal union with null is one of its values"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "literal-null-neighbor"
+   },
+   {
+    "file": "tests/backend/tagged-values.test.ts",
+    "test": "undefined as a value is the one of Node"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "literal-undefined-neighbor"
+   },
+   {
+    "file": "tests/backend/tagged-values.test.ts",
+    "test": "equality of two tagged numbers is that of JavaScript"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "equal-tagged-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "not-equal-tagged-neighbor"
+   },
+   {
+    "file": "tests/backend/tagged-values.test.ts",
+    "test": "assignments and choices keep the tag"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "conditional-tagged-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "declare-tagged-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "assign-tagged-neighbor"
+   },
+   {
+    "file": "tests/backend/tagged-values.test.ts",
+    "test": "the identity on number | null"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "return-tagged-neighbor"
+   },
+   {
+    "file": "tests/backend/tagged-values.test.ts",
+    "test": "a tagged value that a call passes and returns is the one of Node"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "call-tagged-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "wrap-tagged-neighbor"
+   },
+   {
+    "file": "tests/backend/tagged-values.test.ts",
+    "test": "a narrowed value in the body and in clauses"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "narrow-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "argument-string-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "argument-tagged-neighbor"
+   },
+   {
+    "file": "tests/backend/string-values.test.ts",
+    "test": "a new record holds the strings of Node"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "initial-field-string-neighbor"
+   },
+   {
+    "file": "tests/backend/nullable-fields.test.ts",
+    "test": "what JavaScript does with a nullable field is proved"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "initial-field-tagged-neighbor"
+   },
+   {
+    "file": "tests/backend/string-length.test.ts",
+    "test": "comparisons of the length of a literal"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "length-string-neighbor"
+   },
+   {
+    "file": "tests/backend/string-concat.test.ts",
+    "test": "what JavaScript gives for a concatenation is proved"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "add-string-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "add-assign-string-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "read-field-tagged-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "write-field-tagged-neighbor"
+   },
+   {
+    "file": "tests/backend/inferred-result-values.test.ts",
+    "test": "a result of an inferred type is the one of Node"
+   },
+   {
+    "file": "tests/backend/inferred-result-values.test.ts",
+    "test": "a wrong result of an inferred type is rejected"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "inferred-result-bigint-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "inferred-result-boolean-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "inferred-result-number-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "inferred-result-string-neighbor"
+   },
+   {
+    "file": "tests/backend/math.test.ts",
+    "test": "every function and constant of Math has the value of Node"
+   },
+   {
+    "file": "tests/backend/math.test.ts",
+    "test": "a negation for abs"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "math-abs-number-neighbor"
+   },
+   {
+    "file": "tests/backend/math.test.ts",
+    "test": "a square root that rounds toward zero"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "math-sqrt-number-neighbor"
+   },
+   {
+    "file": "tests/backend/math.test.ts",
+    "test": "floor toward plus infinity"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "math-floor-number-neighbor"
+   },
+   {
+    "file": "tests/backend/math.test.ts",
+    "test": "ceil toward minus infinity"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "math-ceil-number-neighbor"
+   },
+   {
+    "file": "tests/backend/math.test.ts",
+    "test": "floor for trunc"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "math-trunc-number-neighbor"
+   },
+   {
+    "file": "tests/backend/math.test.ts",
+    "test": "round as floor of x + 0.5"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "math-round-number-neighbor"
+   },
+   {
+    "file": "tests/backend/math.test.ts",
+    "test": "a sign that loses minus zero"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "math-sign-number-neighbor"
+   },
+   {
+    "file": "tests/backend/math.test.ts",
+    "test": "max of the solver"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "math-max-number-neighbor"
+   },
+   {
+    "file": "tests/backend/math.test.ts",
+    "test": "min of the solver"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "math-min-number-neighbor"
+   },
+   {
+    "file": "tests/backend/math.test.ts",
+    "test": "another PI"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "math-constant-number-neighbor"
+   },
+   {
+    "file": "tests/backend/constant-values.test.ts",
+    "test": "a constant of each type has the value of Node"
+   },
+   {
+    "file": "tests/backend/constant-values.test.ts",
+    "test": "another value of a constant is rejected"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "constant-bigint-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "constant-boolean-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "constant-number-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "constant-string-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "constant-null-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "constant-undefined-neighbor"
+   },
+   {
     "file": "tests/unit/test262.test.ts",
     "test": "every Test262 case says in Node what its contract claims"
    }
   ],
   "corpus": {
-   "cases": 376,
+   "cases": 475,
    "byMark": {
-    "prove": 156,
-    "counterexample": 108,
-    "UNSUPPORTED_SYNTAX": 42,
+    "prove": 200,
+    "counterexample": 137,
+    "UNSUPPORTED_SYNTAX": 57,
     "UNSUPPORTED_CALL": 16,
     "MISSING_INVARIANT": 4,
-    "UNSUPPORTED_TYPE": 16,
+    "UNSUPPORTED_TYPE": 24,
     "UNSUPPORTED_COMPILER_VERSION": 1,
     "UNSUPPORTED_COMPILER_OPTIONS": 1,
     "MISSING_RETURN": 1,
     "TYPE_ERROR": 3,
     "INVALID_CONTRACT": 11,
     "VACUOUS_CONTRACT": 3,
-    "not_proved": 13,
+    "not_proved": 16,
     "INVALID_PROJECT": 1
    },
    "byStatus": {
-    "PROVED": 156,
-    "VIOLATION": 108,
-    "UNSUPPORTED": 77,
+    "PROVED": 200,
+    "VIOLATION": 137,
+    "UNSUPPORTED": 100,
     "INPUT_ERROR": 22,
-    "NOT_PROVED": 9,
+    "NOT_PROVED": 12,
     "INCONCLUSIVE": 4
    },
    "byOrigin": {
-    "written": 286,
+    "written": 372,
     "review finding security-m1-3-1": 1,
-    "test262 3bdf15a6e251": 77,
+    "test262 3bdf15a6e251": 90,
     "material-foundation/material-color-utilities e7dd2e6b54aa: typescript/utils/math_utils.ts": 1,
     "toss/es-toolkit e37c4e762966: src/math/lerp.ts": 1,
     "piqnt/planck.js 35cc371a711c: src/common/Math.ts": 1,
@@ -688,6 +1028,56 @@
 {"id":"divide-assign-number","digest":"a9279db59e929a0c075326aa6c96bbf53023526395d509933bbb1fc602afe92e","qualified":true,"missing":[],"validProof":["true-update-number"],"falseClaim":["false-update-number-tokens"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"divide-assign-number-neighbor"}],"test262":{"folders":["test/language/expressions/compound-assignment"],"files":["test/language/expressions/compound-assignment/11.13.2-12-s.js","test/language/expressions/compound-assignment/11.13.2-13-s.js","test/language/expressions/compound-assignment/11.13.2-16-s.js","test/language/expressions/compound-assignment/11.13.2-19-s.js","test/language/expressions/compound-assignment/S11.13.2_A3.1_T1.js","test/language/expressions/compound-assignment/S11.13.2_A3.1_T2.js","test/language/expressions/compound-assignment/S11.13.2_A3.1_T4.js","test/language/expressions/compound-assignment/S11.13.2_A3.1_T5.js","test/language/expressions/compound-assignment/S11.13.2_A4.1_T1.2.js","test/language/expressions/compound-assignment/S11.13.2_A4.2_T1.2.js","test/language/expressions/compound-assignment/S11.13.2_A4.4_T1.2.js","test/language/expressions/compound-assignment/S11.13.2_A4.5_T1.2.js","test/language/expressions/compound-assignment/add-whitespace.js","test/language/expressions/compound-assignment/div-whitespace.js","test/language/expressions/compound-assignment/mult-whitespace.js","test/language/expressions/compound-assignment/sub-whitespace.js"]}},
 {"id":"remainder-assign","digest":"2ed71e87ce79259429b0506209bf96831853615fc24e132bdaf96a8dc7b82d5e","qualified":true,"missing":[],"validProof":["true-update-division"],"falseClaim":["false-update-integer-tokens"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"remainder-assign-neighbor"}],"test262":{"folders":["test/language/expressions/compound-assignment"],"files":[]}},
 {"id":"and-assign","digest":"898730c3336ec618a680dede257ea4e14453d738c9545307b2cd684492fa706b","qualified":true,"missing":[],"validProof":["true-update-logical"],"falseClaim":["false-update-logical"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"and-assign-neighbor"}],"test262":{"folders":["test/language/expressions/logical-assignment"],"files":[]}},
-{"id":"or-assign","digest":"deadc49d28e055894ece028be3040dd8d196e13310fd5683f65427a22a8aa485","qualified":true,"missing":[],"validProof":["true-update-logical"],"falseClaim":["false-update-logical"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"or-assign-neighbor"}],"test262":{"folders":["test/language/expressions/logical-assignment"],"files":[]}}
+{"id":"or-assign","digest":"deadc49d28e055894ece028be3040dd8d196e13310fd5683f65427a22a8aa485","qualified":true,"missing":[],"validProof":["true-update-logical"],"falseClaim":["false-update-logical"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"or-assign-neighbor"}],"test262":{"folders":["test/language/expressions/logical-assignment"],"files":[]}},
+{"id":"literal-string","digest":"d2047ddd202605cdf382abfd8581dbf38317420bc2199cae761221bfc8a19f8a","qualified":true,"missing":[],"validProof":["true-string-flow","true-string-concat","true-string-length","true-string-emoji","true-string-literal-union","true-string-concat-required","true-nullable-union-loop","true-union-argument","true-string-length-values","true-union-nullable"],"falseClaim":["false-string-flow","false-string-concat","false-string-literal-union","false-string-precomposed","false-string-surrogates","false-string-lone-surrogate","false-string-length-astral"],"differential":[{"file":"tests/backend/string-values.test.ts","test":"=== and !== of literals"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"literal-string-neighbor"}],"test262":{"folders":["test/language/literals/string","test/language/types/string"],"files":["test/language/literals/string/S7.8.4_A2.1_T1.js","test/language/literals/string/S7.8.4_A2.1_T2.js","test/language/literals/string/S7.8.4_A2.2_T1.js","test/language/literals/string/S7.8.4_A2.2_T2.js","test/language/literals/string/S7.8.4_A2.3_T1.js","test/language/literals/string/S7.8.4_A4.1_T2.js","test/language/literals/string/S7.8.4_A4.2_T2.js","test/language/literals/string/S7.8.4_A4.2_T4.js","test/language/literals/string/S7.8.4_A4.2_T6.js","test/language/literals/string/S7.8.4_A4.2_T8.js","test/language/literals/string/S7.8.4_A4.3_T7.js","test/language/literals/string/S7.8.4_A5.1_T2.js","test/language/literals/string/S7.8.4_A5.1_T3.js","test/language/literals/string/S7.8.4_A6.1_T2.js","test/language/literals/string/S7.8.4_A6.1_T3.js","test/language/literals/string/S7.8.4_A7.1_T2.js","test/language/literals/string/S7.8.4_A7.1_T3.js","test/language/literals/string/legacy-octal-escape-sequence.js","test/language/literals/string/line-continuation-double.js","test/language/literals/string/line-continuation-single.js","test/language/literals/string/line-separator.js","test/language/literals/string/mongolian-vowel-separator.js","test/language/literals/string/paragraph-separator.js","test/language/types/string/S8.4_A10.js","test/language/types/string/S8.4_A3.js","test/language/types/string/S8.4_A4.js","test/language/types/string/S8.4_A5.js"]}},
+{"id":"equal-string","digest":"32206087f82a6d8013b46d4827daa5fa5981be1bd15705e0efa9fa5a7e9452ad","qualified":true,"missing":[],"validProof":["true-string-flow","true-string-call","true-string-concat","true-string-length","true-string-emoji","true-string-literal-union","true-string-concat-required","true-nullable-union-loop","true-union-argument","true-union-nullable"],"falseClaim":["false-string-flow","false-string-call","false-string-concat","false-string-literal-union","false-string-precomposed","false-string-surrogates"],"differential":[{"file":"tests/backend/string-values.test.ts","test":"=== and !== of literals"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"equal-string-neighbor"}],"test262":{"folders":["test/language/expressions/strict-equals"],"files":[]}},
+{"id":"not-equal-string","digest":"40aac297790938992c4a597f39c22767c86cbb0d648d3e5606be21aa31d5c639","qualified":true,"missing":[],"validProof":["true-string-flow","true-nullable-union-loop","true-string-length-values"],"falseClaim":["false-string-flow","false-string-lone-surrogate"],"differential":[{"file":"tests/backend/string-values.test.ts","test":"=== and !== of literals"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"not-equal-string-neighbor"}],"test262":{"folders":["test/language/expressions/strict-does-not-equals"],"files":[]}},
+{"id":"conditional-string","digest":"6fb7d803743acd0ca37b74d596465e6a08d0137976cdd1be9275b75eef408403","qualified":true,"missing":[],"validProof":["true-string-flow","true-nullable-union-loop"],"falseClaim":["false-string-flow"],"differential":[{"file":"tests/backend/string-values.test.ts","test":"parameters, fields, choices, assignments and old"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"conditional-string-neighbor"}],"test262":{"folders":["test/language/expressions/conditional"],"files":[]}},
+{"id":"declare-string","digest":"26e344a5911fa52ddd8a5a8d656aa6b39fec39ea6a7eaeb11eedc7f8850d70e7","qualified":true,"missing":[],"validProof":["true-string-flow","true-string-concat","true-string-emoji","true-nullable-union-loop"],"falseClaim":["false-string-flow","false-string-concat","false-string-precomposed","false-string-surrogates"],"differential":[{"file":"tests/backend/string-values.test.ts","test":"parameters, fields, choices, assignments and old"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"declare-string-neighbor"}],"test262":{"folders":["test/language/statements/const","test/language/statements/let"],"files":[]}},
+{"id":"assign-string","digest":"edf65ba62db8907b81e38cb55c71818459f71151ef571b4a22dc69a8fc473d76","qualified":true,"missing":[],"validProof":["true-string-flow","true-string-concat","true-nullable-union-loop"],"falseClaim":["false-string-flow","false-string-concat"],"differential":[{"file":"tests/backend/string-values.test.ts","test":"parameters, fields, choices, assignments and old"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"assign-string-neighbor"}],"test262":{"folders":["test/language/expressions/assignment"],"files":[]}},
+{"id":"return-string","digest":"a19bde52294912625204ac606f1b023da245a39023fcb4ea33fe1b730898e2f6","qualified":true,"missing":[],"validProof":["true-string-flow","true-string-call","true-string-concat","true-string-literal-union","true-string-concat-required","true-union-nullable"],"falseClaim":["false-string-flow","false-string-call","false-string-concat","false-string-literal-union"],"differential":[{"file":"tests/backend/string-values.test.ts","test":"parameters, fields, choices, assignments and old"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"return-string-neighbor"}],"test262":{"folders":["test/language/statements/return","test/language/block-scope/return-from"],"files":[]}},
+{"id":"call-string","digest":"b2cd07b6a17560eeef22a148e93fbfd1e193b8ce0ac4604ad1cbe0821ec5fa17","qualified":true,"missing":[],"validProof":["true-string-call"],"falseClaim":["false-string-call"],"differential":[{"file":"tests/backend/string-values.test.ts","test":"a string that a call passes and returns is the one of Node"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"call-string-neighbor"}],"test262":{"folders":["test/language/expressions/call","test/language/statements/function"],"files":[]}},
+{"id":"read-field-string","digest":"d0113c76d0279f9bf0b9a44832c7b08bc2bea5087671066c65bbafb510c1af1b","qualified":true,"missing":[],"validProof":["true-string-call"],"falseClaim":["false-string-call"],"differential":[{"file":"tests/backend/string-values.test.ts","test":"parameters, fields, choices, assignments and old"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"read-field-string-neighbor"}],"test262":{"folders":["test/language/expressions/property-accessors","test/language/types/reference"],"files":[]}},
+{"id":"write-field-string","digest":"60ddfec2fa191c518fb4793c7ecd25141488549d12e7c3b1f181001f3e0308ff","qualified":true,"missing":[],"validProof":["true-string-call"],"falseClaim":["false-string-call"],"differential":[{"file":"tests/backend/string-values.test.ts","test":"parameters, fields, choices, assignments and old"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"write-field-string-neighbor"}],"test262":{"folders":["test/language/expressions/assignment"],"files":[]}},
+{"id":"literal-null","digest":"d45e1c5c6a03d5aa0790d560bba8de934cdcfbc68ad946243e0c16067c1fcb3c","qualified":true,"missing":[],"validProof":["true-tagged-flow","true-tagged-undefined-not-null","true-nullable-union-loop","true-tagged-argument-wrapped","true-tagged-argument-narrowed","true-tagged-null-and-undefined","true-tagged-boolean-null","true-union-nullable"],"falseClaim":["false-tagged-flow","false-tagged-null-undefined"],"differential":[{"file":"tests/backend/tagged-values.test.ts","test":"a literal union with null is one of its values"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"literal-null-neighbor"}],"test262":{"folders":["test/language/literals/null","test/language/types/null"],"files":["test/language/literals/null/S7.8.1_A1_T1.js"]}},
+{"id":"literal-undefined","digest":"951d472a2700446612bffb429ab0dd53f50ac81e020a9b027ed0590b679c3b5b","qualified":true,"missing":[],"validProof":["true-tagged-flow","true-tagged-undefined","true-string-concat-required","true-tagged-null-and-undefined"],"falseClaim":["false-tagged-flow","false-tagged-null-undefined","false-tagged-narrow"],"differential":[{"file":"tests/backend/tagged-values.test.ts","test":"undefined as a value is the one of Node"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"literal-undefined-neighbor"}],"test262":{"folders":["test/language/types/undefined"],"files":[]}},
+{"id":"equal-tagged","digest":"8e22456348ff6ce5e051e0e0284e2b47f3f8e0c05eb28c79b9d3e0a499837417","qualified":true,"missing":[],"validProof":["true-tagged-flow","true-tagged-field","true-tagged-undefined","true-tagged-undefined-not-null","true-nullable-union-loop","true-tagged-argument-wrapped","true-tagged-argument-narrowed","true-tagged-null-and-undefined","true-tagged-boolean-null","true-union-nullable"],"falseClaim":["false-tagged-flow","false-tagged-field","false-tagged-null-undefined","false-tagged-nan","false-tagged-narrow"],"differential":[{"file":"tests/backend/tagged-values.test.ts","test":"equality of two tagged numbers is that of JavaScript"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"equal-tagged-neighbor"}],"test262":{"folders":["test/language/expressions/strict-equals"],"files":[]}},
+{"id":"not-equal-tagged","digest":"e54e0986fff230e1911f7c6a1cd9db25ee32a5440bfc03e662e43a623035af90","qualified":true,"missing":[],"validProof":["true-tagged-flow","true-string-concat-required"],"falseClaim":["false-tagged-flow"],"differential":[{"file":"tests/backend/tagged-values.test.ts","test":"equality of two tagged numbers is that of JavaScript"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"not-equal-tagged-neighbor"}],"test262":{"folders":["test/language/expressions/strict-does-not-equals"],"files":[]}},
+{"id":"conditional-tagged","digest":"8eabb9f6e14d32d5a2579cd6aef48d67e1d3cf1f70810d667a37b4528785abab","qualified":true,"missing":[],"validProof":["true-tagged-flow","true-tagged-undefined","true-tagged-argument-wrapped","true-union-nullable"],"falseClaim":["false-tagged-flow","false-tagged-narrow"],"differential":[{"file":"tests/backend/tagged-values.test.ts","test":"assignments and choices keep the tag"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"conditional-tagged-neighbor"}],"test262":{"folders":["test/language/expressions/conditional"],"files":[]}},
+{"id":"declare-tagged","digest":"275792255a58594eb62b3e85c6b5cf8578bfcfd79372b15d50f5ad80a0086006","qualified":true,"missing":[],"validProof":["true-tagged-flow","true-nullable-union-loop"],"falseClaim":["false-tagged-flow"],"differential":[{"file":"tests/backend/tagged-values.test.ts","test":"assignments and choices keep the tag"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"declare-tagged-neighbor"}],"test262":{"folders":["test/language/statements/const","test/language/statements/let"],"files":[]}},
+{"id":"assign-tagged","digest":"67d1b21ae0f11aefdb0a8fa9cdfa54ebfc906d6212a4b0872c81e53419e6b5d1","qualified":true,"missing":[],"validProof":["true-tagged-flow","true-nullable-union-loop"],"falseClaim":["false-tagged-flow"],"differential":[{"file":"tests/backend/tagged-values.test.ts","test":"assignments and choices keep the tag"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"assign-tagged-neighbor"}],"test262":{"folders":["test/language/expressions/assignment"],"files":[]}},
+{"id":"return-tagged","digest":"5c79c0979f270a7ecb9d0e8c2690d28870b89044ecbce24e89b4b6f9659afcd0","qualified":true,"missing":[],"validProof":["true-tagged-flow","true-tagged-field"],"falseClaim":["false-tagged-flow","false-tagged-field","false-tagged-nan"],"differential":[{"file":"tests/backend/tagged-values.test.ts","test":"the identity on number | null"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"return-tagged-neighbor"}],"test262":{"folders":["test/language/statements/return","test/language/block-scope/return-from"],"files":[]}},
+{"id":"call-tagged","digest":"378a573735f3059aa5d41db4259ae6263021ea0bdf4e76ef73557e499c99a5e7","qualified":true,"missing":[],"validProof":["true-tagged-flow"],"falseClaim":["false-tagged-flow"],"differential":[{"file":"tests/backend/tagged-values.test.ts","test":"a tagged value that a call passes and returns is the one of Node"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"call-tagged-neighbor"}],"test262":{"folders":["test/language/expressions/call","test/language/statements/function"],"files":[]}},
+{"id":"wrap-tagged","digest":"1738e652f3774afca04bc709734d01d5f17f87729f1a052a5332674d81738070","qualified":true,"missing":[],"validProof":["true-tagged-flow","true-tagged-undefined","true-string-concat-required","true-tagged-undefined-not-null","true-nullable-union-loop","true-tagged-argument-wrapped","true-tagged-argument-narrowed","true-tagged-null-and-undefined","true-tagged-boolean-null","true-union-nullable"],"falseClaim":["false-tagged-flow","false-tagged-null-undefined","false-tagged-narrow"],"differential":[{"file":"tests/backend/tagged-values.test.ts","test":"assignments and choices keep the tag"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"wrap-tagged-neighbor"}],"test262":{"folders":["test/language/types/null","test/language/types/undefined"],"files":[]}},
+{"id":"narrow","digest":"373a0dbb2a35d9f76f5cdabb09ff58c11f83f9cc457bf8e1258f67166618fbb0","qualified":true,"missing":[],"validProof":["true-tagged-undefined","true-string-concat-required","true-nullable-union-loop","true-tagged-argument-wrapped","true-tagged-argument-narrowed","true-tagged-null-and-undefined","true-union-nullable"],"falseClaim":["false-tagged-narrow"],"differential":[{"file":"tests/backend/tagged-values.test.ts","test":"a narrowed value in the body and in clauses"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"narrow-neighbor"}],"test262":{"folders":["test/language/expressions/strict-equals","test/language/expressions/strict-does-not-equals"],"files":[]}},
+{"id":"argument-string","digest":"83b4894f10a4d8641c5938229a5ba20b1ff2aba7348f3ca226b4f9cb46664809","qualified":true,"missing":[],"validProof":["true-string-call","true-union-argument"],"falseClaim":["false-string-call"],"differential":[{"file":"tests/backend/string-values.test.ts","test":"a string that a call passes and returns is the one of Node"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"argument-string-neighbor"}],"test262":{"folders":["test/language/expressions/call"],"files":[]}},
+{"id":"argument-tagged","digest":"a2f49549ea0d6ef91e1417ac824b66d3888cb5cd5124d11ee2ac9b6da824e791","qualified":true,"missing":[],"validProof":["true-tagged-flow","true-tagged-argument-wrapped"],"falseClaim":["false-tagged-flow"],"differential":[{"file":"tests/backend/tagged-values.test.ts","test":"a tagged value that a call passes and returns is the one of Node"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"argument-tagged-neighbor"}],"test262":{"folders":["test/language/expressions/call"],"files":[]}},
+{"id":"initial-field-string","digest":"ade994c46dc15588c000fb3941ddeca9007c7ec3ec7d011e9e4d7136200828fd","qualified":true,"missing":[],"validProof":["true-string-call"],"falseClaim":["false-string-call"],"differential":[{"file":"tests/backend/string-values.test.ts","test":"a new record holds the strings of Node"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"initial-field-string-neighbor"}],"test262":{"folders":["test/language/expressions/object"],"files":[]}},
+{"id":"initial-field-tagged","digest":"2f1cdf385494ef2c6577ce919c6b7e03d02a230c192ecdaa0c54805922b8b74b","qualified":true,"missing":[],"validProof":["true-tagged-field"],"falseClaim":["false-tagged-field"],"differential":[{"file":"tests/backend/nullable-fields.test.ts","test":"what JavaScript does with a nullable field is proved"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"initial-field-tagged-neighbor"}],"test262":{"folders":["test/language/expressions/object"],"files":[]}},
+{"id":"length-string","digest":"45455a94f82b39f36527fda51484929c1c5c821828fe2cdcb64b5a8b3dbd3577","qualified":true,"missing":[],"validProof":["true-string-length","true-string-length-values"],"falseClaim":["false-string-length","false-string-length-astral"],"differential":[{"file":"tests/backend/string-length.test.ts","test":"comparisons of the length of a literal"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"length-string-neighbor"}],"test262":{"folders":["test/language/types/string"],"files":["test/language/types/string/S8.4_A3.js","test/language/types/string/S8.4_A4.js"]}},
+{"id":"add-string","digest":"5b48ab3518820bdb457c8a7e02e5c5fc1a375c040a1b481ba0c807ab3b2cec22","qualified":true,"missing":[],"validProof":["true-string-concat","true-string-concat-required"],"falseClaim":["false-string-concat"],"differential":[{"file":"tests/backend/string-concat.test.ts","test":"what JavaScript gives for a concatenation is proved"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"add-string-neighbor"}],"test262":{"folders":["test/language/expressions/addition"],"files":[]}},
+{"id":"add-assign-string","digest":"182a2f2638c1e37a3f13caf529cdc252e2e6927fbd3b33d94db2035cc67d0c3d","qualified":true,"missing":[],"validProof":["true-string-concat"],"falseClaim":["false-string-concat"],"differential":[{"file":"tests/backend/string-concat.test.ts","test":"what JavaScript gives for a concatenation is proved"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"add-assign-string-neighbor"}],"test262":{"folders":["test/language/expressions/compound-assignment"],"files":[]}},
+{"id":"read-field-tagged","digest":"2f1931ca41af950688dc35b7c319f79767ef3c30500417809bc43fe5d8282168","qualified":true,"missing":[],"validProof":["true-tagged-field"],"falseClaim":["false-tagged-field"],"differential":[{"file":"tests/backend/nullable-fields.test.ts","test":"what JavaScript does with a nullable field is proved"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"read-field-tagged-neighbor"}],"test262":{"folders":["test/language/expressions/property-accessors","test/language/types/reference"],"files":[]}},
+{"id":"write-field-tagged","digest":"06618ce9641573b58d8d285dba285d5fe615a7a0db3ed0b6a0128f85c3fd9a70","qualified":true,"missing":[],"validProof":["true-tagged-field"],"falseClaim":["false-tagged-field"],"differential":[{"file":"tests/backend/nullable-fields.test.ts","test":"what JavaScript does with a nullable field is proved"}],"adversarial":[{"file":"tests/backend/string-faults.test.ts","test":"a wrong form of each rule of strings and tagged values"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"write-field-tagged-neighbor"}],"test262":{"folders":["test/language/expressions/assignment"],"files":[]}},
+{"id":"inferred-result-bigint","digest":"1dca947cff8c4466856b6effee637d3836894db956d7a8f1d43710c4d2eb48b8","qualified":true,"missing":[],"validProof":["true-inferred-result"],"falseClaim":["false-inferred-result"],"differential":[{"file":"tests/backend/inferred-result-values.test.ts","test":"a result of an inferred type is the one of Node"}],"adversarial":[{"file":"tests/backend/inferred-result-values.test.ts","test":"a wrong result of an inferred type is rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"inferred-result-bigint-neighbor"}],"test262":{"folders":["test/language/statements/return"],"files":[]}},
+{"id":"inferred-result-boolean","digest":"24bf68ecdf5216fd88bc978c9ac1bbfcff775eb12cd25f1cd04487cded197bc5","qualified":true,"missing":[],"validProof":["true-inferred-result"],"falseClaim":["false-inferred-result"],"differential":[{"file":"tests/backend/inferred-result-values.test.ts","test":"a result of an inferred type is the one of Node"}],"adversarial":[{"file":"tests/backend/inferred-result-values.test.ts","test":"a wrong result of an inferred type is rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"inferred-result-boolean-neighbor"}],"test262":{"folders":["test/language/statements/return"],"files":[]}},
+{"id":"inferred-result-number","digest":"27c76797bd6aa47832537bff3168c655c796407d25c6c8d55f6c056890ac41bf","qualified":true,"missing":[],"validProof":["true-inferred-result","true-inferred-call"],"falseClaim":["false-inferred-result"],"differential":[{"file":"tests/backend/inferred-result-values.test.ts","test":"a result of an inferred type is the one of Node"}],"adversarial":[{"file":"tests/backend/inferred-result-values.test.ts","test":"a wrong result of an inferred type is rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"inferred-result-number-neighbor"}],"test262":{"folders":["test/language/statements/return"],"files":[]}},
+{"id":"inferred-result-string","digest":"ad140ffdce9785389676acefa060d7c206f8b1a91fcd2e086c4079727ac657e7","qualified":true,"missing":[],"validProof":["true-inferred-result"],"falseClaim":["false-inferred-result"],"differential":[{"file":"tests/backend/inferred-result-values.test.ts","test":"a result of an inferred type is the one of Node"}],"adversarial":[{"file":"tests/backend/inferred-result-values.test.ts","test":"a wrong result of an inferred type is rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"inferred-result-string-neighbor"}],"test262":{"folders":["test/language/statements/return"],"files":[]}},
+{"id":"math-abs-number","digest":"a1b3b3583a87851a7f1b00e1ee92d43eb268656ffd27cd2cac971a37a7023fb1","qualified":true,"missing":[],"validProof":["true-math-abs-sign","true-math-call","t262-true-math-abs-sign"],"falseClaim":["false-math-abs"],"differential":[{"file":"tests/backend/math.test.ts","test":"every function and constant of Math has the value of Node"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/math.test.ts","test":"a negation for abs"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"math-abs-number-neighbor"}],"test262":{"folders":["test/built-ins/Math/abs"],"files":["test/built-ins/Math/abs/S15.8.2.1_A1.js","test/built-ins/Math/abs/S15.8.2.1_A2.js","test/built-ins/Math/abs/S15.8.2.1_A3.js","test/built-ins/Math/abs/absolute-value.js"]}},
+{"id":"math-sqrt-number","digest":"4b88e472300b09e0a6f2d5b2e078a593996232362b122f24dcf4c183a80f8796","qualified":true,"missing":[],"validProof":["true-math-sqrt-constant","t262-true-math-sqrt-constants"],"falseClaim":["false-math-sqrt"],"differential":[{"file":"tests/backend/math.test.ts","test":"every function and constant of Math has the value of Node"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/math.test.ts","test":"a square root that rounds toward zero"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"math-sqrt-number-neighbor"}],"test262":{"folders":["test/built-ins/Math/sqrt"],"files":["test/built-ins/Math/sqrt/S15.8.2.17_A1.js","test/built-ins/Math/sqrt/S15.8.2.17_A2.js","test/built-ins/Math/sqrt/S15.8.2.17_A3.js","test/built-ins/Math/sqrt/S15.8.2.17_A4.js","test/built-ins/Math/sqrt/S15.8.2.17_A5.js","test/built-ins/Math/sqrt/results.js"]}},
+{"id":"math-floor-number","digest":"d8be6fa4ad082a8c0210c9946378abe71b5c118fe65463861f5898337bcdfcba","qualified":true,"missing":[],"validProof":["true-math-rounding","t262-true-math-loop","t262-true-math-rounding"],"falseClaim":["false-math-floor"],"differential":[{"file":"tests/backend/math.test.ts","test":"every function and constant of Math has the value of Node"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/math.test.ts","test":"floor toward plus infinity"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"math-floor-number-neighbor"}],"test262":{"folders":["test/built-ins/Math/floor"],"files":["test/built-ins/Math/floor/S15.8.2.9_A1.js","test/built-ins/Math/floor/S15.8.2.9_A2.js","test/built-ins/Math/floor/S15.8.2.9_A3.js","test/built-ins/Math/floor/S15.8.2.9_A4.js","test/built-ins/Math/floor/S15.8.2.9_A5.js","test/built-ins/Math/floor/S15.8.2.9_A6.js","test/built-ins/Math/floor/S15.8.2.9_A7.js"]}},
+{"id":"math-ceil-number","digest":"5723815a5cfffae6eab0c2569db074f925427c68d2a9ffdd76340051791b2888","qualified":true,"missing":[],"validProof":["true-math-rounding","t262-true-math-loop","t262-true-math-rounding"],"falseClaim":["false-math-ceil"],"differential":[{"file":"tests/backend/math.test.ts","test":"every function and constant of Math has the value of Node"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/math.test.ts","test":"ceil toward minus infinity"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"math-ceil-number-neighbor"}],"test262":{"folders":["test/built-ins/Math/ceil"],"files":["test/built-ins/Math/ceil/S15.8.2.6_A1.js","test/built-ins/Math/ceil/S15.8.2.6_A2.js","test/built-ins/Math/ceil/S15.8.2.6_A3.js","test/built-ins/Math/ceil/S15.8.2.6_A4.js","test/built-ins/Math/ceil/S15.8.2.6_A5.js","test/built-ins/Math/ceil/S15.8.2.6_A6.js","test/built-ins/Math/ceil/S15.8.2.6_A7.js"]}},
+{"id":"math-trunc-number","digest":"1fad92b9c07a970a69100a21187023b94b4cb960599f2820e4cb3e98a43a5eee","qualified":true,"missing":[],"validProof":["true-math-rounding","t262-true-math-rounding"],"falseClaim":["false-math-trunc"],"differential":[{"file":"tests/backend/math.test.ts","test":"every function and constant of Math has the value of Node"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/math.test.ts","test":"floor for trunc"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"math-trunc-number-neighbor"}],"test262":{"folders":["test/built-ins/Math/trunc"],"files":["test/built-ins/Math/trunc/Math.trunc_Infinity.js","test/built-ins/Math/trunc/Math.trunc_NaN.js","test/built-ins/Math/trunc/Math.trunc_NegDecimal.js","test/built-ins/Math/trunc/Math.trunc_PosDecimal.js","test/built-ins/Math/trunc/Math.trunc_Success.js","test/built-ins/Math/trunc/Math.trunc_Zero.js","test/built-ins/Math/trunc/trunc-sampleTests.js","test/built-ins/Math/trunc/trunc-specialVals.js"]}},
+{"id":"math-round-number","digest":"89ecd33453ead28f7a9d24043cbf37dee586e6dd6fecb8fcfb46193cc345410c","qualified":true,"missing":[],"validProof":["true-math-rounding","t262-true-math-rounding"],"falseClaim":["false-math-round"],"differential":[{"file":"tests/backend/math.test.ts","test":"every function and constant of Math has the value of Node"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/math.test.ts","test":"round as floor of x + 0.5"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"math-round-number-neighbor"}],"test262":{"folders":["test/built-ins/Math/round"],"files":["test/built-ins/Math/round/S15.8.2.15_A1.js","test/built-ins/Math/round/S15.8.2.15_A2.js","test/built-ins/Math/round/S15.8.2.15_A3.js","test/built-ins/Math/round/S15.8.2.15_A4.js","test/built-ins/Math/round/S15.8.2.15_A5.js","test/built-ins/Math/round/S15.8.2.15_A7.js"]}},
+{"id":"math-sign-number","digest":"053bde7fb9a588594fbfe2e2b72c3917d089b47a4e307f1929c3c491ee97d049","qualified":true,"missing":[],"validProof":["true-math-abs-sign","t262-true-math-abs-sign"],"falseClaim":["false-math-sign"],"differential":[{"file":"tests/backend/math.test.ts","test":"every function and constant of Math has the value of Node"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/math.test.ts","test":"a sign that loses minus zero"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"math-sign-number-neighbor"}],"test262":{"folders":["test/built-ins/Math/sign"],"files":["test/built-ins/Math/sign/sign-specialVals.js"]}},
+{"id":"math-max-number","digest":"a8dde3f9690d3f54c0b76544aa8a13266ecb308fe481ba1a37aa78f032603ba5","qualified":true,"missing":[],"validProof":["true-math-max-min","true-math-call","t262-true-math-max-min"],"falseClaim":["false-math-max"],"differential":[{"file":"tests/backend/math.test.ts","test":"every function and constant of Math has the value of Node"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/math.test.ts","test":"max of the solver"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"math-max-number-neighbor"}],"test262":{"folders":["test/built-ins/Math/max"],"files":["test/built-ins/Math/max/S15.8.2.11_A1.js","test/built-ins/Math/max/S15.8.2.11_A2.js","test/built-ins/Math/max/zeros.js"]}},
+{"id":"math-min-number","digest":"15e2806fbe43730aec1594ce5098237beb5fd60e33116120aa31f04d34799ffd","qualified":true,"missing":[],"validProof":["true-math-max-min","t262-true-math-max-min"],"falseClaim":["false-math-min"],"differential":[{"file":"tests/backend/math.test.ts","test":"every function and constant of Math has the value of Node"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/math.test.ts","test":"min of the solver"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"math-min-number-neighbor"}],"test262":{"folders":["test/built-ins/Math/min"],"files":["test/built-ins/Math/min/S15.8.2.12_A1.js","test/built-ins/Math/min/S15.8.2.12_A2.js","test/built-ins/Math/min/zeros.js"]}},
+{"id":"math-constant-number","digest":"a6ec4429bb7e4901533afa41fd49cf997110d0557c6dbf2ae06b586427fe558f","qualified":true,"missing":[],"validProof":["true-math-sqrt-constant","t262-true-math-sqrt-constants"],"falseClaim":["false-math-constant"],"differential":[{"file":"tests/backend/math.test.ts","test":"every function and constant of Math has the value of Node"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/math.test.ts","test":"another PI"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"math-constant-number-neighbor"}],"test262":{"folders":["test/built-ins/Math/E","test/built-ins/Math/LN10","test/built-ins/Math/LN2","test/built-ins/Math/LOG10E","test/built-ins/Math/LOG2E","test/built-ins/Math/PI","test/built-ins/Math/SQRT1_2","test/built-ins/Math/SQRT2"],"files":["test/built-ins/Math/E/value.js","test/built-ins/Math/LN10/value.js","test/built-ins/Math/LN2/value.js","test/built-ins/Math/LOG10E/value.js","test/built-ins/Math/LOG2E/value.js","test/built-ins/Math/PI/value.js","test/built-ins/Math/SQRT1_2/value.js","test/built-ins/Math/SQRT2/value.js"]}},
+{"id":"constant-bigint","digest":"7b24de1d6f12f40ea46239f6afab7c733c544629f6b530cdec46f5b93d057866","qualified":true,"missing":[],"validProof":["true-constant-own","true-constant-imported","true-constant-imported-types","true-constant-cycle","true-constant-clause"],"falseClaim":["false-constant-own","false-constant-clause"],"differential":[{"file":"tests/backend/constant-values.test.ts","test":"a constant of each type has the value of Node"}],"adversarial":[{"file":"tests/backend/constant-values.test.ts","test":"another value of a constant is rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"constant-bigint-neighbor"}],"test262":{"folders":["test/language/statements/const"],"files":[]}},
+{"id":"constant-boolean","digest":"87771af2a510c5aa53a58e8999e0aaa9d02a59a67ad2e0a87f39497185c03824","qualified":true,"missing":[],"validProof":["true-constant-own","true-constant-imported-types","true-constant-clause"],"falseClaim":["false-constant-imported"],"differential":[{"file":"tests/backend/constant-values.test.ts","test":"a constant of each type has the value of Node"}],"adversarial":[{"file":"tests/backend/constant-values.test.ts","test":"another value of a constant is rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"constant-boolean-neighbor"}],"test262":{"folders":["test/language/statements/const"],"files":[]}},
+{"id":"constant-number","digest":"a3fb758f8f98d66ecadd214734871b3ff0e42b0dbb546203256cac75bfe57ef0","qualified":true,"missing":[],"validProof":["true-constant-own","true-constant-imported-types","true-constant-clause"],"falseClaim":["false-constant-imported"],"differential":[{"file":"tests/backend/constant-values.test.ts","test":"a constant of each type has the value of Node"}],"adversarial":[{"file":"tests/backend/constant-values.test.ts","test":"another value of a constant is rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"constant-number-neighbor"}],"test262":{"folders":["test/language/statements/const"],"files":[]}},
+{"id":"constant-string","digest":"066d664c09474faa24446bb50f4ee31a957dad28046901e52376a7e600f4a0ca","qualified":true,"missing":[],"validProof":["true-constant-own","true-constant-imported-types","true-constant-clause"],"falseClaim":["false-constant-imported"],"differential":[{"file":"tests/backend/constant-values.test.ts","test":"a constant of each type has the value of Node"}],"adversarial":[{"file":"tests/backend/constant-values.test.ts","test":"another value of a constant is rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"constant-string-neighbor"}],"test262":{"folders":["test/language/statements/const"],"files":[]}},
+{"id":"constant-null","digest":"484995f8a6489120dab115fed273f9c05110bdd3c9a9a91e8e8d93c44355bd3e","qualified":true,"missing":[],"validProof":["true-constant-own","true-constant-imported-types","true-constant-clause"],"falseClaim":["false-constant-nullish"],"differential":[{"file":"tests/backend/constant-values.test.ts","test":"a constant of each type has the value of Node"}],"adversarial":[{"file":"tests/backend/constant-values.test.ts","test":"another value of a constant is rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"constant-null-neighbor"}],"test262":{"folders":["test/language/statements/const"],"files":[]}},
+{"id":"constant-undefined","digest":"21df27ab4ee9c9962e1fe93c8b9f6a2ae894914ee5af7d9b697ff54090ba5cec","qualified":true,"missing":[],"validProof":["true-constant-own","true-constant-imported-types","true-constant-clause"],"falseClaim":["false-constant-nullish"],"differential":[{"file":"tests/backend/constant-values.test.ts","test":"a constant of each type has the value of Node"}],"adversarial":[{"file":"tests/backend/constant-values.test.ts","test":"another value of a constant is rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"constant-undefined-neighbor"}],"test262":{"folders":["test/language/statements/const"],"files":[]}}
  ]
 }

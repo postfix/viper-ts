@@ -1,11 +1,12 @@
 // Reads Silicon's `variables` counterexample. It is only a suggestion: replay checks what it says.
-import type { Value, ValueType } from "../values.ts";
+import { isDeepStrictEqual } from "node:util";
+import { baseOf, isTagged, type ScalarType, type Value, type ValueType } from "../values.ts";
 import type { Input } from "./input.ts";
 
 // `name` is the Viper name of the parameter, such as v0_x. `entry` is null for a modeled field without an effect.
 export type ModelParameter =
-  | { name: string; type: ValueType }
-  | { name: string; type: "record"; fields: { name: string; type: ValueType; entry: string | null }[] };
+  | { name: string; type: ScalarType }
+  | { name: string; type: "record"; fields: { name: string; type: ScalarType; entry: string | null }[] };
 
 // Z3 writes a negative number as (- 5), and Silicon writes a stored literal as -5.
 const BIGINT = /^(?:(0|-?[1-9][0-9]*)|\(- ([1-9][0-9]*)\))$/;
@@ -42,6 +43,9 @@ function read(text: string, type: ValueType): Value | null {
       const found = BIGINT.exec(text);
       return found && { type, value: found[1] ?? `-${found[2]}` };
     }
+    // A sequence of Silicon's counterexample is not decoded. The search and a witness file give such inputs.
+    case "string":
+      return null;
   }
 }
 
@@ -53,6 +57,7 @@ const UNLISTED: Record<ValueType, Value> = {
   bigint: { type: "bigint", value: "0" },
   boolean: { type: "boolean", value: true },
   number: { type: "number", value: "0000000000000000" },
+  string: { type: "string", value: "" },
 };
 
 // The input, or null when a parameter or a value at entry has no readable value, or when one field of one
@@ -63,12 +68,14 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
   const values: Input["arguments"] = [];
   // By the text of the reference, in the order in which the arguments first use them. A field has null until
   // one of the parameters gives its value at entry.
-  const objects = new Map<string, { id: string; fields: Map<string, { type: ValueType; value: Value | null }> }>();
+  const objects = new Map<string, { id: string; fields: Map<string, { type: ScalarType; value: Value | null }> }>();
   for (const parameter of parameters) {
     const text = textOf(parameter.name);
     if (text === undefined) return null;
     if (parameter.type !== "record") {
-      const value = read(text, parameter.type);
+      // A tagged value is two variables of the program, which are not read: the search gives such inputs.
+      if (isTagged(parameter.type)) return null;
+      const value = read(text, parameter.type as ValueType);
       if (value === null) return null;
       values.push(value);
       continue;
@@ -81,15 +88,17 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
       let field = object.fields.get(name);
       if (!field) object.fields.set(name, (field = { type, value: null }));
       if (entry === null) continue;
+      // A tagged value is two variables of the program, which are not read: the search gives such inputs.
+      if (isTagged(type)) return null;
       const given = textOf(entry);
-      const value = given === undefined ? null : read(given, type);
-      if (value === null || (field.value !== null && field.value.value !== value.value)) return null;
+      const value = given === undefined ? null : read(given, type as ValueType);
+      if (value === null || (field.value !== null && !isDeepStrictEqual(field.value, value))) return null;
       field.value = value;
     }
   }
   return {
     arguments: values,
     objects: [...objects.values()].map(({ id, fields }) =>
-      ({ id, fields: Object.fromEntries([...fields].map(([name, { type, value }]) => [name, value ?? UNLISTED[type]])) })),
+      ({ id, fields: Object.fromEntries([...fields].map(([name, { type, value }]) => [name, value ?? UNLISTED[baseOf(type) as ValueType]])) })),
   };
 }

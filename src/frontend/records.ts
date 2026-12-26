@@ -2,18 +2,22 @@
 // compiler's client would convert the text of a literal type on the main thread.
 import { SymbolFlags, type Checker, type Symbol } from 'typescript/async';
 import {
-  SyntaxKind, type Identifier, type InterfaceDeclaration, type MethodSignatureDeclaration, type Node,
+  SyntaxKind, type Identifier, type InterfaceDeclaration, type LiteralTypeNode, type StringLiteral, type UnionTypeNode, type MethodSignatureDeclaration, type Node,
   type ParenthesizedTypeNode, type PropertySignatureDeclaration, type TypeAliasDeclaration, type TypeElement,
   type TypeLiteralNode, type TypeNode, type TypeReferenceNode,
 } from 'typescript/ast';
-import type { ValueType } from '../values.ts';
+import { stringText, type Nullish, type ValueType } from '../values.ts';
+import { MAX_STRING_LITERAL, stringLiteralValue } from './string-literal.ts';
 import type { ProjectTarget } from './project.ts';
 
 // Design "Types": how many type aliases in a row are followed.
 const MAX_ALIASES = 100;
+export const MAX_LITERALS = 100;
 
 export type Member =
-  | { kind: 'value'; type: ValueType; readonly: boolean }
+  // `literals`: the only strings that a literal union allows, sorted, in the form of a file. `nullable`: what
+  // the field can be beside its base type, sorted.
+  | { kind: 'value'; type: ValueType; readonly: boolean; literals?: readonly string[]; nullable?: readonly Nullish[] }
   | { kind: 'optional' | 'other' | 'method' };
 
 export interface RecordType {
@@ -23,10 +27,11 @@ export interface RecordType {
 }
 
 /** A field that the target reads, writes, creates or names in an effect, with its one type. */
-export interface Field { name: string; type: ValueType }
+export interface Field { name: string; type: ValueType; literals?: readonly string[]; nullable?: readonly Nullish[] }
 
 type End =
-  | { kind: 'value'; type: ValueType }
+  // `nullable`: what the type allows beside its base type, sorted.
+  | { kind: 'value'; type: ValueType; literals?: readonly string[]; nullable?: readonly Nullish[] }
   | { kind: 'members'; declaration: TypeLiteralNode | InterfaceDeclaration }
   // `cause` says why a named type is not accepted.
   | { kind: 'refused'; cause?: string }
@@ -44,11 +49,12 @@ export type Known = Map<Symbol, Followed | undefined>;
 
 const KEYWORDS = new Map<SyntaxKind, ValueType>([
   [SyntaxKind.BigIntKeyword, 'bigint'], [SyntaxKind.BooleanKeyword, 'boolean'], [SyntaxKind.NumberKeyword, 'number'],
+  [SyntaxKind.StringKeyword, 'string'],
 ]);
 
 /** Follows parentheses, aliases and imports. Undefined when more than 100 aliases stand in a row. */
 export async function followType(
-  node: TypeNode, checker: Checker, known: Known, readable: ProjectTarget['readable'],
+  node: TypeNode, checker: Checker, known: Known, readable: ProjectTarget['readable'], depth = 0,
 ): Promise<Followed | undefined> {
   // The names passed on the way, each of which gets the answer.
   const passed: Symbol[] = [];
@@ -59,6 +65,21 @@ export async function followType(
     const keyword = KEYWORDS.get(node.kind);
     if (keyword) {
       end = { kind: 'value', type: keyword, aliases: 0 };
+      break;
+    }
+    if (node.kind === SyntaxKind.LiteralType && (node as LiteralTypeNode).literal.kind === SyntaxKind.StringLiteral) {
+      const literal = (node as LiteralTypeNode).literal as StringLiteral;
+      const file = literal.getSourceFile();
+      const value = stringLiteralValue(file.text.slice(literal.getStart(file), literal.end));
+      end = value === literal.text && value.length <= MAX_STRING_LITERAL
+        ? { kind: 'value', type: 'string', literals: [stringText(value)], aliases: 0 } : refused();
+      break;
+    }
+    if (node.kind === SyntaxKind.UnionType) {
+      // A name that stands for this union again, directly or through others, finds no strings.
+      for (const name of passed) known.set(name, refused());
+      end = await unionOf(node as UnionTypeNode, checker, known, readable, depth);
+      if (!end) return undefined;
       break;
     }
     if (node.kind === SyntaxKind.TypeLiteral) {
@@ -121,6 +142,55 @@ export async function followType(
   const aliases = passed.length + (end?.aliases ?? 0);
   passed.forEach((name, i) => known.set(name, end && { ...end, aliases: aliases - i }));
   return end && aliases <= MAX_ALIASES ? { ...end, aliases } : undefined;
+}
+
+const UNION = 'a union type holds one of bigint, boolean, number, string or string literals, and null or undefined';
+
+// The `null` or `undefined` that a member of a union is, if it is one.
+function nullishMember(part: TypeNode): Nullish | undefined {
+  if (part.kind === SyntaxKind.UndefinedKeyword) return 'undefined';
+  return part.kind === SyntaxKind.LiteralType && (part as LiteralTypeNode).literal.kind === SyntaxKind.NullKeyword
+    ? 'null' : undefined;
+}
+
+// A union of one base type, as itself or as literals of strings, with `null`, `undefined`, both or neither.
+// Undefined as for followType.
+async function unionOf(
+  node: UnionTypeNode, checker: Checker, known: Known, readable: ProjectTarget['readable'], depth: number,
+): Promise<Followed | undefined> {
+  const literals = new Set<string>();
+  const nullable = new Set<Nullish>();
+  const bases = new Set<ValueType>();
+  // Whether a member gives its base type without literals, and whether one gives literals.
+  let whole = false;
+  let listed = false;
+  let aliases = 0;
+  const refused = (cause: string): Followed => ({ kind: 'refused', cause, aliases: 0 });
+  for (const part of node.types) {
+    const nullish = nullishMember(part);
+    if (nullish) {
+      nullable.add(nullish);
+      continue;
+    }
+    const found = depth < MAX_ALIASES ? await followType(part, checker, known, readable, depth + 1) : undefined;
+    if (!found) return undefined;
+    if (found.kind === 'unreadable') return found;
+    if (found.kind === 'members') return refused('a record type cannot be in a union');
+    if (found.kind === 'refused') return refused(found.cause ?? UNION);
+    bases.add(found.type);
+    if (found.literals) listed = true;
+    else whole = true;
+    // One over the limit is enough to say that there are too many.
+    for (const literal of found.literals ?? []) if (literals.size <= MAX_LITERALS) literals.add(literal);
+    for (const other of found.nullable ?? []) nullable.add(other);
+    aliases = Math.max(aliases, found.aliases);
+  }
+  const [type, other] = [...bases];
+  if (type === undefined || other !== undefined || (whole && listed)) return refused(UNION);
+  return {
+    kind: 'value', type, aliases,
+    ...(listed && { literals: [...literals].sort() }), ...(nullable.size > 0 && { nullable: [...nullable].sort() }),
+  };
 }
 
 // Why a member refuses its type, or its name.
@@ -190,21 +260,36 @@ async function readMembers(
     const { type, postfixToken, modifiers } = member as PropertySignatureDeclaration;
     const written = type && await followType(type, checker, known, readable);
     members.set(named.name, postfixToken?.kind === SyntaxKind.QuestionToken ? { kind: 'optional' }
+
       : written?.kind === 'value'
-        ? { kind: 'value', type: written.type, readonly: [...modifiers ?? []].some((m) => m.kind === SyntaxKind.ReadonlyKeyword) }
+        ? { kind: 'value', type: written.type, ...(written.literals && { literals: written.literals }),
+          ...(written.nullable && { nullable: written.nullable }), readonly: [...modifiers ?? []].some((m) => m.kind === SyntaxKind.ReadonlyKeyword) }
         : { kind: 'other' });
   }
   // TypeScript accepts the value 1n for a type without a property.
   return property ? { declaration, members } : { cause: 'it is a type without a property', path };
 }
 
-const typeOf = (member: Member) => (member.kind === 'value' ? member.type : member.kind);
+// Two declarations of a field agree only with one type and one domain.
+export const domainType = (type: string, literals?: readonly string[], nullable?: readonly Nullish[]) =>
+  `${type}${literals ? `:${literals.join()}` : ''}${nullable ? `|${nullable.join()}` : ''}`;
+const typeOf = (member: Member) => (member.kind === 'value' ? domainType(member.type, member.literals, member.nullable) : member.kind);
 
-/** The same declaration, or equal names and value types. `readonly` is no difference. */
-export function sameRecordType(a: RecordType, b: RecordType): boolean {
+// The types of a field that every function could use before there were strings and `null`. Each other value
+// type was one kind then.
+const plainTypeOf = (member: Member) =>
+  (member.kind !== 'value' ? member.kind : member.type === 'string' || member.nullable ? 'other' : member.type);
+
+/**
+ * The same declaration, or equal names and plain types. `readonly` is no difference. `differs` gets each field
+ * whose full types differ, which the caller refuses when the field is used: nothing else reads its value.
+ */
+export function sameRecordType(a: RecordType, b: RecordType, differs: (name: string) => void): boolean {
   return a === b || (a.members.size === b.members.size && [...a.members].every(([name, member]) => {
     const other = b.members.get(name);
-    return other !== undefined && typeOf(member) === typeOf(other);
+    if (other === undefined || plainTypeOf(member) !== plainTypeOf(other)) return false;
+    if (typeOf(member) !== typeOf(other)) differs(name);
+    return true;
   }));
 }
 
@@ -223,27 +308,29 @@ export function modeledFields<At>(
   // with thousands of members, so the work is that of the declarations, not the one number times the other.
   const types = new Map<RecordType, At>();
   for (const { type, at } of declared) if (!types.has(type)) types.set(type, at);
-  const first = new Map<string, ValueType>();
+  const first = new Map<string, Field>();
   const declaredAt = new Map<string, At>();
   for (const [type, at] of types) {
     for (const [name, member] of type.members) {
       if (member.kind !== 'value' || !names.has(name) || first.has(name)) continue;
-      first.set(name, member.type);
+      const { type: base, literals, nullable } = member;
+      first.set(name, { name, type: base, ...(literals && { literals }), ...(nullable && { nullable }) });
       declaredAt.set(name, at);
     }
   }
   const conflicts: { at: At; name: string; message: string }[] = [];
   for (const [type, at] of types) {
     for (const [name, member] of type.members) {
-      const found = first.get(name);
-      if (!found || typeOf(member) === found || reported.get(type)?.has(name)) continue;
+      const field = first.get(name);
+      if (!field || typeOf(member) === domainType(field.type, field.literals, field.nullable) || reported.get(type)?.has(name)) continue;
+      const found = `${field.literals ? 'a literal union' : field.type}${field.nullable ? ` or ${field.nullable.join(' or ')}` : ''}`;
       const what = member.kind === 'value' || member.kind === 'other' ? `of another type than ${found}`
         : member.kind === 'method' ? 'a method' : 'optional';
       conflicts.push({ at, name, message: `the field ${name} is ${found} in one record type and ${what} in this one` });
     }
   }
   // sort() compares UTF-16 units, as the design asks. No two entries of `first` have one name.
-  const fields = [...first.keys()].sort().map((name) => ({ name, type: first.get(name)! }));
+  const fields = [...first.keys()].sort().map((name) => first.get(name)!);
   return {
     fields,
     // By field, and within one field in the order of the record types: the sort keeps that order.
