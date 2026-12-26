@@ -6,6 +6,8 @@ import { clauseEnvironment, evaluate } from '../../src/evaluate.ts';
 import type { Expression } from '../../src/lower/ir.ts';
 import { rules } from '../../src/lower/lower.ts';
 import { lower } from './fixtures/lowered.ts';
+import { undefinedNames } from './helpers/defined.ts';
+import { emitProgram } from '../../src/silver/emit.ts';
 import { at, checked, project } from './helpers/loops.ts';
 import { check, NONE } from './helpers/project.ts';
 import { DIRECT } from '../../src/confine.ts';
@@ -273,3 +275,13 @@ for (const [name, [expression, message]] of Object.entries(REFUSED_MEMBERS)) {
     assert.deepEqual(found.rejections.map((one) => one.message).filter((one) => /^(Number|Object)/.test(one)), [message], JSON.stringify(found.rejections));
   });
 }
+
+// A helper can call another. The corpus has no predicate of Number on a tagged value but `isNaN`.
+test('a program defines each helper that it calls, also of a tagged operand', LIMIT, async () => {
+  const calls = ['isNaN', 'isFinite', 'isInteger', 'isSafeInteger'].flatMap((predicate) =>
+    ['number', 'number | undefined'].map((type) => [type, `Number.${predicate}(x)`]));
+  const source = calls.map(([type, call], i) => `export function f${i}(x: ${type}): boolean { return ${call}; }`).join('\n');
+  for (const fn of await lower(source, calls.map((_, i) => ({ symbol: `f${i}` })))) {
+    assert.deepEqual(undefinedNames(emitProgram(fn).text), [], calls[Number(fn.name.slice(1))]!.join(' '));
+  }
+});

@@ -894,6 +894,10 @@ class Writer {
 
   // The prelude, the helpers and the fields in front of the method, the helpers in the order of their file.
   program(method: string): Program & { offset: number } {
+    // The body of a helper can call others, which the program needs too. The loop also visits what it adds.
+    for (const helper of this.helpers) {
+      for (const [, called] of HELPERS.get(helper)!.matchAll(/\b(\w+)\(/g)) if (HELPERS.has(called!)) this.helpers.add(called!);
+    }
     const used = [...HELPERS].filter(([name]) => this.helpers.has(name));
     // The conversion takes a string's length as a number, so it needs both.
     const prefix = (this.usesNumber || this.usesLength ? `${PRELUDE}\n` : '')

@@ -15,9 +15,9 @@ const lengths = readFileSync(new URL('../../../semantics/length.vpr', import.met
 const math = readFileSync(new URL('../../../semantics/math.vpr', import.meta.url), 'utf8');
 const builtins = readFileSync(new URL('../../../semantics/builtins.vpr', import.meta.url), 'utf8');
 const domainOf = (file: string) => file.slice(0, file.indexOf('\nfunction ') + 1);
-// The narrowing functions and those of Math and of the built-ins, each of which a program has only if it uses it.
-const narrowing = [...(readFileSync(new URL('../../../semantics/tagged.vpr', import.meta.url), 'utf8') + math + builtins)
-  .matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]] as const);
+// The functions of a program or of a prelude, each with its name and its text.
+const functionsOf = (text: string) => [...text.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]] as const);
+const divisions = new Set(functionsOf(semantics).map(([name]) => name));
 
 export interface Together {
   /** The preludes when a method has a number or a string, the division helpers, the fields, then every method. */
@@ -36,8 +36,9 @@ const fieldsOf = (text: string) => [...text.matchAll(/^field (\w+): \w+$/gm)].ma
 export function together(programs: FunctionIr[], edit = (method: string, _fn: FunctionIr) => method): Together {
   const emitted = programs.map((fn) => emitProgram(fn));
   const front = [prelude, strings, lengths, domainOf(math), domainOf(builtins)].filter((one) => emitted.some((program) => program.text.includes(one)));
-  const used = narrowing.filter(([name]) => emitted.some((program) => program.text.includes(`${name}(`)));
-  let text = `${front.map((one) => `${one}\n`).join('')}${semantics}\n${used.map(([, body]) => `${body}\n`).join('')}`;
+  // The other helpers are those that the product put into a program, so this adds none that it leaves out.
+  const used = new Map(emitted.flatMap((program) => functionsOf(program.text)).filter(([name]) => !divisions.has(name)));
+  let text = `${front.map((one) => `${one}\n`).join('')}${semantics}\n${[...used.values()].map((body) => `${body}\n`).join('')}`;
   const fields = new Map<string, string>();
   for (const [name, line] of emitted.flatMap((program) => fieldsOf(program.text))) {
     if (fields.has(name) && fields.get(name) !== line) throw new Error(`two types for the field ${name}`);
