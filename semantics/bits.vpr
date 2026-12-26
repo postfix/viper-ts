@@ -1,0 +1,76 @@
+domain JSInt32 interpretation (SMTLIB: "(_ BitVec 32)") {
+  function js_bv32(i: Int): JSInt32 interpretation "(_ int2bv 32)"
+  function js_int32_neg(a: JSInt32): JSInt32 interpretation "bvneg"
+  function js_int32_and(a: JSInt32, b: JSInt32): JSInt32 interpretation "bvand"
+  function js_int32_or(a: JSInt32, b: JSInt32): JSInt32 interpretation "bvor"
+  function js_int32_xor(a: JSInt32, b: JSInt32): JSInt32 interpretation "bvxor"
+  function js_int32_not(a: JSInt32): JSInt32 interpretation "bvnot"
+  function js_int32_shl(a: JSInt32, b: JSInt32): JSInt32 interpretation "bvshl"
+  function js_int32_ashr(a: JSInt32, b: JSInt32): JSInt32 interpretation "bvashr"
+  function js_int32_lshr(a: JSInt32, b: JSInt32): JSInt32 interpretation "bvlshr"
+}
+
+domain JSOfInt32 interpretation (SMTLIB: "(_ FloatingPoint 11 53)") {
+  function js_of_int32(a: JSInt32): JSNumber interpretation "(_ to_fp 11 53) RNE"
+  function js_of_uint32(a: JSInt32): JSNumber interpretation "(_ to_fp_unsigned 11 53) RNE"
+}
+
+domain JSWord interpretation (SMTLIB: "(_ BitVec 64)") {
+  function js_word_of(a: JSNumber): JSBits64 interpretation "fp.to_ieee_bv"
+  function js_word_and(a: JSBits64, b: JSBits64): JSBits64 interpretation "bvand"
+  function js_word_or(a: JSBits64, b: JSBits64): JSBits64 interpretation "bvor"
+  function js_word_shl(a: JSBits64, b: JSBits64): JSBits64 interpretation "bvshl"
+  function js_word_lshr(a: JSBits64, b: JSBits64): JSBits64 interpretation "bvlshr"
+  function js_word_sub(a: JSBits64, b: JSBits64): JSBits64 interpretation "bvsub"
+  function js_word_uge(a: JSBits64, b: JSBits64): Bool interpretation "bvuge"
+}
+
+domain JSLowWord interpretation (SMTLIB: "(_ BitVec 32)") {
+  function js_low_word(a: JSBits64): JSInt32 interpretation "(_ extract 31 0)"
+}
+
+// The low 32 bits of the magnitude of the integer part, from the bits of a number that is not NaN.
+function js_int32_magnitude(b: JSBits64): JSInt32
+{
+  let e == (js_word_and(js_word_lshr(b, js_bits64(52)), js_bits64(2047))) in
+  let m == (js_word_or(js_word_and(b, js_bits64(4503599627370495)), js_bits64(4503599627370496))) in
+  js_word_uge(e, js_bits64(1075))
+    ? (js_word_uge(e, js_bits64(1107)) ? js_bv32(0) : js_low_word(js_word_shl(m, js_word_sub(e, js_bits64(1075)))))
+    : (js_word_uge(e, js_bits64(1023)) ? js_low_word(js_word_lshr(m, js_word_sub(js_bits64(1075), e))) : js_bv32(0))
+}
+// ECMA-262 ToInt32; ToUint32 has the same bits. The solver does not fix the bits of NaN, so it is tested first.
+function js_to_int32(x: JSNumber): JSInt32
+{
+  !js_num_eq(x, x) ? js_bv32(0) : (
+    let b == (js_word_of(x)) in
+    js_word_uge(b, js_bits64(9223372036854775808)) ? js_int32_neg(js_int32_magnitude(b)) : js_int32_magnitude(b))
+}
+function js_bit_and(a: JSNumber, b: JSNumber): JSNumber
+{
+  js_of_int32(js_int32_and(js_to_int32(a), js_to_int32(b)))
+}
+function js_bit_or(a: JSNumber, b: JSNumber): JSNumber
+{
+  js_of_int32(js_int32_or(js_to_int32(a), js_to_int32(b)))
+}
+function js_bit_xor(a: JSNumber, b: JSNumber): JSNumber
+{
+  js_of_int32(js_int32_xor(js_to_int32(a), js_to_int32(b)))
+}
+function js_bit_not(a: JSNumber): JSNumber
+{
+  js_of_int32(js_int32_not(js_to_int32(a)))
+}
+// The count of a shift is its low 5 bits, ToUint32 modulo 32.
+function js_shift_left(a: JSNumber, b: JSNumber): JSNumber
+{
+  js_of_int32(js_int32_shl(js_to_int32(a), js_int32_and(js_to_int32(b), js_bv32(31))))
+}
+function js_shift_right(a: JSNumber, b: JSNumber): JSNumber
+{
+  js_of_int32(js_int32_ashr(js_to_int32(a), js_int32_and(js_to_int32(b), js_bv32(31))))
+}
+function js_shift_right_unsigned(a: JSNumber, b: JSNumber): JSNumber
+{
+  js_of_uint32(js_int32_lshr(js_to_int32(a), js_int32_and(js_to_int32(b), js_bv32(31))))
+}

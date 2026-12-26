@@ -1,8 +1,8 @@
 // Writes one Viper program for a target, and its precondition program (design "Lowering and Viper
 // output"). The forms of expressions come from semantics/rules.json. The program must never contain
-// `assume`, `inhale`, a domain other than the unchanged texts of semantics/number.vpr and
-// string.vpr, a function without a
-// body, or a call to the method that is checked: with any of these, Silicon can report success for a false
+// `assume`, `inhale`, a domain other than the unchanged texts of semantics/number.vpr,
+// string.vpr, length.vpr, math.vpr, bits.vpr and remainder.vpr, a function without a
+// body other than js_num_rem of remainder.vpr, or a call to the method that is checked: with any of these, Silicon can report success for a false
 // contract. A method without a body stands only for a callee in `fn.callees`, which `decide` wants proved in
 // the same run (M4 design "Calls").
 import { readFileSync } from 'node:fs';
@@ -22,7 +22,7 @@ import { listObligations, type Listed, type Site } from './obligations.ts';
 export interface Program extends Mapped {
   // A callee's header also says which callee it is.
   headers: { name: string; line: number; callee?: number }[];
-  /** Every method and function in the program. */
+  /** Every method and function with a body, which the runner reports as checked. */
   members: string[];
 }
 
@@ -43,6 +43,8 @@ export class ProgramLimitError extends Error {
 }
 
 const semantics = readFileSync(new URL('../../semantics/bigint.vpr', import.meta.url), 'utf8');
+// The shifts of bigint by a count that is not a literal. A file of their own: the rules of `/` and `%` pin bigint.vpr.
+const BIGINT_SHIFT = readFileSync(new URL('../../semantics/bigint-shift.vpr', import.meta.url), 'utf8');
 // The domains of number. A program holds this whole text or nothing of it.
 const PRELUDE = readFileSync(new URL('../../semantics/number.vpr', import.meta.url), 'utf8');
 // Those of string, in the same way.
@@ -54,7 +56,30 @@ const NARROWING = readFileSync(new URL('../../semantics/tagged.vpr', import.meta
 // The domain of Math, in the same way as that of number, and behind it the functions, which are helpers.
 const MATH = readFileSync(new URL('../../semantics/math.vpr', import.meta.url), 'utf8');
 const MATH_PRELUDE = MATH.slice(0, MATH.indexOf('\nfunction ') + 1);
-const HELPERS = new Map([...`${semantics}${NARROWING}${MATH}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
+// The domains and functions of the bitwise operators on numbers, in the same way as those of Math.
+const BITS = readFileSync(new URL('../../semantics/bits.vpr', import.meta.url), 'utf8');
+const BITS_PRELUDE = BITS.slice(0, BITS.indexOf('\nfunction ') + 1);
+// The domains of `%` on numbers and its functions. The last one, js_num_rem, has no body: it is the one function
+// whose postconditions a program takes as given (design "`%`"), so its text is read by itself, apart from the
+// functions that have a body.
+const REMAINDER = readFileSync(new URL('../../semantics/remainder.vpr', import.meta.url), 'utf8');
+const REMAINDER_PRELUDE = REMAINDER.slice(0, REMAINDER.indexOf('\nfunction ') + 1);
+const AXIOM_AT = REMAINDER.indexOf('// Number::remainder.');
+const POWER = readFileSync(new URL('../../semantics/power.vpr', import.meta.url), 'utf8');
+// The literal exponents that have a product of their own in power.vpr.
+const MAX_LITERAL_EXPONENT = 64n;
+// One file on a line, so that a new one is one new line.
+const HELPER_TEXTS = [
+  semantics,
+  BIGINT_SHIFT,
+  POWER,
+  NARROWING,
+  MATH,
+  BITS,
+  REMAINDER.slice(0, AXIOM_AT),
+];
+const HELPERS = new Map([...HELPER_TEXTS.join('').matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
+HELPERS.set('js_num_rem', REMAINDER.slice(AXIOM_AT));
 
 // The prefixes v, c, m_, r_ and l_ keep every name away from Viper's reserved words.
 const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
@@ -128,6 +153,41 @@ function ruleOf(e: Operation): Rule {
   const found = ruleFor(syntax, types, e.kind === 'literal' || e.kind === 'field' ? e.type : undefined);
   if (!found) throw new TypeError(`no rule for ${syntax ?? e.kind} on ${types.join(' and ')}`);
   return found.rule;
+}
+
+// The integer of a literal, also with a minus before it.
+function integer(e: Expression): bigint | undefined {
+  if (e.kind === 'literal') return typeof e.value === 'bigint' ? e.value : undefined;
+  if (e.kind !== 'unary' || e.operator !== '-') return undefined;
+  const value = integer(e.operand);
+  return value === undefined ? undefined : -value;
+}
+
+// A literal count up to this is written out as its power of two.
+const MAX_LITERAL_COUNT = 1024n;
+
+// What `e` is written as: the form of its rule, the function that it calls and its operands. On bigint, `&` with a
+// mask and a shift by a literal count are integer arithmetic, so their forms follow the value of the literal.
+function formOf(e: Operation, field = ''): { viper: string; helper: string | null; operands: (Expression | string)[] } {
+  const rule = ruleOf(e);
+  const written = { viper: rule.viper!, helper: rule.helper, operands: operandsOf(e, field) };
+  if (e.kind !== 'binary' || e.type !== 'bigint') return written;
+  if (e.operator === '**') {
+    const k = integer(e.right);
+    if (k === undefined || k < 0n || k > MAX_LITERAL_EXPONENT) return written;
+    return { viper: `js_bigint_power_${k}({0})`, helper: `js_bigint_power_${k}`, operands: [e.left] };
+  }
+  if (e.operator === '&') {
+    const mask = integer(e.right);
+    // The front end takes `&` only with a literal mask on one side.
+    const [value, of] = mask !== undefined && mask >= 0n && (mask & (mask + 1n)) === 0n ? [e.left, mask] : [e.right, integer(e.left)!];
+    return { ...written, operands: [value, String(of + 1n)] };
+  }
+  if (e.operator !== '<<' && e.operator !== '>>') return written;
+  const count = integer(e.right);
+  if (count === undefined || count > MAX_LITERAL_COUNT || count < -MAX_LITERAL_COUNT) return written;
+  const by = e.operator === '<<' ? count : -count;
+  return { viper: by >= 0n ? '({0} * {1})' : '({0} \\ {1})', helper: null, operands: [e.left, String(1n << (by >= 0n ? by : -by))] };
 }
 
 // `field` is the Viper name of the field of a field read.
@@ -230,7 +290,7 @@ const newRef = (fields: string[]) => `new(${fields.join(', ')})`;
 
 // Silver's parser starts these where their left operand starts, without the brackets in front of it.
 // Every other form starts where its own text starts, brackets of its first operand included.
-const STARTS_AT_LEFT_OPERAND = new Set(['<', '<=', '>', '>=', '+', '-', '*']);
+const STARTS_AT_LEFT_OPERAND = new Set(['<', '<=', '>', '>=', '+', '-', '*', '\\', '%']);
 
 // A part of the text that an obligation points at, in UTF-16 units from the start of the method.
 type Mark = Omit<Site, 'silverSpan'> & { start: number; end: number };
@@ -244,6 +304,8 @@ class Writer {
   usesString = false;
   usesLength = false;
   usesMath = false;
+  usesBits = false;
+  usesRemainder = false;
   /** The function whose text is written: the target, or the callee whose header is written. */
   fn: FunctionIr;
   private readonly fields: string;
@@ -517,29 +579,33 @@ class Writer {
       return this.field(e);
     }
     const rule = ruleOf(e);
-    if (rule.helper !== null) this.helpers.add(rule.helper);
+    const { viper, helper, operands } = formOf(e);
+    if (helper !== null) this.helpers.add(helper);
     this.usesMath ||= rule.capability === 'scalar.math' && rule.viper !== null && e.kind !== 'literal';
-    const operands = operandsOf(e, '');
+    this.usesBits ||= helper !== null && BITS.includes(`function ${helper}(`);
+    this.usesRemainder ||= helper !== null && REMAINDER.includes(`function ${helper}(`);
     // Behind the form's own bracket, which Silicon leaves out.
-    const start = this.text.length + (rule.viper!.startsWith('(') ? 1 : 0);
+    const start = this.text.length + (viper.startsWith('(') ? 1 : 0);
     let leftmost = start;
     // The odd parts of the split form are the numbers of the operands.
-    for (const [i, part] of rule.viper!.split(/\{(\d)\}/).entries()) {
+    for (const [i, part] of viper.split(/\{(\d)\}/).entries()) {
       if (i % 2 === 0) this.write(part);
       else {
         const operand = operands[Number(part)]!;
         if (typeof operand === 'string') this.write(operand);
         else {
           const at = this.expression(operand, clauseId);
-          // Only an infix form, whose text starts with its left operand: a number form is a call.
-          if (Number(part) === 0 && e.kind === 'binary' && STARTS_AT_LEFT_OPERAND.has(e.operator) &&
-            rule.viper!.startsWith('({0} ')) leftmost = at;
+          // Only an infix form, whose text starts with its left operand: a number form is a call. The operator that
+          // counts is that of the Viper form, which for a shift or a mask is another than the one of the source.
+          const infix = /^\(\{0\} (\S+) /.exec(viper)?.[1];
+          if (Number(part) === 0 && infix !== undefined && STARTS_AT_LEFT_OPERAND.has(infix)) leftmost = at;
         }
       }
     }
     if (throws(e)) {
       const clause = clauseId === undefined ? {} : { clauseId };
-      const kind = clauseId === undefined ? 'source_division' : 'contract_division';
+      const power = e.kind === 'binary' && e.operator === '**';
+      const kind = clauseId === undefined ? (power ? 'source_exponent' : 'source_division') : power ? 'contract_exponent' : 'contract_division';
       this.mark({ kind, ...clause, sourceSpan: e.span }, leftmost, e);
     }
     return leftmost;
@@ -759,7 +825,7 @@ class Writer {
   // bracket of `e`'s form. The form tells whether there is one: reading the text back would copy it.
   mark(found: Omit<Site, 'silverSpan'>, start: number, e: Expression): void {
     const form = e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
-      : isTaggedEquality(e) || comparesLengths(e) ? '()' : ruleOf(e).viper!;
+      : isTaggedEquality(e) || comparesLengths(e) ? '()' : formOf(e).viper;
     const inner = form.startsWith('(') && form.endsWith(')') ? 1 : 0;
     this.record({ ...found, start, end: this.text.length - inner });
   }
@@ -871,12 +937,16 @@ class Writer {
 
   // The prelude, the helpers and the fields in front of the method, the helpers in the order of their file.
   program(method: string): Program & { offset: number } {
+    // A helper brings the helpers that it calls: the iteration also visits the names that it adds.
+    for (const name of this.helpers) {
+      for (const other of HELPERS.keys()) if (HELPERS.get(name)!.includes(`${other}(`)) this.helpers.add(other);
+    }
     const used = [...HELPERS].filter(([name]) => this.helpers.has(name));
     // The conversion takes a string's length as a number, so it needs both.
     const prefix = (this.usesNumber || this.usesLength ? `${PRELUDE}\n` : '')
       + (this.usesString || this.usesLength ? `${STRING_PRELUDE}\n` : '') + (this.usesLength ? `${LENGTH_PRELUDE}\n` : '')
-      + (this.usesMath ? `${MATH_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
-    const members = [...used.map(([name]) => name), method];
+      + (this.usesMath ? `${MATH_PRELUDE}\n` : '') + (this.usesBits ? `${BITS_PRELUDE}\n` : '') + (this.usesRemainder ? `${REMAINDER_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
+    const members = [...used.map(([name]) => name).filter((name) => name !== 'js_num_rem'), method];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
 
     const lines: (Origin | undefined)[] = [];
@@ -893,9 +963,16 @@ class Writer {
     if (this.usesString || this.usesLength) block(STRING_PRELUDE, 'semantics/string.vpr');
     if (this.usesLength) block(LENGTH_PRELUDE, 'semantics/length.vpr');
     if (this.usesMath) block(MATH_PRELUDE, 'semantics/math.vpr');
+    if (this.usesBits) block(BITS_PRELUDE, 'semantics/bits.vpr');
+    if (this.usesRemainder) block(REMAINDER_PRELUDE, 'semantics/remainder.vpr');
     for (const [name, text] of used) {
       headers.push({ name, line: lines.length + 1 });
-      block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr' : 'semantics/bigint.vpr');
+      block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr'
+        : BITS.includes(text) ? 'semantics/bits.vpr'
+        : REMAINDER.includes(text) ? 'semantics/remainder.vpr'
+        : BIGINT_SHIFT.includes(text) ? 'semantics/bigint-shift.vpr'
+        : POWER.includes(text) ? 'semantics/power.vpr'
+        : 'semantics/bigint.vpr');
     }
     for (const _ of this.target.fields.flatMap(({ name }) => this.parts(name))) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
 

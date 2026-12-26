@@ -9,7 +9,7 @@ import {
   type ArrowFunction, type Expression, type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ObjectLiteralExpression, type ParenthesizedExpression,
   type PrefixUnaryExpression, type StringLiteral, type PropertyAccessExpression, type PropertyAssignment, type ReturnStatement,
   type ShorthandPropertyAssignment, type SourceFile, type Statement, type TypeNode, type VariableStatement,
-  type ForStatement, type VariableDeclarationList, type WhileStatement,
+  type ForStatement, type VariableDeclarationList, type WhileStatement, type BigIntLiteral, isParenthesizedExpression,
 } from 'typescript/ast';
 import { declaratorOf, functionValue, isDefaultExport, isValue, WRITTEN_TYPE, type FunctionNode } from './functions.ts';
 import type { SourcePosition } from '../evidence/receipt.ts';
@@ -136,11 +136,40 @@ const MAX_FIELD_PATHS_LENGTH = 262_144;
 const OPERATORS = new Map<SyntaxKind, string>([
   [SyntaxKind.ExclamationToken, '!'], [SyntaxKind.MinusToken, '-'], [SyntaxKind.PlusToken, '+'],
   [SyntaxKind.AsteriskToken, '*'], [SyntaxKind.SlashToken, '/'], [SyntaxKind.PercentToken, '%'],
+  [SyntaxKind.AsteriskAsteriskToken, '**'],
   [SyntaxKind.LessThanToken, '<'], [SyntaxKind.LessThanEqualsToken, '<='],
   [SyntaxKind.GreaterThanToken, '>'], [SyntaxKind.GreaterThanEqualsToken, '>='],
   [SyntaxKind.EqualsEqualsEqualsToken, '==='], [SyntaxKind.ExclamationEqualsEqualsToken, '!=='],
   [SyntaxKind.AmpersandAmpersandToken, '&&'], [SyntaxKind.BarBarToken, '||'],
+  [SyntaxKind.AmpersandToken, '&'], [SyntaxKind.BarToken, '|'], [SyntaxKind.CaretToken, '^'], [SyntaxKind.TildeToken, '~'],
+  [SyntaxKind.LessThanLessThanToken, '<<'], [SyntaxKind.GreaterThanGreaterThanToken, '>>'],
+  [SyntaxKind.GreaterThanGreaterThanGreaterThanToken, '>>>'],
 ]);
+
+// The operators that convert their operands to 32 bits.
+const BIT_OPERATORS = new Set(['&', '|', '^', '~', '<<', '>>', '>>>']);
+
+const MASK_ONLY = 'the operator & on bigint values is supported only with a mask of the form 2^k - 1';
+const MAX_MASK_BITS = 1024n;
+// Number::exponentiate is approximated by the engine for most operands (design, "`**`").
+const NO_NUMBER_POWER = 'the operator ** on numbers is not supported: ECMAScript lets the engine approximate it, as Math.pow; ' +
+  'write a product such as x * x';
+
+// A bigint literal `2^k - 1`, with `k` up to 1024, also in parentheses.
+function isMask(node: Node): boolean {
+  let at = node;
+  while (isParenthesizedExpression(at)) at = at.expression;
+  if (at.kind !== SyntaxKind.BigIntLiteral) return false;
+  const value = BigInt((at as BigIntLiteral).text.slice(0, -1).replaceAll('_', ''));
+  return (value & (value + 1n)) === 0n && value < 1n << MAX_MASK_BITS;
+}
+
+// Why this bit operation on bigint values is refused: `|` and `^` have no exact integer meaning, and `&` only
+// with a mask.
+function refusedOnBigint(operator: string, operands: readonly Node[]): string | undefined {
+  if (operator === '|' || operator === '^') return `the operator ${operator} on bigint values is not supported`;
+  return operator === '&' && !operands.some(isMask) ? MASK_ONLY : undefined;
+}
 
 type Reject = (node: Node, message: string) => void;
 
@@ -289,10 +318,7 @@ export function objectName({ expression }: PropertyAccessExpression): Identifier
 
 // The compound assignments that doc/viper-ts-updates-design.md refuses wherever they stand.
 const UNSUPPORTED_COMPOUND = new Map<SyntaxKind, string>([
-  [SyntaxKind.AsteriskAsteriskEqualsToken, '**='], [SyntaxKind.LessThanLessThanEqualsToken, '<<='],
-  [SyntaxKind.GreaterThanGreaterThanEqualsToken, '>>='],
-  [SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken, '>>>='], [SyntaxKind.AmpersandEqualsToken, '&='],
-  [SyntaxKind.BarEqualsToken, '|='], [SyntaxKind.CaretEqualsToken, '^='], [SyntaxKind.QuestionQuestionEqualsToken, '??='],
+  [SyntaxKind.QuestionQuestionEqualsToken, '??='],
 ]);
 
 /** The message for such an operator; undefined for any other expression. */
@@ -336,14 +362,25 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     if (tagged !== null) return tagged;
     // A tagged operand is used as its base type.
     const bases = kinds.map((kind) => (kind !== 'record' && kind !== 'nullish' && isTagged(kind) ? baseOf(kind) : kind));
+    if (syntax === '**' && bases.every((base) => base === 'number')) {
+      context.reject(node, NO_NUMBER_POWER);
+      return undefined;
+    }
     const found = ruleFor(syntax, bases);
     if (found && bases.some((base, i) => base !== kinds[i])) narrow();
     if (!found) {
-      context.rejectType(node, `${first.id} does not accept ${kinds.map(words).join(' and ')}`);
+      // The bit operators and shifts on bigint have no rule yet: that is the operator, not the types.
+      if (BIT_OPERATORS.has(syntax!) && bases.includes('bigint')) context.reject(node, `the operator ${syntax} on bigint values is not supported`);
+      else context.rejectType(node, `${first.id} does not accept ${kinds.map(words).join(' and ')}`);
+      return undefined;
+    }
+    const refused = found.signature.result === 'bigint' ? refusedOnBigint(syntax!, operands) : undefined;
+    if (refused !== undefined) {
+      context.reject(node, refused);
       return undefined;
     }
     context.used.add(found.rule.id, node);
-    if ((syntax === '/' || syntax === '%') && found.signature.result === 'bigint') context.checks.count += 1;
+    if ((syntax === '/' || syntax === '%' || syntax === '**') && found.signature.result === 'bigint') context.checks.count += 1;
     const { result } = found.signature;
     if (result !== 'record') return result;
     // Only `? :` has a record as its result.
@@ -441,7 +478,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     // In a clause the check of a division or of a narrowing anywhere inside would stand under the tag of its
     // value, where the program cannot state it. That holds also for the condition of a tagged conditional.
     if (!context.sameRecords && (checkedInside || (syntax === null && kinds[0] !== 'boolean'))) {
-      context.reject(node, 'a division or a use of such a value as its base type is not supported where a value can be null or undefined');
+      context.reject(node, 'a division, a power or a use of such a value as its base type is not supported where a value can be null or undefined');
       return undefined;
     }
     if (syntax === null && kinds[0] !== 'boolean') narrow();
@@ -968,11 +1005,16 @@ function checkUpdate(
     return walk.rejectType(expression, `${token} needs a bigint or a number, not ${aOrNone(kindOf(type))}${words(kindOf(type))}`);
   }
   const kinds = [type, other].map(baseKind);
+  if (operator === '**' && kinds.includes('number')) return walk.reject(at, NO_NUMBER_POWER);
   const found = ruleFor(operator, kinds);
   if (found && [type, other].some((of) => kindOf(of) !== baseKind(of))) walk.used.add('narrow', expression);
   if (!found) {
+    if (BIT_OPERATORS.has(operator) && kinds.includes('bigint')) return walk.reject(at, `the operator ${token} is not supported`);
     const first = rules.find((rule) => rule.syntax === operator && rule.signatures.some((s) => s.operands.length === 2))!;
     return walk.rejectType(expression, `${first.id} does not accept ${kinds.map(words).join(' and ')}`);
+  }
+  if (found.signature.result === 'bigint' && right && operator === '&' && refusedOnBigint(operator, [target, right])) {
+    return walk.reject(at, MASK_ONLY);
   }
   walk.used.add(found.rule.id, expression);
   // The result is stored in the target, which wraps it where the target can also be `null` or `undefined`.
@@ -1023,7 +1065,7 @@ async function checkFor(walk: Walk, node: ForStatement, scope: Scope, depth: num
   // What `init` declares is in the loop only.
   const inner: Scope = { parent: scope, variables: new Map() };
   const forms = 'init of a for is one assignment with = to a variable or a field, and its update can also be ++, --, ' +
-    '+=, -=, *=, /=, %=, &&= or ||=';
+    '+=, -=, *=, /=, %=, &&=, ||=, &=, |=, ^=, <<=, >>= or >>>=';
   if (initializer?.kind === SyntaxKind.VariableDeclarationList) {
     const list = initializer as VariableDeclarationList;
     for (const { name } of list.declarations) declare(walk, name, inner, list.flags & NodeFlags.Const ? 'const' : 'let');
@@ -1097,7 +1139,7 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
         return;
       }
       const forms = 'the only supported expression statements are calls, assignments with = to a variable or a field, ' +
-        'and ++, --, +=, -=, *=, /=, %=, &&= and ||= on them';
+        'and ++, --, +=, -=, *=, /=, %=, &&=, ||=, &=, |=, ^=, <<=, >>= and >>>= on them';
       const update = updateOf(expression);
       if (update) return checkUpdate(walk, node, expression, update, scope, depth, forms);
       return checkAssignment(walk, node, expression, scope, depth, forms);

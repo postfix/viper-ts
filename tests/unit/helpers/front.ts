@@ -26,7 +26,8 @@ const h = (text: string) => createHash("sha256").update(text).digest("hex");
 // A runner that finds every program correct, but for the `assert false` that asks whether a precondition can hold.
 export async function standIn(input: RunnerInput): Promise<RunnerRun> {
   const program = stripNodes(readFileSync(input.programPath, "utf8"));
-  const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d+_/.test(name));
+  const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!)
+    .filter((name) => !/^m\d+_/.test(name) && name !== "js_num_rem");
   const errors = program.includes("assert false")
     ? [{ kind: "assert.failed", reason: "assertion.false", member: members.at(-1)!, start: null, end: null, message: "" }] : [];
   const outcome = errors.length > 0 ? "verification_failure" as const : "success" as const;

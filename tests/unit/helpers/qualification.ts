@@ -47,14 +47,32 @@ export const inputs = (): Inputs => ({
 
 export const REQUIRED_RUNS = ["npm run build", "npm run test:unit", "npm run test:backend", "npm run test:corpus", "npm run test:replay"];
 
+// The Viper files that hold the text behind the forms of a capability. All rules of these have their files, also a
+// rule without a helper: its form is a call of a domain function of them.
+const PRELUDES: Partial<Record<string, string[]>> = {
+  "scalar.number": ["number.vpr"], "scalar.tagged": ["tagged.vpr"], "scalar.string": ["string.vpr"],
+  "scalar.math": ["number.vpr", "math.vpr"], "scalar.number-bits": ["number.vpr", "bits.vpr"],
+  "scalar.number-shift": ["number.vpr", "bits.vpr"], "scalar.number-remainder": ["number.vpr", "remainder.vpr"],
+};
+// For these capabilities only a rule with a helper calls something of a file.
+const HELPER_FILES: Partial<Record<string, string>> = {
+  "scalar.bigint": "bigint.vpr", "scalar.bigint-bits": "bigint-shift.vpr", "scalar.bigint-power": "power.vpr",
+};
+
+export function preludeFiles({ id, capability, helper }: Rule): string[] {
+  // The length is a number too.
+  const own = id === "length-string" ? ["string.vpr", "length.vpr"] : PRELUDES[capability];
+  const files = own ?? (helper === null ? [] : [HELPER_FILES[capability]].filter((file) => file !== undefined));
+  if (helper !== null && !files.some((file) => read(`semantics/${file}`).toString().includes(`function ${helper}(`))) {
+    throw new Error(`no file is named that holds ${helper} of ${id} (${capability})`);
+  }
+  return files;
+}
+
 /** The rule without its links to cases, and the Viper text that its forms call. */
-export function ruleDigest({ id, capability, syntax, ecmascript, signatures, viper, helper }: Rule): string {
-  const preludes: Partial<Record<string, string[]>> = {
-    "scalar.number": ["number.vpr"], "scalar.tagged": ["tagged.vpr"],
-    // The length is a number too.
-    "scalar.string": id === "length-string" ? ["string.vpr", "length.vpr"] : ["string.vpr"],
-  };
-  const files = preludes[capability] ?? (capability === "scalar.math" ? ["number.vpr", "math.vpr"] : undefined) ?? (helper === null ? [] : ["bigint.vpr"]);
+export function ruleDigest(rule: Rule): string {
+  const { id, capability, syntax, ecmascript, signatures, viper, helper } = rule;
+  const files = preludeFiles(rule);
   const prelude = files.length === 0 ? null : sha256(Buffer.concat(files.map((file) => read(`semantics/${file}`))));
   const definition = { id, capability, syntax, ecmascript, signatures, viper, helper, prelude };
   return sha256(Buffer.from(stableStringify(definition)));

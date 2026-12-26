@@ -140,9 +140,22 @@ function bigintValues(found: readonly (bigint | number | string)[]): Value[] {
 // For a target with Math: the ties of round, and the number below the first of them.
 const MATH_NUMBERS = [1.5, -1.5, 2.5, -2.5, 0.49999999999999994];
 
-function numberValues(found: readonly (bigint | number | string)[], math: boolean): Value[] {
+// For a target with a bitwise operator or a shift on numbers: the edges of the 32 bits of a conversion. They come
+// behind all other values, without neighbors: in front, they would push the small values that meet preconditions on
+// several parameters out of the first inputs.
+const BIT_EDGES = [2 ** 31 - 1, 2 ** 32, 2 ** 32 + 1];
+const BIT_OPERATORS: ReadonlySet<unknown> = new Set(["&", "|", "^", "~", "<<", ">>", ">>>"]);
+
+// Whether a node of the function is one of these operators on numbers, in the body or in a clause.
+function hasBits(node: unknown): boolean {
+  if (typeof node !== "object" || node === null) return false;
+  const { operator, type } = node as { operator?: unknown; type?: unknown };
+  return (type === "number" && BIT_OPERATORS.has(operator)) || Object.values(node).some(hasBits);
+}
+
+function numberValues(found: readonly (bigint | number | string)[], math: boolean, bits: boolean): Value[] {
   const own = found.filter((n) => typeof n === "number");
-  const values = [...own.flatMap((n) => [n, n - 1, n + 1, nextLower(n), nextHigher(n)]), ...FIXED_NUMBERS, ...(math ? MATH_NUMBERS : [])];
+  const values = [...own.flatMap((n) => [n, n - 1, n + 1, nextLower(n), nextHigher(n)]), ...FIXED_NUMBERS, ...(math ? MATH_NUMBERS : []), ...(bits ? BIT_EDGES : [])];
   // Repeats are told by the bits: a set of numbers would take 0 and -0 as one value.
   const texts = new Set(values.map(numberText));
   return [...texts].slice(0, MAX_CANDIDATES).map((value) => ({ type: "number", value }));
@@ -158,20 +171,22 @@ function stringValues(found: readonly (bigint | number | string)[]): Value[] {
 
 const BOOLEANS: Value[] = [{ type: "boolean", value: true }, { type: "boolean", value: false }];
 
+// The clauses of a function, with those of the loops and of its callees.
+const clausesOf = ({ requires, ensures, body, callees }: Pick<FunctionIr, "requires" | "ensures" | "body" | "callees">) => [
+  ...requires, ...ensures, ...loopsOf(body).flatMap(({ invariants }) => invariants),
+  ...callees.flatMap(({ fn }) => fn.requires),
+];
+
 // The values that a parameter of each type takes, in their order.
 // The types that have a list of their own.
 type Listed = ValueType | "record";
 function valueLists({ requires, ensures, body, callees, math }: FunctionIr): Record<Listed, Value[]> {
   const found: (bigint | number | string)[] = [];
   // The invariants have the bounds of the loops, and the callees' preconditions what their arguments need.
-  const clauses = [
-    ...requires, ...ensures, ...loopsOf(body).flatMap(({ invariants }) => invariants),
-    ...callees.flatMap(({ fn }) => fn.requires),
-  ];
-  for (const { expression } of clauses) literals(expression, found);
+  for (const { expression } of clausesOf({ requires, ensures, body, callees })) literals(expression, found);
   bodyLiterals(body, found);
   // A record has no list: its slots are its fields, see candidates().
-  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found, math === true), string: stringValues(found), record: [] };
+  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found, math === true, hasBits([clausesOf({ requires, ensures, body, callees }), body])), string: stringValues(found), record: [] };
 }
 
 // The list of a parameter or field: that of its type, or the strings of its literal union, one list for one union.

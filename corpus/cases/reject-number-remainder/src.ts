@@ -1,3 +1,4 @@
 export function f(x: number, y: number): number {
-  return x % y;
+  let r = x;
+  return (r %= y);
 }

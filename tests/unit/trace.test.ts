@@ -306,6 +306,14 @@ test("what Node did is compared with the trace of the same input", async () => {
   }
 });
 
+test("a negative exponent of Node is compared with that of the trace", async () => {
+  const raised = func([n], [ret(bin("**", lit(2n), read(n)))]);
+  const negative = threw("RangeError", "undefined must be positive");
+  assert.deepEqual(await traceTarget(raised, [scalars(-1n)], [negative]), { status: "nothing_found" });
+  const differs = await traceTarget(raised, [scalars(3n)], [negative]);
+  assert.ok("inconsistent" in differs && differs.inconsistent !== "");
+});
+
 test("the final objects are compared too", async () => {
   const a = param(0, "a", "record");
   const fn = func([a], [write(a, lit(9n)), ret(lit(0n))]);

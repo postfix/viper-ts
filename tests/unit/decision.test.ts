@@ -219,6 +219,14 @@ test("row 3: a violation found by replay", () => {
   is(decide(facts({ main: main("out_of_memory"), replay: divided })), "VIOLATION", "RUNTIME_ERROR");
 });
 
+test("a negative exponent is a runtime error, and in a clause its check says that the clause has no value", () => {
+  const negative: Replay = { ...broke, concreteOutcome: { threw: { name: "RangeError", message: "undefined must be positive" } }, clauseId: null };
+  is(decide(facts({ ...unsettled(), main: main("verification_failure", [rejected]), replay: negative })), "VIOLATION", "RUNTIME_ERROR");
+  const obligations = [POST, SRC, { ...CLAUSE, id: "contract_exponent:0", kind: "contract_exponent" as const }];
+  const failed = main("verification_failure", [error("application.precondition", 3)]);
+  is(decide(facts({ obligations, main: failed })), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+});
+
 test("a returned number that breaks a clause is a violation", () => {
   const nan = { type: "number", value: "7ff8000000000000" } as const;
   const replay: Replay = { ...broke, witness: [nan], concreteOutcome: { returned: nan } };

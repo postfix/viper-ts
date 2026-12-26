@@ -617,7 +617,8 @@ export function addedOf(ir: FunctionIr, members: number): Needed[] {
   ];
 }
 
-// The bigint divisions and remainders, which throw on a zero divisor; dividing numbers never does. Not by the
+// The bigint divisions and remainders, which throw on a zero divisor, and the bigint powers, which throw on a
+// negative exponent; dividing numbers never does. Not by the
 // emitter's own test, so that a fault there does not hide a missing obligation.
 function dividing(e: Expression, clauseId?: string): Division[] {
   const all = (...operands: Expression[]) => operands.flatMap((operand) => dividing(operand, clauseId));
@@ -634,8 +635,10 @@ function dividing(e: Expression, clauseId?: string): Division[] {
     }
     case "binary": {
       const inside = all(e.left, e.right);
-      if (e.type !== "bigint" || (e.operator !== "/" && e.operator !== "%")) return inside;
-      const found = clauseId === undefined ? { kind: "source_division" as const } : { kind: "contract_division" as const, clauseId };
+      if (e.type !== "bigint" || (e.operator !== "/" && e.operator !== "%" && e.operator !== "**")) return inside;
+      const [source, contract] = e.operator === "**"
+        ? ["source_exponent", "contract_exponent"] as const : ["source_division", "contract_division"] as const;
+      const found = clauseId === undefined ? { kind: source } : { kind: contract, clauseId };
       return [...inside, { ...found, sourceSpan: e.span }];
     }
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);

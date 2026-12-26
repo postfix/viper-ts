@@ -58,7 +58,9 @@
               "function.inferred-result",
               "scalar.math",
               "module.constant",
-              "function.value"
+              "function.value",
+              "scalar.number-bits",
+              "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power"
             ]
           },
           "representation": {
@@ -105,6 +107,13 @@
             "enum": [
               "js_bigint_div",
               "js_bigint_mod",
+              "js_bit_and",
+              "js_bit_or",
+              "js_bit_xor",
+              "js_bit_not",
+              "js_shift_left",
+              "js_shift_right",
+              "js_shift_right_unsigned", "js_bigint_shl", "js_bigint_two_to", "js_num_rem", "js_bigint_pow",
               "js_math_max",
               "js_math_min",
               "js_math_round", "js_math_trunc",

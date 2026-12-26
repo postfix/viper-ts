@@ -55,7 +55,7 @@ async function one(source: string, requires: string[] = [], ensures: string[] = 
 // subset.ts and contracts.ts refuse all of these first. A TypeError reaches the caller of analyze()
 // as INTERNAL_ERROR; another error would count as a failure of the compiler.
 test('what it does not know, it refuses with a TypeError', LIMIT, async () => {
-  const bodies = ['x.b = 1n;', 'x[0] = 1n;', 'x! = 1n;', 'x **= 1n;', 'var y = 1n;', 'throw x;',
+  const bodies = ['x.b = 1n;', 'x[0] = 1n;', 'x! = 1n;', 'x ??= 1n;', 'var y = 1n;', 'throw x;',
     // A loop and a call that no check stands behind.
     'while (x > 0n) { }', 'for (;;) { }', 'body0(x);', 'const y = body0(x);'];
   const heads = ['(x: bigint = 1n)', '(x?: bigint)', '(...x: bigint[])', '(readonly x: bigint)', '({ x }: { x: bigint })'];
@@ -246,7 +246,7 @@ test('the syntax and the operand types select a rule and its signature', () => {
   for (const type of ['bigint', 'boolean', 'number'] as const) {
     assert.deepEqual(selected(null, [], type), [`literal-${type}`, type]);
   }
-  for (const [syntax, types] of [['+', ['number', 'bigint']], ['%', ['number', 'number']], ['<', ['bigint', 'number']],
+  for (const [syntax, types] of [['+', ['number', 'bigint']], ['**', ['number', 'number']], ['<', ['bigint', 'number']],
     ['!', ['number']], ['=', ['bigint', 'bigint']], [null, ['number', 'number', 'number']], [null, []]] as const) {
     assert.equal(selected(syntax, [...types]), undefined, `${syntax} ${types.join()}`);
   }

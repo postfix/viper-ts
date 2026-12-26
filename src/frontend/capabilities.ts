@@ -8,7 +8,7 @@ import type { Type } from '../lower/ir.ts';
 import type { Parameter } from './subset.ts';
 import { baseOf, isTagged } from '../values.ts';
 
-export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'scalar.string' | 'scalar.tagged' | 'heap.record' | 'control.loop' | 'call.closed' | 'function.inferred-result' | 'scalar.math' | 'module.constant' | 'function.value';
+export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'scalar.string' | 'scalar.tagged' | 'heap.record' | 'control.loop' | 'call.closed' | 'function.inferred-result' | 'scalar.math' | 'module.constant' | 'function.value' | 'scalar.number-bits' | 'scalar.number-shift' | 'scalar.bigint-bits' | 'scalar.number-remainder' | 'scalar.bigint-power';
 
 const OF_TYPE: Record<Type, CapabilityId> = {
   boolean: 'scalar.bool', bigint: 'scalar.bigint', number: 'scalar.number', string: 'scalar.string',
@@ -63,6 +63,11 @@ const M5_CAPABILITIES: ReadonlySet<string> = new Set([
   'scalar.math',
   'module.constant',
   'function.value',
+  'scalar.number-bits',
+  'scalar.number-shift',
+  'scalar.bigint-bits',
+  'scalar.number-remainder',
+  'scalar.bigint-power',
 ]);
 
 /** The profile of a claim. A target of m3 has neither what m5 brings nor a loop or a call. */

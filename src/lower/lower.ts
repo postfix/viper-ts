@@ -90,7 +90,11 @@ function joint(a: Expression, b: Expression): Type {
 const COMPOUND = new Map<SyntaxKind, BinaryOperator>([
   [SyntaxKind.PlusEqualsToken, '+'], [SyntaxKind.MinusEqualsToken, '-'], [SyntaxKind.AsteriskEqualsToken, '*'],
   [SyntaxKind.SlashEqualsToken, '/'], [SyntaxKind.PercentEqualsToken, '%'],
+  [SyntaxKind.AsteriskAsteriskEqualsToken, '**'],
   [SyntaxKind.AmpersandAmpersandEqualsToken, '&&'], [SyntaxKind.BarBarEqualsToken, '||'],
+  [SyntaxKind.AmpersandEqualsToken, '&'], [SyntaxKind.BarEqualsToken, '|'], [SyntaxKind.CaretEqualsToken, '^'],
+  [SyntaxKind.LessThanLessThanEqualsToken, '<<'], [SyntaxKind.GreaterThanGreaterThanEqualsToken, '>>'],
+  [SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken, '>>>'],
 ]);
 
 /** `x++`, `x += e` and the like, which mean `x = x <operator> e` (doc/viper-ts-updates-design.md). */
@@ -242,7 +246,7 @@ function expression(node: Node, names: Names): Expression {
     case SyntaxKind.PrefixUnaryExpression: {
       const prefix = node as PrefixUnaryExpression;
       const operator = tokenToString(prefix.operator);
-      if (operator !== '!' && operator !== '-') break;
+      if (operator !== '!' && operator !== '-' && operator !== '~') break;
       const value = based(operand(prefix.operand));
       return { kind: 'unary', operator, operand: value, type: typeOfRule(operator, [value]), span };
     }
