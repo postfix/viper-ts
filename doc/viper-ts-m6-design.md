@@ -552,7 +552,7 @@ The likely cause of the first row, not shown by a proof: with the pinned option 
 | `true-record` (records) | `(a: Cell[], p: Cell) p.value = 1n; return a[0]!.value;` write p.value, read a.value | ensures `(a[0] === p && result === 1n) \|\| (a[0] !== p && result === old(a[0].value))` | `PROVED` |
 | `false-record` (records) | the same | ensures `result === old(a[0].value)` | `VIOLATION` |
 | `false-element-field` (records) | `return a[0]!.value;` read a, and no field entry | ensures `a.length > 0` | `VIOLATION` / `EFFECT_VIOLATED` |
-| `false-two-calls` (records) | `w(a); w(b); return 0n;` with `w(x: Cell[])` requiring `x.length > 0` and doing `const c = x[0]!; c.value = c.value;`; write a.value, read b.value | requires `a.length === b.length && a.length > 0`; ensures `a.length > 0` | `VIOLATION` / `EFFECT_VIOLATED` |
+| `false-two-calls` (records) | `w(a); w(b); return 0n;` with `w(x: Cell[])` requiring `x.length > 0` and doing `const c = x[0]!; c.value = c.value; return 0n;`; write a.value, read b.value | requires `a.length === b.length && a.length > 0`; ensures `a.length > 0` | `VIOLATION` / `EFFECT_VIOLATED` |
 | `false-escape` (records) | `const o = { value: 1n }; a[0] = o; return 0n;` write a | ensures `a.length > 0` | `NOT_PROVED` (`record_escape`) |
 
 Further: the four or more real functions that the last step finds in the sources, with licence, by the procedure of `corpus/real-world.md`, each with its expected result fixed before its run.
@@ -574,7 +574,7 @@ Each step is one commit or more, with RED and GREEN runs, gates closed until a g
 
 **Then the tagged group:** 9. Tagged and literal-union elements, their corpus cases, qualification.
 
-**Then the records group:** 10. The sets and the formula, effects on element fields, `record_escape`, the alias walk and D4; 11. calls with element records, corpus, qualification.
+**Then the records group:** 10. First the proof time of record targets is measured, with hand-written programs of growing size, before the code is built; then the sets and the formula, effects on element fields, `record_escape`, the alias walk and D4; 11. calls with element records, corpus, qualification.
 
 Steps 1 to 3 cover reading without loops, step 4 reading in loops (561 of the 875 only read, 247 have a loop), step 5 the 135 writers, step 6 the 155 with literals. Array parameters of numbers, strings and booleans are 160 of the typed ones and of a named type 89, which steps 10 and 11 cover.
 
@@ -591,7 +591,7 @@ Nothing in the spec is lowered by them. O3 of the first draft (`a[e]!`) is decid
 
 ## Changes to other documents
 
-`doc/viper-ts-m4-design.md` ("**`emit.ts` must never write**") and the header of `src/silver/emit.ts` get the exceptions of "What the emitter may write". The test at `tests/unit/emit.test.ts` that bans `while` in a program without a loop learns the stop of the records group. That test and `tests/unit/strings-emit.test.ts` refuse `domain` and `axiom` outside the number and string preludes: an array example added to them strips the allowed preludes first, and the patterns stay as strict.
+`doc/viper-ts-m4-design.md` ("**`emit.ts` must never write**") and the header of `src/silver/emit.ts` get the exceptions of "What the emitter may write". The M4 design also says that a callee's header in a caller's program differs from the callee's own program only in the method name and the field numbers. That no longer holds for a callee proved in its M3 form inside a program in the set form ("Arrays of records"), and the sentence gets this exception. The test at `tests/unit/emit.test.ts` that bans `while` in a program without a loop learns the stop of the records group. That test and `tests/unit/strings-emit.test.ts` refuse `domain` and `axiom` outside the number and string preludes: an array example added to them strips the allowed preludes first, and the patterns stay as strict.
 
 `doc/viper-ts-design.md`: "Shared objects" names the set form for arrays; Alternative E is taken for arrays. `doc/support.md`: the accepted and refused forms, the index rule, the assumptions, the limits, and that no contract can speak about all elements (O1). `README.md`: the arrays row of the table and the plan line.
 
