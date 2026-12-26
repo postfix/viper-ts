@@ -8,6 +8,7 @@
     "text": "corpus/test262-LICENSE"
   },
   "folders": [
+    "test/built-ins/Object/is",
     "test/language/expressions/arrow-function",
     "test/language/block-scope",
     "test/language/block-scope/return-from",
@@ -6409,6 +6410,22 @@
     {"file": "test/language/expressions/arrow-function/syntax/variations.js", "reason": "The calls invoke anonymous arrow expressions inline. Verified calls target named top-level functions, and hoisting changes the tested invocation form."},
     {"file": "test/language/expressions/arrow-function/throw-new.js", "reason": "Observes a runtime TypeError when an arrow is used as a constructor."},
     {"file": "test/language/expressions/arrow-function/unscopables-with-in-nested-fn.js", "reason": "Observes with-scope and Symbol.unscopables behavior with mutable globals and captured counters."},
-    {"file": "test/language/expressions/arrow-function/unscopables-with.js", "reason": "Observes with-scope and Symbol.unscopables behavior with mutable globals and captured counters."}
+    {"file": "test/language/expressions/arrow-function/unscopables-with.js", "reason": "Observes with-scope and Symbol.unscopables behavior with mutable globals and captured counters."},
+    {"file": "test/built-ins/Object/is/length.js", "reason": "Inspects the function length property descriptor. The admitted form is a direct Object.is call with two arguments."},
+    {"file": "test/built-ins/Object/is/name.js", "reason": "Inspects the function name property descriptor. The admitted form is a direct Object.is call with two arguments."},
+    {"file": "test/built-ins/Object/is/not-a-constructor.js", "reason": "Inspects constructor identity and attempts construction using Object.is rather than a direct call."},
+    {"file": "test/built-ins/Object/is/not-same-value-x-y-null.js", "cases": ["t262-true-object-is-null-undefined"], "used": "!Object.is(null, undefined) === true"},
+    {"file": "test/built-ins/Object/is/not-same-value-x-y-object.js", "reason": "Uses empty object literals and constructed or boxed objects. Empty record literals and Object construction are outside the modeled record subset."},
+    {"file": "test/built-ins/Object/is/not-same-value-x-y-string.js", "cases": ["t262-true-object-is-string-nullish"], "used": "!Object.is('', undefined) && !Object.is('', null) === true"},
+    {"file": "test/built-ins/Object/is/not-same-value-x-y-symbol.js", "reason": "Creates Symbol values to compare their identities. Symbol values are outside the modeled types."},
+    {"file": "test/built-ins/Object/is/not-same-value-x-y-type.js", "cases": ["t262-true-object-is-scalar-nullish"], "used": "!Object.is(NaN, undefined) && !Object.is(NaN, null) && !Object.is(true, undefined) && !Object.is(true, null) && !Object.is(false, undefined) && !Object.is(false, null) && !Object.is(0, undefined) && !Object.is(0, null) === true"},
+    {"file": "test/built-ins/Object/is/not-same-value-x-y-undefined.js", "cases": ["t262-true-object-is-undefined-null"], "used": "!Object.is(undefined, null) === true"},
+    {"file": "test/built-ins/Object/is/object-is.js", "reason": "Observes typeof on the Object.is property and inspects its descriptor. Object.is is admitted as a direct call only."},
+    {"file": "test/built-ins/Object/is/same-value-x-y-empty.js", "reason": "Calls Object.is without arguments; this needs the omitted-argument behavior outside the two-argument subset."},
+    {"file": "test/built-ins/Object/is/same-value-x-y-null.js", "cases": ["t262-true-object-is-same-null"], "used": "Object.is(null, null) === true"},
+    {"file": "test/built-ins/Object/is/same-value-x-y-object.js", "reason": "Creates an empty record, arrays and boxed or constructed objects. Empty record literals and these Object.is operands are outside the modeled record subset."},
+    {"file": "test/built-ins/Object/is/same-value-x-y-symbol.js", "reason": "Compares Symbol values to themselves. Symbol values are outside the modeled types."},
+    {"file": "test/built-ins/Object/is/same-value-x-y-undefined.js", "cases": ["t262-true-object-is-same-undefined"], "used": "Object.is(undefined, undefined) === true"},
+    {"file": "test/built-ins/Object/is/symbol-object-is-same-value.js", "reason": "Constructs and compares two Symbol values with equal descriptions. Symbol values are outside the modeled types."}
   ]
 }

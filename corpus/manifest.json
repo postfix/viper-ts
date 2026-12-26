@@ -25502,6 +25502,201 @@
     "witness": "Pinned Test262 cover line-terminator function-body assertion at line 17 and the Node probe both observe af(1) returning 1.",
     "sha256": "c24d2812ebaa153323e9a93674f92e1fe14bbca62c8a9571f9a73421ff69ff50"
    }
+  },
+  {
+   "id": "t262-true-object-is-same-null",
+   "origin": "test262 3bdf15a6e251: test/built-ins/Object/is/same-value-x-y-null.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "equal-boolean",
+    "literal-boolean",
+    "literal-null",
+    "object-is-tagged",
+    "return-boolean"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Object.is(null, null) === true",
+    "witness": "-",
+    "sha256": "ba6f4d8902e5d79737b4b64468ff6e9e5807ef4e5714060d8df9dcd7b7b949aa"
+   }
+  },
+  {
+   "id": "t262-true-object-is-same-undefined",
+   "origin": "test262 3bdf15a6e251: test/built-ins/Object/is/same-value-x-y-undefined.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "equal-boolean",
+    "literal-boolean",
+    "literal-undefined",
+    "object-is-tagged",
+    "return-boolean"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Object.is(undefined, undefined) === true",
+    "witness": "-",
+    "sha256": "60694efd83ff50625638cc67ca5617e9bcca0306d9bf2c402b5e9c51113b736c"
+   }
+  },
+  {
+   "id": "t262-true-object-is-null-undefined",
+   "origin": "test262 3bdf15a6e251: test/built-ins/Object/is/not-same-value-x-y-null.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "equal-boolean",
+    "literal-boolean",
+    "literal-null",
+    "literal-undefined",
+    "not",
+    "object-is-tagged",
+    "return-boolean"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "!Object.is(null, undefined) === true",
+    "witness": "-",
+    "sha256": "49205541c94968199fd053cb0c2e553818121b69fe652e79c369a056ac22c28e"
+   }
+  },
+  {
+   "id": "t262-true-object-is-undefined-null",
+   "origin": "test262 3bdf15a6e251: test/built-ins/Object/is/not-same-value-x-y-undefined.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "equal-boolean",
+    "literal-boolean",
+    "literal-null",
+    "literal-undefined",
+    "not",
+    "object-is-tagged",
+    "return-boolean"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "!Object.is(undefined, null) === true",
+    "witness": "-",
+    "sha256": "53e0ee196b731c0f7e3e5bf1dd8e692ba5eb25cd24c980305ff22e1748af6ec9"
+   }
+  },
+  {
+   "id": "t262-true-object-is-string-nullish",
+   "origin": "test262 3bdf15a6e251: test/built-ins/Object/is/not-same-value-x-y-string.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "and",
+    "equal-boolean",
+    "literal-boolean",
+    "literal-null",
+    "literal-string",
+    "literal-undefined",
+    "not",
+    "object-is-tagged",
+    "return-boolean",
+    "wrap-tagged"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "!Object.is('', undefined) && !Object.is('', null) === true",
+    "witness": "-",
+    "sha256": "4815be6264255b157c1e0a4e028e71dc9cacccabea85311228c710156662716d"
+   }
+  },
+  {
+   "id": "t262-true-object-is-scalar-nullish",
+   "origin": "test262 3bdf15a6e251: test/built-ins/Object/is/not-same-value-x-y-type.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "and",
+    "equal-boolean",
+    "global-nan",
+    "literal-boolean",
+    "literal-null",
+    "literal-number",
+    "literal-undefined",
+    "not",
+    "object-is-tagged",
+    "return-boolean",
+    "wrap-tagged"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "!Object.is(NaN, undefined) && !Object.is(NaN, null) && !Object.is(true, undefined) && !Object.is(true, null) && !Object.is(false, undefined) && !Object.is(false, null) && !Object.is(0, undefined) && !Object.is(0, null) === true",
+    "witness": "-",
+    "sha256": "10fca844973de39327c7db2f047757feca7767119b8cb93a91477ced1764c049"
+   }
   }
  ]
 }

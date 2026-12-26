@@ -2624,6 +2624,41 @@
    "id": "t262-true-arrow-cover-newline-block",
    "sha256": "a06cd8204763ee5611a1e418871df4ddcf5d88fa8ebb91abfde4f2a8d2945ed3",
    "reason": "Cover the pinned arrow-function folder with reviewed eligible forms and documented exclusions"
+  },
+  {
+   "id": "manifest",
+   "sha256": "3a97e12723a6e2bbe24d300bb9fde3a7815ffd933792a2238aa1682eb75d7dfc",
+   "reason": "Cover the pinned Object.is folder with reviewed SameValue cases and documented exclusions"
+  },
+  {
+   "id": "t262-true-object-is-same-null",
+   "sha256": "fc463addfc0660f76d470066bdb0ff24b99c8fb764836f2adf563d7c2c35b907",
+   "reason": "Cover the pinned Object.is folder with reviewed SameValue cases and documented exclusions"
+  },
+  {
+   "id": "t262-true-object-is-same-undefined",
+   "sha256": "54375478a8f47849f07912a895950b5bab263594dbba601626a7c8ac7c2fac2e",
+   "reason": "Cover the pinned Object.is folder with reviewed SameValue cases and documented exclusions"
+  },
+  {
+   "id": "t262-true-object-is-null-undefined",
+   "sha256": "0ea9bfdc074c3f2a7a93ed3feefeec6d32f1481c889f655507f1b9659899bc5f",
+   "reason": "Cover the pinned Object.is folder with reviewed SameValue cases and documented exclusions"
+  },
+  {
+   "id": "t262-true-object-is-undefined-null",
+   "sha256": "63a01d61c89ca168f4ed2f74960617791cc6d62bd38c76124243cc07d125bd65",
+   "reason": "Cover the pinned Object.is folder with reviewed SameValue cases and documented exclusions"
+  },
+  {
+   "id": "t262-true-object-is-string-nullish",
+   "sha256": "8feeb3f774c102d55e7eb52466f7450158f5c293a8209065260a01ceab958afc",
+   "reason": "Cover the pinned Object.is folder with reviewed SameValue cases and documented exclusions"
+  },
+  {
+   "id": "t262-true-object-is-scalar-nullish",
+   "sha256": "bf65815715d9ebae87e75e40d790eccf119e6146243505422e52d6849e917c32",
+   "reason": "Cover the pinned Object.is folder with reviewed SameValue cases and documented exclusions"
   }
  ]
 }
