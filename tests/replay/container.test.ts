@@ -17,6 +17,7 @@ import { loadSchema } from "../../src/json.ts";
 import type { HostEnvironment } from "../../src/process.ts";
 import { checkContainerEngine, type HostConfig } from "../../src/toolchain.ts";
 import { HANG_MS } from "../unit/helpers/hang.ts";
+import { waitFor } from "../unit/helpers/wait.ts";
 
 // Docker gets these as empty variables, so that it cannot fill them from its own configuration.
 const proxies = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"].flatMap((name) => [name, name.toLowerCase()]);
@@ -875,10 +876,8 @@ async function standInReplay(files: Record<string, string>, output: string | und
 }
 
 // Waits for what a stand-in does, with a clock that the test does not mock.
-const turn = () => new Promise((done) => setImmediate(done));
-async function reached(state: string, file: string): Promise<void> {
-  while (!existsSync(join(state, file))) await turn();
-}
+const reached = (state: string, file: string, work: Promise<unknown>) =>
+  waitFor(() => existsSync(join(state, file)), `the stand-in wrote ${file}`, work);
 
 test("stand-in: the time to start the container is not taken from the program", async (t) => {
   const { engine, state } = standIn(line(0));
@@ -889,11 +888,14 @@ test("stand-in: the time to start the container is not taken from the program", 
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const request = { folder: newFolder(), module: fixture("calls"), export: "abs", inputs: [[int(0)]] };
   const replayed = replayInContainer(engine, image, { ...request, timeoutMs: 2000 });
-  await reached(state, "arguments");
+  await reached(state, "arguments", replayed);
   // The engine is asked five times whether the container runs, each time a second after its last answer, so
   // more than the limit of the program passes before the container starts. The clock moves on until then.
   const asked = () => (existsSync(join(state, "inspects")) ? readFileSync(join(state, "inspects"), "utf8").length : 0);
-  while (asked() < 5 && !existsSync(join(state, "removals"))) {
+  // A replay that ended has no container left to ask about.
+  let over = false;
+  void replayed.finally(() => (over = true));
+  while (!over && asked() < 5 && !existsSync(join(state, "removals"))) {
     t.mock.timers.tick(10);
     await new Promise((done) => real(done, 10));
   }
@@ -922,7 +924,7 @@ test("stand-in: a container that never starts ends at the limit of the engine an
   const request = { folder: newFolder(), module: fixture("calls"), export: "abs", inputs: [[int(0)]] };
   const replayed = replayInContainer(engine, image, { ...request, timeoutMs: 500, engineTimeoutMs: 10_000 });
   const log = () => (existsSync(join(state, "log")) ? readFileSync(join(state, "log"), "utf8").trimEnd().split("\n") : []);
-  while (log().length === 0) await turn();
+  await waitFor(() => log().length > 0, "the stand-in was started", replayed);
   const client = Number(readFileSync(join(state, "client"), "utf8"));
   // So that the stand-in does not stay when the test fails. Never 0 or 1, which would name more processes.
   t.after(() => {
