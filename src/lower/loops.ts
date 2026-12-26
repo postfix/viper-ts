@@ -332,13 +332,14 @@ export function allocatedTypes(root: unknown): ValueType[] {
   return [...types].sort();
 }
 
-// The variables that only ever hold arrays that the function made: each value is a literal or another of these.
-function madeArrays(fn: FunctionIr): Set<Variable> {
+// The variables that only ever hold arrays that are made below `root`: each value that they get there is a literal
+// or another of these. `before` marks a variable that holds a value from elsewhere, which is none of these.
+function madeArrays(root: unknown, before: (variable: Variable) => boolean): Set<Variable> {
   // What each variable gets: true for a literal, or the variable that it copies.
   const sources = new Map<Variable, (Variable | boolean)[]>();
   // A temporary holds one value at a time, and is read directly behind its assignment.
   const temporaries = new Map<Variable, Variable | boolean>();
-  visit(fn.body, (node) => {
+  visit(root, (node) => {
     const s = node as Extract<Statement, { kind: 'assign' }>;
     if (s.kind !== 'assign' || !isArray(s.variable.type)) return;
     const from = s.value.kind === 'array-literal' ? true : s.value.kind !== 'variable' ? false
@@ -346,7 +347,7 @@ function madeArrays(fn: FunctionIr): Set<Variable> {
     if (s.variable.kind === 'temporary') temporaries.set(s.variable, from);
     else sources.set(s.variable, [...sources.get(s.variable) ?? [], from]);
   });
-  const made = new Set(sources.keys());
+  const made = new Set([...sources.keys()].filter((variable) => !before(variable)));
   for (let changed = true; changed;) {
     changed = false;
     for (const variable of made) {
@@ -418,12 +419,12 @@ function writtenFrom(fn: FunctionIr, loop: Loop): Set<Variable> {
 
 // What the lines of each loop need of the whole function, found once: a walk for each loop would take the time of
 // loops times size.
-interface Arrays { assigned: Map<Variable, number>; made: Set<Variable>; reached: Set<ValueType> }
+interface Arrays { assigned: Map<Variable, number>; reached: Set<ValueType> }
 const wholes = new WeakMap<FunctionIr, Arrays>();
 
 function arraysOf(fn: FunctionIr): Arrays {
   let found = wholes.get(fn);
-  if (!found) wholes.set(fn, found = { assigned: arraysAssigned(fn.body), made: madeArrays(fn), reached: new Set(elementTypesOf(fn)) });
+  if (!found) wholes.set(fn, found = { assigned: arraysAssigned(fn.body), reached: new Set(elementTypesOf(fn)) });
   return found;
 }
 
@@ -435,16 +436,18 @@ function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
   // The types with a written array that no line can name: one in a temporary, or one that the loop assigns.
   const unnamed = new Set<ValueType>();
   const parts = [loop.test, loop.condition, loop.body, loop.update, loop.invariants.map(({ expression }) => expression)];
-  const { assigned: all, made, reached: located } = arraysOf(fn);
+  const { assigned: all, reached: located } = arraysOf(fn);
   const inside = arraysAssigned(parts);
   // A variable that is assigned only in the loop is declared there, and holds nothing at its start.
   const before = (variable: Variable) => variable.kind === 'parameter' || (all.get(variable) ?? 0) > (inside.get(variable) ?? 0);
+  // Those that hold only arrays of this loop. A copy of a literal from before the loop is not one of them.
+  const fresh = madeArrays(parts, before);
   const allocated = allocatedTypes(parts);
   for (const type of allocated) types.add(type);
   // `named` is undefined for a written array that no variable of the source holds.
   const wrote = (named: Variable | undefined, type: ValueType) => {
     // An array that the loop made is in no location of its start: the frame line says nothing about it.
-    if (named && !before(named) && made.has(named)) return;
+    if (named && fresh.has(named)) return;
     if (named) written.add(named);
     if (!named || inside.has(named)) unnamed.add(type);
   };

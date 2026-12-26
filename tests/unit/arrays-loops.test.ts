@@ -149,3 +149,20 @@ test('a counter that starts at -0 has the facts that give it a key', LIMIT, asyn
   }`);
   assert.match(body, /\n {2}assert js_ix_literal\(0\) && js_ix_whole\(t\d+\)\n {2}v2_i := t\d+\n/);
 });
+
+// A write through a copy of an array that stood before the loop changes that array.
+test('a loop has no frame line for a write that can reach an array from before it', LIMIT, async () => {
+  const frame = /==> l\.js_el_bigint == old\[l_loop0\]\(l\.js_el_bigint\)\n/;
+  for (const source of [
+    'export function f(): bigint { const d = [0n]; let n = 0n; while (n < 2n) { const c = d; c[0] = n; n++; } return d[0]!; }',
+    'export function f(): bigint { let n = 0n; let p = [0n]; while (n < 3n) { const q = p; p = [n, n]; q[0] = 7n; n++; } return p[1]! + n; }',
+    'export function f(): bigint { let p = [0n]; let n = 0n; while (n < 2n) { let q = [n]; if (n > 0n) q = p; q[0] = 7n; n++; } return p[0]!; }',
+  ]) {
+    const { body } = await programOf(source, []);
+    assert.ok(!frame.test(body), `${source}\n${body}`);
+  }
+  // Every value of the written variable comes from a literal in the loop.
+  const { body } = await programOf(
+    'export function f(): bigint { let n = 0n; while (n < 2n) { let c = [0n]; const q = c; c = [n]; q[0] = n; c[0] = n; n++; } return n; }', []);
+  assert.match(body, frame);
+});
