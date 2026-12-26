@@ -58,3 +58,16 @@ test('a clause needs the effect on the elements that it reads, and reads them fr
   await assert.rejects(lower(source, [{ symbol: 'f', effects: ['r a.[]'], ensures: ['old(a)[0] > 0n'] }]),
     /read from a name/);
 });
+
+// Under the tag of a value, and in a tagged `? :`, the program has a path that never reads the element, so its
+// bound would not be checked: with `n === undefined`, `n !== a[1.5]` would hold without a read.
+test('a read of an element is refused where a tag decides whether the program reads it', LIMIT, async () => {
+  const source = 'export function f(a: bigint[], n: bigint | undefined, m: bigint | undefined, i: number): boolean { return true; }';
+  for (const clause of ['n !== a[1.5]', 'n === a[i]', 'n !== old(a[i])', '(a[0] > 0n ? n : m) === n || a[0] <= 0n']) {
+    await assert.rejects(lower(source, [{ symbol: 'f', effects: ['r a.[]'], ensures: [clause] }]), /a read of an element/, clause);
+  }
+  await assert.rejects(lower(source, [{ symbol: 'f', effects: ['r a.[]'], requires: ['n === a[1.5]'] }]), /a read of an element/);
+  // Where no tag stands in the way, a read is accepted beside a tagged value.
+  const [fn] = await lower(source, [{ symbol: 'f', effects: ['r a.[]'], requires: ['a.length > 0'], ensures: ['n === undefined || a[0] > 0n'] }]);
+  assert.equal(emitProgram(fn!).obligations.filter(({ kind }) => kind === 'contract_index').length, 1);
+});

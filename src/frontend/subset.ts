@@ -174,8 +174,8 @@ export interface ExpressionContext {
   /** `old` in a clause, and a call of a function in a body. */
   call?(node: CallExpression, depth: number): ExpressionType | undefined;
   /**
-   * How many operations with a check of their own were read: a division of bigints, and a use of a tagged value
-   * as its base type. Whoever adds such an operation counts it here.
+   * How many operations with a check of their own were read: a division of bigints, a read of an element, and a
+   * use of a tagged value as its base type. Whoever adds such an operation counts it here.
    */
   checks: { count: number };
   /** Whether this `undefined` is the global one. */
@@ -346,6 +346,8 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     }
     const type = elementOf(array);
     context.element(type, node as ElementAccessExpression);
+    // A clause checks the bound where the element is read, so the read cannot stand under the tag of a value.
+    context.checks.count += 1;
     return type;
   };
 
@@ -478,7 +480,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     // In a clause the check of a division or of a narrowing anywhere inside would stand under the tag of its
     // value, where the program cannot state it. That holds also for the condition of a tagged conditional.
     if (!context.sameRecords && (checkedInside || (syntax === null && kinds[0] !== 'boolean'))) {
-      context.reject(node, 'a division or a use of such a value as its base type is not supported where a value can be null or undefined');
+      context.reject(node, 'a division, a read of an element or a use of such a value as its base type is not supported where a value can be null or undefined');
       return undefined;
     }
     if (syntax === null && kinds[0] !== 'boolean') narrow();
