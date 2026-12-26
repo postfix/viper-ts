@@ -100,6 +100,15 @@ test('quantifier permission errors keep their invariant, call, and well-definedn
     assert.deepEqual([unmarked.obligations[0]!.state, unmarked.unmatched.length], ['UNKNOWN', 1], `${kind}: plain clause`);
   }
 
+  const invariantSites = listObligations([site('invariant_entry', 1), site('well_formed', 1)]);
+  const invariantSite = invariantSites.find(({ kind }) => kind === 'invariant_entry')!;
+  const invariantPermission = error('invariant.not.established', 'insufficient.permission', 1);
+  const invariantWellFormedness = error('not.wellformed', 'insufficient.permission', 1);
+  const paired = judgeProof(invariantSites, {
+    outcome: 'verification_failure', result: { errors: [invariantPermission, invariantWellFormedness] } as never,
+  }, [{ id: invariantSite.id, kind: 'invariant_entry', silverSpan: invariantSite.silverSpan }]);
+  assert.deepEqual([paired.obligations.map(({ kind, state }) => [kind, state]), paired.unmatched],
+    [[['invariant_entry', 'REJECTED'], ['well_formed', 'REJECTED']], []]);
   const wellDefined = judge(listObligations([site('well_formed', 1)]), error('not.wellformed', 'insufficient.permission', 1));
   assert.deepEqual([wellDefined.obligations[0]!.state, wellDefined.unmatched.length], ['REJECTED', 0]);
   const elsewhere = error('not.wellformed', 'insufficient.permission', 2);

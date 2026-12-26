@@ -275,6 +275,35 @@ test("row 4: rejected obligations", () => {
   }
 });
 
+test("a quantified invariant permission failure keeps the paired well-formedness classification", () => {
+  const invariant: UnjudgedObligation = {
+    id: "invariant_entry:0", kind: "invariant_entry", clauseId: "invariants[0].clauses[0]",
+    sourceSpan: SPAN, silverSpan: silver(9), origin: "contract", sourceSha256: "a".repeat(64),
+  };
+  const wellFormed: UnjudgedObligation = {
+    id: "well_formed:0", kind: "well_formed", clauseId: invariant.clauseId,
+    sourceSpan: SPAN, silverSpan: silver(9), origin: "contract", sourceSha256: "a".repeat(64),
+  };
+  const permission = error("invariant.not.established", 9, { reason: "insufficient.permission" });
+  const undefinedRead = error("not.wellformed", 9, { reason: "insufficient.permission" });
+  const permissionSite = { id: invariant.id, kind: "invariant_entry" as const, silverSpan: invariant.silverSpan };
+  const got = decide(facts({
+    obligations: [POST, SRC, invariant, wellFormed],
+    main: { ...main("verification_failure", [permission, undefinedRead]), quantifiedPermissionSites: [permissionSite] },
+  }));
+  is(got, "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+
+  const unrelated: UnjudgedObligation = {
+    ...invariant, id: "invariant_kept:0", kind: "invariant_kept", silverSpan: silver(10),
+  };
+  const mixed = decide(facts({
+    obligations: [POST, SRC, invariant, wellFormed, unrelated],
+    main: { ...main("verification_failure", [permission, undefinedRead,
+      error("invariant.not.preserved", 10, { reason: "assertion.false" })]), quantifiedPermissionSites: [permissionSite] },
+  }));
+  is(mixed, "NOT_PROVED", "OBLIGATION_REJECTED");
+});
+
 // M1 design "How a status is chosen": the two reasons with which Z3 says that it stopped looking.
 const gaveUp = (reasonUnknown: string) => ({ ...rejected, reasonUnknown });
 const proofOf = (errors: RunnerError[], extra: Partial<Facts> = {}) =>
