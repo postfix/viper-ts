@@ -2239,3 +2239,45 @@ test("a receipt whose constant is not at its place in the saved source is corrup
     await assert.rejects(forge(change), /the constants of targets\/0 are not those of the saved source/, String(change));
   }
 });
+
+// The bundle chooses the spans, so the reader reads of each one only what its name can need, and the cost does not
+// grow with the number of constants times the size of the file.
+test("the reader of a bundle decodes of a constant's span only the bytes that its name can need", { timeout: 600_000 }, async (t) => {
+  // Each letter of the names is written with its longest escape, so a name needs every byte of them. The second
+  // name is the first one with one more such letter behind it.
+  const name = "\\u{00004E}\\u{00004F}";
+  const k = `export const ${name} = 5n;\nexport const ${name}\\u{000061} = 5n;\n// ${"x".repeat(10_000)}\n`;
+  const { out } = await proved({ "src/k.ts": k,
+    "src/abs.ts": 'import { NO } from "./k.js";\nexport function abs(x: bigint): bigint {\n  return x + NO - NO;\n}\n' });
+  const size = Buffer.byteLength(k);
+  let copies = 0;
+  // A copy whose constant has another span, with the digest of the contract made to fit.
+  const spanned = (change: (span: { startByte: number; endByte: number }) => void) => {
+    const copy = `${out}-span-${copies++}`;
+    cpSync(out, copy, { recursive: true });
+    rewrite(copy, (receipt) => {
+      const { claim } = receipt.targets[0];
+      const old = contractDigestOf(claim);
+      change(claim.constants[0].span);
+      const path = "targets/0/resolved-contract.json";
+      const text = readFileSync(join(copy, path), "utf8").replace(old, contractDigestOf(claim));
+      writeFileSync(join(copy, path), text);
+      Object.assign(receipt.artifacts.find((of: any) => of.relativePath === path), { sha256: h(text), sizeBytes: Buffer.byteLength(text) });
+    });
+    return copy;
+  };
+  const long = spanned((span) => (span.endByte = size));
+  const decoded: number[] = [];
+  const original = Buffer.prototype.toString;
+  t.mock.method(Buffer.prototype, "toString", function (this: Buffer, ...args: [BufferEncoding?, number?, number?]) {
+    if (this.length === size && args.length === 3) decoded.push(args[2]! - args[1]!);
+    return original.apply(this, args);
+  });
+  await readBundle(long);
+  // Ten bytes for each of the two letters and for what follows them, and four before the declaration.
+  assert.ok(decoded.length > 0 && Math.max(...decoded) <= 30, JSON.stringify(decoded));
+  // What follows the name is still read when both are written with the longest escapes.
+  const longer = k.indexOf(name, k.indexOf(name) + 1);
+  await assert.rejects(readBundle(spanned((span) => Object.assign(span, { startByte: longer, endByte: size }))),
+    /the constants of targets\/0 are not those of the saved source/);
+});

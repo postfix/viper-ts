@@ -370,7 +370,10 @@ const PART_BEFORE = /[$\u200c\u200d\p{ID_Continue}]$/u;
 
 // Whether the text of a declaration begins with the name, which a file can write with escapes.
 function declaredAt(source: Buffer, { startByte, endByte }: SourcePosition, name: string): boolean {
-  const text = source.toString("utf8", startByte, endByte).replace(/\\u(?:\{([0-9a-fA-F]{1,6})\}|([0-9a-fA-F]{4}))/g,
+  // Only what the name and the character behind it can need: an escape has at most ten bytes for a unit. The
+  // bundle chooses the span, so the reader must not do work for all of it.
+  const end = Math.min(endByte, startByte + 10 * (name.length + 1));
+  const text = source.toString("utf8", startByte, end).replace(/\\u(?:\{([0-9a-fA-F]{1,6})\}|([0-9a-fA-F]{4}))/g,
     (escape, braced, four) => {
       const code = parseInt(braced ?? four, 16);
       return code > 0x10ffff ? escape : String.fromCodePoint(code);
