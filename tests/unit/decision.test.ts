@@ -893,3 +893,15 @@ test("a rejected contract_index ends as CONTRACT_NOT_WELL_DEFINED, and each elem
   is(decide(facts({ ...all, main: failed })), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
   is(decide(facts({ ...all, divisions: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
 });
+
+test("a rejected contract_range ends as CONTRACT_NOT_WELL_DEFINED, and a lost one is noticed", () => {
+  const RANGE: UnjudgedObligation = {
+    id: "contract_range:0", kind: "contract_range", clauseId: "ensures[0]", sourceSpan: SPAN, silverSpan: silver(6), origin: "contract",
+    sourceSha256: "a".repeat(64),
+  };
+  const all = { obligations: [POST, RANGE], needed: [], divisions: [needed(RANGE)] };
+  const failed = main("verification_failure", [error("application.precondition", 6)]);
+  is(decide(facts({ ...all, main: failed })), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+  is(decide(facts({ ...all, divisions: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(facts({ ...all, obligations: [POST] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+});

@@ -39,3 +39,17 @@ export function quantifiedClause(fn: FunctionIr): Clause | undefined {
   };
   return find(fn);
 }
+
+const COMPARISONS = new Set(['===', '!==', '<', '<=', '>', '>=']);
+const isBound = (e: Expression) => e.kind === 'variable' && e.variable.kind === 'bound';
+
+/**
+ * The index terms that a node brings by itself: the bounds of each range of a quantifier, or what a bound name is
+ * compared with. The index of an element is not among them.
+ */
+export function indexTermsOf(e: Expression): Expression[] {
+  if (e.kind === 'quantifier') return e.ranges.flatMap(({ start, end }) => [start, end]);
+  if (e.kind !== 'binary' || !COMPARISONS.has(e.operator)) return [];
+  const other = isBound(e.left) ? e.right : isBound(e.right) ? e.left : undefined;
+  return other === undefined || isBound(other) ? [] : [other];
+}

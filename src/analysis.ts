@@ -36,6 +36,7 @@ import { sha256 } from "./hash.ts";
 import { structureOf } from "./json.ts";
 import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules, type Callee } from "./lower/lower.ts";
+import { indexTermsOf } from "./lower/quantifiers.ts";
 import { emitPrecondition, emitProgram, modelParameters, NotLoweredError, ProgramLimitError, type Program } from "./silver/emit.ts";
 import { MapBuilder } from "./silver/map.ts";
 import { resolvedClause, type ResolvedContract } from "./evidence/contract.ts";
@@ -631,6 +632,14 @@ export function addedOf(ir: FunctionIr, members: number): Needed[] {
   ];
 }
 
+// The number variable of an index term, which has to be shown to be a key. An index term is a literal, a.length, a
+// variable, or one of these plus or minus a literal; only a clause has a quantifier.
+function numberVariable(term: Expression, clauseId?: string): Division[] {
+  const variable = term.kind === "binary" ? term.left : term;
+  return clauseId === undefined || variable.kind !== "variable" || variable.variable.kind === "bound"
+    ? [] : [{ kind: "contract_range", clauseId, sourceSpan: variable.span }];
+}
+
 // The bigint divisions and remainders, which throw on a zero divisor; dividing numbers never does. Not by the
 // emitter's own test, so that a fault there does not hide a missing obligation.
 function dividing(e: Expression, clauseId?: string): Division[] {
@@ -648,13 +657,14 @@ function dividing(e: Expression, clauseId?: string): Division[] {
     case "element": return [...all(e.array, e.index),
       ...(clauseId === undefined || (e.index.kind === "variable" && e.index.variable.kind === "bound")
         ? [] : [{ kind: "contract_index" as const, clauseId, sourceSpan: e.span }])];
-    case "quantifier": return all(...e.ranges.flatMap(({ start, end }) => [start, end]), e.body);
+    case "quantifier": return [...indexTermsOf(e).flatMap((term) => numberVariable(term, clauseId)),
+      ...all(...e.ranges.flatMap(({ start, end }) => [start, end]), e.body)];
     case "narrow": {
       const found = { kind: "narrowing" as const, ...(clauseId !== undefined && { clauseId }), sourceSpan: e.span };
       return [...all(e.operand), found];
     }
     case "binary": {
-      const inside = all(e.left, e.right);
+      const inside = [...indexTermsOf(e).flatMap((term) => numberVariable(term, clauseId)), ...all(e.left, e.right)];
       if (e.type !== "bigint" || (e.operator !== "/" && e.operator !== "%")) return inside;
       const found = clauseId === undefined ? { kind: "source_division" as const } : { kind: "contract_division" as const, clauseId };
       return [...inside, { ...found, sourceSpan: e.span }];

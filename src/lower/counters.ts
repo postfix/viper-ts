@@ -5,6 +5,7 @@
 import { isArray } from '../values.ts';
 import type { Expression, FunctionIr, Statement, Variable } from './ir.ts';
 import { integralConstant } from './lengths.ts';
+import { indexTermsOf } from './quantifiers.ts';
 
 /** What an assignment gives a counter. `step` is its own value plus or minus `by`. */
 export type CounterValue =
@@ -49,8 +50,9 @@ function visit(node: unknown, found: (node: Record<string, unknown>) => void): v
   for (const part of Object.values(node)) visit(part, found);
 }
 
-// The locals and parameters that reach an index: they stand in an index, in an argument of a call of a function with
-// an array parameter, in a returned value while an `ensures` has `result` in an index, in a value that is written to
+// The locals and parameters that reach an index: they stand in an index, in a bound of a quantifier, beside a bound
+// name in a comparison, in an argument of a call of a function with
+// an array parameter, in a returned value while an `ensures` has `result` in one of these places, in a value that is written to
 // a field or an element, or in a value that is assigned to one that reaches an index.
 function reachingIndex(fn: FunctionIr, body: readonly Statement[]): Set<Variable> {
   const reaches = new Set<Variable>();
@@ -70,13 +72,16 @@ function reachingIndex(fn: FunctionIr, body: readonly Statement[]): Set<Variable
   };
   const reach = (e: unknown, temporaries: Temporaries) => variablesOf(e, temporaries).forEach((variable) => reaches.add(variable));
   let resultIndexes = false;
+  // What has to have a key at a node: the index of an element, and what a quantifier adds.
+  const keyed = (node: Record<string, unknown>): unknown[] =>
+    (node.kind === 'element' ? [node.index] : indexTermsOf(node as unknown as Expression));
   visit(fn.ensures, (node) => {
-    if (node.kind === 'element' && [...variablesOf(node.index, new Map())].some(({ kind }) => kind === 'result')) resultIndexes = true;
+    if ([...variablesOf(keyed(node), new Map())].some(({ kind }) => kind === 'result')) resultIndexes = true;
   });
   // The indexes, arguments and written values in an expression.
   const uses = (e: unknown, temporaries: Temporaries) => visit(e, (node) => {
-    if (node.kind === 'element') reach(node.index, temporaries);
-    else if (node.kind === 'allocate') reach(node.fields, temporaries);
+    reach(keyed(node), temporaries);
+    if (node.kind === 'allocate') reach(node.fields, temporaries);
     else if (node.kind === 'array-literal') reach(node.elements, temporaries);
     else if (node.kind === 'call' && fn.callees[node.callee as number]!.fn.parameters.some(({ type }) => isArray(type))) {
       reach(node.arguments, temporaries);

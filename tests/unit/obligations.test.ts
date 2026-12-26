@@ -19,6 +19,7 @@ const EXPECTED: [Site['kind'], string, string][] = [
   ['write_effect', 'assert.failed', 'assertion.false'],
   ['source_division', 'application.precondition', 'assertion.false'],
   ['contract_division', 'application.precondition', 'assertion.false'],
+  ['contract_range', 'application.precondition', 'assertion.false'],
   ['invariant_entry', 'invariant.not.established', 'assertion.false'],
   ['invariant_kept', 'invariant.not.preserved', 'assertion.false'],
   ['loop_permission_entry', 'invariant.not.established', 'insufficient.permission'],
@@ -33,7 +34,7 @@ const KINDS = EXPECTED.map(([kind]) => kind);
 // Errors that only a fault of Viper-TS can cause.
 const NEVER = ['not.wellformed', 'assignment.failed', 'exhale.failed'];
 // These take every reason of their error (M4 design "Obligations" for call_transfer).
-const ANY_REASON = (kind: string) => kind.endsWith('_division') || kind === 'call_transfer';
+const ANY_REASON = (kind: string) => kind.endsWith('_division') || kind === 'contract_range' || kind === 'call_transfer';
 
 test('the kinds are listed in their order, and by position within one kind', () => {
   const sites = [...KINDS].reverse().flatMap((kind, i) => [site(kind, 2 * i + 2), site(kind, 2 * i + 1)]);

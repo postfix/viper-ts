@@ -29,6 +29,8 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   index_bounds: { error: 'assert.failed', reason: 'assertion.false' },
   // The function that reads an element of a clause needs the index to be inside the array.
   contract_index: { error: 'application.precondition' },
+  // A number variable beside a quantifier needs to be a key: whole, from 0 to 4294967295.
+  contract_range: { error: 'application.precondition' },
   invariant_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
   invariant_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
   loop_permission_entry: { error: 'invariant.not.established', reason: 'insufficient.permission' },
