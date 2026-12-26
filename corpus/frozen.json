@@ -1419,6 +1419,36 @@
    "id": "false-object-is-tagged",
    "sha256": "a9d796c6a623c2a56de286b0df382a45a9adc2773550b032833575df9c4ae223",
    "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "manifest",
+   "sha256": "910b10f0b26178642b48be43f11bcebe262352634abb7e74619f22f4ec40a91b",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "true-number-is-safe-integer",
+   "sha256": "1b83d0cc52a9b5c35c047b067a8627f85d24529c572070c20e250b77ea69805a",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-number",
+   "sha256": "77f427fe76b0199c699ad2064f0f527a7bd1860cc00454cff90f4f8c5afe1963",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-tagged",
+   "sha256": "4b87da8ab423add428bca0afc723d3bc451530fd126638060c935cbcc5def4d0",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "true-number-is-nan-tagged",
+   "sha256": "7173cf2dfe25735b839278c728b299a9176a7ca14305befb6a7d73e4ba59c150",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "false-number-is-nan-tagged",
+   "sha256": "aba39d02df3564f6c389a8b721c217c06d00f665b6b18f98a08479b47741acac",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
   }
  ]
 }
