@@ -1211,25 +1211,37 @@ test("an unsupported platform is UNSUPPORTED with exit code 2, and nothing is co
 test("a bundle of an older receipt version is answered by name, not as a false one", { timeout: 600_000 }, async () => {
   const { out, repeat } = await proved();
   rewrite(out, (receipt) => (receipt.schemaVersion = 1));
-  const message = "the bundle has receipt schema version 1 and this version of Viper-TS reads versions 2 and 3: repeat it with the version that made it";
+  const message = "the bundle has receipt schema version 1 and this version of Viper-TS reads versions 2 to 4: repeat it with the version that made it";
   const output = { status: "UNSUPPORTED", reasonCode: "UNSUPPORTED_RECEIPT_VERSION", message };
   assert.deepEqual(await reproduce(repeat), { output, exitCode: 2 });
   assert.equal(loadSchema("command-output")(output), null);
-  // Any other version says nothing that could be named.
+  // The current version is readable, so the original bundle matches again.
   rewrite(out, (receipt) => (receipt.schemaVersion = 4));
-  assert.deepEqual((await reproduce(repeat)).output, BUNDLE);
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
 });
 
 // The repeated run writes the version of the bundle, so that its files can be compared byte for byte.
 test("a bundle of each of the versions 2 and 3 is repeated in its own version", { timeout: 600_000 }, async () => {
-  for (const receiptVersion of [2, undefined] as const) {
+  for (const receiptVersion of [2, 3, undefined] as const) {
     const made = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
     await verify({ ...made.options, ...(receiptVersion && { receiptVersion }) });
     const { lockPath, host, workDir, configPath, out } = made.options;
     const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
-    assert.equal((await readBundle(out)).receipt.schemaVersion, receiptVersion ?? 3);
+    assert.equal((await readBundle(out)).receipt.schemaVersion, receiptVersion ?? 4);
     assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
   }
+});
+
+test("a version 3 bundle repeats successfully without a claim result", { timeout: 600_000 }, async () => {
+  const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
+  await verify({ ...options, receiptVersion: 3 });
+  const saved = await readBundle(options.out);
+  assert.equal(saved.receipt.schemaVersion, 3);
+  const claim = saved.receipt.targets[0]!.claim!;
+  assert.equal(Object.hasOwn(claim, "result"), false);
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeated = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() });
+  assert.deepEqual(repeated, { output: { result: "match", differences: [] }, exitCode: 0 });
 });
 
 // R-SEC-04: the recorded identity of the execution is that of replay.json and, when both runs have one, of

@@ -34,7 +34,7 @@ function abs(): TargetResult {
     target: { relativePath: "src/abs.ts", symbol: "abs", sourceSha256: hash, utf16Span: { start: 0, end: 68 }, byteSpan: { start: 0, end: 68 } },
     status: "PROVED", reasonCode: null, diagnostics: [],
     claim: {
-      kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m2", features: ["negate", "return", "scalar.bigint"], inputDomain: [{ name: "x", type: "bigint" }],
+      kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m2", result: { type: "bigint" }, features: ["negate", "return", "scalar.bigint"], inputDomain: [{ name: "x", type: "bigint" }],
       assumptions: [...ASSUMPTIONS], conditionalOn: "external-callers",
       preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: [],
     },
@@ -75,7 +75,7 @@ function addedOf(target: any, contractDigest: string): any[] {
 // What a producer adds: the reasons for what is absent, the witness digests, and the hashes of the obligation lists.
 function seal<T>(value: T): T {
   const given = value as any;
-  for (const target of given.schemaVersion === 3 ? given.targets ?? [] : []) {
+  for (const target of given.schemaVersion !== 2 ? given.targets ?? [] : []) {
     if (!target.claim || !target.obligations) continue;
     const own = target.obligations.filter(({ kind }: { kind: ObligationKind }) => !ADDED_KINDS.has(kind));
     target.obligations = [...own, ...addedOf(target, given.inputs?.contractDigest ?? hash)];
@@ -94,7 +94,7 @@ function proved(): Receipt {
 
 function unsealed(): Receipt {
   return {
-    schemaVersion: 3, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+    schemaVersion: 4, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
     status: "PROVED", reasonCode: null, diagnostics: [], scope: "targets",
     confinement: { mode: "confined", mechanism: "the launcher" },
     inputs: {
@@ -555,7 +555,7 @@ test("members and features are each read a few times, however many there are", (
 
 test("the artifacts are read a few times, however many targets there are", () => {
   const receipt = proved();
-  receipt.targets = seal({ schemaVersion: 3, targets: Array.from({ length: 100 }, () => abs()), artifacts: [], inputs: {}, toolchain: {} }).targets;
+  receipt.targets = seal({ schemaVersion: 4, targets: Array.from({ length: 100 }, () => abs()), artifacts: [], inputs: {}, toolchain: {} }).targets;
   receipt.artifacts.push(...receipt.targets.flatMap((_, i) =>
     i === 0 ? [] : ["program.vpr", "map.json", "resolved-contract.json", "obligations.json", "log.txt", "runner-result.json"].map((f) => artifact(`targets/${i}/${f}`))));
   for (const listed of receipt.artifacts) if (listed.relativePath.endsWith("obligations.json")) listed.sha256 = sha(obligationsFile(receipt.targets[0]!.obligations));
@@ -677,8 +677,9 @@ test("a receipt with the profile m1 is still accepted, another profile is not", 
 test("a number can be a parameter, a witness and a returned value", () => {
   const nan = { type: "number", value: "7ff8000000000000" } as const;
   const target = violation();
+  target.claim!.result = { type: "number" };
   target.claim!.inputDomain = [{ name: "x", type: "number" }];
-  target.claim!.features = ["negate", "return", "scalar.bigint", "scalar.number"];
+  target.claim!.features = ["negate-number", "return-number", "scalar.number"];
   target.claim!.assumptions = [...ASSUMPTIONS.slice(0, 4), { ...ASSUMPTIONS[4]!, text: "x is a value of type number" }];
   target.nonVacuity!.witness = [nan];
   target.replay = { ...target.replay!, witness: [nan], concreteOutcome: { returned: nan } };
@@ -885,7 +886,7 @@ function update(): TargetResult {
   return {
     ...base,
     claim: {
-      ...base.claim!, profile: "m3", features: ["heap.record", "read-field", "scalar.bigint", "write-field"], inputDomain: domain,
+      ...base.claim!, profile: "m3", features: ["heap.record", "read-field", "return", "scalar.bigint", "write-field"], inputDomain: domain,
       assumptions: assumptionsOf("src/abs.ts", domain, [], EFFECTS), effects: structuredClone(EFFECTS),
     },
     obligations: [
@@ -933,7 +934,7 @@ test("PROVED is refused without one permission_return for each effect and one fr
 
 test("a receipt has a write_effect exactly with the feature write-field, and a read_effect only with read-field", () => {
   const without = (kind: ObligationKind) => (t: any) => (t.obligations = t.obligations.filter((o: Obligation) => o.kind !== kind));
-  const features = (...list: string[]) => (t: any) => (t.claim.features = [...list, "scalar.bigint"].sort());
+  const features = (...list: string[]) => (t: any) => (t.claim.features = [...list, "return", "scalar.bigint"].sort());
   refused(updated(without("write_effect")), "a write without its obligation", /write-field/);
   refused(updated(features("heap.record", "read-field")), "a write_effect without a write", /write-field/);
   refused(updated(features("heap.record", "write-field")), "a read_effect without a read", /read-field/);
@@ -943,7 +944,7 @@ test("a receipt has a write_effect exactly with the feature write-field, and a r
 });
 
 test("the rules for a field of a boolean or a number are those of a write and of a read too", () => {
-  const features = (...list: string[]) => (t: any) => (t.claim.features = [...list, "scalar.bigint"].sort());
+  const features = (...list: string[]) => (t: any) => (t.claim.features = [...list, "return", "scalar.bigint"].sort());
   for (const [type, of] of [["boolean", "scalar.bool"], ["number", "scalar.number"]] as const) {
     accepted(updated(features("heap.record", of, `read-field-${type}`, `write-field-${type}`)));
     refused(updated(features("heap.record", of, `read-field-${type}`)), "a write_effect without a write", /write-field/);
@@ -1197,6 +1198,7 @@ function listObligations(receipt: any): void {
 function toVersion2(receipt: any): void {
   receipt.schemaVersion = 2;
   delete receipt.targets[0].claim.permissionPolicy;
+  delete receipt.targets[0].claim.result;
   receipt.targets[0].obligations.length = 1;
   const [obligation] = receipt.targets[0].obligations;
   delete obligation.nodeId;
@@ -1219,15 +1221,19 @@ test("a receipt of version 2 has no SOLVER_UNKNOWN", () => {
   refused(violated, "version 2", /gaveUp/);
 });
 
-test("a receipt of version 2 or 3 is accepted, and of no other version", () => {
+test("receipts of versions 2 through 4 are accepted, and other versions are refused", () => {
   for (const version of [2, 3] as const) {
     const receipt: any = proved();
     receipt.schemaVersion = version;
     if (version === 2) toVersion2(receipt);
-    else listObligations(receipt);
+    else {
+      delete receipt.targets[0].claim.result;
+      listObligations(receipt);
+    }
     accepted(receipt);
   }
-  for (const version of [1, 4]) refused(change(proved, (r) => (r.schemaVersion = version)), `version ${version}`);
+  accepted(proved());
+  for (const version of [1, 5]) refused(change(proved, (r) => (r.schemaVersion = version)), `version ${version}`);
 });
 
 // R-HEAP-01: the chosen permission policy is recorded, in every claim of a version 3 receipt.
@@ -1487,7 +1493,7 @@ test("the schema accepts the claim, the obligations, the trace and the identity 
 });
 
 test("obligations.json may say that Z3 gave up on an UNKNOWN obligation, and on no other", () => {
-  const of = (state: string, schemaVersion = 3) => loadSchema("obligations")({
+  const of = (state: string, schemaVersion = 4) => loadSchema("obligations")({
     schemaVersion, obligations: [{ ...loopObligation("loop_frame_kept"), state, diagnostic: "why", gaveUp: true }],
   });
   assert.equal(of("UNKNOWN"), null);
@@ -1841,10 +1847,14 @@ test("the new obligations agree with the admission, their origin, the callees an
   accepted(failed());
   refused(edited(failed, (r) => Object.assign(admission(r), { state: "UNKNOWN", diagnostic: "d" })), "open", /agrees with nonVacuity/);
   refused(edited(failed, (r) => (admission(r).origin = admission(r).origin === "source" ? "contract" : "source")), "origin", /another origin/);
-  refused(edited(proved, (r) => (r.schemaVersion = 2)), "version 2", /version 2|nodeId|permissionPolicy|confinement/);
+  refused(edited(proved, (r) => {
+    r.schemaVersion = 2;
+    delete r.targets[0].claim.result;
+  }), "version 2", /version 2|nodeId|permissionPolicy|confinement/);
   refused(edited(proved, (r) => {
     r.schemaVersion = 2;
     delete r.targets[0].claim.permissionPolicy;
+    delete r.targets[0].claim.result;
     delete r.confinement;
     r.absent.confinement = "no confinement report is made yet, and no confinement is claimed";
     for (const o of r.targets[0].obligations) {
@@ -1867,6 +1877,7 @@ test("a receipt of version 2 has none of the files and fields of version 3", () 
     const [target] = receipt.targets;
     receipt.schemaVersion = 2;
     delete target.claim.permissionPolicy;
+    delete target.claim.result;
     delete receipt.confinement;
     receipt.absent.confinement = "no confinement report is made yet, and no confinement is claimed";
     target.obligations = target.obligations.filter(({ kind }: { kind: ObligationKind }) => !ADDED_KINDS.has(kind));
@@ -1885,13 +1896,13 @@ test("a receipt of version 2 has none of the files and fields of version 3", () 
   }
   const later = proved() as any;
   refused(older((r) => ((r.confinement = later.confinement), delete r.absent.confinement)), "confinement", /version 2 has no/);
-  refused(older((r) => (r.targets[0].claim.permissionPolicy = later.targets[0].claim.permissionPolicy)), "policy", /permissionPolicy is there exactly in version 3/);
+  refused(older((r) => (r.targets[0].claim.permissionPolicy = later.targets[0].claim.permissionPolicy)), "policy", /permissionPolicy is there exactly in versions 3 and 4/);
   refused(older((r) => {
     const [first] = r.targets[0].obligations;
     first.nodeId = later.targets[0].obligations[0].nodeId;
     delete first.absent.nodeId;
     r.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json").sha256 = sha(obligationsFile(r.targets[0].obligations, 2));
-  }), "nodeId", /nodeId exactly in version 3/);
+  }), "nodeId", /nodeId exactly in versions 3 and 4/);
 });
 
 // The features of a claim are those of its rules, of the types of its inputs and of the rules that its callees
@@ -1986,9 +1997,13 @@ test("a stored receipt of version 2 cannot gain a rule of the profile m5", () =>
 });
 
 test("with a tagged value a claim may name a base type that no other field of it names", () => {
-  const tagged = (g: any) => {
+  const tagged = (g: any, f: any) => {
+    drops(g.claim, "return");
+    g.claim.result = { type: "string", nullable: ["null"] };
     adds(g.claim, "return-tagged", "scalar.tagged", "scalar.string");
     g.claim.profile = "m5";
+    adds(f.claim, "equal-tagged", "scalar.tagged", "scalar.string");
+    f.claim.profile = "m5";
   };
   assert.equal(validateReceipt(forged(() => {}, tagged)), null);
 });
@@ -2001,4 +2016,40 @@ test("a claim has the capability of the type that each of its rules works on", (
     adds(f.claim, "call-string", "scalar.string");
     f.claim.profile = "m5";
   });
+});
+
+// g gives a string or null, and f only compares what g gives: no rule of f names a string.
+const nullableString = (g: any, f: any) => {
+  for (const { claim } of [g, f]) claim.profile = "m5";
+  g.claim.result = { type: "string", nullable: ["null"] };
+  drops(g.claim, "return");
+  adds(g.claim, "return-tagged", "scalar.tagged", "scalar.string");
+  adds(f.claim, "equal-tagged", "scalar.tagged", "scalar.string");
+};
+
+test("the base type of a nullable result is that of claim.result, also for a caller", () => {
+  forgery("a result without its string", (g) => drops(g.claim, "scalar.string"), /capabilities/, nullableString);
+  forgery("a callee's result without its string", (_, f) => drops(f.claim, "scalar.string"), /capabilities/, nullableString);
+  forgery("another result type", (g) => (g.claim.result = { type: "bigint" }), /claim.result/, nullableString);
+});
+
+test("claim.result is there exactly in version 4", () => {
+  refused(change(proved, (r) => delete r.targets[0].claim.result), "no result", /claim.result/);
+});
+
+// Generated by verify for this small corpus case, with tests/unit/helpers/front.ts's runner stand-in: v3 is explicit, v4 is default.
+test("stored v3 and v4 receipts of the bigint-literal case are version-correct and valid", () => {
+  for (const version of [3, 4] as const) {
+    const path = `fixtures/receipts/t262-true-literals-bigint-v${version}.json`;
+    const receipt = JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
+    assert.equal(receipt.schemaVersion, version);
+    assert.equal(receipt.status, "PROVED");
+    assert.equal(receipt.targets.length, 1);
+    assert.equal(receipt.targets[0].claim.profile, "m3");
+    assert.equal("result" in receipt.targets[0].claim, version === 4);
+    if (version === 4) assert.deepEqual(receipt.targets[0].claim.result, { type: "boolean" });
+    assert.equal(loadSchema("receipt", "toolchain-used")(receipt), null);
+    assert.equal(validateReceipt(receipt), null);
+    assert.doesNotMatch(JSON.stringify(receipt), /\/(?:home|tmp|var|mnt)\/|\.local\/state|claude-tmp/i);
+  }
 });

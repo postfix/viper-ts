@@ -6,7 +6,7 @@ import { fileListDigest, sha256 } from "../hash.ts";
 import type { Parameter, ValueType } from "../frontend/subset.ts";
 import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
-import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value, stringOf } from "../values.ts";
+import { isNullish, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value, stringOf, type Nullish } from "../values.ts";
 import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type InputObject } from "./input.ts";
 import type { FalseClause, TraceReport } from "./trace.ts";
 
@@ -28,8 +28,10 @@ export type ReasonCode =
 export type { Value };
 
 // Version 2 is still read, and written only when reproduce repeats a version 2 bundle.
-export const RECEIPT_VERSION = 3;
-export type ReceiptVersion = 2 | typeof RECEIPT_VERSION;
+export const RECEIPT_VERSION = 4;
+/** The versions that are still read, and that `reproduce` repeats in their own form. */
+export type OlderVersion = 2 | 3;
+export type ReceiptVersion = OlderVersion | typeof RECEIPT_VERSION;
 
 export interface SourcePosition { file: string; startByte: number; endByte: number; startUtf16: number; endUtf16: number }
 export interface ViperPosition { startLine: number; startColumn: number; endLine: number; endColumn: number }
@@ -57,6 +59,8 @@ export interface Claim {
   profile: "m1" | "m2" | "m3" | "m4" | "m5";
   features: string[];
   inputDomain: Parameter[];
+  // The declared or inferred result type. In every claim of version 4, and in none of an older one.
+  result?: ClaimResult;
   assumptions: Assumption[];
   // R-CON-01: no call site is proved, so the claim holds only if callers outside keep the assumptions.
   conditionalOn: "external-callers";
@@ -73,6 +77,8 @@ export interface Claim {
   // In every claim of version 3.
   permissionPolicy?: typeof PERMISSION_POLICY;
 }
+
+export interface ClaimResult { type: ValueType; nullable?: Nullish[] }
 
 // A module constant of the claim: its name and place in the declaration, and its value in the form of a file.
 export interface ClaimConstant { name: string; file: string; value: Value; span: SourcePosition }
@@ -555,10 +561,11 @@ function checkVersion({ claim, obligations, reasonCode }: TargetResult, { schema
   if (schemaVersion === 2 && reasonCode === "SOLVER_UNKNOWN") return "version 2 has no SOLVER_UNKNOWN";
   if (schemaVersion === 2 && obligations.some(({ gaveUp }) => gaveUp)) return "an obligation of version 2 has no gaveUp";
   if (claim !== undefined && (claim.permissionPolicy !== undefined) !== (schemaVersion !== 2)) {
-    return "claim.permissionPolicy is there exactly in version 3";
+    return "claim.permissionPolicy is there exactly in versions 3 and 4";
   }
+  if (claim !== undefined && (claim.result !== undefined) !== (schemaVersion === 4)) return "claim.result is there exactly in version 4";
   return obligations.every((obligation) => (obligation.nodeId !== undefined) === (schemaVersion !== 2)) ? null
-    : "an obligation has a nodeId exactly in version 3";
+    : "an obligation has a nodeId exactly in versions 3 and 4";
 }
 
 // checkVersion looks at the fields of each target that only version 3 has. These are the rest. A version 2 bundle
@@ -1016,12 +1023,28 @@ function traceProblem(result: TargetResult, targets: TargetResult[], scope: Rece
 
 export const MAX_TRACE_STATE = 128 * 1024;
 
-// The capabilities of a claim are those of its rules and of the types that it names.
-function featuresProblem({ features, inputDomain }: Claim): string | null {
+// The rule of a `return` of a value of the result type.
+function returnRule({ type, nullable }: ClaimResult): string {
+  if (nullable) return "return-tagged";
+  return type === "bigint" ? "return" : `return-${type}`;
+}
+
+// The capabilities of a claim are those of its rules, of the types of its inputs and result and of the results of
+// its callees.
+function featuresProblem({ features, inputDomain, result, callees }: Claim, targets: TargetResult[], version: ReceiptVersion): string | null {
   const used = features.filter((feature) => !CAPABILITY_IDS.has(feature));
   const unknown = used.find((feature) => !RULE_IDS.has(feature));
   if (unknown !== undefined) return `the feature ${unknown} is no rule and no capability`;
-  return capabilitiesFit(features, inputDomain) ? null
+  const resultRule = result && returnRule(result);
+  if (resultRule && (used.some((rule) => /^return(-|$)/.test(rule) && rule !== resultRule) ||
+    (version === RECEIPT_VERSION && !used.includes(resultRule)))) {
+    return "the rules of return in features are not that of claim.result";
+  }
+  const results = [result, ...(callees ?? []).map(({ target }) => targets[target]?.claim?.result)].filter((one) => one !== undefined);
+  // A base type below `| null` or `| undefined` that no field of the claim names: that of a field of a record
+  // that the body makes. A claim before version 4 names no result, so there any tagged value can hide one.
+  const hidden = features.includes(version === RECEIPT_VERSION ? "initial-field-tagged" : "scalar.tagged");
+  return capabilitiesFit(features, inputDomain, results, hidden) ? null
     : "the capabilities in features are not those of its rules and of the types that it names";
 }
 
@@ -1068,6 +1091,12 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
     return "a span ends before it starts";
   }
   if (claim === undefined) return null;
+  if (claim.result && replay?.status === "violation_found" && replay.concreteOutcome && "returned" in replay.concreteOutcome) {
+    const returned = replay.concreteOutcome.returned.type;
+    if (isNullish(returned) ? !claim.result.nullable?.includes(returned) : returned !== claim.result.type) {
+      return "replay's returned value fits claim.result";
+    }
+  }
   const numbered = (clauses: Clause[], list: string) => clauses.every((clause, i) => clause.id === `${list}[${i}]`);
   if (!numbered(claim.preconditions, "requires") || !numbered(claim.postconditions, "ensures")) return "clause IDs are not in order";
   const domain = claim.inputDomain.flatMap((parameter) => (parameter.type === "record" ? parameter.fields : [parameter]));
@@ -1100,7 +1129,7 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (old && profileOf(capabilitiesOf(claim.features, []).capabilities, false) === "m5") {
     return "a claim of version 2 has no rule of the profile m5";
   }
-  const wrongFeatures = old ? null : featuresProblem(claim);
+  const wrongFeatures = old ? null : featuresProblem(claim, targets, receipt.schemaVersion);
   if (wrongFeatures !== null) return wrongFeatures;
 
   const count = KINDS.map(() => 0);

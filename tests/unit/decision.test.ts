@@ -455,7 +455,7 @@ test("every decision can be written to a receipt", () => {
     const { status, reasonCode, obligations, diagnostics } = decide({ ...given, obligations: [...mapped, ...added],
       added: added.map(({ kind, clauseId, sourceSpan }) => ({ kind, ...(clauseId !== undefined && { clauseId }), sourceSpan })) });
     const receipt: Receipt = {
-      schemaVersion: 3, requestId: "00000000-0000-4000-8000-000000000000", status, reasonCode, diagnostics: [], scope: "targets",
+      schemaVersion: 4, requestId: "00000000-0000-4000-8000-000000000000", status, reasonCode, diagnostics: [], scope: "targets",
       confinement: { mode: "confined", mechanism: "the launcher" },
       inputs: {
         snapshotDigest: fileListDigest([{ path: "src/f.ts", sha256: sha }, { path: "tsconfig.json", sha256: sha }]),
@@ -471,7 +471,7 @@ test("every decision can be written to a receipt", () => {
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: sha, utf16Span: { start: 0, end: 1 }, byteSpan: { start: 0, end: 1 } },
         status, reasonCode, diagnostics, obligations,
         claim: {
-          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m3", features: featuresOf(claimed.length > 0 ? ["read-field", "return", "write-field"] : given.rules, inputDomain), inputDomain,
+          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m3", result: { type: "bigint" }, features: featuresOf(claimed.length > 0 ? ["read-field", "return", "write-field"] : given.rules, inputDomain), inputDomain,
           assumptions: assumptionsOf("src/f.ts", inputDomain, [], claimed), conditionalOn: "external-callers",
           preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: claimed,
         },
@@ -490,6 +490,42 @@ test("every decision can be written to a receipt", () => {
       if (listed.relativePath === "targets/0/obligations.json") listed.sha256 = sha256(obligationsFile(obligations));
     }
     assert.equal(validateReceipt(explained(receipt)), null, `case ${i} ${status} ${reasonCode}`);
+    if (given.replay === broke) {
+      const tagged = structuredClone(explained(receipt));
+      const target = tagged.targets[0]!;
+      const claim = target.claim!;
+      claim.profile = "m5";
+      claim.result = { type: "number", nullable: ["null", "undefined"] };
+      claim.features = [...new Set([
+        ...featuresOf(["return-tagged"], claim.inputDomain), ...capabilitiesOf([], ["number?" as never]).capabilities,
+      ])].sort();
+      claim.postconditions[0]!.text = "result === 1";
+      target.replay!.concreteOutcome = { returned: { type: "number", value: "0000000000000000" } };
+      for (const returned of [
+        { type: "number", value: "0000000000000000" }, { type: "null" }, { type: "undefined" },
+      ] as const) {
+        const allowed = structuredClone(tagged);
+        allowed.targets[0]!.replay!.concreteOutcome = { returned };
+        assert.equal(validateReceipt(allowed), null, `allowed ${returned.type} replay result`);
+      }
+      const mismatched = structuredClone(tagged);
+      mismatched.targets[0]!.replay!.concreteOutcome = { returned: { type: "bigint", value: "0" } };
+      assert.equal(validateReceipt(mismatched), "targets/0: replay's returned value fits claim.result");
+
+      const missingRule = structuredClone(tagged);
+      missingRule.targets[0]!.claim!.features = claim.features.filter((feature) => feature !== "return-tagged");
+      assert.equal(validateReceipt(missingRule), "targets/0: the rules of return in features are not that of claim.result");
+      const conflictingRule = structuredClone(tagged);
+      conflictingRule.targets[0]!.claim!.features = claim.features.map((feature) => feature === "return-tagged" ? "return-number" : feature).sort();
+      assert.equal(validateReceipt(conflictingRule), "targets/0: the rules of return in features are not that of claim.result");
+
+      const legacy = structuredClone(tagged);
+      legacy.schemaVersion = 3;
+      delete legacy.targets[0]!.claim!.result;
+      legacy.artifacts.find(({ relativePath }) => relativePath === "targets/0/obligations.json")!.sha256 =
+        sha256(obligationsFile(legacy.targets[0]!.obligations, 3));
+      assert.equal(validateReceipt(explained(legacy)), null, "version 3 keeps its existing return-rule policy");
+    }
     reached.add(reasonCode);
   }
   // Every reason that decide() gives.

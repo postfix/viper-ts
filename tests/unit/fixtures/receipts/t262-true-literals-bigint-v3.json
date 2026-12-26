@@ -1,0 +1,355 @@
+{
+  "schemaVersion": 3,
+  "requestId": "b65f71bc-eb76-44d8-8a00-97f688f88a1b",
+  "status": "PROVED",
+  "reasonCode": null,
+  "diagnostics": [],
+  "scope": "targets",
+  "inputs": {
+    "snapshotDigest": "5e86f735fd9457c5dc50b6ac39f9b8bd4d645491934bb74f4a2f610dc08bbc70",
+    "effectiveConfigDigest": "68a66325444443175c3ad8946c3dd52dc96366d07118cf222a472e4fd5151052",
+    "dependencyDigests": [],
+    "projectPath": "corpus/cases/t262-true-literals-bigint",
+    "projectFile": "tsconfig.json",
+    "externalRoots": [],
+    "contractDigest": "de76f407ca5afc14998d08e9eb039981d751d8e71882f83af6523ce087dc6dda"
+  },
+  "options": {
+    "timeoutMs": 600000
+  },
+  "toolchain": {
+    "frontend": "0.4.0",
+    "parser": {
+      "version": "7.1.2",
+      "sha256": "4a0494bd947d6e2c87d564f6f05697009e61a824eaef29b5150665264139a854"
+    },
+    "compiler": {
+      "version": "7.1.2",
+      "sha256": "4a0494bd947d6e2c87d564f6f05697009e61a824eaef29b5150665264139a854"
+    },
+    "node": {
+      "version": "24.24.0",
+      "sha256": "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f"
+    },
+    "jvm": {
+      "version": "21",
+      "sha256": "8cadd2bc4fbd761f2deb64389dfbe73b0cbf5c97e9cfa1a67eb0be7504c9fd81"
+    },
+    "runner": {
+      "version": "0.1.0",
+      "sha256": "527aa9f431539da8e151d5434d1d5e611d973f601d8e970790882624554146b0"
+    },
+    "z3": {
+      "version": "4.13.3",
+      "sha256": "47d1607efc92e4e3b765be65c7ec2ac063524455d36ae201aec7cccd4a6e431e"
+    },
+    "silicon": "0ca1f3f262b8501cd31179cf82f9a72108b75fc9",
+    "silver": "85bd3157864706c98dea91cb28e2d7aa566df47b",
+    "replayImage": "docker.io/library/node@sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0",
+    "semanticsDigest": "dc70fd56286048fdb5b22331270194c207b2e8c81534ee80b91267ec2eaf0c24",
+    "codeDigest": "2912b23770882b1946539783e3b9b13af77d705dd795301e563fea5612fba948"
+  },
+  "confinement": {
+    "mode": "confined",
+    "mechanism": "TypeScript compiler: seccomp filter of viper-confine 1, sha256 4132ab298ecc4994b6b934831b60ec54dfae75eb32e1a195ee89a3f02da2cce3"
+  },
+  "targets": [
+    {
+      "target": {
+        "relativePath": "src.ts",
+        "symbol": "f",
+        "sourceSha256": "70d4150b939c61f4ae783094af1f4cde9d99b4014d8651ad1445c49ba8568e56",
+        "utf16Span": {
+          "start": 1942,
+          "end": 4853
+        },
+        "byteSpan": {
+          "start": 1942,
+          "end": 4853
+        }
+      },
+      "status": "PROVED",
+      "reasonCode": null,
+      "diagnostics": [],
+      "claim": {
+        "kind": "functional",
+        "profile": "m3",
+        "features": [
+          "and",
+          "assign-boolean",
+          "declare-boolean",
+          "equal",
+          "literal-bigint",
+          "literal-boolean",
+          "negate",
+          "return-boolean",
+          "scalar.bigint",
+          "scalar.bool"
+        ],
+        "inputDomain": [],
+        "assumptions": [
+          {
+            "id": "typed-callers",
+            "text": "every caller passes values of the declared parameter types",
+            "source": "viper-ts",
+            "origin": "verifier"
+          },
+          {
+            "id": "termination-not-proved",
+            "text": "the function is not proved to end",
+            "source": "viper-ts",
+            "origin": "verifier"
+          },
+          {
+            "id": "resource-limits-not-modeled",
+            "text": "running out of memory and the size limit of bigint in Node are not modeled",
+            "source": "viper-ts",
+            "origin": "verifier"
+          },
+          {
+            "id": "trusted-tools",
+            "text": "the Viper-TS translator and rules, with the conversion of number literals and the meaning of semantics/number.vpr, Z3's floating-point theory, Node's number arithmetic, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and, for replay, the container program are correct",
+            "source": "viper-ts",
+            "origin": "verifier"
+          }
+        ],
+        "conditionalOn": "external-callers",
+        "preconditions": [],
+        "postconditions": [
+          {
+            "id": "ensures[0]",
+            "text": "result"
+          }
+        ],
+        "effects": [],
+        "permissionPolicy": {
+          "id": "guarded-exclusive",
+          "locations": "one full permission for each actual location: the permission of each effect root of a field is assumed only when the root is none of the earlier roots of that field",
+          "readEffects": "a read effect also takes a full permission; a frame keeps its field",
+          "returned": "every permission is returned to the caller",
+          "ownershipTransfer": "none"
+        }
+      },
+      "obligations": [
+        {
+          "id": "postcondition:0",
+          "kind": "postcondition",
+          "clauseId": "ensures[0]",
+          "sourceSpan": {
+            "file": "contracts.json",
+            "startUtf16": 139,
+            "startByte": 139,
+            "endUtf16": 147,
+            "endByte": 147
+          },
+          "silverSpan": {
+            "startLine": 2,
+            "startColumn": 11,
+            "endLine": 2,
+            "endColumn": 19
+          },
+          "origin": "contract",
+          "sourceSha256": "de76f407ca5afc14998d08e9eb039981d751d8e71882f83af6523ce087dc6dda",
+          "nodeId": "program.vpr:1",
+          "state": "PROVED",
+          "absent": {
+            "diagnostic": "nothing to report: the obligation is PROVED"
+          }
+        },
+        {
+          "id": "well_formed:0",
+          "kind": "well_formed",
+          "clauseId": "ensures[0]",
+          "sourceSpan": {
+            "file": "contracts.json",
+            "startUtf16": 139,
+            "startByte": 139,
+            "endUtf16": 147,
+            "endByte": 147
+          },
+          "silverSpan": {
+            "startLine": 2,
+            "startColumn": 11,
+            "endLine": 2,
+            "endColumn": 19
+          },
+          "origin": "contract",
+          "sourceSha256": "de76f407ca5afc14998d08e9eb039981d751d8e71882f83af6523ce087dc6dda",
+          "nodeId": "program.vpr:1",
+          "state": "PROVED",
+          "absent": {
+            "diagnostic": "nothing to report: the obligation is PROVED"
+          }
+        },
+        {
+          "id": "precondition_admission:0",
+          "kind": "precondition_admission",
+          "sourceSpan": {
+            "file": "src.ts",
+            "startByte": 1942,
+            "endByte": 4853,
+            "startUtf16": 1942,
+            "endUtf16": 4853
+          },
+          "silverSpan": {
+            "startLine": 1,
+            "startColumn": 1,
+            "endLine": 1,
+            "endColumn": 38
+          },
+          "origin": "source",
+          "sourceSha256": "70d4150b939c61f4ae783094af1f4cde9d99b4014d8651ad1445c49ba8568e56",
+          "nodeId": "program.vpr:0",
+          "state": "PROVED",
+          "absent": {
+            "clauseId": "not from a contract clause",
+            "diagnostic": "nothing to report: the obligation is PROVED"
+          }
+        },
+        {
+          "id": "closure_member:0",
+          "kind": "closure_member",
+          "sourceSpan": {
+            "file": "src.ts",
+            "startByte": 1942,
+            "endByte": 4853,
+            "startUtf16": 1942,
+            "endUtf16": 4853
+          },
+          "silverSpan": {
+            "startLine": 1,
+            "startColumn": 1,
+            "endLine": 1,
+            "endColumn": 38
+          },
+          "origin": "source",
+          "sourceSha256": "70d4150b939c61f4ae783094af1f4cde9d99b4014d8651ad1445c49ba8568e56",
+          "nodeId": "program.vpr:0",
+          "state": "PROVED",
+          "absent": {
+            "clauseId": "not from a contract clause",
+            "diagnostic": "nothing to report: the obligation is PROVED"
+          }
+        }
+      ],
+      "nonVacuity": {
+        "method": "candidate",
+        "status": "witness_found",
+        "witness": [],
+        "limitReached": false,
+        "witnessDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "backend": {
+        "selectedMembers": [
+          "m_f"
+        ],
+        "observedMembers": [
+          "m_f"
+        ],
+        "decision": "success",
+        "exitCode": 0,
+        "elapsedMs": 1,
+        "budget": 600,
+        "logDigests": [
+          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        ],
+        "options": [
+          "--exhaleMode=1"
+        ]
+      },
+      "replay": {
+        "status": "not_needed"
+      },
+      "absent": {
+        "replay.witness": "no violation to report: replay is not_needed",
+        "replay.clauseId": "no violation to report: replay is not_needed",
+        "replay.witnessDigest": "no violation to report: replay is not_needed",
+        "replay.concreteOutcome": "no violation to report: replay is not_needed",
+        "replay.executionIdentity": "no execution to identify: replay is not_needed"
+      }
+    }
+  ],
+  "absent": {
+    "toolchain.containerEngine": "no container engine was recorded: none is configured, it did not answer, or the run ended first"
+  },
+  "artifacts": [
+    {
+      "relativePath": "contracts.json",
+      "sha256": "de76f407ca5afc14998d08e9eb039981d751d8e71882f83af6523ce087dc6dda",
+      "sizeBytes": 213,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "invocations.json",
+      "sha256": "56386532d75b1a44f04abb65508d2a79bc24c51f1d43015ca34ac6bf57f07426",
+      "sizeBytes": 1494,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "links.json",
+      "sha256": "8e3db96fbce92534e479cc2e5fb91d8d203f01ed798b2baf3aa0924c5a8ce22e",
+      "sizeBytes": 161,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "source/corpus/cases/t262-true-literals-bigint/src.ts.saved",
+      "sha256": "70d4150b939c61f4ae783094af1f4cde9d99b4014d8651ad1445c49ba8568e56",
+      "sizeBytes": 4854,
+      "mediaType": "text/plain"
+    },
+    {
+      "relativePath": "source/corpus/cases/t262-true-literals-bigint/tsconfig.json.saved",
+      "sha256": "d26cd5fffd31c568a75cf7f07ba8a9fd412ef703576dfe76cc49deffbec6050e",
+      "sizeBytes": 129,
+      "mediaType": "text/plain"
+    },
+    {
+      "relativePath": "source/package.json.saved",
+      "sha256": "b90d440e8700412bc512b03b09eea8cfbe7c27d034550ad0fb61be8ea8f40222",
+      "sizeBytes": 1065,
+      "mediaType": "text/plain"
+    },
+    {
+      "relativePath": "targets/0/log.txt",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sizeBytes": 0,
+      "mediaType": "text/plain"
+    },
+    {
+      "relativePath": "targets/0/map.json",
+      "sha256": "eae0fa529d27537d786f9d1db818d28462abeac19c02df152375bea4f064b7c5",
+      "sizeBytes": 8055,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "targets/0/obligations.json",
+      "sha256": "a8e542e7fbb5450d8cc21c09daae8e4423d5cb055621773efe3fd71677e7d1d2",
+      "sizeBytes": 2770,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "targets/0/program.vpr",
+      "sha256": "7ed441a12ac07f7d4b0c17573683c295ed9daa5c42295b81ba1389088404dbe0",
+      "sizeBytes": 3503,
+      "mediaType": "text/plain"
+    },
+    {
+      "relativePath": "targets/0/resolved-contract.json",
+      "sha256": "94dcc4bad015a10c760024db0febc748712250ff5ca9a3d7f02829a5070db061",
+      "sizeBytes": 1295,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "targets/0/runner-result.json",
+      "sha256": "2aa7647a5f073ac4d78806a3b4acc3145a2aa88fae46ab2d7689407ef7a245ac",
+      "sizeBytes": 140,
+      "mediaType": "application/json"
+    },
+    {
+      "relativePath": "toolchain.json",
+      "sha256": "3ab06119541032360a6836cd6d041d1cd48148ef77d16e8fb0c42c457651e386",
+      "sizeBytes": 1186,
+      "mediaType": "application/json"
+    }
+  ]
+}

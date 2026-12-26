@@ -875,13 +875,16 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     // The rules and their capabilities.
     features,
     inputDomain: check.parameters,
+    ...(options.receiptVersion === undefined && {
+      result: { type: check.returnType!, ...(check.returnNullable && { nullable: [...check.returnNullable] }) },
+    }),
     assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string")),
     conditionalOn: "external-callers",
     preconditions: texts(contract.requires),
     postconditions: texts(contract.ensures),
     effects: claimEffects,
     ...linked,
-    ...(options.receiptVersion === undefined && { permissionPolicy: PERMISSION_POLICY }),
+    ...(options.receiptVersion !== 2 && { permissionPolicy: PERMISSION_POLICY }),
   };
   // Also when the target is over a limit below: its callers are judged by the input alone.
   if (judged[index]!.math) ir.math = true;
@@ -915,7 +918,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     ? [...ir.parameters, ...ir.locals, ...ir.callees.flatMap(({ fn }) => fn.parameters)] : undefined;
   const results = resultBytes(claim.inputDomain, check.returnType!, program.members, traced);
   // Counted without what version 3 adds, so that no target is refused for it (evidence design "Limits").
-  const { permissionPolicy: _, ...counted } = claim;
+  const { permissionPolicy: _, result: __, ...counted } = claim;
   const stated = receiptText({ target, claim: counted, obligations: unjudged });
   const size = Buffer.byteLength(stated) + results.short;
   // A proved obligation has one absent field more than the unproved one of the estimate.
@@ -933,7 +936,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
 
   // The node IDs come last: every limit above counts the programs without them.
   const written = { program: program.text, precondition: precondition.text };
-  if (options.receiptVersion !== undefined) return { ir, program, precondition, obligations, claim, written };
+  if (options.receiptVersion === 2) return { ir, program, precondition, obligations, claim, written };
   const hashes = new Map([[file, found.sourceSha256], ["contracts.json", contractDigest],
     ...ir.callees.map((one) => [one.file, targets[one.target]!.target.sourceSha256!] as const)]);
   const map = new MapBuilder((source) => {

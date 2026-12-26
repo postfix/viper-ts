@@ -59,6 +59,40 @@ const PROGRAMS: Record<string, { files: Record<string, string>; targets: string[
     },
     targets: ["g", "h", "f"],
   },
+  "a callee's nullable result that the caller only compares": {
+    files: {
+      "src.ts": "export function g(x: bigint): string | null { return x > 0n ? 'a' : null; }\n" +
+        big("f", "return g(x) === null ? x : 0n;"),
+    },
+    targets: ["g", "f"],
+  },
+  "a record of the body with nullable fields that no input names": {
+    files: {
+      "src.ts": big("f", "const r: { a: string | null; b: number | undefined } = { a: null, b: undefined }; " +
+        "return r.a === null && r.b === undefined ? x : 0n;"),
+    },
+    targets: ["f"],
+  },
+  "null and a value given to a parameter that may be null": {
+    files: {
+      "src.ts": "export function g(s: string | null): bigint { return s === null ? 1n : 2n; }\n" + big("f", "return g(null) + g('a') + x;"),
+    },
+    targets: ["g", "f"],
+  },
+  "a record parameter with a nullable field that goes to another function": {
+    files: {
+      "src.ts": "export interface R { a: string | null }\n" +
+        "export function g(r: R): bigint { return r.a === null ? 1n : 2n; }\n" +
+        "export function f(r: R): bigint { return g(r); }\n",
+    },
+    targets: ["g", "f"],
+  },
+  "locals that get a value on one path only": {
+    files: {
+      "src.ts": big("f", "let a: boolean | undefined = undefined; if (x > 0n) { a = true; } return a === undefined ? x : 0n;"),
+    },
+    targets: ["f"],
+  },
 };
 
 for (const [name, { files, targets }] of Object.entries(PROGRAMS)) {
