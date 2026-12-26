@@ -1,6 +1,7 @@
 import { setImmediate } from 'node:timers/promises';
 // `Math` (doc/viper-ts-m5-rest-design.md, "Math"): the accepted functions and constants, which `Math` the name
 // means, and the search of the project for code that changes it.
+import { createScanner } from 'typescript/ast/scanner';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type BindingElement, type ComputedPropertyName, type ElementAccessExpression,
   type Identifier, type Node,
@@ -407,23 +408,14 @@ export const commentWork = { read: 0 };
  */
 export function commentsIn(text: string): string[] {
   const found: string[] = [];
-  const lineEnd = /[\n\r\u2028\u2029]/g;
-  let at = 0;
-  for (let from = text.indexOf('/'); from >= 0; from = text.indexOf('/', at)) {
-    let end = from + 1;
-    // Where the search for the end of a comment stopped: it counts, also where the scan does not go on from there.
-    let searched = end;
-    if (text[from + 1] === '*') {
-      const closed = text.indexOf('*/', from + 2);
-      searched = end = closed < 0 ? text.length : closed + 2;
-      found.push(text.slice(from, end));
-    } else if (text[from + 1] === '/') {
-      lineEnd.lastIndex = from;
-      searched = end = lineEnd.exec(text)?.index ?? text.length;
-      found.push(text.slice(from, end));
+  const scanner = createScanner(false, undefined, text);
+  for (let kind = scanner.scan(); kind !== SyntaxKind.EndOfFile; kind = scanner.scan()) {
+    const start = scanner.getTokenStart();
+    const end = scanner.getTokenEnd();
+    commentWork.read += end - start;
+    if (kind === SyntaxKind.SingleLineCommentTrivia || kind === SyntaxKind.MultiLineCommentTrivia) {
+      found.push(text.slice(start, end));
     }
-    commentWork.read += searched - at;
-    at = end;
   }
   return found;
 }

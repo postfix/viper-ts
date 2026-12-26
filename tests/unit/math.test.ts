@@ -322,6 +322,8 @@ const NOT_TAKEN: Record<string, { other: string; files?: Record<string, string>;
     other: 'declare namespace JSX { interface IntrinsicElements { a: {} } }\n// @ts-ignore\nexport const x = <a />;' },
   'a factory named in a line comment': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h', jsxFragmentFactory: 'h' },
     other: '// @jsxFrag Math\ndeclare namespace JSX { interface IntrinsicElements { a: {} } }\nfunction h(_: unknown, __: null) {}\n// @ts-ignore\nexport const x = <a />;' },
+  'a factory named in a pragma after a shebang': { in: 'src/other.tsx', options: { jsx: 'react' },
+    other: '#!/usr/bin/env node\n// @jsx Math.max\ndeclare namespace JSX { interface IntrinsicElements { a: {} } }\n// @ts-ignore\nexport const x = <a />;' },
   // Node: (global as any)['Ma' + 'th'] is Math.
   'a namespace global of const enums, and a key that nothing tells': {
     other: "export {};\nnamespace global { export const enum E { a } }\nconst k: string = 'Ma' + 'th';\n(global as any)[k].abs = () => -1;" },
