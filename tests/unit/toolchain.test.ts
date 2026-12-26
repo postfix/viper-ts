@@ -20,7 +20,7 @@ import { probeReplay } from "../../src/evidence/container.ts";
 import type { CheckEnvOptions, HostConfig, LockFile } from "../../src/toolchain.ts";
 import { launcher } from "./launcher.ts";
 import { HANG_MS } from "./helpers/hang.ts";
-import { waitFor } from "./helpers/wait.ts";
+import { hasEnded, waitFor } from "./helpers/wait.ts";
 
 // Stand-in tools: small files whose hashes are written here by hand or with the rule of the design.
 function folder(t: TestContext) {
@@ -340,10 +340,10 @@ test("the replay probe says that the engine did not answer in time, whichever ca
     await waitFor(() => existsSync(s.at("asleep")), "the engine sleeps", probed);
     // The case before this one leaves an `inspect` that nothing waits for. It ends here, while this call waits.
     if (name.includes("late")) {
+      await waitFor(() => existsSync(s.at("late")) && readFileSync(s.at("late"), "utf8").endsWith("\n"), "the old inspect runs", probed);
       const late = readFileSync(s.at("late"), "utf8").trim();
       writeFileSync(s.at("go"), "");
-      await waitFor(() => !existsSync(`/proc/${late}`), "the old inspect has ended");
-      for (let i = 0; i < 20; i++) await new Promise((done) => setImmediate(done));
+      await waitFor(() => hasEnded(Number(late)), "the old inspect has ended");
     }
     // Past the longest of the limits: the test run has 150 seconds.
     t.mock.timers.tick(150_000);
