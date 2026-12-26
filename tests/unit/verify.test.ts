@@ -284,6 +284,19 @@ for (const { closed, by, reasonCode, ensures, at, source, ...row } of GATED) {
   });
 }
 
+// The proof takes the bit-vector functions of bits.vpr as given, and the receipt says so for such a target only.
+for (const [body, profile, said] of [["return x & 1;", "m5", true], ["let r = x; r >>>= 1; return r;", "m5", true], ["return x + 1;", "m3", false]] as const) {
+  test(`the receipt of ${body} has the profile ${profile} and ${said ? "names" : "does not name"} the bit operators`, LIMIT, async (t) => {
+    const source = `export function abs(x: number): number {\n  ${body}\n}\n`;
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: [] }] });
+    const { output, receipt } = await run({ ...s.options, openCapabilities: ALL_CAPABILITIES });
+    assert.ok(receipt !== undefined, JSON.stringify(output));
+    const claim = receipt.targets[0]!.claim!;
+    const trusted = claim.assumptions.find(({ id }) => id === "trusted-tools")!.text;
+    assert.deepEqual([claim.profile, trusted.includes("semantics/bits.vpr, Z3's bit-vector theory and its fp.to_ieee_bv")], [profile, said]);
+  });
+}
+
 const NUMBER = (body: string) => `export function abs(x: number): number {\n  ${body}\n}\n`;
 const MATH_GATE = "the capability scalar.math is closed: its rules are not qualified, see semantics/qualification.json";
 // Every use of the library's `Math`, also one that would be refused with the gate open, names the gate.
