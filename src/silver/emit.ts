@@ -922,10 +922,11 @@ class Writer {
       this.write(`\n${inner}invariant `);
       const at = this.text.length;
       this.clauseFacts(clause.expression, clause.id);
+      const facts = this.text.length > at ? at : undefined;
       const start = this.expression(clause.expression, clause.id);
       const found = { clauseId: clause.id, sourceSpan: clause.span };
-      this.mark({ kind: 'invariant_entry', ...found }, start, clause.expression);
-      this.mark({ kind: 'invariant_kept', ...found }, start, clause.expression);
+      this.mark({ kind: 'invariant_entry', ...found }, start, clause.expression, facts);
+      this.mark({ kind: 'invariant_kept', ...found }, start, clause.expression, facts);
       this.clause(clause, at);
     }
     this.from(loop.span, 'loop-structure');
@@ -965,7 +966,12 @@ class Writer {
 
   // Marks from where Silicon says that `e` starts to the end of the text written last, without the
   // bracket of `e`'s form. The form tells whether there is one: reading the text back would copy it.
-  mark(found: Omit<Site, 'silverSpan'>, start: number, e: Expression): void {
+  // With facts in front of `e`, from `facts` on, Silicon gives the whole assertion, its brackets included.
+  mark(found: Omit<Site, 'silverSpan'>, start: number, e: Expression, facts?: number): void {
+    if (facts !== undefined) {
+      this.record({ ...found, start: facts, end: this.text.length });
+      return;
+    }
     const form = e.kind === 'element' || e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
       : isTaggedEquality(e) || comparesLengths(e) ? '()' : ruleOf(e).viper!;
     const inner = form.startsWith('(') && form.endsWith(')') ? 1 : 0;
@@ -1383,9 +1389,10 @@ function signature(out: Writer, name: string, bounded = false): void {
     out.write('\n  ensures ');
     const at = out.text.length;
     out.clauseFacts(clause.expression, clause.id);
+    const facts = out.text.length > at ? at : undefined;
     const start = out.expression(clause.expression, clause.id);
     out.clause(clause, at);
-    out.mark({ kind: 'postcondition', clauseId: clause.id, sourceSpan: clause.span }, start, clause.expression);
+    out.mark({ kind: 'postcondition', clauseId: clause.id, sourceSpan: clause.span }, start, clause.expression, facts);
   }
 }
 

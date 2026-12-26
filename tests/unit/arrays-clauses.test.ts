@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { divisionsOf } from '../../src/analysis.ts';
 import { emitProgram } from '../../src/silver/emit.ts';
 import { textProblem } from '../../src/silver/text.ts';
+import { lowerControl } from './fixtures/controlled.ts';
 import { lower } from './fixtures/lowered.ts';
 
 const LIMIT = { timeout: 600_000 };
@@ -76,4 +77,23 @@ test('a field that is no element is read under a tagged comparison', LIMIT, asyn
   const source = 'export function f(p: { v: bigint }, n: bigint | undefined): boolean { return true; }';
   const [fn] = await lower(source, [{ symbol: 'f', effects: ['r p.v'], ensures: ['n !== p.v'] }]);
   assert.ok(emitProgram(fn!).text.includes('ensures '));
+});
+
+// Silicon gives the position of an assertion as a whole, the facts in front of the clause included: with any
+// other position its error is that of no obligation.
+test('the obligation of a clause stands at the whole assertion, facts included', LIMIT, async () => {
+  const [fn] = await lowerControl('export function f(a: bigint[]): boolean { for (let i = 0; i < 2; i++) {} return true; }', [{
+    symbol: 'f', effects: ['r a.[]'], invariants: [['a.length >= 0', 'a.length >= 0 && i >= 0', 'i >= 0']],
+    ensures: ['a.length === 3', 'a.length > 0 && a.length < 3', 'result'],
+  }]);
+  const { text, obligations } = emitProgram(fn!);
+  const lines = text.split('\n');
+  const found = obligations.filter(({ kind }) => kind === 'postcondition' || kind === 'invariant_entry' || kind === 'invariant_kept');
+  assert.equal(found.length, 9);
+  for (const { silverSpan } of found) {
+    const line = lines[silverSpan.startLine - 1]!;
+    const written = line.trim().replace(/^(ensures|invariant) /, '');
+    const whole = written.includes('js_ix_literal') ? written : written.replace(/^\((.*)\)$/, '$1');
+    assert.equal(line.slice(silverSpan.startColumn - 1, silverSpan.endColumn - 1), whole);
+  }
 });
