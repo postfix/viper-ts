@@ -71,3 +71,9 @@ test('a read of an element is refused where a tag decides whether the program re
   const [fn] = await lower(source, [{ symbol: 'f', effects: ['r a.[]'], requires: ['a.length > 0'], ensures: ['n === undefined || a[0] > 0n'] }]);
   assert.equal(emitProgram(fn!).obligations.filter(({ kind }) => kind === 'contract_index').length, 1);
 });
+
+test('a field that is no element is read under a tagged comparison', LIMIT, async () => {
+  const source = 'export function f(p: { v: bigint }, n: bigint | undefined): boolean { return true; }';
+  const [fn] = await lower(source, [{ symbol: 'f', effects: ['r p.v'], ensures: ['n !== p.v'] }]);
+  assert.ok(emitProgram(fn!).text.includes('ensures '));
+});
