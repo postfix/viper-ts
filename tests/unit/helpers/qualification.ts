@@ -87,6 +87,12 @@ const FOLDERS: Record<string, string[]> = {
   // A value is narrowed by === and !==.
   narrow: ["expressions/strict-equals", "expressions/strict-does-not-equals"],
   "length-string": ["types/string"],
+  "constant-bigint": ["statements/const"],
+  "constant-boolean": ["statements/const"],
+  "constant-number": ["statements/const"],
+  "constant-string": ["statements/const"],
+  "constant-null": ["statements/const"],
+  "constant-undefined": ["statements/const"],
   "math-abs": ["built-ins/Math/abs"],
   "math-sqrt": ["built-ins/Math/sqrt"],
   "math-floor": ["built-ins/Math/floor"],
@@ -137,6 +143,8 @@ const MATH_FAULTS: Record<string, string> = {
 };
 const INFERRED_VALUES = ["backend/inferred-result-values.test.ts", "a result of an inferred type is the one of Node"] as const;
 const INFERRED_FAULTS = ["backend/inferred-result-values.test.ts", "a wrong result of an inferred type is rejected"] as const;
+const CONSTANT_VALUES = ["backend/constant-values.test.ts", "a constant of each type has the value of Node"] as const;
+const CONSTANT_FAULTS = ["backend/constant-values.test.ts", "another value of a constant is rejected"] as const;
 const VALUES_OF_NEW_TYPES: Record<string, readonly [string, string]> = {
   "literal-string": LITERALS, "equal-string": LITERALS, "not-equal-string": LITERALS,
   "conditional-string": PARAMETERS, "declare-string": PARAMETERS, "assign-string": PARAMETERS, "return-string": PARAMETERS,
@@ -160,6 +168,7 @@ export function references(rule: Rule) {
   if (math !== undefined) return { differential: [at(...MATH_VALUES)], // The test is named after the fault: `Silicon rejects <fault>`.
     adversarial: [at("backend/math.test.ts", math)], unsupportedNeighbor: neighbor };
   if (rule.id.startsWith("inferred-result-")) return { differential: [at(...INFERRED_VALUES)], adversarial: [at(...INFERRED_FAULTS)], unsupportedNeighbor: neighbor };
+  if (rule.id.startsWith("constant-")) return { differential: [at(...CONSTANT_VALUES)], adversarial: [at(...CONSTANT_FAULTS)], unsupportedNeighbor: neighbor };
   const values = VALUES_OF_NEW_TYPES[rule.id];
   if (values !== undefined) return { differential: [at(...values)], adversarial: [at(...FAULTS_OF_NEW_TYPES)], unsupportedNeighbor: neighbor };
   const fault = RULES_OF_LOOPS_AND_CALLS[rule.id];

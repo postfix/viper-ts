@@ -1,8 +1,1 @@
-{ "schemaVersion": 1, "ecmascriptEdition": "2026", "rules": [
-{"id": "constant-bigint", "syntax": null, "ecmascript": "sec-let-and-const-declarations", "capability": "module.constant", "representation": "bigint", "signatures": [], "viper": null, "helper": null},
-{"id": "constant-boolean", "syntax": null, "ecmascript": "sec-let-and-const-declarations", "capability": "module.constant", "representation": "boolean", "signatures": [], "viper": null, "helper": null},
-{"id": "constant-number", "syntax": null, "ecmascript": "sec-let-and-const-declarations", "capability": "module.constant", "representation": "number", "signatures": [], "viper": null, "helper": null},
-{"id": "constant-string", "syntax": null, "ecmascript": "sec-let-and-const-declarations", "capability": "module.constant", "representation": "string", "signatures": [], "viper": null, "helper": null},
-{"id": "constant-null", "syntax": null, "ecmascript": "sec-let-and-const-declarations", "capability": "module.constant", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
-{"id": "constant-undefined", "syntax": null, "ecmascript": "sec-let-and-const-declarations", "capability": "module.constant", "representation": "tagged", "signatures": [], "viper": null, "helper": null}
-] }
+{ "schemaVersion": 1, "ecmascriptEdition": "2026", "rules": [] }

@@ -175,7 +175,7 @@
     },
     {
       "id": "R-SRC-04",
-      "rules": [],
+      "rules": ["constant-bigint", "constant-boolean", "constant-number", "constant-string", "constant-null", "constant-undefined"],
       "cases": [
         "reject-await",
         "reject-replaced-in-function",

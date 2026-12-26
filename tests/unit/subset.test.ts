@@ -145,6 +145,12 @@ const COVERAGE: [string, string | null, string, string][] = [
   ['math-max-number', 'Math.max', 'true-math-max-min', 'false-math-max'],
   ['math-min-number', 'Math.min', 'true-math-max-min', 'false-math-min'],
   ['math-constant-number', 'Math.constant', 'true-math-sqrt-constant', 'false-math-constant'],
+  ['constant-bigint', null, 'true-constant-own', 'false-constant-own'],
+  ['constant-boolean', null, 'true-constant-own', 'false-constant-imported'],
+  ['constant-number', null, 'true-constant-own', 'false-constant-imported'],
+  ['constant-string', null, 'true-constant-own', 'false-constant-imported'],
+  ['constant-null', null, 'true-constant-own', 'false-constant-nullish'],
+  ['constant-undefined', null, 'true-constant-own', 'false-constant-nullish'],
 ];
 // The rules that no signature selects: those of the statements, fields written, literals of objects and calls.
 const STATEMENT_RULES = ['declare', 'declare-boolean', 'declare-number', 'declare-record', 'assign', 'assign-boolean', 'assign-number',
@@ -152,6 +158,7 @@ const STATEMENT_RULES = ['declare', 'declare-boolean', 'declare-number', 'declar
   'allocate-record', 'initial-field', 'initial-field-boolean', 'initial-field-number', 'while', 'for', 'call', 'call-boolean', 'call-number',
   'argument', 'argument-boolean', 'argument-number', 'argument-record', 'import-function',
   'increment', 'increment-number', 'decrement', 'decrement-number', 'add-assign', 'add-assign-number', 'subtract-assign', 'subtract-assign-number', 'multiply-assign', 'multiply-assign-number', 'divide-assign', 'divide-assign-number', 'remainder-assign', 'and-assign', 'or-assign',
+  'constant-bigint', 'constant-boolean', 'constant-number', 'constant-string', 'constant-null', 'constant-undefined',
   'inferred-result-bigint', 'inferred-result-boolean', 'inferred-result-number', 'inferred-result-string', 'math-constant-number',
   'declare-string', 'assign-string', 'return-string', 'call-string', 'write-field-string', 'literal-null',
   'literal-undefined', 'equal-tagged', 'not-equal-tagged', 'conditional-tagged', 'declare-tagged', 'assign-tagged',
@@ -205,6 +212,7 @@ const HEAP = ['heap.record', 'a field of an object: the object needs the capabil
 const CALL = ['call.closed', 'a call or an argument: the construct is that of calls, and the type of the value needs its own'] as const;
 const MATH = ['scalar.math', 'a function or constant of Math: the construct has its own capability'] as const;
 const INFERRED = ['function.inferred-result', 'a result type that is not written: the construct has its own capability'] as const;
+const CONSTANT = ['module.constant', 'a name of a module constant: the construct has its own capability'] as const;
 const OTHER_CAPABILITY: Record<string, readonly [capability: string, reason: string]> = {
   'read-field': HEAP, 'read-field-boolean': HEAP, 'read-field-number': HEAP,
   'write-field': HEAP, 'write-field-boolean': HEAP, 'write-field-number': HEAP,
@@ -212,6 +220,12 @@ const OTHER_CAPABILITY: Record<string, readonly [capability: string, reason: str
   call: CALL, 'call-boolean': CALL, 'call-number': CALL,
   argument: CALL, 'argument-boolean': CALL, 'argument-number': CALL, 'argument-record': CALL,
   'import-function': CALL,
+  'constant-bigint': CONSTANT,
+  'constant-boolean': CONSTANT,
+  'constant-number': CONSTANT,
+  'constant-string': CONSTANT,
+  'constant-null': CONSTANT,
+  'constant-undefined': CONSTANT,
   'inferred-result-bigint': INFERRED,
   'inferred-result-boolean': INFERRED,
   'inferred-result-number': INFERRED,
@@ -709,6 +723,18 @@ Object.assign(NEIGHBORS, {
   'math-max-number': math('return Math.max(x, ...[y]);'),
   'math-min-number': math('return Math.hypot(x, y);'),
   'math-constant-number': math('return Math["PI"];'),
+});
+
+// A module variable that is no constant with a literal.
+const module = (declaration: string, type: string) => `${declaration}\nexport function f(): ${type} { return K; }\n`;
+
+Object.assign(NEIGHBORS, {
+  'constant-bigint': module('let K = 1n;', 'bigint'),
+  'constant-boolean': module('var K = true;', 'boolean'),
+  'constant-number': module('const K = 1 + 1;', 'number'),
+  'constant-string': module('const K = `a`;', 'string'),
+  'constant-null': module('const [K] = [null];', 'null'),
+  'constant-undefined': module('declare const K: undefined;', 'undefined'),
 });
 
 const TYPE_NEIGHBORS = ['literal-boolean', 'not', 'and', 'or', 'conditional', 'conditional-boolean', 'literal-bigint', 'less', 'less-equal', 'greater', 'greater-equal',
