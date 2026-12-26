@@ -1197,6 +1197,7 @@ function listObligations(receipt: any): void {
 function toVersion2(receipt: any): void {
   receipt.schemaVersion = 2;
   delete receipt.targets[0].claim.permissionPolicy;
+  delete receipt.targets[0].claim.result;
   receipt.targets[0].obligations.length = 1;
   const [obligation] = receipt.targets[0].obligations;
   delete obligation.nodeId;
@@ -1219,15 +1220,19 @@ test("a receipt of version 2 has no SOLVER_UNKNOWN", () => {
   refused(violated, "version 2", /gaveUp/);
 });
 
-test("a receipt of version 2 or 3 is accepted, and of no other version", () => {
+test("receipts of versions 2 through 4 are accepted, and other versions are refused", () => {
   for (const version of [2, 3] as const) {
     const receipt: any = proved();
     receipt.schemaVersion = version;
     if (version === 2) toVersion2(receipt);
-    else listObligations(receipt);
+    else {
+      delete receipt.targets[0].claim.result;
+      listObligations(receipt);
+    }
     accepted(receipt);
   }
-  for (const version of [1, 4]) refused(change(proved, (r) => (r.schemaVersion = version)), `version ${version}`);
+  accepted(proved());
+  for (const version of [1, 5]) refused(change(proved, (r) => (r.schemaVersion = version)), `version ${version}`);
 });
 
 // R-HEAP-01: the chosen permission policy is recorded, in every claim of a version 3 receipt.
@@ -1841,10 +1846,14 @@ test("the new obligations agree with the admission, their origin, the callees an
   accepted(failed());
   refused(edited(failed, (r) => Object.assign(admission(r), { state: "UNKNOWN", diagnostic: "d" })), "open", /agrees with nonVacuity/);
   refused(edited(failed, (r) => (admission(r).origin = admission(r).origin === "source" ? "contract" : "source")), "origin", /another origin/);
-  refused(edited(proved, (r) => (r.schemaVersion = 2)), "version 2", /version 2|nodeId|permissionPolicy|confinement/);
+  refused(edited(proved, (r) => {
+    r.schemaVersion = 2;
+    delete r.targets[0].claim.result;
+  }), "version 2", /version 2|nodeId|permissionPolicy|confinement/);
   refused(edited(proved, (r) => {
     r.schemaVersion = 2;
     delete r.targets[0].claim.permissionPolicy;
+    delete r.targets[0].claim.result;
     delete r.confinement;
     r.absent.confinement = "no confinement report is made yet, and no confinement is claimed";
     for (const o of r.targets[0].obligations) {
@@ -1867,6 +1876,7 @@ test("a receipt of version 2 has none of the files and fields of version 3", () 
     const [target] = receipt.targets;
     receipt.schemaVersion = 2;
     delete target.claim.permissionPolicy;
+    delete target.claim.result;
     delete receipt.confinement;
     receipt.absent.confinement = "no confinement report is made yet, and no confinement is claimed";
     target.obligations = target.obligations.filter(({ kind }: { kind: ObligationKind }) => !ADDED_KINDS.has(kind));
@@ -1986,9 +1996,13 @@ test("a stored receipt of version 2 cannot gain a rule of the profile m5", () =>
 });
 
 test("with a tagged value a claim may name a base type that no other field of it names", () => {
-  const tagged = (g: any) => {
+  const tagged = (g: any, f: any) => {
+    drops(g.claim, "return");
+    g.claim.result = { type: "string", nullable: ["null"] };
     adds(g.claim, "return-tagged", "scalar.tagged", "scalar.string");
     g.claim.profile = "m5";
+    adds(f.claim, "equal-tagged", "scalar.tagged", "scalar.string");
+    f.claim.profile = "m5";
   };
   assert.equal(validateReceipt(forged(() => {}, tagged)), null);
 });
