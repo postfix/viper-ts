@@ -1,0 +1,4 @@
+// The number that `.length` gives: the unsigned value of the integer length, exact up to 2^53.
+domain JSUnsigned interpretation (SMTLIB: "(_ BitVec 64)") {
+  function js_num_u(b: JSBits64): JSNumber interpretation "(_ to_fp_unsigned 11 53) RNE"
+}

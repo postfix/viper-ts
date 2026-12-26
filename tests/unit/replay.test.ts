@@ -40,7 +40,9 @@ const FILES: [string, string | null][] = [
   [`${EXPORTED}export {};`, "f"],
   [`export default ${F}`, "default"],
   [`${EXPORTED}// import "./types.ts"\nexport function g() { return 'import x from "y"'; }`, "f"],
-  [`${EXPORTED}const y = 1n;`, null],
+  [`${EXPORTED}const y = 1n;`, "f"],
+  [`${EXPORTED}const y = 1n + 1n;`, null],
+  [`${EXPORTED}let y = 1n;`, null],
   [`${EXPORTED}let y;`, null],
   [`${EXPORTED}f(1n);`, null],
   [`${EXPORTED};`, null],
@@ -112,7 +114,7 @@ const NOT_EXPORTED = [
 
 test("a target that its file does not export is eligible under its own name, with an added export", LIMIT, async (t) => {
   const taken = [`${F}function g() {}\nexport { g as f };`, `${F}function g() {}\nexport { g as "f" };`];
-  const other = [`${F}const y = 1n;\nexport {};`, `${F}f(1n);\nexport {};`, `${F}export function g() { return import("./values.ts"); }`];
+  const other = [`${F}const y = 1n + 1n;\nexport {};`, `${F}f(1n);\nexport {};`, `${F}export function g() { return import("./values.ts"); }`];
   // A file with no import and no export runs as a script, where an added export would make it a module.
   other.push(F);
   const { found, close } = await targets([...NOT_EXPORTED, ...taken, ...other]);
@@ -247,7 +249,7 @@ function container(outcome: (value: bigint, index: number) => Outcome | null = r
   const calls: ReplayRequest[] = [];
   const run = (request: ReplayRequest): Promise<ReplayResult> => {
     calls.push(request);
-    const outcomes = scalars(request).map((input, i) => outcome(BigInt(input[0]!.value as string), i));
+    const outcomes = scalars(request).map((input, i) => outcome(BigInt((input[0] as { value: string }).value), i));
     return Promise.resolve({ identity: { ...identity, files: [] }, started: true, outcomes, failure });
   };
   return { calls, run };
@@ -276,7 +278,7 @@ test("replay returns the container start, also of a container that did not run",
   const failed = await replay({ run: async (request) => ({ ...await run(request), start, started: false, engineFailed: true }) });
   assert.deepEqual([ran.start, failed.start, failed.record], [start, start, undefined]);
 });
-const values = (request: ReplayRequest) => scalars(request).map((input) => BigInt(input[0]!.value as string));
+const values = (request: ReplayRequest) => scalars(request).map((input) => BigInt((input[0] as { value: string }).value));
 
 test("the inputs run in order, once each, and only those that satisfy the preconditions", LIMIT, async () => {
   const stand = container();
@@ -490,7 +492,7 @@ test("the event loop gets a turn between the clauses of one input and of one res
 // Design "Limits": 8 MiB for all inputs of a target together, each value counting its text and 100 bytes.
 const TEXT_LIMIT = 8 * 1024 * 1024;
 const textOf = (inputs: ReplayRequest["inputs"]) =>
-  (inputs as Value[][]).reduce((sum, input) => sum + input.reduce((of, { value }) => of + String(value).length + 100, 0), 0);
+  (inputs as Value[][]).reduce((sum, input) => sum + input.reduce((of, found) => of + String((found as { value?: unknown }).value).length + 100, 0), 0);
 const many = (count: number, literal: bigint): FunctionIr => ({
   ...fn, requires: [], ensures: [],
   parameters: Array.from({ length: count }, (_, index) => ({ kind: "parameter", index, name: `p${index}`, type: "bigint" })),
@@ -898,7 +900,7 @@ const judged: FunctionIr = {
   ...fn, requires: [], ensures: [{ id: "ensures[0]", expression: costlyAbove, span }, { ...fn.ensures[0]!, id: "ensures[1]" }],
 };
 const verdicts = (got: Awaited<ReturnType<typeof replay>>) =>
-  got.record!.runs.map(({ input, violates, pastLimit }) => [(input as Value[])[0]!.value, violates, pastLimit ?? false]);
+  got.record!.runs.map(({ input, violates, pastLimit }) => [((input as Value[])[0] as { value: unknown }).value, violates, pastLimit ?? false]);
 
 test("a result whose postconditions are past the limit of work is marked, never as nothing broken", LIMIT, async () => {
   const stand = container(() => returned(500n));
@@ -963,7 +965,8 @@ const ACROSS: [string, string | null][] = [
   [`export * from "./lib.ts";\n${EXPORTED}`, null],
   [`export * as m from "./lib.ts";\n${EXPORTED}`, null],
   [`export { g } from "pkg";\n${EXPORTED}`, null],
-  [`${CALLS}const y = 1n;`, null],
+  [`${CALLS}const y = 1n + 1n;`, null],
+  [`${CALLS}const y = 1n;`, "f"],
   [`${CALLS}export function h() { return import("./lib.ts"); }`, null],
 ];
 
@@ -998,13 +1001,26 @@ test("the compiled JavaScript of each file has no import but the linked ones, an
     assert.equal(await of(javascript), false, javascript);
   }
   // Each of the other files by itself, with the links of its own.
-  for (const javascript of [`${LIB}g(1n);`, `${LIB}const y = 1n;`, `import { f } from "./t0.ts";\n${LIB}`, "export function g( {"]) {
+  assert.equal(await of(code, oneFile(`${LIB}export const y = -1n, z = null;`)), true);
+  assert.equal(await of(`${code}const y = 1n;`), true);
+  for (const javascript of [`${LIB}g(1n);`, `${LIB}const y = g(1n);`, `${LIB}let y = 1n;`, `import { f } from "./t0.ts";\n${LIB}`, "export function g( {"]) {
     assert.equal(await of(code, oneFile(javascript)), false, javascript);
   }
   const back = oneFile(`import { f } from "./t0.ts";\n${LIB}`, {
     links: [["module.mjs", "./lib.ts", "m1.mjs"], ["m1.mjs", "./t0.ts", "module.mjs"]],
   });
   assert.equal(await of(code, back), true);
+});
+
+// M5 design "Replay and witnesses": a file, and its JavaScript, can have `const` statements with literals.
+test("a file with constants of literals is eligible", LIMIT, async (t) => {
+  const literals = `const a = 1n, b = -2, c = "s" as const, d = (true), e = null, g = undefined;\nexport ${EXPORTED.replace("export ", "")}`;
+  const computed = ["const y = 1n + 1n;", "const y = Math.PI;", "const y = BigInt(1);", "let y = 1n;", "var y = 1n;", "const y = { a: 1n };",
+    "const y = `a`;", "const y = -true;"];
+  const { found, close } = await targets([literals, `export const k = 5n;\n${EXPORTED}`, ...computed.map((line) => `${line}\n${EXPORTED}`)]);
+  t.after(close);
+  const got = await Promise.all(found.map((target) => eligibility(target, { start: DIRECT })));
+  assert.deepEqual(got.map((one) => "exportName" in one), [true, true, ...computed.map(() => false)], JSON.stringify(got));
 });
 
 test("at most 100 files are loaded", LIMIT, async (t) => {
@@ -1143,6 +1159,11 @@ test("a stopped input runs again with more time, and an endless one takes nothin
   assert.equal(code, null);
   // In the order in which they end: one round after the other.
   assert.deepEqual(lines, [line(0, 0n), line(5, 1n), line(1, 500n), line(2, 2000n), line(3, 5000n)]);
+});
+
+test("an endless input takes nothing from one behind it that needs two seconds", LIMIT, async () => {
+  const { lines } = await harness(WAITS, [[big(1n)], [big(-1n)], [big(2000n)], [big(3n)]]);
+  assert.deepEqual(lines, [line(0, 1n), line(3, 3n), line(2, 2000n)]);
 });
 
 test("a worker that ends by itself leaves its input without a line, and the next inputs run", LIMIT, async () => {

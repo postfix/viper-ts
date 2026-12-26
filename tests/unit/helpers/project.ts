@@ -6,7 +6,7 @@ import type { TestContext } from 'node:test';
 import { callsOf } from '../../../src/frontend/calls.ts';
 import type { TargetContract } from '../../../src/frontend/contracts.ts';
 import { openProject, type OpenProject } from '../../../src/frontend/project.ts';
-import { checkFunction, type CalleeEntry, type FunctionCheck } from '../../../src/frontend/subset.ts';
+import { checkFunction, type CalleeEntry, type Extensions, type FunctionCheck } from '../../../src/frontend/subset.ts';
 import { DIRECT } from '../../../src/confine.ts';
 
 export function folder(t: TestContext, files: Record<string, string>, links: Record<string, string> = {}): string {
@@ -43,7 +43,7 @@ export const NONE: Entries = { effects: [], invariants: [] };
  * `contracts`, under its name.
  */
 export async function check(
-  project: OpenProject, contracts: Record<string, Entries> = {}, symbol = 'f', file = 'src/main.ts', seen = new Set<string>(),
+  project: OpenProject, contracts: Record<string, Entries> = {}, symbol = 'f', file = 'src/main.ts', seen = new Set<string>(), open?: Extensions,
 ): Promise<FunctionCheck> {
   const found = await project.target(file, symbol);
   const contract = contracts[symbol] ?? NONE;
@@ -53,11 +53,11 @@ export async function check(
     if ('problem' in callee) callees.set(node, callee);
     else if (seen.has(callee.symbol)) callees.set(node, { problem: `${symbol} and ${callee.symbol} are on one cycle` });
     else {
-      const own = await check(project, contracts, callee.symbol, callee.file, new Set(seen));
+      const own = await check(project, contracts, callee.symbol, callee.file, new Set(seen), open);
       callees.set(node, own.reasonCode === null || own.reasonCode === 'MISSING_INVARIANT'
         ? { signature: { target: i, check: own, effects: (contracts[callee.symbol] ?? NONE).effects } }
         : { refused: i });
     }
   }
-  return project.analyze(() => checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, callees));
+  return project.analyze(() => checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, callees, open));
 }

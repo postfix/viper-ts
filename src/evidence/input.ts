@@ -2,7 +2,7 @@
 // "Inputs"). It imports nothing that loads the typescript package.
 import { stableStringify } from "../json.ts";
 import type { Parameter } from "../frontend/subset.ts";
-import type { Value, ValueType } from "../values.ts";
+import type { Nullish, Value, ValueType } from "../values.ts";
 
 export interface Reference { type: "record"; ref: string }
 export interface InputObject { id: string; fields: Record<string, Value> }
@@ -23,12 +23,21 @@ export const canonicalInput = (input: Input): string => stableStringify(toFile(i
 export function checkInput(input: Input, parameters: readonly Parameter[]): string | null {
   const { arguments: values, objects } = input;
   if (values.length !== parameters.length) return `needs ${parameters.length} values`;
-  const wrong = parameters.find(({ type }, i) => values[i]!.type !== type);
+  const wrong = parameters.find((parameter, i) => values[i]!.type !== parameter.type &&
+    !(parameter.type !== "record" && parameter.nullable?.includes(values[i]!.type as Nullish)));
   if (wrong) return `needs a ${wrong.type} for ${wrong.name}`;
+  // A value outside a declared domain is no input of the target.
+  const outside = (value: Value, literals?: readonly string[]) =>
+    literals !== undefined && value.type === "string" && !literals.includes(value.value);
+  const stray = parameters.find((parameter, i) => parameter.type !== "record" && outside(values[i] as Value, parameter.literals));
+  if (stray) return `needs one of the strings of its type for ${stray.name}`;
   if (objects.some(({ id }, n) => id !== `o${n}`)) return "needs objects with the IDs o0, o1 and so on, in this order";
   const places = new Map(objects.map(({ id }, n) => [id, n]));
   // The fields that the types of the parameters of each used object declare, together.
   const expected: Map<string, ValueType>[] = [];
+  // By object and field.
+  const domains = new Map<string, readonly string[]>();
+  const absent = new Map<string, readonly Nullish[]>();
   const sizes: number[] = [];
   for (const [i, parameter] of parameters.entries()) {
     if (parameter.type !== "record") continue;
@@ -44,7 +53,11 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
       if (missing) return `needs the field ${missing.name} in ${ref}`;
     }
     const fields = (expected[place] ??= new Map());
-    for (const { name, type } of parameter.fields) fields.set(name, type);
+    for (const { name, type, literals, nullable } of parameter.fields) {
+      fields.set(name, type);
+      if (literals) domains.set(`${place} ${name}`, literals);
+      if (nullable) absent.set(`${place} ${name}`, nullable);
+    }
   }
   if (expected.length !== objects.length) return `has the unused object ${objects[expected.length]!.id}`;
   for (const [n, { id, fields }] of objects.entries()) {
@@ -52,7 +65,8 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
     if (extra !== undefined) return `has the extra field ${extra} in ${id}`;
     for (const [name, type] of expected[n]!) {
       if (!Object.hasOwn(fields, name)) return `needs the field ${name} in ${id}`;
-      if (fields[name]!.type !== type) return `needs a ${type} for the field ${name} of ${id}`;
+      if (fields[name]!.type !== type && !absent.get(`${n} ${name}`)?.includes(fields[name]!.type as Nullish)) return `needs a ${type} for the field ${name} of ${id}`;
+      if (outside(fields[name]!, domains.get(`${n} ${name}`))) return `needs one of the strings of its type for the field ${name} of ${id}`;
     }
   }
   return null;
@@ -60,7 +74,7 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
 
 // Design "Limits" and "Size": the text of a value and 100 bytes for it, for each reference and each object.
 const PART = 100;
-const valueText = ({ value }: Value) => String(value).length + PART;
+const valueText = (value: Value) => ("value" in value ? String(value.value).length : 0) + PART;
 
 /** Of a final heap, which is written into the receipt. */
 export const heapText = (heap: readonly InputObject[]): number => heap.reduce((sum, { fields }) =>

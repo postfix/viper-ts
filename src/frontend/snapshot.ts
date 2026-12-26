@@ -136,6 +136,7 @@ export class SourceSnapshot {
   #libs: string[];
   #saved: Source | undefined;
   #missed = new Set<string>();
+  #passed = -1;
   #files = new Map<string, Entry>();
   #realFiles = new Map<string, Entry>();
   #sourceBytes = 0;
@@ -213,8 +214,13 @@ export class SourceSnapshot {
 
   check(): void {
     if (this.#failure) throw this.#failure;
+    // The paths are only added to, so their count says whether the last answer still holds. Building the contents
+    // costs time for every file, and check() follows each step of the compiler.
+    const paths = this.#files.size + this.#realPaths.size + this.#told.size + this.#outside.size;
+    if (paths === this.#passed) return;
     const bad = unsaveablePath(this.contents());
     if (bad !== undefined) throw new SnapshotError('INVALID_PROJECT', `a bundle cannot hold the path ${JSON.stringify(bad)}`);
+    this.#passed = paths;
   }
 
   // Paths whose contents were asked for and are not in the bundle: a `bundle` difference.

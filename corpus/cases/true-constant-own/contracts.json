@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "add",
+      "requires": [],
+      "ensures": [
+        "result === x - 1n"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "step",
+      "requires": [],
+      "ensures": [
+        "result === x + 2n"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "own",
+      "requires": [],
+      "ensures": [
+        "result === STEP"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "pass",
+      "requires": [],
+      "ensures": [
+        "result === x"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "on",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "off",
+      "requires": [],
+      "ensures": [
+        "!result"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "half",
+      "requires": [
+        "x === 3"
+      ],
+      "ensures": [
+        "result === 1.5"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "zero",
+      "requires": [],
+      "ensures": [
+        "1 / result < 0"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "name",
+      "requires": [],
+      "ensures": [
+        "result === \"a\""
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "none",
+      "requires": [],
+      "ensures": [
+        "b || result === null"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "missing",
+      "requires": [],
+      "ensures": [
+        "b || result === undefined"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

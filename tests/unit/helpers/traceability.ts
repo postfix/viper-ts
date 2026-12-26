@@ -48,13 +48,19 @@ const literally = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function names(source: string, rules: string[], name: string): boolean {
   const written = (value: string) =>
     rules.includes(value) || /^\d*$/.test(value) ||
-    [`'${value}`, `"${value}`].some((start) => source.includes(start)) ||
+    new RegExp(`(['"])${literally(value)}\\1`).test(source) ||
     new RegExp(`[{,]\\s*${literally(value)}\\s*:|^\\s*${literally(value)}\\s*:`, "m").test(source);
+  // This generated suite uses simple identifier or quoted keys in the SYNTAX object.
+  const syntaxStart = source.indexOf("const SYNTAX: Record<string, string> = {");
+  const syntaxEnd = source.indexOf("\n};", syntaxStart);
+  const syntaxKeys = new Set([...source.slice(syntaxStart, syntaxEnd).matchAll(/^\s*(?:'([^']*)'|"([^"]*)"|([\w$]+))\s*:/gm)]
+    .map(([, single, double, bare]) => single ?? double ?? bare!));
   return [...source.matchAll(CALL)].some(([, single, double, template]) => {
     const text = (single ?? double ?? template!).replace(/\\(['"`\\])/g, "$1");
     if (template === undefined) return text === name;
     const found = new RegExp(`^${text.split(/\$\{[^}]*\}/).map(literally).join("(.*)")}$`).exec(name);
-    return found !== null && found.slice(1).every(written);
+    return found !== null && found.slice(1).every((value) =>
+      text === "rejected syntax: ${name}" && syntaxStart !== -1 ? syntaxKeys.has(value) : written(value));
   });
 }
 
@@ -116,4 +122,15 @@ export function unpassed(links: Reference[], passed: Reference[], skipped: strin
     const ran = (runs: Reference[]) => runs.some((one) => one.file === file && is(one.test));
     return skipped.some(is) || ran(failed) || !ran(passed);
   });
+}
+
+/** The linked tests owned by one required test suite that did not pass in that suite. */
+export function unpassedInRun(
+  suite: "unit" | "backend" | "corpus" | "replay",
+  links: Reference[],
+  passed: Reference[],
+  skipped: string[],
+  failed: Reference[] = [],
+): Reference[] {
+  return unpassed(links.filter(({ file }) => file.startsWith(`tests/${suite}/`)), passed, skipped, failed);
 }

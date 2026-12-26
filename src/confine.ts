@@ -1,6 +1,7 @@
 // How the TypeScript compiler is started (R-SEC-03, doc/viper-ts-confinement-design.md). Every place that
 // starts it takes a CompilerStart, so that none confines by default or forgets to.
-import { writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { run } from "./process.ts";
 import { installedPrograms, ToolError, type ToolState } from "./toolchain.ts";
@@ -80,12 +81,26 @@ async function unobserved(program: string): Promise<string | undefined> {
   return open === undefined ? undefined : `the probe of viper-confine did not see ${open} refused`;
 }
 
+export const launcherName = ({ source }: ToolState) =>
+  source === "packaged" ? "viper-confine of the npm package" : "viper-confine at confinePath";
+
 // The launcher as a run finds it: its mechanism, or why the compiler cannot be confined with it.
 export type Probed = { mechanism: string } | { reason: string };
 
 export async function probeConfinement(tool: ToolState): Promise<Probed> {
   if (tool.state === "mismatch") throw new ToolError("TOOL_HASH_MISMATCH", `Tool ${tool.name}: ${tool.state}`);
-  if (tool.state === "missing") return { reason: "confinePath is not set in the host configuration, or there is no such tool" };
+  if (tool.state === "missing") {
+    return {
+      reason: tool.source === "packaged"
+        ? "the npm package has no viper-confine and confinePath is not set in the host configuration"
+        : "confinePath of the host configuration leads to no file",
+    };
+  }
+  try {
+    await access(tool.path!, constants.X_OK);
+  } catch {
+    return { reason: `the ${launcherName(tool)} is not executable` };
+  }
   const reason = await unobserved(tool.path!);
   return reason === undefined
     ? { mechanism: `TypeScript compiler: seccomp filter of viper-confine ${tool.version}, sha256 ${tool.sha256}` }

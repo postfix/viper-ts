@@ -16,9 +16,11 @@ import {
   loadHostConfig, loadLockFile, LOCK_PATH, requireTools, toolchainUsed, typescriptDigest,
 } from "../../src/toolchain.ts";
 import { probeCompiler } from "../../src/compiler-probe.ts";
+import { probeReplay } from "../../src/evidence/container.ts";
 import type { CheckEnvOptions, HostConfig, LockFile } from "../../src/toolchain.ts";
 import { launcher } from "./launcher.ts";
 import { HANG_MS } from "./helpers/hang.ts";
+import { hasEnded, waitFor } from "./helpers/wait.ts";
 
 // Stand-in tools: small files whose hashes are written here by hand or with the rule of the design.
 function folder(t: TestContext) {
@@ -190,6 +192,8 @@ function installation(t: TestContext) {
     typescript: f.at("nm/typescript"),
     typescriptPlatform: f.at("nm/@typescript/typescript-linux-x64"),
     node: f.write("node", "node"),
+    // Where the package keeps its launcher. A test that needs it there writes it.
+    launcher: f.at("nm/viper-ts/prebuilt/linux-x64/viper-confine"),
   };
   const lock: LockFile = {
     ...(lockFile() as LockFile),
@@ -303,6 +307,62 @@ test("checkContainerEngine gives a slow program more than 30 seconds", async (t)
   assert.ok("engine" in found, JSON.stringify(found));
 });
 
+// A busy computer can be that slow to start the engine: the answer says so, and not that it is another program.
+test("checkContainerEngine says that a program did not answer in time", async (t) => {
+  const s = installation(t);
+  const script = `#!/bin/sh\n: >'${s.at("asleep")}'\nexec sleep 600\n`;
+  const config = { ...s.config, containerPath: s.write("engine", script, 0o755), containerEngine: "podman" as const };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const result = checkContainerEngine(config, {});
+  await waitFor(() => existsSync(s.at("asleep")), "the engine sleeps", result);
+  t.mock.timers.tick(120_000);
+  assert.deepEqual(await result, { reason: "engine_timeout" });
+});
+
+// Neither the image nor the test run has failed where the clock ended it: the computer was too slow.
+test("the replay probe says that the engine did not answer in time, whichever call it was", async (t) => {
+  const s = installation(t);
+  const hang = `: >'${s.at("asleep")}'; exec sleep 600`;
+  const calls = {
+    "image inspect": `case "$1" in image) ${hang};; esac`,
+    "ps, asked when there is no image": `case "$1" in image) exit 1;; ps) ${hang};; esac`,
+    "the test run": `case "$1" in run) ${hang};; inspect) echo $$ >'${s.at("late")}'; until [ -e '${s.at("go")}' ]; do sleep 0.01; done; exit 1;; esac`,
+    "image inspect, after a late program": `case "$1" in image) ${hang};; esac`,
+  };
+  // Enabled once for the whole test. A program that the probe does not wait for, such as a last `inspect`, can end
+  // during a later call, and clearTimeout of its time limit then has to meet the clock that holds that limit: after
+  // a reset it removes another timer, such as the limit of the later call.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const [name, script] of Object.entries(calls)) {
+    rmSync(s.at("asleep"), { force: true });
+    const path = s.write("engine", `#!/bin/sh\n${script}\n`, 0o755);
+    const probed = probeReplay({ name: "podman", version: "1", path, env: {} }, "image");
+    await waitFor(() => existsSync(s.at("asleep")), "the engine sleeps", probed);
+    // The case before this one leaves an `inspect` that nothing waits for. It ends here, while this call waits.
+    if (name.includes("late")) {
+      await waitFor(() => existsSync(s.at("late")) && readFileSync(s.at("late"), "utf8").endsWith("\n"), "the old inspect runs", probed);
+      const late = readFileSync(s.at("late"), "utf8").trim();
+      writeFileSync(s.at("go"), "");
+      await waitFor(() => hasEnded(Number(late)), "the old inspect has ended");
+    }
+    // Past the longest of the limits: the test run has 150 seconds.
+    t.mock.timers.tick(150_000);
+    assert.equal(await probed, "engine_timeout", name);
+  }
+  // A test run that saw from inside that nothing confines it, and was then stopped by the clock, is refused all the
+  // same: what it saw does not depend on the clock.
+  const seen = JSON.stringify({ index: 0, returned: { type: "bigint", value: "-1" } });
+  rmSync(s.at("asleep"), { force: true });
+  const open = s.write("engine", `#!/bin/sh\ncase "$1" in run) echo '${seen}'; ${hang};; inspect) exit 1;; esac\n`, 0o755);
+  const probed = probeReplay({ name: "podman", version: "1", path: open, env: {} }, "image");
+  await waitFor(() => existsSync(s.at("asleep")), "the engine sleeps", probed);
+  t.mock.timers.tick(150_000);
+  assert.equal(await probed, "not_confined");
+  // A test run that fails at once is not a matter of time.
+  const path = s.write("engine", `#!/bin/sh\ncase "$1" in run) exit 125;; inspect) exit 1;; esac\n`, 0o755);
+  assert.equal(await probeReplay({ name: "podman", version: "1", path, env: {} }, "image"), "test_run_failed");
+});
+
 test("checkContainerEngine says why there is no usable engine", async (t) => {
   const s = installation(t);
   const reason = async (more: Partial<HostConfig>) => checkContainerEngine({ ...s.config, ...more }, {});
@@ -349,8 +409,10 @@ function environment(t: TestContext) {
   return { ...s, config, options };
 }
 
-const entry = (s: ReturnType<typeof installation>, name: "typescript" | "node" | "java" | "runner" | "z3" | "confine") =>
-  ({ name, state: "ok", version: s.lock.tools[name]!.version, sha256: s.lock.tools[name]!.sha256 });
+const entry = (s: ReturnType<typeof installation>, name: "typescript" | "node" | "java" | "runner" | "z3" | "confine") => ({
+  name, state: "ok", version: s.lock.tools[name]!.version, sha256: s.lock.tools[name]!.sha256,
+  ...(name === "confine" && { source: "configured" }),
+});
 
 test("checkEnv reports ready with exit code 0 and probes replay with the engine and image", async (t) => {
   const s = environment(t);
@@ -615,6 +677,7 @@ test("installedPrograms names the installed TypeScript packages and the running 
     typescript: join(modules, "typescript"),
     typescriptPlatform: join(modules, "@typescript/typescript-linux-x64"),
     node: process.execPath,
+    launcher: fileURLToPath(new URL("../../prebuilt/linux-x64/viper-confine", import.meta.url)),
   });
 });
 
@@ -952,4 +1015,62 @@ test("checkEnv says what a run would do with the compiler, and is not ready when
   assert.deepEqual(await check({ confinePath: undefined, allowUnconfinedCompiler: true }), ["unconfined", "missing", true, 0]);
   const other = s.write("viper-confine", "#!/bin/sh\n");
   assert.deepEqual(await check({ confinePath: other, allowUnconfinedCompiler: true }), ["unavailable", "mismatch", false, 3]);
+});
+
+// What check-env says of the launcher, with the settings `config`.
+async function launcherUsed(s: ReturnType<typeof environment>, config: object) {
+  s.write("xdg/viper-ts/config.json", JSON.stringify({ ...s.config, ...config }));
+  const { report, exitCode } = await checkEnv(s.options());
+  assert.ok("tools" in report, JSON.stringify(report));
+  assert.equal(loadSchema("command-output")(report), null);
+  const tool = report.tools.find((one) => one.name === "confine")!;
+  return { said: [report.confinement.compiler, tool.state, tool.source, report.ready, exitCode], report };
+}
+
+// The launcher of this computer, put where the package keeps its own.
+function packaged(s: ReturnType<typeof environment>, mode = 0o755) {
+  s.write("nm/viper-ts/prebuilt/linux-x64/viper-confine", "", mode);
+  writeFileSync(s.installed.launcher, readFileSync(s.config.confinePath!));
+  return s.installed.launcher;
+}
+
+test("without confinePath the launcher of the package is used, and check-env says so", async (t) => {
+  const s = environment(t);
+  const path = packaged(s);
+  assert.deepEqual((await launcherUsed(s, { confinePath: undefined })).said, ["confined", "ok", "packaged", true, 0]);
+  const tools = await checkTools(s.lock, { ...s.config, confinePath: undefined }, s.installed);
+  assert.equal(tools.find((tool) => tool.name === "confine")!.path, path);
+});
+
+test("an explicit confinePath wins over the launcher of the package, also where it leads to no file", async (t) => {
+  const s = environment(t);
+  // A changed launcher in the package is not looked at.
+  s.write("nm/viper-ts/prebuilt/linux-x64/viper-confine", "#!/bin/sh\n", 0o755);
+  assert.deepEqual((await launcherUsed(s, {})).said, ["confined", "ok", "configured", true, 0]);
+  packaged(s);
+  assert.deepEqual((await launcherUsed(s, { confinePath: s.at("none") })).said, ["unavailable", "missing", "configured", false, 3]);
+});
+
+test("a missing or changed launcher of the package fails closed", async (t) => {
+  const s = environment(t);
+  const none = await launcherUsed(s, { confinePath: undefined });
+  assert.deepEqual(none.said, ["unavailable", "missing", "packaged", false, 3]);
+  assert.match(none.report.compilerFailure!, /^the npm package has no viper-confine and confinePath is not set/);
+  s.write("nm/viper-ts/prebuilt/linux-x64/viper-confine", "#!/bin/sh\n", 0o755);
+  const changed = await launcherUsed(s, { confinePath: undefined, allowUnconfinedCompiler: true });
+  assert.deepEqual(changed.said, ["unavailable", "mismatch", "packaged", false, 3]);
+  const tools = await checkTools(s.lock, { ...s.config, confinePath: undefined }, s.installed);
+  assert.throws(() => requireTools(tools), { reasonCode: "TOOL_HASH_MISMATCH", message: "Tool confine: mismatch, the viper-confine of the npm package" });
+});
+
+test("a launcher that is not executable fails closed and says so", async (t) => {
+  const s = environment(t);
+  packaged(s, 0o644);
+  const found = await launcherUsed(s, { confinePath: undefined });
+  assert.deepEqual(found.said, ["unavailable", "ok", "packaged", false, 3]);
+  assert.equal(found.report.compilerFailure, "the viper-confine of the npm package is not executable");
+  s.write("plain", "", 0o644);
+  writeFileSync(s.at("plain"), readFileSync(s.config.confinePath!));
+  const configured = await launcherUsed(s, { confinePath: s.at("plain") });
+  assert.equal(configured.report.compilerFailure, "the viper-confine at confinePath is not executable");
 });

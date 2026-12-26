@@ -8,6 +8,7 @@ hs_err_pid*
 # Node
 node_modules/
 dist/
+prebuilt/
 
 # sbt
 target/

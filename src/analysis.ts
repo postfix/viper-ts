@@ -1,5 +1,6 @@
 // The part of `verify` that reads the input files and the project, and judges each target. It loads the
 // `typescript` package, so verify.ts loads it only after the tools have passed their check.
+import type { Constant } from "./frontend/constants.ts";
 import type { Invocations } from "./evidence/invocations.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
@@ -13,8 +14,9 @@ import {
 import {
   assumptionsOf, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
   type Claim, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
-  type Status, type TargetResult,
+  type Status, type TargetResult, type ClaimConstant, type Value,
 } from "./evidence/receipt.ts";
+import { numberText, stringText } from "./values.ts";
 import { MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
 import type { ReplayRequest } from "./evidence/container.ts";
@@ -25,11 +27,11 @@ import { checkWitnesses, findInput, readWitnesses, satisfiesInTurns } from "./ev
 import { OutOfWork } from "./evaluate.ts";
 import { callsOf, runOrder, type CalleeName } from "./frontend/calls.ts";
 import { capabilitiesOf, capabilityOf, isType, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
-import { checkClauses, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
+import { checkClauses, namedConstants, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
 import { checkEffects } from "./frontend/effects.ts";
-import { checkFunction, type CalleeEntry, type CalleeSignature, type FunctionCheck, type LoopCheck } from "./frontend/subset.ts";
+import { checkFunction, UNWRITTEN, type CalleeEntry, type CalleeSignature, type FunctionCheck, type LoopCheck } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
 import { structureOf } from "./json.ts";
 import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
@@ -83,16 +85,18 @@ const OTHER_BYTES = 64 * 1024;
 
 // An upper bound of what the proofs of a target can add to the receipt: the members that ran, two witnesses,
 // and the final heap, accesses and returned value of a replay. The claim gives the shape of all of them.
-// `long` is what bigint values can add: at most 512 KiB for a target, and 768 KiB for one with a loop or a call.
+// `long` is what bigint and string values can add: at most 512 KiB for a target, and 768 KiB for one with a loop or a call.
 // `traced` has, for such a target, the types and names of everything that the state of a trace can list.
 function resultBytes(
   domain: Claim["inputDomain"], returned: string, members: readonly string[], traced?: readonly { name: string; type: string }[],
 ): { short: number; long: number; marks: number } {
   let values = 0;
-  let bigint = returned === "bigint";
+  // Also a type that can be `null` or `undefined`, written with `?`.
+  const isLong = (type: string) => ["bigint", "string"].includes(type.replace("?", ""));
+  let long = isLong(returned);
   const value = (type: string) => {
     values++;
-    bigint ||= type === "bigint";
+    long ||= isLong(type);
     return { type, value: "" };
   };
   const given = domain.map((parameter, i) => (parameter.type === "record" ? { type: "record", ref: `o${i}` } : value(parameter.type)));
@@ -114,10 +118,10 @@ function resultBytes(
     replay: { witness, concreteOutcome: { heap: objects, accesses } },
   });
   const shape = Buffer.byteLength(text);
-  const long = bigint ? MAX_VALUE_TEXT : 0;
+  const longest = long ? MAX_VALUE_TEXT : 0;
   // Two witnesses, a heap and a returned value, and the input and state of a trace.
   const marks = structureOf(Buffer.from(text)).marks + OTHER_MARKS;
-  return { short: shape + 3 * values * SHORT_VALUE + OTHER_BYTES, long: (first ? 6 : 4) * long, marks };
+  return { short: shape + 3 * values * SHORT_VALUE + OTHER_BYTES, long: (first ? 6 : 4) * longest, marks };
 }
 
 // A reason that this file finds itself.
@@ -273,7 +277,9 @@ interface Call {
 interface Resolved { found?: ProjectTarget; refused?: ProjectError; calls: Call[] }
 
 // What the callers of a target need of it. `ir` is there when it was lowered, which depends on the input alone.
-interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string }
+// `math`: the target, or a function that it calls, uses `Math`. `reads`: it, or a function that it calls, reads
+// a module constant. `files`: those of the target and of what it calls.
+interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; reads?: boolean; files?: ReadonlySet<string> }
 
 // The capabilities whose gate is judged before everything that a loop or a call can bring.
 const LOOPS_AND_CALLS: readonly CapabilityId[] = ["control.loop", "call.closed"];
@@ -287,13 +293,16 @@ const closedMessage = (id: CapabilityId) =>
 function gated(
   check: FunctionCheck, contract: TargetContract, open: ReadonlySet<CapabilityId>, position: (at: { start: number; end: number }) => SourcePosition,
 ): Diagnostic[] {
-  return LOOPS_AND_CALLS.flatMap((id) => {
+  const math = open.has("scalar.math") ? undefined
+    : check.places.get(check.rules.find((rule) => capabilityOf(rule) === "scalar.math") ?? "") ?? check.mathAt;
+  const ofMath = math ? [{ message: closedMessage("scalar.math"), span: position(math) }] : [];
+  return [...ofMath, ...[...LOOPS_AND_CALLS, "module.constant" as const].flatMap((id) => {
     if (open.has(id)) return [];
     const used = check.rules.some((rule) => capabilityOf(rule) === id);
     if (!used && !(id === "control.loop" && contract.invariants.length > 0)) return [];
     const first = [...check.places].find(([of]) => capabilityOf(of) === id)?.[1];
     return [{ message: closedMessage(id), span: first ? position(first) : null }];
-  });
+  })];
 }
 
 // Design limit "Length of a target function": nothing in a longer one is read. checkFunction refuses it.
@@ -402,6 +411,21 @@ function claimInvariants(
   });
 }
 
+// The constants of a claim: each declaration once, by file and place.
+function claimConstants(used: readonly Constant[]): ClaimConstant[] {
+  const found = new Map(used.map(({ declaration: { name, file, span }, type, value, negated }) => {
+    // The value of the constant, which a `-` of its declaration is part of.
+    const of = negated ? -(value as bigint | number) : value;
+    const written: Value = type === "bigint" ? { type, value: String(of) }
+      : type === "number" ? { type, value: numberText(of as number) }
+      : type === "string" ? { type, value: stringText(of as string) }
+      : type === "boolean" ? { type, value: of as boolean }
+      : { type };
+    return [`${file}:${span.startByte}`, { name, file, value: written, span }] as const;
+  }));
+  return [...found.values()].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.span.startByte - b.span.startByte));
+}
+
 // The traces of the inputs of replay (M4 design "What a rejected invariant means"). A recorded one is tried
 // first, when it satisfies the preconditions.
 async function traceOf(ir: FunctionIr, { inputs, outcomes }: ReplayReport, recorded: Input | undefined) {
@@ -488,7 +512,16 @@ const spanned = (relativePath: string, symbol: string, sourceSha256: string, spa
 
 // The container program is configured and there, and cannot start a container or cannot confine one. The
 // other reasons say that there is no program or no image, which leaves replay unavailable.
-const BROKEN: ReadonlySet<ReplayReason> = new Set(["wrong_engine", "engine_not_supported", "test_run_failed", "not_confined"]);
+const BROKEN: ReadonlySet<ReplayReason> = new Set(["wrong_engine", "engine_timeout", "engine_not_supported", "test_run_failed", "not_confined"]);
+
+// Not by the emitter's own walk, so that a fault there does not hide a missing obligation.
+function domainIds({ parameters, fields, effects }: FunctionIr): string[] {
+  return [
+    ...parameters.flatMap(({ literals, nullable }, i) => (literals || nullable ? [`domain[${i}]`] : [])),
+    ...effects.flatMap(({ parameter, field }) =>
+      (fields.some(({ name, literals, nullable }) => name === field && (literals || nullable)) ? [`domain[${parameter}].${field}`] : [])),
+  ];
+}
 
 // The reads of an expression and the reads and writes of a body, each with the span that its obligation has.
 // Clauses, the copies of the entry state and the writes that fill a new object have none. Both switches name
@@ -498,18 +531,22 @@ function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Need
   switch (e.kind) {
     case "literal":
     case "variable": return [];
-    case "unary": return all(e.operand);
+    case "unary":
+    case "wrap":
+    case "length":
+    case "narrow": return all(e.operand);
     case "binary": return all(e.left, e.right);
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
     case "field": return [{ kind: "read_effect", sourceSpan: e.span }];
-    case "allocate": return all(...e.fields.map(({ value }) => value));
+    case "allocate": return e.fields.flatMap(({ value }) => neededByExpression(value, callees));
     case "call": {
       const { fn } = callees[e.callee]!;
       const index = e.callee;
       return [
-        ...all(...e.arguments),
+        ...e.arguments.flatMap((argument) => neededByExpression(argument, callees)),
         ...fn.effects.map(({ id, parameter }): Needed =>
           ({ kind: "call_effect", sourceSpan: e.arguments[parameter]!.span, callee: { index, id } })),
+        ...domainIds(fn).map((id): Needed => ({ kind: "call_requires", sourceSpan: e.span, callee: { index, id } })),
         ...fn.requires.map(({ id }): Needed => ({ kind: "call_requires", sourceSpan: e.span, callee: { index, id } })),
         { kind: "call_transfer", sourceSpan: e.span, callee: { index } },
       ];
@@ -588,7 +625,13 @@ function dividing(e: Expression, clauseId?: string): Division[] {
     case "literal":
     case "variable":
     case "field": return [];
-    case "unary": return all(e.operand);
+    case "unary":
+    case "wrap":
+    case "length": return all(e.operand);
+    case "narrow": {
+      const found = { kind: "narrowing" as const, ...(clauseId !== undefined && { clauseId }), sourceSpan: e.span };
+      return [...all(e.operand), found];
+    }
     case "binary": {
       const inside = all(e.left, e.right);
       if (e.type !== "bigint" || (e.operator !== "/" && e.operator !== "%")) return inside;
@@ -596,8 +639,8 @@ function dividing(e: Expression, clauseId?: string): Division[] {
       return [...inside, { ...found, sourceSpan: e.span }];
     }
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
-    case "allocate": return all(...e.fields.map(({ value }) => value));
-    case "call": return all(...e.arguments);
+    case "allocate": return e.fields.flatMap(({ value }) => dividing(value, clauseId));
+    case "call": return e.arguments.flatMap((argument) => dividing(argument, clauseId));
   }
 }
 
@@ -620,6 +663,24 @@ export function divisionsOf({ requires, ensures, body }: Pick<FunctionIr, "requi
   return [...[...requires, ...ensures].flatMap(({ id, expression }) => dividing(expression, id)), ...body.flatMap(divisionsOfStatement)];
 }
 
+// Where a side of a concatenation is used as a string although its type allows `null` or `undefined`, also as a
+// side of `? :` there. JavaScript would convert those to text, which the model does not do.
+export function convertedOf({ requires, ensures, body }: Pick<FunctionIr, "requires" | "ensures" | "body">): SourcePosition[] {
+  const found: SourcePosition[] = [];
+  const side = (e: Expression): void => {
+    if (e.kind === "narrow") found.push(e.span);
+    else if (e.kind === "conditional") [e.whenTrue, e.whenFalse].forEach(side);
+  };
+  const visit = (node: unknown): void => {
+    if (typeof node !== "object" || node === null) return;
+    const e = node as Expression;
+    if (e.kind === "binary" && e.operator === "+" && e.type === "string") [e.left, e.right].forEach(side);
+    Object.values(node).forEach(visit);
+  };
+  visit([requires, ensures, body]);
+  return found;
+}
+
 // A target that has passed every check of its source and its contract.
 interface Checked {
   found: ProjectTarget;
@@ -629,6 +690,8 @@ interface Checked {
   // The rules that the body and the clauses use, and their capabilities.
   used: string[];
   needs: ReturnType<typeof capabilitiesOf>;
+  // By clause, the constants that it names.
+  constants: ReadonlyMap<Clause, ReadonlyMap<string, Constant>>;
 }
 
 // A step of verifyTarget goes on with what it found, or has ended the target.
@@ -636,7 +699,7 @@ type Ended = { ended: TargetResult };
 
 // Finds the target and checks it and its contract (design "Order of checks").
 async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
-  const { options, project, contract, entry, userInputs, parse, unparsed, found, refused, entries, judged, index } = run;
+  const { options, project, contract, entry, userInputs, parse, unparsed, found, refused, entries, judged, index, calls } = run;
   const { file, symbol } = contract;
   if (!found) {
     const at = refused!.found;
@@ -647,7 +710,10 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   const target = spanned(file, symbol, found.sourceSha256, found.span);
   entry.target = target;
   if (unparsed !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: unparsed, span: null }]) };
-  const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found, entries));
+  const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found, entries,
+    { inferResult: (options.openCapabilities ?? openCapabilities()).has("function.inferred-result"),
+      // Constants are looked up also while their gate is closed, so that the refusal can name the gate.
+      constants: true }));
   // A callee has a signature when its parameters, result type and effects are accepted. A wrong clause or a
   // missing invariant, which are checked after its types, leave it.
   const reason = check.reasonCode as ReasonCode | null;
@@ -660,21 +726,35 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   const rejections = check.rejections.map(({ reasonCode, message, range }) => ({ reasonCode, message, span: range && position(range) }));
   const open: ReadonlySet<CapabilityId> = options.openCapabilities ?? openCapabilities();
   const atGate = gated(check, contract, open, position);
+  // Without a written result type, the advice to write it stays beside the gate that would make it needless.
+  const unwritten = open.has("function.inferred-result") ? undefined : rejections.find(({ message }) => message === UNWRITTEN);
+  const ofUnwritten = unwritten ? [{ message: closedMessage("function.inferred-result"), span: unwritten.span }] : [];
   if (atGate.length > 0) {
     // What else is refused, but nothing that only a loop or a call brings.
-    const syntax = rejections.filter(({ reasonCode }) => reasonCode === "UNSUPPORTED_SYNTAX");
-    return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [...atGate, ...syntax.map(({ message, span }) => ({ message, span }))]) };
+    const syntax = rejections.filter(({ reasonCode, message }) => reasonCode === "UNSUPPORTED_SYNTAX" || message === UNWRITTEN);
+    return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [...atGate, ...ofUnwritten, ...syntax.map(({ message, span }) => ({ message, span }))]) };
   }
   if (check.reasonCode !== null) {
-    return { ended: rejected(target, check.reasonCode, rejections.map(({ message, span }) => ({ message, span }))) };
+    return { ended: rejected(target, check.reasonCode, [...ofUnwritten, ...rejections.map(({ message, span }) => ({ message, span }))]) };
+  }
+  // A result type that is not written and that only a refused callee would give: nothing else can be judged.
+  if (check.returnType === null) {
+    const ended = byCallees(target, calls, run.targets);
+    if (!ended) throw new TypeError("a function without a result type calls only PROVED functions");
+    return { ended };
   }
   const effects = checkEffects(contract, check.parameters, check.records);
   if (effects.length > 0) {
     return { ended: rejected(target, "INVALID_CONTRACT", effects.map(({ span, message }) => ({ message, span }))) };
   }
   const parsed = await parse();
-  const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType! }, parsed, check.loops);
-  if (clauseCheck.rejections.length > 0) {
+  const named = await project.analyze(() => namedConstants(found, contract, parsed, check.loops));
+  const clauseCheck = checkClauses(contract, { moduleNames: named, parameters: check.parameters, returnType: check.returnType!,
+    ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }) }, parsed, check.loops);
+  // The type check of a clause also refuses a comparison with `null` or `undefined` of a value that can be neither.
+  // While tagged values are closed, such a target ends at their gate, below, as every target that uses them.
+  const nullishClosed = !open.has("scalar.tagged") && clauseCheck.rules.some((rule) => rule === "literal-null" || rule === "literal-undefined");
+  if (clauseCheck.rejections.length > 0 && !nullishClosed) {
     return { ended: rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
       ({ message, span: clause?.span ?? null }))) };
   }
@@ -693,9 +773,28 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
     };
     return { ended: rejected(target, reason, closed.map((id) => ({ message: closedMessage(id), span: spanOf(id) }))) };
   }
+  // Design "Value at the time of the call": a target whose calls read a constant, in no file that a file of an
+  // import cycle can call before the constant's file has run. Also for each caller of a function that reads one.
+  const reads = [...check.constants?.values() ?? []].some((one) => !("problem" in one)) ||
+    [...clauseCheck.constants.values()].some((named) => named.size > 0) || calls.some((call) => judged[call.index]!.reads);
+  judged[index]!.files = new Set([node.getSourceFile().fileName, ...calls.flatMap((call) => [...judged[call.index]!.files ?? []])]);
+  if (reads) {
+    judged[index]!.reads = true;
+    const early = await project.analyze(() => found.calledEarly([...judged[index]!.files!]));
+    if (early !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: early, span: null }]) };
+  }
+  // Design "A changed Math": the project is searched for each target that uses `Math`, itself or in a callee.
+  const math = needs.capabilities.includes("scalar.math") || calls.some((call) => judged[call.index]!.math);
+  if (math) {
+    judged[index]!.math = true;
+    const change = await project.analyze(() => found.mathChange());
+    if (change) {
+      return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `Math may be changed at ${change.file}:${change.line}`, span: null }]) };
+    }
+  }
   const problem = checkWitnesses(userInputs, check.parameters);
   if (problem !== null) return { ended: rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]) };
-  return { found, target, check, parsed, used, needs };
+  return { found, target, check, parsed, used, needs, constants: clauseCheck.constants };
 }
 
 // What the proofs of a target work on.
@@ -711,10 +810,17 @@ interface Lowered {
 }
 
 // The typed form, the two programs and the claim of a checked target, if the limits of the run have room for it.
-async function lowerTarget(run: TargetRun, { found, target, check, parsed, used, needs }: Checked): Promise<Ended | Lowered> {
+async function lowerTarget(run: TargetRun, { found, target, check, parsed, used, needs, constants: named }: Checked): Promise<Ended | Lowered> {
   const { options, project, contract, contractDigest, held, later, contracts, judged, calls, index, lines, targets } = run;
   const { file, symbol } = contract;
-  const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
+  const signature = {
+      parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
+      ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }),
+      ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
+      ...(check.localDomains && { localDomains: check.localDomains }),
+      ...(check.constants && { constants: check.constants }),
+      clauseConstants: named,
+    };
   // The very typed form that each callee's own program is written from.
   const callees = new Map(calls.map(({ node, index }): [CallExpression, Callee] =>
     [node, { file: contracts[index]!.file, symbol: contracts[index]!.symbol, target: index, fn: judged[index]!.ir! }]));
@@ -727,7 +833,9 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   const texts = (clauses: Clause[]) => clauses.map(({ id, text }) => ({ id, text }));
   // The contract has them in this order, and each has passed checkEffects.
   const claimEffects = contract.effects.map(({ root, field, mode }, i) => ({ id: `effects[${i}]`, root, field, mode }));
+  const constants = claimConstants([...check.constants?.values() ?? [], ...[...named.values()].flatMap((byName) => [...byName.values()])]);
   const linked = {
+    ...(constants.length > 0 && { constants }),
     ...(check.loops.length > 0 && { invariants: claimInvariants(contract, check.loops, found, lines) }),
     ...(ir.callees.length > 0 && {
       callees: ir.callees.map((one) => ({
@@ -737,16 +845,18 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
       })),
     }),
   };
-  const member = (at: number): ClosureMember | undefined => (at === index ? { file, symbol, claim: linked }
+  const features = [...used, ...needs.capabilities].sort();
+  const member = (at: number): ClosureMember | undefined => (at === index ? { file, symbol, claim: { ...linked, features } }
     : { file: contracts[at]!.file, symbol: contracts[at]!.symbol, claim: judged[at]!.claim });
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
-    // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3.
-    profile: check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
+    // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
+    // string has m5 (doc/viper-ts-strings-design.md, "Values in files").
+    profile: needs.capabilities.some((id) => id === "scalar.string" || id === "scalar.tagged" || id === "function.inferred-result" || id === "scalar.math" || id === "module.constant") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
     // The rules and their capabilities.
-    features: [...used, ...needs.capabilities].sort(),
+    features,
     inputDomain: check.parameters,
-    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member)),
+    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string")),
     conditionalOn: "external-callers",
     preconditions: texts(contract.requires),
     postconditions: texts(contract.ensures),
@@ -755,6 +865,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     ...(options.receiptVersion === undefined && { permissionPolicy: PERMISSION_POLICY }),
   };
   // Also when the target is over a limit below: its callers are judged by the input alone.
+  if (judged[index]!.math) ir.math = true;
   Object.assign(judged[index]!, { ir, claim });
 
   let program: ReturnType<typeof emitProgram>;
@@ -874,6 +985,7 @@ async function proveTarget(
     // For every target: an assignment that is left out shows in no error and no obligation.
     text: textProblem(program.text, ir),
     divisions: divisionsOf(ir),
+    converted: convertedOf(ir),
     postconditions: contract.ensures.map(({ id }) => id),
     effects: claimEffects,
     rules: used,
@@ -923,7 +1035,9 @@ async function proveTarget(
       analysisLimitMs: project.analysisLeftMs(),
       compiler,
       start,
-      ...("run" in available ? { run: available.run } : BROKEN.has(available.reason) && { broken: true }),
+      // Where the tool failed in the recorded run too, a time limit here counts as that failure.
+      ...("run" in available ? { run: available.run, ...(!recorded?.toolFailed && { late: available.late }) }
+        : BROKEN.has(available.reason) && (!available.local || recorded?.toolFailed) && { broken: true }),
     });
     replay = report.replay;
     if (report.start) invocations.add("container", report.start);

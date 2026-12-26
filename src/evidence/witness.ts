@@ -1,11 +1,12 @@
 // Finds an input that satisfies the preconditions (design "Witness search" and "Witness file").
+import { baseOf, type Nullish, type ValueType } from "../values.ts";
 import { setImmediate } from "node:timers/promises";
 import { readPrecondition, type ProgramRun } from "../decision.ts";
 import { argumentsOf, clauseValue, OutOfWork, Work, WORK_BUDGET } from "../evaluate.ts";
 import { JsonInputError, loadSchema, parseProjectJson } from "../json.ts";
 import type { Parameter } from "../frontend/subset.ts";
 import type { Clause, Expression, FunctionIr, Statement, Type } from "../lower/ir.ts";
-import { nextHigher, nextLower, numberText, type Value } from "../values.ts";
+import { nextHigher, nextLower, numberText, stringText, type Value } from "../values.ts";
 import { checkInput, fromFile, isTooLarge, toFile, type FileInput, type Input } from "./input.ts";
 import { readCounterexample, type ModelParameter } from "./model.ts";
 import type { NonVacuity } from "./receipt.ts";
@@ -55,11 +56,12 @@ export function checkWitnesses(inputs: readonly Input[], parameters: readonly Pa
 
 const MAX_CANDIDATES = 1000;
 
-// The bigint and number literals of the expressions, from left to right. A minus before a literal belongs to it.
-function literals(expression: Expression, found: (bigint | number)[]): void {
+// The bigint, number and string literals of the expressions, from left to right. A minus before a literal
+// belongs to it.
+function literals(expression: Expression, found: (bigint | number | string)[]): void {
   switch (expression.kind) {
     case "literal":
-      if (typeof expression.value !== "boolean") found.push(expression.value);
+      if (typeof expression.value !== "boolean" && expression.value !== null && expression.value !== undefined) found.push(expression.value);
       return;
     // A field that is read has no literal.
     case "variable":
@@ -87,7 +89,7 @@ function literals(expression: Expression, found: (bigint | number)[]): void {
   }
 }
 
-function bodyLiterals(statements: readonly Statement[], found: (bigint | number)[]): void {
+function bodyLiterals(statements: readonly Statement[], found: (bigint | number | string)[]): void {
   for (const statement of statements) {
     if (statement.kind === "loop") {
       bodyLiterals(statement.test, found);
@@ -128,26 +130,39 @@ const FIXED_NUMBERS = [
   ...[0.5, 2, 0.1, 2 ** 31, 2 ** 53, 5e-324, Number.MAX_VALUE, 2 ** -1022, 2 ** -1022 - 2 ** -1074].flatMap((n) => [n, -n]),
 ];
 
-function bigintValues(found: readonly (bigint | number)[]): Value[] {
+function bigintValues(found: readonly (bigint | number | string)[]): Value[] {
   const own = found.filter((n) => typeof n === "bigint");
   const values = new Set([...own.flatMap((n) => [n, n - 1n, n + 1n]), ...FIXED]);
   // No parameter can use more values than there are combinations.
   return [...values].slice(0, MAX_CANDIDATES).map((value) => ({ type: "bigint", value: String(value) }));
 }
 
-function numberValues(found: readonly (bigint | number)[]): Value[] {
+// For a target with Math: the ties of round, and the number below the first of them.
+const MATH_NUMBERS = [1.5, -1.5, 2.5, -2.5, 0.49999999999999994];
+
+function numberValues(found: readonly (bigint | number | string)[], math: boolean): Value[] {
   const own = found.filter((n) => typeof n === "number");
-  const values = [...own.flatMap((n) => [n, n - 1, n + 1, nextLower(n), nextHigher(n)]), ...FIXED_NUMBERS];
+  const values = [...own.flatMap((n) => [n, n - 1, n + 1, nextLower(n), nextHigher(n)]), ...FIXED_NUMBERS, ...(math ? MATH_NUMBERS : [])];
   // Repeats are told by the bits: a set of numbers would take 0 and -0 as one value.
   const texts = new Set(values.map(numberText));
   return [...texts].slice(0, MAX_CANDIDATES).map((value) => ({ type: "number", value }));
 }
 
+// The empty string, one letter and a lone surrogate.
+const FIXED_STRINGS = ["", "a", "\ud800"];
+
+function stringValues(found: readonly (bigint | number | string)[]): Value[] {
+  const values = new Set([...found.filter((n) => typeof n === "string"), ...FIXED_STRINGS]);
+  return [...values].slice(0, MAX_CANDIDATES).map((value) => ({ type: "string", value: stringText(value) }));
+}
+
 const BOOLEANS: Value[] = [{ type: "boolean", value: true }, { type: "boolean", value: false }];
 
 // The values that a parameter of each type takes, in their order.
-function valueLists({ requires, ensures, body, callees }: FunctionIr): Record<Type, Value[]> {
-  const found: (bigint | number)[] = [];
+// The types that have a list of their own.
+type Listed = ValueType | "record";
+function valueLists({ requires, ensures, body, callees, math }: FunctionIr): Record<Listed, Value[]> {
+  const found: (bigint | number | string)[] = [];
   // The invariants have the bounds of the loops, and the callees' preconditions what their arguments need.
   const clauses = [
     ...requires, ...ensures, ...loopsOf(body).flatMap(({ invariants }) => invariants),
@@ -156,7 +171,24 @@ function valueLists({ requires, ensures, body, callees }: FunctionIr): Record<Ty
   for (const { expression } of clauses) literals(expression, found);
   bodyLiterals(body, found);
   // A record has no list: its slots are its fields, see candidates().
-  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found), record: [] };
+  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found, math === true), string: stringValues(found), record: [] };
+}
+
+// The list of a parameter or field: that of its type, or the strings of its literal union, one list for one union.
+function listsOf(fn: FunctionIr): (type: Type, literals?: readonly string[], nullable?: readonly Nullish[]) => Value[] {
+  const values = valueLists(fn);
+  const domains = new Map<string, Value[]>();
+  return (type, literals, nullable) => {
+    const base = type === "record" || type === "nullish" ? type : baseOf(type) as ValueType;
+    if (!literals && !nullable) return values[base as Listed];
+    const key = `${base} ${literals?.join() ?? "*"} ${nullable?.join() ?? ""}`;
+    let list = domains.get(key);
+    if (!list) {
+      const own = literals ? literals.map((value): Value => ({ type: "string", value })) : values[base as Listed];
+      domains.set(key, (list = [...own, ...(nullable ?? []).map((nullish): Value => ({ type: nullish }))]));
+    }
+    return list;
+  };
 }
 
 // Every choice of one position in each list, by the sum of the positions, then by the first list's position,
@@ -211,10 +243,11 @@ function* aliasCases(count: number): Generator<readonly number[]> {
 // The inputs of a target with record parameters. A slot is a scalar parameter or one modeled field of a record
 // parameter. An input that was already given is left out.
 function* recordCandidates(fn: FunctionIr): Generator<Input> {
-  const values = valueLists(fn);
-  const types = new Map(fn.fields.map(({ name, type }) => [name, type]));
-  const lists = fn.parameters.flatMap(({ type, fields }) =>
-    (type === "record" ? fields!.map((name) => values[types.get(name)!]) : [values[type]]));
+  const listOf = listsOf(fn);
+  const declared = new Map(fn.fields.map((field) => [field.name, field]));
+  const lists = fn.parameters.flatMap(({ type, fields, literals, nullable }) => (type === "record"
+    ? fields!.map((name) => listOf(declared.get(name)!.type, declared.get(name)!.literals, declared.get(name)!.nullable))
+    : [listOf(type, literals, nullable)]));
   const count = fn.parameters.filter(({ type }) => type === "record").length;
   const given = new Set<string>();
 
@@ -263,8 +296,8 @@ function* recordCandidates(fn: FunctionIr): Generator<Input> {
 }
 
 function* scalarCandidates(fn: FunctionIr): Generator<Input> {
-  const values = valueLists(fn);
-  const lists = fn.parameters.map(({ type }) => values[type]);
+  const listOf = listsOf(fn);
+  const lists = fn.parameters.map(({ type, literals, nullable }) => listOf(type, literals, nullable));
   for (const at of choices(lists.map((list) => list.length))) {
     yield { arguments: lists.map((list, i) => list[at[i]!]!), objects: [] };
   }

@@ -649,6 +649,566 @@
    "id": "manifest",
    "sha256": "0cd3e17a78c665cdd145d554aaff6f78f3be2db01727e0bdeeccb64ce85a8458",
    "reason": "review record of open-solver-gives-up (independent review)"
+  },
+  {
+   "id": "manifest",
+   "sha256": "00af31bd469eb584747d890bcd46ee5e657c0b8fe24c1e3f883873df89578634",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-flow",
+   "sha256": "67ced784ce19dd3ff132555805c70aa8b006472cde1ed2d6e1bf94494270a530",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-flow",
+   "sha256": "e0fa8f8cb1b32abcc609ceb51e0ebb0c9b646ddc2efbe0d1745be18958cc7f24",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-call",
+   "sha256": "9175d4758c4ce90fd60f406a3fee5225e9f11e80085037baaf34160bccce4bfc",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-call",
+   "sha256": "215224ac3caa41cf04b3de3d031eda80a50f89aec715c7b46bcebdd58c1ba522",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-concat",
+   "sha256": "0ddbc16483eb58fb12555ce73ff5ccf39f45c358d8c16b3341ed61029f340822",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-concat",
+   "sha256": "36aa6ea7671d8c54d9691cf291aa5d791a44f8496eb69a5bc1e6b3edf1e57709",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-length",
+   "sha256": "081e4f6641489be9222d24dd8db5b99b7f5b73d01241f4966b747656e2c55846",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-length",
+   "sha256": "b1da331bef9a477442925aa371d9ebca294162b57f4b21fee88ce10d922c9ebb",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-tagged-flow",
+   "sha256": "1a7547474b9a5dd87c86256b4f17c72428f9c42aba1bc9518ab50fb67e70d853",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-tagged-flow",
+   "sha256": "8c4f639d5001cc646b0bacc7b5d24dd044aeb1f1bc62c92dd01d63cdf19eb6ef",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-tagged-field",
+   "sha256": "8959bb88e7bdc922d6f1cf159eb8e0929fc8e97fd206006d567029516cbc5b2c",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-tagged-field",
+   "sha256": "980f3dda59e7d65fd26d7da180edf4bc06dbd9b7ccdb0f0e18be371eeb47c1aa",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-emoji",
+   "sha256": "e1305eb0c292cea2d54456344fc6df8ee72e5827485d95d96f2471627317e7bb",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-literal-union",
+   "sha256": "09855026f0d774d973b048c3d484e87717fbd006b8de39e02907e44b2857fbaf",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-literal-union",
+   "sha256": "dd9923a3d0d988b556a78ff32ef45906f38dcaafb415a245569288a54cd1442a",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-precomposed",
+   "sha256": "68c2fa04cb68d6c6d294077138c44942a4f2391265510bce65c9c6a970df2936",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-surrogates",
+   "sha256": "090184e66af2c5b3a51a08c4b00f906993e98f29acb8db32bd0d0c75ef292fcc",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-lone-surrogate",
+   "sha256": "4f8553da543b665bbec122730fb9bb0e8052943f5d124f1c708bc8e1d903ffb2",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-tagged-undefined",
+   "sha256": "21bfa534ea54b2a5710244992d68aadb1902f47d6d4053c4117c1f139971a95d",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-tagged-null-undefined",
+   "sha256": "a971af58ce58b250e7fefeaef150e97ad02eab5f593d96ebcb0029d1ea3d951c",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-tagged-nan",
+   "sha256": "4d75058458cf56c1d32345fc25b80ab3f43aab662b8b10fc5b44ee516d54789f",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "open-tagged-narrowing",
+   "sha256": "85d5ddacd386f0aac19986a563972f72ef92028a72868832034dbe94941206bb",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-string-order",
+   "sha256": "3d7f45019631fe9169efd13913ba2e218efae47a4b3778771816ce13ee0e6a60",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-string-loose-equality",
+   "sha256": "a095a3741f1359ea52114f60dbe47b4f928d6668eadda0804c8cd94721c69b1b",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-string-index",
+   "sha256": "5a66cc89572afab3416b9578b8f32ad674cde4d87ec30efb4eed1c5515537430",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-string-template",
+   "sha256": "d5f728a8a6f812feacc001ee2bb79092bc7c4d42071fea070da7aba7ba12a100",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-string-method",
+   "sha256": "107c65c2fdeb32d36fce8582243f931e5f79bdf10a7ea06eefd67607ca395fed",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-string-condition",
+   "sha256": "4d3823f2dd90c7b37b65d352aa85be974607390609b203be1203d87be08b4358",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-string-plus-number",
+   "sha256": "3d75f6d6d21db4d9a5fb076d8efcf3934a197b7623b7c82038bd642549cfa37c",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "open-string-concat-undefined",
+   "sha256": "e7f8a6c3840702c83c74752f68f850a133b388d32b54ecc260f9773137e7b157",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-concat-required",
+   "sha256": "64f5d74240696b8e7b4aba446fe3c61edd78d3f1745381031ae507e2e60e6fa7",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-string-length-astral",
+   "sha256": "99dd16772e5c315fa48be163239a0bfeaca28fd8b4192a4ebf6823e81a48662a",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-tagged-narrow",
+   "sha256": "2a571a0d96c3d5c48a47f0a8bc256d792ae0866eb15b318894e9f9736dc7f5ac",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-tagged-undefined-not-null",
+   "sha256": "0ae1d2caca1a60249925547c78ee95e8555baf3ad4b94ac8093d3e9b22e0c47f",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-nullable-union-loop",
+   "sha256": "c60e96725ea2fb8991bb57ae0e23e7259e7ebd1c3cdac4585448a58fb3c86634",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-union-argument",
+   "sha256": "26f0e56d763be8883d938ae5fbde88ba743c04f5b7b3876bb9bd274626d285cc",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-string-length-values",
+   "sha256": "f6e850f6b32acdeb26aed242f956c32b214ccfd73a79a1aa2c9f12232b9b6c9a",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-tagged-null-and-undefined",
+   "sha256": "c3f4efe396ae096912577d43b47eb37075314def3a44a4eeee2929d1691b8011",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-tagged-boolean-null",
+   "sha256": "00e8c431349c81a387282011fbd41a8b6967e5e75b2c0b71ccf6d26ba615dfb4",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-union-nullable",
+   "sha256": "cd2e2448daa3383612196c8bec3c0fe0d1da805e46a7f7edcca26d12a72048b5",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-tagged-coalescing",
+   "sha256": "b2c8a3f0a9d69ef50fc06b8aaf32be40dc57fee78edf333da4e1b9549ecc8e53",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-union-two-types",
+   "sha256": "81e5c5f62d3e2728e4753f1296ac1a24c6c718c477ee91852061e6fb02723f77",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-union-record",
+   "sha256": "c6133900487fd13b65d10f2caff9e8da52064ab0b66edfb613a41600bc498b5d",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "open-string-loop",
+   "sha256": "86104af34f16d0a62fc5ec9bd27902a45706bfa5548d57ce894e8b2adbc5511c",
+   "reason": "M4 strings and tagged values: 44 cases added or changed, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "a4f68e9d73eb9d4e6cdbbaef0bd788c4d73f8d5d9f90ee0c01507f599e968512",
+   "reason": "Two cases for an argument that is wrapped or narrowed, each with an independent review record"
+  },
+  {
+   "id": "true-tagged-argument-wrapped",
+   "sha256": "a9dc4834b2e0d503ad735d0ceab3ccd56c67fc37f815e637b75008a104753ba9",
+   "reason": "Two cases for an argument that is wrapped or narrowed, each with an independent review record"
+  },
+  {
+   "id": "true-tagged-argument-narrowed",
+   "sha256": "cda0c0694ef1efc8610132defce9c2f60bab2ae4655f50242e9966dac7dd17dd",
+   "reason": "Two cases for an argument that is wrapped or narrowed, each with an independent review record"
+  },
+  {
+   "id": "manifest",
+   "sha256": "79b269f63e4fcf8c5408391eb672bb68b97b71197d6d1f1d0a70431ff480fe2d",
+   "reason": "true-string-call and true-tagged-field are not heap cases of the M3 table, so they do not carry that category; no case content changes"
+  },
+  {
+   "id": "manifest",
+   "sha256": "bf989e89d81360d21800625b8407910cbb4ba233261d5e5c960e3800bd708626",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-string-unicode-escapes",
+   "sha256": "f4188280b13da2371ae525a574f95ab8b335fab9a3fb657887aee8b6fd17e0b9",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-string-hex-escapes",
+   "sha256": "d9435e0c1218d84dce3bf25f39bf7d20212ce12aaf06fce6814a998756bbc5fd",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-string-identity-escapes",
+   "sha256": "1d1bf8a74d949705fada155a711e18a687ff473a62e0cc76c8d4e54ea8862378",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-string-escape-characters",
+   "sha256": "1840bf3aa759213f2cbbb956eb1c8cbb846603ad61f695a684ac2e15fe219804",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-string-line-terminators",
+   "sha256": "ec6f34098182782bca3eaccb450eb4b549b06c0b187ae430a5ab7e7b6a2b9ef0",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-string-concat-escapes",
+   "sha256": "242a0e444225a3088ad6a19caea2377ca158691cd0fcb61bcf845d33c4f1559a",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-string-length",
+   "sha256": "edbac1e63bbe033f72c71bd12289a0b702176a597203ef951859bda03b638d19",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-null-equality",
+   "sha256": "abf022e3a8f9b5a47a802c02a10cac3b3c0f79bf252d00d4b70ce85b6d9b78a8",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "474c587417802e2ef95795b8107cd9c20a7f46ce87479c0a71cbc66a8b74a7e3",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-math-abs-sign",
+   "sha256": "010dc2cfc1abd74d85057cab00a8179e9a41e74d5ed067b680641c531764680b",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-math-rounding",
+   "sha256": "5b77b70713eb0d1b099c01bdb1cf92bca7ea1ab120998e5a11a9c4b92cd033dc",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-math-max-min",
+   "sha256": "6e6552d420f5b60d37b33f41c95bceda1f440d65e4c82f96ea5be7fb19a72bea",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-math-sqrt-constant",
+   "sha256": "4472df86428f99e5745fb460fe738331ac2694a70db7f95c3185e74ce647ec37",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-math-call",
+   "sha256": "2b9af5d4138fb55d65f0e91b6cb5aa1bd3b3e2d8139276d7c29d7141f78a6403",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-inferred-result",
+   "sha256": "00dc5930cfd42220b32931a537b51259c2b896901ba94dee2e9f24639393fde0",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-inferred-call",
+   "sha256": "8f577e29833b5883e4516deaaaa4381bde469c848560a7394dc0441b401a0900",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-abs",
+   "sha256": "e774fa07919f1154ab53fb51ab31f77a74fd63c33bc9399a0f49d5a3ea394e43",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-sqrt",
+   "sha256": "daef8483f99c728ef097873e6633aed6f975b00193b749902c30c4d285693802",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-floor",
+   "sha256": "2924c5d7d81ea2b8cb0e4308618c491d39d8a78ccb079b0cf4cb83375e608ad5",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-ceil",
+   "sha256": "237f6d383f7cf2d65ccd2d125bbee0eeea421e87e1d54f05d3e2e1bc1f006748",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-trunc",
+   "sha256": "d3843358912337f5ac3129105339adb1bce92e39564d5263c49a48a516d1178b",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-round",
+   "sha256": "da3a1270c8f408eac5720cc8f4f342e0bfec198a2652e8834bedb0c85ae49b56",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-sign",
+   "sha256": "fb0e6ef59235bd9c608d649b81850aa341271dc3d963e58b2bb1f2ba1093f91c",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-max",
+   "sha256": "10b4af9c52e5cb0971027e496e29d88985117e73fe680966d69ecbe5bb7f4e11",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-min",
+   "sha256": "46a26cf95599e0f031088b36a7875a616f76c32bca6c5eb656039f0a00a78d4e",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-constant",
+   "sha256": "deaca003a21e44a555de647c08c19e7d3e6f82563278a308bdd3836a1669df74",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-inferred-result",
+   "sha256": "cc70a95e6019533c38922fd3bb962854d4eb3f851dda49b88a45345af99d6b57",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-math-abs-sign",
+   "sha256": "fafc1bb030f044bcaed4d9b24ec01ddf30d371f36706a7495276f45d03a30c7e",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-math-loop",
+   "sha256": "43db8c6387b5a645db76e3fc5477d2e854dc7285826901826437f717870e4883",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-math-max-min",
+   "sha256": "0954d5cc0e5d09a9d72ba1c492214bb3d80803c4bc207eefcfc2bae58dd8d337",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-math-rounding",
+   "sha256": "9e9391ab0f5a92775c330cc361d68b98548a684442429f23cb8d97c2e12f2e78",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-math-sqrt-constants",
+   "sha256": "7963581480a34fe0d74c85aa1ce74f4312941131df723333f2a1a83b63c6e2e4",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-math-pow",
+   "sha256": "f34166f5f452ac366e1efef8b90962f2c61cffbfb12d949c4759c853a53f1158",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-math-value",
+   "sha256": "016f15e914b538f8db4c2eaec0c480c1b87b710f2c2ce8aa13a4463eb91d1802",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-math-changed",
+   "sha256": "b9ca13da1b6e2a8090b6beae20847662c862ec0db466e85b914209db6eb97367",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-math-global",
+   "sha256": "b2aa88c82fb0b42158e62b2f70fe98cf5e3f40957bbaa6f149445eb58f00dbde",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-inferred-union",
+   "sha256": "1c7cd453299e483defd59056bd3836ef77a660461d63ae5ebe29ae1b14d4945e",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-inferred-undefined",
+   "sha256": "42e65c536e90bbafa3dbde30a69859104185c327c0e3eac92f7bb4301a30d8ab",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "00aa7a313bd86856079a88995ac2c11c88086fcfa065b194f9cb65202e3ea0b7",
+   "reason": "M5 Math after the first prover run: the false sqrt claim asks for x === 0, the loop case states its time limit; independent review records"
+  },
+  {
+   "id": "false-math-sqrt",
+   "sha256": "ae9cd38d6ac57cd15588679e079e10bce9c1b00a55138f349c989a226e6e2b5f",
+   "reason": "M5 Math after the first prover run: the false sqrt claim asks for x === 0, the loop case states its time limit; independent review records"
+  },
+  {
+   "id": "manifest",
+   "sha256": "277f72d38aed14a0352713c74e088e1148279e3ae69fb64e62df348b9b8cbcc5",
+   "reason": "The strings cases and the Math and inferred result cases stand together: the manifest of the merge"
+  },
+  {
+   "id": "manifest",
+   "sha256": "6303c09959b087ade212faf4a4a3c877e6bb6dc1f23ac36b75e3d9d6c85a78c5",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "true-constant-own",
+   "sha256": "f68a8380c2c814f5f01ffe7591edde70c94aba3b0909ba5fe32a3be08375e8c5",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "true-constant-imported",
+   "sha256": "c7d0bcb2ba98188f810cfcfeafb287eee16cfb35e5aa954f4e65b59111af2729",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "true-constant-imported-types",
+   "sha256": "06d56654c2897a26bc01f3365a4a3c983cb56dfd4ffbeba52d687c0f836321b2",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "true-constant-cycle",
+   "sha256": "9a635a9841f28ef7828816e76e1301d38e28db62a53a7231caa6bc253c8f83b1",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "true-constant-clause",
+   "sha256": "3557fe1120dbe493173984a9168c56e822453012a3f7ed136de6b6cc3b878856",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "false-constant-own",
+   "sha256": "de1dc06adc890679efe92f7b4ee9a0bf52095f009fbe8905a271f7d4537eea3c",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "false-constant-imported",
+   "sha256": "1504940ac484d1ea5d29dc7ba9baa6f68fc3e65c71b794af9af1387441466459",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "false-constant-clause",
+   "sha256": "f807f5f96276dd3a977a86edfa8c937dadc9dba6450d8ec693cb295060b6833f",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "false-constant-nullish",
+   "sha256": "bc2305dc19e70f161d89ecd014b91b984a657a32766bbe2d6d3234a8f543414e",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "reject-constant-declaration-file",
+   "sha256": "e8b4d36c3e2b3e6d6ad44020cac9fb24d4e9bff075ee9da604fbaf450dbfee62",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "reject-constant-barrel-runs-code",
+   "sha256": "8e97f024e414ed91f121ee8beea4904884cb8414b8f9f43f672f6ae50ac2309b",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "reject-constant-cycle",
+   "sha256": "ddef28fe046d9499380a9d8096d0f6ab4feabd884ea9accc91dc406793fcd40b",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "reject-constant-let",
+   "sha256": "ee62287acc5f6ded4703b14c1da85107db1a99b431fdf46df54b061d42c35c38",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "reject-constant-computed",
+   "sha256": "6c2535f5e6b94ae6525a599a8475da1b066628dbd8168898cebea182865756c3",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "reject-constant-object",
+   "sha256": "4a7d4053205f0e3e0cca7aaeba2a94859184d0d4604c63fb69244e8536957777",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "reject-constant-runs-code",
+   "sha256": "96f9cb54346381ef5701aede4443dac648d9c7f18b10cadf68edddf661d57198",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "manifest",
+   "sha256": "fac5f48a1402b0172312e4af974e19895197c33d9cfac497352d773113e71056",
+   "reason": "The constant cases stand with the strings and Math cases: the manifest of the merge"
+  },
+  {
+   "id": "manifest",
+   "sha256": "6130086db5af2c9e9c4997ff62a9351753e2824ccb89bbf24e3eaca37b1c267e",
+   "reason": "t262-true-math-loop: each Test262 file in three loops, so that it is proved in minutes; reviewed again"
+  },
+  {
+   "id": "t262-true-math-loop",
+   "sha256": "1e00afd7dac76400e7329ba4c8dacf8463dd555473f903707118939b22702c74",
+   "reason": "t262-true-math-loop: each Test262 file in three loops, so that it is proved in minutes; reviewed again"
+  },
+  {
+   "id": "manifest",
+   "sha256": "9dcc3db1a1a304b87b7b7347e65677aa1b70572e47a274d9e290e03e6d658864",
+   "reason": "real-vscode-numbers: clamp and isPointWithinTriangle are supported since Math and inferred result types; the reviews of both refused real-world cases name the reasons that hold now"
   }
  ]
 }

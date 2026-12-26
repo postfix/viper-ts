@@ -95,7 +95,7 @@ test('a refused type of another file names the file', LIMIT, async () => {
 });
 
 test('a field that is optional, a method, of another type or undeclared is refused where it is read', LIMIT, async () => {
-  for (const [type, field] of [['{ value?: bigint }', 'value'], ['{ value: string }', 'value'], ['{ x: bigint; value(): bigint }', 'value'],
+  for (const [type, field] of [['{ value?: bigint }', 'value'], ['{ value: symbol }', 'value'], ['{ x: bigint; value(): bigint }', 'value'],
     ['{ value: bigint }', 'constructor'], ['{ value: 1n }', 'value'], ['{ value: { x: bigint } }', 'value']] as const) {
     const source = `export function f(a: ${type}): bigint { a.${field}; return 0n; }`.replace(`a.${field}; return 0n;`, `const c = a.${field}; return 0n;`);
     const found = await checkSource(source);
@@ -122,7 +122,7 @@ export function f(x: C, y: { a: boolean; z: bigint }): bigint { x.é = x.b; cons
 });
 
 test('an effect makes a field modeled, when its root declares it with a value type', LIMIT, async () => {
-  const source = 'export function f(a: { value: bigint; name: string }, n: bigint): bigint { return n; }';
+  const source = 'export function f(a: { value: bigint; name: symbol }, n: bigint): bigint { return n; }';
   const effects = [{ root: 'a', field: 'value' }, { root: 'a', field: 'name' }, { root: 'n', field: 'value' }, { root: 'a', field: 'no' }];
   const found = await checkSource(source, effects);
   assert.deepEqual(found.rejections, []);
@@ -130,7 +130,7 @@ test('an effect makes a field modeled, when its root declares it with a value ty
 });
 
 test('an effect on a field that its root does not declare as a value models nothing', LIMIT, async () => {
-  const source = 'export function f(a: { value: string; n: bigint }, b: { value: bigint }): bigint { return a.n; }';
+  const source = 'export function f(a: { value: symbol; n: bigint }, b: { value: bigint }): bigint { return a.n; }';
   const found = await checkSource(source, [{ root: 'a', field: 'value' }]);
   assert.deepEqual(found.rejections, []);
   assert.deepEqual(found.fields, [{ name: 'n', type: 'bigint' }]);

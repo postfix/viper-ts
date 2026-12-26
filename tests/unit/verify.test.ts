@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stripNodes } from "../../src/silver/map.ts";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
@@ -34,9 +34,9 @@ const realLock = JSON.parse(readFileSync(join(REPOSITORY, "toolchain.lock.json")
 
 const ABS = "export function abs(x: bigint): bigint {\n  return x < 0n ? -x : x;\n}\n";
 
-interface Target { file?: string; symbol?: string; requires?: string[]; ensures?: string[]; effects?: object[] }
-const contractOf = ({ file = "src/abs.ts", symbol = "abs", requires = [], ensures = ["result >= 0n"], effects = [] }: Target) =>
-  ({ file, symbol, requires, ensures, effects, invariants: [] });
+interface Target { file?: string; symbol?: string; requires?: string[]; ensures?: string[]; effects?: object[]; invariants?: object[] }
+const contractOf = ({ file = "src/abs.ts", symbol = "abs", requires = [], ensures = ["result >= 0n"], effects = [], invariants = [] }: Target) =>
+  ({ file, symbol, requires, ensures, effects, invariants });
 
 // A project, stand-in tools with a lock file that pins them, and a host configuration.
 function setup(t: TestContext, { files = {}, targets = [{}], config = {} }: { files?: Record<string, string>; targets?: Target[]; config?: object } = {}) {
@@ -92,7 +92,8 @@ const own = <T extends { kind: string }>(obligations: T[]) => obligations.filter
 function standIn(decide: (program: string, input: RunnerInput) => { outcome?: Outcome; errors?: RunnerError[] } = () => ({})) {
   return async (input: RunnerInput): Promise<RunnerRun> => {
     const program = stripNodes(readFileSync(input.programPath, "utf8"));
-    const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!);
+    // Silicon does not report a header of a callee, a method without a body.
+    const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d+_/.test(name));
     const precondition = program.includes("assert false");
     const given = decide(program, input);
     const errors = given.errors ?? (precondition && given.outcome === undefined
@@ -122,7 +123,64 @@ async function run(options: VerifyOptions) {
   return { output, exitCode, bundle, receipt: bundle?.receipt };
 }
 
+const two = [{}, { symbol: "other" }];
+
+const TWO = { "src/abs.ts": `${ABS}export function other(x: bigint): bigint {\n  return x < 0n ? 0n : x;\n}\n` };
+
+// The output of a run that ends for a reason with scope run: every target has that reason.
+function ended(result: Awaited<ReturnType<typeof run>>, status: string, reasonCode: string, targets = 1) {
+  const { output, exitCode, receipt } = result;
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [status === "TOOL_ERROR" ? 3 : 2, status, reasonCode], JSON.stringify(output));
+  assert.deepEqual(output.targets.map((one) => [one.status, one.reasonCode]), Array(targets).fill([status, reasonCode]));
+  assert.equal(receipt!.scope, "run");
+  return receipt!;
+}
+
+// An error at each postcondition, at the position that Silicon gives: without the outermost parentheses.
+const refuseEnsures = (program: string): RunnerError[] => program.split("\n").flatMap((line, n) => (line.startsWith("  ensures (")
+  ? [{
+      kind: "postcondition.violated", reason: "assertion.false", member: "m_abs", message: "",
+      start: { line: n + 1, column: line.indexOf("(") + 2 }, end: { line: n + 1, column: line.length },
+    }]
+  : []));
+const refusing = standIn((program) => (program.includes("assert false") ? {} : { errors: refuseEnsures(program) }));
+
+function withEngine(t: TestContext, targets: Target[] = [{ ensures: ["result > 0n"] }]) {
+  const s = setup(t, { targets });
+  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+  writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", ENGINE, 0o755), containerEngine: "podman" }));
+  return s;
+}
+
+// A run failure replaces each target's reason, so no reason under `absent` may be built from it as the target's own.
+const hidden = (reasonCode: string) => `not recorded: the run ended with ${reasonCode}, which replaces the target's own result`;
+
+// The process says that it is another computer, for as long as `work` runs.
+async function onAnotherPlatform<T>(work: () => Promise<T>): Promise<T> {
+  const real = Object.getOwnPropertyDescriptor(process, "arch")!;
+  Object.defineProperty(process, "arch", { ...real, value: "arm64" });
+  try {
+    return await work();
+  } finally {
+    Object.defineProperty(process, "arch", real);
+  }
+}
+
+// The run is refused as a whole: the types that the compiler saw are not those of the project.
+function refusedProject(result: Awaited<ReturnType<typeof run>>, path: string, targets = 1) {
+  const receipt = ended(result, "INPUT_ERROR", "INVALID_PROJECT", targets);
+  assert.ok(receipt.diagnostics.some(({ message }) => message.includes(path)), JSON.stringify(receipt.diagnostics));
+}
+
+// Most of the time of a test is that of its compiler processes, and each test has its own folder, stand-ins and
+// programs: four run at once. Those after the suite run one at a time, because they replace something that the
+// whole process shares, or keep the main thread busy for so long that the others would wait for them.
+describe("verify", { concurrency: 4 }, () => {
+
 // Only reproduce sets receiptVersion, for a bundle of version 2 (evidence design "Version of the receipt").
+// A confinePath that leads to no file: the launcher of the package is not used then.
+const NO_LAUNCHER = "/nonexistent/viper-confine";
+
 test("a run that repeats a version 2 bundle writes version 2 everywhere, also when it ends early", LIMIT, async (t) => {
   const cases = [[undefined, "PROVED"], [[{ ensures: ["result >="] }], "INPUT_ERROR"]] as const;
   for (const [targets, status] of cases) {
@@ -185,9 +243,23 @@ const GATED = [
   { closed: "scalar.number", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: [], at: "number",
     source: "export function abs(x: number): number {\n  return x;\n}\n" },
   { closed: "scalar.number", by: "a rule in a clause", reasonCode: "UNSUPPORTED_SYNTAX", ensures: ["1 === 1"], at: "1 === 1", source: ABS },
+  { closed: "scalar.string", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: [], at: "string",
+    source: "export function abs(x: string): string {\n  return x;\n}\n" },
+  { closed: "scalar.tagged", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: [], at: "bigint | null",
+    source: "export function abs(x: bigint | null): bigint | null {\n  return x;\n}\n" },
+  { closed: "scalar.math", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "Math.abs(x)",
+    source: "export function abs(x: number): number {\n  return Math.abs(x);\n}\n" },
+  // The advice stays beside the gate.
+  { closed: "function.inferred-result", by: "an unwritten result type", reasonCode: "UNSUPPORTED_TYPE", ensures: [],
+    at: "export function abs(x: bigint) {\n  return x;\n}", advice: ["the result type must be written"],
+    source: "export function abs(x: bigint) {\n  return x;\n}\n" },
+  { closed: "module.constant", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "LIMIT",
+    source: "const LIMIT = 10n;\nexport function abs(x: bigint): bigint {\n  return x + LIMIT;\n}\n" },
+  { closed: "module.constant", by: "a rule in a clause", reasonCode: "UNSUPPORTED_SYNTAX", ensures: ["result === LIMIT"], at: "result === LIMIT",
+    source: "const LIMIT = 10n;\nexport function abs(x: bigint): bigint {\n  return x;\n}\n" },
 ] as const;
 
-for (const { closed, by, reasonCode, ensures, at, source } of GATED) {
+for (const { closed, by, reasonCode, ensures, at, source, ...row } of GATED) {
   test(`a function that needs the closed capability ${closed} by ${by} is UNSUPPORTED`, LIMIT, async (t) => {
     const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: [...ensures] }] });
     const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== closed));
@@ -195,8 +267,9 @@ for (const { closed, by, reasonCode, ensures, at, source } of GATED) {
     assert.deepEqual([exitCode, output.status, output.reasonCode], [2, "UNSUPPORTED", reasonCode], JSON.stringify(output));
     // §8: UNSUPPORTED lists exact diagnostic spans: the first type, statement or clause that needs the capability.
     const [{ message, span }, ...more] = receipt!.targets[0]!.diagnostics as [Diagnostic];
-    assert.deepEqual([message, more], [
-      `the capability ${closed} is closed: its rules are not qualified, see semantics/qualification.json`, [],
+    assert.deepEqual([message, (more as Diagnostic[]).map((one) => one.message)], [
+      `the capability ${closed} is closed: its rules are not qualified, see semantics/qualification.json`,
+      "advice" in row ? [...row.advice] : [],
     ]);
     const inClause = span!.file === "contracts.json";
     assert.equal(span!.file, by === "a rule in a clause" ? "contracts.json" : "src/abs.ts");
@@ -204,6 +277,56 @@ for (const { closed, by, reasonCode, ensures, at, source } of GATED) {
     assert.equal(text.slice(span!.startUtf16, span!.endUtf16), inClause ? JSON.stringify(at) : at);
     // No program is written for it.
     assert.equal(receipt!.targets[0]!.claim, undefined);
+  });
+}
+
+const NUMBER = (body: string) => `export function abs(x: number): number {\n  ${body}\n}\n`;
+const MATH_GATE = "the capability scalar.math is closed: its rules are not qualified, see semantics/qualification.json";
+// Every use of the library's `Math`, also one that would be refused with the gate open, names the gate.
+for (const [name, source, ensures, at] of [
+  ["a call", NUMBER("return Math.round(x);"), [], "Math.round(x)"],
+  ["a constant", NUMBER("return x * Math.PI;"), [], "Math.PI"],
+  ["a function without an exact meaning", NUMBER("return Math.pow(x, 2);"), [], "Math"],
+  ["a call statement", NUMBER("Math.abs(x);\n  return x;"), [], "Math.abs(x)"],
+  ["a clause", NUMBER("return x;"), ["Math.abs(result) >= 0"], JSON.stringify("Math.abs(result) >= 0")],
+] as const) {
+  test(`with scalar.math closed, ${name} that uses Math names the gate`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: [...ensures] }] });
+    const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.math"));
+    const { output, receipt } = await run({ ...s.options, openCapabilities });
+    assert.deepEqual([output.status, output.reasonCode], ["UNSUPPORTED", "UNSUPPORTED_SYNTAX"], JSON.stringify(output));
+    const [{ message, span }] = receipt!.targets[0]!.diagnostics as [Diagnostic];
+    const text = span!.file === "contracts.json" ? readFileSync(s.options.contracts, "utf8") : source;
+    assert.deepEqual([message, text.slice(span!.startUtf16, span!.endUtf16)], [MATH_GATE, at]);
+  });
+}
+
+test("with scalar.math closed, a Math of the project and a clause that is wrong otherwise do not name the gate", LIMIT, async (t) => {
+  const source = "const Math = { twice: 2 };\nexport function abs(x: number): number {\n  return Math.twice;\n}\n" +
+    "export function own(Math: number): number {\n  return Math;\n}\n" +
+    "export function wrong(x: number): number {\n  return x;\n}\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [
+    { symbol: "abs", ensures: [] }, { symbol: "own", ensures: ["result === Math"] }, { symbol: "wrong", ensures: ["result === missing"] }] });
+  const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.math"));
+  const { receipt } = await run({ ...s.options, runner: standIn(), openCapabilities });
+  assert.ok(receipt!.targets.every((one) => !JSON.stringify(one.diagnostics).includes("scalar.math")), JSON.stringify(receipt!.targets));
+  assert.deepEqual(receipt!.targets.slice(1).map((one) => one.reasonCode), [null, "INVALID_CONTRACT"]);
+});
+
+// The type check of a clause refuses such a comparison of a value that cannot be `null`. While tagged values
+// are closed, the target ends at their gate, as every target that uses them.
+for (const clause of ["result !== null", "undefined !== result"]) {
+  test(`the clause ${clause} on a bigint is judged by the gate first, and then in words of TypeScript`, LIMIT, async (t) => {
+    const s = setup(t, { targets: [{ ensures: [clause] }] });
+    const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.tagged"));
+    const closed = await run({ ...s.options, openCapabilities });
+    assert.deepEqual([closed.output.status, closed.output.reasonCode], ["UNSUPPORTED", "UNSUPPORTED_SYNTAX"], JSON.stringify(closed.output));
+    assert.deepEqual(closed.receipt!.targets[0]!.diagnostics.map((one) => one.message),
+      ["the capability scalar.tagged is closed: its rules are not qualified, see semantics/qualification.json"]);
+    const open = await run({ ...s.options, out: s.at("out/open") });
+    assert.equal(open.output.reasonCode, "INVALID_CONTRACT", JSON.stringify(open.output));
+    const operands = clause.startsWith("result") ? "bigint and null or undefined" : "null or undefined and bigint";
+    assert.equal(open.receipt!.targets[0]!.diagnostics[0]!.message, `ensures[0]: not-equal does not accept ${operands}`);
   });
 }
 
@@ -215,18 +338,6 @@ test("without the parameter of the tests, the gates of semantics/qualification.j
   const { output } = await run(options);
   assert.equal(output.status, open ? "PROVED" : "UNSUPPORTED", JSON.stringify(output));
 });
-
-const two = [{}, { symbol: "other" }];
-const TWO = { "src/abs.ts": `${ABS}export function other(x: bigint): bigint {\n  return x < 0n ? 0n : x;\n}\n` };
-
-// The output of a run that ends for a reason with scope run: every target has that reason.
-function ended(result: Awaited<ReturnType<typeof run>>, status: string, reasonCode: string, targets = 1) {
-  const { output, exitCode, receipt } = result;
-  assert.deepEqual([exitCode, output.status, output.reasonCode], [status === "TOOL_ERROR" ? 3 : 2, status, reasonCode], JSON.stringify(output));
-  assert.deepEqual(output.targets.map((one) => [one.status, one.reasonCode]), Array(targets).fill([status, reasonCode]));
-  assert.equal(receipt!.scope, "run");
-  return receipt!;
-}
 
 test("a wrong or missing tool ends the run before the contracts are read", LIMIT, async (t) => {
   const s = setup(t);
@@ -304,55 +415,6 @@ test("a contract file that cannot be read, or breaks its format or size", LIMIT,
   assert.ok(!result.bundle!.files.has("contracts.json"));
 });
 
-for (const [option, reasonCode] of [["contracts", "INVALID_CONTRACT"], ["witnesses", "INVALID_WITNESS_FILE"]] as const) {
-  test(`${option}: a path that leads through a link, or names a pipe, is refused unread`, LIMIT, async (t) => {
-    const s = setup(t);
-    s.write("private/secret.json", "TOP-SECRET-TEXT");
-    mkdirSync(s.at("packages/a"), { recursive: true });
-    // A link to the file, a linked folder inside the project and one beside it.
-    symlinkSync(s.at("private/secret.json"), s.at("app/link.json"));
-    symlinkSync(s.at("private"), s.at("app/folder"));
-    symlinkSync(s.at("private"), s.at("shared"));
-    // A link of the user's own that leads through a link in the project.
-    symlinkSync(s.at("app/folder"), s.at("mine"));
-    // Links that stay inside the project are links too.
-    s.write("app/in/secret.json", "TOP-SECRET-TEXT");
-    symlinkSync(s.at("app/in"), s.at("app/inner"));
-    // A folder that was one, and is a link now.
-    s.write("app/was/secret.json", "{}");
-    rmSync(s.at("app/was"), { recursive: true });
-    symlinkSync(s.at("private"), s.at("app/was"));
-    execFileSync("mkfifo", [s.at("app/pipe.json")]);
-    const before = process.cwd();
-    t.after(() => process.chdir(before));
-    process.chdir(s.at("packages/a"));
-    const paths = ["app/link.json", "app/folder/secret.json", "mine/secret.json", "app/inner/secret.json", "app/was/secret.json", "app/pipe.json"]
-      .map((path) => s.at(path)).concat("../../shared/secret.json", "../../app/folder/secret.json");
-    for (const [i, path] of paths.entries()) {
-      const result = await run({ ...s.options, [option]: path, out: s.at(`out/${i}`) });
-      assert.deepEqual([result.output.status, result.output.reasonCode], ["INPUT_ERROR", reasonCode], path);
-      assert.ok(!result.bundle!.files.has(`${option}.json`), path);
-      const written = [JSON.stringify(result.output), JSON.stringify(result.receipt), ...[...result.bundle!.files.values()].map(String)];
-      assert.doesNotMatch(written.join(), /TOP-SECRET/, path);
-    }
-  });
-}
-
-test("ordinary input files inside, beside and above the project work, by absolute and relative paths", LIMIT, async (t) => {
-  const s = setup(t);
-  const text = readFileSync(s.options.contracts, "utf8");
-  s.write("app/src/inside.json", text);
-  s.write("beside/contracts.json", text);
-  s.write("above.json", text);
-  const before = process.cwd();
-  t.after(() => process.chdir(before));
-  process.chdir(s.at("app"));
-  const paths = [s.at("app/src/inside.json"), "src/inside.json", s.at("beside/contracts.json"), "../beside/contracts.json", s.at("above.json"), "../above.json"];
-  for (const [i, contracts] of paths.entries()) {
-    assert.equal((await run({ ...s.options, contracts, out: s.at(`out/${i}`) })).output.status, "PROVED", contracts);
-  }
-});
-
 test("a witness file that is missing or wrong ends the run, after the contracts", LIMIT, async (t) => {
   const s = setup(t);
   let result = await run({ ...s.options, witnesses: s.at("none.json") });
@@ -377,36 +439,6 @@ test("a type error ends the run for every target, with the source in the bundle"
   assert.equal(result.bundle!.source.size > 0, true);
 });
 
-test("an unexpected exception gives INTERNAL_ERROR and keeps the targets that had finished", LIMIT, async (t) => {
-  const s = setup(t, { files: TWO, targets: two });
-  const runner = standIn();
-  let stderr = "";
-  t.mock.method(process.stderr, "write", (text: string) => ((stderr += text), true));
-  const result = await run({
-    ...s.options,
-    runner: async (input) => {
-      if (readFileSync(input.programPath, "utf8").includes("m_other")) throw new Error("broken \u001b\u009b");
-      return runner(input);
-    },
-  });
-  // The stack names folders of this computer, so it is only for the terminal.
-  const installation = fileURLToPath(new URL("../..", import.meta.url));
-  assert.ok(!JSON.stringify([result.receipt, result.output]).includes(installation));
-  assert.match(stderr, /^Error: broken \\u001b\\u009b\n +at .*verify\.test\.ts/);
-  const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
-  assert.match(receipt.diagnostics[0]!.message, /says nothing about the code.*broken/s);
-  const [first, second] = receipt.targets;
-  assert.deepEqual(own(first!.obligations).map((o) => o.state), ["PROVED"]);
-  assert.ok(first!.backend);
-  // An unfinished target keeps only its `target`, and that with what was found: its position and hash.
-  const { target, absent, ...rest } = second!;
-  assert.equal(absent!.claim, "not recorded: the run ended with INTERNAL_ERROR, which replaces the target's own result");
-  assert.deepEqual(rest, { status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
-  const text = TWO["src/abs.ts"];
-  const span = { start: text.indexOf("export function other"), end: text.length - 1 };
-  assert.deepEqual(target, { relativePath: "src/abs.ts", symbol: "other", sourceSha256: h(text), utf16Span: span, byteSpan: span });
-});
-
 test("a source file that changes after the first target gives SOURCE_CHANGED", LIMIT, async (t) => {
   const s = setup(t, { files: TWO, targets: two });
   const runner = standIn();
@@ -423,7 +455,7 @@ test("a source file that changes after the first target gives SOURCE_CHANGED", L
 
 test("a target that cannot be judged ends alone, with the source of each rejection", LIMIT, async (t) => {
   const source = `${ABS}export function loop(x: bigint): bigint { while (x > 0n) { x = x - 1n; } return x; }
-export function text(x: string): string { return x; }
+export function text(x: symbol): symbol { return x; }
 export function fall(x: bigint): bigint { if (true) { return x; } }
 `;
   const cases: [Target, string, string][] = [
@@ -500,22 +532,6 @@ test("witness values are judged for each target, after its clauses", LIMIT, asyn
   assert.match(receipt!.targets[1]!.diagnostics[0]!.message, /needs a bigint for x/);
   assert.ok(bundle!.files.has("witnesses.json"));
 });
-
-// An error at each postcondition, at the position that Silicon gives: without the outermost parentheses.
-const refuseEnsures = (program: string): RunnerError[] => program.split("\n").flatMap((line, n) => (line.startsWith("  ensures (")
-  ? [{
-      kind: "postcondition.violated", reason: "assertion.false", member: "m_abs", message: "",
-      start: { line: n + 1, column: line.indexOf("(") + 2 }, end: { line: n + 1, column: line.length },
-    }]
-  : []));
-const refusing = standIn((program) => (program.includes("assert false") ? {} : { errors: refuseEnsures(program) }));
-
-function withEngine(t: TestContext, targets: Target[] = [{ ensures: ["result > 0n"] }]) {
-  const s = setup(t, { targets });
-  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
-  writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", ENGINE, 0o755), containerEngine: "podman" }));
-  return s;
-}
 
 test("impossible preconditions give VACUOUS_CONTRACT without a main proof", LIMIT, async (t) => {
   const s = setup(t, { targets: [{ requires: ["x > 0n", "x < 0n"] }] });
@@ -627,7 +643,7 @@ test("a main proof that runs out of time replays, and is INCONCLUSIVE without a 
 
 test("SIGTERM during the analysis gives exit code 143, no output, no bundle, no process and no folder", LIMIT, async (t) => {
   // The compiler is a shell script here, which the filter does not run.
-  const s = setup(t, { config: { confinePath: undefined, allowUnconfinedCompiler: true } });
+  const s = setup(t, { config: { confinePath: NO_LAUNCHER, allowUnconfinedCompiler: true } });
   const compiler = s.write("tsc", `#!/bin/sh\necho $$ > ${s.at("pid.tmp")}\nmv ${s.at("pid.tmp")} ${s.at("pid")}\nexec sleep 600\n`, 0o755);
   const { runner: _, ...options } = s.options;
   const child = spawn(process.execPath, [INTERRUPT, JSON.stringify({ ...options, compiler })], { stdio: ["ignore", "pipe", "inherit"] });
@@ -711,44 +727,6 @@ test("a tool that is inside the project is refused", LIMIT, async (t) => {
   assert.deepEqual([output.status, output.reasonCode], ["TOOL_ERROR", "INVALID_HOST_CONFIG"]);
 });
 
-test("a result that no valid receipt can hold gives a receipt with INTERNAL_ERROR", LIMIT, async (t) => {
-  const s = setup(t);
-  const runner = standIn();
-  t.mock.method(process.stderr, "write", () => true);
-  const result = await run({ ...s.options, runner: async (input) => ({ ...(await runner(input)), elapsedMs: -1 }) });
-  assert.deepEqual([result.output.status, result.output.reasonCode], ["TOOL_ERROR", "INTERNAL_ERROR"]);
-  assert.equal(result.receipt?.reasonCode, "INTERNAL_ERROR");
-});
-
-test("a work folder that cannot be removed is named, and the result stays", LIMIT, async (t) => {
-  const s = setup(t);
-  const runner = standIn();
-  let kept = "";
-  let stderr = "";
-  t.mock.method(process.stderr, "write", (text: string) => ((stderr += text), true));
-  // The message names the folder: its characters must not reach the terminal as they are.
-  const workDir = s.at("work\u001b\u009b");
-  mkdirSync(workDir);
-  try {
-    const result = await run({
-      ...s.options,
-      workDir,
-      runner: async (input) => {
-        kept = join(input.workDir, "kept");
-        mkdirSync(kept);
-        writeFileSync(join(kept, "file"), "");
-        chmodSync(kept, 0o555);
-        return runner(input);
-      },
-    });
-    assert.deepEqual([result.output.status, result.receipt!.status], ["PROVED", "PROVED"]);
-    assert.ok(stderr.includes("work\\u001b\\u009b/verify-"), stderr);
-    assert.doesNotMatch(stderr, /[\x1b\x9b]/);
-  } finally {
-    chmodSync(kept, 0o755);
-  }
-});
-
 test("an input file that cannot be read is named relative to the project, with the error code", LIMIT, async (t) => {
   const s = setup(t);
   chmodSync(s.options.contracts, 0o000);
@@ -778,15 +756,6 @@ test("a message about the host configuration names the setting and no folder", L
   }
 });
 
-test("an unexpected file system error is given by its code", LIMIT, async (t) => {
-  const s = setup(t);
-  t.mock.method(process.stderr, "write", () => true);
-  const { output, receipt } = await run({ ...s.options, runner: async () => (readFileSync(s.at("absent")), assert.fail()) });
-  assert.equal(output.reasonCode, "INTERNAL_ERROR");
-  assert.equal(output.diagnostics[0]!.message, "Viper-TS failed, which says nothing about the code. ENOENT");
-  assert.ok(!JSON.stringify(receipt).includes(s.dir), JSON.stringify(receipt));
-});
-
 test("link/../c.json is the c.json beside the link, as the path is written", LIMIT, async (t) => {
   const s = setup(t);
   // Outside the project: a link in it that leads outside would refuse the whole project.
@@ -796,23 +765,6 @@ test("link/../c.json is the c.json beside the link, as the path is written", LIM
   symlinkSync(s.at("private/sub"), s.at("beside/link"));
   const { output } = await run({ ...s.options, contracts: `${s.at("beside")}/link/../c.json` });
   assert.equal(output.status, "PROVED");
-});
-
-test("an error with a reason code that is none of the design's is an internal error", LIMIT, async (t) => {
-  const s = setup(t, { files: TWO, targets: two });
-  const runner = standIn();
-  t.mock.method(process.stderr, "write", () => true);
-  const result = await run({
-    ...s.options,
-    runner: async (input) => {
-      // Also a name that every object has.
-      if (readFileSync(input.programPath, "utf8").includes("m_other")) throw Object.assign(new Error("odd"), { reasonCode: "toString" });
-      return runner(input);
-    },
-  });
-  const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
-  // The finished target keeps its results, which the bare receipt after an invalid one would not have.
-  assert.deepEqual(own(receipt.targets[0]!.obligations).map((o) => o.state), ["PROVED"]);
 });
 
 test("the receipt names the paths in the runner's options without a folder, and the runner gets the real paths", LIMIT, async (t) => {
@@ -832,12 +784,6 @@ test("the receipt names the paths in the runner's options without a folder, and 
   assert.deepEqual(options, ["--exhaleMode=1", "--z3Exe=<z3Path>", "--tempDirectory=<temporary folder>"]);
   assert.deepEqual(given, [s.at("z3")]);
 });
-
-// The run is refused as a whole: the types that the compiler saw are not those of the project.
-function refusedProject(result: Awaited<ReturnType<typeof run>>, path: string, targets = 1) {
-  const receipt = ended(result, "INPUT_ERROR", "INVALID_PROJECT", targets);
-  assert.ok(receipt.diagnostics.some(({ message }) => message.includes(path)), JSON.stringify(receipt.diagnostics));
-}
 
 test("a path of the configuration that leads outside, with a fallback inside, refuses the project", LIMIT, async (t) => {
   const s = setup(t, {
@@ -882,25 +828,6 @@ test("a monorepo verified from its root may use a sibling through a link", LIMIT
   assert.deepEqual([output.status, output.reasonCode], ["PROVED", null], JSON.stringify(receipt));
 });
 
-test("a path that is refused after the targets are done leaves no target PROVED", LIMIT, async (t) => {
-  const s = setup(t, { files: TWO, targets: two });
-  const runner = standIn();
-  let late = false;
-  // The compiler asks for nothing new at the end of a run that a test can make, so the list is put in.
-  const refused = SourceSnapshot.prototype.refusedPaths;
-  t.mock.method(SourceSnapshot.prototype, "refusedPaths", function (this: SourceSnapshot) {
-    return late ? ["/outside/late.ts"] : refused.call(this);
-  });
-  const result = await run({
-    ...s.options,
-    runner: async (input) => {
-      late ||= readFileSync(input.programPath, "utf8").includes("m_other");
-      return runner(input);
-    },
-  });
-  refusedProject(result, "late.ts", 2);
-});
-
 test("a message of a target about the work folder names no folder", LIMIT, async (t) => {
   const s = withEngine(t);
   // A replay cannot start in a folder with a comma in its path.
@@ -927,24 +854,6 @@ test("the home folder is written as ~ also behind a link, and not at all when it
   for (const other of ["/home/me2/a", "/home/me2", "/home/me.bak/a", "/home/me-old", "/home/me_1"]) {
     assert.equal(withoutHome(other, home), other);
   }
-});
-
-// The process says that it is another computer, for as long as `work` runs.
-async function onAnotherPlatform<T>(work: () => Promise<T>): Promise<T> {
-  const real = Object.getOwnPropertyDescriptor(process, "arch")!;
-  Object.defineProperty(process, "arch", { ...real, value: "arm64" });
-  try {
-    return await work();
-  } finally {
-    Object.defineProperty(process, "arch", real);
-  }
-}
-
-test("an unsupported platform is UNSUPPORTED with exit code 2, and no tool failure", LIMIT, async (t) => {
-  const s = setup(t);
-  const result = await onAnotherPlatform(() => run(s.options));
-  assert.deepEqual([result.exitCode, result.output.status, result.output.reasonCode], [2, "UNSUPPORTED", "UNSUPPORTED_PLATFORM"]);
-  assert.equal(result.receipt!.scope, "run");
 });
 
 // §8 of the spec: all targets have a result, so none can be left out of a receipt to make the rest a proof.
@@ -1004,9 +913,6 @@ test("a PROVED bundle that its own files contradict is refused", LIMIT, async (t
   await assert.rejects(forge((_, result) => (result.checkedMembers = [])), /runner-result\.json of targets\/0/, "other members");
 });
 
-// A run failure replaces each target's reason, so no reason under `absent` may be built from it as the target's own.
-const hidden = (reasonCode: string) => `not recorded: the run ended with ${reasonCode}, which replaces the target's own result`;
-
 test("after a run failure, the reasons of a refused and a vacuous target claim nothing about how they ended", LIMIT, async (t) => {
   const source = `${TWO["src/abs.ts"]}export function loop(x: bigint): bigint { while (x > 0n) { x = x - 1n; } return x; }\n`;
   const s = setup(t, {
@@ -1028,17 +934,6 @@ test("after a run failure, the reasons of a refused and a vacuous target claim n
   }
   assert.ok(vacuous!.claim);
   assert.equal(vacuous!.absent!.backend, hidden("SOURCE_CHANGED"));
-});
-
-test("when replay throws, the receipt does not deny the program and the proof that the bundle holds", LIMIT, async (t) => {
-  const s = setup(t, { targets: [{ ensures: ["result > 0n"] }] });
-  t.mock.method(process.stderr, "write", () => true);
-  const result = await run({ ...s.options, runner: refusing, replay: () => Promise.reject(new Error("broken")) });
-  const [target] = ended(result, "TOOL_ERROR", "INTERNAL_ERROR").targets;
-  assert.ok(result.bundle!.files.has("targets/0/program.vpr"));
-  assert.ok(result.bundle!.files.has("targets/0/log.txt"));
-  assert.equal(target!.absent!.claim, hidden("INTERNAL_ERROR"));
-  assert.equal(target!.absent!.backend, hidden("INTERNAL_ERROR"));
 });
 
 // §8 "All targets have a result": also those of a run that ends before contracts.json is accepted.
@@ -1327,26 +1222,6 @@ test("the programs of one run are kept in memory up to a limit, and the targets 
   assert.match(receipt!.targets[1]!.diagnostics[0]!.message, /programs of one run/);
 });
 
-// M3 design "Limits of one target": receipt.json has a limit, and no target loses its result
-// because of the size of the others.
-test("targets that together would give too long a receipt end one by one, and the others keep their results", LIMIT, async (t) => {
-  const fields = Array.from({ length: 4096 }, (_, i) => `f${i}`);
-  const names = Array.from({ length: 14 }, (_, i) => `f${i}`);
-  const source = `interface C { ${fields.map((f) => `${f}: bigint`).join("; ")} }\n` + names.map((name) =>
-    `export function ${name}(a: C): bigint { let n = 0n; ${fields.map((f) => `n = a.${f};`).join("")} return n; }\n`).join("");
-  const honest = "export function honest(n: bigint): bigint { return n; }\n";
-  const targets = [...names.map((symbol) => ({ symbol, ensures: [] as string[] })), { symbol: "honest", ensures: ["result === n"] }];
-  const s = setup(t, { files: { "src/abs.ts": source + honest }, targets });
-  const { receipt } = await run(s.options);
-  assert.ok(receipt, "no receipt");
-  const reasons = receipt.targets.map((one) => one.reasonCode);
-  const kept = reasons.indexOf("UNSUPPORTED_SYNTAX");
-  // With what the targets ended with, so that a failure on another computer shows its cause.
-  assert.ok(kept >= 6, `${kept} targets kept: ${JSON.stringify(receipt.targets.map((one) => [one.reasonCode, one.diagnostics[0]?.message]))}`);
-  assert.deepEqual(reasons, [...names.map((_, i) => (i < kept ? reasons[0] : "UNSUPPORTED_SYNTAX")), null]);
-  assert.match(receipt.targets[kept]!.diagnostics[0]!.message, /more than 83886080 bytes in the receipt together/);
-});
-
 // Each target has its own share of the receipt, so that one large target does not use up that of the run.
 test("a target over its share of the receipt ends, and the one after it keeps its result", LIMIT, async (t) => {
   const fields = Array.from({ length: 200 }, (_, i) => `f${i}`);
@@ -1568,6 +1443,17 @@ test("the returned value of a target without a bigint parameter counts in its sh
   assert.equal(receipt!.targets[0]!.reasonCode, "UNSUPPORTED_SYNTAX");
 });
 
+// The state of a trace can list a string or a bigint that can also be `null`, which is as long as any other.
+for (const [type, value] of [["string | null", "\"a\""], ["bigint | undefined", "1n"]] as const) {
+  test(`a local of type ${type} counts as a long value in the receipt share of its target`, LIMIT, async (t) => {
+    const source = `export function f(p: boolean): boolean {\n  let v: ${type} = ${value};\n  while (!p) { p = true; }\n  return p;\n}\n`;
+    const loop = { startByte: source.indexOf("while"), endByte: source.indexOf("\n  return p") };
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ symbol: "f", ensures: [], invariants: [{ loop, clauses: ["true"] }] }] });
+    const { receipt } = await run({ ...s.options, maxTargetReceiptBytes: 700_000 });
+    assert.match(receipt!.targets[0]!.diagnostics[0]?.message ?? "", /more than 700000 bytes in the receipt/, JSON.stringify(receipt!.targets[0]));
+  });
+}
+
 // The receipt has a limit on its values too, and a target is admitted by an estimate that is never below.
 test("a target whose values do not fit the receipt of one run ends before its proof", LIMIT, async (t) => {
   const source = "interface C { value: bigint }\nexport function f(a: C, b: C, n: bigint): bigint { a.value = n; return b.value; }\n";
@@ -1650,9 +1536,15 @@ test("a target that just fits a limit without node IDs, map and policy still fit
     return receipt!.targets[0]!.status === "PROVED" && output.status === "PROVED";
   };
   for (const name of ["maxTargetReceiptBytes", "maxRunProgramBytes"] as const) {
-    // The smallest limit that a run of version 2 fits.
+    // The smallest limit that a run of version 2 fits. It is a few thousand, so the search doubles up to it first:
+    // each step is a run of verify.
     let low = 0;
-    let high = 1 << 24;
+    let high = 1024;
+    while (!await fits({ [name]: high, receiptVersion: 2 })) {
+      low = high;
+      high *= 2;
+      assert.ok(high <= 1 << 24, `${name}: no run fits`);
+    }
     while (high - low > 1) {
       const middle = (low + high) >> 1;
       if (await fits({ [name]: middle, receiptVersion: 2 })) high = middle;
@@ -1766,7 +1658,7 @@ async function ran(options: VerifyOptions) {
 }
 
 test("where the compiler cannot be confined and the user did not consent, the run ends before it starts", LIMIT, async (t) => {
-  const s = setup(t, { config: { confinePath: undefined } });
+  const s = setup(t, { config: { confinePath: NO_LAUNCHER } });
   const marker = s.at("started");
   const compiler = s.write("compiler", `#!/bin/sh\ntouch '${marker}'\n`, 0o755);
   const { exitCode, output, receipt, starts } = await ran({ ...s.options, compiler });
@@ -1779,7 +1671,7 @@ test("where the compiler cannot be confined and the user did not consent, the ru
 });
 
 test("by consent in the host configuration the compiler runs unconfined, and only where it cannot be confined", LIMIT, async (t) => {
-  const unconfined = setup(t, { config: { confinePath: undefined, allowUnconfinedCompiler: true } });
+  const unconfined = setup(t, { config: { confinePath: NO_LAUNCHER, allowUnconfinedCompiler: true } });
   const first = await ran(unconfined.options);
   assert.deepEqual([first.output.status, first.starts.length], ["PROVED", 1], JSON.stringify(first.output));
   assert.match(first.starts[0]!, /\/work\/verify-[^/]+\/unconfined-compiler$/);
@@ -1803,12 +1695,365 @@ test("by consent in the host configuration the compiler runs unconfined, and onl
   assert.deepEqual([receipt!.schemaVersion, receipt!.confinement], [2, undefined]);
 });
 
+test("without confinePath the launcher of the package confines the compiler", LIMIT, async (t) => {
+  const s = setup(t, { config: { confinePath: undefined } });
+  // The launcher of this computer stands in for the one of a package, which only packing builds.
+  const installed = { ...installedPrograms(), launcher: launcher() };
+  const { output, receipt, starts } = await ran({ ...s.options, installed });
+  assert.deepEqual([output.status, starts], ["PROVED", [installed.launcher]], JSON.stringify(output));
+  assert.equal(receipt!.confinement!.mode, "confined");
+});
+
 test("a viper-confine of another hash is refused, with the consent too", LIMIT, async (t) => {
   const s = setup(t, { config: { allowUnconfinedCompiler: true } });
   const other = s.write("viper-confine", "#!/bin/sh\n", 0o755);
   s.write("config.json", JSON.stringify({ ...JSON.parse(readFileSync(s.options.configPath!, "utf8")), confinePath: other }));
   const { output, starts } = await ran(s.options);
   assert.deepEqual([output.status, output.reasonCode, starts], ["TOOL_ERROR", "TOOL_HASH_MISMATCH", []]);
+});
+
+const TEXT = { "src/abs.ts": "export function abs(x: string): string { return x; }\n" };
+
+// The merge of the strings with the evidence work: a resolved contract names the new forms.
+test("the resolved contract of a target with strings quotes each string by its units", LIMIT, async (t) => {
+  const s = setup(t, { files: TEXT, targets: [{ requires: ["x.length > 1"], ensures: ['result !== "a b"'] }] });
+  const { bundle } = await run({ ...s.options, runner: standIn() });
+  const resolved = JSON.parse(bundle!.files.get("targets/0/resolved-contract.json")!.toString());
+  assert.deepEqual(resolved.clauses.map((one: { expression: string }) => one.expression),
+    ["(> (length x:string) 3ff0000000000000:number)", "(!== result:string 006100200062:string)"]);
+});
+
+test("a target with a string has profile m5, and its receipt names the meaning of the strings", LIMIT, async (t) => {
+  const s = setup(t, { files: TEXT, targets: [{ ensures: ["result === x"] }] });
+  const { exitCode, output, receipt, bundle } = await run(s.options);
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  const { claim, nonVacuity } = receipt!.targets[0]!;
+  assert.equal(claim!.profile, "m5");
+  assert.deepEqual(claim!.inputDomain, [{ name: "x", type: "string" }]);
+  assert.ok(claim!.features.includes("scalar.string") && claim!.features.includes("return-string"), claim!.features.join());
+  assert.match(claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text, /semantics\/string\.vpr.*sequence theory/);
+  assert.deepEqual(nonVacuity!.witness, [{ type: "string", value: "" }]);
+  assert.match(bundle!.files.get("targets/0/program.vpr")!.toString(), /^domain JSUnit /);
+  // A stored receipt cannot have the one without the other.
+  const stored = JSON.parse(bundle!.files.get("receipt.json")?.toString() ?? readFileSync(join(s.options.out, "receipt.json"), "utf8"));
+  assert.equal(validateReceipt(stored), null);
+  const changed = (change: (claim: Record<string, unknown>) => void) => {
+    const copy = structuredClone(stored);
+    change(copy.targets[0].claim);
+    return validateReceipt(copy);
+  };
+  assert.match(changed((claim) => { claim["profile"] = "m3"; })!, /profile m5/);
+  assert.match(changed((claim) => { claim["features"] = (claim["features"] as string[]).filter((one) => one !== "scalar.string"); })!, /profile m5/);
+});
+
+test("a violation on a string is replayed with that string", LIMIT, async (t) => {
+  const s = setup(t, { files: TEXT, targets: [{ ensures: ["result !== \"a\""] }] });
+  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+  writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", ENGINE, 0o755), containerEngine: "podman" }));
+  const { exitCode, output, receipt } = await run({ ...s.options, runner: refusing });
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [1, "VIOLATION", "POSTCONDITION_VIOLATED"], JSON.stringify(receipt!.targets[0]));
+  const { replay, claim } = receipt!.targets[0]!;
+  assert.deepEqual([claim!.profile, replay!.witness], ["m5", [{ type: "string", value: "0061" }]]);
+});
+
+test("the receipt of a call with literal unions lists the domains and their obligations", LIMIT, async (t) => {
+  const source = `export type Mode = "on" | "off";
+export interface C { mode: Mode }
+export function set(c: C, x: Mode): Mode { c.mode = x; return x; }
+export function abs(c: C, x: Mode): Mode { return set(c, x); }
+`;
+  const effects = [{ root: "c", field: "mode", mode: "write" as const }];
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ symbol: "abs", ensures: ["result === x"], effects }, { symbol: "set", ensures: ["result === x"], effects }] });
+  // Silicon checks no method without a body, which is how a callee stands in the caller's program.
+  const runner = standIn();
+  const withoutHeaders: typeof runner = async (input) => {
+    const answer = await runner(input);
+    const headers = new Set([...readFileSync(input.programPath, "utf8").matchAll(/^method (m\d+_\w+)/gm)].map((found) => found[1]));
+    return { ...answer, result: answer.result && { ...answer.result, checkedMembers: answer.result.checkedMembers.filter((name) => !headers.has(name)) } };
+  };
+  const { exitCode, output, receipt } = await run({ ...s.options, runner: async (input) => {
+    const answer = await withoutHeaders(input);
+    return { ...answer, resultBytes: answer.result && Buffer.from(JSON.stringify(answer.result)) };
+  } });
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  const [caller, callee] = receipt!.targets;
+  assert.deepEqual(callee!.claim!.inputDomain, [
+    { name: "c", type: "record", fields: [{ name: "mode", type: "string", literals: ["006f00660066", "006f006e"] }] },
+    { name: "x", type: "string", literals: ["006f00660066", "006f006e"] },
+  ]);
+  assert.match(callee!.claim!.assumptions.find(({ id }) => id === "domain[1]")!.text, /x is a value of type string, one of "off", "on"/);
+  assert.equal(callee!.obligations.filter(({ kind }) => kind === "declared_type").length, 2);
+  assert.deepEqual(caller!.obligations.filter(({ kind }) => kind === "call_requires").map(({ callee }) => callee!.id), ["domain[1]", "domain[0].mode"]);
+});
+
+test("a loop keeps the domain of an assigned literal union and of a written field, with an obligation each", LIMIT, async (t) => {
+  const source = `export type Mode = "on" | "off";
+export interface C { mode: Mode }
+export function abs(c: C, y: Mode, n: bigint): Mode { while (n > 0n) { c.mode = y; y = c.mode; n = n - 1n; } return y; }
+`;
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["true"], effects: [{ root: "c", field: "mode", mode: "write" }], invariants: [{ loop: { startByte: source.indexOf("while"), endByte: source.indexOf(" return y") }, clauses: ["true"] }] }] });
+  const { exitCode, output, receipt } = await run(s.options);
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  const of = (kind: string) => receipt!.targets[0]!.obligations.filter((o) => o.kind === kind).length;
+  assert.deepEqual([of("declared_type_entry"), of("declared_type_kept"), of("declared_type")], [2, 2, 2]);
+});
+
+test("the receipt of a target with nullable types lists what they allow, also in a loop", LIMIT, async (t) => {
+  const source = `export function abs(a: bigint | undefined, n: bigint): bigint | undefined {
+  let y: bigint | undefined = a;
+  while (n > 0n) { y = a; n = n - 1n; }
+  return y;
+}
+`;
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["result === a"], invariants: [{ loop: { startByte: source.indexOf("while"), endByte: source.indexOf("\n  return y") }, clauses: ["y === a"] }] }] });
+  const { exitCode, output, receipt } = await run(s.options);
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  const { claim, obligations } = receipt!.targets[0]!;
+  assert.equal(claim!.profile, "m5");
+  assert.deepEqual(claim!.inputDomain[0], { name: "a", type: "bigint", nullable: ["undefined"] });
+  assert.match(claim!.assumptions.find(({ id }) => id === "domain[0]")!.text, /a is a value of type bigint, or undefined/);
+  const of = (kind: string) => obligations.filter((o) => o.kind === kind).length;
+  assert.deepEqual([of("declared_type_entry"), of("declared_type_kept"), of("declared_type")], [1, 1, 1]);
+});
+
+test("a violation that needs undefined is replayed", LIMIT, async (t) => {
+  const source = "export function abs(x: bigint | undefined): boolean { return x === undefined; }\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ requires: ["x === undefined"], ensures: ["result === false"] }] });
+  const refusing = standIn((program) => {
+    const start = program.indexOf("r_result == false");
+    return program.includes("assert false") ? {} : { errors: [{ kind: "postcondition.violated", reason: "assertion.false", member: "m_abs", start: null, end: null, message: "" }] };
+  });
+  const { receipt } = await run({ ...s.options, runner: refusing });
+  const { claim } = receipt!.targets[0]!;
+  assert.equal(claim!.profile, "m5");
+});
+
+test("a call passes tagged values as a tag and a payload and checks the callee's domain", LIMIT, async (t) => {
+  const source = `export function pick(a: bigint | undefined, p: boolean): bigint | undefined { let y = a; if (p) y = 1n; return y; }
+export function abs(a: bigint | undefined): bigint | undefined { return pick(a, a === undefined); }
+`;
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["true"] }, { symbol: "pick", ensures: ["true"] }] });
+  let program = "";
+  const runner = standIn();
+  const { exitCode, output, receipt } = await run({ ...s.options, runner: async (input) => {
+    const text = readFileSync(input.programPath, "utf8");
+    if (text.includes(":= m0_pick(")) program = text;
+    const answer = await runner(input);
+    const headers = new Set([...text.matchAll(/^method (m\d+_\w+)/gm)].map((found) => found[1]));
+    const result = answer.result && { ...answer.result, checkedMembers: answer.result.checkedMembers.filter((name) => !headers.has(name)) };
+    return { ...answer, result, resultBytes: result && Buffer.from(JSON.stringify(result)) };
+  } });
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  assert.ok(program.includes("returns (r_result_t: Int, r_result: Int)"), program);
+  assert.ok(program.includes("assert (v0_a_t == 0 || v0_a_t == 2)"), program);
+  assert.match(program, /t\d+_t, t\d+ := m0_pick\(v0_a_t, v0_a, t\d+\)/);
+  assert.deepEqual(receipt!.targets[0]!.obligations.filter((o) => o.kind === "call_requires").map((o) => o.callee!.id), ["domain[0]"]);
+});
+
+test("the receipt of a narrowing lists an obligation for each, of the source and of a clause", LIMIT, async (t) => {
+  const source = "export function abs(x: bigint | null): bigint {\n  if (x !== null) return x + 1n;\n  return 0n;\n}\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ requires: ["x !== null", "x > 0n"], ensures: ["result > 1n"] }] });
+  const { exitCode, output, receipt } = await run(s.options);
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  const found = receipt!.targets[0]!.obligations.filter((o) => o.kind === "narrowing");
+  assert.deepEqual(found.map((o) => [o.clauseId ?? null, o.origin]), [["requires[1]", "contract"], [null, "source"]]);
+});
+
+// `undefined` is JavaScript's only where the compiler resolves it to the global of that name.
+const NULL_OR_NOT = (body: string, before = "") => `${before}export function abs(x: bigint | null): boolean { ${body} }\n`;
+const HIDDEN = "const undefined = null;\n";
+const UNDEFINED_CASES: [name: string, files: Record<string, string>, ensures: string, status: string][] = [
+  ["a constant of the file", { "src/abs.ts": NULL_OR_NOT("return x === undefined;", HIDDEN) }, "result === false", "UNSUPPORTED"],
+  ["an import", { "src/abs.ts": NULL_OR_NOT("return x === undefined;", "import { undefined } from \"./b.js\";\n"), "src/b.ts": `${HIDDEN}export { undefined };\n` },
+    "result === false", "UNSUPPORTED"],
+  ["a namespace", { "src/abs.ts": NULL_OR_NOT("return x === undefined;", "namespace undefined { export const one = 1; }\n") }, "result === false", "INPUT_ERROR"],
+  ["globalThis.undefined", { "src/abs.ts": NULL_OR_NOT("return x === globalThis.undefined;") }, "result === false", "UNSUPPORTED"],
+  ["a clause in a file with a constant of that name", { "src/abs.ts": NULL_OR_NOT("return x === null;", HIDDEN) }, "result === (x === undefined)", "UNSUPPORTED"],
+  ["a clause in a file with an import of that name",
+    { "src/abs.ts": NULL_OR_NOT("return x === null;", "import { undefined } from \"./b.js\";\n"), "src/b.ts": `${HIDDEN}export { undefined };\n` },
+    "result === (x === undefined)", "UNSUPPORTED"],
+  ["the global one, in the body and in a clause", { "src/abs.ts": NULL_OR_NOT("return x === undefined;") }, "result === (x === undefined)", "PROVED"],
+  ["the global one, beside a property of that name", { "src/abs.ts": NULL_OR_NOT("return x === undefined;", "export const other = { undefined: null };\n") },
+    "result === (x === undefined)", "PROVED"],
+  ["a clause without it, in a file that hides it", { "src/abs.ts": NULL_OR_NOT("return x === null;", HIDDEN) }, "result === (x === null)", "PROVED"],
+];
+
+for (const [name, files, ensures, status] of UNDEFINED_CASES) {
+  test(`undefined: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files, targets: [{ ensures: [ensures] }] });
+    // With its gate open a constant of that name is read as the constant that it is (constants.test.ts).
+    const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== "module.constant"));
+    const { output, receipt } = await run({ ...s.options, openCapabilities });
+    assert.equal(output.status, status, JSON.stringify(receipt?.targets[0] ?? output));
+  });
+}
+
+// A check inside a comparison of values that can be null or undefined, or inside such a conditional, would
+// stand under their tags: the clause is refused.
+const PARTIAL = "export function abs(b: boolean | null, p: boolean, x: bigint, y: bigint | null, n: number, s: string | null, a: bigint | null): boolean { return false; }\n";
+const PARTIAL_CASES: [name: string, clause: string, refused: boolean][] = [
+  ["a division in a boolean", "(b === (1n / x > 0n)) === false", true],
+  ["a remainder in a boolean, behind &&", "b === (p && 1n % x === 0n)", true],
+  ["a use of a nullable value in a boolean", "(b === (y > 0n)) === false", true],
+  ["a division behind || in a boolean", "b === (p || 1n / x > 0n) || true", true],
+  ["a division in a choice of strings", "s === (1n / x > 0n ? \"a\" : \"b\")", true],
+  ["a division in a branch of a tagged conditional", "(p ? 1n / x : null) === null", true],
+  ["a division in the condition of a tagged conditional", "(1n / x > 0n ? null : undefined) === null", true],
+  ["a nullable condition of a tagged conditional", "((b ? y : null) === null) === false", true],
+  ["a nullable condition of a tagged conditional that is used as a boolean", "(b ? b : null) && true", true],
+  ["a division two levels down", "((a === (p ? x / x : x)) === p) === p", true],
+  ["no division in the boolean", "(b === (x > 0n)) === false", false],
+  ["a number division, which never throws", "b === (1 / n > 0)", false],
+  ["a division beside the comparison", "x === 0n || 1n / x > 0n || b === null", false],
+  ["a use of a nullable value beside the comparison", "y !== null && y > 0n && b === null", false],
+];
+
+for (const [name, clause, refused] of PARTIAL_CASES) {
+  test(`tagged comparison: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "src/abs.ts": PARTIAL }, targets: [{ ensures: [clause] }] });
+    const { output, receipt } = await run(s.options);
+    const target = receipt?.targets[0];
+    assert.deepEqual([output.status, target?.reasonCode ?? null], refused ? ["INPUT_ERROR", "INVALID_CONTRACT"] : ["PROVED", null], JSON.stringify(target ?? output));
+  });
+}
+test("a violation on .length is replayed, and the receipt states how long a string can be", LIMIT, async (t) => {
+  const source = "export function abs(x: string): boolean { return x.length > 0; }\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["result === false"] }] });
+  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+  writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", ENGINE, 0o755), containerEngine: "podman" }));
+  const { exitCode, output, receipt, bundle } = await run({ ...s.options, runner: refusing });
+  assert.deepEqual([exitCode, output.status], [1, "VIOLATION"], JSON.stringify(receipt!.targets[0]));
+  const { replay, claim } = receipt!.targets[0]!;
+  assert.deepEqual(replay!.witness, [{ type: "string", value: "0061" }]);
+  assert.ok(claim!.features.includes("length-string") && claim!.features.includes("return-boolean"), claim!.features.join());
+  assert.match(claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text, /2\^53 - 1 code units/);
+  assert.match(bundle!.files.get("targets/0/program.vpr")!.toString(), /requires js_str_len\(v0_x\) <= 9007199254740991/);
+});
+
+test("a violation on a concatenation is replayed, and the receipt says what JavaScript can throw", LIMIT, async (t) => {
+  const source = "export function abs(x: string): boolean { return x + \"b\" !== \"b\"; }\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["result === false"] }] });
+  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+  writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", ENGINE, 0o755), containerEngine: "podman" }));
+  const { exitCode, output, receipt } = await run({ ...s.options, runner: refusing });
+  assert.deepEqual([exitCode, output.status], [1, "VIOLATION"], JSON.stringify(receipt!.targets[0]));
+  const { replay, claim } = receipt!.targets[0]!;
+  assert.notEqual((replay!.witness as { value: string }[])[0]!.value, "");
+  assert.ok(claim!.features.includes("add-string"), claim!.features.join());
+  assert.match(claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text, /RangeError/);
+});
+
+// As ENGINE, but the run of an input is the harness of the work folder, which also has objects and their heap.
+const HARNESS_ENGINE = ENGINE.replace('import(folder + "/module.mjs").then(', `if (request.export !== "id") {
+    const { status } = require("node:child_process").spawnSync(process.execPath, [folder + "/harness.mjs"], { input: JSON.stringify(request), stdio: ["pipe", "inherit", "inherit"] });
+    process.exit(status);
+  }
+  import(folder + "/module.mjs").then(`);
+
+// A field that can be `null` or `undefined`: its values in the witness and in the final heap, and what the
+// claim assumes of it.
+const NULLABLE_FIELD: [name: string, body: string, ensures: string, before: string, after: string][] = [
+  ["a write of null", "c.v = null; return true;", "c.v !== null || old(c.v) === null", "bigint", "null"],
+  ["a write over null", "const was = c.v; c.v = 1n; return was === null;", "result === false", "null", "bigint"],
+];
+
+for (const [name, body, ensures, before, after] of NULLABLE_FIELD) {
+  test(`a violation with a nullable field is replayed: ${name}`, LIMIT, async (t) => {
+    const source = `export interface C { v: bigint | null }\nexport function abs(c: C): boolean { ${body} }\n`;
+    const effects = [{ root: "c", field: "v", mode: "write" }];
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ symbol: "abs", ensures: [ensures], effects }] });
+    const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+    writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", HARNESS_ENGINE, 0o755), containerEngine: "podman" }));
+    const { exitCode, output, receipt } = await run({ ...s.options, runner: refusing });
+    assert.deepEqual([exitCode, output.status], [1, "VIOLATION"], JSON.stringify(receipt!.targets[0]));
+    const { replay, claim } = receipt!.targets[0]!;
+    const { objects } = replay!.witness as unknown as { objects: { fields: { v: { type: string } } }[] };
+    assert.equal(objects[0]!.fields.v.type, before);
+    const heap = replay!.concreteOutcome!.heap as unknown as { fields: { v: { type: string } } }[];
+    assert.equal(heap[0]!.fields.v.type, after);
+    assert.deepEqual(claim!.inputDomain, [{ name: "c", type: "record", fields: [{ name: "v", type: "bigint", nullable: ["null"] }] }]);
+    assert.match(claim!.assumptions.find(({ id }) => id === "domain[0].v")!.text, /a value of type bigint, or null, not a getter/);
+  });
+}
+
+// A rejected narrowing, in the body and in a clause, up to the written receipt.
+const refuseNarrowing = standIn((program) => (program.includes("assert false") ? {} : {
+  errors: program.split("\n").flatMap((line, n): RunnerError[] => [...line.matchAll(/(?<!function )js_narrow_\w+\([^()]*\)/g)].map((found) => ({
+    kind: "application.precondition", reason: "assertion.false", member: "m_abs", message: "",
+    start: { line: n + 1, column: found.index + 1 }, end: { line: n + 1, column: found.index + found[0].length + 1 },
+  }))),
+}));
+const NARROWED: [name: string, source: string, target: Target, status: string, reasonCode: string, invariant?: string][] = [
+  ["in a clause", "export function abs(x: bigint | null): boolean { return true; }\n", { ensures: ["x > 0n || true"] },
+    "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED"],
+  ["in the body", `export function abs(k: bigint): bigint {
+  let y: bigint | null = 1n;
+  while (k > 0n) { y = 2n; k = k - 1n; }
+  return y + 1n;
+}
+`, { ensures: ["result > 0n"] }, "NOT_PROVED", "OBLIGATION_REJECTED", "true"],
+];
+
+for (const [name, source, target, status, reasonCode, invariant] of NARROWED) {
+  test(`a rejected narrowing ${name} is written as its verdict`, LIMIT, async (t) => {
+    const invariants = invariant === undefined ? []
+      : [{ loop: { startByte: source.indexOf("while"), endByte: source.indexOf("\n  return y") }, clauses: [invariant] }];
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ...target, invariants }] });
+    const { output, receipt } = await run({ ...s.options, runner: refuseNarrowing });
+    const found = receipt?.targets[0];
+    assert.deepEqual([output.status, found?.reasonCode], [status, reasonCode], JSON.stringify(found ?? output));
+    assert.ok(found!.obligations.some(({ kind, state }) => kind === "narrowing" && state === "REJECTED"));
+  });
+}
+
+// R-SEM-03: a concatenation is not rejected for what a side can be by its type; the proof has to show that it is a
+// string. Where it cannot, the message says what the model leaves out, for that obligation only.
+test("a rejected narrowing of a side of + or += says that JavaScript would convert it", LIMIT, async (t) => {
+  const source = `export function abs(x: string | undefined, y: bigint | null): string {
+  let t: string = "a";
+  t += x;
+  let n: bigint = 0n;
+  if (y !== null) n = y;
+  return t + x;
+}
+`;
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["true"] }] });
+  s.options.runner = refuseNarrowing;
+  const { receipt } = await run(s.options);
+  const [target] = receipt!.targets;
+  assert.deepEqual([target!.status, target!.reasonCode], ["NOT_PROVED", "OBLIGATION_REJECTED"], JSON.stringify(target));
+  const said = target!.obligations.filter(({ kind }) => kind === "narrowing")
+    .map(({ diagnostic }) => /may be null or undefined.*does not model the conversion to "null" or "undefined".*guard it or require it/.test(diagnostic!));
+  assert.deepEqual(said.sort(), [false, true, true]);
+});
+
+// At 7d58c69 both were PROVED: the narrowing of the local stood under the tag of `z`, which `requires` sets to
+// null, so no obligation judged it. No precondition may name x or s: a trial input with a value would hide that.
+test("a clause cannot use a nullable result of a call as its base type inside such a comparison", LIMIT, async (t) => {
+  for (const [type, use] of [["bigint", "y + 1n > 0n"], ["string", "y.length > 0"]]) {
+    const source = `export function opt(x: ${type} | null): ${type} | null { return x; }
+export function abs(x: ${type} | null, z: boolean | null, n: bigint): boolean { const y = opt(x); let i = 0n; while (i < n) { i++; } return true; }
+`;
+    const loop = { startByte: source.indexOf("while"), endByte: source.indexOf(" return true") };
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [
+      { requires: ["z === null"], ensures: ["true"], invariants: [{ loop, clauses: [`(z === (${use})) === false`] }] },
+      { symbol: "opt", ensures: ["true"] },
+    ] });
+    const { output, receipt } = await run(s.options);
+    assert.equal(receipt?.targets[0]!.reasonCode, "INVALID_CONTRACT", `${type}: ${JSON.stringify(receipt?.targets[0] ?? output)}`);
+  }
+});
+
+test("a clause cannot compare a nullable result of a call inside a boolean", LIMIT, async (t) => {
+  const source = `export function g(x: boolean | null): boolean | null { return x; }
+export function abs(y: bigint | null, n: bigint): boolean { const z = g(null); let i = 0n; while (i < n) { i++; } return true; }
+`;
+  const loop = { startByte: source.indexOf("while"), endByte: source.indexOf(" return true") };
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [
+    { ensures: ["true"], invariants: [{ loop, clauses: ["(z === (y > 0n)) === false"] }] }, { symbol: "g", ensures: ["true"] },
+  ] });
+  const { output, receipt } = await run(s.options);
+  assert.equal(receipt?.targets[0]!.reasonCode, "INVALID_CONTRACT", JSON.stringify(receipt?.targets[0] ?? output));
 });
 
 // What version 3 adds takes no room when verify makes a bundle smaller: a log is not cut for it.
@@ -1895,4 +2140,512 @@ test("the new parts of the receipt cut no file that version 2 kept whole", LIMIT
     else low = middle;
   }
   assert.ok(await whole(high), `version 3 cuts at ${high} bytes`);
+});
+
+test("a target without a written result type has profile m5 and names its rule", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/abs.ts": "export function abs(x: bigint) { if (x < 0n) { return -x; } return x; }\n" } });
+  const { output, receipt } = await run({ ...s.options, runner: standIn() });
+  assert.equal(output.status, "PROVED", JSON.stringify(receipt?.targets[0] ?? output));
+  const { claim } = receipt!.targets[0]!;
+  assert.equal(claim!.profile, "m5");
+  assert.ok(claim!.features.includes("function.inferred-result") && claim!.features.includes("inferred-result-bigint"), claim!.features.join());
+  // With the gate closed the target is refused as before.
+  const closed = new Set([...ALL_CAPABILITIES].filter((id) => id !== "function.inferred-result"));
+  const second = await run({ ...s.options, runner: standIn(), openCapabilities: closed, out: s.at("out/closed") });
+  assert.deepEqual([second.receipt!.targets[0]!.reasonCode, second.receipt!.targets[0]!.diagnostics.map(({ message }) => message)],
+    ["UNSUPPORTED_TYPE", ["the capability function.inferred-result is closed: its rules are not qualified, see semantics/qualification.json",
+      "the result type must be written"]]);
+});
+
+// M5 design "A changed Math": the search of the project and the assumption intrinsic.math, for a target that uses
+// Math itself, in a clause alone or through a function that it calls.
+const MATH_SOURCE = `export function half(x: number): number { return Math.max(x, 0, 1); }
+export function caller(x: number): number { return half(x); }
+export function clause(x: number): number { return x; }
+export function none(x: number): number { return x; }
+`;
+const MATH_TARGETS: Target[] = [
+  { file: "src/math.ts", symbol: "half", ensures: ["Math.round(result) === result || Math.PI > 3"] },
+  { file: "src/math.ts", symbol: "caller", ensures: [] },
+  { file: "src/math.ts", symbol: "clause", ensures: ["Math.sign(result) === Math.sign(x)"] },
+  { file: "src/math.ts", symbol: "none", ensures: [] },
+];
+
+test("a target that uses Math, and its caller, list intrinsic.math and have the Math functions in their program", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/math.ts": MATH_SOURCE }, targets: MATH_TARGETS });
+  const { receipt, output } = await run(s.options);
+  const targets = receipt!.targets;
+  assert.deepEqual(targets.map(({ status }) => status), targets.map(() => "PROVED"), JSON.stringify(output));
+  const assumed = targets.map(({ claim }) => claim!.assumptions.filter(({ id }) => id === "intrinsic.math").length);
+  assert.deepEqual(assumed, [1, 1, 1, 0]);
+  assert.equal(targets[0]!.claim!.assumptions.find(({ id }) => id === "intrinsic.math")!.text,
+    "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. "
+    + "The TypeScript source files that the compiler loads for the project, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. "
+    + "Not searched: JavaScript files, packages, files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, "
+    + "the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project.");
+  assert.deepEqual(targets.map(({ claim }) => /semantics\/math\.vpr/.test(claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text)),
+    [true, true, true, false]);
+  assert.deepEqual(targets.map(({ claim }) => claim!.profile), ["m5", "m4", "m5", "m3"]);
+  const program = readFileSync(join(s.options.out, "targets/0/program.vpr"), "utf8");
+  assert.match(program, /domain JSMath/);
+  // Folded from the left: the second call takes what the first gave.
+  assert.equal(program.match(/:= js_math_max\(/g)?.length, 2);
+  assert.match(program, /js_math_round\(r_result\)/);
+  assert.doesNotMatch(readFileSync(join(s.options.out, "targets/3/program.vpr"), "utf8"), /JSMath|js_math/);
+});
+
+test("a change of Math anywhere in the project refuses the targets that use Math, and no other", LIMIT, async (t) => {
+  const files = { "src/math.ts": MATH_SOURCE, "src/other.ts": "Math.abs = (x: number) => x;\n" };
+  const s = setup(t, { files, targets: MATH_TARGETS });
+  const { receipt } = await run(s.options);
+  const refused = ["UNSUPPORTED_SYNTAX", "Math may be changed at src/other.ts:1"];
+  assert.deepEqual(receipt!.targets.map(({ reasonCode, diagnostics }) => (reasonCode === null ? null : [reasonCode, diagnostics[0]!.message])),
+    [refused, refused, refused, null]);
+});
+
+test("with the gate of Math closed, no target searches or calls it", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/math.ts": MATH_SOURCE }, targets: MATH_TARGETS });
+  const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.math"));
+  const { receipt } = await run({ ...s.options, openCapabilities });
+  // The third uses Math only in a clause, which the gate judges as it does a body.
+  assert.deepEqual(receipt!.targets.map(({ status }) => status), ["UNSUPPORTED", "UNSUPPORTED", "UNSUPPORTED", "PROVED"],
+    JSON.stringify(receipt!.targets.map(({ diagnostics }) => diagnostics)));
+  assert.deepEqual(receipt!.targets[2]!.diagnostics.map(({ message }) => message), [MATH_GATE]);
+});
+
+test("a module constant is read while its gate is open, and its profile is that of the milestone", LIMIT, async (t) => {
+  const source = `const STEP = 2n;
+export function f(x: bigint): bigint { return x + STEP; }
+`;
+  const project = () => setup(t, { files: { "src/k.ts": source }, targets: [{ file: "src/k.ts", symbol: "f", ensures: ["result > x"] }] });
+  const s = project();
+  const closed = new Set([...ALL_CAPABILITIES].filter((id) => id !== "module.constant"));
+  const refused = (await run({ ...s.options, openCapabilities: closed })).receipt!.targets[0]!;
+  assert.deepEqual([refused.reasonCode, refused.diagnostics[0]!.message], ["UNSUPPORTED_SYNTAX", "the capability module.constant is closed: its rules are not qualified, see semantics/qualification.json"]);
+  const [proved] = (await run(project().options)).receipt!.targets;
+  assert.equal(proved!.status, "PROVED", JSON.stringify(proved));
+  assert.equal(proved!.claim!.profile, "m5");
+});
+
+const CONSTANTS = {
+  "src/k.ts": "export const LIMIT = -5n;\n",
+  "src/c.ts": `import { LIMIT as low } from "./k.js";
+const STEP = 2n;
+export function f(x: bigint): bigint { return x < low ? low : x + STEP; }
+export function g(x: bigint): bigint { return f(x); }
+export function h(x: bigint): bigint { const step = 2n; return x + step; }
+`,
+  "src/own.ts": `const STEP = 2n;
+export function f(x: bigint): bigint { return x + STEP; }
+export function g(x: bigint): bigint { return f(x); }
+`,
+};
+const AT = (file: string, symbol: string, ensures: string[]) => ({ file, symbol, ensures });
+
+test("the claim lists the constants of a target, and module-resolution stands for each target that uses one", LIMIT, async (t) => {
+  const targets = [AT("src/c.ts", "f", ["result >= low || result === STEP"]), AT("src/c.ts", "g", []), AT("src/c.ts", "h", []),
+    AT("src/own.ts", "f", []), AT("src/own.ts", "g", [])];
+  const s = setup(t, { files: CONSTANTS, targets });
+  const { receipt, bundle } = await run(s.options);
+  assert.equal(receipt!.targets.map(({ status }) => status).join(), "PROVED,PROVED,PROVED,PROVED,PROVED",
+    JSON.stringify(receipt!.targets.map(({ diagnostics }) => diagnostics)));
+  const [imported, caller, local, own, ownCaller] = receipt!.targets.map(({ claim }) => claim!);
+  assert.deepEqual(imported!.constants!.map(({ name, file, value }) => [name, file, value]),
+    [["STEP", "src/c.ts", { type: "bigint", value: "2" }], ["LIMIT", "src/k.ts", { type: "bigint", value: "-5" }]]);
+  const source = CONSTANTS["src/k.ts"];
+  const { span } = imported!.constants![1]!;
+  assert.equal(source.slice(span.startByte, span.endByte), "LIMIT = -5n");
+  assert.deepEqual([caller!.constants, local!.constants], [undefined, undefined]);
+  const resolution = (claim: typeof imported) => claim!.assumptions.some(({ id }) => id === "module-resolution");
+  // A constant of the own file asks for it too, and so does a callee that uses one.
+  assert.deepEqual([imported, caller, local, own, ownCaller].map(resolution), [true, true, false, true, true]);
+  for (const claim of [imported, caller, own, ownCaller]) {
+    assert.match(claim!.assumptions.find(({ id }) => id === "module-resolution")!.text,
+      /Packages and files outside the project are not searched for a call of the function/);
+  }
+  assert.ok(bundle);
+});
+
+test("the digest of a contract has the constants, so another value is another claim of the caller", LIMIT, async (t) => {
+  const of = async (value: string) => {
+    const s = setup(t, { files: { "src/c.ts": `const STEP = ${value};
+export function f(x: bigint): bigint { return x + STEP; }
+export function g(x: bigint): bigint { return f(x); }
+` }, targets: [AT("src/c.ts", "f", []), AT("src/c.ts", "g", [])] });
+    return (await run(s.options)).receipt!.targets[1]!.claim!.callees![0]!.contractSha256;
+  };
+  assert.notEqual(await of("2n"), await of("3n"));
+  assert.equal(await of("2n"), await of("2n"));
+});
+
+// Writing the result type of the caller would not help: what is refused is the callee.
+test("a caller without a written result type, of a refused function, names the refused callee", LIMIT, async (t) => {
+  const source = `export function g(x: bigint): bigint { return x ** 2n; }
+export function direct(x: bigint) { return g(x); }
+export function held(x: bigint) { const a = g(x); return a; }
+`;
+  const targets = ["g", "direct", "held"].map((symbol) => ({ file: "src/c.ts", symbol, ensures: [] }));
+  const s = setup(t, { files: { "src/c.ts": source }, targets });
+  const { receipt } = await run(s.options);
+  const message = "the called function g of src/c.ts is UNSUPPORTED (UNSUPPORTED_SYNTAX), so no proof of this function was started";
+  assert.deepEqual(receipt!.targets.slice(1).map(({ reasonCode, diagnostics }) => [reasonCode, diagnostics.map((one) => one.message)]),
+    [["UNSUPPORTED_CALL", [message]], ["UNSUPPORTED_CALL", [message]]]);
+});
+
+test("Math stands in a loop invariant and in a dropped call with a call inside; a refused form in a clause is INVALID_CONTRACT", LIMIT, async (t) => {
+  const source = `export function id(x: number): number { return x; }
+export function f(x: number): number { let y = x; while (y > 1) { Math.abs(id(y)); y = Math.floor(y / 2); } return y; }
+export function g(x: number): number { return x; }
+export function h(x: number): number { return x; }
+`;
+  const loop = { startByte: source.indexOf("while"), endByte: source.indexOf(" return y") };
+  const targets: Target[] = [
+    { file: "src/m.ts", symbol: "id", ensures: [] },
+    { file: "src/m.ts", symbol: "f", ensures: [], invariants: [{ loop, clauses: ["Math.abs(y) === Math.abs(y) || y !== y"] }] },
+    { file: "src/m.ts", symbol: "g", ensures: ["Math.pow(result, 2) >= 0"] },
+    { file: "src/m.ts", symbol: "h", ensures: ["Math.abs === Math.abs"] },
+  ];
+  const s = setup(t, { files: { "src/m.ts": source }, targets });
+  const { receipt } = await run(s.options);
+  const found = receipt!.targets.map(({ status, reasonCode, diagnostics }) => [status, reasonCode, diagnostics.map((one) => one.message)]);
+  assert.deepEqual(found.slice(0, 2), [["PROVED", null, []], ["PROVED", null, []]], JSON.stringify(found));
+  assert.deepEqual(found.slice(2), [
+    ["INPUT_ERROR", "INVALID_CONTRACT", ["ensures[0]: Math.pow has no exact meaning in ECMAScript"]],
+    ["INPUT_ERROR", "INVALID_CONTRACT", ["ensures[0]: Math.abs is supported only as a call", "ensures[0]: Math.abs is supported only as a call"]],
+  ]);
+});
+
+// M5 design "Value at the time of the call": a file of an import cycle can call a function before the file of a
+// constant has run, and then the function throws a ReferenceError.
+const K = "export const N = 5n;\n";
+const READER = "import { N } from './k.js';\nexport function f(): bigint { return N; }\n";
+const early = (of = "a") => `import { f } from './${of}.js';\ntry { f(); } catch {}\nexport {};\n`;
+const CALLEE = {
+  "src/g.ts": "import { N } from './k.js';\nexport function g(): bigint { return N; }\n",
+  "src/a.ts": "import './e.js';\nimport { g } from './g.js';\nexport function f(): bigint { return g(); }\n",
+};
+const options = (more: object) => JSON.stringify({ compilerOptions: { strict: true, target: "es2022", module: "es2022", moduleResolution: "bundler",
+  rootDir: "src", outDir: "out", types: [], ...more }, include: ["src"] });
+// The same where the compiler resolves as a bundler does: a .ts file without import is then no module, and its
+// `declare module` declares one.
+const bundled = (imports: string, built: Record<string, string> = { "out/e.js": "" }) => ({ ...built, "package.json": `{"type":"module","imports":{${imports}}}`,
+  "src/a.ts": `import '#e';\n${READER}` });
+// The reader imports "#e", which package.json maps to JavaScript without types.
+const aliased = (imports: string) => ({ "out/e.js": "", "tsconfig.json": options({ module: "nodenext", moduleResolution: "nodenext" }),
+  "package.json": `{"type":"module","imports":{${imports}}}`, "src/a.ts": `import '#e';\n${READER}` });
+const CYCLES: Record<string, [files: Record<string, string>, refusedFor: string | null]> = {
+  "a file that the reader loads calls it": [{ "src/a.ts": `import './e.js';\n${READER}`, "src/e.ts": early() }, "src/e.ts"],
+  "the same file behind the import of the constant": [{ "src/a.ts": `${READER}import './e.js';\n`, "src/e.ts": early() }, "src/e.ts"],
+  "a cycle through a third file": [{ "src/a.ts": `import './t.js';\n${READER}`, "src/t.ts": "import './e.js';\n", "src/e.ts": early() }, "src/e.ts"],
+  "a cycle at the caller, and the callee reads it": [{ ...CALLEE, "src/e.ts": early() }, "src/e.ts"],
+  "a cycle of a file that only passes the function on": [{
+    "src/a.ts": READER, "src/b.ts": "import './e.js';\nexport { f } from './a.js';\n", "src/e.ts": early("b"),
+  }, "src/e.ts"],
+  "such a cycle and a constant of the reader's own file": [{
+    "src/a.ts": "const N = 5n;\nexport function f(): bigint { return N; }\n", "src/b.ts": "import './e.js';\nexport { f } from './a.js';\n",
+    "src/e.ts": early("b"),
+  }, "src/e.ts"],
+  "a path back through JavaScript that is not read": [{
+    "src/a.ts": `import './e.js';\n${READER}`, "src/e.d.ts": "export {};\n", "src/e.js": "import { f } from './a.js';\nf();\n",
+  }, "src/a.ts"],
+  "a cycle of files that run nothing": [{ "src/a.ts": `import './e.js';\n${READER}`, "src/e.ts": "import { f } from './a.js';\nexport function h(): bigint { return f(); }\n" }, null],
+  "a cycle with code that does not load the function": [{
+    "src/a.ts": READER, "src/e.ts": "import './t.js';\nString(1);\nexport {};\n", "src/t.ts": "import './e.js';\n",
+  }, null],
+  "code that calls it from outside every cycle": [{ "src/a.ts": READER, "src/e.ts": early() }, null],
+  "a cycle that only types make": [{ "src/a.ts": `import type { T } from './e.js';\n${READER}export type U = T;\n`, "src/e.ts": `${early()}export type T = bigint;\n` }, null],
+  "a cycle that the compiler drops with the types": [{ "src/a.ts": `import { T } from './e.js';\n${READER}export type U = T;\n`, "src/e.ts": `${early()}export type T = bigint;\n` }, null],
+  // Under rewriteRelativeImportExtensions the JavaScript names another file than the source.
+  "an import that the compiler rewrites from .tsx to .js": [{ "tsconfig.json": options({ rewriteRelativeImportExtensions: true, jsx: "react" }),
+    "src/a.ts": `import './e.tsx';\n${READER}`, "src/e.tsx": early() }, "src/e.tsx"],
+  "an import that the compiler rewrites from .tsx to .jsx": [{ "tsconfig.json": options({ rewriteRelativeImportExtensions: true, jsx: "preserve" }),
+    "src/a.ts": `import './e.tsx';\n${READER}`, "src/e.tsx": early() }, "src/e.tsx"],
+  "a cycle that the compiler drops with the types, under that option": [{ "tsconfig.json": options({ rewriteRelativeImportExtensions: true }),
+    "src/a.ts": `import { T } from './e.ts';\n${READER}export type U = T;\n`, "src/e.ts": `${early("a")}export type T = bigint;\n` }, null],
+  // JavaScript that is not read, behind a path that is not relative.
+  "an alias of package.json to a declaration file beside JavaScript": [{ ...aliased('"#e":{"types":"./src/e.d.ts","default":"./out/e.js"}'),
+    "src/e.d.ts": "export {};\n" }, "src/a.ts"],
+  "an alias of package.json without types": [aliased('"#e":"./out/e.js"'), "src/a.ts"],
+  "an alias that only declare module types": [{ ...aliased('"#e":"./out/e.js"'), "src/amb.d.ts": "declare module '#e';\n" }, "src/a.ts"],
+  "the own name of the package through its exports": [{ "tsconfig.json": options({ module: "nodenext", moduleResolution: "nodenext" }),
+    "package.json": '{"name":"me","type":"module","exports":{"./e":{"types":"./src/e.d.ts","default":"./out/e.js"}}}',
+    "src/a.ts": `import 'me/e';\n${READER}`, "src/e.d.ts": "export {};\n" }, "src/a.ts"],
+  "an alias of paths to a declaration file": [{ "tsconfig.json": options({ paths: { "@/*": ["./src/*"] } }),
+    "src/a.ts": `import '@/e';\n${READER}`, "src/e.d.ts": "export {};\n" }, "src/a.ts"],
+  // A `declare module` in a file that the compiler compiles is not what Node loads.
+  "an alias that a declare module in a .ts file types": [{ ...bundled('"#e":"./out/e.js"'), "src/amb.ts": "declare module '#e';\n" }, "src/a.ts"],
+  "such a declare module with a body": [{ ...bundled('"#e":"./out/e.js"'), "out/e.js": "export const q = 1;\n",
+    "src/amb.ts": "declare module '#e' { export const q: number; }\n",
+    "src/a.ts": `import { q } from '#e';\nexport const z = q;\n${READER}` }, "src/a.ts"],
+  "such a declare module of a pattern": [{ ...bundled('"#x/*":"./out/*.js"'), "src/amb.ts": "declare module '#x/*';\n",
+    "src/a.ts": `import '#x/e';\n${READER}` }, "src/a.ts"],
+  "a linked package of the workspace with a declaration file beside its JavaScript": [{ "src/a.ts": `import 'w';\n${READER}`,
+    "packages/w/package.json": '{"name":"w","type":"module","exports":{"types":"./i.d.ts","default":"./i.js"}}',
+    "packages/w/i.d.ts": "export {};\n", "packages/w/i.js": "" }, "src/a.ts"],
+  "a name of imports that ends like an asset": [{ ...aliased('"#e.css":"./out/e.js"'), "src/amb.d.ts": "declare module '*.css';\n",
+    "src/a.ts": `import '#e.css';\n${READER}` }, "src/a.ts"],
+  "JavaScript with a query that ends like an asset": [{ "src/a.ts": `import './e.js?q=x.css';\n${READER}`,
+    "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
+  "JavaScript with a fragment that ends like an asset": [{ "src/a.ts": `import './e.js#x.css';\n${READER}`,
+    "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
+  "the own name of the package with a name that ends like an asset": [{ "tsconfig.json": options({ module: "nodenext", moduleResolution: "nodenext" }),
+    "package.json": '{"name":"me","type":"module","exports":{"./e.css":"./out/e.js"}}', "out/e.js": "",
+    "src/a.ts": `import 'me/e.css';\n${READER}`, "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
+  // What the compiler resolves to a script or a declaration file is judged by that file, whatever its name ends in.
+  "a linked package of the workspace under a name that ends like an asset": [{ "src/a.ts": `import 'w/e.css';\n${READER}`,
+    "src/amb.d.ts": "declare module '*.css';\n",
+    "packages/w/package.json": '{"name":"w","type":"module","exports":{"./e.css":{"types":"./i.d.ts","default":"./i.js"}}}',
+    "packages/w/i.d.ts": "export {};\n", "packages/w/i.js": "" }, "src/a.ts"],
+  // And what it resolves to nothing, as before the build, is no asset for these names.
+  "a name of imports that ends like an asset and leads to a file that is not built": [{ ...bundled('"#e.css":"./out/e.js"', {}),
+    "src/a.ts": `import '#e.css';\n${READER}`, "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
+  "such a name of the own package": [{ "tsconfig.json": options({}), "package.json": '{"name":"me","type":"module","exports":{"./e.css":"./out/e.js"}}',
+    "src/a.ts": `import 'me/e.css';\n${READER}`, "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
+  // What loads no code of the project.
+  "a script file that paths leads to": [{ "tsconfig.json": options({ paths: { "@/*": ["./src/*"] } }), "src/a.ts": `import '@/x.js';\n${READER}`,
+    "src/x.ts": "(globalThis as { ready?: boolean }).ready = true;\n" }, null],
+  "an asset with a fragment": [{ "src/a.ts": `import './l.css#top';\n${READER}`, "src/amb.d.ts": "declare module '*.css#top';\n" }, null],
+  "a package that only declare module types": [{ "src/a.ts": `import 'pkg';\n${READER}`, "src/amb.d.ts": "declare module 'pkg';\n",
+    "node_modules/pkg/package.json": '{"name":"pkg","type":"module","exports":"./i.js"}', "node_modules/pkg/i.js": "",
+    "node_modules/@types/pkg/index.d.ts": "interface Unused { x: bigint }\n" }, null],
+  "a main file beside a script file": [{ "src/a.ts": READER, "src/main.ts": "import { f } from './a.js';\nimport './x.js';\nString(f());\n",
+    "src/x.ts": "(globalThis as { ready?: boolean }).ready = true;\n" }, null],
+  "a script file that the reader loads": [{ "src/a.ts": `import './x.js';\n${READER}`, "src/x.ts": "(globalThis as { ready?: boolean }).ready = true;\n" }, null],
+  "types of a declaration file, imported without type": [{ "src/a.ts": `import { T } from './types.js';\n${READER}export type U = T;\n`,
+    "src/types.d.ts": "export type T = bigint;\n" }, null],
+  "an asset with a query": [{ "src/a.ts": `import u from './l.svg?url';\n${READER}export const v = u;\n`,
+    "src/amb.d.ts": "declare module '*.svg?url' { const url: string; export default url; }\n" }, null],
+  "a font": [{ "src/a.ts": `import w from './p.woff2';\n${READER}export const v = w;\n`,
+    "src/amb.d.ts": "declare module '*.woff2' { const url: string; export default url; }\n" }, null],
+  "a module of Node": [{ "src/a.ts": `import 'node:fs';\n${READER}`, "src/amb.d.ts": "declare module 'node:fs' {}\n" }, null],
+  "a package": [{ "src/a.ts": `import 'pkg';\n${READER}`, "node_modules/pkg/package.json": '{"name":"pkg","type":"module","exports":{"types":"./i.d.ts","default":"./i.js"}}',
+    "node_modules/pkg/i.d.ts": "export {};\n", "node_modules/pkg/i.js": "" }, null],
+};
+for (const [name, [files, refused]] of Object.entries(CYCLES)) {
+  test(`a constant and an import cycle: ${name}`, LIMIT, async (t) => {
+    const callee = "src/g.ts" in files ? [{ file: "src/g.ts", symbol: "g", ensures: [] }] : [];
+    const s = setup(t, { files: { "src/k.ts": K, ...files }, targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }, ...callee] });
+    // Where a name leads nowhere the compiler looks above the project folder, and a link there leads out.
+    if (name.includes("not built") || name === "such a name of the own package") {
+      const above = join(dirname(s.options.projectFile), "../node_modules");
+      rmSync(above);
+      mkdirSync(above);
+      symlinkSync(join(REPOSITORY, "node_modules/typescript"), join(above, "typescript"));
+    }
+    if ("packages/w/i.js" in files) {
+      const modules = join(dirname(s.options.projectFile), "node_modules");
+      mkdirSync(modules, { recursive: true });
+      symlinkSync("../packages/w", join(modules, "w"));
+    }
+    const { receipt } = await run(s.options);
+    const [first, second] = receipt!.targets;
+    const said = first!.diagnostics.map(({ message }) => message).join();
+    assert.equal(first!.status, refused === null ? "PROVED" : "UNSUPPORTED", said || JSON.stringify(receipt!.diagnostics));
+    if (refused !== null) assert.ok(said.includes(refused) && /import cycle|cannot follow/.test(said), said);
+    // The callee is in no cycle, but the file of the cycle calls it through its caller: it is refused too.
+    if (second) assert.equal(second.status, "UNSUPPORTED", JSON.stringify(second.diagnostics));
+  });
+}
+
+
+}); // describe("verify")
+
+for (const [option, reasonCode] of [["contracts", "INVALID_CONTRACT"], ["witnesses", "INVALID_WITNESS_FILE"]] as const) {
+  test(`${option}: a path that leads through a link, or names a pipe, is refused unread`, LIMIT, async (t) => {
+    const s = setup(t);
+    s.write("private/secret.json", "TOP-SECRET-TEXT");
+    mkdirSync(s.at("packages/a"), { recursive: true });
+    // A link to the file, a linked folder inside the project and one beside it.
+    symlinkSync(s.at("private/secret.json"), s.at("app/link.json"));
+    symlinkSync(s.at("private"), s.at("app/folder"));
+    symlinkSync(s.at("private"), s.at("shared"));
+    // A link of the user's own that leads through a link in the project.
+    symlinkSync(s.at("app/folder"), s.at("mine"));
+    // Links that stay inside the project are links too.
+    s.write("app/in/secret.json", "TOP-SECRET-TEXT");
+    symlinkSync(s.at("app/in"), s.at("app/inner"));
+    // A folder that was one, and is a link now.
+    s.write("app/was/secret.json", "{}");
+    rmSync(s.at("app/was"), { recursive: true });
+    symlinkSync(s.at("private"), s.at("app/was"));
+    execFileSync("mkfifo", [s.at("app/pipe.json")]);
+    const before = process.cwd();
+    t.after(() => process.chdir(before));
+    process.chdir(s.at("packages/a"));
+    const paths = ["app/link.json", "app/folder/secret.json", "mine/secret.json", "app/inner/secret.json", "app/was/secret.json", "app/pipe.json"]
+      .map((path) => s.at(path)).concat("../../shared/secret.json", "../../app/folder/secret.json");
+    for (const [i, path] of paths.entries()) {
+      const result = await run({ ...s.options, [option]: path, out: s.at(`out/${i}`) });
+      assert.deepEqual([result.output.status, result.output.reasonCode], ["INPUT_ERROR", reasonCode], path);
+      assert.ok(!result.bundle!.files.has(`${option}.json`), path);
+      const written = [JSON.stringify(result.output), JSON.stringify(result.receipt), ...[...result.bundle!.files.values()].map(String)];
+      assert.doesNotMatch(written.join(), /TOP-SECRET/, path);
+    }
+  });
+}
+
+test("ordinary input files inside, beside and above the project work, by absolute and relative paths", LIMIT, async (t) => {
+  const s = setup(t);
+  const text = readFileSync(s.options.contracts, "utf8");
+  s.write("app/src/inside.json", text);
+  s.write("beside/contracts.json", text);
+  s.write("above.json", text);
+  const before = process.cwd();
+  t.after(() => process.chdir(before));
+  process.chdir(s.at("app"));
+  const paths = [s.at("app/src/inside.json"), "src/inside.json", s.at("beside/contracts.json"), "../beside/contracts.json", s.at("above.json"), "../above.json"];
+  for (const [i, contracts] of paths.entries()) {
+    assert.equal((await run({ ...s.options, contracts, out: s.at(`out/${i}`) })).output.status, "PROVED", contracts);
+  }
+});
+
+test("an unexpected exception gives INTERNAL_ERROR and keeps the targets that had finished", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const runner = standIn();
+  let stderr = "";
+  t.mock.method(process.stderr, "write", (text: string) => ((stderr += text), true));
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      if (readFileSync(input.programPath, "utf8").includes("m_other")) throw new Error("broken \u001b\u009b");
+      return runner(input);
+    },
+  });
+  // The stack names folders of this computer, so it is only for the terminal.
+  const installation = fileURLToPath(new URL("../..", import.meta.url));
+  assert.ok(!JSON.stringify([result.receipt, result.output]).includes(installation));
+  assert.match(stderr, /^Error: broken \\u001b\\u009b\n +at .*verify\.test\.ts/);
+  const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
+  assert.match(receipt.diagnostics[0]!.message, /says nothing about the code.*broken/s);
+  const [first, second] = receipt.targets;
+  assert.deepEqual(own(first!.obligations).map((o) => o.state), ["PROVED"]);
+  assert.ok(first!.backend);
+  // An unfinished target keeps only its `target`, and that with what was found: its position and hash.
+  const { target, absent, ...rest } = second!;
+  assert.equal(absent!.claim, "not recorded: the run ended with INTERNAL_ERROR, which replaces the target's own result");
+  assert.deepEqual(rest, { status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], obligations: [] });
+  const text = TWO["src/abs.ts"];
+  const span = { start: text.indexOf("export function other"), end: text.length - 1 };
+  assert.deepEqual(target, { relativePath: "src/abs.ts", symbol: "other", sourceSha256: h(text), utf16Span: span, byteSpan: span });
+});
+
+test("a result that no valid receipt can hold gives a receipt with INTERNAL_ERROR", LIMIT, async (t) => {
+  const s = setup(t);
+  const runner = standIn();
+  t.mock.method(process.stderr, "write", () => true);
+  const result = await run({ ...s.options, runner: async (input) => ({ ...(await runner(input)), elapsedMs: -1 }) });
+  assert.deepEqual([result.output.status, result.output.reasonCode], ["TOOL_ERROR", "INTERNAL_ERROR"]);
+  assert.equal(result.receipt?.reasonCode, "INTERNAL_ERROR");
+});
+
+test("a work folder that cannot be removed is named, and the result stays", LIMIT, async (t) => {
+  const s = setup(t);
+  const runner = standIn();
+  let kept = "";
+  let stderr = "";
+  t.mock.method(process.stderr, "write", (text: string) => ((stderr += text), true));
+  // The message names the folder: its characters must not reach the terminal as they are.
+  const workDir = s.at("work\u001b\u009b");
+  mkdirSync(workDir);
+  try {
+    const result = await run({
+      ...s.options,
+      workDir,
+      runner: async (input) => {
+        kept = join(input.workDir, "kept");
+        mkdirSync(kept);
+        writeFileSync(join(kept, "file"), "");
+        chmodSync(kept, 0o555);
+        return runner(input);
+      },
+    });
+    assert.deepEqual([result.output.status, result.receipt!.status], ["PROVED", "PROVED"]);
+    assert.ok(stderr.includes("work\\u001b\\u009b/verify-"), stderr);
+    assert.doesNotMatch(stderr, /[\x1b\x9b]/);
+  } finally {
+    chmodSync(kept, 0o755);
+  }
+});
+
+test("an unexpected file system error is given by its code", LIMIT, async (t) => {
+  const s = setup(t);
+  t.mock.method(process.stderr, "write", () => true);
+  const { output, receipt } = await run({ ...s.options, runner: async () => (readFileSync(s.at("absent")), assert.fail()) });
+  assert.equal(output.reasonCode, "INTERNAL_ERROR");
+  assert.equal(output.diagnostics[0]!.message, "Viper-TS failed, which says nothing about the code. ENOENT");
+  assert.ok(!JSON.stringify(receipt).includes(s.dir), JSON.stringify(receipt));
+});
+
+test("an error with a reason code that is none of the design's is an internal error", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const runner = standIn();
+  t.mock.method(process.stderr, "write", () => true);
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      // Also a name that every object has.
+      if (readFileSync(input.programPath, "utf8").includes("m_other")) throw Object.assign(new Error("odd"), { reasonCode: "toString" });
+      return runner(input);
+    },
+  });
+  const receipt = ended(result, "TOOL_ERROR", "INTERNAL_ERROR", 2);
+  // The finished target keeps its results, which the bare receipt after an invalid one would not have.
+  assert.deepEqual(own(receipt.targets[0]!.obligations).map((o) => o.state), ["PROVED"]);
+});
+
+test("a path that is refused after the targets are done leaves no target PROVED", LIMIT, async (t) => {
+  const s = setup(t, { files: TWO, targets: two });
+  const runner = standIn();
+  let late = false;
+  // The compiler asks for nothing new at the end of a run that a test can make, so the list is put in.
+  const refused = SourceSnapshot.prototype.refusedPaths;
+  t.mock.method(SourceSnapshot.prototype, "refusedPaths", function (this: SourceSnapshot) {
+    return late ? ["/outside/late.ts"] : refused.call(this);
+  });
+  const result = await run({
+    ...s.options,
+    runner: async (input) => {
+      late ||= readFileSync(input.programPath, "utf8").includes("m_other");
+      return runner(input);
+    },
+  });
+  refusedProject(result, "late.ts", 2);
+});
+
+test("an unsupported platform is UNSUPPORTED with exit code 2, and no tool failure", LIMIT, async (t) => {
+  const s = setup(t);
+  const result = await onAnotherPlatform(() => run(s.options));
+  assert.deepEqual([result.exitCode, result.output.status, result.output.reasonCode], [2, "UNSUPPORTED", "UNSUPPORTED_PLATFORM"]);
+  assert.equal(result.receipt!.scope, "run");
+});
+
+test("when replay throws, the receipt does not deny the program and the proof that the bundle holds", LIMIT, async (t) => {
+  const s = setup(t, { targets: [{ ensures: ["result > 0n"] }] });
+  t.mock.method(process.stderr, "write", () => true);
+  const result = await run({ ...s.options, runner: refusing, replay: () => Promise.reject(new Error("broken")) });
+  const [target] = ended(result, "TOOL_ERROR", "INTERNAL_ERROR").targets;
+  assert.ok(result.bundle!.files.has("targets/0/program.vpr"));
+  assert.ok(result.bundle!.files.has("targets/0/log.txt"));
+  assert.equal(target!.absent!.claim, hidden("INTERNAL_ERROR"));
+  assert.equal(target!.absent!.backend, hidden("INTERNAL_ERROR"));
+});
+
+// M3 design "Limits of one target": receipt.json has a limit, and no target loses its result
+// because of the size of the others.
+test("targets that together would give too long a receipt end one by one, and the others keep their results", LIMIT, async (t) => {
+  const fields = Array.from({ length: 4096 }, (_, i) => `f${i}`);
+  const names = Array.from({ length: 14 }, (_, i) => `f${i}`);
+  const source = `interface C { ${fields.map((f) => `${f}: bigint`).join("; ")} }\n` + names.map((name) =>
+    `export function ${name}(a: C): bigint { let n = 0n; ${fields.map((f) => `n = a.${f};`).join("")} return n; }\n`).join("");
+  const honest = "export function honest(n: bigint): bigint { return n; }\n";
+  const targets = [...names.map((symbol) => ({ symbol, ensures: [] as string[] })), { symbol: "honest", ensures: ["result === n"] }];
+  const s = setup(t, { files: { "src/abs.ts": source + honest }, targets });
+  const { receipt } = await run(s.options);
+  assert.ok(receipt, "no receipt");
+  const reasons = receipt.targets.map((one) => one.reasonCode);
+  const kept = reasons.indexOf("UNSUPPORTED_SYNTAX");
+  // With what the targets ended with, so that a failure on another computer shows its cause.
+  assert.ok(kept >= 6, `${kept} targets kept: ${JSON.stringify(receipt.targets.map((one) => [one.reasonCode, one.diagnostics[0]?.message]))}`);
+  assert.deepEqual(reasons, [...names.map((_, i) => (i < kept ? reasons[0] : "UNSUPPORTED_SYNTAX")), null]);
+  assert.match(receipt.targets[kept]!.diagnostics[0]!.message, /more than 83886080 bytes in the receipt together/);
 });

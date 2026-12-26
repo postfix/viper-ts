@@ -126,6 +126,13 @@ describe("harness", { concurrency: true }, () => {
     assert.match((await judge(t, c, { ...answer, features: c.rules })).join("\n"), /no capability/);
   });
 
+  test("takes the capabilities of constants and of results that are not written as capabilities", LIMIT, async (t) => {
+    for (const [id, capability] of [["true-constant-own", "module.constant"], ["true-inferred-result", "function.inferred-result"]] as const) {
+      const c = byId(id);
+      assert.deepEqual(await judge(t, c, { ...correct(c), features: [...c.rules, capability, "scalar.bigint"].sort() }), []);
+    }
+  });
+
   test("takes the rules of a case from the claims of all its targets, without the loop and call capabilities", LIMIT, async (t) => {
     const c = byId("true-call-alias");
     const callee = c.rules.filter((rule) => rule !== "call");
@@ -310,7 +317,11 @@ describe("harness", { concurrency: true }, () => {
     assert.deepEqual(counted(manifest.cases), []);
     const others = manifest.cases.filter((c) =>
       !marked.includes(c) && !c.categories?.some((category) => category === "floating-point" || category === "real-world"));
-    const fewer = manifest.cases.filter((c) => !others.slice(199 - manifest.cases.length).includes(c));
+    // Where the others are too few, the last of the floating-point cases go too: far more stay than are asked for.
+    const floating = manifest.cases.filter((c) => !marked.includes(c) && c.categories?.includes("floating-point")
+      && !c.categories.includes("real-world"));
+    const removed = new Set([...others, ...floating.reverse()].slice(0, manifest.cases.length - 199));
+    const fewer = manifest.cases.filter((c) => !removed.has(c));
     assert.deepEqual(counted(fewer), ["Only 199 cases"]);
     const keep = (kept: CorpusCase[]) => manifest.cases.map((c) =>
       kept.includes(c) ? c : { ...c, categories: c.categories?.filter((category) => category !== "heap") });
@@ -459,10 +470,11 @@ test("the manifest has every case, and each rule has its cases", (t) => {
   assert.deepEqual(checkManifest(manifest, rules, folders), []);
 });
 
-test("Node and the trace agree on every input of every case with a loop or a call", { timeout: 3_600_000 }, async () => {
+test("Node and the trace agree on every input of every case with a loop, a call or a module constant", { timeout: 3_600_000 }, async () => {
   const problems: string[] = [];
   for (const c of manifest.cases) {
-    if (c.group === "rejected" || !c.categories?.some((category) => category === "control" || category === "call")) continue;
+    const constant = c.rules.some((rule) => rule.startsWith("constant-"));
+    if (c.group === "rejected" || !(constant || c.categories?.some((category) => category === "control" || category === "call"))) continue;
     try {
       problems.push(...(await compareWithTrace(c, workspace)));
     } catch (error) {

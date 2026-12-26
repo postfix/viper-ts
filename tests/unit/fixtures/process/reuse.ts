@@ -48,6 +48,8 @@ function take(): void {
     foreign.unref();
     got = foreign.pid;
   }
+  // Without this process there is no file to wait for.
+  if (!got) throw new Error("the foreign process was not started");
   while (!existsSync(file)) pause(5);
 }
 

@@ -175,11 +175,27 @@
     },
     {
       "id": "R-SRC-04",
-      "rules": [],
+      "rules": ["constant-bigint", "constant-boolean", "constant-number", "constant-string", "constant-null", "constant-undefined"],
       "cases": [
         "reject-await",
         "reject-replaced-in-function",
-        "reject-replaced-through-cast"
+        "reject-replaced-through-cast",
+        "true-constant-own",
+        "true-constant-cycle",
+        "true-constant-imported",
+        "true-constant-imported-types",
+        "true-constant-clause",
+        "false-constant-own",
+        "false-constant-imported",
+        "false-constant-clause",
+        "false-constant-nullish",
+        "reject-constant-declaration-file",
+        "reject-constant-barrel-runs-code",
+        "reject-constant-let",
+        "reject-constant-cycle",
+        "reject-constant-computed",
+        "reject-constant-object",
+        "reject-constant-runs-code"
       ],
       "tests": [
         {
@@ -245,6 +261,66 @@
         {
           "file": "tests/unit/calls.test.ts",
           "test": "modulesOf gives each file that the compiled target loads, with its JavaScript and its links"
+        },
+        {
+          "file": "tests/unit/constants.test.ts",
+          "test": "the typed form of a constant is its literal, marked with the name"
+        },
+        {
+          "file": "tests/unit/constants.test.ts",
+          "test": "without the option for constants a constant is an unknown name"
+        },
+        {
+          "file": "tests/unit/constants.test.ts",
+          "test": "a clause and an invariant name constants, of the file and imported ones"
+        },
+        {
+          "file": "tests/unit/constants.test.ts",
+          "test": "a constant is refused beside an import of a package"
+        },
+        {
+          "file": "tests/unit/constants.test.ts",
+          "test": "a constant is refused when its file loads a declaration file, also beside JavaScript of the name"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "the claim lists the constants of a target, and module-resolution stands for each target that uses one"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "the digest of a contract has the constants, so another value is another claim of the caller"
+        },
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "a bundle with constants repeats from its saved source, and a changed constant is a difference"
+        },
+        {
+          "file": "tests/unit/replay.test.ts",
+          "test": "a file with constants of literals is eligible"
+        },
+        {
+          "file": "tests/unit/calls.test.ts",
+          "test": "modulesOf loads files with constants of literals"
+        },
+        {
+          "file": "tests/unit/constants.test.ts",
+          "test": "the inputs of the witness search have the values of the constants"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a constant and an import cycle: a file that the reader loads calls it"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a constant and an import cycle: a cycle at the caller, and the callee reads it"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a constant and an import cycle: a cycle of files that run nothing"
+        },
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "a receipt whose constant is not at its place in the saved source is corrupt, also with its digest"
         }
       ]
     },
@@ -464,6 +540,14 @@
         {
           "file": "tests/unit/decision.test.ts",
           "test": "a caller is never PROVED unless every callee is PROVED in this run"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a target that uses Math, and its caller, list intrinsic.math and have the Math functions in their program"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a change of Math anywhere in the project refuses the targets that use Math, and no other"
         }
       ]
     },
@@ -478,7 +562,31 @@
       "cases": [
         "reject-number-literal-digits",
         "reject-number-literal-start",
-        "reject-number-separator-infinity"
+        "reject-number-separator-infinity",
+        "true-math-abs-sign",
+        "true-math-rounding",
+        "true-math-max-min",
+        "true-math-sqrt-constant",
+        "true-math-call",
+        "false-math-abs",
+        "false-math-sqrt",
+        "false-math-floor",
+        "false-math-ceil",
+        "false-math-trunc",
+        "false-math-round",
+        "false-math-sign",
+        "false-math-max",
+        "false-math-min",
+        "false-math-constant",
+        "t262-true-math-abs-sign",
+        "t262-true-math-loop",
+        "t262-true-math-max-min",
+        "t262-true-math-rounding",
+        "t262-true-math-sqrt-constants",
+        "reject-math-pow",
+        "reject-math-value",
+        "reject-math-changed",
+        "reject-math-global"
       ],
       "tests": [
         {
@@ -536,6 +644,22 @@
         {
           "file": "tests/unit/subset.test.ts",
           "test": "refused number form: parseFloat(\"1\")"
+        },
+        {
+          "file": "tests/unit/math.test.ts",
+          "test": "the rules of Math use the functions of math.vpr, each with an interpretation or a body"
+        },
+        {
+          "file": "tests/unit/math.test.ts",
+          "test": "a clause computes the functions of Math as Node does"
+        },
+        {
+          "file": "tests/unit/math.test.ts",
+          "test": "the functions with no exact meaning, random and the other functions are refused by name"
+        },
+        {
+          "file": "tests/backend/math.test.ts",
+          "test": "every function and constant of Math has the value of Node, and not another"
         }
       ]
     },
@@ -607,11 +731,68 @@
         "equal-number",
         "not-equal-number",
         "equal-record",
-        "not-equal-record"
+        "not-equal-record",
+        "literal-string",
+        "equal-string",
+        "not-equal-string",
+        "literal-null",
+        "literal-undefined",
+        "equal-tagged",
+        "not-equal-tagged",
+        "wrap-tagged",
+        "narrow",
+        "length-string",
+        "add-string"
       ],
       "cases": [
         "reject-number-condition",
-        "reject-number-nan-name"
+        "reject-number-nan-name",
+        "true-string-flow",
+        "false-string-flow",
+        "true-string-call",
+        "false-string-call",
+        "true-string-concat",
+        "false-string-concat",
+        "true-string-length",
+        "false-string-length",
+        "true-tagged-flow",
+        "false-tagged-flow",
+        "true-tagged-field",
+        "false-tagged-field",
+        "true-string-emoji",
+        "true-string-literal-union",
+        "false-string-literal-union",
+        "false-string-precomposed",
+        "false-string-surrogates",
+        "false-string-lone-surrogate",
+        "true-tagged-undefined",
+        "false-tagged-null-undefined",
+        "false-tagged-nan",
+        "open-tagged-narrowing",
+        "reject-string-order",
+        "reject-string-loose-equality",
+        "reject-string-index",
+        "reject-string-template",
+        "reject-string-method",
+        "reject-string-condition",
+        "reject-string-plus-number",
+        "open-string-concat-undefined",
+        "true-string-concat-required",
+        "false-string-length-astral",
+        "false-tagged-narrow",
+        "true-tagged-undefined-not-null",
+        "true-nullable-union-loop",
+        "true-union-argument",
+        "true-tagged-argument-wrapped",
+        "true-tagged-argument-narrowed",
+        "true-string-length-values",
+        "true-tagged-null-and-undefined",
+        "true-tagged-boolean-null",
+        "true-union-nullable",
+        "reject-tagged-coalescing",
+        "reject-union-two-types",
+        "reject-union-record",
+        "open-string-loop"
       ],
       "tests": [
         {
@@ -623,8 +804,8 @@
           "test": "rejected type: added booleans"
         },
         {
-          "file": "tests/unit/subset.test.ts",
-          "test": "rejected syntax: string"
+          "file": "tests/unit/strings-subset.test.ts",
+          "test": "strings, refused: order"
         },
         {
           "file": "tests/unit/subset.test.ts",
@@ -650,8 +831,7 @@
           "file": "tests/unit/receipt.test.ts",
           "test": "each assumption has its source and origin, and the claim is conditional on external callers"
         }
-      ],
-      "open": "Refused in v1 and planned for M5: === on strings and on tagged values, because both types are refused."
+      ]
     },
     {
       "id": "R-SEM-04",
@@ -676,7 +856,10 @@
         "divide-assign-number",
         "remainder-assign",
         "and-assign",
-        "or-assign"
+        "or-assign",
+        "conditional-string",
+        "conditional-tagged",
+        "add-assign-string"
       ],
       "cases": [
         "reject-heap-compound",
@@ -809,10 +992,25 @@
         "assign",
         "assign-boolean",
         "assign-number",
-        "assign-record"
+        "assign-record",
+        "declare-string",
+        "assign-string",
+        "return-string",
+        "declare-tagged",
+        "assign-tagged",
+        "return-tagged",
+        "inferred-result-bigint",
+        "inferred-result-boolean",
+        "inferred-result-number",
+        "inferred-result-string"
       ],
       "cases": [
-        "reject-missing-return"
+        "reject-missing-return",
+        "true-inferred-result",
+        "true-inferred-call",
+        "false-inferred-result",
+        "reject-inferred-union",
+        "reject-inferred-undefined"
       ],
       "tests": [
         {
@@ -854,6 +1052,14 @@
         {
           "file": "tests/unit/receipt.test.ts",
           "test": "an obligation that failed says why, and each names its origin and source"
+        },
+        {
+          "file": "tests/unit/inferred-result.test.ts",
+          "test": "without a written type, async and generator functions stay refused"
+        },
+        {
+          "file": "tests/unit/inferred-result.test.ts",
+          "test": "while the gate is closed, a result type has to be written"
         }
       ]
     },
@@ -944,7 +1150,21 @@
         "argument",
         "argument-boolean",
         "argument-number",
-        "argument-record"
+        "argument-record",
+        "call-string",
+        "call-tagged",
+        "argument-string",
+        "argument-tagged",
+        "math-abs-number",
+        "math-sqrt-number",
+        "math-floor-number",
+        "math-ceil-number",
+        "math-trunc-number",
+        "math-round-number",
+        "math-sign-number",
+        "math-max-number",
+        "math-min-number",
+        "math-constant-number"
       ],
       "cases": [
         "reject-call",
@@ -982,7 +1202,9 @@
         "real-vscode-numbers",
         "real-noble-modular",
         "t262-true-call-record",
-        "t262-true-call-import"
+        "t262-true-call-import",
+        "true-math-call",
+        "true-inferred-call"
       ],
       "tests": [
         {
@@ -1020,6 +1242,10 @@
         {
           "file": "tests/backend/control-faults.test.ts",
           "test": "the frame in a header without its condition proves a false claim"
+        },
+        {
+          "file": "tests/unit/inferred-result.test.ts",
+          "test": "a caller has the inferred result of its callee"
         }
       ]
     },
@@ -1031,7 +1257,11 @@
         "read-field-number",
         "write-field",
         "write-field-boolean",
-        "write-field-number"
+        "write-field-number",
+        "read-field-string",
+        "write-field-string",
+        "read-field-tagged",
+        "write-field-tagged"
       ],
       "cases": [
         "reject-heap-readonly-write"
@@ -1097,7 +1327,9 @@
         "allocate-record",
         "initial-field",
         "initial-field-boolean",
-        "initial-field-number"
+        "initial-field-number",
+        "initial-field-string",
+        "initial-field-tagged"
       ],
       "cases": [
         "reject-heap-returned",

@@ -1,12 +1,15 @@
 // check-env starts Java with the runner JAR, and Z3, once each and proves nothing. The programs here are
 // stand-ins, most of which do not start.
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { probeRunner } from "../../src/backend/runner.ts";
+import { probeRunner, runRunner } from "../../src/backend/runner.ts";
 import { HANG_MS } from "./helpers/hang.ts";
+import { waitFor } from "./helpers/wait.ts";
 
 const LIMIT = { timeout: HANG_MS };
 const USAGE = "echo 'java.lang.IllegalArgumentException: requirement failed: usage: --input <file.vpr>' >&2\nexit 1";
@@ -55,7 +58,6 @@ test("a tool that does not start, ends with an error or does not end is named wi
   ];
   // The limit passes when the test says so, and only once the program that does not end runs: no program that
   // ends can be taken for one that does not, however long it takes.
-  const pause = setImmediate;
   t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const [programs, cause, hangs] of cases) {
     const asleep = join(mkdtempSync(join(tmpdir(), "viper-ts-probe-")), "asleep");
@@ -63,7 +65,7 @@ test("a tool that does not start, ends with an error or does not end is named wi
     const sleeper = hangs && { [hangs]: `: >'${asleep}'\nexec sleep 600` };
     const { answer } = probed(t, sleeper || programs, hangs ? 1000 : undefined);
     if (hangs) {
-      while (!existsSync(asleep)) await new Promise((done) => pause(done));
+      await waitFor(() => existsSync(asleep), "the program sleeps", answer!);
       t.mock.timers.tick(1000);
     }
     assert.match((await answer)!, cause);
@@ -76,10 +78,48 @@ test("a tool that does not end is named after ten minutes", LIMIT, async (t) => 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const javaPath = join(dir, "java");
   writeFileSync(javaPath, `#!/bin/sh\n: >'${join(dir, "asleep")}'\nexec sleep 600\n`, { mode: 0o755 });
-  const pause = setImmediate;
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const answer = probeRunner({ javaPath, runnerJarPath: join(dir, "runner.jar"), z3Path: javaPath, workDir: dir });
-  while (!existsSync(join(dir, "asleep"))) await new Promise<void>((done) => pause(done));
+  await waitFor(() => existsSync(join(dir, "asleep")), "Java sleeps", answer);
   t.mock.timers.tick(10 * 60_000);
   assert.equal(await answer, "Java and the runner JAR do not start: no end within 600 s");
+});
+
+// What a program says when the system refuses it something can stand beside paths, so none of it is repeated.
+const REFUSED = "the system refused a new thread, process or memory";
+const REFUSALS = [
+  "echo 'java.lang.OutOfMemoryError: unable to create native thread at /home/x' >&2\nexit 1",
+  "echo '[warning][os,thread] Failed to start thread - pthread_create failed (EAGAIN)'\necho 'Error: Could not create the Java Virtual Machine.' >&2\nexit 1",
+  "echo 'os::commit_memory failed; error=Cannot allocate memory'\nexit 1",
+  "echo '/home/x/java: fork: Resource temporarily unavailable' >&2\nexit 254",
+];
+
+test("check-env says that the system refused a thread to Java, and nothing that Java wrote", LIMIT, async (t) => {
+  for (const java of REFUSALS) {
+    const how = /exit (\d+)$/.exec(java)![1];
+    assert.equal(await probed(t, { java }).answer, `Java and the runner JAR do not start: exit code ${how}: ${REFUSED}`, java);
+  }
+});
+
+test("a run says that the system refused a thread to the runner, and nothing that it wrote", LIMIT, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "viper-ts-probe-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const javaPath = join(dir, "java");
+  const run = () => runRunner({ javaPath, runnerJarPath: join(dir, "runner.jar"), z3Path: javaPath, workDir: dir, programPath: join(dir, "program.vpr"), timeoutMs: HANG_MS });
+  for (const java of [...REFUSALS, "echo 'java.lang.OutOfMemoryError: unable to create native thread' >&2\nexit 3"]) {
+    writeFileSync(javaPath, `#!/bin/sh\n${java}\n`, { mode: 0o755 });
+    const { outcome, failure } = await run();
+    const how = /exit (\d+)$/.exec(java)![1];
+    // Exit code 3 without a result file is Java's full heap, whatever the output says.
+    if (how === "3") assert.equal(outcome, "out_of_memory", java);
+    else assert.deepEqual([outcome, failure], ["internal_error", `The runner ended with exit code ${how}: ${REFUSED}`], java);
+  }
+  // The system can also refuse to start Java itself.
+  writeFileSync(javaPath, "#!/bin/sh\n", { mode: 0o755 });
+  const spawned = t.mock.method(childProcess, "spawn", () => {
+    throw Object.assign(new Error(`spawn ${javaPath} ENOMEM`), { code: "ENOMEM", syscall: `spawn ${javaPath}` });
+  });
+  syncBuiltinESMExports();
+  t.after(() => { spawned.mock.restore(); syncBuiltinESMExports(); });
+  assert.equal((await run()).failure, `Java cannot be started (javaPath in the host configuration): ${REFUSED}`);
 });

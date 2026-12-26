@@ -1,21 +1,22 @@
 // Reads contracts.json and checks its clauses. A clause is only parsed, never run.
 import { API } from 'typescript/async';
 import {
-  SyntaxKind, type CallExpression, type Expression, type ExpressionStatement, type Identifier,
+  SyntaxKind, type CallExpression, type Expression, type ExpressionStatement, type Identifier, type Node,
   type PropertyAccessExpression, type SourceFile,
 } from 'typescript/ast';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { ruleOn } from '../lower/lower.ts';
 import { JsonInputError, loadSchema, parseProjectJson } from '../json.ts';
-import type { ValueType } from '../values.ts';
+import type { Nullish, ValueType } from '../values.ts';
+import { constantRules, type Constant, type ConstantUse } from './constants.ts';
 import { covers } from './effects.ts';
 import { PADDING } from './precheck.ts';
 import { clientOptions, type CompilerStart } from '../confine.ts';
-import { watched } from './project.ts';
+import { watched, type ProjectTarget } from './project.ts';
 import type { SourcePosition } from './snapshot.ts';
 import type { RecordType } from './records.ts';
 import {
-  checkExpression, listed, objectName, only, type ExpressionContext, type ExpressionType, type LoopCheck, type Parameter,
+  checkExpression, listed, staticType, objectName, only, type ExpressionContext, type ExpressionType, type LoopCheck, type Parameter,
 } from './subset.ts';
 
 export type ContractReasonCode = 'INVALID_CONTRACT' | 'INPUT_TOO_LARGE';
@@ -181,9 +182,9 @@ export async function parseClauses(
 /** `clause` is null when the cause is a parameter's name, and in the entry that counts the rejections not listed. */
 export interface ClauseRejection { clause: Clause | null; message: string }
 
-const recordOf = (fields: readonly { name: string; type: ValueType }[]): RecordType => ({
+const recordOf = (fields: readonly { name: string; type: ValueType; nullable?: readonly Nullish[] }[]): RecordType => ({
   declaration: undefined,
-  members: new Map(fields.map(({ name, type }) => [name, { kind: 'value', type, readonly: false }])),
+  members: new Map(fields.map(({ name, type, nullable }) => [name, { kind: 'value', type, readonly: false, ...(nullable && { nullable }) }])),
 });
 
 // Where a clause stands, and what its names mean there.
@@ -195,26 +196,46 @@ interface Names {
   old: boolean;
   /** Why `root.field` is refused, or nothing. */
   field(root: string, field: string, insideOld: boolean): string | undefined;
+  /** What a name that `type` does not have means, when it is a variable of a module. */
+  constant(name: string): ConstantUse | undefined;
 }
 
 /** The content rules. Every rejection is INVALID_CONTRACT for the target. checkEffects comes first. */
 export function checkClauses(
   contract: TargetContract,
-  { parameters, returnType }: { parameters: Parameter[]; returnType: ValueType },
+  { parameters, returnType, returnNullable, undefinedHidden, math, moduleNames }: {
+    parameters: Parameter[]; returnType: ValueType; returnNullable?: readonly Nullish[]; undefinedHidden?: boolean;
+    math?: boolean;
+    /** Of namedConstants: the constants that each clause names. Without it a constant is an unknown name. */
+    moduleNames?: ReadonlyMap<Clause, ReadonlyMap<string, ConstantUse>>;
+  },
   parsed: Map<Clause, ParsedClause>,
   loops: readonly LoopCheck[] = [],
-): { rejections: ClauseRejection[]; rules: string[]; places: ReadonlyMap<string, SourcePosition> } {
+): {
+  rejections: ClauseRejection[]; rules: string[]; places: ReadonlyMap<string, SourcePosition>;
+  /** By clause, the constants that it names. */
+  constants: ReadonlyMap<Clause, ReadonlyMap<string, Constant>>;
+} {
+  const read = new Map<Clause, Map<string, Constant>>();
   const rejections: ClauseRejection[] = [];
   const used = new Set<string>();
   // The first clause that uses each rule.
   const places = new Map<string, SourcePosition>();
   // A record has the fields that its parameter lists; clauses compare records of any two types.
   const types = new Map(parameters.map((parameter): [string, ExpressionType] => [parameter.name,
-    parameter.type !== 'record' ? parameter.type : recordOf(parameter.fields)]));
+    parameter.type !== 'record' ? staticType(parameter.type, parameter.nullable) : recordOf(parameter.fields)]));
   // With such a parameter the two words are ambiguous, so no clause is read.
   const reserved = ['result', 'old'].find((name) => types.has(name));
-  if (reserved) return { rejections: [{ clause: null, message: `a parameter cannot be named ${reserved}` }], rules: [], places };
-  const check = (clause: Clause, names: Names) => {
+  if (reserved) return { rejections: [{ clause: null, message: `a parameter cannot be named ${reserved}` }], rules: [], places, constants: read };
+  const check = (clause: Clause, scope: Omit<Names, 'constant'>) => {
+    const names: Names = {
+      ...scope,
+      constant(name) {
+        const found = moduleNames?.get(clause)?.get(name);
+        if (found && !('problem' in found)) read.set(clause, (read.get(clause) ?? new Map()).set(name, found));
+        return found;
+      },
+    };
     const reject = (message: string) => { rejections.push({ clause, message: `${clause.id}: ${message}` }); };
     const found = parsed.get(clause)!;
     if ('problem' in found) reject(found.problem);
@@ -225,7 +246,7 @@ export function checkClauses(
     : `${root}.${field} needs { "root": "${root}", "field": "${field}", "mode": "read" } in effects`);
   for (const list of ['requires', 'ensures'] as const) {
     const ensures = list === 'ensures';
-    const names: Names = { type: (name) => types.get(name), result: ensures, old: ensures, field: needsEffect };
+    const names = { type: (name: string) => types.get(name), result: ensures, old: ensures, field: needsEffect };
     for (const clause of contract[list]) check(clause, names);
   }
   // The same key as in checkFunction, which has matched every entry with a loop.
@@ -238,7 +259,7 @@ export function checkClauses(
       continue;
     }
     const scope = new Map(found.scope.filter((name) => !name.hidden).map((name) => [name.name, name]));
-    const names: Names = {
+    const names: Omit<Names, 'constant'> = {
       // In `old`, only a parameter, with its value and fields at entry. Otherwise the present value.
       type: (name, insideOld) => {
         const local = scope.get(name);
@@ -256,26 +277,40 @@ export function checkClauses(
     for (const clause of clauses) check(clause, names);
   }
   const last = (more: number): ClauseRejection => ({ clause: null, message: `${more} more rejections are not listed` });
-  return { rejections: listed(rejections, last), rules: [...used].sort(), places };
+  return { rejections: listed(rejections, last), rules: [...used].sort(), places, constants: read };
 
   function checkClause(expression: Expression, names: Names, reject: (message: string) => void): void {
+    const checks = { count: 0 };
     const context = (insideOld: boolean): ExpressionContext => ({
       used,
+      checks,
+      // A parameter or a local of the name is what the clause means by it.
+      globalUndefined: () => !undefinedHidden && names.type('undefined', insideOld) === undefined,
+      math: () => math === true && names.type('Math', insideOld) === undefined,
       // A clause is not compiled, so no name of the compiler's can change it.
       printsSeparatedLiterals: false,
       sameRecords: false,
+      differs: () => {},
       reject: (_, message) => reject(message),
       rejectType: (_, message) => reject(message),
       identifier(node: Identifier) {
         const { text } = node;
         if (text === 'result') {
-          if (names.result && !insideOld) return returnType;
+          if (names.result && !insideOld) return staticType(returnType, returnNullable);
           reject('result is not allowed here');
           return undefined;
         }
         const type = names.type(text, insideOld);
-        if (!type) reject(`${text} is not allowed here`);
-        return type;
+        if (type) return type;
+        const constant = names.constant(text);
+        if (!constant) reject(`${text} is not allowed here`);
+        else if ('problem' in constant) reject(constant.problem);
+        else {
+          const { type: of, rules } = constantRules(constant);
+          for (const rule of rules) used.add(rule);
+          return of;
+        }
+        return undefined;
       },
       property(node: PropertyAccessExpression) {
         const { text: root } = objectName(node);
@@ -297,8 +332,8 @@ export function checkClauses(
           reject(`${root} has no field ${field}`);
           return undefined;
         }
-        used.add(ruleOn('read-field', member.type));
-        return member.type;
+        used.add(ruleOn('read-field', staticType(member.type, member.nullable)));
+        return staticType(member.type, member.nullable);
       },
       call(node: CallExpression, depth: number) {
         const { expression: callee, arguments: args } = node;
@@ -316,4 +351,39 @@ export function checkClauses(
     const type = checkExpression(context(false), expression, 0);
     if (type && type !== 'boolean') reject('a clause must be boolean');
   }
+}
+
+/**
+ * What the names of each clause mean when they are variables of modules (design "Module constants", "Names"): the
+ * names as the compiler resolves them at the function, or at the loop for an invariant. `result` and `old` never
+ * name a constant. Call inside OpenProject.analyze().
+ */
+export async function namedConstants(
+  target: Pick<ProjectTarget, 'node' | 'constantsNamed'>, contract: Pick<TargetContract, 'requires' | 'ensures' | 'invariants'>,
+  parsed: Map<Clause, ParsedClause>, loops: readonly LoopCheck[],
+): Promise<Map<Clause, ReadonlyMap<string, ConstantUse>>> {
+  const found = new Map<Clause, ReadonlyMap<string, ConstantUse>>();
+  const read = async (clauses: readonly Clause[], at: Node) => {
+    for (const clause of clauses) {
+      const one = parsed.get(clause)!;
+      if ('problem' in one) continue;
+      const names = new Set<string>();
+      // Without recursion, as expressions nest freely.
+      const todo: Node[] = [one.expression];
+      for (let node = todo.pop(); node; node = todo.pop()) {
+        if (node.kind === SyntaxKind.Identifier) names.add((node as Identifier).text);
+        node.forEachChild((child) => { todo.push(child); });
+      }
+      names.delete('result');
+      names.delete('old');
+      if (names.size > 0) found.set(clause, await target.constantsNamed([...names], at));
+    }
+  };
+  await read([...contract.requires, ...contract.ensures], target.node);
+  const byBytes = new Map(loops.map((loop) => [`${loop.span.startByte}-${loop.span.endByte}`, loop.node]));
+  for (const { loop, clauses } of contract.invariants) {
+    const node = byBytes.get(`${loop.startByte}-${loop.endByte}`);
+    if (node) await read(clauses, node);
+  }
+  return found;
 }

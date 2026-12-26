@@ -16,14 +16,14 @@ import { exitCode, type Value } from "../../src/evidence/receipt.ts";
 import { traceFunction, type Trace } from "../../src/evidence/trace.ts";
 import { candidates, satisfiesInTurns } from "../../src/evidence/witness.ts";
 import { callsOf, runOrder } from "../../src/frontend/calls.ts";
-import { parseClauses, readContracts } from "../../src/frontend/contracts.ts";
+import { checkClauses, namedConstants, parseClauses, readContracts } from "../../src/frontend/contracts.ts";
 import { openProject } from "../../src/frontend/project.ts";
 import { checkFunction, type CalleeEntry, type FunctionCheck } from "../../src/frontend/subset.ts";
 import { lowerFunction, type Callee } from "../../src/lower/lower.ts";
 import type { FunctionIr } from "../../src/lower/ir.ts";
 import type { HostEnvironment } from "../../src/process.ts";
 import { hostConfigPath, installedPrograms, loadLockFile } from "../../src/toolchain.ts";
-import { numberOf, numberText } from "../../src/values.ts";
+import { stringOf, stringText, numberOf, numberText } from "../../src/values.ts";
 import { reviewHash, treeHashes } from "../unit/helpers/content.ts";
 import { openGatesOfCopy } from "../unit/helpers/gates.ts";
 import { DIRECT } from "../../src/confine.ts";
@@ -123,6 +123,10 @@ export function floors(cases: CorpusCase[]) {
   };
 }
 
+// The rules whose gate is closed: a case can use one, and they have no lists of cases yet.
+const CLOSED_RULES: ReadonlySet<string> = new Set(
+  JSON.parse(readFileSync(new URL("../../semantics/rules-closed.json", import.meta.url), "utf8")).rules.map((rule: { id: string }) => rule.id));
+
 export function checkManifest(manifest: Manifest, rules: Rule[], folders: string[]): string[] {
   const problems: string[] = [];
   const ids = manifest.cases.map((c) => c.id);
@@ -161,7 +165,9 @@ export function checkManifest(manifest: Manifest, rules: Rule[], folders: string
     if (group === "false" && !callees && statuses.includes("PROVED")) problems.push(`${id}: a false case expects PROVED`);
     if (group === "rejected" && expected.status === "PROVED") problems.push(`${id}: a rejected case expects PROVED`);
     if (group !== "rejected" && used.length === 0) problems.push(`${id}: no rules`);
-    for (const rule of used) if (!rules.some((known) => known.id === rule)) problems.push(`${id}: unknown rule ${rule}`);
+    for (const rule of used) {
+      if (!CLOSED_RULES.has(rule) && !rules.some((known) => known.id === rule)) problems.push(`${id}: unknown rule ${rule}`);
+    }
   }
   for (const rule of rules) {
     for (const group of ["true", "false"] as const) {
@@ -216,7 +222,8 @@ function parse(text: string): any {
 const show = (value: unknown) => JSON.stringify(value);
 
 const read = (value: Value): unknown =>
-  value.type === "bigint" ? BigInt(value.value) : value.type === "number" ? numberOf(value.value) : value.value;
+  value.type === "bigint" ? BigInt(value.value) : value.type === "number" ? numberOf(value.value) : value.type === "string" ? stringOf(value.value)
+    : "value" in value ? value.value : value.type === "null" ? null : undefined;
 
 // `ran` gets the status that the command printed for the whole run, what it printed, and the bundle folder.
 export async function runCase(
@@ -281,7 +288,7 @@ export async function runCase(
   // case are those of all its targets.
   const claimed: string[] = (receipt?.targets ?? []).flatMap((t: any) => t.claim?.features ?? []);
   const features = claimed.length === 0 ? undefined : [...new Set(claimed)].sort();
-  const used = features?.filter((feature) => !/^(scalar|heap|control|call)\./.test(feature));
+  const used = features?.filter((feature) => !/^(scalar|heap|control|call|function|module)\./.test(feature));
   if (c.rules.length > 0 && !isDeepStrictEqual(used, c.rules)) {
     problems.push(`claim.features: expected ${show(c.rules)}, got ${show(features)}`);
   }
@@ -337,6 +344,9 @@ const TRACE_WORK = 5_000_000;
 const written = (value: unknown): Value =>
   typeof value === "number" ? { type: "number", value: numberText(value) }
     : typeof value === "bigint" ? { type: "bigint", value: String(value) }
+    : typeof value === "string" ? { type: "string", value: stringText(value) }
+    : value === null ? { type: "null" }
+    : value === undefined ? { type: "undefined" }
     : { type: "boolean", value: value as boolean };
 
 // Node runs the sources as they are: it strips the types and takes x.ts for an import of x.js.
@@ -380,9 +390,24 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
       const entries = new Map(calls.map((call): [CallExpression, CalleeEntry] => [call.node,
         { signature: { target: call.index, check: judged[call.index]!.check, effects: contracts[call.index]!.effects } }]));
       const check = await project.analyze(() =>
-        checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries));
+        checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries,
+          // The corpus runs with every gate open.
+          { inferResult: true, constants: true }));
       if (check.reasonCode !== null) throw new Error(`${contract.symbol}: ${check.rejections[0]?.message}`);
-      const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
+      const named = await project.analyze(() => namedConstants(found, contract, parsed, check.loops));
+      const { constants: clauseConstants } = checkClauses(contract, { moduleNames: named, parameters: check.parameters,
+        returnType: check.returnType!, ...(check.returnNullable && { returnNullable: check.returnNullable }),
+        ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }) }, parsed, check.loops);
+      const signature = {
+      ...(check.constants && { constants: check.constants }),
+      clauseConstants,
+      parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
+      ...(check.returnNullable && { returnNullable: check.returnNullable }),
+      ...(check.undefinedHidden && { undefinedHidden: true }),
+      ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
+      ...(check.localDomains && { localDomains: check.localDomains }),
+      ...(check.math && { math: true }),
+    };
       const callees = new Map(calls.map((call): [CallExpression, Callee] => [call.node,
         { file: contracts[call.index]!.file, symbol: contracts[call.index]!.symbol, target: call.index, fn: judged[call.index]!.fn }]));
       const fn = await project.analyze(() => lowerFunction(found, contract, signature, parsed, check.loops, callees));

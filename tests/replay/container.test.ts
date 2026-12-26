@@ -17,6 +17,7 @@ import { loadSchema } from "../../src/json.ts";
 import type { HostEnvironment } from "../../src/process.ts";
 import { checkContainerEngine, type HostConfig } from "../../src/toolchain.ts";
 import { HANG_MS } from "../unit/helpers/hang.ts";
+import { programsEnded, waitFor } from "../unit/helpers/wait.ts";
 
 // Docker gets these as empty variables, so that it cannot fill them from its own configuration.
 const proxies = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"].flatMap((name) => [name, name.toLowerCase()]);
@@ -144,8 +145,11 @@ describe("replay container", { concurrency: 2 }, () => {
   };
 
   slow("an endless input takes nothing from the others, also one that needs two seconds", async () => {
-    const { outcomes, failure } = await waits(120_000, 1, -1, 2000, 3);
-    assert.deepEqual(outcomes, [returned(1), null, returned(2000), returned(3)]);
+    // The one that needs two seconds comes before the endless one: in the last round it then has all the time that
+    // is left, also where a loaded computer was too slow for the round before. That it gets its turn behind an
+    // endless one is tested without the computer's clock in tests/unit/replay.test.ts.
+    const { outcomes, failure } = await waits(120_000, 1, 2000, -1, 3);
+    assert.deepEqual(outcomes, [returned(1), returned(2000), null, returned(3)]);
     assert.equal(failure, "timeout");
   });
 
@@ -488,10 +492,10 @@ process.exit(spawnSync(${JSON.stringify(engine.path)}, args, { stdio: "inherit" 
     const started = performance.now();
     const reason = await probeReplay(engine, noImage, LIMIT);
     // The inspection always has 120 seconds. Past them it has given no answer.
-    const unanswered = reason === "test_run_failed" && performance.now() - started >= 120_000;
+    const unanswered = reason === "engine_timeout" && performance.now() - started >= 120_000;
     assert.ok(reason === "image_missing" || unanswered, `${reason}`);
     // No container starts within a millisecond.
-    assert.equal(await probeReplay(engine, image, 1, 1), "test_run_failed");
+    assert.equal(await probeReplay(engine, image, 1, 1), "engine_timeout");
   });
 
   slow("a replay does not download a missing image", async () => {
@@ -872,10 +876,8 @@ async function standInReplay(files: Record<string, string>, output: string | und
 }
 
 // Waits for what a stand-in does, with a clock that the test does not mock.
-const turn = () => new Promise((done) => setImmediate(done));
-async function reached(state: string, file: string): Promise<void> {
-  while (!existsSync(join(state, file))) await turn();
-}
+const reached = (state: string, file: string, work: Promise<unknown>) =>
+  waitFor(() => existsSync(join(state, file)), `the stand-in wrote ${file}`, work);
 
 test("stand-in: the time to start the container is not taken from the program", async (t) => {
   const { engine, state } = standIn(line(0));
@@ -883,14 +885,18 @@ test("stand-in: the time to start the container is not taken from the program", 
   // So that the stand-in also ends when the test fails.
   t.after(() => writeFileSync(join(state, "go"), ""));
   const real = globalThis.setTimeout;
+  await programsEnded();
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const request = { folder: newFolder(), module: fixture("calls"), export: "abs", inputs: [[int(0)]] };
   const replayed = replayInContainer(engine, image, { ...request, timeoutMs: 2000 });
-  await reached(state, "arguments");
+  await reached(state, "arguments", replayed);
   // The engine is asked five times whether the container runs, each time a second after its last answer, so
   // more than the limit of the program passes before the container starts. The clock moves on until then.
   const asked = () => (existsSync(join(state, "inspects")) ? readFileSync(join(state, "inspects"), "utf8").length : 0);
-  while (asked() < 5 && !existsSync(join(state, "removals"))) {
+  // A replay that ended has no container left to ask about.
+  let over = false;
+  void replayed.finally(() => (over = true));
+  while (!over && asked() < 5 && !existsSync(join(state, "removals"))) {
     t.mock.timers.tick(10);
     await new Promise((done) => real(done, 10));
   }
@@ -915,11 +921,12 @@ test("stand-in: a program past its limit is removed by name while the client sti
 test("stand-in: a container that never starts ends at the limit of the engine and is removed by name", async (t) => {
   const { engine, state } = standIn();
   for (const file of ["never-starts", "rm-kills"]) writeFileSync(join(state, file), "");
+  await programsEnded();
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const request = { folder: newFolder(), module: fixture("calls"), export: "abs", inputs: [[int(0)]] };
   const replayed = replayInContainer(engine, image, { ...request, timeoutMs: 500, engineTimeoutMs: 10_000 });
   const log = () => (existsSync(join(state, "log")) ? readFileSync(join(state, "log"), "utf8").trimEnd().split("\n") : []);
-  while (log().length === 0) await turn();
+  await waitFor(() => log().length > 0, "the stand-in was started", replayed);
   const client = Number(readFileSync(join(state, "client"), "utf8"));
   // So that the stand-in does not stay when the test fails. Never 0 or 1, which would name more processes.
   t.after(() => {
@@ -962,6 +969,7 @@ test("stand-in: a container that was seen running has started, also without a li
 test("stand-in: the probe gives a slow inspection of the image more than 30 seconds", async (t) => {
   const { engine, state } = standIn(line(0, int(7)));
   writeFileSync(join(state, "slow-inspect"), "");
+  await programsEnded();
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const probed = probeReplay(engine, image);
   t.mock.timers.tick(30_000);
@@ -1130,11 +1138,11 @@ test("an input without objects gets the line of a scalar target", () => {
 test("an input of an unknown type gets no line, and the harness says why", () => {
   const folder = newFolder();
   writeWorkFolder(folder, Buffer.from(NUMBER_MODULE));
-  const inputs = [[{ type: "string", value: "a" }], [int(1)]];
+  const inputs = [[{ type: "symbol", value: "a" }], [int(1)]];
   const { stdout, stderr, status } = spawnSync(process.execPath, ["--import", CLOCK, join(folder, "harness.mjs")], {
     input: JSON.stringify({ schemaVersion: 1, export: "same", inputs }), encoding: "utf8", timeout: HANG_MS,
   });
-  assert.match(stderr, /Unknown type of an input: string/);
+  assert.match(stderr, /Unknown type of an input: symbol/);
   assert.deepEqual([status, JSON.parse(stdout)], [0, { index: 1, returned: int(1) }]);
 });
 

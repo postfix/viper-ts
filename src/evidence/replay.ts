@@ -1,6 +1,8 @@
 // Runs the compiled function on inputs that satisfy the preconditions and compares what it did with the
 // contract (design "Replay eligibility" and "Replay").
-import type { Start } from "./invocations.ts";
+import { isDeepStrictEqual } from "node:util";
+import { baseOf, type Nullish } from "../values.ts";
+import { NOT_RUN, type Start } from "./invocations.ts";
 import { setImmediate } from "node:timers/promises";
 import { API } from "typescript/async";
 import {
@@ -21,6 +23,7 @@ import type { Effects, Outcome, ReplayModules, ReplayRequest, ReplayResult } fro
 import { readCounterexample, type ModelParameter } from "./model.ts";
 import type { Access, Replay, Value } from "./receipt.ts";
 import { candidates, satisfiesInTurns } from "./witness.ts";
+import { constantStatement } from "../frontend/constants.ts";
 
 // `addedExport` is the name of a line `export { name };` that the module gets behind the compiled JavaScript.
 // `always` says why also for a target without a loop and a call, whose files are otherwise judged without a word.
@@ -33,6 +36,8 @@ function loadsNothing(statement: Node): boolean {
     case SyntaxKind.TypeAliasDeclaration:
     case SyntaxKind.InterfaceDeclaration:
       return true;
+    case SyntaxKind.VariableStatement:
+      return constantStatement(statement);
     case SyntaxKind.ImportDeclaration:
       return (statement as ImportDeclaration).importClause?.phaseModifier === SyntaxKind.TypeKeyword;
     case SyntaxKind.ExportDeclaration:
@@ -156,7 +161,7 @@ async function addedByCompiler(
       const rest = file.statements.filter((statement) => !linked(statement));
       if (rest.some(imports)) return { reason: "the compiled JavaScript contains an import" };
       const other = rest.some((statement) => statement.kind !== SyntaxKind.FunctionDeclaration &&
-        !(statement.kind === SyntaxKind.ExportDeclaration && loadsNothing(statement)));
+        !(statement.kind === SyntaxKind.ExportDeclaration && loadsNothing(statement)) && !constantStatement(statement));
       if (other) return { reason: "the compiled JavaScript runs code when it is loaded" };
     }
     return undefined;
@@ -241,6 +246,9 @@ export interface ReplayOptions extends CheckOptions {
   modules?: () => Promise<ReplayModules | { reason: string }>;
   // There is a container program, and it cannot start a container or cannot confine one.
   broken?: boolean;
+  // Set in a repeat, and told when the engine ran out of time before the container started. That is then no
+  // failure of the container program, as a time limit of this computer says nothing about the bundle.
+  late?: () => void;
   // The work that each source of inputs has, and that the judging of each result has. Only tests pass them.
   workBudget?: number;
   resultBudget?: number;
@@ -340,7 +348,7 @@ const MAX_HEAP_TEXT = 128 * 1024;
 
 // Whether a line can be judged by what it says about objects (design "Judging"). The harness prints a final heap,
 // accesses and whether both runs agree for an input with objects, and none of them otherwise.
-function completeEffects({ objects }: Input, { heap, accesses, agree }: Outcome): boolean {
+function completeEffects(declared: FunctionIr["fields"], { objects }: Input, { heap, accesses, agree }: Outcome): boolean {
   if (objects.length === 0) return heap === undefined && accesses === undefined && agree === undefined;
   if (heap === undefined || accesses === undefined || agree !== true) return false;
   const entry = new Map(objects.map(({ id, fields }) => [id, fields]));
@@ -352,6 +360,7 @@ function completeEffects({ objects }: Input, { heap, accesses, agree }: Outcome)
   }
   // The harness prints the objects in the order of the input.
   if (heap.length !== objects.length || heapText(heap) > MAX_HEAP_TEXT) return false;
+  const byName = new Map(declared.map((field) => [field.name, field]));
   return heap.every(({ id, fields }, n) => {
     const before = objects[n]!;
     const names = Object.keys(before.fields);
@@ -359,7 +368,10 @@ function completeEffects({ objects }: Input, { heap, accesses, agree }: Outcome)
       if (!Object.hasOwn(fields, name)) return false;
       const [was, is] = [before.fields[name]!, fields[name]!];
       // A field that changed without a write that was seen: the accesses are not complete.
-      return is.type === was.type && (is.value === was.value || written.has(JSON.stringify([id, name])));
+      // A nullable field can end with another type of its domain than it began with.
+      const field = byName.get(name);
+      const kind = field?.nullable ? ([field.type, ...field.nullable] as string[]).includes(is.type) : is.type === was.type;
+      return kind && (isDeepStrictEqual(is, was) || written.has(JSON.stringify([id, name])));
     });
   });
 }
@@ -383,11 +395,11 @@ interface Judged { violates: string | null; effect?: Access; pastLimit?: true }
 // Whether a line says enough to judge what one input did, and to compare it with its trace: everything about
 // its objects, and a returned value of the result type that a receipt can hold.
 export function judgeable(fn: FunctionIr, input: Input, outcome: Outcome): boolean {
-  if (!completeEffects(input, outcome)) return false;
+  if (!completeEffects(fn.fields, input, outcome)) return false;
   if ("threw" in outcome) return true;
   const { returned } = outcome;
   // Design "Limits": a longer value is not written into the receipt.
-  return returned.type === fn.returnType && String((returned as Value).value).length <= MAX_RETURNED_TEXT;
+  return (returned.type === baseOf(fn.returnType) || fn.returnNullable?.includes(returned.type as Nullish) === true) && String(("value" in returned ? returned.value : "")).length <= MAX_RETURNED_TEXT;
 }
 
 // What one input did, or undefined when it cannot be judged.
@@ -438,7 +450,7 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   if (!run && !options.broken) return unavailable("Replay needs a container program and its image");
   // M3 knows neither of the two. A run of another target without an imported file stays as it was.
   const inM4 = hasLoopOrCall(fn);
-  const notEligible = (reason: string) => unavailable(`Replay does not run this file: ${reason}`);
+  const notEligible = (reason: string) => unavailable(`${NOT_RUN}${reason}`);
   let modules: ReplayModules | undefined;
   let eligible: Eligibility | undefined;
   if (options.modules && importsFiles(options.target.node.getSourceFile())) {
@@ -475,7 +487,9 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
 
   // Nothing is known to have run, so there is no execution to identify and nothing to record.
   if (!ran.started) {
-    const report = ran.engineFailed ? unconfined : failed;
+    const late = ran.engineFailed && ran.failure === "timeout" ? options.late : undefined;
+    late?.();
+    const report = ran.engineFailed && !late ? unconfined : failed;
     return noted(report(`Replay did not finish: ${ran.failure}, and it is not confirmed that the container started`));
   }
 

@@ -16,7 +16,7 @@ const brokenClause = (ensures: readonly Clause[], values: Value[], returned: Val
 
 const span = { file: "contracts.json", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
 const typeOf = (value: Concrete) => typeof value as Variable["type"];
-const lit = (value: Concrete): Expression => ({ kind: "literal", value, type: typeOf(value), span });
+const lit = (value: Concrete): Expression => ({ kind: "literal", value: value as bigint, type: typeOf(value), span });
 const variable = (kind: Variable["kind"], index: number, type: Variable["type"] = "bigint"): Variable => ({ kind, index, name: "v", type });
 const read = (v: Variable): Expression => ({ kind: "variable", variable: v, type: v.type, span });
 const X = read(variable("parameter", 0));

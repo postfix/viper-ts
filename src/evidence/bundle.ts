@@ -12,7 +12,7 @@ import { contractProblem, type ResolvedContract } from "./contract.ts";
 import { invocationProblem, type InvocationFile } from "./invocations.ts";
 import { containerInput, recordedStart } from "./container.ts";
 import { interrupted, isInterrupted, onInterrupt } from "../process.ts";
-import { contractDigestOf, RECEIPT_VERSION, validateReceipt, type Artifact, type Claim, type Receipt } from "./receipt.ts";
+import { contractDigestOf, RECEIPT_VERSION, validateReceipt, type Artifact, type Claim, type Receipt, type SourcePosition } from "./receipt.ts";
 
 export interface Links {
   schemaVersion: 1;
@@ -364,6 +364,24 @@ function loopsFit(invariants: NonNullable<Claim["invariants"]>, source: Buffer, 
     /^(while|for)(?![\w$])/.test(source.toString("latin1", startByte, startByte + 6)) && startLine === lines.get(startByte));
 }
 
+const NAME = /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u;
+const PART = /^[$\u200c\u200d\p{ID_Continue}]/u;
+const PART_BEFORE = /[$\u200c\u200d\p{ID_Continue}]$/u;
+
+// Whether the text of a declaration begins with the name, which a file can write with escapes.
+function declaredAt(source: Buffer, { startByte, endByte }: SourcePosition, name: string): boolean {
+  // Only what the name and the character behind it can need: an escape has at most ten bytes for a unit. The
+  // bundle chooses the span, so the reader must not do work for all of it.
+  const end = Math.min(endByte, startByte + 10 * (name.length + 1));
+  const text = source.toString("utf8", startByte, end).replace(/\\u(?:\{([0-9a-fA-F]{1,6})\}|([0-9a-fA-F]{4}))/g,
+    (escape, braced, four) => {
+      const code = parseInt(braced ?? four, 16);
+      return code > 0x10ffff ? escape : String.fromCodePoint(code);
+    });
+  return NAME.test(name) && text.startsWith(name) && !PART.test(text.slice(name.length)) &&
+    !PART_BEFORE.test(source.toString("utf8", Math.max(0, startByte - 4), startByte));
+}
+
 // What the receipt says of a target must not contradict the other files. A receipt that judges targets judges
 // each one that contracts.json asks for, so that no obligation of a request is left out with its target. A
 // claim has the clauses and effects of the request, and PROVED the success that the runner reported.
@@ -396,6 +414,14 @@ async function checkTargets({ scope, targets, inputs }: Receipt, { files, source
     const effects = claim.effects.map(({ id: _, ...effect }) => effect);
     if (!isDeepStrictEqual(asked[i]!.effects, effects)) {
       throw new BundleError("bundle", `the effects of targets/${i} are not those of contracts.json`);
+    }
+    // Each constant is declared under its name at its place in a saved file of the run. Its value is what
+    // `reproduce` checks, which reads the declaration with the compiler.
+    for (const { name, file, span } of claim.constants ?? []) {
+      const bytes = source.get(inputs.projectPath === "." ? file : `${inputs.projectPath}/${file}`);
+      if (!bytes || span.endByte > bytes.length || !declaredAt(bytes, span, name)) {
+        throw new BundleError("bundle", `the constants of targets/${i} are not those of the saved source`);
+      }
     }
     const invariants = claim.invariants ?? [];
     const entries = invariants.map(({ loop: { startByte, endByte }, clauses }) => ({ loop: { startByte, endByte }, clauses: texts(clauses) }));

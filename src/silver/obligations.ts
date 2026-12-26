@@ -25,6 +25,7 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   write_effect: { error: 'assert.failed', reason: 'assertion.false' },
   source_division: { error: 'application.precondition' },
   contract_division: { error: 'application.precondition' },
+  narrowing: { error: 'application.precondition' },
   invariant_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
   invariant_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
   loop_permission_entry: { error: 'invariant.not.established', reason: 'insufficient.permission' },
@@ -35,6 +36,10 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   call_requires: { error: 'assert.failed', reason: 'assertion.false' },
   // The checks in front of the call come first, so this error has no expected cause.
   call_transfer: { error: 'call.precondition' },
+  // The domain of a literal union: at the end, and at a loop.
+  declared_type: { error: 'postcondition.violated', reason: 'assertion.false' },
+  declared_type_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
+  declared_type_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
   // Any reason, anywhere inside the clause.
   well_formed: { error: 'not.wellformed' },
   // These are judged by what the run knows, not by an error (see decision.ts).

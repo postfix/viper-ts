@@ -132,7 +132,7 @@ const CASES: Record<string, Case> = {
   vacuous: { contracts: { f: { requires: ["x > 0n && x < 0n"] } }, answers: { precondition: "success" }, expected: ["VACUOUS_CONTRACT"] },
   unknownInput: { contracts: { f: { requires: ["x * x === 2n"] } }, answers: { precondition: "timeout" }, expected: ["PRECONDITION_INHABITATION_UNKNOWN"] },
   syntax: { bodies: { f: "const y = [x]; return x;" }, expected: ["UNSUPPORTED_SYNTAX"] },
-  type: { source: "export function f(x: string): string {\n  return x;\n}\n", expected: ["UNSUPPORTED_TYPE"] },
+  type: { source: "export function f(x: symbol): symbol {\n  return x;\n}\n", expected: ["UNSUPPORTED_TYPE"] },
   noReturn: { bodies: { f: "while (true) { x = x + 1n; }" }, expected: ["MISSING_RETURN"] },
   calls: { bodies: CALL, expected: ["PROVED", "PROVED"] },
   calleeRefused: { bodies: CALL, answers: only("g", "verification_failure"), expected: ["CALLEE_NOT_PROVED", "OBLIGATION_REJECTED"] },

@@ -4,8 +4,10 @@
 #
 #   .github/offline-example.sh <new work folder outside the checkout> <podman|docker>...
 #
-# It needs the host configuration of the real tools, the pinned Node on PATH, `npm ci` done, and the replay
-# image of each engine. It uploads nothing. The files of the example are the code blocks of doc/support.md.
+# The configurations that it writes have no confinePath, so the compiler is confined by the launcher of the
+# installed package.
+# It needs the host configuration of the real tools, the pinned Node on PATH, VIPER_TS_ZIG, `npm ci` done,
+# and the replay image of each engine. It uploads nothing. The files of the example are the code blocks of doc/support.md.
 #
 # The commands run in a network namespace of their own, as the user who started the script, so that rootless
 # Podman knows itself, and in a mount namespace that hides the socket of systemd-resolved: names resolve
@@ -33,6 +35,7 @@ if [ "${1:-}" != --inside ]; then
   case "$work/" in "$repository"/*) echo "the work folder is inside the checkout" >&2; exit 1 ;; esac
 
   # What needs the network is done before it is cut: the package and its dependencies.
+  # `npm pack` builds the launcher of the package first (prepack).
   (cd "$repository" && npm run build && npm pack --pack-destination "$work")
   mkdir "$work/install" "$work/project" "$work/project/src"
   (cd "$work/install" && npm install --prefix . --no-audit --no-fund "$work"/viper-ts-*.tgz)
@@ -98,12 +101,16 @@ for engine in "$@"; do
   node -e '
     const { readFileSync, writeFileSync } = require("node:fs");
     const [from, to, containerPath, containerEngine] = process.argv.slice(1);
-    writeFileSync(to, JSON.stringify({ ...JSON.parse(readFileSync(from, "utf8")), containerPath, containerEngine }));
+    writeFileSync(to, JSON.stringify({ ...JSON.parse(readFileSync(from, "utf8")), confinePath: undefined, containerPath, containerEngine }));
   ' "$host" "$work/config-$engine/viper-ts/config.json" "$path" "$engine"
   (
     export XDG_CONFIG_HOME="$work/config-$engine"
     cd "$work/project"
     expect 0 ready=true,replay=available viper-ts check-env
+    node -e '
+      const { tools } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+      const { state, source } = tools.find((tool) => tool.name === "confine");
+      if (state !== "ok" || source !== "packaged") throw new Error(`the launcher is ${source}: ${state}`);' "$work/output.json"
 
     cp "$work/abs.ts" src/abs.ts
     rm -rf verification

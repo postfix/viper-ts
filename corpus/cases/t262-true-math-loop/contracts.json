@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "ceilValue",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 700,
+            "endByte": 808
+          },
+          "clauses": [
+            "ok",
+            "i >= -1000"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "src.ts",
+      "symbol": "ceilSignLeft",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 902,
+            "endByte": 1046
+          },
+          "clauses": [
+            "ok",
+            "i >= -1000"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "src.ts",
+      "symbol": "ceilSignRight",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 1141,
+            "endByte": 1288
+          },
+          "clauses": [
+            "ok",
+            "i >= -1000"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "src.ts",
+      "symbol": "floorValue",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 1405,
+            "endByte": 1513
+          },
+          "clauses": [
+            "ok",
+            "i >= -1000"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "src.ts",
+      "symbol": "floorSignLeft",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 1608,
+            "endByte": 1754
+          },
+          "clauses": [
+            "ok",
+            "i >= -1000"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "src.ts",
+      "symbol": "floorSignRight",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 1850,
+            "endByte": 1995
+          },
+          "clauses": [
+            "ok",
+            "i >= -1000"
+          ]
+        }
+      ]
+    }
+  ]
+}

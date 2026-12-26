@@ -10,9 +10,15 @@ import { hostTools } from '../helpers/tools.ts';
 
 const semantics = readFileSync(new URL('../../../semantics/bigint.vpr', import.meta.url), 'utf8');
 const prelude = readFileSync(new URL('../../../semantics/number.vpr', import.meta.url), 'utf8');
+const strings = readFileSync(new URL('../../../semantics/string.vpr', import.meta.url), 'utf8');
+const lengths = readFileSync(new URL('../../../semantics/length.vpr', import.meta.url), 'utf8');
+const math = readFileSync(new URL('../../../semantics/math.vpr', import.meta.url), 'utf8');
+// The narrowing functions and those of Math, each of which a program has only if it uses it.
+const narrowing = [...(readFileSync(new URL('../../../semantics/tagged.vpr', import.meta.url), 'utf8') + math)
+  .matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]] as const);
 
 export interface Together {
-  /** The prelude when a method has a number, the division helpers, the fields, then every method. */
+  /** The preludes when a method has a number or a string, the division helpers, the fields, then every method. */
   text: string;
   /** The obligations of all methods, at their positions in `text`, with the member and clause text. */
   obligations: (Listed & { member: string })[];
@@ -23,11 +29,13 @@ const fieldsOf = (text: string) => [...text.matchAll(/^field (\w+): \w+$/gm)].ma
 
 /**
  * `edit` changes the text of each method, for a test with a fault. Programs that give one field name two
- * types cannot be put together.
+ * types cannot be put together. A callee that more than one of them calls is declared once.
  */
 export function together(programs: FunctionIr[], edit = (method: string, _fn: FunctionIr) => method): Together {
   const emitted = programs.map((fn) => emitProgram(fn));
-  let text = `${emitted.some((program) => program.text.startsWith(prelude)) ? `${prelude}\n` : ''}${semantics}\n`;
+  const front = [prelude, strings, lengths, math.slice(0, math.indexOf('\nfunction ') + 1)].filter((one) => emitted.some((program) => program.text.includes(one)));
+  const used = narrowing.filter(([name]) => emitted.some((program) => program.text.includes(`${name}(`)));
+  let text = `${front.map((one) => `${one}\n`).join('')}${semantics}\n${used.map(([, body]) => `${body}\n`).join('')}`;
   const fields = new Map<string, string>();
   for (const [name, line] of emitted.flatMap((program) => fieldsOf(program.text))) {
     if (fields.has(name) && fields.get(name) !== line) throw new Error(`two types for the field ${name}`);
@@ -35,9 +43,17 @@ export function together(programs: FunctionIr[], edit = (method: string, _fn: Fu
   }
   text += [...fields.values()].map((line) => `${line}\n`).join('');
   const obligations: Together['obligations'] = [];
+  const declared = new Map<string, string>();
   for (const [i, fn] of programs.entries()) {
     const program = emitted[i]!;
     const from = program.text.indexOf('method ');
+    // The declaration of a callee has a contract and no body. Its lines keep their count.
+    const own = program.text.slice(from).replace(/^method (m\d+_\w+)\(.*\n(?: {2}.*\n)*/gm, (declaration, name: string) => {
+      const first = declared.get(name);
+      if (first === undefined) return declared.set(name, declaration), declaration;
+      if (first !== declaration) throw new Error(`two contracts for the callee ${name}`);
+      return declaration.replace(/.+/g, '');
+    });
     const lines = (of: string) => of.split('\n').length;
     const shift = lines(text) - lines(program.text.slice(0, from));
     for (const o of program.obligations) {
@@ -45,7 +61,7 @@ export function together(programs: FunctionIr[], edit = (method: string, _fn: Fu
       const silverSpan = { ...o.silverSpan, startLine: startLine + shift, endLine: endLine + shift };
       obligations.push({ ...o, silverSpan, member: `m_${fn.name}` });
     }
-    text += edit(program.text.slice(from), fn);
+    text += edit(own, fn);
   }
   return { text, obligations };
 }

@@ -17,10 +17,10 @@ import { emitProgram, modelParameters } from '../../src/silver/emit.ts';
 import { numberText, VALUE_TYPES, type Value, type ValueType } from '../../src/values.ts';
 
 interface Sample {
-  // The value in JavaScript, in a file and in a counterexample of Silicon.
+  // The value in JavaScript, in a file and in a counterexample of Silicon; null where none is read from one.
   concrete: Concrete;
   value: Value;
-  model: string;
+  model: string | null;
 }
 
 // -0 for number: its sign is easy to lose on the way.
@@ -28,6 +28,8 @@ const SAMPLES: Partial<Record<ValueType, Sample>> = {
   bigint: { concrete: -12345678901234567890n, value: { type: 'bigint', value: '-12345678901234567890' }, model: '(- 12345678901234567890)' },
   boolean: { concrete: false, value: { type: 'boolean', value: false }, model: 'false' },
   number: { concrete: -0, value: { type: 'number', value: numberText(-0) }, model: '(_ -zero 11 53)' },
+  // A lone surrogate and a zero unit are easy to lose. A sequence of a counterexample is not decoded.
+  string: { concrete: 'a\ud800\0', value: { type: 'string', value: '0061d8000000' }, model: null },
 };
 
 const span = { file: 'contracts.json', startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
@@ -63,7 +65,7 @@ for (const type of VALUE_TYPES) {
     assert.equal(brokenClause([equals(result, '!==')], input, value, []), '!==', 'broken clause');
     const first = candidates(fn).next().value;
     assert.equal(first?.arguments[0]?.type, type, 'candidates');
-    assert.deepEqual(readCounterexample({ v0_x: model }, [{ name: 'v0_x', type }]), input);
+    assert.deepEqual(readCounterexample({ v0_x: model ?? 'Seq_1' }, [{ name: 'v0_x', type }]), model === null ? null : input);
   });
 
   test(`${type} returns unchanged through harness.mjs`, (t) => {
@@ -92,7 +94,7 @@ test('record has a name in the program, a slot for each field, a counterexample 
   assert.deepEqual(first?.arguments, [{ type: 'record', ref: 'o0' }], 'candidates');
   assert.deepEqual(Object.keys(first!.objects[0]!.fields), ['value'], 'one slot for each field');
   const input = { arguments: [{ type: 'record' as const, ref: 'o0' }], objects: [{ id: 'o0', fields: { value: SAMPLES.bigint!.value } }] };
-  const model = { v0_a: '$Ref!val!0', s0_0: SAMPLES.bigint!.model };
+  const model = { v0_a: '$Ref!val!0', s0_0: SAMPLES.bigint!.model! };
   assert.deepEqual(readCounterexample(model, modelParameters(fn)), input, 'counterexample text');
   const folder = mkdtempSync(join(tmpdir(), 'viper-ts-values-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));

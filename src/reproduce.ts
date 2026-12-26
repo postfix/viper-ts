@@ -21,7 +21,7 @@ import {
   toolchainUsed, type LockFile,
 } from "./toolchain.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
-import { invocationsDiffer, proofFor, type InvocationFile, type Repeat } from "./evidence/invocations.ts";
+import { invocationsDiffer, NOT_RUN, proofFor, type InvocationFile, type Repeat } from "./evidence/invocations.ts";
 import { verify, type Recorded, type VerifyOptions } from "./verify.ts";
 
 export interface Difference {
@@ -208,7 +208,9 @@ async function compareTarget(
     if (cause || (before !== after && made.length > 0 && (before ? b : a).claim)) {
       // The ended run has no program, so a recorded one is forged.
       differ("program", before && old("program.vpr") !== undefined);
-      const rest = ({ status, reasonCode, diagnostics, ...others }: TargetResult) => others;
+      // `absent` names the reason code. A reader refuses any other text than the one that follows from the other
+      // fields (validateReceipt), so it says nothing of its own.
+      const rest = ({ status, reasonCode, diagnostics, absent, ...others }: TargetResult) => others;
       differ("receipt", before && after ? !isDeepStrictEqual(rest(a), rest(b)) : !isDeepStrictEqual(a.target, b.target));
       found.add(cause ?? "status");
       return order(found);
@@ -320,6 +322,12 @@ function confinementDifference(recorded: Bundle["receipt"]["confinement"], repea
 const unfinishedIn = (a: Bundle["receipt"], b: Bundle["receipt"]) => new Set(a.targets.flatMap(({ replay }, index) =>
   (lacking(replay?.status) && lacking(b.targets[index]?.replay?.status) ? [index] : [])));
 
+// The targets of a run whose record is known to allow that its replay started the compiler: one that failed, and
+// one that the checks of the file refused. A diagnostic of another wording allows none. Where diagnostics were left
+// out for the size of the bundle, the record cannot say, so it allows one.
+const mayCompile = ({ targets }: Bundle["receipt"]) => new Set(targets.flatMap(({ replay, diagnostics }, index) =>
+  (replay?.status === "failed" || diagnostics.some((one) => one.message.startsWith(NOT_RUN) || isLeftOutNote(one)) ? [index] : [])));
+
 const startsOf = ({ files }: Bundle) => readStrict<InvocationFile>(files.get("invocations.json"));
 
 async function startsDiffer(recorded: Bundle, repeated: Bundle, repeat: Repeat): Promise<boolean> {
@@ -333,17 +341,26 @@ const otherEngine = (a: Bundle, b: Bundle) =>
 
 // What no comparison of two runs covers, and no reader of the bundle could check against its own files. The
 // answer says it (doc/support.md).
-async function notCompared(recorded: Bundle, repeated: Bundle): Promise<string | undefined> {
+async function notCompared(recorded: Bundle, repeated: Bundle, slowEngine: boolean): Promise<string | undefined> {
   const [a, b] = [await startsOf(recorded), await startsOf(repeated)];
   if (!a || !b) return undefined;
   const left = new Set<string>();
+  // Such a start is accepted from one run only (invocationsDiffer).
+  const compiled = [a, b].map(({ runs }) => new Set(runs.flatMap(({ target, tool }) => (tool === "compiler" ? [target] : []))));
+  for (const index of unfinishedIn(recorded.receipt, repeated.receipt)) {
+    if (compiled[0]!.has(index) !== compiled[1]!.has(index)) {
+      left.add(`the compiler start of the replay of targets/${index}, which only one of the two runs has`);
+    }
+  }
   for (const { target, tool } of a.runs) {
     if (tool === "container") {
       const has = b.runs.some((one) => one.tool === tool && one.target === target);
       if (!has && unfinishedIn(recorded.receipt, repeated.receipt).has(target!)) {
         left.add(`the container start of targets/${target}, whose replay finished in neither run`);
       }
-      if (otherEngine(recorded, repeated)) {
+      if (slowEngine) {
+        left.add("the container starts, as the container engine of this computer did not answer in time");
+      } else if (otherEngine(recorded, repeated)) {
         const none = repeated.receipt.toolchain.containerEngine === undefined;
         left.add(`the container starts, as ${none ? "this repeat has no" : "this computer has another"} container engine`);
       }
@@ -407,7 +424,7 @@ export async function differences(recorded: Bundle, repeated: Bundle, calls: Cal
     // Which proofs and replays a caller has that its callees ended in one run follows from the callees.
     if ([a, b].some(({ targets }) => endedByCallees(targets[index]!))) limited.add(index);
   }
-  const repeat = { replayDiffers, limited, programDiffers, unfinished: unfinishedIn(a, b), otherEngine: otherEngine(recorded, repeated) };
+  const repeat = { replayDiffers, limited, programDiffers, unfinished: unfinishedIn(a, b), mayCompile: [mayCompile(a), mayCompile(b)] as const, otherEngine: otherEngine(recorded, repeated) };
   if (a.schemaVersion !== 2 && !run.has("receipt") && await startsDiffer(recorded, repeated, repeat)) {
     found.splice(run.size, 0, { target: null, item: "receipt" });
   }
@@ -470,7 +487,7 @@ async function installedToolchain(lock: LockFile, options: ReproduceOptions): Pr
   }
 }
 
-function recordedOf({ nonVacuity, replay, trace }: TargetResult, index: number, bundle: Bundle): Recorded {
+function recordedOf({ nonVacuity, replay, trace, reasonCode }: TargetResult, index: number, bundle: Bundle): Recorded {
   const witness = nonVacuity?.status === "witness_found" ? fromFile(nonVacuity.witness!) : undefined;
   const replayWitness = replay?.witness && fromFile(replay.witness);
   const traceInput = trace?.input && fromFile(trace.input);
@@ -480,6 +497,7 @@ function recordedOf({ nonVacuity, replay, trace }: TargetResult, index: number, 
     ...(traceInput && { traceInput }),
     // An input from Silicon says that the program ran, so a bundle without it shows as a difference.
     precondition: nonVacuity?.method === "silicon" || bundle.files.has(`targets/${index}/precondition.vpr`),
+    toolFailed: reasonCode === "CONFINEMENT_FAILED",
   };
 }
 
@@ -566,6 +584,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
     const root = resolve(absoluteBase, projectPath);
     const witnesses = files.get("witnesses.json");
     const missed: string[] = [];
+    let slowEngine = false;
     const out = join(work, "run");
     const calls: (readonly CallAt[])[] = [];
     const repeat: VerifyOptions & CallsSink = {
@@ -584,6 +603,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       ...(options.runner && { runner: options.runner }),
       ...(options.replay && { replay: options.replay }),
       skipProjectCompiler: true,
+      onSlowEngine: () => (slowEngine = true),
       ...(receipt.schemaVersion === 2 && { receiptVersion: 2 as const }),
       saved: {
         projectPath,
@@ -594,7 +614,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
         ...(links.outside && { outside: links.outside }),
         ...(receipt.inputs.externalRoots && { externalRoots: receipt.inputs.externalRoots }),
         absoluteBase,
-        missed: (paths) => missed.push(...paths),
+        missed: (paths) => { for (const path of paths) missed.push(path); },
       },
       recorded: receipt.targets.map((target, index) => recordedOf(target, index, recorded)),
     };
@@ -607,7 +627,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       status === "TOOL_ERROR" && receipt.targets[index]?.status !== "TOOL_ERROR");
     if (broke) return failure(broke.reasonCode!);
     if (repeated.receipt.scope === "run" && repeated.receipt.status === "TOOL_ERROR") return failure(repeated.receipt.reasonCode!);
-    return ended(await differences(recorded, repeated, calls), await notCompared(recorded, repeated));
+    return ended(await differences(recorded, repeated, calls), await notCompared(recorded, repeated, slowEngine));
   } finally {
     // On a signal, the caller removes the folder around it.
     if (work !== undefined) removeFolderOrName(work);
