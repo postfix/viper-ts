@@ -251,9 +251,9 @@ A field `f: T | null` is two Viper fields, the tag `f0t_f` and the payload `f0_f
 |---|---|---|
 | 1 | 43, 3.8 s | 61, 7.0 s |
 | 4 | 94, 4.4 s | 160, 11.3 s |
-| 8 | 162, 6.2 s | 292, 38.9 s |
+| 8 | 162, 6.2 s | 292, 15 to 18 s at a load of 28 to 49 |
 
-A nullable field costs about two base fields in lines. The time grows faster than the lines: with 8 such fields on two records it is six times that of base fields, and near the default limit of a proof.
+A nullable field costs about two base fields in lines. The time grows faster than the lines: with 8 such fields on two records, measured again in the same session, it was 15.3 to 18.2 s against 3.6 to 4.4 s for base fields.
 
 ## Order of work
 
