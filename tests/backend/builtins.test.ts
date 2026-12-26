@@ -76,6 +76,47 @@ test('Object.is of two tagged numbers, strings and records', LIMIT, async () => 
     ['m_record_wrong ensures[0]', 'm_tagged_wrong ensures[0]', 'm_text_wrong ensures[0]']);
 });
 
+test('Node built-in values reject changed identity and constant translations', LIMIT, async () => {
+  const object = { value: 1n };
+  const identity = [
+    { symbol: 'sameBigint', type: 'bigint', requires: ['x === 1n', 'y === 2n'], node: Object.is(1n, 2n) },
+    { symbol: 'sameBoolean', type: 'boolean', requires: ['x === true', 'y === false'], node: Object.is(true, false) },
+    { symbol: 'sameString', type: 'string', requires: ["x === 'a'", "y === 'a'"], node: Object.is('a', 'a') },
+    { symbol: 'sameRecord', type: 'C', requires: ['x === y'], node: Object.is(object, object) },
+    { symbol: 'sameTagged', type: 'number | undefined', requires: ['x === undefined', 'y === 0'], node: Object.is(undefined, 0) },
+  ];
+  const constants = [
+    { symbol: 'globalNan', expression: 'NaN', node: NaN, bits: '9221120237041090560' },
+    { symbol: 'globalInfinity', expression: 'Infinity', node: Infinity, bits: '9218868437227405312' },
+    { symbol: 'maxSafe', expression: 'Number.MAX_SAFE_INTEGER', node: Number.MAX_SAFE_INTEGER, bits: '4845873199050653695' },
+  ];
+  const programs = await lower([
+    'export interface C { value: bigint }',
+    ...identity.map(({ symbol, type }) => `export function ${symbol}(x: ${type}, y: ${type}): boolean { return Object.is(x, y); }`),
+    ...constants.map(({ symbol, expression }) => `export function ${symbol}(): number { return ${expression}; }`),
+  ].join('\n'), [
+    ...identity.map(({ symbol, requires, node }) => ({ symbol, requires, ensures: [`result === ${node}`] })),
+    ...constants.map(({ symbol, node }) => ({ symbol, ensures: [exact('result', node)] })),
+  ]);
+  assert.deepEqual(await rejected('identity_constants_correct', programs), []);
+
+  const rejectedClauses = await rejected('identity_constants_wrong', programs, (text) => {
+    const ordinaryIdentity = '  t0 := (v0_x == v1_y)';
+    const taggedIdentity = 'js_object_is_number(v0_x, v1_y)) : false)';
+    assert.equal(text.split(ordinaryIdentity).length, 5);
+    assert.equal(text.split(taggedIdentity).length, 2);
+    let changed = text.replaceAll(ordinaryIdentity, ordinaryIdentity.replace('==', '!='))
+      .replace(taggedIdentity, taggedIdentity.replace('false', 'true'));
+    for (const { bits } of constants) {
+      const returned = `  r_result := js_num(js_bits64(${bits}))`;
+      assert.equal(changed.split(returned).length, 2);
+      changed = changed.replace(returned, '  r_result := js_num(js_bits64(0))');
+    }
+    return changed;
+  });
+  assert.deepEqual(rejectedClauses.sort(), programs.map((fn) => `m_${fn.name} ensures[0]`).sort());
+});
+
 // Each translation is wrong for a value that Node has.
 const WRONG: Record<string, [string, string, string]> = {
   'isNaN as the test of infinity': ['isNaN', 'js_float_is_nan(a) ? true : false', 'js_float_is_infinite(a) ? true : false'],
