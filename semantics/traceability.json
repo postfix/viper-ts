@@ -339,7 +339,10 @@
         "reject-heap-conflict",
         "reject-heap-getter",
         "reject-heap-proto",
-        "reject-clause-call"
+        "reject-clause-call",
+        "unsupported-typed-array",
+        "unsupported-array-result",
+        "unsupported-mixed-elements"
       ],
       "tests": [
         {
@@ -383,7 +386,8 @@
         "reject-vacuous",
         "reject-number-vacuous",
         "reject-heap-vacuous",
-        "open-undecided-precondition"
+        "open-undecided-precondition",
+        "bad-clause-tagged-compare"
       ],
       "tests": [
         {
@@ -882,7 +886,12 @@
         "reject-heap-spread",
         "reject-heap-computed-name",
         "reject-heap-element-access",
-        "reject-heap-condition"
+        "reject-heap-condition",
+        "unsupported-push",
+        "unsupported-hole",
+        "unsupported-length-write",
+        "unsupported-for-of",
+        "unsupported-spread"
       ],
       "tests": [
         {
