@@ -57,9 +57,9 @@ for (const [body, rules] of ACCEPTED) {
 const asValue = (operator: string) =>
   `${operator} is supported only as a statement of its own or as the update of a for, not as a value`;
 const STATEMENTS = 'the only supported expression statements are calls, assignments with = to a variable or a field, ' +
-  'and ++, --, +=, -=, *=, /=, %=, &&= and ||= on them';
+  'and ++, --, +=, -=, *=, /=, %=, &&=, ||=, &=, |=, ^=, <<=, >>= and >>>= on them';
 const FOR = 'init of a for is one assignment with = to a variable or a field, and its update can also be ++, --, ' +
-  '+=, -=, *=, /=, %=, &&= or ||=';
+  '+=, -=, *=, /=, %=, &&=, ||=, &=, |=, ^=, <<=, >>= or >>>=';
 const unsupported = (operator: string) => `the operator ${operator} is not supported`;
 
 // The expected text is that of the first rejection. The refusals of a type and of a const, which TypeScript
@@ -73,13 +73,14 @@ const REFUSED: [body: string, span: string, message: string][] = [
   ['while (x-- > 0n) { } return x;', 'x--', asValue('--')],
   ['for (; q; x = x++) { } return x;', 'x++', asValue('++')],
   // A compound assignment that is not supported: the message names it, wherever it stands.
-  // TypeScript itself refuses `>>>=` on a bigint: subset.test.ts has it on a number.
-  ...['**=', '<<=', '>>=', '&=', '|=', '^='].map((token): [string, string, string] =>
+  // `<<=`, `>>=` and `&=` with a mask are in operators-bigint.test.ts, `**=` in power.test.ts.
+  ...['|=', '^='].map((token): [string, string, string] =>
     [`x ${token} 1n; return x;`, `x ${token} 1n;`, unsupported(token)]),
   ['q ??= q; return x;', 'q ??= q;', unsupported('??=')],
-  ['for (; q; x **= 2n) { } return x;', 'x **= 2n', unsupported('**=')],
-  ['for (x <<= 1n; q; ) { } return x;', 'x <<= 1n', unsupported('<<=')],
-  ['return (x &= 1n);', 'x &= 1n', unsupported('&=')],
+  ['for (; q; x |= 2n) { } return x;', 'x |= 2n', unsupported('|=')],
+  // The init of a for takes only `=`, as for every compound form that is supported.
+  ['for (x <<= 1n; q; ) { } return x;', 'x <<= 1n', FOR],
+  ['return (x &= 1n);', 'x &= 1n', '&= is supported only as a statement of its own or as the update of a for, not as a value'],
   ['(x++); return x;', '(x++);', STATEMENTS],
   ['(x) += 1n; return x;', '(x) += 1n;', STATEMENTS],
   ['(a.value)++; return x;', '(a.value)++;', STATEMENTS],

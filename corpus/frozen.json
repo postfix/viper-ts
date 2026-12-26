@@ -1274,6 +1274,496 @@
    "id": "reject-call-function-value-runs",
    "sha256": "b78cd3f8be5b08b565e48497f12d859edb9739a530880534e78ac234b4966255",
    "reason": "function values: four more cases, for the default import and a function value of another file"
+  },
+  {
+   "id": "manifest",
+   "sha256": "ca1f51a6c86550fdfb45fba1b2ccafb9681aafe34b5424390651f77028bad5d2",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-and-number",
+   "sha256": "c4bbdee137b4f37112183c973ea59fd3cbd16f47a12fba629d4efe5392e59799",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-and-number",
+   "sha256": "82f2a1ac7b4b4576f23504ebe8340cfaa7282d333799bc25c59c6a1187fe9ef1",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-and-number",
+   "sha256": "1b5914d46b3b9ed60403e3f010452064d5beb0eeac547300d34f655d6bb82dca",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-or-number",
+   "sha256": "0b21d381fa461858bbaf1909998ebafa664ba2ac69c85fa8131736b3ffcc8d76",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-or-number",
+   "sha256": "8412854f32bcb27b01ecab4e53d6217a8d5e3e8d92f7b9ca7066816645d4453a",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-or-number",
+   "sha256": "d2732f75714e28e32a37b3b3c8e6790222309b4a185e8de9a8e8c8a574ebb9a2",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-xor-number",
+   "sha256": "7188a52d2f2a963362db497a2059035ba34728ca0f5fa9c656dc661f4aaafe27",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-xor-number",
+   "sha256": "d9040562ea7100a73b5efa9aed165f2fc38ec0c1cb62ed19a555f33f12f2f76d",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-xor-number",
+   "sha256": "c2aa0daf393798f27e3c389ec88d457640b4453753b277304e87a9ad9ce8f07c",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-not-number",
+   "sha256": "708d1638b96fec54dc96e92da86c10f8db818309aeca5593f6ef118bf15f8e4c",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-not-number",
+   "sha256": "e5bef769c9c01cc412db8ff739ad6bed575a0ff0d2901ed08aab27ec957333e8",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-not-number",
+   "sha256": "f9265849e866c80a2df45215a8be3a20623a601a619542890ea4c6356d6fdf65",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-left-number",
+   "sha256": "900bbbc166280c2d6fb659cb62e30672b90cc2d4eda85012799c4f458e4ef6f5",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-left-number",
+   "sha256": "ba11941ad1effb7e3d0c41610b40e0ee36591074bde460308290a06c53b96138",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-left-number",
+   "sha256": "6bf10dd76a00b91794f2b9dafcb97ab5f80f2b22a4f5de5e8429ddc2c1c27f29",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-right-number",
+   "sha256": "3c338f6dd6c00f9e6e277e5d7429ba246b86009cdd30d09b20e21fc614be4786",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-right-number",
+   "sha256": "9f3277b2a6d4274de30dcca485b1664bcfac124a6eedc06f8a77d6bda9236ce1",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-right-number",
+   "sha256": "96cf50146723f118eb1cd0b728d384eb7161184a8bf8c6f56e26c1e75a38e786",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-right-unsigned-number",
+   "sha256": "d477d435d31a98df7eda0e8597127279873b78d2fca4a67b5edf739e896088eb",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-right-unsigned-number",
+   "sha256": "202cab81d41c255857d9ac4a7c5b7fe79f190a3c933240e4d454659a0da8821c",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-right-unsigned-number",
+   "sha256": "f111f0c831efccb1e99fcc35b11b2f10b748b9115b085f302b2fff1c83e22f51",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-and-assign-number",
+   "sha256": "175577cdf6751216487eaf5de85866964519873b6b8e91c6e9daceeade527aa5",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-and-assign-number",
+   "sha256": "0f83d0a17758317f0f6495e807d459fa60eb76c7ab38098a2baea679b8d3475b",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-and-assign-number",
+   "sha256": "3305d6366a6df0df101f0a61a1c5047d6f2beb11c4ce131a285af6a4d470702b",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-or-assign-number",
+   "sha256": "24ff6db7b89336a2b3933d952ff7d28dff68f8c18d9462f969401a4dd0b8eaa7",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-or-assign-number",
+   "sha256": "a5142992e05292505e684395a986406807ca67330cc7073145ce61dd9cd946c3",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-or-assign-number",
+   "sha256": "2c5fb4c05f4cc3f617b2cd83036b6e6cc75d0d3dde97865ee147d32d443a3c53",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-xor-assign-number",
+   "sha256": "bfbb6a0d954572c8e722f7da678afeb787c099b2fb5ff12f719bf2df3fce12da",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-xor-assign-number",
+   "sha256": "c538343b1e360f9682adf05c16577f84ddba33492f62b556b70223d3d9a49f99",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-xor-assign-number",
+   "sha256": "a355dbf04e520de5ad70e1916d525b157077bce59bc7f85502226a1afaa88e82",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-left-assign-number",
+   "sha256": "6d559a13ffc006b7292d45749857ed1432ba7d4edaf3779141b9ef52390ed21b",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-left-assign-number",
+   "sha256": "d97062fd2e189f92811164cef3e808ec61107f468e2b5e3b5d581fea66233140",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-left-assign-number",
+   "sha256": "c375b784e4ea0c4a1164dc24b6e08bde375c282d8af208f6e28b8dc4770a0e2d",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-right-assign-number",
+   "sha256": "4e49905036e9e91305aee1705b58e84c280082221b2b835fdbb788c54e7ffdde",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-right-assign-number",
+   "sha256": "99b5b904c2996f552aa2bf3e0f4f7bb42bb5be675e4a54d2976f0281994331b6",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-right-assign-number",
+   "sha256": "0b6f3e79a8f344c562ca5c4ac350e69d4a5361586511a188d7c2ec2345024d0f",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-right-unsigned-assign-number",
+   "sha256": "a9a9245f8d4cce3a805eb260d1148df50b6c04ac875baf5e48a47680af10cee6",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-right-unsigned-assign-number",
+   "sha256": "b021203012d1590f2d2b319985ced8cef22914c26761d239433bc52e5077cf2a",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-right-unsigned-assign-number",
+   "sha256": "71135ddf3b7967e74cc4ea2ff2a12629903f1d7ba9cb9afe766e64cb9ae74018",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-and",
+   "sha256": "7a2e1cd8fc01e0fa4c9f6e791b0bbc5e5841ea8c9b3b64fec4c556886a2582dd",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-and-assign",
+   "sha256": "25c0cd02cc97ee7a3b204f1323b2aed8839cf0aa07ea38ce4a8251d93536339b",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-and-mask-bigint",
+   "sha256": "5c27c66625796387291ca2646ba2f7cfa7c38714b92d49a2b6614b3f3cc15e57",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-not",
+   "sha256": "7d789729f334c1a992428f830220467b6267f861a21c18db99260f010a6c28df",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-not-bigint",
+   "sha256": "07e473547f74709ea92a7bf0bce329b03015bfaf17fd8d92cdf07eac40ffc088",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-or",
+   "sha256": "e35b3fb2b25e17476e3a9c49d5472398f2579eb59a2ce82959a57dbb455e2a9e",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-or-assign",
+   "sha256": "1614ab7900f07c4aec8aa44d20a8f90b8aedee82d659824e426f3b70cb8f9ac3",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-xor",
+   "sha256": "865b0e7c2d861b00deef0d888adbdbfece86bb9cc2fbdd800f8b14d7aa0a31e1",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-xor-assign",
+   "sha256": "e9a209908b82e3da07d2cc6c4eb5535cb8eb404839419579969ef30a4d3dd5fc",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-left",
+   "sha256": "ea3c5af7c332930fccad7f634d82d306f388dfbff78cc4f953d3defee4473acb",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-left-assign",
+   "sha256": "d6e083e50d6636c765d452c9115bbc0edbe758fbcf3dc65bb74c109fe0f4c473",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-left-bigint",
+   "sha256": "49882bf0a36dadd378b7d5249743b757e290dc5c59e1d43267cd8bb91b4e3db4",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-right",
+   "sha256": "d542a981a4de59e0ead3802a47736e5886b59dc58e7cacd3e82c84ba46b188f1",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-right-assign",
+   "sha256": "0b4a4c2f47659e2862b4d827938d0830d29a9dc63bc8ec70fa5dc4b75e53625d",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-right-bigint",
+   "sha256": "f2f6db2677dafb1ac71821cb8adf80687684a81be4a266cfc4ea46be493986d3",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-right-unsigned",
+   "sha256": "cd2c2fd4cc5e868e72cdaab6db666a8c79af54efefb6a127f591112d980cfedb",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-right-unsigned-assign",
+   "sha256": "f8de5ff924c1a3252e97627aa28703c17d3390df1710c67a9d531dc1615e1d60",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "manifest",
+   "sha256": "01cee1b7c5d96ba5869421dd346f3a202386e8ba1a07c0c0b64f3ab168f1e0bd",
+   "reason": "merge of next/campaign-2b (4cc3a78) with the cases of the bit operators: both changes of the manifest together"
+  },
+  {
+   "id": "manifest",
+   "sha256": "e203743befce40624d4581d95dd1a7c3f7df8d07d4f310b5b9d674b6cf8a2801",
+   "reason": "Stale cases with % and ** open: real-vscode-numbers is accepted, reject-number-remainder and reject-loop-compound use forms that are still refused, true-number-remainder-by-zero is new; reviewed, no prover run"
+  },
+  {
+   "id": "reject-number-remainder",
+   "sha256": "41ce35d19d5d36d4582cf72eba8302120df0cd837de82ff5740223e340f52aed",
+   "reason": "Stale cases with % and ** open: real-vscode-numbers is accepted, reject-number-remainder and reject-loop-compound use forms that are still refused, true-number-remainder-by-zero is new; reviewed, no prover run"
+  },
+  {
+   "id": "reject-loop-compound",
+   "sha256": "56a1ba6b99a69bf9ca00bb469b74b1583242a59b01af72e732ec654f12ff74ae",
+   "reason": "Stale cases with % and ** open: real-vscode-numbers is accepted, reject-number-remainder and reject-loop-compound use forms that are still refused, true-number-remainder-by-zero is new; reviewed, no prover run"
+  },
+  {
+   "id": "true-number-remainder-by-zero",
+   "sha256": "f36445cf7330eb8831bd3ba1a37b17ee58344b73e334d762bd31ba921eac07a4",
+   "reason": "Stale cases with % and ** open: real-vscode-numbers is accepted, reject-number-remainder and reject-loop-compound use forms that are still refused, true-number-remainder-by-zero is new; reviewed, no prover run"
+  },
+  {
+   "id": "manifest",
+   "sha256": "37002a4d4c429dec81bd4b4c5ec85e5c7b44600b5d4f0d604844ca28cc8ec928",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-remainder-number",
+   "sha256": "86db545fcd7938c5f28ce527e0263cc0d6191bd56c5e4d6e6037b05df4960162",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-remainder-number",
+   "sha256": "315e45fa04a4fb1bc84708a7df0e9dc5ca4ec4ee26d2f39f5d724bdec54efc8d",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-remainder-assign-number",
+   "sha256": "fbb50977753423b0f3c58a2007c820686aacbe4aec6e6907d27cd61f5b593f00",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-remainder-assign-number",
+   "sha256": "3c369f5589d24f169a7d98f09e54218ac7af51f683dfa7b071d92023c2987aea",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-not",
+   "sha256": "3701d4477f491404e6990da5a6354c19d1edf518566fa948c53170fdda66764e",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-not",
+   "sha256": "6a4fa718cc79b4092db851e0c1ad68591fa142128d6ab2ad4f811e930e73e476",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-and-mask",
+   "sha256": "03162f57077d93aad98ea81b088e7f16b7769496afa506238fcbd13487e7fdf1",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-and-mask",
+   "sha256": "70c46e5cfac42a4bfe09a4039a65f79ae84821804a7afa35ec5e6b571dc3c012",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-and-mask",
+   "sha256": "a757c66da5ebed468daf0baa0d66412bd782e2ab5e3f903a6bc36358f57961a5",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-left",
+   "sha256": "d2e3b7e123687864841a2716148b233efc77ca2e1c90af86efa23a1c7546d83e",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-left",
+   "sha256": "f7e097628276c9c10914b1e988cad1e7f42fca8998f01553c89fa985a1ec7092",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-right",
+   "sha256": "ed1856e33229f42aaa09048ec67815ebcec7c0d0c45fad466bfe1a6c56391e27",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-right",
+   "sha256": "3f932140ea3e1a1af795d1768760ca76e699a9b6ad332612ba6a7134874461ce",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-and-mask-assign",
+   "sha256": "2ac08c3525d202aca92ed901eb1543a11e3909cde904d305218ccbdd2045b53b",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-and-mask-assign",
+   "sha256": "8d93c84ae8cad850f05351cda450aa0d81e08728d410871b22cb171bf0c35612",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-and-mask-assign",
+   "sha256": "2722505399cb679f95c7c8df37c5e853d4409a39d403c013eca9ffc50c18fedb",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-left-assign",
+   "sha256": "9f11709328fcc1438b558fe7b0dbb3ea43c5a829111af7692813a728e27effe0",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-left-assign",
+   "sha256": "0b7d2704f6d1df9f4053dc481e7fcc82f01bb8601916b9fc39ad6e81df77c072",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-left-assign",
+   "sha256": "69ebdf4bd516109fa11472f38342b3cc563188063dfb2a1c22cecc19d3c5b4eb",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-right-assign",
+   "sha256": "51760e10e600ffda8a9473b5b77ef5bd3deb3334ef63edfff1163df90e82127b",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-right-assign",
+   "sha256": "bace26726b9d16ed7b597abcd9f88974086934ec5efbec26b7c95d9467cc4a41",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-right-assign",
+   "sha256": "a94e976f226452075b76b10fefa0a08c56d4a8ea761635d684ff417dcfcd9cd9",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-remainder-number",
+   "sha256": "6698b292751b40c0791099948eb3466a77bad29334f5520bc68b1ab94cba43cd",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-remainder-assign-number",
+   "sha256": "e7732a4c815a62e9407acc4f46c95f475734f20257cf19a128f1c584577b9d9c",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-power-loop",
+   "sha256": "f79c35e0824fe803723163a2b2d55cc02d0474dc89fdc327b7909254673cb041",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-power-loop",
+   "sha256": "2345ef583ce8ed62f99ec9b7b4c97fa36649929729e0922780ca00e3191c768b",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-power-literal",
+   "sha256": "9b6e9466653a493da6dfe481e405f8a2e822a081a886a0b0d298db5144f3ae1a",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-power-literal",
+   "sha256": "bbb33cbd7065aba0394e6ebfb5c30bda8c6c41a595e48bf1acffcd1c015051a1",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-power-zero",
+   "sha256": "32fa3232111aabdda5b629816145beb9274e06ec5bd6fa87f3761806f18126e8",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-power-negative",
+   "sha256": "2cae0bc4559a3410dd0eca3900de6860a862732546fe6a8b13f575ea4f621f3c",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-power-assign",
+   "sha256": "832cf90900294ef593687d44f94a4f5092c82bd587d39a7d5c3446c88589159a",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-power-assign",
+   "sha256": "be869f368babcb69433bd375f337a9d25a08a45bd72fae5b638d9ea24e8cf016",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-power-number",
+   "sha256": "1da6ad6450eff11278d3e2785a6af6b39910d370089736465dd2fbd6e94fca1c",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-power-recursion",
+   "sha256": "dd214acf6c9310fb541076e7364be7e9308511f1bdc136661a6e54c0f60b96c8",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "manifest",
+   "sha256": "173f9aba7e2455fbf5e3ba9d47ec9fc37431222322b27bcf90af0fc57e8015a3",
+   "reason": "join of the operators with function values: the manifest holds the cases of both"
   }
  ]
 }

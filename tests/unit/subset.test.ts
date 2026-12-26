@@ -453,6 +453,11 @@ test('with one gate closed at a time, a function is read unless it needs that ca
     'module.constant': every,
     'function.value': every,
     'call.closed': every,
+    'scalar.number-bits': every,
+    'scalar.number-shift': every,
+    'scalar.bigint-bits': every,
+    'scalar.number-remainder': every,
+    'scalar.bigint-power': every,
   };
   assert.deepEqual(Object.keys(without).sort(), [...ALL_CAPABILITIES].sort());
   for (const [closed, names] of Object.entries(without)) {
@@ -513,7 +518,7 @@ const SYNTAX: Record<string, string> = {
   typeof: fn('return typeof x;'),
   'nullish coalescing': fn('return x ?? y;'),
   'bitwise and': fn('return x & y;'),
-  shift: fn('return x << y;'),
+  'bitwise or': fn('return x | y;'),
   'type assertion': fn('return x as bigint;'),
   'angle assertion': fn('return <bigint>x;'),
   satisfies: fn('return x satisfies bigint;'),
@@ -583,10 +588,10 @@ const NEIGHBORS: Record<string, string> = {
   or: fn('return x || y;'),
   conditional: fn('return x ? x : y;'),
   'conditional-boolean': fn('return x < y ? true : y;', 'boolean'),
-  negate: fn('return ~x;'),
+  negate: fn('return +x;'),
   add: fn('return x += y;'),
   subtract: fn('return x--;'),
-  multiply: fn('return x ** y;'),
+  multiply: fn('return x >>> y;'),
   divide: fn('return x /= y;'),
   remainder: fn('return x %= y;'),
   less: fn('return x < 5;', 'boolean'),
@@ -616,7 +621,7 @@ const NEIGHBORS: Record<string, string> = {
   'add-number': num('return x + 1n;'),
   'subtract-number': num('return x -= y;'),
   'multiply-number': num('return x ** y;'),
-  'divide-number': num('return x % y;'),
+  'divide-number': num('return x / 1n;'),
   'less-number': num('return x < 5n;', 'boolean'),
   'less-equal-number': num('return x <= 5n;', 'boolean'),
   'greater-number': num('return x > 5n;', 'boolean'),
@@ -1169,10 +1174,10 @@ for (const [name, [body, reasonCode, span, result]] of Object.entries(RECORD_REF
 // What the user has to write instead is in the message.
 test('a refused statement or a misplaced literal says what is supported', LIMIT, async () => {
   const statement = 'the only supported expression statements are calls, assignments with = to a variable or a field, ' +
-    'and ++, --, +=, -=, *=, /=, %=, &&= and ||= on them';
+    'and ++, --, +=, -=, *=, /=, %=, &&=, ||=, &=, |=, ^=, <<=, >>= and >>>= on them';
   const literal = 'an object literal may only be the whole value of a variable or of an assignment to a variable';
   for (const [body, message] of [
-    ['a.value **= 2n; return 0n;', 'the operator **= is not supported'], ['(a.value++); return 0n;', statement],
+    ['a.value ??= 2n; return 0n;', 'the operator ??= is not supported'], ['(a.value++); return 0n;', statement],
     ['return { value: 1n };', literal], ['a.value = { value: 1n }; return 0n;', literal],
   ] as const) {
     const found = await rejected(cell(body), 'UNSUPPORTED_SYNTAX');
@@ -1183,11 +1188,9 @@ test('a refused statement or a misplaced literal says what is supported', LIMIT,
 // `++`, `--` and compound assignments on a type that their operator does not take, and on a const. TypeScript
 // reports most of these too: this check keeps its own refusal (doc/viper-ts-updates-design.md).
 const UPDATE_REFUSALS: [body: string, reasonCode: string, span: string, message: string][] = [
-  ['let z = 1; z >>>= 1; return 0n;', 'UNSUPPORTED_SYNTAX', 'z >>>= 1;', 'the operator >>>= is not supported'],
   ['let q = a.open; q++; return 0n;', 'UNSUPPORTED_TYPE', 'q++', '++ needs a bigint or a number, not a boolean'],
   ['a.open--; return 0n;', 'UNSUPPORTED_TYPE', 'a.open--', '-- needs a bigint or a number, not a boolean'],
   ['let c = a; c++; return 0n;', 'UNSUPPORTED_TYPE', 'c++', '++ needs a bigint or a number, not a record'],
-  ['let y = 1; y %= 2; return 0n;', 'UNSUPPORTED_TYPE', 'y %= 2', 'remainder does not accept number and number'],
   ['let x = 1n; x &&= a.open; return x;', 'UNSUPPORTED_TYPE', 'x &&= a.open', 'and does not accept bigint and boolean'],
   ['let q = a.open; q += q; return 0n;', 'UNSUPPORTED_TYPE', 'q += q', 'add does not accept boolean and boolean'],
   ['a.value += 1; return 0n;', 'UNSUPPORTED_TYPE', 'a.value += 1', 'add does not accept bigint and number'],
@@ -1313,19 +1316,18 @@ test('gives the number rules and types', LIMIT, async () => {
 
 // Everything under "Still refused" of the M2 design.
 const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'UNSUPPORTED_CALL', string][] = [
-  ...['x % y', 'x + 1n', 'x - 1n', 'x * true', 'x / 1n', 'x === 1n', 'x !== false', 'x < true', '1n < x', 'x ? 1 : 2']
+  ...['x + 1n', 'x - 1n', 'x * true', 'x / 1n', 'x === 1n', 'x !== false', 'x < true', '1n < x', 'x ? 1 : 2']
     .map((e): [string, 'UNSUPPORTED_TYPE', string] => [e, 'UNSUPPORTED_TYPE', num(`const a = ${e}; return x;`)]),
   ...['!x', 'x && y', 'x || y']
     .map((e): [string, 'UNSUPPORTED_TYPE', string] => [e, 'UNSUPPORTED_TYPE', num(`const a = ${e}; return x;`)]),
   ['a number condition', 'UNSUPPORTED_TYPE', num('if (x) { return x; } return y;')],
-  ...['x ** y', '+x', '++x', '--x', 'x++', 'x--', 'x == y', 'x != y', 'x & y', 'x | y', 'x ^ y', '~x', 'x << y', 'x >> y', 'x >>> y',
+  ...['x ** y', '+x', '++x', '--x', 'x++', 'x--', 'x == y', 'x != y',
     'Object.is(x, y)', 'Number.isNaN(x)', 'Number.MAX_VALUE', 'Math.abs(x)', 'NaN', 'Infinity']
     .map((e): [string, 'UNSUPPORTED_SYNTAX', string] => [e, 'UNSUPPORTED_SYNTAX', num(`const a = ${e}; return x;`)]),
   // As a value: as a statement of its own, `x += y` is accepted (doc/viper-ts-updates-design.md).
   ...['+=', '-=', '*=', '/=', '%=']
     .map((o): [string, 'UNSUPPORTED_SYNTAX', string] => [o, 'UNSUPPORTED_SYNTAX', num(`const a = (x ${o} y); return x;`)]),
   ['**=', 'UNSUPPORTED_SYNTAX', num('x **= y; return x;')],
-  ['%= on number', 'UNSUPPORTED_TYPE', num('x %= y; return x;')],
   ['a call of a global', 'UNSUPPORTED_CALL', num('const a = parseFloat(x); return x;')],
   // A string literal is in the subset, so only the call is refused.
   ['parseFloat("1")', 'UNSUPPORTED_CALL', num('const a = parseFloat("1"); return x;')],
@@ -1426,7 +1428,7 @@ const IN_LOOPS: Record<string, [body: string, span: string]> = {
   'no condition': ['for (let i = 0n; ; i = i + 1n) { } return n;', 'for (let i = 0n; ; i = i + 1n) { }'],
   var: ['for (var i = 0n; q; ) { } return n;', 'var i = 0n'],
   increment: ['for (let i = 0n; q; n = i++) { } return n;', 'i++'],
-  compound: ['for (let i = 0n; q; i **= 2n) { } return n;', 'i **= 2n'],
+  compound: ['for (let i = 0n; q; i ??= 2n) { } return n;', 'i ??= 2n'],
   comma: ['for (let i = 0n; q; i = i + 1n, i = i + 1n) { } return n;', 'i = i + 1n, i = i + 1n'],
   'a call as the update': ['for (; q; g(n)) { } return n;', 'g(n)'],
   'a call as the init': ['for (g(n); q; ) { } return n;', 'g(n)'],

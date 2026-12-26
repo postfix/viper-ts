@@ -18,7 +18,7 @@
           "id": { "type": "string", "pattern": "^[a-z]+(-[a-z]+)*$" },
           "syntax": { "type": ["string", "null"] },
           "ecmascript": { "type": "string", "pattern": "^sec-[a-z-]+$" },
-          "capability": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant", "function.value"] },
+          "capability": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant", "function.value", "scalar.number-bits", "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power"] },
           "representation": {
             "description": "The type of the value that the rule works on; null for a rule that reads no value",
             "enum": ["bigint", "boolean", "number", "record", "string", "tagged", null]
@@ -37,7 +37,7 @@
             }
           },
           "viper": { "type": ["string", "null"] },
-          "helper": { "enum": ["js_bigint_div", "js_bigint_mod", "js_math_trunc", "js_math_round", "js_math_sign", "js_math_max", "js_math_min", null] },
+          "helper": { "enum": ["js_bigint_div", "js_bigint_mod", "js_math_trunc", "js_math_round", "js_math_sign", "js_math_max", "js_math_min", "js_bit_and", "js_bit_or", "js_bit_xor", "js_bit_not", "js_shift_left", "js_shift_right", "js_shift_right_unsigned", "js_bigint_shl", "js_bigint_two_to", "js_num_rem", "js_bigint_pow", null] },
           "cases": {
             "type": "object",
             "additionalProperties": false,

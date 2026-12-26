@@ -15,7 +15,7 @@ export interface Site {
 // An obligation as the emitter and the judgement of a run know it, without what only the receipt says.
 export type Listed = Site & Pick<Obligation, 'id' | 'state' | 'diagnostic'>;
 
-// The one error, and its reason, that rejects a kind of obligation. A division and the transfer of a call
+// The one error, and its reason, that rejects a kind of obligation. A division, a power and the transfer of a call
 // take any reason.
 const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   postcondition: { error: 'postcondition.violated', reason: 'assertion.false' },
@@ -25,6 +25,8 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   write_effect: { error: 'assert.failed', reason: 'assertion.false' },
   source_division: { error: 'application.precondition' },
   contract_division: { error: 'application.precondition' },
+  source_exponent: { error: 'application.precondition' },
+  contract_exponent: { error: 'application.precondition' },
   narrowing: { error: 'application.precondition' },
   invariant_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
   invariant_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },

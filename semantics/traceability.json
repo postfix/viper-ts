@@ -560,6 +560,25 @@
         "negate-number"
       ],
       "cases": [
+        "reject-bit-and-number",
+        "reject-bit-or-number",
+        "reject-bit-xor-number",
+        "reject-bit-not-number",
+        "reject-shift-left-number",
+        "reject-shift-right-number",
+        "reject-shift-right-unsigned-number",
+        "reject-number-remainder",
+        "reject-bit-and-mask",
+        "reject-bit-and-mask-assign",
+        "reject-shift-left-assign",
+        "reject-shift-right-assign",
+        "reject-power-number",
+        "reject-bit-and-assign-number",
+        "reject-bit-or-assign-number",
+        "reject-bit-xor-assign-number",
+        "reject-shift-left-assign-number",
+        "reject-shift-right-assign-number",
+        "reject-shift-right-unsigned-assign-number",
         "reject-number-literal-digits",
         "reject-number-literal-start",
         "reject-number-separator-infinity",
@@ -622,8 +641,8 @@
           "test": "replay confirms violations that need -0 and NaN"
         },
         {
-          "file": "tests/unit/subset.test.ts",
-          "test": "refused number form: x % y"
+          "file": "tests/unit/remainder.test.ts",
+          "test": "% and %= on numbers are accepted under their own rules"
         },
         {
           "file": "tests/unit/subset.test.ts",
@@ -670,8 +689,7 @@
         "remainder"
       ],
       "cases": [
-        "reject-number",
-        "reject-number-remainder"
+        "reject-number"
       ],
       "tests": [
         {
@@ -745,6 +763,7 @@
         "add-string"
       ],
       "cases": [
+        "true-number-remainder-by-zero",
         "reject-number-condition",
         "reject-number-nan-name",
         "true-string-flow",

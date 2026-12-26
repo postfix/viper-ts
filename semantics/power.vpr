@@ -1,0 +1,336 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+//
+// BigInt::exponentiate. A literal exponent from 0 to 64 has a product of its own, because one unfolding of the
+// recursion does not prove `x ** 2 === x * x`. A negative exponent throws RangeError in JavaScript.
+function js_bigint_pow(x: Int, e: Int): Int
+  requires 0 <= e
+{
+  e == 0 ? 1 : x * js_bigint_pow(x, e - 1)
+}
+
+function js_bigint_power_0(x: Int): Int
+{
+  1
+}
+
+function js_bigint_power_1(x: Int): Int
+{
+  x
+}
+
+function js_bigint_power_2(x: Int): Int
+{
+  x * x
+}
+
+function js_bigint_power_3(x: Int): Int
+{
+  x * x * x
+}
+
+function js_bigint_power_4(x: Int): Int
+{
+  x * x * x * x
+}
+
+function js_bigint_power_5(x: Int): Int
+{
+  x * x * x * x * x
+}
+
+function js_bigint_power_6(x: Int): Int
+{
+  x * x * x * x * x * x
+}
+
+function js_bigint_power_7(x: Int): Int
+{
+  x * x * x * x * x * x * x
+}
+
+function js_bigint_power_8(x: Int): Int
+{
+  x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_9(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_10(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_11(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_12(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_13(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_14(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_15(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_16(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_17(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_18(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_19(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_20(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_21(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_22(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_23(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_24(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_25(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_26(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_27(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_28(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_29(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_30(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_31(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_32(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_33(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_34(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_35(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_36(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_37(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_38(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_39(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_40(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_41(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_42(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_43(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_44(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_45(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_46(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_47(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_48(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_49(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_50(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_51(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_52(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_53(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_54(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_55(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_56(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_57(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_58(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_59(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_60(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_61(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_62(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_63(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}
+
+function js_bigint_power_64(x: Int): Int
+{
+  x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x * x
+}

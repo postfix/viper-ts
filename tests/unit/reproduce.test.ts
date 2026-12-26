@@ -1575,6 +1575,18 @@ test("no run of the recorded replay.json breaks anything that the receipt does n
   }
 });
 
+test("the run that raised to a negative exponent is that of the witness", async () => {
+  const negative: TargetResult["replay"] = { status: "violation_found", witness: [{ type: "bigint", value: "1" }], clauseId: null,
+    concreteOutcome: { threw: { name: "RangeError", message: "undefined must be positive" } }, executionIdentity: IDENTITY };
+  const run = { input: negative.witness, ...negative.concreteOutcome, violates: "negative-exponent" };
+  const violated = (bundle: Bundle) => {
+    replayed(negative, replayFile([run]))(bundle);
+    target(bundle).status = "VIOLATION";
+    target(bundle).reasonCode = "RUNTIME_ERROR";
+  };
+  assert.deepEqual(await found(violated, violated), []);
+});
+
 // reproduce tries the recorded witness before the witness file, so it does not come to the input that verify
 // left untried.
 test("a bundle whose verify left an input of the witness file untried is a match", { timeout: 600_000 }, async () => {

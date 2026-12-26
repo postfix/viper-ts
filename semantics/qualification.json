@@ -50,6 +50,26 @@
   {
    "id": "function.value",
    "gate": "closed"
+  },
+  {
+   "id": "scalar.number-bits",
+   "gate": "closed"
+  },
+  {
+   "id": "scalar.number-shift",
+   "gate": "closed"
+  },
+  {
+   "id": "scalar.bigint-bits",
+   "gate": "closed"
+  },
+  {
+   "id": "scalar.number-remainder",
+   "gate": "closed"
+  },
+  {
+   "id": "scalar.bigint-power",
+   "gate": "closed"
   }
  ],
  "evidence": {

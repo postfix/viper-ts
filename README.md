@@ -104,6 +104,10 @@ A search in 58 open-source projects gave 306 functions to `verify`, in the versi
 | `Math` | Each function as its own IEEE 754 rule; in the code. `scalar.math` is closed in this version |
 | Result types that are not written | The type of the returned values; in the code. `function.inferred-result` is closed in this version |
 | Module constants | A `const` with a literal, of a file that runs nothing; in the code. `module.constant` is closed in this version |
+| Bitwise operators and shifts | `&`, `\|`, `^`, `~`, `<<`, `>>` and `>>>` on `number`, in 32 bits as ECMAScript; in the code. `scalar.number-bits` and `scalar.number-shift` are closed in this version |
+| Remainder of numbers | `%` and `%=` on `number`; in the code. `scalar.number-remainder` is closed in this version |
+| Powers of `bigint` | `**` and `**=` on `bigint`; in the code and in clauses. `scalar.bigint-power` is closed in this version |
+| Bit operators on `bigint` | `~`, `&` with a mask `2^k - 1`, `<<` and `>>`, and their compound forms; in the code. `scalar.bigint-bits` is closed in this version |
 | Mutable arrays | Reference identity and indexed permissions (planned extension) |
 
 Support is introduced only after semantic qualification. Not all JavaScript or TypeScript programs can be represented soundly by these rules. Dynamic coercion, proxies/accessors, arbitrary external calls, reflection, async behavior and other unmodeled features are initially outside the supported subset.

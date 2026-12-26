@@ -426,7 +426,7 @@
       "required": ["id", "kind", "sourceSpan", "silverSpan", "state", "origin", "sourceSha256"],
       "properties": {
         "id": { "type": "string" },
-        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "narrowing", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept", "well_formed", "precondition_admission", "closure_member", "closure_callee"] },
+        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "source_exponent", "contract_exponent", "narrowing", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept", "well_formed", "precondition_admission", "closure_member", "closure_callee"] },
         "clauseId": { "type": "string" },
         "callee": {
           "type": "object",
@@ -449,7 +449,7 @@
           "if": { "type": "object", "properties": { "kind": { "const": "narrowing" } } },
           "then": { "type": "object" },
           "else": {
-            "if": { "type": "object", "properties": { "kind": { "enum": ["source_division", "read_effect", "write_effect", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept", "closure_member", "closure_callee"] } } },
+            "if": { "type": "object", "properties": { "kind": { "enum": ["source_division", "source_exponent", "read_effect", "write_effect", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept", "closure_member", "closure_callee"] } } },
             "then": { "type": "object", "properties": { "origin": { "const": "source" } }, "not": { "type": "object", "required": ["clauseId"] } },
             "else": {
               "type": "object",
@@ -543,7 +543,7 @@
                   "type": "object",
                   "additionalProperties": false,
                   "required": ["name", "message"],
-                  "properties": { "name": { "const": "RangeError" }, "message": { "const": "Division by zero" } }
+                  "properties": { "name": { "const": "RangeError" }, "message": { "enum": ["Division by zero", "undefined must be positive"] } }
                 },
                 "heap": { "type": "array", "maxItems": 256, "items": { "$ref": "#/definitions/object" } },
                 "accesses": { "type": "array", "maxItems": 2570, "items": { "$ref": "#/definitions/access" } }
@@ -694,7 +694,7 @@
       "required": ["kind", "state"],
       "properties": { "state": { "const": "REJECTED" } },
       "anyOf": [
-        { "type": "object", "properties": { "kind": { "enum": ["contract_division", "well_formed"] } } },
+        { "type": "object", "properties": { "kind": { "enum": ["contract_division", "contract_exponent", "well_formed"] } } },
         { "type": "object", "required": ["clauseId"], "properties": { "kind": { "const": "narrowing" } } }
       ]
     },
@@ -813,7 +813,7 @@
               "obligations": {
                 "type": "array",
                 "contains": { "type": "object", "properties": { "state": { "const": "REJECTED" } }, "anyOf": [
-                  { "type": "object", "properties": { "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept"] } } },
+                  { "type": "object", "properties": { "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "source_exponent", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept"] } } },
                   { "type": "object", "properties": { "kind": { "const": "narrowing" } }, "not": { "type": "object", "required": ["clauseId"] } }
                 ] }
               }

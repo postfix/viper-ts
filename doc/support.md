@@ -4,7 +4,7 @@ Viper-TS checks that a TypeScript function meets a contract that you write. It p
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
 
-There are twelve capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant` and `function.value`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math`, `module.constant` and `function.value` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
+There are seventeen capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder` and `scalar.bigint-power`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math`, `module.constant` and `function.value` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
 
 ## Example
 
@@ -313,14 +313,14 @@ export function twice(n: bigint): bigint {
 
 ### `++`, `--` and compound assignments
 
-`x++`, `++x`, `x--`, `--x`, `x += e`, `x -= e`, `x *= e`, `x /= e`, `x %= e`, `x &&= e` and `x ||= e` mean the same as the long form with `=`, such as `x = x + e`. The target is a `let` variable, a parameter or a field `a.f`.
+`x++`, `++x`, `x--`, `--x`, `x += e`, `x -= e`, `x *= e`, `x /= e`, `x %= e`, `x &&= e`, `x ||= e` and, where their operators are supported, `x &= e`, `x |= e`, `x ^= e`, `x <<= e`, `x >>= e` and `x >>>= e` mean the same as the long form with `=`, such as `x = x + e`. The target is a `let` variable, a parameter or a field `a.f`.
 
 - **Where:** as a statement of its own, or as the last part of a `for`. As a value, such as `return x++` or `y = (x += 1n)`, it is refused.
-- **Types:** those of the operator. `%=` is for `bigint` only, and `&&=` and `||=` for `boolean`.
+- **Types:** those of the operator. `%=` on `number` needs `scalar.number-remainder`, `&&=` and `||=` for `boolean`, and the bitwise and shift forms are those of the two sections on bit operators below.
 - **Order:** the old value of the target is read before `e` is evaluated. In `a.f += g(a)`, the field is read before the call.
 - **Effects:** an update of `a.f` needs the `write` effect on it, also `a.f ||= e` when JavaScript would not write.
 - **Division:** `/=` and `%=` on `bigint` need a right side that is not zero, as `/` and `%` do.
-- **Refused:** `**=`, the shifts, `&=`, `|=`, `^=`, `??=`, an update in the first part of a `for`, and an update in brackets.
+- **Refused:** `**=` on `number`, `??=`, an update in the first part of a `for`, and an update in brackets.
 
 [viper-ts-updates-design.md](viper-ts-updates-design.md) has the rules in full.
 
@@ -429,7 +429,7 @@ A proof is about the files and settings that were read in that run. It does not 
 | Recursion, `break`, `continue`, `return` in a loop, calls to functions that are not listed | Use a variable in the condition; list the function with its contract. See "Loops" and "Calls". |
 | Module constants that are not literals, and globals (and every module constant while `module.constant` is closed) | A literal, or a parameter with a `requires` clause. |
 | `x++` or `x += 1n` as a value, assignment inside an expression | A statement of its own in front: `x++;` |
-| `**=`, `<<=`, `>>=`, `>>>=`, `&=`, `\|=`, `^=`, `??=` | The long form, where its operator is supported. |
+| `**=` on `number`, `??=` | The long form, where its operator is supported. |
 | `==`, `!=` | `===`, `!==` |
 | `var` | `let` or `const` |
 | `!x` or `x && y` on a `bigint` or `number` | For `bigint`: `x === 0n`, `x !== 0n && y !== 0n`. For `number`, where NaN counts as false: `x === 0 \|\| x !== x` for `!x`, and `x !== 0 && x === x` for a truthy `x`. |
@@ -572,6 +572,32 @@ This holds when `function.inferred-result` is open. `function.inferred-result` i
 A function without a written result type is accepted when it has at least one `return` with a value, every `return` expression has the same type, and that type is `bigint`, `boolean`, `number` or `string` (a `string` also needs `scalar.string`). Every path must still return, and a caller has the inferred type. Where TypeScript infers a type predicate (`x is bigint`), Viper-TS does not take it: the result is a `boolean`, and a caller has to prove what it narrows.
 
 Refused with `UNSUPPORTED_TYPE`, `the result type must be written`: returns of two types, a `null`, `undefined` or nullable return, and a record. Async functions and generators stay refused. A literal union gives no domain to an inferred result: it is a `string`.
+
+## Bitwise operators and shifts
+
+This holds when `scalar.number-bits` (`&`, `|`, `^`, `~`) or `scalar.number-shift` (`<<`, `>>`, `>>>`) is open. `scalar.number-bits` and `scalar.number-shift` are closed in this version, where a target that uses one of these operators ends with `UNSUPPORTED`.
+
+The operators and their compound assignments are supported on two `number` values, as ECMAScript defines them: each operand is converted to 32 bits, and the count of a shift is its low 5 bits. The forms on `bigint` are the next section.
+
+## `**`
+
+This holds when `scalar.bigint-power` is open. `scalar.bigint-power` is closed in this version, where a target that uses `**` on `bigint` ends with `UNSUPPORTED`.
+
+`x ** e` and `x **= e` on `bigint` are BigInt::exponentiate. A negative exponent throws `RangeError`, so each `**` has an obligation that its exponent is not negative, and a run that raises to one is a violation. With a literal exponent from 0 to 64 the proof writes the product; with any other exponent it unfolds a recursive function one step, so a property of an unknown exponent mostly needs a loop invariant. A contract that mixes an exponent up to 64 with one above it, such as `x ** 65n === x ** 64n * x`, is mostly not proved, as nothing relates the product to the recursion.
+
+`**` on `number` is not supported: ECMAScript lets the engine approximate it, as `Math.pow`. Write a product such as `x * x`.
+
+## `%` on `number`
+
+This holds when `scalar.number-remainder` is open. `scalar.number-remainder` is closed in this version, where a target that uses `%` on `number` ends with `UNSUPPORTED`.
+
+`a % b` and `a %= b` are Number::remainder. The proof does not compute it: it takes postconditions about its range, its sign and, for integral operands up to 2^53, its value as given, and the receipt says so. A value that no postcondition gives, such as `7.5 % 2 === 1.5`, is not proved.
+
+## Bit operators on `bigint`
+
+This holds when `scalar.bigint-bits` is open. `scalar.bigint-bits` is closed in this version, where a target that uses one of these operators ends with `UNSUPPORTED`.
+
+`~x` is `-x - 1`. `x & m` and `m & x` are supported only with a mask that is a literal of the form `2^k - 1`, with `k` from 0 to 1024. `x << n` and `x >> n` are supported; a literal count from -1024 to 1024 is written out as a power of two, and another count unfolds the power only once per use, so a claim about it needs a precondition or a loop invariant that names the same count. `|`, `^` and `>>>` are not supported on `bigint`. The compound forms `&=`, `<<=` and `>>=` are supported in the same way.
 
 ## Before you share a bundle
 

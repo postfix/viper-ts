@@ -93,7 +93,7 @@ export interface ClaimCallee {
 }
 
 export type ObligationKind =
-  | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division" | "narrowing"
+  | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division" | "source_exponent" | "contract_exponent" | "narrowing"
   | "invariant_entry" | "invariant_kept" | "loop_permission_entry" | "loop_permission_kept" | "loop_frame_entry"
   | "loop_frame_kept" | "call_effect" | "call_requires" | "call_transfer"
   | "declared_type" | "declared_type_entry" | "declared_type_kept"
@@ -307,8 +307,13 @@ function parameterAssumptions(
 const INTRINSIC_MATH = "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript source files that the compiler loads for the project, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: JavaScript files, packages, files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project.";
 // Added to trusted-tools for such a target.
 const TRUSTED_MATH = "The same holds for the meaning of semantics/math.vpr";
+// Added for a target with a bitwise operator or a shift on numbers.
+const TRUSTED_BITS = "The same holds for the meaning of semantics/bits.vpr, Z3's bit-vector theory and its fp.to_ieee_bv";
+// Added for a target with `%` on numbers: the one function without a body.
+const TRUSTED_REMAINDER = "The same holds for the postconditions of js_num_rem in semantics/remainder.vpr, which the proof takes as given and does not prove, and for Z3's bvurem and its fp.to_ieee_bv";
+const BIT_FEATURES: ReadonlySet<string> = new Set(["scalar.number-bits", "scalar.number-shift"]);
 
-export interface Closure { loops: readonly string[]; more?: number; imports: boolean; constants?: boolean; called?: boolean; math?: boolean }
+export interface Closure { loops: readonly string[]; more?: number; imports: boolean; constants?: boolean; called?: boolean; math?: boolean; bits?: boolean; remainder?: boolean }
 const MAX_LOOPS_NAMED = 100;
 
 export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "constants" | "invariants" | "callees"> & { features?: readonly string[] } | undefined }
@@ -322,6 +327,8 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
   let math: boolean = false;
   let constants: boolean = false;
   let called: boolean = false;
+  let bits: boolean = false;
+  let remainder: boolean = false;
   const seen = new Set<number>();
   const own = member(index)?.file;
   const walk = (at: number) => {
@@ -338,6 +345,8 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     called ||= (at !== index || (found.claim?.callees?.length ?? 0) > 0) && found.claim?.features?.includes("function-value") === true;
     imports ||= found.file !== own || constants || called;
     math ||= found.claim?.features?.includes("scalar.math") === true;
+    bits ||= found.claim?.features?.some((feature) => BIT_FEATURES.has(feature)) === true;
+    remainder ||= found.claim?.features?.includes("scalar.number-remainder") === true;
     const invariants = found.claim?.invariants ?? [];
     const named = invariants.slice(0, MAX_LOOPS_NAMED - loops.length);
     for (const { loop } of named) loops.push(`${found.file}:${loop.startLine} in ${found.symbol}`);
@@ -345,7 +354,7 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     for (const { target } of found.claim?.callees ?? []) walk(target);
   };
   walk(index);
-  return { loops, more, imports, ...(constants ? { constants } : {}), ...(called ? { called } : {}), ...(math ? { math } : {}) };
+  return { loops, more, imports, ...(constants ? { constants } : {}), ...(called ? { called } : {}), ...(math ? { math } : {}), ...(bits ? { bits } : {}), ...(remainder ? { remainder } : {}) };
 }
 
 // The contract of a function, as the claim of a caller links it.
@@ -378,7 +387,12 @@ export function assumptionsOf(
 ): Assumption[] {
   const records = domain.some(({ type }) => type === "record");
   const written = new Set(effects.flatMap(({ root, field, mode }) => (mode === "write" ? [key(root, field)] : [])));
-  const trusted = [...(strings ? [TRUSTED_STRINGS] : []), ...(closure.math ? [TRUSTED_MATH] : [])];
+  const trusted = [
+    ...(strings ? [TRUSTED_STRINGS] : []),
+    ...(closure.math ? [TRUSTED_MATH] : []),
+    ...(closure.bits ? [TRUSTED_BITS] : []),
+    ...(closure.remainder ? [TRUSTED_REMAINDER] : []),
+  ];
   return [
     ...ASSUMPTIONS.map((assumption) =>
       (records && assumption.id === "typed-callers" ? { ...assumption, text: TYPED_RECORD_CALLERS }
@@ -481,6 +495,7 @@ const hasLoop = ({ features }: Claim) => features.includes("while") || features.
 const hasCall = (claim: Claim) => usesAny(claim, "call");
 const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
 // Strings, tagged values and the forms of M5, which the profile m5 brings.
+// One pass over the features, however many forms there are.
 const M5_FEATURES: ReadonlySet<string> = new Set([
   "scalar.string",
   "scalar.tagged",
@@ -488,6 +503,10 @@ const M5_FEATURES: ReadonlySet<string> = new Set([
   "scalar.math",
   "module.constant",
   "function.value",
+  ...BIT_FEATURES,
+  "scalar.bigint-bits",
+  "scalar.number-remainder",
+  "scalar.bigint-power",
 ]);
 const isM5 = (claim: Claim) => claim.features.some((feature) => M5_FEATURES.has(feature));
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;
@@ -657,7 +676,7 @@ function checkEvidence(
 }
 
 const KINDS: readonly ObligationKind[] = [
-  "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "narrowing",
+  "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "source_exponent", "contract_exponent", "narrowing",
   "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry",
   "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry",
   "declared_type_kept",
@@ -1111,9 +1130,9 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
       continue;
     }
     if (clauseId === undefined) continue;
-    // A clause of an invariant has its two obligations and those of its divisions.
+    // A clause of an invariant has its two obligations and those of its divisions and powers.
     const known = kind === "invariant_entry" || kind === "invariant_kept" ? invariantClauses.has(clauseId)
-      : clauses.has(clauseId) || ((kind === "contract_division" || kind === "well_formed" || kind === "narrowing") && invariantClauses.has(clauseId));
+      : clauses.has(clauseId) || ((kind === "contract_division" || kind === "contract_exponent" || kind === "well_formed" || kind === "narrowing") && invariantClauses.has(clauseId));
     if (!known) return "an obligation names an unknown clause";
   }
   const wrongAdded = addedProblem(result, receipt.schemaVersion, [...clauses, ...invariantClauses]);
