@@ -157,12 +157,12 @@ test("run stops the program and its children at the time limit", async () => {
   await gone(pids);
 });
 
-// Stands for a spawn that the system refuses, as at its limit of tasks: Node gives a child without a process ID and
-// no streams, and says why in the next tick.
+// Stands for a spawn that the system refuses, as at its limit of open files: Node gives a child without a process ID and,
+// for this error, without streams, and says why in the next tick.
 function refuseSpawn(t: TestContext): void {
   const spawned = mock.method(childProcess, "spawn", () => {
     const child = new EventEmitter() as ChildProcess;
-    process.nextTick(() => child.emit("error", Object.assign(new Error("spawn /bin/sh EAGAIN"), { code: "EAGAIN" })));
+    process.nextTick(() => child.emit("error", Object.assign(new Error("spawn /bin/sh EMFILE"), { code: "EMFILE" })));
     return child;
   });
   syncBuiltinESMExports();
@@ -175,8 +175,8 @@ function refuseSpawn(t: TestContext): void {
 test("a wait for what a program writes ends with the error of its start", async (t) => {
   refuseSpawn(t);
   const options = { program: "/bin/sh", args: [], cwd: folder, timeoutMs: 5000, maxOutputBytes: 100 };
-  await assert.rejects(tree("hang"), { code: "EAGAIN" });
-  await assert.rejects(blockUntilEnded(join(folder, "never"), run(options)), { code: "EAGAIN" });
+  await assert.rejects(tree("hang"), { code: "EMFILE" });
+  await assert.rejects(blockUntilEnded(join(folder, "never"), run(options)), { code: "EMFILE" });
   // Work that ends without what was waited for, as a command that reports its failed start and exits.
   await assert.rejects(waitFor(() => false, "the file", Promise.resolve("done")), /ended before the file: 'done'/);
 });

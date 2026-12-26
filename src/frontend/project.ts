@@ -20,6 +20,7 @@ import { stableStringify } from "../json.ts";
 import { isInterrupted, onInterrupt } from "../process.ts";
 import { installedPrograms, type Pin } from "../toolchain.ts";
 import { checkProjectCompiler, CompilerError } from "./compiler.ts";
+import { refusal } from "../terminal.ts";
 import { clientOptions, type CompilerStart } from "../confine.ts";
 import { crashesCompiler } from "./precheck.ts";
 import { replacements, exportsValue } from "./replaced.ts";
@@ -860,7 +861,11 @@ function watch(
       }
       // A fault of Viper-TS.
       if (isFault(error) && !ended()) throw error;
-      throw fail(ended() ? "the compiler process ended" : quoted ? (error as Error).message : "a request failed");
+      // A start that the system refused is said without the compiler's text, which names the program.
+      // Asked before ended(): Node gives a child that EAGAIN refused a negative exit code.
+      const refused = client.process?.pid === undefined ? refusal(error) : undefined;
+      throw fail(refused ? `the compiler process was not started: ${refused}` : ended() ? "the compiler process ended"
+        : quoted ? (error as Error).message : "a request failed");
     } finally {
       clearTimeout(timer);
       clearInterval(poll);

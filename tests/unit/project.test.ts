@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import childProcess from "node:child_process";
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -490,6 +493,31 @@ test("COMPILER_FAILED: a compiler that exits, and one that does not answer in th
   const hangs = standIn(t, p, "exec sleep 1000");
   rmSync(p.at("compiler.pid"));
   await pastLimit(t, hangs, () => open(t, p.at("tsconfig.json"), { compiler: hangs.script }));
+});
+
+test("COMPILER_FAILED: a compiler that the system refuses to start says so, and names no path", LIMIT, async (t) => {
+  const p = folder(t, { "tsconfig.json": "{}", ...OK });
+  // Node throws for ENOMEM. For EAGAIN it gives a child without a process ID, with a negative exit code and its
+  // streams, and emits the error in the next tick.
+  let throws = false;
+  const spawned = t.mock.method(childProcess, "spawn", (program: string) => {
+    const code = throws ? "ENOMEM" : "EAGAIN";
+    const error = Object.assign(new Error(`spawn ${program} ${code}`), { code, syscall: `spawn ${program}` });
+    if (throws) throw error;
+    const child = Object.assign(new EventEmitter(), {
+      pid: undefined, exitCode: -11, signalCode: null, stdin: new PassThrough(), stdout: new PassThrough(), kill: () => false,
+    });
+    process.nextTick(() => child.emit("error", error));
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { spawned.mock.restore(); syncBuiltinESMExports(); });
+  const expected = { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process was not started: the system refused a new thread, process or memory" };
+  for (throws of [false, true]) {
+    await assert.rejects(open(t, p.at("tsconfig.json")), expected);
+    // Also for a caller that leaves the compiler's text out.
+    await assert.rejects(watched(new API({ cwd: "/" }), async () => {}), expected);
+  }
 });
 
 test("COMPILER_FAILED: a compiler that dies during a later request, which would stay open forever", LIMIT, async (t) => {

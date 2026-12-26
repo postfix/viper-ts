@@ -32,6 +32,17 @@ export function portableMessage(error: unknown): string {
   return typeof code === "string" ? code : withoutFolders(typeof message === "string" ? message : String(error));
 }
 
+// What Node, the compiler and Java say when the system refuses them a thread, a process or memory. What a program
+// says can name folders, so a report has this one sentence and nothing of it.
+const REFUSALS = /failed to create new OS thread|Resource temporarily unavailable|unable to create (?:new )?native thread|pthread_create failed|Cannot allocate memory|spawn (?:.* )?E(?:AGAIN|NOMEM)\b/i;
+export const REFUSED = "the system refused a new thread, process or memory";
+
+// REFUSED, where the text or the error says so.
+export function refusal(said: unknown): typeof REFUSED | undefined {
+  const { message } = (said ?? {}) as { message?: unknown };
+  return REFUSALS.test(typeof message === "string" ? message : String(said)) ? REFUSED : undefined;
+}
+
 // The stack names folders of this computer: for standard error only, never for a receipt.
 export function printStack(error: unknown): void {
   const text = String((error as Error | undefined)?.stack ?? error);
