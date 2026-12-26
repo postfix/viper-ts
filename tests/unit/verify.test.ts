@@ -2527,6 +2527,22 @@ test("with the gate of function values closed, what needs one of their rules is 
     assert.deepEqual([first!.status, first!.diagnostics[0]!.message], ["UNSUPPORTED", gate], files["src/a.ts"]);
   }
 });
+// Design "When the value exists": a call of a function value rests on module-resolution, as a constant does.
+test("the claim of a caller of a function value states what the check of early calls leaves out", LIMIT, async (t) => {
+  const assumed = async (files: Record<string, string>, targets: [file: string, symbol: string][]) => {
+    const s = setup(t, { files, targets: targets.map(([file, symbol]) => ({ file, symbol, ensures: [] })) });
+    const { receipt } = await run(s.options);
+    return receipt!.targets.map((one) => {
+      assert.equal(one.status, "PROVED", JSON.stringify(one));
+      return one.claim!.assumptions.find(({ id }) => id === "module-resolution")?.text.match(/before the file of the constant or of the called function has run$/) != null;
+    });
+  };
+  const one = "export const g = (): bigint => 5n;\n";
+  assert.deepEqual(await assumed({ "src/a.ts": `${one}export function f(): bigint { return g(); }\n` }, [["src/a.ts", "f"], ["src/a.ts", "g"]]), [true, false]);
+  assert.deepEqual(await assumed({ "src/a.ts": `${one}export function h(): bigint { return g(); }\nexport function f(): bigint { return h(); }\n` },
+    [["src/a.ts", "f"], ["src/a.ts", "h"], ["src/a.ts", "g"]]), [true, true, false]);
+  assert.deepEqual(await assumed({ "src/a.ts": CALLS_HELD, "src/g.ts": HELD }, [["src/a.ts", "f"], ["src/g.ts", "g"]]), [true, false]);
+});
 
 }); // describe("verify")
 
