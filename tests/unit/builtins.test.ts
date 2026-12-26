@@ -6,8 +6,10 @@ import { clauseEnvironment, evaluate } from '../../src/evaluate.ts';
 import type { Expression } from '../../src/lower/ir.ts';
 import { rules } from '../../src/lower/lower.ts';
 import { lower } from './fixtures/lowered.ts';
-import { checked } from './helpers/loops.ts';
-import { NONE } from './helpers/project.ts';
+import { at, checked, project } from './helpers/loops.ts';
+import { check, NONE } from './helpers/project.ts';
+import { DIRECT } from '../../src/confine.ts';
+import { checkClauses, parseClauses } from '../../src/frontend/contracts.ts';
 
 const LIMIT = { timeout: 600_000 };
 const found = async (t: Parameters<typeof checked>[0], source: string) => {
@@ -244,3 +246,16 @@ for (const [name, [source, clause, message]] of Object.entries(HIDDEN_IN_CLAUSE)
     await assert.rejects(() => lower(source, [{ symbol: 'f', ensures: [clause] }]), message);
   });
 }
+
+test('an invariant does not take a local named Number for the library\'s', LIMIT, async (t) => {
+  const loop = 'while (i < Number) { i += 1n; }';
+  // The local of an inner block is none at the function itself, where the compiler is asked what `Number` means.
+  const source = `export function f(x: number): number { let i = 0n; { const Number = 1n; ${loop} } return x; }`;
+  const invariants = [at(source, loop, ['Number.isNaN(x)'])];
+  const found = await check(await project(t, source), { f: { effects: [], invariants } }, 'f', 'src/main.ts', new Set(), { constants: true });
+  assert.deepEqual(found.rejections, []);
+  const full = { file: 'src/main.ts', symbol: 'f', requires: [], ensures: [], effects: [], invariants };
+  const signature = { parameters: found.parameters, returnType: found.returnType!, ...(found.globals && { globals: found.globals }) };
+  const { rejections, rules: used } = await checkClauses(full, signature, await parseClauses(invariants[0]!.clauses, DIRECT), found.loops);
+  assert.ok(rejections.length > 0 && !used.includes('number-is-nan'), JSON.stringify(rejections));
+});
