@@ -28,6 +28,12 @@ const SOURCE = `
   export function pairWrong(t: [bigint, bigint]): number { return t.length; }
   export function same(a: string[], b: string[]): boolean { const c = a; return c === a && a === b; }
   export function sameWrong(a: string[], b: string[]): boolean { return a === b; }
+  export function known(t: [bigint, bigint]): number { return t.length; }
+  export function knownWrong(t: [bigint, bigint]): number { return t.length; }
+  export function given(a: number[]): number { return a.length; }
+  export function givenWrong(a: number[]): number { return a.length; }
+  export function tested(a: number[]): number { if (a.length === 3) return a.length; return 3; }
+  export function testedWrong(a: number[]): number { if (a.length === 3) return a.length; return 3; }
 `;
 
 test('lengths and identity of arrays: each true clause is proved, and its twin is rejected', LIMIT, async () => {
@@ -39,13 +45,22 @@ test('lengths and identity of arrays: each true clause is proved, and its twin i
     { symbol: 'pairWrong', ensures: ['t.length === 3'] },
     { symbol: 'same', ensures: ['result === (a === b)'] },
     { symbol: 'sameWrong', ensures: ['result'] },
+    // The source gives these lengths as constants, so the length that is returned is the number.
+    { symbol: 'known', ensures: ['result === 2'] },
+    { symbol: 'knownWrong', ensures: ['result === 3'] },
+    { symbol: 'given', requires: ['a.length === 2'], ensures: ['result === 2'] },
+    { symbol: 'givenWrong', requires: ['a.length === 2'], ensures: ['result === 3'] },
+    { symbol: 'tested', ensures: ['result === 3'] },
+    { symbol: 'testedWrong', ensures: ['result === 2'] },
   ]);
   assert.deepEqual(await rejected('lengths', programs),
-    ['m_lengthWrong ensures[0]', 'm_pairWrong ensures[0]', 'm_sameWrong ensures[0]']);
+    ['m_lengthWrong ensures[0]', 'm_pairWrong ensures[0]', 'm_sameWrong ensures[0]', 'm_knownWrong ensures[0]',
+      'm_givenWrong ensures[0]', 'm_testedWrong ensures[0]']);
 });
 
 test('what an array parameter states is not contradictory', LIMIT, async () => {
-  const programs = await lower(SOURCE, [{ symbol: 'length' }, { symbol: 'pair' }, { symbol: 'same' }]);
+  const programs = await lower(SOURCE, [{ symbol: 'length' }, { symbol: 'pair' }, { symbol: 'same' }, { symbol: 'known' },
+    { symbol: 'given', requires: ['a.length === 2'] }, { symbol: 'tested' }]);
   const { text } = together(programs, (method) => method.replace(/^ {2}label l_end$/m, '  label l_end\n  assert false'));
   const got = await run(folder, 'vacuity', text);
   assert.equal(got.outcome, 'verification_failure', got.log.toString());

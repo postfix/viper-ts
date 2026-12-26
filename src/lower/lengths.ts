@@ -24,3 +24,24 @@ export function comparesLengths(e: Expression): boolean {
   const sides = [e.left, e.right];
   return sides.some(isLength) && sides.every((side) => isLength(side) || integralConstant(side) !== undefined);
 }
+
+/**
+ * The constants that `e` compares with the length of an array and that can be one: no other fact says which
+ * number such a length is (M6 design "Indexes"). Each once.
+ */
+export function lengthConstants(e: Expression): bigint[] {
+  const found = new Set<bigint>();
+  const walk = (node: unknown): void => {
+    if (typeof node !== 'object' || node === null) return;
+    const one = node as Expression;
+    if (one.kind === 'binary' && comparesLengths(one) && [one.left, one.right].some((side) => side.kind === 'array-length')) {
+      for (const side of [one.left, one.right]) {
+        const value = integralConstant(side);
+        if (value !== undefined && value >= 0n && value <= 4294967295n) found.add(value);
+      }
+    }
+    Object.values(node).forEach(walk);
+  };
+  walk(e);
+  return [...found];
+}

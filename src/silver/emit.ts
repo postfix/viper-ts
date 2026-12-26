@@ -10,7 +10,7 @@ import { MAX_FILE_BYTES } from '../evidence/bundle.ts';
 import type { SourcePosition, ViperPosition } from '../evidence/receipt.ts';
 import type { ModelParameter } from '../evidence/model.ts';
 import type { Effect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
-import { comparesLengths, integralConstant, isLength } from '../lower/lengths.ts';
+import { comparesLengths, integralConstant, isLength, lengthConstants } from '../lower/lengths.ts';
 import { loopLines, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
@@ -724,6 +724,7 @@ class Writer {
       this.from(clause.span, 'invariant', 'contract', clause.id);
       this.write(`\n${inner}invariant `);
       const at = this.text.length;
+      this.lengthFacts(clause.expression);
       const start = this.expression(clause.expression, clause.id);
       const found = { clauseId: clause.id, sourceSpan: clause.span };
       this.mark({ kind: 'invariant_entry', ...found }, start, clause.expression);
@@ -790,8 +791,19 @@ class Writer {
     this.part(e, false, type);
   }
 
+  // The key of each constant that `e` compares with the length of an array, to stand before `e` in its clause.
+  lengthFacts(e: Expression): void {
+    for (const n of lengthConstants(e)) this.write(`js_ix_literal(${n}) && `);
+  }
+
   statements(list: Statement[], indent: string): void {
     for (const s of list) {
+      // In a body the keys stand before the statement that compares. A loop states its own lines.
+      const written = s.kind === 'if' ? s.condition : s.kind === 'loop' ? undefined : s.value;
+      for (const n of written === undefined ? [] : lengthConstants(written)) {
+        this.from(s.span, 'access-check');
+        this.write(`${indent}assert js_ix_literal(${n})\n`);
+      }
       // Behind a check, the assignment or write has its own origin.
       const access = s.kind === 'write' || (s.kind === 'assign' && s.value.kind === 'field');
       if (access) this.from(s.span, 'access-check');
@@ -999,7 +1011,8 @@ function requires(out: Writer, bounded: boolean): void {
     out.write(`\n  requires ${array} != null`);
     out.from(out.fn.span, 'requires');
     out.write(`\n  requires js_ix_length(${length}) && 0 <= ${length} && ${length} <= ${MAX_ARRAY_LENGTH}`);
-    if (parameter.length !== undefined) out.write(`\n  requires ${length} == ${parameter.length}`);
+    // A tuple's length is a constant of the source, so it has its key.
+    if (parameter.length !== undefined) out.write(`\n  requires ${length} == ${parameter.length} && js_ix_literal(${parameter.length})`);
   }
   for (const parameter of out.fn.parameters) {
     if (!parameter.literals && !parameter.nullable) continue;
@@ -1017,6 +1030,7 @@ function requires(out: Writer, bounded: boolean): void {
     out.from(clause.span, 'requires', 'contract', clause.id);
     out.write('\n  requires ');
     const at = out.text.length;
+    out.lengthFacts(clause.expression);
     out.expression(clause.expression, clause.id);
     out.clause(clause, at);
   }
@@ -1106,6 +1120,7 @@ function signature(out: Writer, name: string, bounded = false): void {
     out.from(clause.span, 'ensures', 'contract', clause.id);
     out.write('\n  ensures ');
     const at = out.text.length;
+    out.lengthFacts(clause.expression);
     const start = out.expression(clause.expression, clause.id);
     out.clause(clause, at);
     out.mark({ kind: 'postcondition', clauseId: clause.id, sourceSpan: clause.span }, start, clause.expression);

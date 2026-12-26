@@ -94,9 +94,9 @@ test('a program with an array has the prelude, a reference and the length facts 
   requires js_ix_length(js_length(${array})) && 0 <= js_length(${array}) && js_length(${array}) <= 4294967295
 `;
   assert.equal(text, `${PREFIX}method m_f(v0_a: Ref, v1_t: Ref) returns (r_result: Bool)
-${facts('v0_a')}${facts('v1_t')}  requires js_length(v1_t) == 2
-  ensures (r_result == (js_length(v0_a) == 2))
-  ensures (js_length(v0_a) >= 0)
+${facts('v0_a')}${facts('v1_t')}  requires js_length(v1_t) == 2 && js_ix_literal(2)
+  ensures js_ix_literal(2) && (r_result == (js_length(v0_a) == 2))
+  ensures js_ix_literal(0) && (js_length(v0_a) >= 0)
 {
   var t0: Bool
   t0 := (js_length(v0_a) == js_length(v1_t))
@@ -125,4 +125,17 @@ test('a function or method without a body that is not the prelude’s is refused
   for (const statement of ['assume false', 'inhale false']) {
     assert.match(textProblem(text.replace('  t0 :=', `  ${statement}\n  t0 :=`), fn!)!, /nothing proves/, statement);
   }
+});
+
+// `.length` as a number is no known number; the fact of the constant says which one (M6 design "Indexes").
+test('a constant that the source gives as a length is written as a key', LIMIT, async () => {
+  const [fn] = await lower(`export function f(a: bigint[], s: string): number {
+    if (a.length === 3 || s.length === 7) return a.length;
+    return a.length < -1 ? 0 : 1;
+  }`, [{ symbol: 'f', requires: ['a.length >= 1 && 5 > a.length', 'a.length !== 4294967296'], ensures: ['result >= 0'] }]);
+  const { text } = emitProgram(fn!);
+  assert.match(text, /\n  requires js_ix_literal\(1\) && js_ix_literal\(5\) && /);
+  assert.match(text, /\n  requires \(js_length\(v0_a\) != 4294967296\)\n/);
+  assert.match(text, /\n  assert js_ix_literal\(3\)\n  t\d+ := /);
+  assert.doesNotMatch(text, /js_ix_literal\((7|-1|4294967296)\)/);
 });
