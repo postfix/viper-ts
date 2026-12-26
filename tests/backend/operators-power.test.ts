@@ -49,6 +49,33 @@ test('Silicon proves what Node computes for ** on bigint, and rejects the next v
   assert.deepEqual(rejected.sort(), programs.filter((fn) => fn.name.startsWith('wrong_')).map((fn) => `m_${fn.name}`).sort());
 });
 
+test('Node bigint power and power assignment reject a changed square translation', LIMIT, async () => {
+  const input = -3n;
+  const exponent = 2n;
+  let assigned = input;
+  assigned **= exponent;
+  const programs = await lower(`
+    export function plain(a: bigint): bigint { return a ** 2n; }
+    export function update(a: bigint): bigint { let r = a; r **= 2n; return r; }
+  `, [
+    { symbol: 'plain', requires: [`a === ${input}n`], ensures: [`result === ${input ** exponent}n`] },
+    { symbol: 'update', requires: [`a === ${input}n`], ensures: [`result === ${assigned}n`] },
+  ]);
+  const { text, obligations } = together(programs);
+  const original = await run(folder, 'power-assignment-original', text);
+  assert.equal(original.outcome, 'success', why(original));
+
+  const square = 'function js_bigint_power_2(x: Int): Int\n{\n  x * x\n}';
+  assert.equal(text.split(square).length, 2);
+  const got = await run(folder, 'power-assignment-wrong', text.replace(square, square.replace('x * x', 'x + x')));
+  assert.equal(got.outcome, 'verification_failure', why(got));
+  const judged = judgeProof(obligations, got);
+  assert.deepEqual(judged.unmatched, [], why(got));
+  const rejected = judged.obligations.flatMap((one, i) =>
+    one.state === 'REJECTED' ? [[obligations[i]!.member, one.kind]] : []);
+  assert.deepEqual(rejected, [['m_plain', 'postcondition'], ['m_update', 'postcondition']]);
+});
+
 // `2n ** -1n` throws a RangeError; `0n ** 0n` is 1n.
 test('a negative exponent is rejected at its check, and 0n ** 0n is 1n', LIMIT, async () => {
   const programs = await lower(`
