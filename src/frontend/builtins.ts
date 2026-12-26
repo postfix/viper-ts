@@ -13,16 +13,18 @@ export const GLOBAL_NUMBERS: Readonly<Record<string, { value: number; rule: stri
 export const NUMBER_PREDICATES: Readonly<Record<string, string>> = {
   isNaN: 'number-is-nan', isFinite: 'number-is-finite', isInteger: 'number-is-integer', isSafeInteger: 'number-is-safe-integer',
 };
-/** The members of Number that are read. */
-const NUMBER_MEMBERS = [...Object.keys(NUMBER_PREDICATES), 'MAX_SAFE_INTEGER'];
+/** The members that are read, by the global that has them. */
+const MEMBERS: Readonly<Record<string, readonly string[]>> = {
+  Number: [...Object.keys(NUMBER_PREDICATES), 'MAX_SAFE_INTEGER'], Object: ['is'],
+};
 
 const named = (text: string) => Object.hasOwn(GLOBAL_NUMBERS, text);
 
-// The access of which `node`, an identifier `Number`, is the object, when it names a member that is read.
+// The access of which `node`, an identifier `Number` or `Object`, is the object, when it names a member that is read.
 function memberAccess(node: Identifier): PropertyAccessExpression | undefined {
   const access = node.parent as PropertyAccessExpression;
   return access.kind === SyntaxKind.PropertyAccessExpression && access.expression === node
-    && NUMBER_MEMBERS.includes((access.name as Identifier).text) ? access : undefined;
+    && MEMBERS[node.text]!.includes((access.name as Identifier).text) ? access : undefined;
 }
 
 /**
@@ -34,7 +36,7 @@ export async function libraryGlobals(checker: Checker, isLibrary: IsLibrary, roo
   const todo: Node[] = [root];
   for (let node = todo.pop(); node; node = todo.pop()) {
     const { text } = node as Identifier;
-    if (node.kind === SyntaxKind.Identifier && (named(text) || text === 'Number' && memberAccess(node as Identifier))) {
+    if (node.kind === SyntaxKind.Identifier && (named(text) || Object.hasOwn(MEMBERS, text) && memberAccess(node as Identifier))) {
       found.push(node as Identifier);
     }
     node.forEachChild((child) => { todo.push(child); });
@@ -44,7 +46,7 @@ export async function libraryGlobals(checker: Checker, isLibrary: IsLibrary, roo
   const result = new Set<number>();
   for (const [i, node] of found.entries()) {
     if (!await isLibrarySymbol(symbols[i], node.text, isLibrary)) continue;
-    if (node.text === 'Number') {
+    if (Object.hasOwn(MEMBERS, node.text)) {
       const member = await checker.getSymbolAtLocation((memberAccess(node)!.name));
       if (!await isLibrarySymbol(member, (memberAccess(node)!.name as Identifier).text, isLibrary)) continue;
     }
@@ -63,11 +65,12 @@ export async function globalsAt(checker: Checker, isLibrary: IsLibrary, at: Node
     const symbol = await checker.resolveName(name, SymbolFlags.Value | SymbolFlags.Alias, at);
     if (await isLibrarySymbol(symbol, name, isLibrary)) found.push(name);
   }
-  const number = await checker.resolveName('Number', SymbolFlags.Value | SymbolFlags.Alias, at);
-  if (number && await isLibrarySymbol(number, 'Number', isLibrary)) {
-    const type = await checker.getTypeOfSymbol(number);
-    for (const name of NUMBER_MEMBERS) {
-      if (await isLibrarySymbol(await type?.getProperty(name), name, isLibrary)) found.push(`Number.${name}`);
+  for (const [global, members] of Object.entries(MEMBERS)) {
+    const symbol = await checker.resolveName(global, SymbolFlags.Value | SymbolFlags.Alias, at);
+    if (!symbol || !await isLibrarySymbol(symbol, global, isLibrary)) continue;
+    const type = await checker.getTypeOfSymbol(symbol);
+    for (const name of members) {
+      if (await isLibrarySymbol(await type?.getProperty(name), name, isLibrary)) found.push(`${global}.${name}`);
     }
   }
   return found;

@@ -12,7 +12,7 @@ export type Type = ScalarType | 'record';
 
 export type UnaryOperator = '!' | '-' | 'Math.abs' | 'Math.sqrt' | 'Math.floor' | 'Math.ceil' | 'Math.trunc' | 'Math.round' | 'Math.sign'
   | 'Number.isNaN' | 'Number.isFinite' | 'Number.isInteger' | 'Number.isSafeInteger';
-export type BinaryOperator = '+' | '-' | '*' | '/' | '%' | '<' | '<=' | '>' | '>=' | '===' | '!==' | '&&' | '||' | 'Math.max' | 'Math.min';
+export type BinaryOperator = '+' | '-' | '*' | '/' | '%' | '<' | '<=' | '>' | '>=' | '===' | '!==' | '&&' | '||' | 'Math.max' | 'Math.min' | 'Object.is';
 
 /**
  * One object for each variable: every use holds the same object.

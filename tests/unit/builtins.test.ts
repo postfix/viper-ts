@@ -87,3 +87,31 @@ for (const [name, [source, message]] of Object.entries(REFUSED)) {
     assert.ok(!got.rules.some((rule) => rule.startsWith('number-is')), got.rules.join());
   });
 }
+
+const SAME: Record<string, [type: string, rule: string]> = {
+  numbers: ['number', 'object-is-number'], bigints: ['bigint', 'object-is-bigint'], booleans: ['boolean', 'object-is-boolean'],
+  strings: ['string', 'object-is-string'], 'tagged numbers': ['number | undefined', 'object-is-tagged'],
+};
+for (const [name, [type, rule]] of Object.entries(SAME)) {
+  test(`Object.is is read on ${name}`, LIMIT, async (t) => {
+    const got = await found(t, g('Object.is(x, y)', `x: ${type}, y: ${type}`));
+    assert.deepEqual(got.rejections, []);
+    assert.ok(got.rules.includes(rule) && !got.rules.includes('narrow'), got.rules.join());
+  });
+}
+
+const NOT_SAME: Record<string, [string, RegExp]> = {
+  'two base types': [g('Object.is(x, y)', 'x: number, y: bigint'), /does not accept number and bigint/],
+  'one argument': [g('Object.is(x)'), /only with 2 arguments|Expected 2 arguments/],
+  'another member': [g('Object.keys(x).length === 0', 'x: number'), /./],
+  'as a value': [`export function f(x: number): boolean { const p = Object.is; return p(x, x); }`, /./],
+  'an augmented member': [`export {};\ndeclare global { interface ObjectConstructor { is(a: number, b: number): boolean } }\n${g('Object.is(x, x)')}`, /./],
+};
+for (const [name, [source, message]] of Object.entries(NOT_SAME)) {
+  test(`Object.is is refused: ${name}`, LIMIT, async (t) => {
+    const got = await checked(t, source, { f: NONE }, {}, { constants: true }).catch(() => undefined);
+    if (!got) return;
+    assert.ok(got.rejections.some((one) => message.test(one.message)), JSON.stringify(got.rejections));
+    assert.ok(!got.rules.some((rule) => rule.startsWith('object-is')), got.rules.join());
+  });
+}

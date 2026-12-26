@@ -28,6 +28,7 @@ export const isDivisionByZero = ({ name, message }: { name: string; message: str
 
 // The functions of Math as they are when the verifier starts: a replayed function can replace them.
 const { abs, sqrt, floor, ceil, trunc, round, sign, max, min } = Math;
+const { is: sameValue } = Object;
 const { isNaN: isNaNumber, isFinite: isFiniteNumber, isInteger, isSafeInteger } = Number;
 const MATH: Record<string, (x: number) => number> = {
   "Math.abs": abs, "Math.sqrt": sqrt, "Math.floor": floor, "Math.ceil": ceil, "Math.trunc": trunc, "Math.round": round, "Math.sign": sign,
@@ -116,6 +117,8 @@ const MAX_UNITS = MAX_BITS / 16;
 
 function binary(operator: Exclude<BinaryOperator, "&&" | "||">, a: Operand, b: Operand): Concrete | undefined {
   if (operator === "===") return a === b;
+  // Records, `null` and `undefined` are the values that `===` compares here.
+  if (operator === "Object.is") return sameValue(a, b);
   if (operator === "!==") return a !== b;
   if (typeof a === "number") return numberBinary(operator, a, b as number);
   // `+` is the only operator left on two strings.

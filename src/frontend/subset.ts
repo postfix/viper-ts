@@ -174,8 +174,8 @@ export interface ExpressionContext {
   globalUndefined(node: Identifier): boolean;
   /** Whether this `Math` is that of the library, and is read. */
   math(node: Identifier): boolean;
-  /** Whether this `Number.<name>` is that of the library, and is read. */
-  number(access: PropertyAccessExpression): boolean;
+  /** Whether this `Number.<name>` or `Object.<name>` is that of the library, and is read. */
+  builtin(access: PropertyAccessExpression): boolean;
 }
 
 interface Variable {
@@ -393,8 +393,19 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     context.used.add(rule, node);
     return 'boolean';
   }
-  const ofNumber = (access: Node): access is PropertyAccessExpression =>
-    access.kind === SyntaxKind.PropertyAccessExpression && context.number(access as PropertyAccessExpression);
+  const builtinOf = (global: string) => (access: Node): access is PropertyAccessExpression =>
+    access.kind === SyntaxKind.PropertyAccessExpression && ((access as PropertyAccessExpression).expression as Identifier).text === global
+      && context.builtin(access as PropertyAccessExpression);
+  const ofNumber = builtinOf('Number');
+  const ofObject = builtinOf('Object');
+  // `Object.is(a, b)`: an operation with its own rules, on the operands that `===` takes.
+  function sameValue(node: CallExpression, access: PropertyAccessExpression): ExpressionType | undefined {
+    const { questionDotToken, typeArguments, arguments: args } = node;
+    if (questionDotToken || access.questionDotToken) return refuse('Object?. is not supported');
+    if (typeArguments) return refuse('type arguments are not supported');
+    if (args.length !== 2) return refuse('Object.is is supported only with 2 arguments');
+    return operation('Object.is', [...args]);
+  }
   function mathCall(node: CallExpression, access: PropertyAccessExpression): ExpressionType | undefined {
     const { questionDotToken, typeArguments, arguments: args } = node;
     const { text } = access.name as Identifier;
@@ -455,7 +466,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
   const taggedOperation = (
     syntax: string | null, operands: Node[], kinds: (ScalarType | 'record')[], checkedInside: boolean,
   ): ExpressionType | undefined | null => {
-    const equality = syntax === '===' || syntax === '!==';
+    const equality = syntax === '===' || syntax === '!==' || syntax === 'Object.is';
     const values = syntax === null ? kinds.slice(1) : kinds;
     if ((!equality && syntax !== null) || !values.some(isTagged)) return null;
     // A conditional of one type needs no conversion.
@@ -482,7 +493,8 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     if (syntax === null && kinds[0] !== 'boolean') narrow();
     const joint: ScalarType = base === undefined ? 'nullish' : `${base}?`;
     if (values.some((value) => value !== joint && base !== undefined)) context.used.add('wrap-tagged', node);
-    context.used.add(syntax === '===' ? 'equal-tagged' : syntax === '!==' ? 'not-equal-tagged' : 'conditional-tagged', node);
+    context.used.add(syntax === 'Object.is' ? 'object-is-tagged'
+      : syntax === '===' ? 'equal-tagged' : syntax === '!==' ? 'not-equal-tagged' : 'conditional-tagged', node);
     return equality ? 'boolean' : joint;
   };
   const literal = (type: ValueType) => {
@@ -525,6 +537,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
         context.used.add('math-constant-number', node);
         return 'number';
       }
+      if (ofObject(node)) return refuse('Object.is is supported only as a call');
       if (ofNumber(node)) {
         const { text } = node.name as Identifier;
         if (node.questionDotToken) return refuse('Number?. is not supported');
@@ -565,6 +578,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       const { expression: callee } = node as CallExpression;
       if (ofMath(callee)) return mathCall(node as CallExpression, callee);
       if (ofNumber(callee)) return numberCall(node as CallExpression, callee);
+      if (ofObject(callee)) return sameValue(node as CallExpression, callee);
       if (context.call) return context.call(node as CallExpression, depth);
     }
   }
@@ -642,9 +656,9 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
   const globalUndefined = (node: Identifier) => !walk.otherUndefineds.has(node.pos);
   const math = (node: Identifier) => walk.maths.has(node.pos);
   // The position is in the set only where the member too is the library's; a local of this name is a variable.
-  const number = ({ expression }: PropertyAccessExpression) => expression.kind === SyntaxKind.Identifier
-    && (expression as Identifier).text === 'Number' && walk.globals.has(expression.pos) && !lookup(scope, 'Number');
-  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined, math, number,
+  const builtin = ({ expression }: PropertyAccessExpression) => expression.kind === SyntaxKind.Identifier
+    && walk.globals.has(expression.pos) && !lookup(scope, (expression as Identifier).text);
+  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined, math, builtin,
     differs: (name: string, node: Node) => { walk.differing.push({ name, node }); } };
   return checkExpression(context, node, depth);
 }

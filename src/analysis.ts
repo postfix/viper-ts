@@ -290,7 +290,7 @@ const M5: ReadonlySet<CapabilityId> = new Set<CapabilityId>([
 
 // `math`: the target, or a function that it calls, uses `Math`. `reads`: it, or a function that it calls, reads
 // a module constant. `files`: those of the target and of what it calls.
-interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; number?: boolean; reads?: boolean; held?: boolean; files?: ReadonlySet<string> }
+interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; number?: boolean; object?: boolean; reads?: boolean; held?: boolean; files?: ReadonlySet<string> }
 
 // The capabilities whose gate is judged before everything that a loop or a call can bring.
 const LOOPS_AND_CALLS: readonly CapabilityId[] = ["control.loop", "call.closed"];
@@ -818,7 +818,8 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   // and in the same way for `Number` (built-ins design "Shadowed and replaced globals").
   if (needs.capabilities.includes("scalar.math") || calls.some((call) => judged[call.index]!.math)) judged[index]!.math = true;
   if (used.some((rule) => rule.startsWith("number-")) || calls.some((call) => judged[call.index]!.number)) judged[index]!.number = true;
-  for (const [name, needed] of [["Math", judged[index]!.math], ["Number", judged[index]!.number]] as const) {
+  if (used.some((rule) => rule.startsWith("object-is-")) || calls.some((call) => judged[call.index]!.object)) judged[index]!.object = true;
+  for (const [name, needed] of [["Math", judged[index]!.math], ["Number", judged[index]!.number], ["Object", judged[index]!.object]] as const) {
     const change = needed ? await project.analyze(() => found.changeOf(name)) : undefined;
     if (change) {
       return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `${name} may be changed at ${change.file}:${change.line}`, span: null }]) };

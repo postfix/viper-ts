@@ -121,7 +121,7 @@ type Operation = Exclude<Expression, { kind: 'variable' | 'allocate' | 'call' | 
 type Equality = Extract<Expression, { kind: 'binary' }>;
 // `===` or `!==` on tagged values, which no rule writes: it compares the tags, and the payloads of two values.
 const isTaggedEquality = (e: Expression): boolean =>
-  e.kind === 'binary' && (e.operator === '===' || e.operator === '!==') && isTagged(e.left.type);
+  e.kind === 'binary' && (e.operator === '===' || e.operator === '!==' || e.operator === 'Object.is') && isTagged(e.left.type);
 
 function ruleOf(e: Operation): Rule {
   const syntax = e.kind === 'unary' || e.kind === 'binary' ? e.operator : null;
@@ -453,7 +453,7 @@ class Writer {
   // Equal tags, and of two values also equal payloads. Written as `? :`: Silicon reports a part of a
   // conjunction, which is no obligation. A clause has no bigint division in it, see subset.ts.
   private equality({ operator, left, right }: Equality, clauseId?: string): number {
-    const equal = operator === '===';
+    const equal = operator !== '!==';
     const type = left.type;
     this.write('(');
     const start = this.text.length;
@@ -470,6 +470,7 @@ class Writer {
       const base = payload(type) as ValueType;
       const { rule } = ruleFor(operator, [base, base])!;
       if (rule.helper !== null) this.helpers.add(rule.helper);
+      this.usesBuiltins ||= rule.capability === 'scalar.builtins' && rule.helper !== null;
       for (const [i, piece] of rule.viper!.split(/\{(\d)\}/).entries()) {
         if (i % 2 === 0) this.write(piece);
         else this.part(piece === '0' ? left : right, false, type, clauseId);

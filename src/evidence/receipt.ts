@@ -308,6 +308,7 @@ const INTRINSIC_MATH = "`Math` and the functions that the target takes from it a
 // The same for `Number`, whose constructor can be reached without its name.
 const INTRINSIC_NUMBER = INTRINSIC_MATH.replaceAll("`Math`", "`Number`")
   .replace("values of type `any` or `unknown`", "values of type `any` or `unknown`, through which the constructor can be reached, a property read by a computed key");
+const INTRINSIC_OBJECT = INTRINSIC_NUMBER.replaceAll("`Number`", "`Object`");
 const TRUSTED_BUILTINS = "The same holds for the meaning of semantics/builtins.vpr";
 // Added to trusted-tools for such a target.
 const TRUSTED_MATH = "The same holds for the meaning of semantics/math.vpr";
@@ -325,6 +326,7 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
   let imports = false;
   let math: boolean = false;
   let number: boolean = false;
+  let object: boolean = false;
   let constants: boolean = false;
   let called: boolean = false;
   const seen = new Set<number>();
@@ -374,6 +376,7 @@ function closureAssumptions({ loops, more = 0, imports, constants, called, math 
   }
   if (math) own("intrinsic.math", INTRINSIC_MATH);
   if (number) own("intrinsic.number", INTRINSIC_NUMBER);
+  if (object) own("intrinsic.object", INTRINSIC_OBJECT);
   return found;
 }
 
@@ -384,7 +387,7 @@ export function assumptionsOf(
 ): Assumption[] {
   const records = domain.some(({ type }) => type === "record");
   const written = new Set(effects.flatMap(({ root, field, mode }) => (mode === "write" ? [key(root, field)] : [])));
-  const trusted = [...(strings ? [TRUSTED_STRINGS] : []), ...(closure.math ? [TRUSTED_MATH] : []), ...(closure.number ? [TRUSTED_BUILTINS] : [])];
+  const trusted = [...(strings ? [TRUSTED_STRINGS] : []), ...(closure.math ? [TRUSTED_MATH] : []), ...(closure.number || closure.object ? [TRUSTED_BUILTINS] : [])];
   return [
     ...ASSUMPTIONS.map((assumption) =>
       (records && assumption.id === "typed-callers" ? { ...assumption, text: TYPED_RECORD_CALLERS }

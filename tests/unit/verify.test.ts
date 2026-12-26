@@ -2841,3 +2841,17 @@ test("Number(x), new Number(x) and reads of its members change nothing", LIMIT, 
   const [first] = (await run(s.options)).receipt!.targets;
   assert.equal(first!.status, "PROVED", JSON.stringify(first));
 });
+
+test("Object.is is SameValue on numbers, compares tags and payloads, and needs an unchanged Object", LIMIT, async (t) => {
+  const source = "export function f(x: number, m: number | undefined, a: bigint): boolean {\n  return Object.is(x, -0) || Object.is(m, x) || Object.is(a, 1n);\n}\n";
+  const s = setup(t, { files: { "src/a.ts": source }, targets: [{ file: "src/a.ts", symbol: "f", ensures: ["result === result && (Object.is(x, x) || !result)"] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.equal(first!.status, "PROVED", JSON.stringify(first));
+  const program = readFileSync(join(s.options.out, "targets/0/program.vpr"), "utf8");
+  for (const text of [/js_object_is_number\(v0_x, /, /js_object_is_number\(\w+, v0_x\)|js_object_is_number\(v1_m, v0_x\)/, /function js_object_is_number\(/]) assert.match(program, text);
+  assert.ok(first!.claim!.assumptions.some(({ id }) => id === "intrinsic.object"));
+  const changed = setup(t, { files: { "src/a.ts": source, "src/b.ts": "export {};\n(Object as any).is = () => true;\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }] });
+  const [refused] = (await run(changed.options)).receipt!.targets;
+  assert.match(refused!.diagnostics[0]!.message, /^Object may be changed at src\/b\.ts:2$/);
+});
