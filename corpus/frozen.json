@@ -894,6 +894,51 @@
    "id": "manifest",
    "sha256": "79b269f63e4fcf8c5408391eb672bb68b97b71197d6d1f1d0a70431ff480fe2d",
    "reason": "true-string-call and true-tagged-field are not heap cases of the M3 table, so they do not carry that category; no case content changes"
+  },
+  {
+   "id": "manifest",
+   "sha256": "bf989e89d81360d21800625b8407910cbb4ba233261d5e5c960e3800bd708626",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-string-unicode-escapes",
+   "sha256": "f4188280b13da2371ae525a574f95ab8b335fab9a3fb657887aee8b6fd17e0b9",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-string-hex-escapes",
+   "sha256": "d9435e0c1218d84dce3bf25f39bf7d20212ce12aaf06fce6814a998756bbc5fd",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-string-identity-escapes",
+   "sha256": "1d1bf8a74d949705fada155a711e18a687ff473a62e0cc76c8d4e54ea8862378",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-string-escape-characters",
+   "sha256": "1840bf3aa759213f2cbbb956eb1c8cbb846603ad61f695a684ac2e15fe219804",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-string-line-terminators",
+   "sha256": "ec6f34098182782bca3eaccb450eb4b549b06c0b187ae430a5ab7e7b6a2b9ef0",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-string-concat-escapes",
+   "sha256": "242a0e444225a3088ad6a19caea2377ca158691cd0fcb61bcf845d33c4f1559a",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-string-length",
+   "sha256": "edbac1e63bbe033f72c71bd12289a0b702176a597203ef951859bda03b638d19",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-null-equality",
+   "sha256": "abf022e3a8f9b5a47a802c02a10cac3b3c0f79bf252d00d4b70ce85b6d9b78a8",
+   "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
   }
  ]
 }
