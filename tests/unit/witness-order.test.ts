@@ -3,9 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { satisfies } from '../../src/evaluate.ts';
-import { candidates, narrowing } from '../../src/evidence/witness.ts';
+import { candidates, narrowing, prepareCandidates } from '../../src/evidence/witness.ts';
 import type { FunctionIr } from '../../src/lower/ir.ts';
-import { stringText, type Value } from '../../src/values.ts';
+import { numberOf, stringText, type Value } from '../../src/values.ts';
 import { lower } from './fixtures/lowered.ts';
 
 const LIMIT = { timeout: 600_000 };
@@ -76,4 +76,56 @@ test('each value is read once, however many preconditions speak of it', LIMIT, a
   const left = narrowing(fn!.requires)(list, '0');
   assert.equal(reads, list.length);
   assert.deepEqual(left, [list[1], list[3]]);
+});
+
+// A part of a precondition that reads one parameter or field alone is judged for each of its values.
+const RANGES = 'a: number, b: number, c: number, d: number';
+const JUDGED: Record<string, [parameters: string, requires: string[]]> = {
+  'ranges of numbers': [RANGES, ['a >= 1000 && a <= 1001', 'b >= 2000 && b <= 2001', 'c >= 3000 && c <= 3001', 'd >= 4000 && d <= 4001']],
+  'bounds of bigints': [`${MORE}, s: bigint`, ['p > 5000n', 'q > 6000n', 'r < -7000n', 's < -8000n']],
+  'one of two values, with a property': [`${MORE}, s: bigint`, ['p === 41n || p === 43n', 'q * q === 1849n', 'r % 1000n === 999n', 's < -8000n']],
+  'a property of a field': [`a: R, ${MORE}`, ['a.w > 500n', 'a.w < 502n', 'p > 600n', 'q > 700n', 'r > 800n']],
+};
+
+for (const [name, [parameters, requires]] of Object.entries(JUDGED)) {
+  test(`the first input satisfies preconditions that are judged value by value: ${name}`, LIMIT, async () => {
+    const [fn] = await lower(`interface R ${R}\nexport function f(${parameters}): boolean { return true; }`,
+      [{ symbol: 'f', requires, ...(parameters.startsWith('a: R') && { effects: ['r a.w'] }) }]);
+    await prepareCandidates(fn!);
+    assert.equal(satisfied(fn!).indexOf(true), 0);
+  });
+}
+
+// Many parts and many values: the event loop gets its turns, and the work has an end.
+async function heavy() {
+  const parts = Array.from({ length: 2000 }, (_, i) => `x !== ${i} + 100000`);
+  const body = Array.from({ length: 150 }, (_, i) => `if (x === ${i * 10 + 7}) { return false; }`).join(' ');
+  const [fn] = await lower(`export function f(x: number): boolean { ${body} return true; }`,
+    [{ symbol: 'f', requires: [...parts, 'x > 1000'] }]);
+  return fn!;
+}
+
+test('the event loop gets its turns while the values are judged', LIMIT, async () => {
+  const fn = await heavy();
+  let turns = 0;
+  let running = true;
+  const tick = () => { turns++; if (running) setImmediate(tick); };
+  setImmediate(tick);
+  await prepareCandidates(fn);
+  running = false;
+  assert.ok(turns >= 100, `${turns} turns`);
+});
+
+test('judging ends at the limit of work, and keeps the values that it did not judge', LIMIT, async () => {
+  const values = async (limit?: number) => {
+    const [fn] = await lower('export function f(x: number): boolean { if (x === 2000) { return false; } return true; }',
+      [{ symbol: 'f', requires: ['x > 1000'] }]);
+    await prepareCandidates(fn!, limit);
+    return [...candidates(fn!)].map(({ arguments: [x] }) => numberOf((x as { value: string }).value));
+  };
+  const [none, little, all] = [await values(0), await values(200), await values()];
+  // The first values of the list are 1000, 999 and 1001.
+  assert.equal(none[0], 1000);
+  assert.ok(little.length < none.length && !little.includes(1000) && little.includes(0), little.join());
+  assert.ok(all.every((x) => x > 1000) && all.length > 0, all.join());
 });

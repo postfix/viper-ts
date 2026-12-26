@@ -71,8 +71,8 @@ test("a witness file holds a string as four lowercase hex digits for each code u
 test("the candidates of a string parameter are its literals, then the fixed strings", () => {
   const fn: FunctionIr = {
     name: "f", span, parameters: [S], locals: [], returnType: "string",
-    // Written with `!`: `s !== "red"` would take "red" out of the list.
-    requires: [clause({ kind: "unary", operator: "!", operand: bin("===", read, lit("red")), type: "boolean", span })], ensures: [clause(bin("===", read, lit("a")))],
+    // Both of them: `s !== "red"` alone would take "red" out of the list.
+    requires: [clause(bin("||", bin("!==", read, lit("red")), bin("===", read, lit("red"))))], ensures: [clause(bin("===", read, lit("a")))],
     body: [{ kind: "return", value: lit("blue"), span }], fields: [], effects: [], callees: [],
   };
   assert.deepEqual([...candidates(fn)].map((found) => found.arguments[0]), ["red", "a", "blue", "", "\ud800"].map(text));
