@@ -38,7 +38,12 @@ const CASES: Record<string, Case> = {
   // Written through a copy, which no frame line of the loop can name; the array that was given keeps its value.
   throughCopy: {
     source: one('const d = [0n]; for (let i = 0; i < 2; i++) { const c = d; c[0] = 1n; } return a[0]!;'),
-    requires: long, effects: write, ensures: same, invariants: [['i >= 0']],
+    requires: long, effects: read, ensures: same, invariants: [['i >= 0']],
+  },
+  // The same when the copy can be the given array: that one can then change.
+  throughEither: {
+    source: one('const d = [0n]; for (let i = 0; i < 2; i++) { const c = i === 0 ? d : a; c[0] = 1n; } return a[0]!;'),
+    requires: long, effects: write, ensures: same, invariants: [['i >= 0']], rejected: ['postcondition'],
   },
   afterEmpty: { source: one('let c: bigint[] = []; c = [x]; return c[0]!;', 'x: bigint'), ensures: ['result === x'] },
   emptyHasNone: { source: one('const c: bigint[] = []; return c[0]!;', 'x: bigint'), rejected: ['index_bounds'] },

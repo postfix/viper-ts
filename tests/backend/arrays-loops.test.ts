@@ -69,6 +69,10 @@ const CASES: Record<string, Case> = {
     source: one('let s = 0n; let i = a.length + 4294967295; while (s < 1n && i >= 0) { s = a[0]!; i -= 1; } if (i >= 0 && i < a.length) s = a[i]!; return s;'),
     requires: ['a.length >= 1'], effects: read, invariants: [['true']], rejected: ['loop_index_entry'],
   },
+  upCounterAtStart: {
+    source: one('let s = 0n; let i = a.length + 4294967295; while (s < 1n) { s = a[0]!; i++; } if (i < a.length) s = a[i]!; return s;'),
+    requires: ['a.length >= 1'], effects: read, invariants: [['true']], rejected: ['loop_index_entry'],
+  },
   counterAfterRound: {
     source: one('let s = 0n; let i = 0; while (s < 1n) { s = a[0]!; i++; } if (i < a.length) s = a[i]!; return s;'),
     requires: ['a.length >= 1'], effects: read, invariants: [['true']], rejected: ['loop_index_kept'],

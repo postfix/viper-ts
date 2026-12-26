@@ -341,6 +341,9 @@ class Writer {
   // The element types of which the method that is proved makes arrays, and the initialisers that it calls.
   grown: ReadonlySet<ValueType> = new Set();
   private readonly initialisers = new Set<string>();
+  // The element types of which a loop keeps the given locations since the start of the method: a new array has to
+  // be said to have none of them.
+  private readonly apart = new Set<ValueType>();
 
   private readonly limit: number;
   // From which offset of the method's text each origin holds, in the order of the offsets.
@@ -1046,6 +1049,10 @@ class Writer {
     this.initialisers.add(initialiser(element, count));
     this.write(`${name} := ${newRef([])}\n${indent}js_init_array_${element}_${count}(${name})\n${indent}assert js_ix_literal(${count})`);
     const slots = elements.map((_, k) => `js_slot(${name}, ${k})`);
+    // True of a new object, and Silicon shows it from the permissions at this place, not at the loop.
+    if (this.apart.has(element)) {
+      for (const slot of slots) this.write(`\n${indent}assert !(${slot} in ${locations(element)})`);
+    }
     for (const [k, value] of elements.entries()) {
       this.write(`\n${indent}${slots[k]}.${elementField(element)} := `);
       this.expression(value);
@@ -1233,6 +1240,9 @@ class Writer {
       for (const s of list) {
         if (s.kind === 'if') [s.thenBody, s.elseBody].forEach(loops);
         if (s.kind !== 'loop') continue;
+        for (const line of loopLines(this.fn, s)) {
+          if (line.kind === 'element-kept') this.apart.add(line.type);
+        }
         for (const type of allocatedTypes([s.test, s.body, s.update])) {
           this.from(s.span, 'declaration');
           this.write(`${indent}var ${setBefore(s.index, type)}: Set[Ref]\n`);
