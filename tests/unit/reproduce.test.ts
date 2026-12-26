@@ -1232,6 +1232,18 @@ test("a bundle of each of the versions 2 and 3 is repeated in its own version", 
   }
 });
 
+test("a version 3 bundle repeats successfully without a claim result", { timeout: 600_000 }, async () => {
+  const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
+  await verify({ ...options, receiptVersion: 3 });
+  const saved = await readBundle(options.out);
+  assert.equal(saved.receipt.schemaVersion, 3);
+  const claim = saved.receipt.targets[0]!.claim!;
+  assert.equal(Object.hasOwn(claim, "result"), false);
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeated = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() });
+  assert.deepEqual(repeated, { output: { result: "match", differences: [] }, exitCode: 0 });
+});
+
 // R-SEC-04: the recorded identity of the execution is that of replay.json and, when both runs have one, of
 // the repeated run. A failed replay is compared too.
 test("a forged or removed execution identity of a replay that did not finish is noticed", async () => {
