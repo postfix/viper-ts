@@ -105,6 +105,7 @@ A search in 58 open-source projects gave 306 functions to `verify`, in the versi
 | Result types that are not written | The type of the returned values; in the code. `function.inferred-result` is closed in this version |
 | Module constants | A `const` with a literal, of a file that runs nothing; in the code. `module.constant` is closed in this version |
 | Arrays | Reference identity and indexed permissions; being built. `heap.array` is closed in this version |
+| `forall` and `exists` in contracts | Claims about all or some elements of an array; being built. `contract.quantifier` is closed in this version |
 
 Support is introduced only after semantic qualification. Not all JavaScript or TypeScript programs can be represented soundly by these rules. Dynamic coercion, proxies/accessors, arbitrary external calls, reflection, async behavior and other unmodeled features are initially outside the supported subset.
 

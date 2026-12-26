@@ -24,8 +24,9 @@ test('the number rules use exactly the functions of the prelude', () => {
   const length = readFileSync(new URL('../../semantics/length.vpr', import.meta.url), 'utf8');
   const declared = [...`${prelude()}${length}`.matchAll(/function (js_\w+)/g)].map((found) => found[1]!).concat('js_str_len');
   // The rules of Math have the functions of math.vpr: math.test.ts has the same check for them.
-  // Those of arrays have the functions of array.vpr and index.vpr.
+  // Those of arrays have the functions of array.vpr and index.vpr. `forall` and `exists` are not lowered yet.
   const numbers = rules.filter((rule) => rule.capability !== 'scalar.math' && rule.capability !== 'heap.array' &&
+    rule.capability !== 'contract.quantifier' &&
     rule.signatures.some((s) => s.result === 'number' || s.operands.includes('number')));
   const named = numbers.flatMap((rule) => rule.viper!.match(/js_\w+/g) ?? []);
   assert.deepEqual([...new Set(named)].sort(), declared.sort());
