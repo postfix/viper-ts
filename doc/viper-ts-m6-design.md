@@ -220,6 +220,14 @@ With the text of the two files as above, read, fill, countdown, swap, literal an
 *   **A whole number by `Math.trunc`:** `Math.trunc(i) === i` with the domain of `semantics/math.vpr` gives the fact its premise (`U-trunc`, 3 s).
 *   **A literal** index that is no array index, such as `1.5` or `-1`, gives the obligation with `false`.
 
+**A length that the source gives as a constant.** `a.length` is `js_of_index(js_length(a))`, and no fact says which number that is for a known length, so `return t.length;` with `result === 2` would not be proved for a tuple `t` of two members. The emitter writes `js_ix_literal(n)`, for a constant `n` from 0 to `4294967295`:
+
+*   as a conjunct of the `requires` line of a tuple parameter of `n` members, also in a callee header;
+*   as an `assert` after the `js_init_array_*` of a literal of `n` elements;
+*   where a length is compared with the constant `n` and the comparison is written on integers (`comparesLengths`): as the first conjunct of that clause or invariant, or as an `assert` before it in a body.
+
+Each is one more instance of a trusted fact. The building unit's backend tests are the first proof of these three forms; no trial ran them.
+
 **What a user can prove about an index.** Keys are known for literals; for a value that the preconditions or a branch show to be whole (`Math.trunc(i) === i`, from the M5 design) and in range; for a counter; for a counter or `a.length` plus or minus a literal. An index computed from two variables, such as `i * w + j`, has no key, so the access is `NOT_PROVED`. `doc/support.md` says this.
 
 **Counters.** A local of type `number` is a counter when every value written to it is a whole literal from 0 to `4294967295`, `a.length`, `a.length` plus or minus a whole literal, or itself plus or minus a whole literal (also by `++`, `--`, `+=`, `-=`). The syntax decides it. For a counter the emitter writes `js_ix_literal` or `js_ix_length` at each initialization, `js_ix_literal(c)` and `js_ix_add` or `js_ix_sub` before each step, and for each loop that changes it the invariant `rep(i) || js_num_lt(i, +0)`. So the countdown `for (let i = a.length - 1; i >= 0; i--)` is an ordinary loop: inside it `i >= 0` gives `rep(i)`, and after the last step `i` is below 0, also for an empty array. Trials: that loop with steps 1 and 2 is proved, and `assert false` in its body is rejected (`Y-sub1`, `Y-sub2`, `Y-add3` for a value plus 3). A counter that leaves the range upward breaks the invariant, so the loop is not proved. The line is checked like every other; a wrong line can only lose a proof (M4 D3).
