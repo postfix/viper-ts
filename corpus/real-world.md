@@ -57,7 +57,7 @@ The search ran on 2026-12-24 with the code of `52fd249`. 58 projects with TypeSc
 
 ## Strings, `Math`, result types and module constants together
 
-This run is of 2026-12-26 with the code of `27cdfe7`, on all 1,283 scalar functions of the search. It is the front end of `verify` only: no prover ran, so **accepted** means that a proof would be tried, not that anything is proved. As shipped, the gates of `scalar.string`, `scalar.tagged`, `scalar.math`, `function.inferred-result` and `module.constant` are closed.
+This run is of 2026-12-26 with the code of `def7370`, on all 1,283 scalar functions of the search. It is the front end of `verify` only: no prover ran, so **accepted** means that a proof would be tried, not that anything is proved. As shipped, the gates of `scalar.string`, `scalar.tagged`, `scalar.math`, `function.inferred-result` and `module.constant` are closed.
 
 | Gates open beside the shipped ones | Accepted | Newly accepted | Projects |
 |---|---|---|---|
@@ -76,7 +76,7 @@ Limits of these counts:
 
 - **Empty contracts.** No function has a `requires` or `ensures` clause, and no loop has an invariant. What a proof would give is not known.
 - **The files are those of the search.** Each file was compiled with the files that it imports by a relative path, under one `strict` configuration and without packages, not under the project's own.
-- **The early-call rule is a lower bound.** It refused no function here, but a file that imports one of these files was not looked at, so a cycle through such a file is not seen.
+- **The early-call rule is a lower bound.** The rules on early calls and on imports that are not read refused no function here, and they are asked only for a function that uses a constant. A file that imports one of these files was not looked at, so a cycle through such a file is not seen. Whole projects were not counted.
 - **The files are not a random sample**, as above.
 
 ## Refusals of `verify`, by first message
