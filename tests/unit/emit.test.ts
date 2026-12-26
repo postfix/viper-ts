@@ -183,6 +183,20 @@ test('no program has a construct with which Silicon could report a false success
   }
 });
 
+// The one exception of the header of emit.ts (design, "`%`"): js_num_rem has postconditions and no body.
+test('a program with % has one function without a body, js_num_rem, and no other', LIMIT, async () => {
+  const [fn] = await lower('export function f(a: number, b: number): number { return (a % b) & 3; }',
+    [{ symbol: 'f', ensures: ['result === (a % b & 3)'] }]);
+  for (const program of [emitProgram(fn!), emitPrecondition(fn!)]) {
+    const declared = [...program.text.matchAll(/^(?:method|function) (\w+)\(/gm)].map((found) => found[1]);
+    const withBody = [...program.text.matchAll(/^(?:method|function) (\w+)\(.*\n(?: .*\n)*\{\n/gm)].map((found) => found[1]);
+    assert.deepEqual(declared.filter((name) => !withBody.includes(name)),
+      program.text.includes('js_num_rem(') ? ['js_num_rem'] : []);
+    assert.doesNotMatch(program.text, /\b(assume|inhale|exhale|axiom|predicate|while)\b/);
+  }
+  assert.match(emitProgram(fn!).text, /^function js_num_rem\(/m);
+});
+
 test('one obligation for each ensures clause and for each division or remainder', LIMIT, async () => {
   const listed = async (name: string) => {
     const { text, obligations } = emitProgram(await example(name));
