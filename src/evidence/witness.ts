@@ -455,10 +455,12 @@ function* judged(fn: FunctionIr, limit: number): Generator<undefined, Slot[]> {
 
 const prepared = new WeakMap<FunctionIr, Slot[]>();
 
-// Whether the tuples of the parameters have more elements than an input can: then no candidate could be used,
-// and none is built.
+// Whether the tuples of the parameters have more elements than an input can, also where all that can be one
+// array are one: then no candidate could be used, and none is built. Two tuples can be one array when they have
+// one type and one length.
 const tooLong = ({ parameters }: FunctionIr) =>
-  parameters.reduce((sum, { length }) => sum + (length ?? 0), 0) > MAX_ELEMENTS;
+  [...new Map(parameters.map(({ type, length }) => [`${type} ${length}`, length ?? 0])).values()]
+    .reduce((sum, length) => sum + length, 0) > MAX_ELEMENTS;
 
 // judged() with a turn of the event loop at each yield: a signal is handled from the event loop. candidates()
 // then takes these lists. Without this call it makes the same ones in one go.

@@ -151,10 +151,9 @@ test('a trace computes the index of an update once, also when it is a call that 
 });
 
 test('what an update holds is no variable of the state at a false clause', LIMIT, async () => {
-  const [, fn] = await lowerControl(
-    'export function id(x: number): number { return x; }\n' +
-    'export function f(a: number[]): number { let n = 0; while (n < 1) { a[0]! += id(n); n++; } return a[0]!; }',
-    [{ symbol: 'id', requires: ['x > 0'], ensures: ['result === x'] }, { symbol: 'f', requires: ['a.length > 0'], effects: ['w a.[]'], invariants: [['true']] }]);
+  // The invariant is false after the first turn, so its state is taken behind the update.
+  const [fn] = await lowerControl('export function f(a: number[]): number { let n = 0; while (n < 2) { a[0]! += 1; n++; } return a[0]!; }',
+    [{ symbol: 'f', requires: ['a.length > 0'], effects: ['w a.[]'], invariants: [['n < 1']] }]);
   const got = traceFunction(fn!, { arguments: [{ type: 'record', ref: 'o0' }], objects: [{ id: 'o0', elements: [{ type: 'number', value: '0000000000000000' }] }] }, new Work(1e9));
   assert.ok(got.first, JSON.stringify(got));
   assert.deepEqual(got.first.state.map(({ name }) => name).filter((name) => name === ''), []);

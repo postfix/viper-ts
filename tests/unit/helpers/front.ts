@@ -23,11 +23,15 @@ const REFUSED = new Set(["UNSUPPORTED", "INPUT_ERROR"]);
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
 
-// A runner that finds every program correct, but for the `assert false` that asks whether a precondition can hold.
+// A runner that finds every program correct, but for the program that asks whether a precondition can hold: its
+// `assert false` has to fail. The program of a target can have one too, for an index that is never in an array.
 async function standIn(input: RunnerInput): Promise<RunnerRun> {
   const program = stripNodes(readFileSync(input.programPath, "utf8"));
-  const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d+_/.test(name));
-  const errors = program.includes("assert false")
+  const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!)
+    // Silicon lists the members with a body; the fact functions of semantics/index.vpr and the initialisers of
+    // arrays have none.
+    .filter((name) => !/^m\d+_/.test(name) && !/^js_ix_(literal|length|whole|compare|add|sub)$/.test(name) && !/^js_init_array_/.test(name));
+  const errors = input.programPath.endsWith("precondition.vpr")
     ? [{ kind: "assert.failed", reason: "assertion.false", member: members.at(-1)!, start: null, end: null, message: "" }] : [];
   const outcome = errors.length > 0 ? "verification_failure" as const : "success" as const;
   const options = ["--exhaleMode=1"];

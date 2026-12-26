@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { argumentsOf, clauseValue, satisfies, Work } from '../../src/evaluate.ts';
 import { loadSchema } from '../../src/json.ts';
-import { checkInput, inputText, type Input } from '../../src/evidence/input.ts';
+import { checkInput, inputText, isTooLarge, type Input } from '../../src/evidence/input.ts';
 import { readCounterexample } from '../../src/evidence/model.ts';
 import { traceFunction, traceTarget } from '../../src/evidence/trace.ts';
 import { aliasCases, candidates } from '../../src/evidence/witness.ts';
@@ -205,4 +205,13 @@ test('a heap with a very long array takes memory for its elements, not for its l
   const taken = process.memoryUsage().heapUsed - before;
   assert.equal((made as unknown as { current: unknown[] }).current.length, length);
   assert.ok(taken < 50_000_000, `${taken} bytes`);
+});
+
+test('two tuples that can be one array are counted once against the size limit', LIMIT, async () => {
+  const T = `[${Array(700).fill('boolean').join(', ')}]`;
+  const [fn] = await lower(`export function f(t: ${T}, u: ${T}): boolean { return true; }`, [{ symbol: 'f', requires: ['t === u'] }]);
+  for (const { objects } of candidates(fn!)) {
+    if (objects!.length === 1 && !isTooLarge({ arguments: [], objects })) return;
+  }
+  assert.fail('no candidate with one array for both');
 });
