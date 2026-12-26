@@ -360,6 +360,8 @@ So a write of `a[0].value` needs the third form with `write` and no second entry
 *   For each root without a `write` entry of the second form, so also a root with only the third form and `mode` `write`, which may read `a[k]` and not store into it: it counts as `read` here. `ensures` that its elements are unchanged when it is none of the written roots: `a != w ==> forall k ... js_slot(a, k).f == old(js_slot(a, k).f)`.
 *   Fields of element records: the sets of "Arrays of records".
 
+**One `permission_return` obligation for each element type,** however many array roots of that type have an effect. All arrays of one element type share the field `js_el_<type>` and the location set `js_locs_<type>`, and the method gives the permission back in one `ensures forall l` line. A second such line would exhale the same permissions twice. The `clauseId` of the obligation is the first element effect on an array of that type. This differs from the M3 design, which asks for one obligation for each effect: the check of a receipt (`validateReceipt`) counts, for element effects, one for each element type that has one. A `frame` obligation stays one for each `read` effect, as each has its own `ensures`.
+
 ## Clauses
 
 A clause can use `a.length`, `a[e]`, `old(a[e])`, `old(a.length)`, `a === b`, and in the records group `a[e].f`. `old(a.length)` equals `a.length`.
@@ -574,7 +576,7 @@ Each step is one commit or more, with RED and GREEN runs, gates closed until a g
 **Plain group** (`heap.array`):
 
 1. Array types of parameters, `a.length`, `===`, the prelude, the gate, unit tests of all refusals.
-2. `a[e]` reads: index facts, `index_bounds`, `index-facts.test.ts`, backend tests against Node, and element effects (contracts version 2, the plain `elements` form), as no read is accepted without one.
+2. `a[e]` reads: index facts, `index_bounds`, `index-facts.test.ts`, backend tests against Node, and `read` effects on elements (contracts version 2, the plain `elements` form), which come with the reads as no read is accepted without one.
 3. Clauses with elements, `contract_index`, inputs, witness search and replay for arrays.
 4. Loops: counters, loop lines, frame.
 5. Writes, and the `write` mode of element effects.
