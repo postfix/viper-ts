@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "n >= 0n"
+      ],
+      "ensures": [
+        "result === n"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 132,
+            "endByte": 222
+          },
+          "clauses": [
+            "i >= 0n",
+            "i <= n",
+            "last === null ? i === 0n : last === i - 1n"
+          ]
+        }
+      ]
+    }
+  ]
+}

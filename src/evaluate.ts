@@ -3,7 +3,7 @@
 // An expression over numbers always has a value.
 import type { Input, InputObject } from "./evidence/input.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "./lower/ir.ts";
-import { numberOf, type Value } from "./values.ts";
+import { baseOf, isTagged, numberOf, stringOf, type ScalarType, type Value } from "./values.ts";
 
 // An object of an input: its fields at entry, and those that "current" means, which are the same in requires
 // and the final ones in ensures. Two references to one object of an input are one RecordObject, so === on them
@@ -12,8 +12,13 @@ export interface RecordObject {
   entry: ReadonlyMap<string, Concrete>;
   current: ReadonlyMap<string, Concrete>;
 }
+// `null` and `undefined` of the program. `undefined` alone means here that there is no value, and typeof gives
+// "object" for `null`, so both have markers of their own.
+export const JS_NULL: unique symbol = Symbol("null");
+export const JS_UNDEFINED: unique symbol = Symbol("undefined");
+
 // A scalar, and what a variable or an expression can be.
-export type Concrete = bigint | boolean | number;
+export type Concrete = bigint | boolean | number | string | typeof JS_NULL | typeof JS_UNDEFINED;
 export type Operand = Concrete | RecordObject;
 
 // Of the errors that a replayed function can throw, only this one is a violation (design "Replay"):
@@ -94,10 +99,15 @@ function bits(value: bigint): number {
   return (hex.length - 1) * 4 + 32 - Math.clz32(parseInt(hex[0]!, 16));
 }
 
+// A longer string is not built: its code units take as much room as the largest bigint. Then there is no value.
+const MAX_UNITS = MAX_BITS / 16;
+
 function binary(operator: Exclude<BinaryOperator, "&&" | "||">, a: Operand, b: Operand): Concrete | undefined {
   if (operator === "===") return a === b;
   if (operator === "!==") return a !== b;
   if (typeof a === "number") return numberBinary(operator, a, b as number);
+  // `+` is the only operator left on two strings.
+  if (typeof a === "string") return a.length + (b as string).length > MAX_UNITS ? undefined : a + (b as string);
   const x = a as bigint;
   const y = b as bigint;
   switch (operator) {
@@ -138,7 +148,7 @@ export interface Environment {
   call?(callee: number, args: Operand[]): Concrete;
   allocate?(fields: ReadonlyMap<string, Concrete>): RecordObject;
   /** Told why an expression has no value. Left out, the expression is undefined. */
-  noValue?(why: "division-by-zero" | "too-large"): never;
+  noValue?(why: "division-by-zero" | "too-large" | "no-value"): never;
 }
 
 // A clause reads only parameters and the result: `inputs` are the arguments in parameter order, `result` the
@@ -151,7 +161,7 @@ export const clauseEnvironment = (inputs: readonly Operand[], result?: Concrete)
 export function evaluate(expression: Expression, environment: Environment, work: Work = unlimited()): Operand | undefined {
   const value = (part: Expression) => evaluate(part, environment, work);
   // A value that is missing from here on. A part without a value only passes on what it was told.
-  const none = (why: "division-by-zero" | "too-large") => {
+  const none = (why: "division-by-zero" | "too-large" | "no-value") => {
     environment.noValue?.(why);
     return undefined;
   };
@@ -159,7 +169,20 @@ export function evaluate(expression: Expression, environment: Environment, work:
   work.charge(1);
   switch (expression.kind) {
     case "literal":
+      if (expression.value === null) return JS_NULL;
+      if (expression.value === undefined) return JS_UNDEFINED;
       return sized(typeof expression.value === "bigint" ? bounded(expression.value) : expression.value);
+    case "wrap":
+      return value(expression.operand);
+    case "length": {
+      const found = value(expression.operand);
+      return found === undefined ? undefined : (found as string).length;
+    }
+    case "narrow": {
+      const found = value(expression.operand);
+      // The program proves that there is a value here; without one nothing is said.
+      return found === JS_NULL || found === JS_UNDEFINED ? none("no-value") : found;
+    }
     case "variable":
       return sized(environment.variable(expression.variable));
     case "unary": {
@@ -182,7 +205,12 @@ export function evaluate(expression: Expression, environment: Environment, work:
       if (operator === "||") return left ? true : value(expression.right);
       const right = value(expression.right);
       if (right === undefined) return undefined;
-      if (typeof left === "bigint") work.charge(operationWork(operator, left, right as bigint));
+      if (typeof left === "bigint" && typeof right === "bigint") work.charge(operationWork(operator, left, right));
+      // Comparing reads at most the shorter string, concatenating reads both.
+      if (typeof left === "string" && typeof right === "string") {
+        const read = operator === "+" ? left.length + right.length : Math.min(left.length, right.length);
+        work.charge(Math.floor(read / 64));
+      }
       const found = binary(operator, left, right);
       if (found !== undefined) return found;
       return none((operator === "/" || operator === "%") && right === 0n ? "division-by-zero" : "too-large");
@@ -192,7 +220,7 @@ export function evaluate(expression: Expression, environment: Environment, work:
       const read = object[expression.state].get(expression.field);
       // A clause may read only fields that the contract's effects name (D7), and every input and final heap has
       // those, so another one is a defect.
-      if (typeof read !== expression.type) throw new Error(`No ${expression.type} field ${expression.field} in a clause`);
+      if (!fitsType(read, expression.type)) throw new Error(`No ${expression.type} field ${expression.field} in a clause`);
       return sized(typeof read === "bigint" ? bounded(read) : read);
     }
     case "allocate": {
@@ -222,25 +250,38 @@ export function evaluate(expression: Expression, environment: Environment, work:
   }
 }
 
+// Whether a value is one of a type. The names of the value types are those that typeof gives.
+function fitsType(value: unknown, type: string): boolean {
+  const found = typeof value === "object" ? "record" : typeof value;
+  return isTagged(type) ? found === "symbol" || found === baseOf(type as ScalarType) : found === type;
+}
+
 // A clause reads only parameters and the result. Anything else is a defect in Viper-TS, so it throws.
 function lookup({ kind, index, type }: Variable, inputs: readonly Operand[], result: Concrete | undefined): Operand | undefined {
   const value = kind === "parameter" ? inputs[index] : kind === "result" ? result : undefined;
-  // The names of the value types are those that typeof gives.
-  if ((typeof value === "object" ? "record" : typeof value) !== type) throw new Error(`No ${type} value for a ${kind} in a clause`);
+  if (value === undefined || !fitsType(value, type)) throw new Error(`No ${type} value for a ${kind} in a clause`);
   return typeof value === "bigint" ? bounded(value) : value;
 }
 
-// The search and replay give the same Value objects to many inputs, and a long number takes long to read
-// from its text. A Value is never changed, so what was read once is kept with it.
+// The search and replay give the same Value objects to many inputs, and a long number or string takes long to
+// read from its text. A Value is never changed, so what was read once is kept with it.
 const bigints = new WeakMap<Value, bigint>();
+const strings = new WeakMap<Value, string>();
 
 // The largest value has this many decimal digits, so a longer text is over the limit without being read.
 const MAX_DIGITS = Math.ceil(MAX_BITS * Math.log10(2));
 
 function concrete(value: Value): Concrete {
   switch (value.type) {
+    case "null": return JS_NULL;
+    case "undefined": return JS_UNDEFINED;
     case "boolean": return value.value;
     case "number": return numberOf(value.value);
+    case "string": {
+      let found = strings.get(value);
+      if (found === undefined) strings.set(value, (found = stringOf(value.value)));
+      return found;
+    }
     case "bigint": {
       let found = bigints.get(value);
       if (found === undefined) {
@@ -255,7 +296,7 @@ function concrete(value: Value): Concrete {
 }
 
 const concreteFields = (fields: InputObject["fields"]) =>
-  new Map(Object.entries(fields).map(([name, value]) => [name, concrete(value)]));
+  new Map<string, Concrete>(Object.entries(fields).map(([name, value]) => [name, concrete(value)]));
 
 // The arguments as JavaScript values, with one object for each object of the input. `heap` is the final heap;
 // without one, "current" means the state at entry. An object that the heap lacks has no current fields, so that

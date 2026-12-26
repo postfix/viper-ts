@@ -18,7 +18,7 @@
           "id": { "type": "string", "pattern": "^[a-z]+(-[a-z]+)*$" },
           "syntax": { "type": ["string", "null"] },
           "ecmascript": { "type": "string", "pattern": "^sec-[a-z-]+$" },
-          "capability": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "heap.record", "control.loop", "call.closed"] },
+          "capability": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed"] },
           "representation": {
             "description": "The type of the value that the rule works on; null for a rule that reads no value",
             "enum": ["bigint", "boolean", "number", "record", null]

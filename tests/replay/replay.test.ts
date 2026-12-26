@@ -109,7 +109,7 @@ const number = (value: number) => ({ type: "number", value: numberText(value) })
 
 // The parts of a target that say how it ended.
 const ended = ({ status, reasonCode, replay }: TargetResult) =>
-  [status, reasonCode, replay?.status, (replay?.witness as Value[] | undefined)?.map(({ value }) => String(value)), replay?.clauseId];
+  [status, reasonCode, replay?.status, (replay?.witness as Value[] | undefined)?.map((found) => String((found as { value?: unknown }).value)), replay?.clauseId];
 
 test("replay confirms a false contract on the compiled function, or says why it cannot run", LIMIT, async (t) => {
   const violation = (witness: string, clause = "ensures[0]") =>

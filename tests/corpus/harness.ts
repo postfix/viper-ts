@@ -216,7 +216,7 @@ function parse(text: string): any {
 const show = (value: unknown) => JSON.stringify(value);
 
 const read = (value: Value): unknown =>
-  value.type === "bigint" ? BigInt(value.value) : value.type === "number" ? numberOf(value.value) : value.value;
+  value.type === "bigint" ? BigInt(value.value) : value.type === "number" ? numberOf(value.value) : "value" in value ? value.value : value.type === "null" ? null : undefined;
 
 // `ran` gets the status that the command printed for the whole run, what it printed, and the bundle folder.
 export async function runCase(
@@ -382,7 +382,13 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
       const check = await project.analyze(() =>
         checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries));
       if (check.reasonCode !== null) throw new Error(`${contract.symbol}: ${check.rejections[0]?.message}`);
-      const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
+      const signature = {
+      parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
+      ...(check.returnNullable && { returnNullable: check.returnNullable }),
+      ...(check.undefinedHidden && { undefinedHidden: true }),
+      ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
+      ...(check.localDomains && { localDomains: check.localDomains }),
+    };
       const callees = new Map(calls.map((call): [CallExpression, Callee] => [call.node,
         { file: contracts[call.index]!.file, symbol: contracts[call.index]!.symbol, target: call.index, fn: judged[call.index]!.fn }]));
       const fn = await project.analyze(() => lowerFunction(found, contract, signature, parsed, check.loops, callees));

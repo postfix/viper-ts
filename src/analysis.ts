@@ -83,16 +83,17 @@ const OTHER_BYTES = 64 * 1024;
 
 // An upper bound of what the proofs of a target can add to the receipt: the members that ran, two witnesses,
 // and the final heap, accesses and returned value of a replay. The claim gives the shape of all of them.
-// `long` is what bigint values can add: at most 512 KiB for a target, and 768 KiB for one with a loop or a call.
+// `long` is what bigint and string values can add: at most 512 KiB for a target, and 768 KiB for one with a loop or a call.
 // `traced` has, for such a target, the types and names of everything that the state of a trace can list.
 function resultBytes(
   domain: Claim["inputDomain"], returned: string, members: readonly string[], traced?: readonly { name: string; type: string }[],
 ): { short: number; long: number; marks: number } {
   let values = 0;
-  let bigint = returned === "bigint";
+  const isLong = (type: string) => type === "bigint" || type === "string";
+  let long = isLong(returned);
   const value = (type: string) => {
     values++;
-    bigint ||= type === "bigint";
+    long ||= isLong(type);
     return { type, value: "" };
   };
   const given = domain.map((parameter, i) => (parameter.type === "record" ? { type: "record", ref: `o${i}` } : value(parameter.type)));
@@ -114,10 +115,10 @@ function resultBytes(
     replay: { witness, concreteOutcome: { heap: objects, accesses } },
   });
   const shape = Buffer.byteLength(text);
-  const long = bigint ? MAX_VALUE_TEXT : 0;
+  const longest = long ? MAX_VALUE_TEXT : 0;
   // Two witnesses, a heap and a returned value, and the input and state of a trace.
   const marks = structureOf(Buffer.from(text)).marks + OTHER_MARKS;
-  return { short: shape + 3 * values * SHORT_VALUE + OTHER_BYTES, long: (first ? 6 : 4) * long, marks };
+  return { short: shape + 3 * values * SHORT_VALUE + OTHER_BYTES, long: (first ? 6 : 4) * longest, marks };
 }
 
 // A reason that this file finds itself.
@@ -490,6 +491,15 @@ const spanned = (relativePath: string, symbol: string, sourceSha256: string, spa
 // other reasons say that there is no program or no image, which leaves replay unavailable.
 const BROKEN: ReadonlySet<ReplayReason> = new Set(["wrong_engine", "engine_timeout", "engine_not_supported", "test_run_failed", "not_confined"]);
 
+// Not by the emitter's own walk, so that a fault there does not hide a missing obligation.
+function domainIds({ parameters, fields, effects }: FunctionIr): string[] {
+  return [
+    ...parameters.flatMap(({ literals, nullable }, i) => (literals || nullable ? [`domain[${i}]`] : [])),
+    ...effects.flatMap(({ parameter, field }) =>
+      (fields.some(({ name, literals, nullable }) => name === field && (literals || nullable)) ? [`domain[${parameter}].${field}`] : [])),
+  ];
+}
+
 // The reads of an expression and the reads and writes of a body, each with the span that its obligation has.
 // Clauses, the copies of the entry state and the writes that fill a new object have none. Both switches name
 // every node and return a value, so a new node of the IR does not compile until it is named here.
@@ -498,7 +508,10 @@ function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Need
   switch (e.kind) {
     case "literal":
     case "variable": return [];
-    case "unary": return all(e.operand);
+    case "unary":
+    case "wrap":
+    case "length":
+    case "narrow": return all(e.operand);
     case "binary": return all(e.left, e.right);
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
     case "field": return [{ kind: "read_effect", sourceSpan: e.span }];
@@ -510,6 +523,7 @@ function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Need
         ...all(...e.arguments),
         ...fn.effects.map(({ id, parameter }): Needed =>
           ({ kind: "call_effect", sourceSpan: e.arguments[parameter]!.span, callee: { index, id } })),
+        ...domainIds(fn).map((id): Needed => ({ kind: "call_requires", sourceSpan: e.span, callee: { index, id } })),
         ...fn.requires.map(({ id }): Needed => ({ kind: "call_requires", sourceSpan: e.span, callee: { index, id } })),
         { kind: "call_transfer", sourceSpan: e.span, callee: { index } },
       ];
@@ -588,7 +602,13 @@ function dividing(e: Expression, clauseId?: string): Division[] {
     case "literal":
     case "variable":
     case "field": return [];
-    case "unary": return all(e.operand);
+    case "unary":
+    case "wrap":
+    case "length": return all(e.operand);
+    case "narrow": {
+      const found = { kind: "narrowing" as const, ...(clauseId !== undefined && { clauseId }), sourceSpan: e.span };
+      return [...all(e.operand), found];
+    }
     case "binary": {
       const inside = all(e.left, e.right);
       if (e.type !== "bigint" || (e.operator !== "/" && e.operator !== "%")) return inside;
@@ -618,6 +638,24 @@ function divisionsOfStatement(s: Statement): Division[] {
 
 export function divisionsOf({ requires, ensures, body }: Pick<FunctionIr, "requires" | "ensures" | "body">): Division[] {
   return [...[...requires, ...ensures].flatMap(({ id, expression }) => dividing(expression, id)), ...body.flatMap(divisionsOfStatement)];
+}
+
+// Where a side of a concatenation is used as a string although its type allows `null` or `undefined`, also as a
+// side of `? :` there. JavaScript would convert those to text, which the model does not do.
+export function convertedOf({ requires, ensures, body }: Pick<FunctionIr, "requires" | "ensures" | "body">): SourcePosition[] {
+  const found: SourcePosition[] = [];
+  const side = (e: Expression): void => {
+    if (e.kind === "narrow") found.push(e.span);
+    else if (e.kind === "conditional") [e.whenTrue, e.whenFalse].forEach(side);
+  };
+  const visit = (node: unknown): void => {
+    if (typeof node !== "object" || node === null) return;
+    const e = node as Expression;
+    if (e.kind === "binary" && e.operator === "+" && e.type === "string") [e.left, e.right].forEach(side);
+    Object.values(node).forEach(visit);
+  };
+  visit([requires, ensures, body]);
+  return found;
 }
 
 // A target that has passed every check of its source and its contract.
@@ -673,7 +711,8 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
     return { ended: rejected(target, "INVALID_CONTRACT", effects.map(({ span, message }) => ({ message, span }))) };
   }
   const parsed = await parse();
-  const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType! }, parsed, check.loops);
+  const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType!,
+    ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }) }, parsed, check.loops);
   if (clauseCheck.rejections.length > 0) {
     return { ended: rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
       ({ message, span: clause?.span ?? null }))) };
@@ -714,7 +753,12 @@ interface Lowered {
 async function lowerTarget(run: TargetRun, { found, target, check, parsed, used, needs }: Checked): Promise<Ended | Lowered> {
   const { options, project, contract, contractDigest, held, later, contracts, judged, calls, index, lines, targets } = run;
   const { file, symbol } = contract;
-  const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
+  const signature = {
+      parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
+      ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }),
+      ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
+      ...(check.localDomains && { localDomains: check.localDomains }),
+    };
   // The very typed form that each callee's own program is written from.
   const callees = new Map(calls.map(({ node, index }): [CallExpression, Callee] =>
     [node, { file: contracts[index]!.file, symbol: contracts[index]!.symbol, target: index, fn: judged[index]!.ir! }]));
@@ -741,12 +785,13 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     : { file: contracts[at]!.file, symbol: contracts[at]!.symbol, claim: judged[at]!.claim });
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
-    // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3.
-    profile: check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
+    // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
+    // string has m5 (doc/viper-ts-strings-design.md, "Values in files").
+    profile: needs.capabilities.includes("scalar.string") || needs.capabilities.includes("scalar.tagged") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
     // The rules and their capabilities.
     features: [...used, ...needs.capabilities].sort(),
     inputDomain: check.parameters,
-    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member)),
+    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string")),
     conditionalOn: "external-callers",
     preconditions: texts(contract.requires),
     postconditions: texts(contract.ensures),
@@ -874,6 +919,7 @@ async function proveTarget(
     // For every target: an assignment that is left out shows in no error and no obligation.
     text: textProblem(program.text, ir),
     divisions: divisionsOf(ir),
+    converted: convertedOf(ir),
     postconditions: contract.ensures.map(({ id }) => id),
     effects: claimEffects,
     rules: used,

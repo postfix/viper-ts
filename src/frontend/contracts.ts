@@ -7,7 +7,7 @@ import {
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { ruleOn } from '../lower/lower.ts';
 import { JsonInputError, loadSchema, parseProjectJson } from '../json.ts';
-import type { ValueType } from '../values.ts';
+import type { Nullish, ValueType } from '../values.ts';
 import { covers } from './effects.ts';
 import { PADDING } from './precheck.ts';
 import { clientOptions, type CompilerStart } from '../confine.ts';
@@ -15,7 +15,7 @@ import { watched } from './project.ts';
 import type { SourcePosition } from './snapshot.ts';
 import type { RecordType } from './records.ts';
 import {
-  checkExpression, listed, objectName, only, type ExpressionContext, type ExpressionType, type LoopCheck, type Parameter,
+  checkExpression, listed, staticType, objectName, only, type ExpressionContext, type ExpressionType, type LoopCheck, type Parameter,
 } from './subset.ts';
 
 export type ContractReasonCode = 'INVALID_CONTRACT' | 'INPUT_TOO_LARGE';
@@ -181,9 +181,9 @@ export async function parseClauses(
 /** `clause` is null when the cause is a parameter's name, and in the entry that counts the rejections not listed. */
 export interface ClauseRejection { clause: Clause | null; message: string }
 
-const recordOf = (fields: readonly { name: string; type: ValueType }[]): RecordType => ({
+const recordOf = (fields: readonly { name: string; type: ValueType; nullable?: readonly Nullish[] }[]): RecordType => ({
   declaration: undefined,
-  members: new Map(fields.map(({ name, type }) => [name, { kind: 'value', type, readonly: false }])),
+  members: new Map(fields.map(({ name, type, nullable }) => [name, { kind: 'value', type, readonly: false, ...(nullable && { nullable }) }])),
 });
 
 // Where a clause stands, and what its names mean there.
@@ -200,7 +200,9 @@ interface Names {
 /** The content rules. Every rejection is INVALID_CONTRACT for the target. checkEffects comes first. */
 export function checkClauses(
   contract: TargetContract,
-  { parameters, returnType }: { parameters: Parameter[]; returnType: ValueType },
+  { parameters, returnType, returnNullable, undefinedHidden }: {
+    parameters: Parameter[]; returnType: ValueType; returnNullable?: readonly Nullish[]; undefinedHidden?: boolean;
+  },
   parsed: Map<Clause, ParsedClause>,
   loops: readonly LoopCheck[] = [],
 ): { rejections: ClauseRejection[]; rules: string[]; places: ReadonlyMap<string, SourcePosition> } {
@@ -210,7 +212,7 @@ export function checkClauses(
   const places = new Map<string, SourcePosition>();
   // A record has the fields that its parameter lists; clauses compare records of any two types.
   const types = new Map(parameters.map((parameter): [string, ExpressionType] => [parameter.name,
-    parameter.type !== 'record' ? parameter.type : recordOf(parameter.fields)]));
+    parameter.type !== 'record' ? staticType(parameter.type, parameter.nullable) : recordOf(parameter.fields)]));
   // With such a parameter the two words are ambiguous, so no clause is read.
   const reserved = ['result', 'old'].find((name) => types.has(name));
   if (reserved) return { rejections: [{ clause: null, message: `a parameter cannot be named ${reserved}` }], rules: [], places };
@@ -259,17 +261,22 @@ export function checkClauses(
   return { rejections: listed(rejections, last), rules: [...used].sort(), places };
 
   function checkClause(expression: Expression, names: Names, reject: (message: string) => void): void {
+    const checks = { count: 0 };
     const context = (insideOld: boolean): ExpressionContext => ({
       used,
+      checks,
+      // A parameter or a local of the name is what the clause means by it.
+      globalUndefined: () => !undefinedHidden && names.type('undefined', insideOld) === undefined,
       // A clause is not compiled, so no name of the compiler's can change it.
       printsSeparatedLiterals: false,
       sameRecords: false,
+      differs: () => {},
       reject: (_, message) => reject(message),
       rejectType: (_, message) => reject(message),
       identifier(node: Identifier) {
         const { text } = node;
         if (text === 'result') {
-          if (names.result && !insideOld) return returnType;
+          if (names.result && !insideOld) return staticType(returnType, returnNullable);
           reject('result is not allowed here');
           return undefined;
         }
@@ -297,8 +304,8 @@ export function checkClauses(
           reject(`${root} has no field ${field}`);
           return undefined;
         }
-        used.add(ruleOn('read-field', member.type));
-        return member.type;
+        used.add(ruleOn('read-field', staticType(member.type, member.nullable)));
+        return staticType(member.type, member.nullable);
       },
       call(node: CallExpression, depth: number) {
         const { expression: callee, arguments: args } = node;

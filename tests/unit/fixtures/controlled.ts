@@ -12,6 +12,7 @@ import { checkFunction, type CalleeEntry, type FunctionCheck } from '../../../sr
 import type { FunctionIr } from '../../../src/lower/ir.ts';
 import { lowerFunction, type Callee } from '../../../src/lower/lower.ts';
 import { clauseSpan } from './lowered.ts';
+import { assertRules } from '../helpers/ir-rules.ts';
 import { DIRECT } from '../../../src/confine.ts';
 
 export interface Controlled {
@@ -94,13 +95,20 @@ export async function lowerControl(source: string | Record<string, string>, cont
           }
           const check = await read();
           checks[i] = check;
-          const signature = { parameters: check.parameters, returnType: check.returnType!, fields: check.fields };
-          if (!one.refused) {
-            const rejections = check.reasonCode === null
-              ? checkClauses(contract, signature, parsed, check.loops).rejections : check.rejections;
-            if (rejections.length > 0) throw new TypeError(`${one.symbol}: ${rejections[0]!.message}`);
-          }
-          return lowerFunction(target, contract, signature, parsed, check.loops, callees);
+          const signature = {
+      parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
+      ...(check.returnNullable && { returnNullable: check.returnNullable }),
+      ...(check.undefinedHidden && { undefinedHidden: true }),
+      ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
+      ...(check.localDomains && { localDomains: check.localDomains }),
+    };
+          if (one.refused) return lowerFunction(target, contract, signature, parsed, check.loops, callees);
+          const clauses = check.reasonCode === null ? checkClauses(contract, signature, parsed, check.loops) : undefined;
+          const rejections = clauses ? clauses.rejections : check.rejections;
+          if (rejections.length > 0) throw new TypeError(`${one.symbol}: ${rejections[0]!.message}`);
+          const fn = await lowerFunction(target, contract, signature, parsed, check.loops, callees);
+          assertRules(fn, [...check.rules, ...clauses!.rules]);
+          return fn;
         }));
       }
       return lowered;

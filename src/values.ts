@@ -6,14 +6,29 @@
 export const MAX_RECORD_PARAMETERS = 256;
 export const MAX_RECORD_FIELDS = 4096;
 
-export const VALUE_TYPES = ['bigint', 'boolean', 'number'] as const;
+export const VALUE_TYPES = ['bigint', 'boolean', 'number', 'string'] as const;
 export type ValueType = (typeof VALUE_TYPES)[number];
+
+/** A value that is of no base type. */
+export type Nullish = 'null' | 'undefined';
+/** The static type of a value that is of a base type, `null` or `undefined`. */
+export type Nullable = `${ValueType}?`;
+/** The static type of a variable or an expression that is no record; `nullish` is that of `null` and `undefined`. */
+export type ScalarType = ValueType | Nullable | 'nullish';
+
+export const isNullish = (type: string): type is Nullish => type === 'null' || type === 'undefined';
+export const isTagged = (type: string): boolean => type === 'nullish' || type.endsWith('?');
+/** The base type of a nullable type, or the type itself. */
+export const baseOf = (type: ScalarType): ValueType | 'nullish' => type.replace('?', '') as ValueType | 'nullish';
 
 /** A value as every file holds it. A number is the 16 lowercase hex digits of its bits, big-endian. */
 export type Value =
   | { type: 'bigint'; value: string }
   | { type: 'boolean'; value: boolean }
-  | { type: 'number'; value: string };
+  | { type: 'number'; value: string }
+  | { type: 'string'; value: string }
+  | { type: 'null' }
+  | { type: 'undefined' };
 
 // The only NaN in any file: JavaScript cannot tell one NaN from another.
 const NAN_BITS = 0x7ff8_0000_0000_0000n;
@@ -45,3 +60,18 @@ export function nextHigher(value: number): number {
 
 // -Infinity has itself as next lower, as Infinity has as next higher.
 export const nextLower = (value: number): number => -nextHigher(-value);
+
+// A string travels as four hex digits for each UTF-16 code unit, unit by unit, so that a lone surrogate stays
+// as it is.
+export function stringText(value: string): string {
+  let text = '';
+  for (let i = 0; i < value.length; i++) text += value.charCodeAt(i).toString(16).padStart(4, '0');
+  return text;
+}
+
+/** `text` is a whole number of groups of four lowercase hex digits, as the schemas will require. */
+export function stringOf(text: string): string {
+  let value = '';
+  for (let i = 0; i < text.length; i += 4) value += String.fromCharCode(Number(`0x${text.slice(i, i + 4)}`));
+  return value;
+}

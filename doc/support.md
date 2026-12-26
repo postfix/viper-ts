@@ -231,7 +231,8 @@ List every field of a parameter that the function reads or writes. `write` inclu
 - **Writing a field that is listed as `read` is a violation**, also when the value stays the same or is restored.
 - **New objects** need no effect: `const c = { value: 1n };`. They can be used only inside the function.
 - **`readonly` does not mean that a field stays the same.** Another parameter can refer to the same object.
-- **Field types.** Other fields, such as a string, may be in the type if the function does not use them. Optional fields, classes, `extends`, `Readonly<T>` and `| null` are refused.
+- **Field types.** Other fields, such as a string, may be in the type if the function does not use them. Optional fields, classes, `extends` and `Readonly<T>` are refused.
+- **Fields that can be null or undefined.** A field of type `T | null`, `T | undefined` or `T | null | undefined`, where `T` is `bigint`, `boolean`, `number`, `string` or a union of string literals, is read, written, compared with `===` and `!==`, and used as `T` where the program can prove that it holds a value. One field name has one such type in all record types of a function. Such a field costs more proof time: a loop that writes 8 of them on two records took 39 s, against 6 s with `bigint` fields.
 
 **What is assumed about each record.** It is an ordinary object, each used field is its own plain property with the declared type, written fields are writable, and nothing else changes it during the call. Nothing is assumed about the other fields of its type. TypeScript does not check this. It accepts, for example, `Object.freeze({ value: 1n })`, an object or class with a getter, a `Proxy`, `Object.create(other)`, and data from `JSON.parse`. A proof says nothing about calls with these, and a check of the object's fields does not make them safe.
 
@@ -501,6 +502,27 @@ Only the proof time is a setting.
 | Paths in a bundle | 100,000 files; 4,096 bytes for a path | `EVIDENCE_WRITE_FAILED` |
 
 The limit of work counts operations, not seconds, so it ends at the same place on every computer. Only very large contracts, or clauses that compute with numbers of many thousand digits, reach it. When the search for an input stops there, the target is `INCONCLUSIVE` / `PRECONDITION_INHABITATION_UNKNOWN`; make the preconditions smaller, or give an input in the witness file. A witness that needs more work than the limit is not used, and a message names it. A replay that cannot check all its inputs or results, and finds no violation, is `failed`. A result that is too much work for its postconditions is no violation of them; an access that the effects do not allow still is one. A bundle made before these limits existed can give `mismatch` in `reproduce` when its witness needs more work.
+
+### Strings: concatenation
+
+`a + b` and `a += b` on two strings are proved as the concatenation of their code units. A side that can be `null` or `undefined` by its type is proved only where the proof shows that it is a string there, by a guard or a precondition. Otherwise the target is `NOT_PROVED`: JavaScript would convert the value to the text `"null"` or `"undefined"`, which Viper-TS does not model. JavaScript throws `RangeError` for a string longer than the engine allows; a proof does not cover that, and the receipt says so.
+
+### The length of a string
+
+This holds when `scalar.string` is open; it is closed in this version.
+
+`.length` is a `number`. The solver keeps the length as an integer, and Viper-TS converts it to a `number` where the number is needed. `===`, `!==`, `<`, `<=`, `>` and `>=` between two lengths, or between a length and a whole number written as a constant (`s.length > 0`, `a.length === b.length`), need no conversion and are proved fast.
+
+Everything else converts: arithmetic on a length, a length that you store, pass or return, and a comparison with a number variable or a fraction. Such a claim can end with `TIMEOUT` although it is true, because Z3 has to decide it bit by bit, through the conversion of a 64-bit integer to binary64. Measured with 40 seconds:
+
+| Claim about `return s.length` or `return s.length + 1` | Result |
+|---|---|
+| `result >= 0`, `result > 0` for `s.length + 1`, `result === s.length` for a stored length | proved in about 4 s |
+| `s === "" \|\| result > 0` | proved in about 14 s |
+| `result > s.length` for `s.length + 1` | not proved |
+| `result <= 9007199254740991` | not proved |
+
+So write a bound or an order of lengths with `.length` itself in the clause (`s.length <= 9007199254740991`), not with the converted result.
 
 ## Before you share a bundle
 

@@ -23,6 +23,20 @@ export function g(a: C): bigint { a.value = 1n; return 0n; }`, [
   ]);
 });
 
+test("a resolved clause says strings, their length and each use of a value that can be null or undefined", LIMIT, async () => {
+  const [fn] = await lower(`export function f(s: string, x: bigint | undefined, t: string | null): number { return s.length; }`, [{
+    symbol: "f",
+    requires: ['s === "a\\"b\\ud800"', "s.length === 1", "t !== null", "x === undefined || x > 0n", "x === 1n"],
+  }]);
+  assert.deepEqual(fn!.requires.map(({ expression }) => resolvedExpression(expression)), [
+    "(=== s:string 006100220062d800:string)",
+    "(=== (length s:string) 3ff0000000000000:number)",
+    "(!== t:string? null:string?)",
+    "(|| (=== x:bigint? undefined:bigint?) (> (narrow x:bigint?):bigint 0:bigint))",
+    "(=== x:bigint? (wrap 1:bigint):bigint?)",
+  ]);
+});
+
 test("a resolved contract that says something else than the claim is refused, field by field", () => {
   const span = { file: "contracts.json", startByte: 1, endByte: 2, startUtf16: 1, endUtf16: 2 };
   const clause = (id: string) => ({ id, span, text: id, expression: "true:boolean" });

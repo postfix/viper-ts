@@ -4,6 +4,7 @@
 // arguments come first, and what stands before it in the source is read before it (M4 design "Order of
 // evaluation"). The condition of a loop is computed by the statements in its `test`.
 import type { Expression, Statement, Type, Variable } from './ir.ts';
+import { comparesLengths } from './lengths.ts';
 
 /** Whether JavaScript can throw on this operation itself. Dividing numbers never does. */
 export const throws = (e: Expression) =>
@@ -17,10 +18,14 @@ function mustBeSkipped(e: Expression): boolean {
   switch (e.kind) {
     case 'literal':
     case 'variable': return false;
-    case 'unary': return mustBeSkipped(e.operand);
+    case 'unary':
+    case 'length':
+    case 'wrap': return mustBeSkipped(e.operand);
     case 'binary': return throws(e) || mustBeSkipped(e.left) || mustBeSkipped(e.right);
     case 'conditional': return mustBeSkipped(e.condition) || mustBeSkipped(e.whenTrue) || mustBeSkipped(e.whenFalse);
-    case 'field': return true;
+    case 'field':
+    // It has a check.
+    case 'narrow': return true;
     // A literal is only the whole value of a variable, never an operand.
     case 'allocate': throw new TypeError('an object literal inside an expression');
     case 'call': return true;
@@ -32,17 +37,20 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
   // The temporaries of each type, and how many of them the present statement of the source holds. No value in
   // a temporary is read after its statement, so the next one takes the same variables again. With a new
   // variable for every operation, the proof of 1,024 `if` statements took about twice as long.
-  const ofType: Record<Type, Variable[]> = { boolean: [], bigint: [], number: [], record: [] };
-  const taken: Record<Type, number> = { boolean: 0, bigint: 0, number: 0, record: 0 };
+  const ofType = new Map<Type, Variable[]>();
+  const taken = new Map<Type, number>();
 
   const temporary = ({ type, span }: Expression) => {
-    let variable = ofType[type][taken[type]];
+    const all = ofType.get(type) ?? [];
+    ofType.set(type, all);
+    const next = taken.get(type) ?? 0;
+    let variable = all[next];
     if (!variable) {
       variable = { kind: 'temporary', index: temporaries.length, name: '', type };
       temporaries.push(variable);
-      ofType[type].push(variable);
+      all.push(variable);
     }
-    taken[type]++;
+    taken.set(type, next + 1);
     return { variable, read: { kind: 'variable' as const, variable, type, span } };
   };
   const assign = (variable: Variable, value: Expression): Statement => ({ kind: 'assign', variable, value, span: value.span });
@@ -53,10 +61,20 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
     switch (e.kind) {
       case 'literal':
       case 'variable': return e;
+      // No operation: it stays where it stands.
+      case 'wrap': return { ...e, operand: value(e.operand, out) };
       case 'unary':
+      case 'length':
+      case 'narrow':
         operation = { ...e, operand: value(e.operand, out) };
         break;
       case 'binary': {
+        // A length is not put into a temporary where it is compared as an integer.
+        if (comparesLengths(e)) {
+          const side = (one: Expression) => (one.kind === 'length' ? { ...one, operand: value(one.operand, out) } : one);
+          operation = { ...e, left: side(e.left), right: side(e.right) };
+          break;
+        }
         const left = value(e.left, out);
         // JavaScript may leave the right side of `&&` and `||` unread. Where something there must be skipped, it
         // is computed only in the branch that reads it: `a && b` is `a ? b : false`, `a || b` is `a ? true : b`.
@@ -107,7 +125,7 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
     const out: Statement[] = [];
     for (const s of statements) {
       // The condition of an `if` is read before the statements of its branches, which may take it again.
-      taken.boolean = taken.bigint = taken.number = taken.record = 0;
+      taken.clear();
       if (s.kind === 'loop') {
         // Its `init` stands before it. The condition is read directly after `test`.
         const test: Statement[] = [];

@@ -247,7 +247,7 @@ function container(outcome: (value: bigint, index: number) => Outcome | null = r
   const calls: ReplayRequest[] = [];
   const run = (request: ReplayRequest): Promise<ReplayResult> => {
     calls.push(request);
-    const outcomes = scalars(request).map((input, i) => outcome(BigInt(input[0]!.value as string), i));
+    const outcomes = scalars(request).map((input, i) => outcome(BigInt((input[0] as { value: string }).value), i));
     return Promise.resolve({ identity: { ...identity, files: [] }, started: true, outcomes, failure });
   };
   return { calls, run };
@@ -276,7 +276,7 @@ test("replay returns the container start, also of a container that did not run",
   const failed = await replay({ run: async (request) => ({ ...await run(request), start, started: false, engineFailed: true }) });
   assert.deepEqual([ran.start, failed.start, failed.record], [start, start, undefined]);
 });
-const values = (request: ReplayRequest) => scalars(request).map((input) => BigInt(input[0]!.value as string));
+const values = (request: ReplayRequest) => scalars(request).map((input) => BigInt((input[0] as { value: string }).value));
 
 test("the inputs run in order, once each, and only those that satisfy the preconditions", LIMIT, async () => {
   const stand = container();
@@ -490,7 +490,7 @@ test("the event loop gets a turn between the clauses of one input and of one res
 // Design "Limits": 8 MiB for all inputs of a target together, each value counting its text and 100 bytes.
 const TEXT_LIMIT = 8 * 1024 * 1024;
 const textOf = (inputs: ReplayRequest["inputs"]) =>
-  (inputs as Value[][]).reduce((sum, input) => sum + input.reduce((of, { value }) => of + String(value).length + 100, 0), 0);
+  (inputs as Value[][]).reduce((sum, input) => sum + input.reduce((of, found) => of + String((found as { value?: unknown }).value).length + 100, 0), 0);
 const many = (count: number, literal: bigint): FunctionIr => ({
   ...fn, requires: [], ensures: [],
   parameters: Array.from({ length: count }, (_, index) => ({ kind: "parameter", index, name: `p${index}`, type: "bigint" })),
@@ -898,7 +898,7 @@ const judged: FunctionIr = {
   ...fn, requires: [], ensures: [{ id: "ensures[0]", expression: costlyAbove, span }, { ...fn.ensures[0]!, id: "ensures[1]" }],
 };
 const verdicts = (got: Awaited<ReturnType<typeof replay>>) =>
-  got.record!.runs.map(({ input, violates, pastLimit }) => [(input as Value[])[0]!.value, violates, pastLimit ?? false]);
+  got.record!.runs.map(({ input, violates, pastLimit }) => [((input as Value[])[0] as { value: unknown }).value, violates, pastLimit ?? false]);
 
 test("a result whose postconditions are past the limit of work is marked, never as nothing broken", LIMIT, async () => {
   const stand = container(() => returned(500n));

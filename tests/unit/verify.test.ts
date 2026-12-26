@@ -34,9 +34,9 @@ const realLock = JSON.parse(readFileSync(join(REPOSITORY, "toolchain.lock.json")
 
 const ABS = "export function abs(x: bigint): bigint {\n  return x < 0n ? -x : x;\n}\n";
 
-interface Target { file?: string; symbol?: string; requires?: string[]; ensures?: string[]; effects?: object[] }
-const contractOf = ({ file = "src/abs.ts", symbol = "abs", requires = [], ensures = ["result >= 0n"], effects = [] }: Target) =>
-  ({ file, symbol, requires, ensures, effects, invariants: [] });
+interface Target { file?: string; symbol?: string; requires?: string[]; ensures?: string[]; effects?: object[]; invariants?: object[] }
+const contractOf = ({ file = "src/abs.ts", symbol = "abs", requires = [], ensures = ["result >= 0n"], effects = [], invariants = [] }: Target) =>
+  ({ file, symbol, requires, ensures, effects, invariants });
 
 // A project, stand-in tools with a lock file that pins them, and a host configuration.
 function setup(t: TestContext, { files = {}, targets = [{}], config = {} }: { files?: Record<string, string>; targets?: Target[]; config?: object } = {}) {
@@ -389,7 +389,7 @@ test("a source file that changes after the first target gives SOURCE_CHANGED", L
 
 test("a target that cannot be judged ends alone, with the source of each rejection", LIMIT, async (t) => {
   const source = `${ABS}export function loop(x: bigint): bigint { while (x > 0n) { x = x - 1n; } return x; }
-export function text(x: string): string { return x; }
+export function text(x: symbol): symbol { return x; }
 export function fall(x: bigint): bigint { if (true) { return x; } }
 `;
   const cases: [Target, string, string][] = [
@@ -1627,6 +1627,348 @@ test("a viper-confine of another hash is refused, with the consent too", LIMIT, 
   s.write("config.json", JSON.stringify({ ...JSON.parse(readFileSync(s.options.configPath!, "utf8")), confinePath: other }));
   const { output, starts } = await ran(s.options);
   assert.deepEqual([output.status, output.reasonCode, starts], ["TOOL_ERROR", "TOOL_HASH_MISMATCH", []]);
+});
+
+const TEXT = { "src/abs.ts": "export function abs(x: string): string { return x; }\n" };
+
+// The merge of the strings with the evidence work: a resolved contract names the new forms.
+test("the resolved contract of a target with strings quotes each string by its units", LIMIT, async (t) => {
+  const s = setup(t, { files: TEXT, targets: [{ requires: ["x.length > 1"], ensures: ['result !== "a b"'] }] });
+  const { bundle } = await run({ ...s.options, runner: standIn() });
+  const resolved = JSON.parse(bundle!.files.get("targets/0/resolved-contract.json")!.toString());
+  assert.deepEqual(resolved.clauses.map((one: { expression: string }) => one.expression),
+    ["(> (length x:string) 3ff0000000000000:number)", "(!== result:string 006100200062:string)"]);
+});
+
+test("a target with a string has profile m5, and its receipt names the meaning of the strings", LIMIT, async (t) => {
+  const s = setup(t, { files: TEXT, targets: [{ ensures: ["result === x"] }] });
+  const { exitCode, output, receipt, bundle } = await run(s.options);
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  const { claim, nonVacuity } = receipt!.targets[0]!;
+  assert.equal(claim!.profile, "m5");
+  assert.deepEqual(claim!.inputDomain, [{ name: "x", type: "string" }]);
+  assert.ok(claim!.features.includes("scalar.string") && claim!.features.includes("return-string"), claim!.features.join());
+  assert.match(claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text, /semantics\/string\.vpr.*sequence theory/);
+  assert.deepEqual(nonVacuity!.witness, [{ type: "string", value: "" }]);
+  assert.match(bundle!.files.get("targets/0/program.vpr")!.toString(), /^domain JSUnit /);
+  // A stored receipt cannot have the one without the other.
+  const stored = JSON.parse(bundle!.files.get("receipt.json")?.toString() ?? readFileSync(join(s.options.out, "receipt.json"), "utf8"));
+  assert.equal(validateReceipt(stored), null);
+  const changed = (change: (claim: Record<string, unknown>) => void) => {
+    const copy = structuredClone(stored);
+    change(copy.targets[0].claim);
+    return validateReceipt(copy);
+  };
+  assert.match(changed((claim) => { claim["profile"] = "m3"; })!, /profile m5/);
+  assert.match(changed((claim) => { claim["features"] = (claim["features"] as string[]).filter((one) => one !== "scalar.string"); })!, /profile m5/);
+});
+
+test("a violation on a string is replayed with that string", LIMIT, async (t) => {
+  const s = setup(t, { files: TEXT, targets: [{ ensures: ["result !== \"a\""] }] });
+  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+  writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", ENGINE, 0o755), containerEngine: "podman" }));
+  const { exitCode, output, receipt } = await run({ ...s.options, runner: refusing });
+  assert.deepEqual([exitCode, output.status, output.reasonCode], [1, "VIOLATION", "POSTCONDITION_VIOLATED"], JSON.stringify(receipt!.targets[0]));
+  const { replay, claim } = receipt!.targets[0]!;
+  assert.deepEqual([claim!.profile, replay!.witness], ["m5", [{ type: "string", value: "0061" }]]);
+});
+
+test("the receipt of a call with literal unions lists the domains and their obligations", LIMIT, async (t) => {
+  const source = `export type Mode = "on" | "off";
+export interface C { mode: Mode }
+export function set(c: C, x: Mode): Mode { c.mode = x; return x; }
+export function abs(c: C, x: Mode): Mode { return set(c, x); }
+`;
+  const effects = [{ root: "c", field: "mode", mode: "write" as const }];
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ symbol: "abs", ensures: ["result === x"], effects }, { symbol: "set", ensures: ["result === x"], effects }] });
+  // Silicon checks no method without a body, which is how a callee stands in the caller's program.
+  const runner = standIn();
+  const withoutHeaders: typeof runner = async (input) => {
+    const answer = await runner(input);
+    const headers = new Set([...readFileSync(input.programPath, "utf8").matchAll(/^method (m\d+_\w+)/gm)].map((found) => found[1]));
+    return { ...answer, result: answer.result && { ...answer.result, checkedMembers: answer.result.checkedMembers.filter((name) => !headers.has(name)) } };
+  };
+  const { exitCode, output, receipt } = await run({ ...s.options, runner: async (input) => {
+    const answer = await withoutHeaders(input);
+    return { ...answer, resultBytes: answer.result && Buffer.from(JSON.stringify(answer.result)) };
+  } });
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  const [caller, callee] = receipt!.targets;
+  assert.deepEqual(callee!.claim!.inputDomain, [
+    { name: "c", type: "record", fields: [{ name: "mode", type: "string", literals: ["006f00660066", "006f006e"] }] },
+    { name: "x", type: "string", literals: ["006f00660066", "006f006e"] },
+  ]);
+  assert.match(callee!.claim!.assumptions.find(({ id }) => id === "domain[1]")!.text, /x is a value of type string, one of "off", "on"/);
+  assert.equal(callee!.obligations.filter(({ kind }) => kind === "declared_type").length, 2);
+  assert.deepEqual(caller!.obligations.filter(({ kind }) => kind === "call_requires").map(({ callee }) => callee!.id), ["domain[1]", "domain[0].mode"]);
+});
+
+test("a loop keeps the domain of an assigned literal union and of a written field, with an obligation each", LIMIT, async (t) => {
+  const source = `export type Mode = "on" | "off";
+export interface C { mode: Mode }
+export function abs(c: C, y: Mode, n: bigint): Mode { while (n > 0n) { c.mode = y; y = c.mode; n = n - 1n; } return y; }
+`;
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["true"], effects: [{ root: "c", field: "mode", mode: "write" }], invariants: [{ loop: { startByte: source.indexOf("while"), endByte: source.indexOf(" return y") }, clauses: ["true"] }] }] });
+  const { exitCode, output, receipt } = await run(s.options);
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  const of = (kind: string) => receipt!.targets[0]!.obligations.filter((o) => o.kind === kind).length;
+  assert.deepEqual([of("declared_type_entry"), of("declared_type_kept"), of("declared_type")], [2, 2, 2]);
+});
+
+test("the receipt of a target with nullable types lists what they allow, also in a loop", LIMIT, async (t) => {
+  const source = `export function abs(a: bigint | undefined, n: bigint): bigint | undefined {
+  let y: bigint | undefined = a;
+  while (n > 0n) { y = a; n = n - 1n; }
+  return y;
+}
+`;
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["result === a"], invariants: [{ loop: { startByte: source.indexOf("while"), endByte: source.indexOf("\n  return y") }, clauses: ["y === a"] }] }] });
+  const { exitCode, output, receipt } = await run(s.options);
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  const { claim, obligations } = receipt!.targets[0]!;
+  assert.equal(claim!.profile, "m5");
+  assert.deepEqual(claim!.inputDomain[0], { name: "a", type: "bigint", nullable: ["undefined"] });
+  assert.match(claim!.assumptions.find(({ id }) => id === "domain[0]")!.text, /a is a value of type bigint, or undefined/);
+  const of = (kind: string) => obligations.filter((o) => o.kind === kind).length;
+  assert.deepEqual([of("declared_type_entry"), of("declared_type_kept"), of("declared_type")], [1, 1, 1]);
+});
+
+test("a violation that needs undefined is replayed", LIMIT, async (t) => {
+  const source = "export function abs(x: bigint | undefined): boolean { return x === undefined; }\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ requires: ["x === undefined"], ensures: ["result === false"] }] });
+  const refusing = standIn((program) => {
+    const start = program.indexOf("r_result == false");
+    return program.includes("assert false") ? {} : { errors: [{ kind: "postcondition.violated", reason: "assertion.false", member: "m_abs", start: null, end: null, message: "" }] };
+  });
+  const { receipt } = await run({ ...s.options, runner: refusing });
+  const { claim } = receipt!.targets[0]!;
+  assert.equal(claim!.profile, "m5");
+});
+
+test("a call passes tagged values as a tag and a payload and checks the callee's domain", LIMIT, async (t) => {
+  const source = `export function pick(a: bigint | undefined, p: boolean): bigint | undefined { let y = a; if (p) y = 1n; return y; }
+export function abs(a: bigint | undefined): bigint | undefined { return pick(a, a === undefined); }
+`;
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["true"] }, { symbol: "pick", ensures: ["true"] }] });
+  let program = "";
+  const runner = standIn();
+  const { exitCode, output, receipt } = await run({ ...s.options, runner: async (input) => {
+    const text = readFileSync(input.programPath, "utf8");
+    if (text.includes(":= m0_pick(")) program = text;
+    const answer = await runner(input);
+    const headers = new Set([...text.matchAll(/^method (m\d+_\w+)/gm)].map((found) => found[1]));
+    const result = answer.result && { ...answer.result, checkedMembers: answer.result.checkedMembers.filter((name) => !headers.has(name)) };
+    return { ...answer, result, resultBytes: result && Buffer.from(JSON.stringify(result)) };
+  } });
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  assert.ok(program.includes("returns (r_result_t: Int, r_result: Int)"), program);
+  assert.ok(program.includes("assert (v0_a_t == 0 || v0_a_t == 2)"), program);
+  assert.match(program, /t\d+_t, t\d+ := m0_pick\(v0_a_t, v0_a, t\d+\)/);
+  assert.deepEqual(receipt!.targets[0]!.obligations.filter((o) => o.kind === "call_requires").map((o) => o.callee!.id), ["domain[0]"]);
+});
+
+test("the receipt of a narrowing lists an obligation for each, of the source and of a clause", LIMIT, async (t) => {
+  const source = "export function abs(x: bigint | null): bigint {\n  if (x !== null) return x + 1n;\n  return 0n;\n}\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ requires: ["x !== null", "x > 0n"], ensures: ["result > 1n"] }] });
+  const { exitCode, output, receipt } = await run(s.options);
+  assert.deepEqual([exitCode, output.status], [0, "PROVED"], JSON.stringify(receipt!.targets[0]));
+  const found = receipt!.targets[0]!.obligations.filter((o) => o.kind === "narrowing");
+  assert.deepEqual(found.map((o) => [o.clauseId ?? null, o.origin]), [["requires[1]", "contract"], [null, "source"]]);
+});
+
+// `undefined` is JavaScript's only where the compiler resolves it to the global of that name.
+const NULL_OR_NOT = (body: string, before = "") => `${before}export function abs(x: bigint | null): boolean { ${body} }\n`;
+const HIDDEN = "const undefined = null;\n";
+const UNDEFINED_CASES: [name: string, files: Record<string, string>, ensures: string, status: string][] = [
+  ["a constant of the file", { "src/abs.ts": NULL_OR_NOT("return x === undefined;", HIDDEN) }, "result === false", "UNSUPPORTED"],
+  ["an import", { "src/abs.ts": NULL_OR_NOT("return x === undefined;", "import { undefined } from \"./b.js\";\n"), "src/b.ts": `${HIDDEN}export { undefined };\n` },
+    "result === false", "UNSUPPORTED"],
+  ["a namespace", { "src/abs.ts": NULL_OR_NOT("return x === undefined;", "namespace undefined { export const one = 1; }\n") }, "result === false", "INPUT_ERROR"],
+  ["globalThis.undefined", { "src/abs.ts": NULL_OR_NOT("return x === globalThis.undefined;") }, "result === false", "UNSUPPORTED"],
+  ["a clause in a file with a constant of that name", { "src/abs.ts": NULL_OR_NOT("return x === null;", HIDDEN) }, "result === (x === undefined)", "INPUT_ERROR"],
+  ["a clause in a file with an import of that name",
+    { "src/abs.ts": NULL_OR_NOT("return x === null;", "import { undefined } from \"./b.js\";\n"), "src/b.ts": `${HIDDEN}export { undefined };\n` },
+    "result === (x === undefined)", "INPUT_ERROR"],
+  ["the global one, in the body and in a clause", { "src/abs.ts": NULL_OR_NOT("return x === undefined;") }, "result === (x === undefined)", "PROVED"],
+  ["the global one, beside a property of that name", { "src/abs.ts": NULL_OR_NOT("return x === undefined;", "export const other = { undefined: null };\n") },
+    "result === (x === undefined)", "PROVED"],
+  ["a clause without it, in a file that hides it", { "src/abs.ts": NULL_OR_NOT("return x === null;", HIDDEN) }, "result === (x === null)", "PROVED"],
+];
+
+for (const [name, files, ensures, status] of UNDEFINED_CASES) {
+  test(`undefined: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files, targets: [{ ensures: [ensures] }] });
+    const { output, receipt } = await run(s.options);
+    assert.equal(output.status, status, JSON.stringify(receipt?.targets[0] ?? output));
+  });
+}
+
+// A check inside a comparison of values that can be null or undefined, or inside such a conditional, would
+// stand under their tags: the clause is refused.
+const PARTIAL = "export function abs(b: boolean | null, p: boolean, x: bigint, y: bigint | null, n: number, s: string | null, a: bigint | null): boolean { return false; }\n";
+const PARTIAL_CASES: [name: string, clause: string, refused: boolean][] = [
+  ["a division in a boolean", "(b === (1n / x > 0n)) === false", true],
+  ["a remainder in a boolean, behind &&", "b === (p && 1n % x === 0n)", true],
+  ["a use of a nullable value in a boolean", "(b === (y > 0n)) === false", true],
+  ["a division behind || in a boolean", "b === (p || 1n / x > 0n) || true", true],
+  ["a division in a choice of strings", "s === (1n / x > 0n ? \"a\" : \"b\")", true],
+  ["a division in a branch of a tagged conditional", "(p ? 1n / x : null) === null", true],
+  ["a division in the condition of a tagged conditional", "(1n / x > 0n ? null : undefined) === null", true],
+  ["a nullable condition of a tagged conditional", "((b ? y : null) === null) === false", true],
+  ["a nullable condition of a tagged conditional that is used as a boolean", "(b ? b : null) && true", true],
+  ["a division two levels down", "((a === (p ? x / x : x)) === p) === p", true],
+  ["no division in the boolean", "(b === (x > 0n)) === false", false],
+  ["a number division, which never throws", "b === (1 / n > 0)", false],
+  ["a division beside the comparison", "x === 0n || 1n / x > 0n || b === null", false],
+  ["a use of a nullable value beside the comparison", "y !== null && y > 0n && b === null", false],
+];
+
+for (const [name, clause, refused] of PARTIAL_CASES) {
+  test(`tagged comparison: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "src/abs.ts": PARTIAL }, targets: [{ ensures: [clause] }] });
+    const { output, receipt } = await run(s.options);
+    const target = receipt?.targets[0];
+    assert.deepEqual([output.status, target?.reasonCode ?? null], refused ? ["INPUT_ERROR", "INVALID_CONTRACT"] : ["PROVED", null], JSON.stringify(target ?? output));
+  });
+}
+test("a violation on .length is replayed, and the receipt states how long a string can be", LIMIT, async (t) => {
+  const source = "export function abs(x: string): boolean { return x.length > 0; }\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["result === false"] }] });
+  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+  writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", ENGINE, 0o755), containerEngine: "podman" }));
+  const { exitCode, output, receipt, bundle } = await run({ ...s.options, runner: refusing });
+  assert.deepEqual([exitCode, output.status], [1, "VIOLATION"], JSON.stringify(receipt!.targets[0]));
+  const { replay, claim } = receipt!.targets[0]!;
+  assert.deepEqual(replay!.witness, [{ type: "string", value: "0061" }]);
+  assert.ok(claim!.features.includes("length-string") && claim!.features.includes("return-boolean"), claim!.features.join());
+  assert.match(claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text, /2\^53 - 1 code units/);
+  assert.match(bundle!.files.get("targets/0/program.vpr")!.toString(), /requires js_str_len\(v0_x\) <= 9007199254740991/);
+});
+
+test("a violation on a concatenation is replayed, and the receipt says what JavaScript can throw", LIMIT, async (t) => {
+  const source = "export function abs(x: string): boolean { return x + \"b\" !== \"b\"; }\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["result === false"] }] });
+  const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+  writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", ENGINE, 0o755), containerEngine: "podman" }));
+  const { exitCode, output, receipt } = await run({ ...s.options, runner: refusing });
+  assert.deepEqual([exitCode, output.status], [1, "VIOLATION"], JSON.stringify(receipt!.targets[0]));
+  const { replay, claim } = receipt!.targets[0]!;
+  assert.notEqual((replay!.witness as { value: string }[])[0]!.value, "");
+  assert.ok(claim!.features.includes("add-string"), claim!.features.join());
+  assert.match(claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text, /RangeError/);
+});
+
+// As ENGINE, but the run of an input is the harness of the work folder, which also has objects and their heap.
+const HARNESS_ENGINE = ENGINE.replace('import(folder + "/module.mjs").then(', `if (request.export !== "id") {
+    const { status } = require("node:child_process").spawnSync(process.execPath, [folder + "/harness.mjs"], { input: JSON.stringify(request), stdio: ["pipe", "inherit", "inherit"] });
+    process.exit(status);
+  }
+  import(folder + "/module.mjs").then(`);
+
+// A field that can be `null` or `undefined`: its values in the witness and in the final heap, and what the
+// claim assumes of it.
+const NULLABLE_FIELD: [name: string, body: string, ensures: string, before: string, after: string][] = [
+  ["a write of null", "c.v = null; return true;", "c.v !== null || old(c.v) === null", "bigint", "null"],
+  ["a write over null", "const was = c.v; c.v = 1n; return was === null;", "result === false", "null", "bigint"],
+];
+
+for (const [name, body, ensures, before, after] of NULLABLE_FIELD) {
+  test(`a violation with a nullable field is replayed: ${name}`, LIMIT, async (t) => {
+    const source = `export interface C { v: bigint | null }\nexport function abs(c: C): boolean { ${body} }\n`;
+    const effects = [{ root: "c", field: "v", mode: "write" }];
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ symbol: "abs", ensures: [ensures], effects }] });
+    const config = JSON.parse(readFileSync(s.options.configPath!, "utf8"));
+    writeFileSync(s.options.configPath!, JSON.stringify({ ...config, containerPath: s.write("engine", HARNESS_ENGINE, 0o755), containerEngine: "podman" }));
+    const { exitCode, output, receipt } = await run({ ...s.options, runner: refusing });
+    assert.deepEqual([exitCode, output.status], [1, "VIOLATION"], JSON.stringify(receipt!.targets[0]));
+    const { replay, claim } = receipt!.targets[0]!;
+    const { objects } = replay!.witness as unknown as { objects: { fields: { v: { type: string } } }[] };
+    assert.equal(objects[0]!.fields.v.type, before);
+    const heap = replay!.concreteOutcome!.heap as unknown as { fields: { v: { type: string } } }[];
+    assert.equal(heap[0]!.fields.v.type, after);
+    assert.deepEqual(claim!.inputDomain, [{ name: "c", type: "record", fields: [{ name: "v", type: "bigint", nullable: ["null"] }] }]);
+    assert.match(claim!.assumptions.find(({ id }) => id === "domain[0].v")!.text, /a value of type bigint, or null, not a getter/);
+  });
+}
+
+// A rejected narrowing, in the body and in a clause, up to the written receipt.
+const refuseNarrowing = standIn((program) => (program.includes("assert false") ? {} : {
+  errors: program.split("\n").flatMap((line, n): RunnerError[] => [...line.matchAll(/(?<!function )js_narrow_\w+\([^()]*\)/g)].map((found) => ({
+    kind: "application.precondition", reason: "assertion.false", member: "m_abs", message: "",
+    start: { line: n + 1, column: found.index + 1 }, end: { line: n + 1, column: found.index + found[0].length + 1 },
+  }))),
+}));
+const NARROWED: [name: string, source: string, target: Target, status: string, reasonCode: string, invariant?: string][] = [
+  ["in a clause", "export function abs(x: bigint | null): boolean { return true; }\n", { ensures: ["x > 0n || true"] },
+    "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED"],
+  ["in the body", `export function abs(k: bigint): bigint {
+  let y: bigint | null = 1n;
+  while (k > 0n) { y = 2n; k = k - 1n; }
+  return y + 1n;
+}
+`, { ensures: ["result > 0n"] }, "NOT_PROVED", "OBLIGATION_REJECTED", "true"],
+];
+
+for (const [name, source, target, status, reasonCode, invariant] of NARROWED) {
+  test(`a rejected narrowing ${name} is written as its verdict`, LIMIT, async (t) => {
+    const invariants = invariant === undefined ? []
+      : [{ loop: { startByte: source.indexOf("while"), endByte: source.indexOf("\n  return y") }, clauses: [invariant] }];
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ...target, invariants }] });
+    const { output, receipt } = await run({ ...s.options, runner: refuseNarrowing });
+    const found = receipt?.targets[0];
+    assert.deepEqual([output.status, found?.reasonCode], [status, reasonCode], JSON.stringify(found ?? output));
+    assert.ok(found!.obligations.some(({ kind, state }) => kind === "narrowing" && state === "REJECTED"));
+  });
+}
+
+// R-SEM-03: a concatenation is not rejected for what a side can be by its type; the proof has to show that it is a
+// string. Where it cannot, the message says what the model leaves out, for that obligation only.
+test("a rejected narrowing of a side of + or += says that JavaScript would convert it", LIMIT, async (t) => {
+  const source = `export function abs(x: string | undefined, y: bigint | null): string {
+  let t: string = "a";
+  t += x;
+  let n: bigint = 0n;
+  if (y !== null) n = y;
+  return t + x;
+}
+`;
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["true"] }] });
+  s.options.runner = refuseNarrowing;
+  const { receipt } = await run(s.options);
+  const [target] = receipt!.targets;
+  assert.deepEqual([target!.status, target!.reasonCode], ["NOT_PROVED", "OBLIGATION_REJECTED"], JSON.stringify(target));
+  const said = target!.obligations.filter(({ kind }) => kind === "narrowing")
+    .map(({ diagnostic }) => /may be null or undefined.*does not model the conversion to "null" or "undefined".*guard it or require it/.test(diagnostic!));
+  assert.deepEqual(said.sort(), [false, true, true]);
+});
+
+// At 7d58c69 both were PROVED: the narrowing of the local stood under the tag of `z`, which `requires` sets to
+// null, so no obligation judged it. No precondition may name x or s: a trial input with a value would hide that.
+test("a clause cannot use a nullable result of a call as its base type inside such a comparison", LIMIT, async (t) => {
+  for (const [type, use] of [["bigint", "y + 1n > 0n"], ["string", "y.length > 0"]]) {
+    const source = `export function opt(x: ${type} | null): ${type} | null { return x; }
+export function abs(x: ${type} | null, z: boolean | null, n: bigint): boolean { const y = opt(x); let i = 0n; while (i < n) { i++; } return true; }
+`;
+    const loop = { startByte: source.indexOf("while"), endByte: source.indexOf(" return true") };
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [
+      { requires: ["z === null"], ensures: ["true"], invariants: [{ loop, clauses: [`(z === (${use})) === false`] }] },
+      { symbol: "opt", ensures: ["true"] },
+    ] });
+    const { output, receipt } = await run(s.options);
+    assert.equal(receipt?.targets[0]!.reasonCode, "INVALID_CONTRACT", `${type}: ${JSON.stringify(receipt?.targets[0] ?? output)}`);
+  }
+});
+
+test("a clause cannot compare a nullable result of a call inside a boolean", LIMIT, async (t) => {
+  const source = `export function g(x: boolean | null): boolean | null { return x; }
+export function abs(y: bigint | null, n: bigint): boolean { const z = g(null); let i = 0n; while (i < n) { i++; } return true; }
+`;
+  const loop = { startByte: source.indexOf("while"), endByte: source.indexOf(" return true") };
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [
+    { ensures: ["true"], invariants: [{ loop, clauses: ["(z === (y > 0n)) === false"] }] }, { symbol: "g", ensures: ["true"] },
+  ] });
+  const { output, receipt } = await run(s.options);
+  assert.equal(receipt?.targets[0]!.reasonCode, "INVALID_CONTRACT", JSON.stringify(receipt?.targets[0] ?? output));
 });
 
 // What version 3 adds takes no room when verify makes a bundle smaller: a log is not cut for it.
