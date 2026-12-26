@@ -128,7 +128,7 @@ A tuple of `n` members adds `js_length(a) == n` to the domain of its parameter.
 
 ## Prelude
 
-Two new files. A program with an array has, in this order, `number.vpr`, `length.vpr` (for `js_num_u`), the domain of `math.vpr` (for `js_math_trunc`), `array.vpr` and `index.vpr`. The emitter adds them where it adds the other prelude files, and every list of prelude files that enters a digest gets the two new names.
+Three new files. A program with an array has, in this order, `number.vpr`, `length.vpr` (for `js_num_u`), the domain of `math.vpr` (for `js_math_trunc`), `array.vpr` and `index.vpr`, and `element.vpr` when a clause reads an element (see "Clauses"). The emitter adds them where it adds the other prelude files, and every list of prelude files that enters a digest gets the three new names.
 
 `semantics/array.vpr`:
 
@@ -194,6 +194,7 @@ Each fact is a Viper function without a body that returns `true` and states an i
 **What the emitter may write.** The M4 design ("Calls") and the header of `src/silver/emit.ts` forbid `assume`, `inhale`, other domains and functions or methods without a body, but for the callees, as with any of these Silicon can report success for a false contract. M6 adds exactly these exceptions, and no other:
 
 *   the unchanged texts of `semantics/array.vpr` and `semantics/index.vpr`, with their two domains, the one axiom and the body-less fact functions;
+*   the functions of `semantics/element.vpr`, each with its body and precondition, unchanged;
 *   the body-less method `js_init_array_<type>_<n>`, one for each type and length that the program uses, and its call `js_init_array_<type>_<n>(c)` only on the line directly after `c := new()`, for the same `c`. Its `ensures` lines are exactly those of "Literals"; in the tagged group each slot has two permissions, tag and value.
 
 In the records group one more: the stop, `while (true) invariant true` with an empty body, only as the last statement of a block `if (nd<n> && 0 <= j<n> && j<n> < js_length(c))` whose other statement is the one `assert`.
@@ -366,7 +367,27 @@ So a write of `a[0].value` needs the third form with `write` and no second entry
 
 A clause can use `a.length`, `a[e]`, `old(a[e])`, `old(a.length)`, `a === b`, and in the records group `a[e].f`. `old(a.length)` equals `a.length`.
 
-A clause that reads `a[e]` must be well-defined (spec 161): the index is inside the array in every state that satisfies the earlier clauses and the domain. This is the obligation `contract_index`, checked like `contract_division`. The emitter writes the index facts as the first conjuncts of the clause. So `requires i >= 0 && i < a.length && Math.trunc(i) === i` comes before a clause with `a[i]`.
+A clause that reads `a[e]` must be well-defined (spec 161): the index is inside the array in every state that satisfies the earlier clauses and the domain. This is the obligation `contract_index`, checked like `contract_division`. A plain read of the location is not enough: `js_slot(a, js_to_index(x))` is readable also for `x = 1.5`, as `js_to_index` gives some key, so the clause would be well-defined and speak about a real element where JavaScript reads `undefined`. In an `ensures` that is a false proof. So a clause reads an element through a function of `semantics/element.vpr`, one for each element type:
+
+```viper
+function js_ix_key(x: JSNumber): Int
+{
+  js_num_eq(x, js_of_index(js_to_index(x))) && 0 <= js_to_index(x) ? js_to_index(x) : -1
+}
+
+function js_ix_get_bigint(a: Ref, k: Int): Int
+  requires !(0 > k || k >= js_length(a))
+  requires acc(js_slot(a, k).js_el_bigint, wildcard)
+{
+  js_slot(a, k).js_el_bigint
+}
+```
+
+A constant index passes its key, `-1` for a constant that is no index; any other index passes `js_ix_key(x)`. For an `x` that is no index the test of `js_ix_key` cannot be proved, as it is false in the model of the facts, so the precondition fails. A failed precondition is `contract_index`.
+
+*   The index facts are written as the first conjuncts of the clause, and only for an index that reads no element and cannot fail: they stand outside whatever guards the read. A fact is `true`, so it does not strengthen a `requires`.
+*   In a clause the array of `a[e]` is a name. `old(a)[0]` is refused; `old(a[0])` says it.
+*   So `requires i >= 0 && i < a.length && Math.trunc(i) === i` comes before a clause with `a[i]`.
 
 There is no quantifier. A contract can speak about single elements and not about all of them. A loop that writes `a[i]` for every `i` can prove that each access is in bounds, and nothing about the values afterwards. Open point O1: the design after M6, and `doc/support.md` names it as not supported.
 
@@ -459,7 +480,7 @@ The eligibility of a file for replay is unchanged: the accepted forms call no co
 
 ## Receipt and `reproduce`
 
-`schemaVersion` of the receipt stays 2. A target with an array has the profile `m6`, the sentence of `math.vpr`, and this sentence more in the assumption `trusted-tools`: `The same holds for the meaning of semantics/array.vpr and semantics/index.vpr, with the facts that relate array keys to numbers, and for the methods js_init_array_*, which give a new array its length and one permission for each element`. Other targets keep theirs, byte for byte. `claim.effects` lists element effects in the form of the contract. `inputDomain` lists an array parameter as `{ "type": "array", "element": "number" }`, with `"length": n` for a tuple. `reproduce` compares them as today. The bundle gets the prelude files inside the generated program, not as files.
+`schemaVersion` of the receipt stays 2. A target with an array has the profile `m6`, the sentence of `math.vpr`, and this sentence more in the assumption `trusted-tools`: `The same holds for the meaning of semantics/array.vpr, semantics/element.vpr and semantics/index.vpr, with the facts that relate array keys to numbers, and for the methods js_init_array_*, which give a new array its length and one permission for each element`. Other targets keep theirs, byte for byte. `claim.effects` lists element effects in the form of the contract. `inputDomain` lists an array parameter as `{ "type": "array", "element": "number" }`, with `"length": n` for a tuple. `reproduce` compares them as today. The bundle gets the prelude files inside the generated program, not as files.
 
 ## Capability
 
@@ -512,7 +533,7 @@ The likely cause of the first row, not shown by a proof: with the pinned option 
 
 | File | Change |
 |---|---|
-| `semantics/array.vpr`, `semantics/index.vpr` | New |
+| `semantics/array.vpr`, `semantics/index.vpr`, `semantics/element.vpr` | New |
 | `src/frontend/records.ts`, `subset.ts`, `contracts.ts`, `effects.ts`, `capabilities.ts` | Array types, accesses, literals, clauses, effects version 2, the gates |
 | `src/lower/ir.ts`, `lower.ts`, `loops.ts`, `temporaries.ts`, `lengths.ts` | The new nodes, loop lines, skipped reads, length comparisons |
 | `src/silver/emit.ts`, `text.ts`, `obligations.ts`, `map.ts` | Viper text and obligations |
@@ -527,7 +548,7 @@ The likely cause of the first row, not shown by a proof: with the pinned option 
 
 | Area | Must show |
 |---|---|
-| Wrong translations | two stops that share `nd` and `j`, with arrays of equal length (records); a length not tied to the array; `a[-0]` as another key than `a[0]`; a loop frame that names the written root's locations as unchanged; a callee header without the unchanged line; two representations of one array accepted; a fact with `<` for `<=`; a literal that reuses an old location |
+| Wrong translations | a clause that reads an element by its location without the function, with the index `1.5`; two stops that share `nd` and `j`, with arrays of equal length (records); a length not tied to the array; `a[-0]` as another key than `a[0]`; a loop frame that names the written root's locations as unchanged; a callee header without the unchanged line; two representations of one array accepted; a fact with `<` for `<=`; a literal that reuses an old location |
 | Vacuity | for each true backend program, separate programs with `assert false` at its end, at the end of each loop body, in each branch, after each call and after each allocation; each is rejected. The part of a stop behind its `assert` is exempt: it ends there by design. A contradiction inside a body or a branch is not seen at the end. A permission taken twice is accepted by Silicon and proves everything; one trial generator made that mistake. |
 | Against Node | every element rule over indexes `0`, `-0`, `1`, `0.5`, `-1`, NaN, `Infinity`, `length - 1`, `length`; element values as for their types |
 | Facts | `index-facts.test.ts`, see "Prelude" |
