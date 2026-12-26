@@ -224,7 +224,8 @@ export function references(rule: Rule) {
     return { differential: [test], adversarial: [test], unsupportedNeighbor: neighbor };
   }
   if (["scalar.number-bits", "scalar.number-shift", "scalar.number-remainder"].includes(rule.capability)) {
-    const test = at("backend/operator-values.test.ts", "Node's value is proved, and a wrong value and a wrong rule are rejected");
+    const operator = rule.id.replace("-assign-", "-");
+    const test = at("backend/operator-values.test.ts", `${operator}: Node's value is proved, and a wrong value and a wrong rule are rejected`);
     return { differential: [test], adversarial: [test], unsupportedNeighbor: neighbor };
   }
   if (rule.capability === "scalar.bigint-bits") {
@@ -247,7 +248,7 @@ export function references(rule: Rule) {
       return { differential: [changed], adversarial: [changed], unsupportedNeighbor: neighbor };
     }
     const fault = faults[rule.id];
-    const adversarial = fault === undefined ? [] : [at("backend/builtins.test.ts", fault)];
+    const adversarial = fault === undefined ? [] : [at("backend/builtins.test.ts", `Silicon rejects ${fault}`)];
     return { differential: [values], adversarial, unsupportedNeighbor: neighbor };
   }
   if (rule.capability === "heap.array") {

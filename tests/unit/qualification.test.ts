@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { loadSchema } from "../../src/json.ts";
 import type { Rule } from "../../src/lower/lower.ts";
+import { testNameExists } from "./helpers/traceability.ts";
 import { reviewHash, testedHash, treeHashes } from "./helpers/content.ts";
 import { entriesOf, expectedCorpus, inputs, linkedOf, preludeFiles, read, REQUIRED_RUNS, ruleDigest, type Inputs } from "./helpers/qualification.ts";
 
@@ -23,6 +24,7 @@ function problems(input: Inputs): string[] {
   const ids = (list: { id: string }[]) => list.map(({ id }) => id).join();
   if (ids(qualification.capabilities) !== CAPABILITIES.join()) found.push("the capabilities are not those of the spec");
   if (ids(qualification.rules) !== ids(rules)) found.push("the entries are not one for each rule, in order");
+  const ruleIds = rules.map(({ id }) => id);
   const listed = rules.filter((rule) => qualification.rules.some(({ id }) => id === rule.id));
   const entries = new Map(entriesOf(input, listed).map((one) => [one.id, one]));
   for (const rule of rules) {
@@ -48,7 +50,7 @@ function problems(input: Inputs): string[] {
     for (const { file, test: name } of [...expected.differential, ...expected.adversarial, ...expected.unsupportedNeighbor]) {
       const source = read(file).toString();
       // A neighbor test is named from a list of the rules.
-      const there = name.endsWith("-neighbor") ? new RegExp(`^\\s*'?${rule.id}'?: `, "m").test(source) : source.includes(name);
+      const there = name.endsWith("-neighbor") ? new RegExp(`^\\s*'?${rule.id}'?: `, "m").test(source) : source.includes(name) || testNameExists(source, ruleIds, name);
       if (!there) found.push(`${rule.id}: ${file} has no test "${name}"`);
     }
   }

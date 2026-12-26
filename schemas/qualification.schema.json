@@ -83,7 +83,7 @@
             "additionalProperties": false,
             "required": ["folders", "files"],
             "properties": {
-              "folders": { "$ref": "#/definitions/names" },
+              "folders": { "description": "Empty when the rule defines custom contract syntax outside ECMAScript", "type": "array", "items": { "type": "string" } },
               "files": { "description": "Used by a case; empty when no file of the folders applies", "type": "array", "items": { "type": "string" } }
             }
           }
