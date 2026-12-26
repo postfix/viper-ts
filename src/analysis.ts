@@ -292,7 +292,6 @@ interface Call {
 interface Resolved { found?: ProjectTarget; refused?: ProjectError; calls: Call[] }
 
 // What the callers of a target need of it. `ir` is there when it was lowered, which depends on the input alone.
-
 // `math`: the target, or a function that it calls, uses `Math`. `reads`: it, or a function that it calls, reads
 // a module constant. `files`: those of the target and of what it calls.
 interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; reads?: boolean; held?: boolean; files?: ReadonlySet<string> }
