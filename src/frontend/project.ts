@@ -1558,7 +1558,9 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       // can be mapped to JavaScript whatever its ending is.
       const named = text.replace(/(?<=.)[?#].*$/s, "");
       // Except `x.d.css.ts` for a relative `./x.css`: the compiler takes that form only as the types of x.css.
-      const sidecar = /^\.\.?\//.test(text) && resolved?.endsWith(`.d${named.slice(named.lastIndexOf("."))}.ts`) === true;
+      // The whole name is compared: for `./x.d.css` the compiler takes `x.d.css.ts` too, which can be the types of x.d.css.js.
+      const sidecar = /^\.\.?\//.test(text) && resolved !== undefined &&
+        basename(resolved) === basename(named).replace(/\.[^.]*$/, ".d$&.ts");
       const script = resolved !== undefined && !sidecar && /\.[cm]?[jt]sx?$/.test(resolved);
       if (!script && !text.startsWith("#") && !ownName && ASSET.test(named) &&
         (text.endsWith(".json") || !await required())) return true;

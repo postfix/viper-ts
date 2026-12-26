@@ -2406,6 +2406,9 @@ const CYCLES: Record<string, [files: Record<string, string>, refusedFor: string 
   "a style sheet with its types in x.d.css.ts": [{ "tsconfig.json": options({ allowArbitraryExtensions: true }),
     "src/a.ts": `import './x.css';\n${READER}`, "src/x.css": "", "src/x.d.css.ts": "export {};\n" }, null],
   "a style sheet with its types in x.css.d.ts": [{ "src/a.ts": `import './x.css';\n${READER}`, "src/x.css": "", "src/x.css.d.ts": "export {};\n" }, "src/a.ts"],
+  // The compiler adds .ts to the whole of `./x.d.css`, so this file can be the types of the script x.d.css.js.
+  "an import of x.d.css with types in x.d.css.ts": [{ "src/a.ts": `import './x.d.css';\n${READER}`, "src/x.d.css.ts": "export {};\n",
+    "src/x.d.css.js": "globalThis.ready = true;\n" }, "src/a.ts"],
   "a script file that paths leads to": [{ "tsconfig.json": options({ paths: { "@/*": ["./src/*"] } }), "src/a.ts": `import '@/x.js';\n${READER}`,
     "src/x.ts": "(globalThis as { ready?: boolean }).ready = true;\n" }, null],
   "an asset with a fragment": [{ "src/a.ts": `import './l.css#top';\n${READER}`, "src/amb.d.ts": "declare module '*.css#top';\n" }, null],
