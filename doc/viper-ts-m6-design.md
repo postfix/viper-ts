@@ -191,6 +191,13 @@ Each fact is a Viper function without a body that returns `true` and states an i
 
 `tests/backend/index-facts.test.ts` runs the queries with the pinned Z3, the step ones for 1, 2, 3, 7, 32 and 4294967295, and compares each fact with Node at `0`, `-0`, `1`, `2^31`, `2^32 - 2`, `2^32 - 1`. The facts are trusted and are listed in the TCB review of M6.
 
+**What the emitter may write.** The M4 design ("Calls") and the header of `src/silver/emit.ts` forbid `assume`, `inhale`, other domains and functions or methods without a body, but for the callees, as with any of these Silicon can report success for a false contract. M6 adds exactly these exceptions, and no other:
+
+*   the unchanged texts of `semantics/array.vpr` and `semantics/index.vpr`, with their two domains, the one axiom and the body-less fact functions;
+*   the body-less method `js_init_array_<type>_<n>`, one for each type and length that the program uses, and its call `js_init_array_<type>_<n>(c)` only on the line directly after `c := new()`, for the same `c`. Its `ensures` lines are exactly those of "Literals".
+
+`inhale` and `assume` stay forbidden everywhere. `textProblem` in `src/silver/text.ts` returns a problem for a call of such a method on any other line, and `tests/unit/emit.test.ts` compares the two prelude texts and each body-less method with the allowed texts and refuses every other function or method without a body.
+
 ## Indexes
 
 An access `a[e]` with a non-literal `e` of type `number` lowers to:
@@ -286,7 +293,7 @@ if (nd) {
     With the same check as a plain `assert forall ... exists`, Z3 ran out of memory: the kept fact makes new slot terms without end. A callee that can write elements of `b` could also store into it any record that it gets, so when such an argument can be an array parameter of the caller, the caller asserts that every record argument and every element of every array argument is in `js_recs` (`Y-esc`, `Y-esc_new_false`). So a literal `[p]` with a new `p` can be passed only with arrays that the caller created.
 *   **What a callee gets for a literal:** the elements of a `[p]` that the callee builds are in its `js_objs_f` already, as `p` is.
 *   **After a call** the caller knows what the header says: the frame above, the element fields unchanged outside the written roots, and for each array parameter of the callee that its elements are in `js_objs_f` and `js_recs` again. Without these lines the next read of an element ends `insufficient.permission`.
-*   **A loop** states the permission lines, `js_objs0_f subset js_objs_f`, for each array that it reads or writes that its elements are in `js_objs_f` (and in `js_recs` for parameters), `x in js_objs_f` for each record variable that it assigns, and the frame. The formula speaks about the elements at entry, so a loop that writes no element keeps `js_slot(a, k).js_el_ref == old(...)` by its frame line. After a loop that writes `f`, the values of `f` in writable objects, also in new ones, are known only from invariants.
+*   **A loop** states the permission lines, `js_objs0_f subset js_objs_f`, for each array that it reads or writes that its elements are in `js_objs_f` (and in `js_recs` for parameters), `x in js_objs_f` for each record variable that it assigns, and the frame. A loop that creates records also states that `js_readable_f` keeps its old members and holds `js_new`, or a new record cannot be read after the loop. The formula speaks about the elements at entry, so a loop that writes no element keeps `js_slot(a, k).js_el_ref == old(...)` by its frame line. After a loop that writes `f`, the values of `f` in writable objects, also in new ones, are known only from invariants.
 *   **D4 of the M3 design** (`modeledFields`) gets the element record types of parameters and variables as record types of the target. So `{ value: number }[]` beside a `{ value: number | null }` parameter is `UNSUPPORTED_TYPE`.
 *   **The alias walk of the M4 design** gets one more place, E, for all array elements. E starts with every record parameter. `a[e] = r` and a literal add the pairs of `r` to E; `x = a[e]` gives `x` the pairs of E and E itself; a call that can write elements adds its record arguments to E. So the walk never says that a read element differs from an object that it can be.
 
@@ -332,7 +339,7 @@ So a write of `a[0].value` needs the third form with `write` and no second entry
 **Checks on elements**, as D5 of the M3 design:
 
 *   Before each element access, an `assert` that the array is an array that the function created, or is a root with the needed effect: `(a != p0 && a != p1) || a == p0`. Only a parameter, a copy, a conditional and a literal give an array, so "none of the parameters" means "created here".
-*   For each root with `read` only, `ensures` that its elements are unchanged when it is none of the written roots: `a != w ==> forall k ... js_slot(a, k).f == old(js_slot(a, k).f)`.
+*   For each root without a `write` entry of the second form, so also a root with only the third form and `mode` `write`, which may read `a[k]` and not store into it: it counts as `read` here. `ensures` that its elements are unchanged when it is none of the written roots: `a != w ==> forall k ... js_slot(a, k).f == old(js_slot(a, k).f)`.
 *   Fields of element records: the sets of "Arrays of records".
 
 ## Clauses
@@ -349,6 +356,7 @@ A loop needs, in addition to the M4 lines:
 
 *   For each element field that the target uses and that the loop or its callees access: `forall l :: {l.f} l in js_locs_f ==> acc(l.f)`, always a whole permission (D13).
 *   For each array root whose elements it reads or writes: the `within` line.
+*   For each array variable that it assigns: `c != null` and `0 <= js_length(c) && js_length(c) <= 4294967295`. Without them a call `f(c)` after the loop fails its precondition.
 *   For each counter that it changes: `rep(i) || js_num_lt(i, +0)`, and the facts.
 *   For each element field, a frame line since `label l_loopN` of M4. A loop that writes no element of the field: `forall l: Ref :: {l.f} l in js_locs_f ==> l.f == old[l_loopN](l.f)`. A loop that writes elements of the roots `a`, `b`, also through a callee: the same with `&& js_slot_a(l) != a && js_slot_a(l) != b`. A written variable that the loop assigns cannot be named; then there is no line for that field.
 
@@ -516,13 +524,13 @@ The likely cause of the first row, not shown by a proof: with the pinned option 
 | `false-not-whole` | `true-get` without `Math.trunc` | the same | `NOT_PROVED` / `INDEX_NOT_IN_BOUNDS` |
 | `true-alias` | `a[0] = 1n; return b[0];` write a, read b | ensures `(a === b && result === 1n) \|\| (a !== b && result === old(b[0]))` | `PROVED` |
 | `false-alias` | the same | ensures `result === old(b[0])` | `VIOLATION` |
-| `true-frame-element` | `a[0] = 1n;` write a, length above 1 | ensures `a[1] === old(a[1])` | `PROVED` |
+| `true-frame-element` | `a[0] = 1n; return 0n;` write a, length above 1 | ensures `a[1] === old(a[1])` | `PROVED` |
 | `false-frame-element` | the same | ensures `a[0] === old(a[0])` | `VIOLATION` |
-| `false-undeclared` | `a[0] = 1n;` read a | ensures `a.length > 0` | `VIOLATION` / `EFFECT_VIOLATED` |
+| `false-undeclared` | `a[0] = 1n; return 0n;` read a | ensures `a.length > 0` | `VIOLATION` / `EFFECT_VIOLATED` |
 | `true-sum` | a loop to `i < a.length` that adds, read a | ensures `a.length === old(a.length)` | `PROVED` |
 | `false-sum-past-end` | the same with `i <= a.length` | the same | `NOT_PROVED` / `INDEX_NOT_IN_BOUNDS` |
 | `true-countdown` | the loop from `a.length - 1` down to 0, read a | the same, no condition on the length | `PROVED` |
-| `true-fill-other` | a loop that writes `a[i] = 0n`; write a, read b | requires `a !== b`; ensures `b[0] === old(b[0])` | `PROVED` |
+| `true-fill-other` | a loop that writes `a[i] = 0n`, then `return 0n;` write a, read b | requires `a !== b`; ensures `b[0] === old(b[0])` | `PROVED` |
 | `false-fill-alias` | the same without the `requires` | the same ensures | `VIOLATION` |
 | `true-literal` | `const c = [1n, 2n]; c[0] = a[0]; return c[1];` read a | ensures `result === 2n` | `PROVED` |
 | `false-literal` | the same | ensures `result === 1n` | `VIOLATION` |
@@ -535,7 +543,7 @@ The likely cause of the first row, not shown by a proof: with the pinned option 
 | `true-record` (records) | `(a: Cell[], p: Cell) p.value = 1n; return a[0]!.value;` write p.value, read a.value | ensures `(a[0] === p && result === 1n) \|\| (a[0] !== p && result === old(a[0].value))` | `PROVED` |
 | `false-record` (records) | the same | ensures `result === old(a[0].value)` | `VIOLATION` |
 | `false-element-field` (records) | `return a[0]!.value;` read a, and no field entry | ensures `a.length > 0` | `VIOLATION` / `EFFECT_VIOLATED` |
-| `false-escape` (records) | `a[0] = { value: 1n };` write a | ensures `a.length > 0` | `NOT_PROVED` (`record_escape`) |
+| `false-escape` (records) | `const o = { value: 1n }; a[0] = o; return 0n;` write a | ensures `a.length > 0` | `NOT_PROVED` (`record_escape`) |
 
 Further: the four or more real functions that the last step finds in the sources, with licence, by the procedure of `corpus/real-world.md`, each with its expected result fixed before its run.
 
@@ -572,6 +580,8 @@ Nothing in the spec is lowered by them. O3 of the first draft (`a[e]!`) is decid
 | O5 | D7 refuses `number[]` beside `(number \| null)[]`. A later version could prove the two cases apart. | Keep refused. |
 
 ## Changes to other documents
+
+`doc/viper-ts-m4-design.md` ("**`emit.ts` must never write**") and the header of `src/silver/emit.ts` get the exceptions of "What the emitter may write". The test at `tests/unit/emit.test.ts` that bans `while` in a program without a loop learns the stop of the records group.
 
 `doc/viper-ts-design.md`: "Shared objects" names the set form for arrays; Alternative E is taken for arrays. `doc/support.md`: the accepted and refused forms, the index rule, the assumptions, the limits, and that no contract can speak about all elements (O1). `README.md`: the arrays row of the table and the plan line.
 
