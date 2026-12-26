@@ -65,8 +65,8 @@ test('Object.is of two tagged numbers, strings and records', LIMIT, async () => 
   const programs = await lower(['export interface C { v: bigint }', is('tagged', 'number | undefined'),
     is('tagged_wrong', 'number | undefined'), is('text', 'string'), is('text_wrong', 'string'), is('record', 'C'),
     is('record_wrong', 'C')].join('\n'), [
-    { symbol: 'tagged', requires: ['x === 0', 'y === -0'], ensures: ['result === false'] },
-    { symbol: 'tagged_wrong', requires: ['x === 0', 'y === -0'], ensures: ['result === true'] },
+    { symbol: 'tagged', requires: ['x === 0', '1 / x === 1 / 0', 'y === -0', '1 / y === -1 / 0'], ensures: ['result === false'] },
+    { symbol: 'tagged_wrong', requires: ['x === 0', '1 / x === 1 / 0', 'y === -0', '1 / y === -1 / 0'], ensures: ['result === true'] },
     { symbol: 'text', ensures: ['result === (x === y)'] },
     { symbol: 'text_wrong', ensures: ['result === true'] },
     { symbol: 'record', ensures: ['result === (x === y)'] },
