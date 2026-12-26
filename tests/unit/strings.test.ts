@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { brokenClause, clauseEnvironment, evaluate, satisfies, Work } from "../../src/evaluate.ts";
-import { capabilitiesOf, openCapabilities } from "../../src/frontend/capabilities.ts";
+import { capabilitiesOf } from "../../src/frontend/capabilities.ts";
 import type { Parameter } from "../../src/frontend/subset.ts";
 import { checkInput } from "../../src/evidence/input.ts";
 import { readCounterexample } from "../../src/evidence/model.ts";
@@ -81,9 +81,9 @@ test("a counterexample of Silicon gives no value of a string", () => {
   assert.equal(readCounterexample({ v0_s: "Seq(1)" }, [{ name: "v0_s", type: "string" }]), null);
 });
 
-test("a string needs the capability scalar.string, which is closed", () => {
+// The state of its gate is that of semantics/qualification.json, which qualification.test.ts holds to the evidence.
+test("a string needs the capability scalar.string", () => {
   assert.deepEqual(capabilitiesOf([], ["string"]).capabilities, ["scalar.string"]);
-  assert.equal(openCapabilities().has("scalar.string"), false);
   // The three schemas that list the capabilities.
   for (const name of ["rules", "qualification", "command-output"]) {
     const schema = readFileSync(new URL(`../../schemas/${name}.schema.json`, import.meta.url), "utf8");
