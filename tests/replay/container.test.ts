@@ -1130,11 +1130,11 @@ test("an input without objects gets the line of a scalar target", () => {
 test("an input of an unknown type gets no line, and the harness says why", () => {
   const folder = newFolder();
   writeWorkFolder(folder, Buffer.from(NUMBER_MODULE));
-  const inputs = [[{ type: "string", value: "a" }], [int(1)]];
+  const inputs = [[{ type: "symbol", value: "a" }], [int(1)]];
   const { stdout, stderr, status } = spawnSync(process.execPath, ["--import", CLOCK, join(folder, "harness.mjs")], {
     input: JSON.stringify({ schemaVersion: 1, export: "same", inputs }), encoding: "utf8", timeout: HANG_MS,
   });
-  assert.match(stderr, /Unknown type of an input: string/);
+  assert.match(stderr, /Unknown type of an input: symbol/);
   assert.deepEqual([status, JSON.parse(stdout)], [0, { index: 1, returned: int(1) }]);
 });
 
