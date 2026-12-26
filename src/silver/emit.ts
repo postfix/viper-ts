@@ -1,7 +1,7 @@
 // Writes one Viper program for a target, and its precondition program (design "Lowering and Viper
 // output"). The forms of expressions come from semantics/rules.json. The program must never contain
-// `assume`, `inhale`, a domain other than the unchanged texts of semantics/number.vpr and
-// string.vpr, a function without a
+// `assume`, `inhale`, a domain other than the unchanged texts of semantics/number.vpr,
+// string.vpr, length.vpr, math.vpr and bits.vpr, a function without a
 // body, or a call to the method that is checked: with any of these, Silicon can report success for a false
 // contract. A method without a body stands only for a callee in `fn.callees`, which `decide` wants proved in
 // the same run (M4 design "Calls").
@@ -54,7 +54,10 @@ const NARROWING = readFileSync(new URL('../../semantics/tagged.vpr', import.meta
 // The domain of Math, in the same way as that of number, and behind it the functions, which are helpers.
 const MATH = readFileSync(new URL('../../semantics/math.vpr', import.meta.url), 'utf8');
 const MATH_PRELUDE = MATH.slice(0, MATH.indexOf('\nfunction ') + 1);
-const HELPERS = new Map([...`${semantics}${NARROWING}${MATH}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
+// The domains and functions of the bitwise operators on numbers, in the same way as those of Math.
+const BITS = readFileSync(new URL('../../semantics/bits.vpr', import.meta.url), 'utf8');
+const BITS_PRELUDE = BITS.slice(0, BITS.indexOf('\nfunction ') + 1);
+const HELPERS = new Map([...`${semantics}${NARROWING}${MATH}${BITS}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
 
 // The prefixes v, c, m_, r_ and l_ keep every name away from Viper's reserved words.
 const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
@@ -244,6 +247,7 @@ class Writer {
   usesString = false;
   usesLength = false;
   usesMath = false;
+  usesBits = false;
   /** The function whose text is written: the target, or the callee whose header is written. */
   fn: FunctionIr;
   private readonly fields: string;
@@ -519,6 +523,7 @@ class Writer {
     const rule = ruleOf(e);
     if (rule.helper !== null) this.helpers.add(rule.helper);
     this.usesMath ||= rule.capability === 'scalar.math' && rule.viper !== null && e.kind !== 'literal';
+    this.usesBits ||= rule.helper !== null && BITS.includes(`function ${rule.helper}(`);
     const operands = operandsOf(e, '');
     // Behind the form's own bracket, which Silicon leaves out.
     const start = this.text.length + (rule.viper!.startsWith('(') ? 1 : 0);
@@ -871,11 +876,15 @@ class Writer {
 
   // The prelude, the helpers and the fields in front of the method, the helpers in the order of their file.
   program(method: string): Program & { offset: number } {
+    // A helper brings the helpers that it calls: the iteration also visits the names that it adds.
+    for (const name of this.helpers) {
+      for (const other of HELPERS.keys()) if (HELPERS.get(name)!.includes(`${other}(`)) this.helpers.add(other);
+    }
     const used = [...HELPERS].filter(([name]) => this.helpers.has(name));
     // The conversion takes a string's length as a number, so it needs both.
     const prefix = (this.usesNumber || this.usesLength ? `${PRELUDE}\n` : '')
       + (this.usesString || this.usesLength ? `${STRING_PRELUDE}\n` : '') + (this.usesLength ? `${LENGTH_PRELUDE}\n` : '')
-      + (this.usesMath ? `${MATH_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
+      + (this.usesMath ? `${MATH_PRELUDE}\n` : '') + (this.usesBits ? `${BITS_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
     const members = [...used.map(([name]) => name), method];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
 
@@ -893,9 +902,11 @@ class Writer {
     if (this.usesString || this.usesLength) block(STRING_PRELUDE, 'semantics/string.vpr');
     if (this.usesLength) block(LENGTH_PRELUDE, 'semantics/length.vpr');
     if (this.usesMath) block(MATH_PRELUDE, 'semantics/math.vpr');
+    if (this.usesBits) block(BITS_PRELUDE, 'semantics/bits.vpr');
     for (const [name, text] of used) {
       headers.push({ name, line: lines.length + 1 });
-      block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr' : 'semantics/bigint.vpr');
+      block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr'
+        : BITS.includes(text) ? 'semantics/bits.vpr' : 'semantics/bigint.vpr');
     }
     for (const _ of this.target.fields.flatMap(({ name }) => this.parts(name))) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
 
