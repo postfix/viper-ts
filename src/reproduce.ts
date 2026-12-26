@@ -21,7 +21,7 @@ import {
   toolchainUsed, type LockFile,
 } from "./toolchain.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
-import { invocationsDiffer, proofFor, type InvocationFile, type Repeat } from "./evidence/invocations.ts";
+import { invocationsDiffer, NO_CONTAINER, proofFor, type InvocationFile, type Repeat } from "./evidence/invocations.ts";
 import { verify, type Recorded, type VerifyOptions } from "./verify.ts";
 
 export interface Difference {
@@ -320,6 +320,11 @@ function confinementDifference(recorded: Bundle["receipt"]["confinement"], repea
 const unfinishedIn = (a: Bundle["receipt"], b: Bundle["receipt"]) => new Set(a.targets.flatMap(({ replay }, index) =>
   (lacking(replay?.status) && lacking(b.targets[index]?.replay?.status) ? [index] : [])));
 
+// The targets of a run whose record allows that its replay started the compiler: all but those that say that they
+// had no container program.
+const mayCompile = ({ targets }: Bundle["receipt"]) => new Set(targets.flatMap(({ replay, diagnostics }, index) =>
+  (replay?.status === "unavailable" && diagnostics.some(({ message }) => message.startsWith(NO_CONTAINER)) ? [] : [index])));
+
 const startsOf = ({ files }: Bundle) => readStrict<InvocationFile>(files.get("invocations.json"));
 
 async function startsDiffer(recorded: Bundle, repeated: Bundle, repeat: Repeat): Promise<boolean> {
@@ -409,7 +414,7 @@ export async function differences(recorded: Bundle, repeated: Bundle, calls: Cal
     // Which proofs and replays a caller has that its callees ended in one run follows from the callees.
     if ([a, b].some(({ targets }) => endedByCallees(targets[index]!))) limited.add(index);
   }
-  const repeat = { replayDiffers, limited, programDiffers, unfinished: unfinishedIn(a, b), otherEngine: otherEngine(recorded, repeated) };
+  const repeat = { replayDiffers, limited, programDiffers, unfinished: unfinishedIn(a, b), mayCompile: [mayCompile(a), mayCompile(b)] as const, otherEngine: otherEngine(recorded, repeated) };
   if (a.schemaVersion !== 2 && !run.has("receipt") && await startsDiffer(recorded, repeated, repeat)) {
     found.splice(run.size, 0, { target: null, item: "receipt" });
   }

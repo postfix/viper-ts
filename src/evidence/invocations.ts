@@ -4,6 +4,9 @@ import { isDeepStrictEqual } from "node:util";
 import { stableStringify } from "../json.ts";
 import type { Receipt } from "./receipt.ts";
 
+// The problem of a replay that had no container program, so that it did not get as far as the compiler.
+export const NO_CONTAINER = "Replay needs a container program and its image";
+
 export type Tool = "compiler" | "runner" | "precondition" | "container";
 
 // What the code that starts a program says of the start.
@@ -133,6 +136,8 @@ export interface Repeat {
   programDiffers: ReadonlySet<number>;
   // Those whose replay finished in neither run.
   unfinished: ReadonlySet<number>;
+  // For the recorded run and the repeated one: the targets whose record allows a compiler start of their replay.
+  mayCompile: readonly [ReadonlySet<number>, ReadonlySet<number>];
   // Another container engine, which is given other arguments.
   otherEngine: boolean;
 }
@@ -149,21 +154,27 @@ const startedBy = ({ runs }: InvocationFile) => new Set(runs.map(({ target, tool
 // Whether the repeated run started something else than the recorded one. Where the replay of a target differs,
 // its compiler and container starts do too, and where a time limit ended one run, also which proofs there are.
 // A precondition program that the repeat does not run, because its input is recorded, is compared with a proof
-// that the repeat did run.
-export function invocationsDiffer(recorded: InvocationFile, repeated: InvocationFile, { replayDiffers, limited, programDiffers, unfinished, otherEngine }: Repeat): boolean {
+// that the repeat did run. Where replay finished in neither run, it can have got as far as the compiler in one run
+// only. Such a start is held against the record of its own run, and against the compiler starts of the repeat.
+export function invocationsDiffer(recorded: InvocationFile, repeated: InvocationFile, { replayDiffers, limited, programDiffers, unfinished, mayCompile, otherEngine }: Repeat): boolean {
   const [before, after] = [startedBy(recorded), startedBy(repeated)];
   const skipped = ({ target, tool }: Invocation) => tool === "precondition" && !after.has(`${tool} ${target}`);
+  const isOpen = (target: number | null) => target !== null && (replayDiffers.has(target) || limited.has(target));
   const kept = ({ runs }: InvocationFile) => runs.filter(({ target, tool }) => {
-    const open = target !== null && (replayDiffers.has(target) || limited.has(target));
+    const open = isOpen(target);
     if (tool === "container") return !(open || otherEngine || (target !== null && unfinished.has(target)));
-    if (tool === "compiler") return !open;
     const start = `${tool} ${target}`;
+    if (tool === "compiler") return !open && !(target !== null && unfinished.has(target) && !(before.has(start) && after.has(start)));
     return !(target !== null && limited.has(target) && !(before.has(start) && after.has(start))) &&
       !(tool === "precondition" && !after.has(start));
   }).map((one) => compared(one, one.target !== null && programDiffers.has(one.target))).sort();
+  const compilers = (runs: Invocation[]) => runs.filter(({ tool }) => tool === "compiler");
+  const made = new Set(compilers(repeated.runs).map((one) => compared({ ...one, target: null })));
+  const forged = [recorded, repeated].some(({ runs }, side) => compilers(runs).some((one) => one.target !== null &&
+    unfinished.has(one.target) && !isOpen(one.target) && !(mayCompile[side]!.has(one.target) && made.has(compared({ ...one, target: null })))));
   const unlike = recorded.runs.filter(skipped).some((one) => {
     const proof = proofFor(repeated, one.target);
     return proof !== undefined && asProof(one) !== asProof(proof);
   });
-  return unlike || recorded.command.witnesses !== repeated.command.witnesses || !isDeepStrictEqual(kept(recorded), kept(repeated));
+  return forged || unlike || recorded.command.witnesses !== repeated.command.witnesses || !isDeepStrictEqual(kept(recorded), kept(repeated));
 }
