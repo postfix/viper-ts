@@ -546,8 +546,13 @@ export async function lowerFunction(
         else {
           const symbol = behind.get(member.pos);
           if (symbol === undefined) throw new TypeError(`no symbol for the value of ${name}`);
-          const variable = meant(symbol, name);
-          value = { kind: 'variable', type: variable.type, variable, span: position(key) };
+          // As for the plain name: what is no variable of the function is the value of the library.
+          if (Object.hasOwn(GLOBAL_NUMBERS, name) && !variables.has(symbol)) {
+            value = { kind: 'literal', type: 'number', value: GLOBAL_NUMBERS[name]!.value, span: position(key) };
+          } else {
+            const variable = meant(symbol, name);
+            value = { kind: 'variable', type: variable.type, variable, span: position(key) };
+          }
         }
       } else throw new TypeError(`cannot lower ${SyntaxKind[member.kind]} in a literal`);
       const field = fields.find((found) => found.name === name);

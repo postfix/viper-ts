@@ -2808,6 +2808,7 @@ test("the predicates of Number are functions of the program, on a number and on 
   for (const call of [/js_number_is_safe_integer\(v0_x\)/, /js_number_is_nan_tagged\(\w+, v1_y\)/, /js_number_is_finite\(v0_x\)/, /domain JSBuiltins/]) assert.match(program, call);
   const assumed = first!.claim!.assumptions.find(({ id }) => id === "intrinsic.number");
   assert.match(assumed!.text, /^`Number` and the functions that the target takes from it/);
+  assert.match(first!.claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text, /semantics\/builtins\.vpr/);
 });
 
 const CHANGES_NUMBER: Record<string, string> = {

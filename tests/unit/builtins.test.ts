@@ -14,6 +14,18 @@ const found = async (t: Parameters<typeof checked>[0], source: string) => {
   const { rejections, rules } = await checked(t, source, { f: NONE }, {}, { constants: true });
   return { rejections: rejections.map((one) => one.message), rules };
 };
+// The values of the number literals of a lowered function.
+function literalsOf(fn: unknown): number[] {
+  const found: number[] = [];
+  const todo: unknown[] = [fn];
+  while (todo.length > 0) {
+    const value = todo.pop() as Record<string, unknown> | null;
+    if (typeof value !== 'object' || value === null) continue;
+    if (value['kind'] === 'literal' && typeof value['value'] === 'number') found.push(value['value']);
+    todo.push(...Object.values(value));
+  }
+  return found;
+}
 const f = (body: string, parameters = 'x: number') => `export function f(${parameters}): number { return ${body}; }`;
 
 const GLOBALS: Record<string, [string, string]> = { NaN: ['NaN', 'global-nan'], Infinity: ['Infinity', 'global-infinity'], '-Infinity': ['-Infinity', 'global-infinity'] };
@@ -128,10 +140,23 @@ test('the built-in rules name only functions of their preludes', () => {
   assert.deepEqual(named.filter((name) => !declared.has(name)), []);
 });
 
-test('a shorthand of a global value reads the value', LIMIT, async (t) => {
-  const got = await found(t, `interface Cell { NaN: number }\nexport function f(): number { const d: Cell = { NaN }; return d.NaN; }`);
-  assert.deepEqual(got.rejections, []);
-  assert.ok(got.rules.includes('global-nan'), got.rules.join());
+test('a shorthand of a global value reads the value, also after lowering', LIMIT, async (t) => {
+  for (const [name, value] of [['NaN', NaN], ['Infinity', Infinity]] as const) {
+    const source = `interface Cell { ${name}: number }\nexport function f(): number { const d: Cell = { ${name} }; return d.${name}; }`;
+    const got = await found(t, source);
+    assert.deepEqual(got.rejections, []);
+    const [fn] = await lower(source, [{ symbol: 'f', ensures: ['true'] }]);
+    assert.ok(literalsOf(fn).some((literal) => Object.is(literal, value)), name);
+  }
+  // A local of that name is read as itself.
+  const own = `interface Cell { NaN: number }\nexport function f(): number { const NaN = 1; const d: Cell = { NaN }; return d.NaN; }`;
+  const [fn] = await lower(own, [{ symbol: 'f', ensures: ['true'] }]);
+  assert.ok(!literalsOf(fn).some((literal) => Number.isNaN(literal)));
+});
+
+test('Number.MAX_SAFE_INTEGER is lowered as its value', async () => {
+  const [fn] = await lower(f('Number.MAX_SAFE_INTEGER'), [{ symbol: 'f', ensures: ['result === Number.MAX_SAFE_INTEGER'] }]);
+  assert.deepEqual(literalsOf(fn), [9007199254740991, 9007199254740991]);
 });
 
 // The values at which a translation of a predicate can differ from Node.
@@ -204,5 +229,18 @@ for (const [name, clause] of Object.entries(BELOW)) {
     const source = `export function f(${PARAMETERS}): boolean { return true; }`;
     await assert.rejects(() => lower(source, [{ symbol: 'f', requires: ['y !== 0n'], ensures: [clause] }]),
       /where a value can be null or undefined/);
+  });
+}
+
+// A clause is not compiled, so what a name means in it is asked for: a name of the project is not the library's.
+const HIDDEN_IN_CLAUSE: Record<string, [string, string, RegExp]> = {
+  'a parameter named Number': [`export interface Cell { isNaN: number }\nexport function f(Number: Cell, x: number): number { return x; }`, 'Number.isNaN(x)', /./],
+  'a declared NaN': [`export {};\ndeclare global { var NaN: number; }\nexport function f(x: number): number { return x; }`, 'x === NaN', /NaN/],
+  'a declared Number': [`export {};\ndeclare global { var Number: NumberConstructor; }\nexport function f(x: number): number { return x; }`, 'Number.isNaN(x)', /./],
+  'an added member of Number': [`export {};\ndeclare global { interface NumberConstructor { isNaN(n: unknown): boolean } }\nexport function f(x: number): number { return x; }`, 'Number.isNaN(x)', /./],
+};
+for (const [name, [source, clause, message]] of Object.entries(HIDDEN_IN_CLAUSE)) {
+  test(`a clause does not take for the library's: ${name}`, LIMIT, async () => {
+    await assert.rejects(() => lower(source, [{ symbol: 'f', ensures: [clause] }]), message);
   });
 }
