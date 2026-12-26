@@ -704,7 +704,7 @@ function recordContents(asked: unknown): BundleContents {
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: hash, utf16Span: { start: 0, end: 1 }, byteSpan: { start: 0, end: 1 } },
         ...outcome, diagnostics: [],
         claim: {
-          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m3", result: { type: "bigint" }, features: ["heap.record", "scalar.bigint"], inputDomain: domain,
+          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m3", result: { type: "bigint" }, features: ["heap.record", "return", "scalar.bigint"], inputDomain: domain,
           assumptions: assumptionsOf("src/f.ts", domain, [], [EFFECT]), conditionalOn: "external-callers",
           preconditions: [], postconditions: [{ id: "ensures[0]", text: "true" }], effects: [EFFECT],
         },
@@ -850,7 +850,7 @@ function loopContents(
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: sha256(bytes), utf16Span: end, byteSpan: end },
         ...outcome, diagnostics: [],
         claim: {
-          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m4", result: { type: "bigint" }, features: ["control.loop", "scalar.bigint", "while"], inputDomain,
+          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m4", result: { type: "bigint" }, features: ["control.loop", "return", "scalar.bigint", "while"], inputDomain,
           assumptions: assumptionsOf("src/f.ts", inputDomain, [], [], { loops: [`src/f.ts:${loop.startLine} in f`], imports: false }),
           conditionalOn: "external-callers", preconditions: [], postconditions: [{ id: "ensures[0]", text: "true" }], effects: [],
           invariants: [{ id: "invariants[0]", loop, sourceSha256: sha256(bytes), clauses: [{ id: clauseId, text: "n >= 0n" }] }],
