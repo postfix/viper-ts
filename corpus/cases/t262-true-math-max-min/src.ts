@@ -28,6 +28,12 @@ export function f(): boolean {
   ok = ok && Math.max(0.000000000000001, 0 / 0) !== Math.max(0.000000000000001, 0 / 0);
   ok = ok && Math.max(1 / 0, 0 / 0) !== Math.max(1 / 0, 0 / 0);
   ok = ok && Math.max(0 / 0, 0 / 0) !== Math.max(0 / 0, 0 / 0);
+  ok = ok && Math.max(0 / 0, -0, 0) !== Math.max(0 / 0, -0, 0);
+  ok = ok && Math.max(-0, 0 / 0, 0) !== Math.max(-0, 0 / 0, 0);
+  ok = ok && Math.max(-0, 0, 0 / 0) !== Math.max(-0, 0, 0 / 0);
+  ok = ok && Math.max(0 / 0, -1 / 0, 1 / 0) !== Math.max(0 / 0, -1 / 0, 1 / 0);
+  ok = ok && Math.max(-1 / 0, 0 / 0, 1 / 0) !== Math.max(-1 / 0, 0 / 0, 1 / 0);
+  ok = ok && Math.max(-1 / 0, 1 / 0, 0 / 0) !== Math.max(-1 / 0, 1 / 0, 0 / 0);
   // max/zeros.js
   ok = ok && 1 / Math.max(0, 0) === 1 / 0;
   ok = ok && 1 / Math.max(-0, -0) === 1 / -0;
@@ -52,6 +58,12 @@ export function f(): boolean {
   ok = ok && Math.min(0.000000000000001, 0 / 0) !== Math.min(0.000000000000001, 0 / 0);
   ok = ok && Math.min(1 / 0, 0 / 0) !== Math.min(1 / 0, 0 / 0);
   ok = ok && Math.min(0 / 0, 0 / 0) !== Math.min(0 / 0, 0 / 0);
+  ok = ok && Math.min(0 / 0, -0, 0) !== Math.min(0 / 0, -0, 0);
+  ok = ok && Math.min(-0, 0 / 0, 0) !== Math.min(-0, 0 / 0, 0);
+  ok = ok && Math.min(-0, 0, 0 / 0) !== Math.min(-0, 0, 0 / 0);
+  ok = ok && Math.min(0 / 0, -1 / 0, 1 / 0) !== Math.min(0 / 0, -1 / 0, 1 / 0);
+  ok = ok && Math.min(-1 / 0, 0 / 0, 1 / 0) !== Math.min(-1 / 0, 0 / 0, 1 / 0);
+  ok = ok && Math.min(-1 / 0, 1 / 0, 0 / 0) !== Math.min(-1 / 0, 1 / 0, 0 / 0);
   // min/zeros.js
   ok = ok && 1 / Math.min(0, 0) === 1 / 0;
   ok = ok && 1 / Math.min(-0, -0) === 1 / -0;

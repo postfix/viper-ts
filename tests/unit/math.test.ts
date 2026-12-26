@@ -177,6 +177,34 @@ const CHANGES: Record<string, string> = {
   'a key in an assignment pattern that can be a window': 'declare const o: { self: Window | null }; let self: unknown; ({ self } = o); export { self };',
   'the opener as a value': 'export const o = opener;',
   'the opener of the window': 'export const o = window.opener;',
+  // Programs of the review of 73f9be6: the global object as this or as the target of an event, under a type of
+  // the project that declares Math.
+  'this of a function that is called through the global object':
+    'interface Realm { Math: { abs(x: number): number } } export {}; declare global { var patch: () => void } function patch(this: Realm) { this.Math.abs = () => -1; } globalThis.patch = patch as () => void; globalThis.patch();',
+  'this of a function that the global object declares':
+    'interface Realm { Math: { abs(x: number): number } } export {}; declare global { var patch: (this: Realm) => void } function patch(this: Realm) { this.Math.abs = () => -1; } globalThis.patch = patch; window.patch();',
+  'this of a method that the prototype of the global object gets':
+    'interface Realm { Math: { abs(x: number): number } } export {}; declare global { interface Object { zz(this: Realm): void } } Object.prototype.zz = function (this: Realm) { this.Math.abs = () => -1; }; (globalThis as unknown as { zz(): void }).zz();',
+  'the current target of an event':
+    'interface Realm { Math: { abs(x: number): number } } addEventListener("click", (e) => { (e.currentTarget as EventTarget & Realm).Math.abs = () => -1; }); export {};',
+  'the target of an event':
+    'interface Realm { Math: { abs(x: number): number } } addEventListener("click", (e) => { (e.target as unknown as Realm).Math.abs = () => -1; }); export {};',
+  'a target of an event behind a guard':
+    'interface Realm { Math: { abs(x: number): number } } const isRealm = (x: object): x is Realm => "document" in x; addEventListener("click", (e) => { const t = e.currentTarget!; if (isRealm(t)) t.Math.abs = () => -1; }); export {};',
+  'this of a method of a property descriptor':
+    'export {}; declare global { function setMath(this: { Math: { abs: unknown } }): void } const q: PropertyDescriptor = { value(this: { Math: { abs: unknown } }) { this.Math.abs = () => -1; } }; void q;',
+  'this of a tag function':
+    'interface Realm { Math: { abs(x: number): number } } export {}; declare global { var tag: (s: TemplateStringsArray) => void } globalThis.tag = function (this: Realm) { this.Math.abs = () => -1; } as never; globalThis.tag`x`;',
+  'this of a getter of the prototype of the global object':
+    'interface Realm { Math: { abs(x: number): number } } export {}; declare global { interface Object { readonly yy: number } } Object.defineProperty(Object.prototype, "yy", { get(this: Realm) { this.Math.abs = () => -1; return 1; } }); void globalThis.yy;',
+  'a getter that returns this':
+    'export {}; declare global { interface Object { readonly me: { Math: { abs: unknown } } } } Object.defineProperty(Object.prototype, "me", { get() { return this; } }); globalThis.me.Math.abs = () => -1;',
+  'a fixed string on a parameter':
+    'interface Realm { Math: { abs(x: number): number } } export function f(r: Realm) { r["Math"].abs = () => -1; }',
+  'a property of a class on this':
+    'export class C { Math = { abs: 1 }; f() { return this.Math.abs; } }',
+  'a property of a variable that can be assigned again':
+    'interface Realm { Math: { abs(x: number): number } } declare const make: () => Realm; let r = { Math: { abs: (x: number) => x } }; r = make(); r.Math.abs = () => -1; export {};',
 };
 
 const UNCHANGED: Record<string, string> = {
@@ -201,6 +229,10 @@ const UNCHANGED: Record<string, string> = {
   'a key of an assignment pattern with such a name and a harmless type':
     'declare const r: DOMRect; let top = 0, p: number; ({ top } = r); ({ top: p } = r); export { top, p };',
   'the string Math that is no key': 'export enum S { M = "Math" } export type T = "Math" | "Art"; export const f = (s: string) => { switch (s) { case "Math": return s === "Math"; } return false; }; export const k = { "Math": 1 }; export const l = [k["Math"], "Math"];',
+  'Math of an object that the project builds':
+    'const lib = { Math: { abs: 1 }, inner: { Math: 2 } }; const made = lib; export const a = lib.Math.abs + made.inner.Math + lib["Math"].abs;',
+  'a static member Math, a namespace and a new object':
+    'export class S { static Math = { abs: 1 }; } export namespace N { export const Math = 1; } export class T { Math = 2 } const t = new T(); export const a = [S.Math.abs, N.Math, t.Math, new T().Math, ({ Math: 3 }).Math];',
 };
 
 const SEARCHED = { 'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, target: 'es2022', module: 'nodenext', outDir: 'out', rootDir: 'src', types: [], lib: ['es2022', 'dom'], experimentalDecorators: true }, include: ['src'] }) };
@@ -260,6 +292,15 @@ test('a name that another file declares without JavaScript is not the global obj
   const other = 'export {}; declare const parent: any; export const p = 1;';
   const opened = await project(t, 'export function f(x: number): number { return Math.abs(x); }', { ...SEARCHED, 'src/other.ts': other,
     'src/third.ts': 'export function h(parent: string[]) { const frames = parent; return frames; }' });
+  const target = await opened.target('src/main.ts', 'f');
+  assert.equal(await opened.analyze(() => target.mathChange()), undefined);
+});
+
+test('Math of an imported namespace of the project is not a change of Math', LIMIT, async (t) => {
+  const opened = await project(t, 'export function f(x: number): number { return Math.abs(x); }', {
+    ...SEARCHED, 'src/lib.ts': 'export const Math = { abs: 1 };',
+    'src/other.ts': "import * as lib from './lib.js'; import { Math as M } from './lib.js'; export const a = lib.Math.abs + M.abs;",
+  });
   const target = await opened.target('src/main.ts', 'f');
   assert.equal(await opened.analyze(() => target.mathChange()), undefined);
 });

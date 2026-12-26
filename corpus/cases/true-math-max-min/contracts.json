@@ -33,8 +33,22 @@
       "requires": [],
       "ensures": [
         "!(a >= b && a >= c) || result === a",
+        "!(b >= a && b >= c) || result === b",
         "!(c >= a && c >= b) || result === c",
-        "c === c || result !== result"
+        "(a === a && b === b && c === c) || result !== result"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "least",
+      "requires": [],
+      "ensures": [
+        "!(a <= b && a <= c) || result === a",
+        "!(b <= a && b <= c) || result === b",
+        "!(c <= a && c <= b) || result === c",
+        "(a === a && b === b && c === c) || result !== result"
       ],
       "effects": [],
       "invariants": []

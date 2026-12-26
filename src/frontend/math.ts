@@ -1,7 +1,7 @@
 // `Math` (doc/viper-ts-m5-rest-design.md, "Math"): the accepted functions and constants, which `Math` the name
 // means, and the search of the project for code that changes it.
 import {
-  SyntaxKind, type BinaryExpression, type BindingElement, type ComputedPropertyName, type ElementAccessExpression,
+  NodeFlags, SyntaxKind, type BinaryExpression, type BindingElement, type ComputedPropertyName, type ElementAccessExpression,
   type Identifier, type Node,
   type PropertyAccessExpression, type PropertyAssignment, type ShorthandPropertyAssignment, type SourceFile,
 } from 'typescript/ast';
@@ -338,6 +338,62 @@ export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared 
       && (node.parent as PropertyAssignment).name === node && written(parent));
   };
 
+  // Whether the value is one that the project itself builds, or an imported namespace or package object. Only of
+  // such a value may a property `Math` be named: the type of any other, such as `this` in a function or the target
+  // of an event, does not say whether it is the global object.
+  const built = async (expression: Node, depth = 0): Promise<boolean> => {
+    if (depth > 16) return false;
+    while (wraps(expression.kind)) expression = (expression as unknown as { expression: Node }).expression;
+    switch (expression.kind) {
+      case SyntaxKind.ObjectLiteralExpression:
+      case SyntaxKind.ClassExpression:
+        return true;
+      case SyntaxKind.NewExpression: {
+        const made = (expression as unknown as { expression: Node }).expression;
+        return made.kind === SyntaxKind.Identifier && built(made, depth + 1);
+      }
+      case SyntaxKind.PropertyAccessExpression: {
+        const { expression: receiver, name } = expression as PropertyAccessExpression;
+        return await built(receiver, depth + 1) && builtSymbol(await checker.getSymbolAtLocation(name), depth);
+      }
+      case SyntaxKind.Identifier:
+        return builtSymbol(await checker.getSymbolAtLocation(expression), depth);
+      default:
+        return false;
+    }
+  };
+  const builtSymbol = async (symbol: Symbol | undefined, depth: number): Promise<boolean> => {
+    if (symbol && symbol.flags & SymbolFlags.Alias) {
+      symbol = await checker.getAliasedSymbol(symbol);
+      if (pathsOf(symbol).some((path) => path.includes('/node_modules/'))) return true;
+    }
+    if (!symbol || symbol.declarations.length === 0 || declared.has(symbol.id)) return false;
+    for (const handle of symbol.declarations) {
+      const declaration = await handle.resolve();
+      if (!declaration) return false;
+      const { initializer } = declaration as unknown as { initializer?: Node };
+      switch (declaration.kind) {
+        case SyntaxKind.SourceFile:
+        case SyntaxKind.ClassDeclaration:
+        case SyntaxKind.EnumDeclaration:
+        case SyntaxKind.ModuleDeclaration:
+          if (declaredOnly(declaration)) return false;
+          break;
+        // A `let` can get any value later.
+        case SyntaxKind.VariableDeclaration:
+          if (!(declaration.parent.flags & NodeFlags.Const) || !initializer || !await built(initializer, depth + 1)) return false;
+          break;
+        case SyntaxKind.PropertyAssignment:
+        case SyntaxKind.PropertyDeclaration:
+          if (!initializer || !await built(initializer, depth + 1)) return false;
+          break;
+        default:
+          return false;
+      }
+    }
+    return true;
+  };
+
   const isMathType = globalTypes(checker, isLibrary, 'Math');
   // Whether the type says what it is, and that is neither the global object nor `Math`.
   const harmlessType = async (type: Type | undefined): Promise<boolean> => {
@@ -396,8 +452,11 @@ export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared 
     // The string is refused only as the key of an access on something that is not known to declare it.
     if (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral) {
       // A pattern declares its own key, so only the symbol of an element access says what is read.
-      if ((node as unknown as { text: string }).text === 'Math' && isKey(node) && (unwrapped(node).parent.kind
-        !== SyntaxKind.ElementAccessExpression || !await own(await checker.getSymbolAtLocation(node)))) return node;
+      if ((node as unknown as { text: string }).text === 'Math' && isKey(node)) {
+        const access = unwrapped(node).parent as ElementAccessExpression;
+        if (access.kind !== SyntaxKind.ElementAccessExpression || !await own(await checker.getSymbolAtLocation(node))
+          || !await built(access.expression)) return node;
+      }
       continue;
     }
     if (node.kind !== SyntaxKind.Identifier) continue;
@@ -408,7 +467,13 @@ export async function mathChangeIn({ checker, isLibrary, isGlobalType, declared 
     if (text === 'Math') {
       // The key of a pattern reads a property that no symbol tells.
       if (binding) return node;
-      if (await isOwn(node)) continue;
+      if (await isOwn(node)) {
+        const access = parent as PropertyAccessExpression;
+        if (access.kind === SyntaxKind.PropertyAccessExpression && access.name === node && !await built(access.expression)) {
+          return node;
+        }
+        continue;
+      }
       // The global `Math` as a value: only the object of a direct read or call of a member that the library declares.
       const access = isValue(node) && parent.kind !== SyntaxKind.ShorthandPropertyAssignment ? directRead(node) : undefined;
       if (!access || !MEMBERS.has((access.name as Identifier).text)) return node;

@@ -503,6 +503,7 @@
         "false-math-min",
         "false-math-constant",
         "t262-true-math-abs-sign",
+        "t262-true-math-loop",
         "t262-true-math-max-min",
         "t262-true-math-rounding",
         "t262-true-math-sqrt-constants",
