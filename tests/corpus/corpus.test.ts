@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { after, before, describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadSchema, parseJson } from "../../src/json.ts";
+import type { Rule } from "../../src/lower/lower.ts";
 import { CASES as LOOPS_AND_CALLS } from "../backend/fixtures/control.ts";
 import { FALSE_CASES, TRUE_CASES, type HeapCase } from "../backend/fixtures/heap.ts";
 import { reviewHash, treeHashes } from "../unit/helpers/content.ts";
@@ -15,7 +16,7 @@ import type { Input } from "../../src/evidence/input.ts";
 import type { Trace } from "../../src/evidence/trace.ts";
 import {
   checkManifest, compareWithTrace, createWorkspace, floors, runCase, totals, unreviewed, viperTs,
-  type CorpusCase, type Manifest, type Rule,
+  type CorpusCase, type Manifest,
 } from "./harness.ts";
 import { HANG_MS } from "../unit/helpers/hang.ts";
 
@@ -534,7 +535,9 @@ test("each copy in tests/backend/fixtures/heap.ts is its corpus case", () => {
   }
   // Every true case of the design's table with a record parameter has its copy: the two shorthand cases
   // have none, and a Test262 case is not in that table.
-  const listed = manifest.cases.filter((c) => c.group === "true" && c.categories?.includes("heap") && !c.id.startsWith("t262-"))
+  const recordRules = new Set(rules.filter((rule) => rule.capability === "heap.record").map((rule) => rule.id));
+  const listed = manifest.cases.filter((c) => c.group === "true" && c.categories?.includes("heap")
+    && c.rules.some((id) => recordRules.has(id)) && !c.id.startsWith("t262-"))
     .map((c) => c.id).filter((id) => !id.startsWith("true-heap-shorthand"));
   assert.deepEqual(TRUE_CASES.map((c) => c.id).sort(), listed.sort());
 });
