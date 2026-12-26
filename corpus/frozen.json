@@ -1249,6 +1249,31 @@
    "id": "true-default-import",
    "sha256": "f0bb087d514b007a65a1acc81dbed9851fd08c7512690eb0fc446e73fc6c0489",
    "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "manifest",
+   "sha256": "34dcf8b66b4a9ccf164d1a42e1089adf978aadc6430da3218a31be2889f41b7d",
+   "reason": "function values: four more cases, for the default import and a function value of another file"
+  },
+  {
+   "id": "false-default-import",
+   "sha256": "ee26d8591055a2f604560e96fc2a9f0a569d09f78fd1fe485f4310fb36c76214",
+   "reason": "function values: four more cases, for the default import and a function value of another file"
+  },
+  {
+   "id": "true-default-function-import",
+   "sha256": "8b42f36a8bbb319e17339ebfa14987f867412c6b7a05d714947a1480b43c84bc",
+   "reason": "function values: four more cases, for the default import and a function value of another file"
+  },
+  {
+   "id": "true-function-value-import",
+   "sha256": "e68e94393ca6bc69f8e51b2e1866126dbf67828c6c5136175b8acabc7d55c780",
+   "reason": "function values: four more cases, for the default import and a function value of another file"
+  },
+  {
+   "id": "reject-call-function-value-runs",
+   "sha256": "b78cd3f8be5b08b565e48497f12d859edb9739a530880534e78ac234b4966255",
+   "reason": "function values: four more cases, for the default import and a function value of another file"
   }
  ]
 }
