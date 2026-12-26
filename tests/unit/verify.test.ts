@@ -1536,9 +1536,15 @@ test("a target that just fits a limit without node IDs, map and policy still fit
     return receipt!.targets[0]!.status === "PROVED" && output.status === "PROVED";
   };
   for (const name of ["maxTargetReceiptBytes", "maxRunProgramBytes"] as const) {
-    // The smallest limit that a run of version 2 fits.
+    // The smallest limit that a run of version 2 fits. It is a few thousand, so the search doubles up to it first:
+    // each step is a run of verify.
     let low = 0;
-    let high = 1 << 24;
+    let high = 1024;
+    while (!await fits({ [name]: high, receiptVersion: 2 })) {
+      low = high;
+      high *= 2;
+      assert.ok(high <= 1 << 24, `${name}: no run fits`);
+    }
     while (high - low > 1) {
       const middle = (low + high) >> 1;
       if (await fits({ [name]: middle, receiptVersion: 2 })) high = middle;

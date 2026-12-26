@@ -30,7 +30,7 @@ import { launcher } from "./launcher.ts";
 import { report } from "../../src/report.ts";
 import { withStart } from "./helpers/started.ts";
 import { HANG_MS } from "./helpers/hang.ts";
-import { waitFor } from "./helpers/wait.ts";
+import { programsEnded, waitFor } from "./helpers/wait.ts";
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-reproduce-")));
@@ -2141,6 +2141,7 @@ for (const [slow, answers] of Object.entries(SLOW_ENGINES)) test(`a repeat where
   const { out, lockPath, host, workDir, configPath } = options;
   assert.equal((await readBundle(out)).receipt.targets[0]!.replay?.status, "violation_found");
   writeFileSync(at("engine"), `#!/bin/sh\n${answers}\n: >'${at("asleep")}'\nexec sleep 600\n`, { mode: 0o755 });
+  await programsEnded();
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const answer = reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner });
   await waitFor(() => existsSync(at("asleep")), "the engine sleeps", answer);
@@ -2183,6 +2184,7 @@ function falseClaim(t: TestContext, { more = "", compilerOptions = {}, files = {
       : engine === "slow" ? `#!/bin/sh\n${hang}\n` : engine.replaceAll("HANG", hang);
     if (engine !== "none") writeFileSync(at("engine"), script, { mode: 0o755 });
     if (!script.includes(at("asleep"))) return action();
+    await programsEnded();
     t.mock.timers.enable({ apis: ["setTimeout"] });
     let ended = false;
     const answer = action().finally(() => (ended = true));

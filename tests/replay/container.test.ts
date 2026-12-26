@@ -17,7 +17,7 @@ import { loadSchema } from "../../src/json.ts";
 import type { HostEnvironment } from "../../src/process.ts";
 import { checkContainerEngine, type HostConfig } from "../../src/toolchain.ts";
 import { HANG_MS } from "../unit/helpers/hang.ts";
-import { waitFor } from "../unit/helpers/wait.ts";
+import { programsEnded, waitFor } from "../unit/helpers/wait.ts";
 
 // Docker gets these as empty variables, so that it cannot fill them from its own configuration.
 const proxies = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"].flatMap((name) => [name, name.toLowerCase()]);
@@ -885,6 +885,7 @@ test("stand-in: the time to start the container is not taken from the program", 
   // So that the stand-in also ends when the test fails.
   t.after(() => writeFileSync(join(state, "go"), ""));
   const real = globalThis.setTimeout;
+  await programsEnded();
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const request = { folder: newFolder(), module: fixture("calls"), export: "abs", inputs: [[int(0)]] };
   const replayed = replayInContainer(engine, image, { ...request, timeoutMs: 2000 });
@@ -920,6 +921,7 @@ test("stand-in: a program past its limit is removed by name while the client sti
 test("stand-in: a container that never starts ends at the limit of the engine and is removed by name", async (t) => {
   const { engine, state } = standIn();
   for (const file of ["never-starts", "rm-kills"]) writeFileSync(join(state, file), "");
+  await programsEnded();
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const request = { folder: newFolder(), module: fixture("calls"), export: "abs", inputs: [[int(0)]] };
   const replayed = replayInContainer(engine, image, { ...request, timeoutMs: 500, engineTimeoutMs: 10_000 });
@@ -967,6 +969,7 @@ test("stand-in: a container that was seen running has started, also without a li
 test("stand-in: the probe gives a slow inspection of the image more than 30 seconds", async (t) => {
   const { engine, state } = standIn(line(0, int(7)));
   writeFileSync(join(state, "slow-inspect"), "");
+  await programsEnded();
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const probed = probeReplay(engine, image);
   t.mock.timers.tick(30_000);

@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { loadSchema } from "../../src/json.ts";
 import { reviewHash, testedHash, treeHashes } from "./helpers/content.ts";
-import { entryOf, expectedCorpus, inputs, linkedOf, read, REQUIRED_RUNS, ruleDigest, type Inputs } from "./helpers/qualification.ts";
+import { entriesOf, expectedCorpus, inputs, linkedOf, read, REQUIRED_RUNS, ruleDigest, type Inputs } from "./helpers/qualification.ts";
 
 const CAPABILITIES = ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant"];
 const committed = inputs();
@@ -22,11 +22,13 @@ function problems(input: Inputs): string[] {
   const ids = (list: { id: string }[]) => list.map(({ id }) => id).join();
   if (ids(qualification.capabilities) !== CAPABILITIES.join()) found.push("the capabilities are not those of the spec");
   if (ids(qualification.rules) !== ids(rules)) found.push("the entries are not one for each rule, in order");
+  const listed = rules.filter((rule) => qualification.rules.some(({ id }) => id === rule.id));
+  const entries = new Map(entriesOf(input, listed).map((one) => [one.id, one]));
   for (const rule of rules) {
     if (rule.digest !== ruleDigest(rule)) found.push(`${rule.id}: rules.json has the digest ${rule.digest}, the definition gives ${ruleDigest(rule)}`);
     const entry = qualification.rules.find(({ id }) => id === rule.id);
     if (entry === undefined) continue;
-    const expected = entryOf(rule, input);
+    const expected = entries.get(rule.id)!;
     for (const key of Object.keys(expected) as (keyof typeof expected)[]) {
       if (JSON.stringify(entry[key]) !== JSON.stringify(expected[key])) {
         found.push(`${rule.id}: ${key} is ${JSON.stringify(entry[key])}, expected ${JSON.stringify(expected[key])}`);
@@ -76,7 +78,7 @@ function reviewed(): Inputs {
   });
   evidence.linked = linkedOf(copy.rules);
   evidence.corpus = { ...expectedCorpus(copy.cases, {}), allowed: {} };
-  copy.qualification.rules = copy.rules.map((rule) => entryOf(rule, copy));
+  copy.qualification.rules = entriesOf(copy);
   for (const capability of copy.qualification.capabilities) capability.gate = "open";
   return copy;
 }
@@ -110,7 +112,7 @@ test("an open gate with a rule that is not qualified is refused", () => {
 test("runs that tested other content close every gate, also when the entries are written again", () => {
   const rewritten = (change: (copy: Inputs) => void) => spoiled((copy) => {
     change(copy);
-    copy.qualification.rules = copy.rules.map((rule) => entryOf(rule, copy));
+    copy.qualification.rules = entriesOf(copy);
   });
   const changes: [string, (copy: Inputs) => void][] = [
     ["a rule with its new digest", (copy) => {

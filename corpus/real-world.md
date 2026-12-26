@@ -57,7 +57,7 @@ The search ran on 2026-12-24 with the code of `52fd249`. 58 projects with TypeSc
 
 ## Strings, `Math`, result types and module constants together
 
-This run is of 2026-12-26 with the code of `57e0f7d`, on all 1,283 scalar functions of the search. It is the front end of `verify` only: no prover ran, so **accepted** means that a proof would be tried, not that anything is proved. As shipped, the gates of `scalar.string`, `scalar.tagged`, `scalar.math`, `function.inferred-result` and `module.constant` are closed.
+This run is of 2026-12-26 with the code of `57e0f7d`, on all 1,283 scalar functions of the search. It is the front end of `verify` only: no prover ran, so **accepted** means that a proof would be tried, not that anything is proved. In that version the gates of `scalar.string`, `scalar.tagged`, `scalar.math`, `function.inferred-result` and `module.constant` were closed.
 
 | Gates open beside the shipped ones | Accepted | Newly accepted | Projects |
 |---|---|---|---|

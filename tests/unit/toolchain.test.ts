@@ -20,7 +20,7 @@ import { probeReplay } from "../../src/evidence/container.ts";
 import type { CheckEnvOptions, HostConfig, LockFile } from "../../src/toolchain.ts";
 import { launcher } from "./launcher.ts";
 import { HANG_MS } from "./helpers/hang.ts";
-import { waitFor } from "./helpers/wait.ts";
+import { hasEnded, waitFor } from "./helpers/wait.ts";
 
 // Stand-in tools: small files whose hashes are written here by hand or with the rule of the design.
 function folder(t: TestContext) {
@@ -326,17 +326,27 @@ test("the replay probe says that the engine did not answer in time, whichever ca
   const calls = {
     "image inspect": `case "$1" in image) ${hang};; esac`,
     "ps, asked when there is no image": `case "$1" in image) exit 1;; ps) ${hang};; esac`,
-    "the test run": `case "$1" in run) ${hang};; inspect) exit 1;; esac`,
+    "the test run": `case "$1" in run) ${hang};; inspect) echo $$ >'${s.at("late")}'; until [ -e '${s.at("go")}' ]; do sleep 0.01; done; exit 1;; esac`,
+    "image inspect, after a late program": `case "$1" in image) ${hang};; esac`,
   };
+  // Enabled once for the whole test. A program that the probe does not wait for, such as a last `inspect`, can end
+  // during a later call, and clearTimeout of its time limit then has to meet the clock that holds that limit: after
+  // a reset it removes another timer, such as the limit of the later call.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const [name, script] of Object.entries(calls)) {
     rmSync(s.at("asleep"), { force: true });
     const path = s.write("engine", `#!/bin/sh\n${script}\n`, 0o755);
-    t.mock.timers.enable({ apis: ["setTimeout"] });
     const probed = probeReplay({ name: "podman", version: "1", path, env: {} }, "image");
     await waitFor(() => existsSync(s.at("asleep")), "the engine sleeps", probed);
+    // The case before this one leaves an `inspect` that nothing waits for. It ends here, while this call waits.
+    if (name.includes("late")) {
+      await waitFor(() => existsSync(s.at("late")) && readFileSync(s.at("late"), "utf8").endsWith("\n"), "the old inspect runs", probed);
+      const late = readFileSync(s.at("late"), "utf8").trim();
+      writeFileSync(s.at("go"), "");
+      await waitFor(() => hasEnded(Number(late)), "the old inspect has ended");
+    }
     // Past the longest of the limits: the test run has 150 seconds.
     t.mock.timers.tick(150_000);
-    t.mock.timers.reset();
     assert.equal(await probed, "engine_timeout", name);
   }
   // A test run that saw from inside that nothing confines it, and was then stopped by the clock, is refused all the
@@ -344,11 +354,9 @@ test("the replay probe says that the engine did not answer in time, whichever ca
   const seen = JSON.stringify({ index: 0, returned: { type: "bigint", value: "-1" } });
   rmSync(s.at("asleep"), { force: true });
   const open = s.write("engine", `#!/bin/sh\ncase "$1" in run) echo '${seen}'; ${hang};; inspect) exit 1;; esac\n`, 0o755);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
   const probed = probeReplay({ name: "podman", version: "1", path: open, env: {} }, "image");
   await waitFor(() => existsSync(s.at("asleep")), "the engine sleeps", probed);
   t.mock.timers.tick(150_000);
-  t.mock.timers.reset();
   assert.equal(await probed, "not_confined");
   // A test run that fails at once is not a matter of time.
   const path = s.write("engine", `#!/bin/sh\ncase "$1" in run) exit 125;; inspect) exit 1;; esac\n`, 0o755);
