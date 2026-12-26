@@ -182,14 +182,29 @@ const rulesFile = () => parseJson<{ rules: Rule[] }>(
 // is that of bigint where a construct has more than one representation.
 function representationProblems(rules: Rule[]): string[] {
   return rules.flatMap(({ id, syntax, representation, signatures }) => {
-    const others = signatures.map((s) => (syntax === null && id !== 'length-string' ? s.result : s.operands[0]!))
-      // A type with a tag is written as its value with a `?`.
-      .map((of) => (of.endsWith('?') ? 'tagged' : of)).filter((of) => of !== representation);
-    const suffix = /-(bigint|boolean|number|string|tagged|record)$/.exec(id)?.[1];
-    const base = rules.some((other) => other.id.startsWith(`${id}-`) && /^-(boolean|number|string|tagged|record)$/.test(other.id.slice(id.length)));
+    const others = signatures.map((s) => {
+      if (id === 'forall' || id === 'exists') return null;
+      if (representation === 'array') {
+        const arrayType = id === 'conditional-array' ? s.operands[1] : s.operands.find((of) => of.endsWith('[]'));
+        return arrayType === undefined ? s.result : 'array';
+      }
+      const of = syntax === null && id !== 'length-string' ? s.result : s.operands[0]!;
+      // Number builtins accept nullable numbers and still operate on the number representation.
+      if (id.startsWith('number-is-') && of === 'number?') return 'number';
+      // Other nullable values use the tagged representation.
+      return of.endsWith('?') ? 'tagged' : of;
+    }).filter((of) => of !== null && of !== representation);
+    const elementSuffix = /^((?:read|write|initial)-element)(?:-(bigint|boolean|number|string))?$/.exec(id);
+    const elementType = elementSuffix ? (elementSuffix[2] ?? 'bigint') : undefined;
+    const signatureElementTypes = elementSuffix ? signatures.flatMap((signature) => id.startsWith('read-element')
+      ? [signature.result] : signature.operands.filter((of) => of.endsWith('[]')).map((of) => of.slice(0, -2))) : [];
+    const suffix = elementSuffix ? undefined : /-(bigint|boolean|number|string|tagged|record)$/.exec(id)?.[1];
+    const base = !elementSuffix && rules.some((other) => other.id.startsWith(`${id}-`) && /^-(boolean|number|string|tagged|record)$/.test(other.id.slice(id.length)));
     return [
       ...others.map((of) => `${id}: a signature on ${of}, not on ${representation}`),
       ...(suffix !== undefined && suffix !== representation ? [`${id}: the representation is ${representation}`] : []),
+      ...(elementType !== undefined && signatureElementTypes.some((of) => of !== elementType)
+        ? [`${id}: a signature element is not on ${elementType}`] : []),
       ...(base && representation !== 'bigint' ? [`${id}: the bare ID is that of bigint`] : []),
     ];
   });
@@ -252,8 +267,10 @@ const OTHER_CAPABILITY: Record<string, readonly [capability: string, reason: str
 test('each rule ID needs the capability of its representation, or is listed with its reason', () => {
   const OF: Record<string, string> = { bigint: 'scalar.bigint', boolean: 'scalar.bool', number: 'scalar.number', string: 'scalar.string', tagged: 'scalar.tagged', record: 'heap.record' };
   const { rules } = rulesFile();
-  const found = rules.map(({ id, representation }) => [id, capabilitiesOf([id], []).capabilities.join(),
-    OTHER_CAPABILITY[id]?.[0] ?? OF[representation ?? '']]);
+  const found = COVERAGE.map(([id]) => {
+    const { representation } = rules.find((rule) => rule.id === id)!;
+    return [id, capabilitiesOf([id], []).capabilities.join(), OTHER_CAPABILITY[id]?.[0] ?? OF[representation ?? '']];
+  });
   assert.deepEqual(found.filter(([, has, wanted]) => has !== wanted), []);
   // No name of the list is left over, and none is listed that agrees with its representation anyway.
   for (const [id, [capability, reason]] of Object.entries(OTHER_CAPABILITY)) {
@@ -820,7 +837,7 @@ const TYPE_NEIGHBORS = ['literal-boolean', 'not', 'and', 'or', 'conditional', 'c
   'conditional-string', 'conditional-tagged', 'wrap-tagged', 'add-string',
   'inferred-result-bigint', 'inferred-result-boolean', 'inferred-result-number', 'inferred-result-string'];
 
-for (const { id } of rulesFile().rules) {
+for (const [id] of COVERAGE) {
   test(`${id}-neighbor`, LIMIT, async () => {
     assert.ok(NEIGHBORS[id], `no neighbor for ${id}`);
     // A function that calls itself is what stands beside an accepted call.
@@ -847,14 +864,71 @@ const QUALIFICATION_RULES = [
     'array-length', 'equal-array', 'not-equal-array', 'conditional-array', 'declare-array', 'assign-array',
     'read-element', 'read-element-boolean', 'read-element-number', 'read-element-string', 'write-element',
     'write-element-boolean', 'write-element-number', 'write-element-string', 'allocate-array', 'initial-element',
-    'initial-element-boolean', 'initial-element-number', 'initial-element-string', 'argument-array',
+    'initial-element-boolean', 'initial-element-number', 'initial-element-string', 'argument-array', 'forall', 'exists',
 ];
+
+const PROMOTED_CAPABILITY_GROUPS: Partial<Record<CapabilityId, string[]>> = {
+  'function.value': ['function-value', 'default-import'],
+  'scalar.number-bits': ['bit-and-number', 'bit-or-number', 'bit-xor-number', 'bit-not-number', 'bit-and-assign-number', 'bit-or-assign-number', 'bit-xor-assign-number'],
+  'scalar.number-shift': ['shift-left-number', 'shift-right-number', 'shift-right-unsigned-number', 'shift-left-assign-number', 'shift-right-assign-number', 'shift-right-unsigned-assign-number'],
+  'scalar.bigint-bits': ['bit-not', 'bit-and-mask', 'shift-left', 'shift-right', 'bit-and-mask-assign', 'shift-left-assign', 'shift-right-assign'],
+  'scalar.number-remainder': ['remainder-number', 'remainder-assign-number'],
+  'scalar.bigint-power': ['power', 'power-assign'],
+  'scalar.builtins': ['global-nan', 'global-infinity', 'number-is-nan', 'number-is-finite', 'number-is-integer', 'number-is-safe-integer', 'number-max-safe-integer', 'object-is-bigint', 'object-is-boolean', 'object-is-number', 'object-is-record', 'object-is-string', 'object-is-tagged'],
+  'heap.array': ['array-length', 'equal-array', 'not-equal-array', 'conditional-array', 'declare-array', 'assign-array', 'read-element', 'read-element-boolean', 'read-element-number', 'read-element-string', 'write-element', 'write-element-boolean', 'write-element-number', 'write-element-string', 'allocate-array', 'initial-element', 'initial-element-boolean', 'initial-element-number', 'initial-element-string', 'argument-array'],
+  'contract.quantifier': ['forall', 'exists'],
+};
+
+const PROMOTED_REPRESENTATION_GROUPS: Record<string, string[]> = {
+  null: ['function-value', 'default-import', 'global-nan', 'global-infinity', 'number-max-safe-integer', 'forall', 'exists'],
+  bigint: ['bit-not', 'bit-and-mask', 'shift-left', 'shift-right', 'bit-and-mask-assign', 'shift-left-assign', 'shift-right-assign', 'power', 'power-assign', 'object-is-bigint'],
+  number: ['bit-and-number', 'bit-or-number', 'bit-xor-number', 'bit-not-number', 'shift-left-number', 'shift-right-number', 'shift-right-unsigned-number', 'bit-and-assign-number', 'bit-or-assign-number', 'bit-xor-assign-number', 'shift-left-assign-number', 'shift-right-assign-number', 'shift-right-unsigned-assign-number', 'remainder-number', 'remainder-assign-number', 'number-is-nan', 'number-is-finite', 'number-is-integer', 'number-is-safe-integer', 'object-is-number'],
+  boolean: ['object-is-boolean'], record: ['object-is-record'], string: ['object-is-string'], tagged: ['object-is-tagged'],
+  array: ['array-length', 'equal-array', 'not-equal-array', 'conditional-array', 'declare-array', 'assign-array', 'read-element', 'read-element-boolean', 'read-element-number', 'read-element-string', 'write-element', 'write-element-boolean', 'write-element-number', 'write-element-string', 'allocate-array', 'initial-element', 'initial-element-boolean', 'initial-element-number', 'initial-element-string', 'argument-array'],
+};
+
+test('all rule IDs are explicitly covered, with promoted rule representation and capability expectations', () => {
+  const rules = rulesFile().rules;
+  const ids = rules.map(({ id }) => id);
+  const promoted = Object.values(PROMOTED_CAPABILITY_GROUPS).flatMap((group) => group ?? []);
+  assert.equal(new Set(promoted).size, promoted.length, 'promoted capability groups repeat a rule');
+  assert.deepEqual([...new Set(promoted)].sort(), [...QUALIFICATION_RULES].sort());
+  const expected = [...COVERAGE.map(([id]) => id), ...QUALIFICATION_RULES];
+  assert.equal(new Set(expected).size, expected.length, 'coverage groups repeat a rule');
+  assert.deepEqual([...expected].sort(), [...ids].sort());
+
+  const representationEntries = Object.entries(PROMOTED_REPRESENTATION_GROUPS).flatMap(([representation, group]) =>
+    group.map((id) => [id, representation] as const));
+  assert.equal(new Set(representationEntries.map(([id]) => id)).size, representationEntries.length,
+    'promoted representation groups repeat a rule');
+  assert.deepEqual(representationEntries.map(([id]) => id).sort(), [...QUALIFICATION_RULES].sort());
+  for (const [id, representation] of representationEntries) {
+    assert.equal(rules.find((rule) => rule.id === id)?.representation, representation === 'null' ? null : representation, id);
+  }
+  for (const [capability, group] of Object.entries(PROMOTED_CAPABILITY_GROUPS) as [CapabilityId, string[]][]) {
+    for (const id of group) {
+      const expectedCapabilities = capability === 'heap.array' ? ['heap.array', 'scalar.number'] : [capability];
+      assert.deepEqual(capabilitiesOf([id], []).capabilities, expectedCapabilities.sort(), id);
+    }
+  }
+
+  for (const id of ['number-is-nan', 'number-is-finite', 'number-is-integer', 'number-is-safe-integer']) {
+    assert.deepEqual(rules.find((rule) => rule.id === id)?.signatures, [
+      { operands: ['number'], result: 'boolean' }, { operands: ['number?'], result: 'boolean' },
+    ], id);
+  }
+  for (const id of ['forall', 'exists']) {
+    assert.deepEqual(rules.find((rule) => rule.id === id)?.signatures, [
+      { operands: ['number', 'number', 'boolean'], result: 'boolean' },
+    ], id);
+  }
+});
 
 test('staged rules have one explicit refused neighbor each', () => {
   const staged = JSON.parse(readFileSync(new URL('../../semantics/rules-closed.json', import.meta.url), 'utf8')) as { rules: Rule[] };
   const all = [...rulesFile().rules, ...staged.rules];
   assert.deepEqual(all.map(({ id }) => id).filter((id) => QUALIFICATION_RULES.includes(id)), QUALIFICATION_RULES);
-  assert.deepEqual(Object.keys(QUALIFICATION_NEIGHBORS), QUALIFICATION_RULES);
+  assert.deepEqual(Object.keys(QUALIFICATION_NEIGHBORS), QUALIFICATION_RULES.filter((id) => id !== 'forall' && id !== 'exists'));
 });
 
 for (const [id, neighbor] of Object.entries(QUALIFICATION_NEIGHBORS)) {
