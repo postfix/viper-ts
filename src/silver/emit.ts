@@ -756,7 +756,7 @@ class Writer {
     this.write('))');
     for (const [variable] of names) this.boundNames.delete(variable);
     this.quantifierDepth--;
-    return start;
+    return start + 1;
   }
 
   // `a[e]`, or `old(a[e])`, of a clause: a function that needs the index to be inside the array, so that the
@@ -1207,8 +1207,8 @@ class Writer {
       this.record({ ...found, start: facts, end: this.text.length });
       return;
     }
-    const form = e.kind === 'element' || e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'array-literal' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' || e.kind === 'quantifier' ? ''
-      : isTaggedEquality(e) || comparesLengths(e) ? '()' : ruleOf(e).viper!;
+    const form = e.kind === 'element' || e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'array-literal' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
+      : e.kind === 'quantifier' || isTaggedEquality(e) || comparesLengths(e) ? '()' : ruleOf(e).viper!;
     const inner = form.startsWith('(') && form.endsWith(')') ? 1 : 0;
     this.record({ ...found, start, end: this.text.length - inner });
   }

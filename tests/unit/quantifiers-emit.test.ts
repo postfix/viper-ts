@@ -18,6 +18,19 @@ test('a scalar forall clause lowers to a guarded Viper quantifier with its slot 
   ), program);
 });
 
+test('a quantified postcondition span excludes the emitter wrapper parentheses', async () => {
+  const [fn] = await lowerControl(
+    'export function f(a: bigint[]): bigint { return 0n; }',
+    [{ symbol: 'f', ensures: ['forall(i, 0, a.length, a[i] > 0n)'], effects: ['r a.[]'] }],
+  );
+
+  const emitted = emitProgram(fn!);
+  const postcondition = emitted.obligations.find(({ kind }) => kind === 'postcondition')!;
+  const line = emitted.text.split('\n')[postcondition.silverSpan.startLine - 1]!;
+  assert.equal(line.slice(postcondition.silverSpan.startColumn - 1, postcondition.silverSpan.endColumn - 1),
+    'forall q0_i: Int :: {js_slot(v0_a, q0_i)} 0 <= q0_i && q0_i < js_length(v0_a) ==> ((js_slot(v0_a, q0_i).js_el_bigint > 0))');
+});
+
 test('number range bounds and comparisons use checked Int keys and emit range obligations', async () => {
   const [fn] = await lowerControl(
     'export function f(a: bigint[], b: bigint[], n: number): bigint { return 0n; }',
