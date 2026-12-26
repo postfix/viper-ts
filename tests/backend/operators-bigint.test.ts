@@ -76,19 +76,31 @@ test('a false clause with a bigint shift or mask in front is rejected at its own
   assert.deepEqual(judged.obligations.map((o) => o.state), clauses.map(() => 'REJECTED'));
 });
 
-// A fault in each shift helper: the claims of the variable counts must then fail.
-const FAULTS: [string, string, string][] = [
-  ['a power starts at 2', 'n == 0 ? 1 :', 'n == 0 ? 2 :'],
-  ['a negative count multiplies', 'x \\ js_bigint_two_to(-n)', 'x * js_bigint_two_to(-n)'],
+// A fault in each shift helper: exactly the claims of `a << b` whose value the fault changes must then fail. A set
+// that is only "some claim failed" would pass also when a claim cannot be proved without the fault (review 33-1).
+const down = (a: bigint, n: bigint) => a >> n;
+const FAULTS: [fault: string, from: string, to: string, faulty: (a: bigint, b: bigint) => bigint][] = [
+  ['a power starts at 2', 'n == 0 ? 1 :', 'n == 0 ? 2 :', (a, b) => (b >= 0n ? a * (2n << b) : down(a, 1n - b))],
+  ['a negative count multiplies', 'x \\ js_bigint_two_to(-n)', 'x * js_bigint_two_to(-n)', (a, b) => a << (b < 0n ? -b : b)],
 ];
-for (const [i, [fault, from, to]] of FAULTS.entries()) {
+for (const [i, [fault, from, to, faulty]] of FAULTS.entries()) {
   test(`Silicon rejects a claim when ${fault}`, LIMIT, async () => {
     const programs = (await lower(cases.map(({ source }) => source).join('\n'), cases.map(({ example }) => example)))
       .filter((fn) => fn.name.startsWith('right_left_by_'));
-    const { text } = together(programs);
+    // The name ends in the places of the operands in VALUES and in the counts of `left_by`.
+    const counts = FORMS.find(([name]) => name === 'left_by')![2];
+    const changed = programs.filter((fn) => {
+      const [a, b] = fn.name.split('_').slice(-2).map(Number) as [number, number];
+      return faulty(VALUES[a]!, counts[b]!) !== VALUES[a]! << counts[b]!;
+    });
+    assert.ok(changed.length > 0 && changed.length < programs.length, `${changed.length}`);
+    const { text, obligations } = together(programs);
     assert.equal(text.split(from).length, 2, from);
     const got = await run(folder, `shift_fault${i}`, text.replace(from, to));
     assert.equal(got.outcome, 'verification_failure', why(got));
-    assert.ok(got.result!.errors.every((error) => error.kind === 'postcondition.violated'), why(got));
+    const judged = judgeProof(obligations, got);
+    assert.deepEqual(judged.unmatched, [], why(got));
+    const rejected = judged.obligations.flatMap((o, j) => (o.state === 'REJECTED' ? [obligations[j]!.member] : []));
+    assert.deepEqual(rejected.sort(), changed.map((fn) => `m_${fn.name}`).sort());
   });
 }
