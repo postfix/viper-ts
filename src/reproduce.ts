@@ -614,7 +614,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
         ...(links.outside && { outside: links.outside }),
         ...(receipt.inputs.externalRoots && { externalRoots: receipt.inputs.externalRoots }),
         absoluteBase,
-        missed: (paths) => missed.push(...paths),
+        missed: (paths) => { for (const path of paths) missed.push(path); },
       },
       recorded: receipt.targets.map((target, index) => recordedOf(target, index, recorded)),
     };

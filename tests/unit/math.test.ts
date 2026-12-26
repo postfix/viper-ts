@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { clauseEnvironment, evaluate } from '../../src/evaluate.ts';
 import type { Expression } from '../../src/lower/ir.ts';
+import { searchWork } from '../../src/frontend/math.ts';
 import { rules } from '../../src/lower/lower.ts';
 import { checked, project } from './helpers/loops.ts';
 
@@ -305,4 +306,49 @@ test('Math of an imported namespace of the project is not a change of Math', LIM
   });
   const target = await opened.target('src/main.ts', 'f');
   assert.equal(await opened.analyze(() => target.mathChange()), undefined);
+});
+
+// The work of the search grows with the size of the project, not with its square: counted, never timed. Each of
+// these files needs millions of steps where a walk goes up or down again at every node.
+const DEPTH = 2000;
+const classes = (n: number) => Array.from({ length: n }, (_, i) => `class K${i} ${i ? `extends K${i - 1} ` : ''}{}\ndeclare const k${i}: K${i}; export const v${i} = k${i};`).join('\n');
+// Each level reads a property of a union of three classes, whose initializers read the level below.
+const branching = (levels: number) => ['const u0 = { p: { Math: 1 } };', ...Array.from({ length: levels }, (_, i) =>
+  ['A', 'B', 'C'].map((c) => `class ${c}${i} { ${c}${i} = 1; p = u${i}.p; }`).join(' ')
+  + ` const u${i + 1} = new A${i}() as A${i} | B${i} | C${i};`), `export const last = u${levels}.p.Math;`].join('\n');
+
+const BOUNDED: Record<string, [string, number]> = {
+  'nested types': [`export type A = number${'[]'.repeat(DEPTH)};`, DEPTH],
+  'casts around the global object': [`export const t = typeof (window${' as Window'.repeat(DEPTH)});`, DEPTH],
+  'this under many blocks': [`${'{ typeof this; '.repeat(DEPTH)}${'}'.repeat(DEPTH)}`, 3 * DEPTH],
+  'reads of Math under many patterns': [`export const a = ${'['.repeat(DEPTH)}${'Math.PI, '.repeat(DEPTH)}${']'.repeat(DEPTH)};`, 4 * DEPTH],
+  'a chain of classes': [classes(500), 1500],
+};
+
+for (const [name, [source, size]] of Object.entries(BOUNDED)) {
+  test(`the search does bounded work for each node: ${name}`, LIMIT, async (t) => {
+    const before = searchWork.steps;
+    assert.equal(await changeOf(t, source), undefined);
+    const steps = searchWork.steps - before;
+    assert.ok(steps <= 20 * size, `${steps} steps for ${size}`);
+  });
+}
+
+test('the search gives the event loop its turn at a fixed amount of work', LIMIT, async (t) => {
+  searchWork.longest = 0;
+  searchWork.sinceTurn = 0;
+  assert.equal(await changeOf(t, 'export {};\n' + '1;\n'.repeat(30_000)), undefined);
+  assert.ok(searchWork.longest <= 10_000, `${searchWork.longest} steps without a turn`);
+});
+
+test('a decorator with a very long list on a declared class is searched', LIMIT, async (t) => {
+  const source = `declare const d: (m: unknown) => ClassDecorator; @d([${'1,'.repeat(200_000)}]) declare class C {} export { C };`;
+  assert.equal(await changeOf(t, source), undefined);
+});
+
+test('a property read through many unions of classes is decided once for each', LIMIT, async (t) => {
+  const before = searchWork.steps;
+  assert.equal(await changeOf(t, branching(8)), undefined);
+  const steps = searchWork.steps - before;
+  assert.ok(steps <= 3000, `${steps} steps`);
 });
