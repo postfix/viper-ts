@@ -2499,6 +2499,56 @@
    "id": "true-insertion-sort",
    "sha256": "0e83750085680a804b0d7dac9923c15b7ea8b64918c3e695201fa2c5c0422da5",
    "reason": "Register the proven and independently reviewed insertion sort case"
+  },
+  {
+   "id": "manifest",
+   "sha256": "89123f0b3b5cfcdda82e5e1ba6ef7e984e5f5a24d2fa3e71705806f9fbe84954",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-bigint-power-small",
+   "sha256": "d2c0db8187d088a68ae02116745bae9932c37d55df9c4ad70f8d998663b5b9c0",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-global-infinity",
+   "sha256": "6b53bf849edc1e213332b9e64f78e49be389d117c971e8ee61d24b3ecee8a564",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-global-nan",
+   "sha256": "046df8492bf2194e86b7612e548b55aa8829adc1861b2c5e8d659859a671d7e3",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-number-is-finite-values",
+   "sha256": "559ccf39f5e89604b87974ee789e66207222ec5d7c1e9653411d79ba9e0847e4",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-number-is-integer-values",
+   "sha256": "6e9154a96b7f2fe877036906a87bb40a03aeb09783705277aff16670fc8a6abf",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-number-is-nan-values",
+   "sha256": "a687f5152495e63071c135b12e0be4dae65ecd653026ac5a4d131dd76969e8cf",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-number-is-safe-integer-values",
+   "sha256": "8d3a48e106cf9714ca73ccb55dd69605ac3ef2fcb4e75c700d8905f3c10e9fd6",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-object-is-booleans",
+   "sha256": "8fbe14d62eecdd9b6911245e503a77fbb8fe2f927f47922a479bc857945a431d",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-object-is-string",
+   "sha256": "71a51d1d62644bb27b9fce84234fad69f1f04e3c4759a1f1a330e442d5368d4e",
+   "reason": "Add nine independently reviewed Test262 value cases"
   }
  ]
 }
