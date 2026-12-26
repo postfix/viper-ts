@@ -544,6 +544,7 @@ function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Need
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
     case "field": return [{ kind: "read_effect", sourceSpan: e.span }];
     case "element": return [...all(e.array, e.index), { kind: "read_effect", sourceSpan: e.span }, { kind: "index_bounds", sourceSpan: e.span }];
+    case "quantifier": throw new TypeError("a quantifier in a body");
     case "allocate": return e.fields.flatMap(({ value }) => neededByExpression(value, callees));
     case "array-literal": return e.elements.flatMap((value) => neededByExpression(value, callees));
     case "call": {
@@ -643,8 +644,11 @@ function dividing(e: Expression, clauseId?: string): Division[] {
     case "array-length":
     case "length": return all(e.operand);
     // In the body the bound of an access is needed by the statement, see neededByExpression.
+    // A read at a bound name is a plain read under its guard, with no obligation of its own.
     case "element": return [...all(e.array, e.index),
-      ...(clauseId === undefined ? [] : [{ kind: "contract_index" as const, clauseId, sourceSpan: e.span }])];
+      ...(clauseId === undefined || (e.index.kind === "variable" && e.index.variable.kind === "bound")
+        ? [] : [{ kind: "contract_index" as const, clauseId, sourceSpan: e.span }])];
+    case "quantifier": return all(...e.ranges.flatMap(({ start, end }) => [start, end]), e.body);
     case "narrow": {
       const found = { kind: "narrowing" as const, ...(clauseId !== undefined && { clauseId }), sourceSpan: e.span };
       return [...all(e.operand), found];

@@ -161,6 +161,39 @@ interface Names {
   call?(node: CallExpression): Expression;
   /** The value of a name of a module constant. */
   constant?(name: Identifier): Expression | undefined;
+  /** Only in a quantifier: its bound names, and those around it. */
+  bound?: ReadonlyMap<string, Variable>;
+}
+
+/** Which form of a clause a call with this callee is, if one. */
+export function quantifierOf(callee: Node): Quantifier | undefined {
+  if (callee.kind !== SyntaxKind.Identifier) return undefined;
+  const { text } = callee as Identifier;
+  return text === 'forall' || text === 'exists' ? text : undefined;
+}
+export type Quantifier = 'forall' | 'exists';
+
+// The names inside a quantifier, inside `old` too.
+function withBound(names: Names, variable: Variable): Names {
+  const bound = new Map(names.bound).set(variable.name, variable);
+  return {
+    ...names,
+    bound,
+    variable: (name) => bound.get(name.text) ?? names.variable(name),
+    constant: (name) => (bound.has(name.text) ? undefined : names.constant?.(name)),
+    ...(names.old && { old: withBound(names.old, variable) }),
+  };
+}
+
+// `forall(i, start, end, condition)` and `exists` of a clause.
+function quantified(quantifier: Quantifier, args: readonly Node[], names: Names, span: SourcePosition): Expression {
+  const [first, start, end, condition] = args as [Node, Node, Node, Node];
+  const variable: Variable = { kind: 'bound', index: names.bound?.size ?? 0, name: identifier(first).text, type: 'number' };
+  const range = { variable, start: expression(start, names), end: expression(end, names) };
+  const body = expression(condition, withBound(names, variable));
+  return body.kind === 'quantifier' && body.quantifier === quantifier
+    ? { kind: 'quantifier', type: 'boolean', quantifier, ranges: [range, ...body.ranges], body: body.body, span }
+    : { kind: 'quantifier', type: 'boolean', quantifier, ranges: [range], body, span };
 }
 
 // A name as the only thing that stands there. Symbols are looked up by position, so `x.b` would pass for `x`.
@@ -311,6 +344,9 @@ function expression(node: Node, names: Names): Expression {
       const { expression: callee, questionDotToken, arguments: args } = node as CallExpression;
       const math = mathName(callee, names);
       if (math !== undefined) return mathCall(math, [...args].map((argument) => based(operand(argument))), span);
+      // In a clause these two are no calls. In the body they are names like any other.
+      const form = names.call ? undefined : quantifierOf(callee);
+      if (form) return quantified(form, [...args], names, span);
       // In the body `old` is a name like any other.
       if (!names.old) {
         if (!names.call) break;

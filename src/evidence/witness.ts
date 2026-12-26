@@ -323,6 +323,7 @@ function reads(e: Expression, slots: Set<string>): boolean {
     case "length": return reads(e.operand, slots);
     case "binary": return reads(e.left, slots) && reads(e.right, slots);
     case "conditional": return reads(e.condition, slots) && reads(e.whenTrue, slots) && reads(e.whenFalse, slots);
+    case "quantifier":
     case "allocate":
     case "array-literal":
     case "call": return false;

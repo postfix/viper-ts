@@ -44,6 +44,10 @@ export function loweredRules(fn: FunctionIr): Set<string> {
         used.add(e.type !== 'record' && isTagged(e.type) ? 'conditional-tagged' : operation(null, parts));
         return parts.forEach(expression);
       }
+      case 'quantifier': {
+        used.add(e.quantifier);
+        return [...e.ranges.flatMap(({ start, end }) => [start, end]), e.body].forEach(expression);
+      }
       case 'allocate': {
         used.add('allocate-record');
         for (const { value } of e.fields) {

@@ -58,7 +58,8 @@
               "function.inferred-result",
               "scalar.math",
               "module.constant",
-              "heap.array"
+              "heap.array",
+              "contract.quantifier"
             ]
           },
           "representation": {

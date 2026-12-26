@@ -148,6 +148,8 @@ function ruleOf(e: Operation): Rule {
 // `field` is the Viper name of the field of a field read.
 function operandsOf(e: Operation, field: string): (Expression | string)[] {
   switch (e.kind) {
+    // Step 3 of the quantifier design lowers it; its gate is closed.
+    case 'quantifier': throw new TypeError('a quantifier is not lowered to Viper');
     case 'literal': return [e.value === null || e.value === undefined ? tagOf(e.value)
       : typeof e.value === 'number' ? numberLiteral(numberBits(e.value))
       : typeof e.value === 'string' ? stringLiteral(e.value) : String(e.value)];
@@ -287,6 +289,7 @@ function withArguments(e: Expression, args: Expression[]): Expression {
   switch (e.kind) {
     case 'literal': return e;
     case 'variable': return argument(e.variable);
+    case 'quantifier': throw new TypeError('a quantifier is not lowered to Viper');
     case 'unary':
     case 'wrap':
     case 'length':

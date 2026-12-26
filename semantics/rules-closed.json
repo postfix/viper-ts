@@ -18,5 +18,7 @@
  {"id": "initial-element-boolean", "syntax": null, "ecmascript": "sec-array-initializer", "capability": "heap.array", "representation": "array", "signatures": [], "viper": null, "helper": null},
  {"id": "initial-element-number", "syntax": null, "ecmascript": "sec-array-initializer", "capability": "heap.array", "representation": "array", "signatures": [], "viper": null, "helper": null},
  {"id": "initial-element-string", "syntax": null, "ecmascript": "sec-array-initializer", "capability": "heap.array", "representation": "array", "signatures": [], "viper": null, "helper": null},
- {"id": "argument-array", "syntax": null, "ecmascript": "sec-function-calls", "capability": "heap.array", "representation": "array", "signatures": [], "viper": null, "helper": null}
+ {"id": "argument-array", "syntax": null, "ecmascript": "sec-function-calls", "capability": "heap.array", "representation": "array", "signatures": [], "viper": null, "helper": null},
+ {"id": "forall", "syntax": "forall", "ecmascript": "sec-property-accessors", "capability": "contract.quantifier", "representation": "boolean", "signatures": [{"operands": ["number", "number", "boolean"], "result": "boolean"}], "viper": null, "helper": null},
+ {"id": "exists", "syntax": "exists", "ecmascript": "sec-property-accessors", "capability": "contract.quantifier", "representation": "boolean", "signatures": [{"operands": ["number", "number", "boolean"], "result": "boolean"}], "viper": null, "helper": null}
 ] }

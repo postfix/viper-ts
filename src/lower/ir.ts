@@ -24,7 +24,7 @@ export type BinaryOperator = '+' | '-' | '*' | '/' | '%' | '<' | '<=' | '>' | '>
  *   `name` is empty.
  */
 export interface Variable {
-  kind: 'parameter' | 'local' | 'copy' | 'result' | 'temporary';
+  kind: 'parameter' | 'local' | 'copy' | 'result' | 'temporary' | 'bound';
   index: number;
   name: string;
   type: Type;
@@ -37,6 +37,9 @@ export interface Variable {
   /** Of a tagged type: what it can be beside its base type. */
   nullable?: readonly Nullish[];
 }
+
+/** A bound name of a quantifier, a whole number with `start <= name < end`. */
+export interface Range { variable: Variable; start: Expression; end: Expression }
 
 /** In a clause, `span` is the clause's whole JSON string in contracts.json. */
 interface Node { span: SourcePosition }
@@ -58,6 +61,8 @@ export type Expression = Node & { type: Type } & (
   /** A tagged value used as its base type: an obligation proves that it holds a value. */
   | { kind: 'narrow'; type: ValueType; operand: Expression }
   | { kind: 'variable'; variable: Variable }
+  /** `forall` and `exists` of a clause. A second name is that of a quantifier of the same kind, the whole condition. */
+  | { kind: 'quantifier'; type: 'boolean'; quantifier: 'forall' | 'exists'; ranges: Range[]; body: Expression }
   | { kind: 'unary'; operator: UnaryOperator; operand: Expression }
   | { kind: 'binary'; operator: BinaryOperator; left: Expression; right: Expression }
   | { kind: 'conditional'; condition: Expression; whenTrue: Expression; whenFalse: Expression }
