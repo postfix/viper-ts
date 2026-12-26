@@ -83,6 +83,23 @@ test('a name of declare module without a star is looked up, not compared with ev
   assert.ok(searchWork.steps - before <= 100_000, `${searchWork.steps - before} steps`);
 });
 
+// `import x = require()` is a call of require() in the JavaScript and no import declaration of the source.
+const REQUIRE_CALLS: Record<string, [source: string, specifier: string, files: Record<string, string>]> = {
+  'a name of declare module that begins with #': ["import x = require('#gone');", '#gone', { 'src/amb.d.ts': "declare module '#gone';" }],
+  'a .ts ending that the compiler rewrites': ["import x = require('./gone.ts');", './gone.ts', {
+    'src/gone.d.ts': 'export {};',
+    'tsconfig.json': ESM['tsconfig.json'].replace('"types":[]', '"types":[],"rewriteRelativeImportExtensions":true'),
+  }],
+  'a style sheet in a file of an ES module': ["import x = require('./a.css');", './a.css', { 'src/amb.d.ts': "declare module '*.css';" }],
+};
+
+for (const [name, [source, specifier, files]] of Object.entries(REQUIRE_CALLS)) {
+  test(`a require() of an import assignment is followed: ${name}`, LIMIT, async (t) => {
+    const said = await early(t, `${source}\nexport const y = x;`, files);
+    assert.ok(said?.includes(`imports ${JSON.stringify(specifier)}, which Viper-TS cannot follow`), said ?? 'accepted');
+  });
+}
+
 // The JavaScript is asked for each `require(` in it, also where a string of the file only looks like one.
 test('a string with millions of escapes that begins like a require() call is read', LIMIT, async (t) => {
   const specifier = 'data:text/javascript,0';
