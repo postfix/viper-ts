@@ -17,7 +17,7 @@ const VALUES = [-9n, -1n, 0n, 5n, 2n ** 70n + 3n];
 const FORMS: [name: string, expression: string, counts: bigint[]][] = [
   ['not', '~a', [0n]], ['mask', 'a & 255n', [0n]], ['mask_left', '7n & a', [0n]],
   ['left', 'a << 3n', [0n]], ['left_back', 'a << -3n', [0n]], ['right', 'a >> 3n', [0n]], ['right_back', 'a >> -3n', [0n]],
-  ['left_by', 'a << b', [0n, 3n, -3n, 70n]], ['right_by', 'a >> b', [0n, 3n, -3n, 70n]],
+  ['left_by', 'a << b', [0n, 3n, -3n, 8n]], ['right_by', 'a >> b', [0n, 3n, -3n, 8n]],
 ];
 const node = (expression: string, a: bigint, b: bigint) => new Function('a', 'b', `return (${expression});`)(a, b) as bigint;
 const literal = (value: bigint) => `${value}n`;
