@@ -100,8 +100,11 @@ export function judgeProof<T extends Listed>(obligations: T[], run: Pick<RunnerR
   // Those with a failed check that Z3 did not give up on.
   const refuted = new Set<T>();
   const unmatched = failed.filter((error) => {
-    const found = obligations.filter((o) => rejects(error, o.kind) &&
-      (o.kind === 'well_formed' ? inside(error, o.silverSpan) : atPosition(error, o.silverSpan)));
+    // A clause of a callee that reads an element is checked at a call by the function that reads it, whose
+    // precondition fails inside the assertion.
+    const found = obligations.filter((o) => o.kind === 'call_requires' && error.kind === 'application.precondition'
+      ? inside(error, o.silverSpan)
+      : rejects(error, o.kind) && (o.kind === 'well_formed' ? inside(error, o.silverSpan) : atPosition(error, o.silverSpan)));
     for (const obligation of found) {
       rejected.set(obligation, (rejected.get(obligation) ?? new Set()).add(`${error.kind} (${error.reason})`));
       if (!GIVE_UPS.has(error.reasonUnknown!)) refuted.add(obligation);

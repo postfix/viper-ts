@@ -17,5 +17,6 @@
  {"id": "initial-element", "syntax": null, "ecmascript": "sec-array-initializer", "capability": "heap.array", "representation": "array", "signatures": [], "viper": null, "helper": null},
  {"id": "initial-element-boolean", "syntax": null, "ecmascript": "sec-array-initializer", "capability": "heap.array", "representation": "array", "signatures": [], "viper": null, "helper": null},
  {"id": "initial-element-number", "syntax": null, "ecmascript": "sec-array-initializer", "capability": "heap.array", "representation": "array", "signatures": [], "viper": null, "helper": null},
- {"id": "initial-element-string", "syntax": null, "ecmascript": "sec-array-initializer", "capability": "heap.array", "representation": "array", "signatures": [], "viper": null, "helper": null}
+ {"id": "initial-element-string", "syntax": null, "ecmascript": "sec-array-initializer", "capability": "heap.array", "representation": "array", "signatures": [], "viper": null, "helper": null},
+ {"id": "argument-array", "syntax": null, "ecmascript": "sec-function-calls", "capability": "heap.array", "representation": "array", "signatures": [], "viper": null, "helper": null}
 ] }

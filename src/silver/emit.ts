@@ -11,7 +11,7 @@ import type { SourcePosition, ViperPosition } from '../evidence/receipt.ts';
 import type { ModelParameter } from '../evidence/model.ts';
 import type { Effect, ElementEffect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
 import { comparesLengths, integralConstant, isLength, lengthConstants } from '../lower/lengths.ts';
-import { allocatedTypes, isElementLine, loopLines, type ElementLine, type Loop, type LoopLine } from '../lower/loops.ts';
+import { allocatedTypes, elementTypesOf, isElementLine, loopLines, type ElementLine, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { countersOf, type CounterValue, type Counters } from '../lower/counters.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
@@ -234,22 +234,6 @@ const typeOfElements = (array: Type) => elementOf(array as ArrayKind);
 const everyLocation = (type: ValueType, set = locations(type)) =>
   `forall l: Ref :: {l.${elementField(type)}} l in ${set} ==> acc(l.${elementField(type)})`;
 
-// The element types that the target reads or has an effect on.
-function elementTypes(fn: FunctionIr): ValueType[] {
-  const types = new Set((fn.elementEffects ?? []).map(({ parameter }) => typeOfElements(fn.parameters[parameter]!.type)));
-  for (const type of allocatedTypes(fn.body)) types.add(type);
-  const walk = (node: unknown): void => {
-    if (typeof node !== 'object' || node === null) return;
-    const one = node as Expression;
-    if (one.kind === 'element' || (node as Statement).kind === 'write-element') {
-      types.add(typeOfElements((node as Extract<Statement, { kind: 'write-element' }>).array.type));
-    }
-    Object.values(node).forEach(walk);
-  };
-  walk(fn.body);
-  return [...types];
-}
-
 // The array parameters with elements of the type.
 const arraysOf = (fn: FunctionIr, type: ValueType) =>
   fn.parameters.filter((parameter) => isArray(parameter.type) && typeOfElements(parameter.type) === type);
@@ -352,7 +336,7 @@ class Writer {
     this.target = fn;
     this.fields = fn.fields.map(({ name, type, nullable }) => (nullable ? `field ${tagField(this.fieldName(name))}: Int\n` : '')
       + `field ${this.fieldName(name)}: ${this.type(type)}\n`).join('')
-      + elementTypes(fn).map((type) => `field ${elementField(type)}: ${this.type(type)}\n`).join('');
+      + elementTypesOf(fn).map((type) => `field ${elementField(type)}: ${this.type(type)}\n`).join('');
   }
 
   // What is written from here on is there for this reason.
@@ -787,6 +771,13 @@ class Writer {
       this.check(argument.variable, effect.field, effect.mode,
         { kind: 'call_effect', callee: { index, id: effect.id }, sourceSpan: argument.span }, indent);
     }
+    for (const effect of callee.elementEffects ?? []) {
+      this.from(span, 'call-check');
+      const argument = args[effect.parameter]!;
+      if (argument.kind !== 'variable') throw new TypeError('an array argument that is not a variable');
+      const { roots, made } = this.elementAccess(argument.variable, effect.mode);
+      this.accessCheck(roots, made, { kind: 'call_effect', callee: { index, id: effect.id }, sourceSpan: argument.span }, indent);
+    }
     for (const [i, { type, literals, nullable }] of callee.parameters.entries()) {
       if (!literals && !nullable) continue;
       const [tag, value] = isTagged(type) ? this.pair(args[i]!, type) : [undefined, this.atom(args[i]!)];
@@ -805,8 +796,15 @@ class Writer {
       this.from(span, 'call-check');
       this.write('assert ');
       // A division in it has no obligation: the callee is proved, so its clauses are defined where they hold.
-      const start = this.quietly(() => this.expression(put, clause.id));
-      this.mark({ kind: 'call_requires', callee: { index, id: clause.id }, sourceSpan: span }, start, put);
+      // As in the callee, the facts about the indexes that it reads stand in front.
+      const at = this.text.length;
+      let facts: number | undefined;
+      const start = this.quietly(() => {
+        this.clauseFacts(put, clause.id);
+        if (this.text.length > at) facts = at;
+        return this.expression(put, clause.id);
+      });
+      this.mark({ kind: 'call_requires', callee: { index, id: clause.id }, sourceSpan: span }, start, put, facts);
       this.write(`\n${indent}`);
     }
     this.from(span, 'assignment', 'source');
@@ -819,6 +817,12 @@ class Writer {
         const [tag, value] = this.pair(argument, type);
         this.write(`${tag}, ${value}`);
       } else this.expression(argument);
+    }
+    // The sets of locations. A callee with no array of the type reaches none of the arrays of this method.
+    for (const [i, type] of elementTypesOf(callee).entries()) {
+      this.usesArrays = true;
+      if (i > 0 || args.length > 0) this.write(', ');
+      this.write(arraysOf(callee, type).length > 0 ? this.set(type) : 'Set[Ref]()');
     }
     this.write(')');
     this.record({ kind: 'call_transfer', callee: { index }, sourceSpan: span, start, end: this.text.length });
@@ -1259,7 +1263,7 @@ class Writer {
       block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr'
         : ELEMENT.includes(text) ? 'semantics/element.vpr' : 'semantics/bigint.vpr');
     }
-    const declared = [...this.target.fields.flatMap(({ name }) => this.parts(name)), ...elementTypes(this.target)];
+    const declared = [...this.target.fields.flatMap(({ name }) => this.parts(name)), ...elementTypesOf(this.target)];
     for (const _ of declared) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
     for (const text of [...this.initialisers].sort()) {
       for (let i = text.split('\n').length - 1; i > 0; i--) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
@@ -1323,7 +1327,7 @@ function positions(text: string): (start: number, end: number) => ViperPosition 
 const header = (out: Writer, name: string) =>
   `method ${name}(${[...out.fn.parameters.flatMap((p) => out.declarations(p)),
     // A ghost parameter: the locations of the elements, which the caller has the permissions of.
-    ...elementTypes(out.fn).map((type) => `${locations(type)}: Set[Ref]`)].join(', ')})`;
+    ...elementTypesOf(out.fn).map((type) => `${locations(type)}: Set[Ref]`)].join(', ')})`;
 
 // What the method assumes: the records, one permission for each location, then the user's preconditions.
 // `bounded` says that the method is proved: it then states how long each string input can be. A header that
@@ -1348,7 +1352,7 @@ function requires(out: Writer, bounded: boolean): void {
     // A tuple's length is a constant of the source, so it has its key.
     if (parameter.length !== undefined) out.write(`\n  requires ${length} == ${parameter.length} && js_ix_literal(${parameter.length})`);
   }
-  for (const type of elementTypes(out.fn)) {
+  for (const type of elementTypesOf(out.fn)) {
     out.from(out.fn.span, 'permission');
     out.write(`\n  requires ${everyLocation(type)}`);
     for (const parameter of arraysOf(out.fn, type)) {
@@ -1441,7 +1445,7 @@ function returnedElements(out: Writer): void {
   const { fn } = out;
   const effects = fn.elementEffects ?? [];
   const rootOf = ({ parameter }: ElementEffect) => fn.parameters[parameter]!;
-  for (const type of elementTypes(fn)) {
+  for (const type of elementTypesOf(fn)) {
     // The one obligation of the line is that of the first effect on elements of this type.
     const first = effects.find((effect) => typeOfElements(rootOf(effect).type) === type);
     if (first) ensures(out, 'permission_return', first, everyLocation(type));
@@ -1449,6 +1453,17 @@ function returnedElements(out: Writer): void {
       out.from(out.fn.span, 'permission-return');
       out.write(`\n  ensures ${everyLocation(type)}`);
     }
+  }
+  // A caller passes the set with the locations of all its arrays, so the method says that each of them stays but
+  // those of the arrays that it writes.
+  for (const type of elementTypesOf(fn)) {
+    const parameters = arraysOf(fn, type);
+    if (parameters.length === 0) continue;
+    const field = elementField(type);
+    const written = effects.filter((effect) => effect.mode === 'write' && parameters.includes(rootOf(effect)));
+    const given = written.map((effect) => ` && js_slot_a(l) != ${viperName(rootOf(effect))}`).join('');
+    out.from(fn.span, 'frame');
+    out.write(`\n  ensures forall l: Ref :: {l.${field}} l in ${locations(type)}${given} ==> l.${field} == old(l.${field})`);
   }
   for (const effect of effects.filter(({ mode }) => mode === 'read')) {
     const array = viperName(rootOf(effect));

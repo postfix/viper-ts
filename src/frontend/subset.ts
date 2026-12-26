@@ -691,8 +691,9 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
     const parameter = 'signature' in entry ? entry.signature.check.parameters[i] : undefined;
     useOn(walk, 'argument', type && typeof type === 'string' && parameter && parameter.type !== 'record' && parameter.type !== 'array'
       ? staticType(parameter.type, parameter.nullable) : type, argument);
-    if (type && typeof type === 'string' && isArray(type)) {
-      walk.rejectCall(argument, 'an array cannot be an argument of a call');
+    // As a record, so that the checks of the call and the callee name one array.
+    if (type && typeof type === 'string' && isArray(type) && unbracketed(argument).kind !== SyntaxKind.Identifier) {
+      walk.reject(argument, 'an array argument must be a variable: give it a name first');
       return undefined;
     }
     // A variable, so that the checks of the call and the callee name one object.
@@ -729,7 +730,8 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
       continue;
     }
     if (parameter.type === 'array') {
-      refuse(argument, 'an array cannot be an argument of a call');
+      const wanted = `${parameter.element}[]` as const;
+      if (type !== wanted) refuse(argument, `expected ${words(wanted)}, not ${words(kindOf(type))}`);
       continue;
     }
     const wanted = parameter.type === 'record' ? parameter.type : staticType(parameter.type, parameter.nullable);

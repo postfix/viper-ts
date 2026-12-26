@@ -359,8 +359,16 @@ function madeArrays(fn: FunctionIr): Set<Variable> {
   return made;
 }
 
-// The element types of the arrays that the function reads, writes, makes or has an effect on: those with a set of locations.
-function reachedTypes(fn: FunctionIr): Set<ValueType> {
+const typesOfArrays = new WeakMap<FunctionIr, ValueType[]>();
+
+/**
+ * The element types with a set of locations in the program of the function: of the arrays that it reads, writes,
+ * makes or has an effect on, and of those of the functions that it calls, whose headers stand in the same program.
+ * Their order is that of the sets among the parameters of its method.
+ */
+export function elementTypesOf(fn: FunctionIr): ValueType[] {
+  let found = typesOfArrays.get(fn);
+  if (found) return found;
   const types = new Set((fn.elementEffects ?? []).map(({ parameter }) => elementOf(fn.parameters[parameter]!.type as ArrayKind)));
   for (const type of allocatedTypes(fn.body)) types.add(type);
   visit(fn.body, (node) => {
@@ -368,7 +376,25 @@ function reachedTypes(fn: FunctionIr): Set<ValueType> {
       types.add(elementOf((node as Extract<Expression, { kind: 'element' }>).array.type as ArrayKind));
     }
   });
-  return types;
+  for (const callee of fn.callees) for (const type of elementTypesOf(callee.fn)) types.add(type);
+  typesOfArrays.set(fn, found = [...types]);
+  return found;
+}
+
+// The arguments of a call that are arrays of whose elements the callee takes the set, each with whether the
+// callee writes them. It can write no other: each of its writes is checked against its effects.
+function arraysPassed(fn: FunctionIr, call: Extract<Expression, { kind: 'call' }>):
+  { variable: Variable; type: ValueType; written: boolean }[] {
+  const { fn: callee } = fn.callees[call.callee]!;
+  const types = elementTypesOf(callee);
+  return call.arguments.flatMap((argument, i) => {
+    const { type: of } = callee.parameters[i]!;
+    if (!isArray(of) || argument.kind !== 'variable') return [];
+    const type = elementOf(of);
+    if (!types.includes(type)) return [];
+    const written = (callee.elementEffects ?? []).some(({ parameter, mode }) => parameter === i && mode === 'write');
+    return [{ variable: argument.variable, type, written }];
+  });
 }
 
 // The variables through which the function writes in the loop or behind it, also in a later round of a loop around it.
@@ -382,6 +408,10 @@ function writtenFrom(fn: FunctionIr, loop: Loop): Set<Variable> {
   visit(fn.body, (node) => {
     const s = node as Extract<Statement, { kind: 'write-element' }>;
     if (s.kind === 'write-element' && s.targetSpan.startByte >= start && s.array.kind === 'variable') written.add(s.array.variable);
+    const call = node as Extract<Expression, { kind: 'call' }>;
+    if (call.kind === 'call' && call.span.startByte >= start) {
+      for (const one of arraysPassed(fn, call)) if (one.written) written.add(one.variable);
+    }
   });
   return written;
 }
@@ -393,7 +423,7 @@ const wholes = new WeakMap<FunctionIr, Arrays>();
 
 function arraysOf(fn: FunctionIr): Arrays {
   let found = wholes.get(fn);
-  if (!found) wholes.set(fn, found = { assigned: arraysAssigned(fn.body), made: madeArrays(fn), reached: reachedTypes(fn) });
+  if (!found) wholes.set(fn, found = { assigned: arraysAssigned(fn.body), made: madeArrays(fn), reached: new Set(elementTypesOf(fn)) });
   return found;
 }
 
@@ -411,7 +441,28 @@ function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
   const before = (variable: Variable) => variable.kind === 'parameter' || (all.get(variable) ?? 0) > (inside.get(variable) ?? 0);
   const allocated = allocatedTypes(parts);
   for (const type of allocated) types.add(type);
+  // `named` is undefined for a written array that no variable of the source holds.
+  const wrote = (named: Variable | undefined, type: ValueType) => {
+    // An array that the loop made is in no location of its start: the frame line says nothing about it.
+    if (named && !before(named) && made.has(named)) return;
+    if (named) written.add(named);
+    if (!named || inside.has(named)) unnamed.add(type);
+  };
   visit(parts, (node) => {
+    if (node.kind === 'call') {
+      const call = node as Extract<Expression, { kind: 'call' }>;
+      // The callee takes and gives back the permissions of its sets, so the loop holds them in its lines.
+      const { fn: callee } = fn.callees[call.callee]!;
+      for (const type of elementTypesOf(callee)) {
+        if (callee.parameters.some((parameter) => isArray(parameter.type) && elementOf(parameter.type) === type)) types.add(type);
+      }
+      for (const one of arraysPassed(fn, call)) {
+        const named = one.variable.kind === 'temporary' ? undefined : one.variable;
+        if (named) reached.add(named);
+        if (one.written) wrote(named, one.type);
+      }
+      return;
+    }
     if (node.kind !== 'element' && node.kind !== 'write-element') return;
     const { array } = node as Extract<Expression, { kind: 'element' }>;
     const type = elementOf(array.type as ArrayKind);
@@ -419,11 +470,7 @@ function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
     // What a temporary holds is one of the arrays that stand in its value.
     const named = array.kind === 'variable' && array.variable.kind !== 'temporary' ? array.variable : undefined;
     if (named) reached.add(named);
-    if (node.kind !== 'write-element') return;
-    // An array that the loop made is in no location of its start: the frame line says nothing about it.
-    if (named && !before(named) && made.has(named)) return;
-    if (named) written.add(named);
-    if (!named || inside.has(named)) unnamed.add(type);
+    if (node.kind === 'write-element') wrote(named, type);
   });
   // Every variable that the loop assigns has its lines, also one that only the code behind it reads.
   const assigned = [...inside.keys()].filter(before);

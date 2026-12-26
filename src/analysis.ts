@@ -551,7 +551,7 @@ function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Need
       const index = e.callee;
       return [
         ...e.arguments.flatMap((argument) => neededByExpression(argument, callees)),
-        ...fn.effects.map(({ id, parameter }): Needed =>
+        ...[...fn.effects, ...fn.elementEffects ?? []].map(({ id, parameter }): Needed =>
           ({ kind: "call_effect", sourceSpan: e.arguments[parameter]!.span, callee: { index, id } })),
         ...domainIds(fn).map((id): Needed => ({ kind: "call_requires", sourceSpan: e.span, callee: { index, id } })),
         ...fn.requires.map(({ id }): Needed => ({ kind: "call_requires", sourceSpan: e.span, callee: { index, id } })),

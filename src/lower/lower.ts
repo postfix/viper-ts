@@ -478,8 +478,8 @@ export async function lowerFunction(
     for (const [i, given] of args.entries()) {
       const { name, type } = callee.parameters[i]!;
       const argument = (args[i] = coerce(given, type));
-      // A record is passed by its name: the effects of the callee are checked on a variable.
-      if (argument.type !== type || (type === 'record' && argument.kind !== 'variable')) {
+      // A record and an array are passed by their names: the effects of the callee are checked on a variable.
+      if (argument.type !== type || ((type === 'record' || isArray(type)) && argument.kind !== 'variable')) {
         throw new TypeError(`cannot lower the argument ${name} of ${symbol}`);
       }
     }

@@ -74,11 +74,10 @@ for (const [name, [source, reason, message]] of Object.entries(refused)) {
   });
 }
 
-test('an array is no argument of a call yet', LIMIT, async (t) => {
-  const found = await checked(t, `export function f(a: bigint[]): number { return g(a); }
+test('an array can be an argument of a call', LIMIT, async (t) => {
+  const found = await checked(t, `export function f(a: bigint[], b: [bigint, bigint]): number { return g(a) + g(b); }
     export function g(x: bigint[]): number { return 0; }`, {}, {}, { arrays: true });
-  assert.equal(found.reasonCode, 'UNSUPPORTED_CALL', JSON.stringify(found.rejections));
-  assert.match(found.rejections[0]!.message, /array/);
+  assert.equal(found.reasonCode, null, JSON.stringify(found.rejections));
 });
 
 const vpr = (name: string) => readFileSync(new URL(`../../semantics/${name}.vpr`, import.meta.url), 'utf8');
