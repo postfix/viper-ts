@@ -1204,6 +1204,11 @@
    "id": "t262-true-math-loop",
    "sha256": "1e00afd7dac76400e7329ba4c8dacf8463dd555473f903707118939b22702c74",
    "reason": "t262-true-math-loop: each Test262 file in three loops, so that it is proved in minutes; reviewed again"
+  },
+  {
+   "id": "manifest",
+   "sha256": "9dcc3db1a1a304b87b7b7347e65677aa1b70572e47a274d9e290e03e6d658864",
+   "reason": "real-vscode-numbers: clamp and isPointWithinTriangle are supported since Math and inferred result types; the reviews of both refused real-world cases name the reasons that hold now"
   }
  ]
 }

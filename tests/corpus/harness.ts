@@ -193,7 +193,7 @@ export function createWorkspace(root: string) {
 type Workspace = ReturnType<typeof createWorkspace>;
 
 // A project that asks for another compiler gets its own parent folder with stand-in packages.
-function parentFolder(c: CorpusCase, workspace: Workspace): string {
+export function parentFolder(c: CorpusCase, workspace: Workspace): string {
   if (c.compilerVersion === undefined) return workspace.dir;
   const parent = mkdtempSync(join(workspace.dir, "stub-"));
   for (const name of ["typescript", "@typescript/typescript-linux-x64"]) {
