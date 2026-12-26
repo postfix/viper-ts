@@ -17,7 +17,7 @@ const NOT_BOUND = new Set(['result', 'old', 'forall', 'exists', 'undefined', 'Na
   'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public', 'return', 'static',
   'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield']);
 
-const SHAPE = 'write forall(i, start, end, condition)';
+const shape = (kind: Quantifier) => `write ${kind}(i, start, end, condition)`;
 const POSITION = 'forall and exists can stand only as a clause, a side of && or ||, or a branch of ? :';
 const NESTED = 'a quantifier can hold only one more of the same kind, as its whole body';
 const BOUND = 'a range bound must be a literal, a.length or a number variable, plus or minus a literal';
@@ -83,15 +83,30 @@ export function quantifiers(root: Node, names: ClauseNames, reject: (message: st
   const whole = (constant: ConstantUse | undefined) => constant !== undefined && !('problem' in constant)
     && constant.type === 'number' && Number.isInteger(constant.value);
 
-  const integer = (node: Node): boolean => {
+  // The operand of a `-`, or the node itself: one `-` can stand before a literal or the name of a constant.
+  const unsigned = (node: Node): Node => {
     node = unwrapped(node);
-    if (node.kind === SyntaxKind.PrefixUnaryExpression) {
-      const { operator, operand } = node as PrefixUnaryExpression;
-      return operator === SyntaxKind.MinusToken && unwrapped(operand).kind === SyntaxKind.NumericLiteral && integer(operand);
-    }
-    if (node.kind === SyntaxKind.NumericLiteral) return Number.isInteger(Number((node as NumericLiteral).text));
+    if (node.kind !== SyntaxKind.PrefixUnaryExpression) return node;
+    const { operator, operand } = node as PrefixUnaryExpression;
+    return operator === SyntaxKind.MinusToken ? unwrapped(operand) : node;
+  };
+
+  // What a name that is no parameter, local or bound name means in the file, when it is a variable of a module.
+  const constantAt = (node: Node): ConstantUse | undefined => {
     const name = nameOf(node);
-    return name !== undefined && !bound.has(name) && names.type(name) === undefined && whole(names.constant(name));
+    return name !== undefined && !bound.has(name) && names.type(name) === undefined ? names.constant(name) : undefined;
+  };
+
+  const integer = (node: Node): boolean => {
+    const inner = unsigned(node);
+    if (inner.kind === SyntaxKind.NumericLiteral) return Number.isInteger(Number((inner as NumericLiteral).text));
+    return whole(constantAt(inner));
+  };
+
+  // A constant that the clause cannot use, which its own message says.
+  const unusable = (node: Node): Node | undefined => {
+    const constant = constantAt(unsigned(node));
+    return constant && 'problem' in constant ? unsigned(node) : undefined;
   };
 
   // An index term: an integer, `a.length` or a number variable, or one of these plus or minus an integer. With
@@ -101,10 +116,14 @@ export function quantifiers(root: Node, names: ClauseNames, reject: (message: st
     if (node.kind === SyntaxKind.BinaryExpression) {
       const { left, right, operatorToken } = node as BinaryExpression;
       const plus = operatorToken.kind === SyntaxKind.PlusToken || operatorToken.kind === SyntaxKind.MinusToken;
-      if (!plus || !integer(right) || unwrapped(left).kind === SyntaxKind.BinaryExpression) return undefined;
-      return indexTerm(left, outer);
+      if (!plus || unwrapped(left).kind === SyntaxKind.BinaryExpression) return undefined;
+      const refused = unusable(right);
+      if (refused) return { variable: false, unknown: refused };
+      return integer(right) ? indexTerm(left, outer) : undefined;
     }
     if (integer(node)) return { variable: false };
+    const refused = unusable(node);
+    if (refused) return { variable: false, unknown: refused };
     if (node.kind === SyntaxKind.PropertyAccessExpression) {
       const { expression, name, questionDotToken } = node as PropertyAccessExpression;
       const array = nameOf(expression);
@@ -119,6 +138,18 @@ export function quantifiers(root: Node, names: ClauseNames, reject: (message: st
     const type = name === 'result' ? names.result : names.type(name);
     if (type !== undefined) return type === 'number' ? { variable: true } : undefined;
     return names.constant(name) === undefined ? { variable: false, unknown: node } : undefined;
+  }
+
+  // Whether `name` stands in the expression as a name, not as that of a field.
+  function mentions(root: Node, name: string): boolean {
+    const parts = [root];
+    for (let part = parts.pop(); part; part = parts.pop()) {
+      if (part.kind === SyntaxKind.Identifier) {
+        if ((part as Identifier).text === name) return true;
+      } else if (part.kind === SyntaxKind.PropertyAccessExpression) parts.push((part as PropertyAccessExpression).expression);
+      else part.forEachChild((child) => { parts.push(child); });
+    }
+    return false;
   }
 
   // Notes the accepted uses of the bound names in the condition, and refuses the others that have a message
@@ -201,11 +232,11 @@ export function quantifiers(root: Node, names: ClauseNames, reject: (message: st
       const { questionDotToken, typeArguments, arguments: args } = node;
       const [first, start, end, condition] = args;
       if (args.some(({ kind: of }) => of === SyntaxKind.ArrowFunction || of === SyntaxKind.FunctionExpression)) {
-        report(`${SHAPE}; a clause has no function expression`);
+        report(`${shape(kind)}; a clause has no function expression`);
         return undefined;
       }
       if (questionDotToken || typeArguments || args.length !== 4 || first!.kind !== SyntaxKind.Identifier) {
-        report(SHAPE);
+        report(shape(kind));
         return undefined;
       }
       if (names.type(kind) !== undefined || names.taken(kind)) {
@@ -220,7 +251,12 @@ export function quantifiers(root: Node, names: ClauseNames, reject: (message: st
       }
 
       const range = (term: Node): boolean => {
-        const found = nameOf(term) === name ? undefined : indexTerm(term, true);
+        // The bounds do not see the name that the form binds.
+        if (mentions(term, name)) {
+          report(`${name} is not allowed here`);
+          return false;
+        }
+        const found = indexTerm(term, true);
         if (!found) {
           report(BOUND);
           return false;

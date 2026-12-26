@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Identifier, Node } from 'typescript/ast';
-import { checkClauses, parseClauses, type Clause, type TargetContract } from '../../../src/frontend/contracts.ts';
+import { checkClauses, namedConstants, parseClauses, type Clause, type TargetContract } from '../../../src/frontend/contracts.ts';
 import { checkEffects } from '../../../src/frontend/effects.ts';
 import { openProject } from '../../../src/frontend/project.ts';
 import { checkFunction } from '../../../src/frontend/subset.ts';
@@ -90,9 +90,10 @@ async function run(
           };
           // The clauses are typed by the same signature as the lowering, as in analysis.ts: a result that can be
           // null or undefined is tagged, and no clause then wraps it.
-          const clauses = checkClauses(contract, signature, parsed);
+          const moduleNames = await namedConstants(target, contract, parsed, []);
+          const clauses = checkClauses(contract, { ...signature, moduleNames }, parsed);
           assert.deepEqual(clauses.rejections, []);
-          const fn = await lowerFunction(target, contract, signature, parsed);
+          const fn = await lowerFunction(target, contract, { ...signature, clauseConstants: clauses.constants }, parsed);
           assertRules(fn, [...check.rules, ...clauses.rules]);
           return fn;
         });

@@ -78,6 +78,17 @@ test('a number variable in a range or a comparison is a whole number from 0 to 4
   ]);
 });
 
+test('a minus before a named constant is part of the integer', LIMIT, async () => {
+  // As `-N` lowers where N is a module constant: the minus of a literal.
+  const source = 'export const N = 2; export function f(a: bigint[], b: bigint[], n: number): boolean { return true; }';
+  const [fn] = await lower(source, [{
+    symbol: 'f', effects: ['r a.[]'],
+    requires: ['forall(i, -N, a.length, i < -N || i >= 0 && a[i] > 0n || i < 0)', 'forall(i, 0, a.length, a[i] > 0n && i > -N)'],
+  }], );
+  assert.equal(clauseValue(fn!.requires[0]!, argumentsOf(input([1, 1])), new Work()), true);
+  assert.equal(clauseValue(fn!.requires[1]!, argumentsOf(input([1, 1])), new Work()), true);
+});
+
 test('a bound is computed as an integer, not in binary64', LIMIT, async () => {
   // 2 ** 53 + 1 is 2 ** 53 in binary64, so the range would be empty there.
   const range = 'i, 9007199254740992, 9007199254740992 + 1, i < a.length && a[i] > 0n || a[0] === 1n';

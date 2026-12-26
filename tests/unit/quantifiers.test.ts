@@ -89,6 +89,8 @@ test('the form has a name, two bounds and a condition', LIMIT, async () => {
     ['forall?.(i, 0, a.length, a[i] > 0n)', SHAPE],
     ['forall<number>(i, 0, a.length, a[i] > 0n)', SHAPE],
     ['forall(i + 1, 0, a.length, true)', SHAPE],
+    ['exists(i, 0, a.length)', 'write exists(i, start, end, condition)'],
+    ['exists(0, a.length, i => a[i] > 0n)', 'write exists(i, start, end, condition); a clause has no function expression'],
     ['forall(i, 0, a.length, a[i])', 'a clause must be boolean'],
     ['forall(i, 0, a.length, a[i] > 0)', 'greater does not accept bigint and number'],
   ]);
@@ -104,7 +106,8 @@ test('the bound name is a new name', LIMIT, async () => {
   ]);
   await accepted(['forall(\\u0069, 0, a.length, a[i] > 0n)']);
   // Its bounds do not see it.
-  await refused([['forall(i, 0, i, a[i] > 0n)', 'a range bound must be a literal, a.length or a number variable, plus or minus a literal']]);
+  await refused(['forall(i, 0, i, a[i] > 0n)', 'forall(i, i + 1, 2, a[i] > 0n)', 'exists(i, 0, a.length - i, a[i] > 0n)']
+    .map((clause): [string, string] => [clause, 'i is not allowed here']));
 });
 
 const BOUND = 'a range bound must be a literal, a.length or a number variable, plus or minus a literal';
@@ -269,6 +272,33 @@ test('the names of the file: a constant can be a bound, and a form cannot also n
     'forall(k, 0, HALF, a[k] > 0n)',
     'forall(N, 0, 1, a[N] > 0n)',
   ]), [[], [BOUND], ['N is already a name here']]);
+});
+
+test('a minus stands before a constant with a whole value, once, in a bound and in a comparison', LIMIT, async () => {
+  const source = `export const N = 3; export const M = -2; export const HALF = 1.5;
+    export function f(a: bigint[]): boolean { return true; }`;
+  assert.deepEqual(await inFile(source, [
+    'forall(i, -N, a.length, i < 0 || a[i] > 0n)',
+    'forall(i, -M, a.length - N, a[i] > 0n && i > -N && -M <= i)',
+    'forall(i, - -N, a.length, a[i] > 0n)',
+    'forall(i, -HALF, a.length, a[i] > 0n)',
+  ]), [[], [], [BOUND], [BOUND]]);
+});
+
+test('a constant that a clause cannot use is refused in a range bound with its own message', LIMIT, async () => {
+  const source = `export let K = 3; export function f(a: bigint[]): boolean { return true; }`;
+  const [plain, ...rows] = await inFile(source, [
+    'a.length > K',
+    'forall(i, 0, K, a[i] > 0n)',
+    'forall(i, K + 1, a.length, a[i] > 0n)',
+    'forall(i, -K, a.length, a[i] > 0n)',
+    'forall(i, 0, a.length - K, a[i] > 0n)',
+  ]);
+  assert.equal(plain!.length, 1);
+  assert.match(plain![0]!, /^K is not /);
+  for (const row of rows) assert.deepEqual(row, plain);
+  // It does not block its name as a bound name.
+  assert.deepEqual(await inFile(source, ['forall(K, 0, a.length, a[K] > 0n)']), [[]]);
 });
 
 test('the capability of both forms is closed, and a target that uses one needs it', () => {
