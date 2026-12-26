@@ -247,9 +247,15 @@ const GATED = [
     source: "export function abs(x: string): string {\n  return x;\n}\n" },
   { closed: "scalar.tagged", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: [], at: "bigint | null",
     source: "export function abs(x: bigint | null): bigint | null {\n  return x;\n}\n" },
+  { closed: "scalar.math", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "Math.abs(x)",
+    source: "export function abs(x: number): number {\n  return Math.abs(x);\n}\n" },
+  // The advice stays beside the gate.
+  { closed: "function.inferred-result", by: "an unwritten result type", reasonCode: "UNSUPPORTED_TYPE", ensures: [],
+    at: "export function abs(x: bigint) {\n  return x;\n}", advice: ["the result type must be written"],
+    source: "export function abs(x: bigint) {\n  return x;\n}\n" },
 ] as const;
 
-for (const { closed, by, reasonCode, ensures, at, source } of GATED) {
+for (const { closed, by, reasonCode, ensures, at, source, ...row } of GATED) {
   test(`a function that needs the closed capability ${closed} by ${by} is UNSUPPORTED`, LIMIT, async (t) => {
     const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: [...ensures] }] });
     const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== closed));
@@ -257,8 +263,9 @@ for (const { closed, by, reasonCode, ensures, at, source } of GATED) {
     assert.deepEqual([exitCode, output.status, output.reasonCode], [2, "UNSUPPORTED", reasonCode], JSON.stringify(output));
     // §8: UNSUPPORTED lists exact diagnostic spans: the first type, statement or clause that needs the capability.
     const [{ message, span }, ...more] = receipt!.targets[0]!.diagnostics as [Diagnostic];
-    assert.deepEqual([message, more], [
-      `the capability ${closed} is closed: its rules are not qualified, see semantics/qualification.json`, [],
+    assert.deepEqual([message, (more as Diagnostic[]).map((one) => one.message)], [
+      `the capability ${closed} is closed: its rules are not qualified, see semantics/qualification.json`,
+      "advice" in row ? [...row.advice] : [],
     ]);
     const inClause = span!.file === "contracts.json";
     assert.equal(span!.file, by === "a rule in a clause" ? "contracts.json" : "src/abs.ts");
@@ -268,6 +275,39 @@ for (const { closed, by, reasonCode, ensures, at, source } of GATED) {
     assert.equal(receipt!.targets[0]!.claim, undefined);
   });
 }
+
+const NUMBER = (body: string) => `export function abs(x: number): number {\n  ${body}\n}\n`;
+const MATH_GATE = "the capability scalar.math is closed: its rules are not qualified, see semantics/qualification.json";
+// Every use of the library's `Math`, also one that would be refused with the gate open, names the gate.
+for (const [name, source, ensures, at] of [
+  ["a call", NUMBER("return Math.round(x);"), [], "Math.round(x)"],
+  ["a constant", NUMBER("return x * Math.PI;"), [], "Math.PI"],
+  ["a function without an exact meaning", NUMBER("return Math.pow(x, 2);"), [], "Math"],
+  ["a call statement", NUMBER("Math.abs(x);\n  return x;"), [], "Math.abs(x)"],
+  ["a clause", NUMBER("return x;"), ["Math.abs(result) >= 0"], JSON.stringify("Math.abs(result) >= 0")],
+] as const) {
+  test(`with scalar.math closed, ${name} that uses Math names the gate`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: [...ensures] }] });
+    const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.math"));
+    const { output, receipt } = await run({ ...s.options, openCapabilities });
+    assert.deepEqual([output.status, output.reasonCode], ["UNSUPPORTED", "UNSUPPORTED_SYNTAX"], JSON.stringify(output));
+    const [{ message, span }] = receipt!.targets[0]!.diagnostics as [Diagnostic];
+    const text = span!.file === "contracts.json" ? readFileSync(s.options.contracts, "utf8") : source;
+    assert.deepEqual([message, text.slice(span!.startUtf16, span!.endUtf16)], [MATH_GATE, at]);
+  });
+}
+
+test("with scalar.math closed, a Math of the project and a clause that is wrong otherwise do not name the gate", LIMIT, async (t) => {
+  const source = "const Math = { twice: 2 };\nexport function abs(x: number): number {\n  return Math.twice;\n}\n" +
+    "export function own(Math: number): number {\n  return Math;\n}\n" +
+    "export function wrong(x: number): number {\n  return x;\n}\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [
+    { symbol: "abs", ensures: [] }, { symbol: "own", ensures: ["result === Math"] }, { symbol: "wrong", ensures: ["result === missing"] }] });
+  const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.math"));
+  const { receipt } = await run({ ...s.options, runner: standIn(), openCapabilities });
+  assert.ok(receipt!.targets.every((one) => !JSON.stringify(one.diagnostics).includes("scalar.math")), JSON.stringify(receipt!.targets));
+  assert.deepEqual(receipt!.targets.slice(1).map((one) => one.reasonCode), [null, "INVALID_CONTRACT"]);
+});
 
 // The type check of a clause refuses such a comparison of a value that cannot be `null`. While tagged values
 // are closed, the target ends at their gate, as every target that uses them.
@@ -2101,7 +2141,8 @@ test("a target without a written result type has profile m5 and names its rule",
   const closed = new Set([...ALL_CAPABILITIES].filter((id) => id !== "function.inferred-result"));
   const second = await run({ ...s.options, runner: standIn(), openCapabilities: closed, out: s.at("out/closed") });
   assert.deepEqual([second.receipt!.targets[0]!.reasonCode, second.receipt!.targets[0]!.diagnostics.map(({ message }) => message)],
-    ["UNSUPPORTED_TYPE", ["the result type must be written"]]);
+    ["UNSUPPORTED_TYPE", ["the capability function.inferred-result is closed: its rules are not qualified, see semantics/qualification.json",
+      "the result type must be written"]]);
 });
 
 // M5 design "A changed Math": the search of the project and the assumption intrinsic.math, for a target that uses
@@ -2154,8 +2195,10 @@ test("with the gate of Math closed, no target searches or calls it", LIMIT, asyn
   const s = setup(t, { files: { "src/math.ts": MATH_SOURCE }, targets: MATH_TARGETS });
   const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.math"));
   const { receipt } = await run({ ...s.options, openCapabilities });
-  assert.deepEqual(receipt!.targets.map(({ status }) => status), ["UNSUPPORTED", "UNSUPPORTED", "INPUT_ERROR", "PROVED"],
+  // The third uses Math only in a clause, which the gate judges as it does a body.
+  assert.deepEqual(receipt!.targets.map(({ status }) => status), ["UNSUPPORTED", "UNSUPPORTED", "UNSUPPORTED", "PROVED"],
     JSON.stringify(receipt!.targets.map(({ diagnostics }) => diagnostics)));
+  assert.deepEqual(receipt!.targets[2]!.diagnostics.map(({ message }) => message), [MATH_GATE]);
 });
 
 // Writing the result type of the caller would not help: what is refused is the callee.
