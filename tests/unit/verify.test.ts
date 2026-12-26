@@ -1399,6 +1399,17 @@ test("the returned value of a target without a bigint parameter counts in its sh
   assert.equal(receipt!.targets[0]!.reasonCode, "UNSUPPORTED_SYNTAX");
 });
 
+// The state of a trace can list a string or a bigint that can also be `null`, which is as long as any other.
+for (const [type, value] of [["string | null", "\"a\""], ["bigint | undefined", "1n"]] as const) {
+  test(`a local of type ${type} counts as a long value in the receipt share of its target`, LIMIT, async (t) => {
+    const source = `export function f(p: boolean): boolean {\n  let v: ${type} = ${value};\n  while (!p) { p = true; }\n  return p;\n}\n`;
+    const loop = { startByte: source.indexOf("while"), endByte: source.indexOf("\n  return p") };
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ symbol: "f", ensures: [], invariants: [{ loop, clauses: ["true"] }] }] });
+    const { receipt } = await run({ ...s.options, maxTargetReceiptBytes: 700_000 });
+    assert.match(receipt!.targets[0]!.diagnostics[0]?.message ?? "", /more than 700000 bytes in the receipt/, JSON.stringify(receipt!.targets[0]));
+  });
+}
+
 // The receipt has a limit on its values too, and a target is admitted by an estimate that is never below.
 test("a target whose values do not fit the receipt of one run ends before its proof", LIMIT, async (t) => {
   const source = "interface C { value: bigint }\nexport function f(a: C, b: C, n: bigint): bigint { a.value = n; return b.value; }\n";

@@ -89,7 +89,8 @@ function resultBytes(
   domain: Claim["inputDomain"], returned: string, members: readonly string[], traced?: readonly { name: string; type: string }[],
 ): { short: number; long: number; marks: number } {
   let values = 0;
-  const isLong = (type: string) => type === "bigint" || type === "string";
+  // Also a type that can be `null` or `undefined`, written with `?`.
+  const isLong = (type: string) => ["bigint", "string"].includes(type.replace("?", ""));
   let long = isLong(returned);
   const value = (type: string) => {
     values++;
