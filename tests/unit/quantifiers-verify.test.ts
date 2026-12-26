@@ -1,6 +1,6 @@
-// Whole runs of targets with a quantifier. Until a quantifier is lowered to Viper such a target ends
-// UNSUPPORTED; what a run says beside the proof is tested with a stand-in for that lowering, for the runner and
-// for the container program (doc/viper-ts-quantifiers-design.md, "Replay and witnesses").
+// Whole runs of targets with a quantifier. The qualification gate stays closed during this emitter step, so a
+// target is still UNSUPPORTED; the run behavior beside the proof is tested with stand-ins for the lowering,
+// runner and container program (doc/viper-ts-quantifiers-design.md, "Replay and witnesses").
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -14,6 +14,7 @@ import { quantifiedClause } from "../../src/lower/quantifiers.ts";
 import { emitPrecondition, emitProgram } from "../../src/silver/emit.ts";
 import { stripNodes } from "../../src/silver/map.ts";
 import type { VerifyOptions } from "../../src/verify.ts";
+import { closedMessage } from "../../src/frontend/capabilities.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 import { launcher } from "./launcher.ts";
 
@@ -26,7 +27,6 @@ const h = (text: string) => createHash("sha256").update(text).digest("hex");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-quantified-")));
 after(() => rmSync(root, { recursive: true, force: true }));
 
-const NOT_LOWERED = "forall and exists are not lowered to Viper in this version, so nothing about this target is proved";
 const EMPTY = "the entry witness makes each quantified precondition empty";
 
 // The lowering that does not exist: each clause with a quantifier is written as one that says nothing about it, a
@@ -133,19 +133,14 @@ async function run(
 const SOURCE = "export function f(a: bigint[]): bigint {\n  return 0n;\n}\n";
 const ALL_POSITIVE = "forall(i, 0, a.length, a[i] > 0n)";
 
-test("a target with a quantifier ends UNSUPPORTED until the lowering is there, and so does its caller", LIMIT, async () => {
-  const source = `${SOURCE}export function g(a: bigint[]): bigint {\n  return f(a);\n}\n`;
-  const { targets, ran } = await run(source, {
+test("a target with a quantifier ends UNSUPPORTED while its qualification gate is closed", LIMIT, async () => {
+  const { targets, ran } = await run(SOURCE, {
     f: { requires: [], ensures: ["a.length >= 0", ALL_POSITIVE] },
-    g: { requires: [], ensures: ["result === 0n"] },
-  }, {});
+  }, { openCapabilities: new Set([...ALL_CAPABILITIES].filter((id) => id !== "contract.quantifier")) });
   assert.deepEqual(targets.map(({ status, reasonCode }) => [status, reasonCode]),
-    [["UNSUPPORTED", "UNSUPPORTED_SYNTAX"], ["UNSUPPORTED", "UNSUPPORTED_SYNTAX"]], JSON.stringify(targets));
-  const [f, g] = targets;
-  // The header of the callee in the caller's program would hold the clause.
-  assert.deepEqual(g!.diagnostics.map(({ message }) => message), [NOT_LOWERED]);
-  assert.deepEqual(f!.diagnostics.map(({ message }) => message), [NOT_LOWERED]);
-  // The span is that of the clause with the quantifier.
+    [["UNSUPPORTED", "UNSUPPORTED_SYNTAX"]], JSON.stringify(targets));
+  const [f] = targets;
+  assert.deepEqual(f!.diagnostics.map(({ message }) => message), [closedMessage("contract.quantifier")]);
   assert.notEqual(f!.diagnostics[0]!.span, null);
   assert.equal(ran.runs, 0);
 });

@@ -9,9 +9,9 @@ import { readFileSync } from 'node:fs';
 import { MAX_FILE_BYTES } from '../evidence/bundle.ts';
 import type { SourcePosition, ViperPosition } from '../evidence/receipt.ts';
 import type { ModelParameter } from '../evidence/model.ts';
-import type { Effect, ElementEffect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
+import type { Clause, Effect, ElementEffect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
 import { comparesLengths, integralConstant, isLength, lengthConstants } from '../lower/lengths.ts';
-import { quantifiedClause } from '../lower/quantifiers.ts';
+import { indexTermsOf, quantifiedClause, quantifiersOf } from '../lower/quantifiers.ts';
 import { allocatedTypes, elementTypesOf, isElementLine, loopLines, type ElementLine, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { countersOf, type Compared, type CounterValue, type Counters } from '../lower/counters.ts';
@@ -50,14 +50,34 @@ export class NotLoweredError extends Error {
   readonly span: SourcePosition;
 
   constructor({ span }: { span: SourcePosition }) {
-    super('forall and exists are not lowered to Viper in this version, so nothing about this target is proved');
+    super("a quantifier in this target's loop invariants or callees is not lowered to Viper in this version, so nothing about this target is proved");
     this.span = span;
   }
 }
 
 function refuseQuantifiers(fn: FunctionIr): void {
   const clause = quantifiedClause(fn);
-  if (clause) throw new NotLoweredError(clause);
+  if (clause && !fn.requires.includes(clause) && !fn.ensures.includes(clause)) throw new NotLoweredError(clause);
+  const inBody = (statements: readonly Statement[]): Clause | undefined => {
+    for (const statement of statements) {
+      if (statement.kind === 'loop') {
+        const clause = statement.invariants.find(({ expression }) => quantifiersOf(expression).length > 0);
+        if (clause) return clause;
+        const nested = inBody([...statement.test, ...statement.body, ...statement.update]);
+        if (nested) return nested;
+      } else if (statement.kind === 'if') {
+        const nested = inBody([...statement.thenBody, ...statement.elseBody]);
+        if (nested) return nested;
+      }
+    }
+    return undefined;
+  };
+  const invariant = inBody(fn.body);
+  if (invariant) throw new NotLoweredError(invariant);
+  for (const { fn: callee } of fn.callees) {
+    const nested = quantifiedClause(callee);
+    if (nested) throw new NotLoweredError(nested);
+  }
 }
 
 const semantics = readFileSync(new URL('../../semantics/bigint.vpr', import.meta.url), 'utf8');
@@ -75,6 +95,7 @@ const MATH_PRELUDE = MATH.slice(0, MATH.indexOf('\nfunction ') + 1);
 // Locations, lengths and the facts about array keys (M6 design "Prelude"). A program with an array holds both.
 const ARRAY_PRELUDE = readFileSync(new URL('../../semantics/array.vpr', import.meta.url), 'utf8');
 const INDEX_PRELUDE = readFileSync(new URL('../../semantics/index.vpr', import.meta.url), 'utf8');
+const QUANTIFIER_PRELUDE = readFileSync(new URL('../../semantics/quantifier.vpr', import.meta.url), 'utf8');
 // ECMA-262, "Array instances": no length is greater.
 const MAX_ARRAY_LENGTH = 4294967295n;
 // The reads of an element in a clause, which need the index to be inside the array.
@@ -84,6 +105,7 @@ const HELPER_TEXTS = [
   NARROWING,
   MATH,
   ELEMENT,
+  QUANTIFIER_PRELUDE,
 ];
 const HELPERS = new Map([...HELPER_TEXTS.join('').matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
 
@@ -353,6 +375,8 @@ class Writer {
   /** The function whose text is written: the target, or the callee whose header is written. */
   fn: FunctionIr;
   private readonly fields: string;
+  private readonly boundNames = new Map<Variable, string>();
+  private quantifierDepth = 0;
   // The fields of the program are those of the target, also in the header of a callee.
   private readonly target: FunctionIr;
   // While true, what is written has no obligation: a callee's header, and the text of its clause at a call.
@@ -616,7 +640,7 @@ class Writer {
     this.usesString ||= e.type === 'string';
     if (e.kind === 'variable') {
       const start = this.text.length;
-      this.write(viperName(e.variable));
+      this.write(this.boundNames.get(e.variable) ?? viperName(e.variable));
       return start;
     }
     if (e.kind === 'allocate' || e.kind === 'array-literal') throw new TypeError('a literal is not the whole value of a variable');
@@ -624,6 +648,19 @@ class Writer {
     if (e.kind === 'wrap') throw new TypeError('a tagged value stands only in an equality or a statement');
     if (e.kind === 'narrow') return this.narrow(e, clauseId);
     if (e.kind === 'element') return this.clauseElement(e, clauseId);
+    if (e.kind === 'quantifier') return this.quantifier(e, clauseId);
+    if (e.kind === 'binary' && ['===', '!==', '<', '<=', '>', '>='].includes(e.operator)
+      && (e.left.kind === 'variable' && e.left.variable.kind === 'bound'
+        || e.right.kind === 'variable' && e.right.variable.kind === 'bound')) {
+      const start = this.text.length;
+      const operator = e.operator === '===' ? '==' : e.operator === '!==' ? '!=' : e.operator;
+      this.write('(');
+      this.indexTerm(e.left, clauseId);
+      this.write(` ${operator} `);
+      this.indexTerm(e.right, clauseId);
+      this.write(')');
+      return start;
+    }
     if (comparesLengths(e)) return this.lengthComparison(e as Equality, clauseId);
     this.usesLength ||= e.kind === 'length';
     this.usesArrays ||= e.kind === 'array-length';
@@ -662,11 +699,83 @@ class Writer {
     return leftmost;
   }
 
+  private indexTerm(e: Expression, clauseId?: string): void {
+    const constant = integralConstant(e);
+    if (constant !== undefined) {
+      this.write(constant < 0n ? `(${constant})` : String(constant));
+    } else if (e.kind === 'array-length' && e.operand.kind === 'variable') {
+      this.usesArrays = true;
+      this.write(`js_length(${viperName(e.operand.variable)})`);
+    } else if (e.kind === 'variable' && e.variable.kind === 'bound') {
+      const name = this.boundNames.get(e.variable);
+      if (name === undefined) throw new TypeError('a bound name is outside its quantifier');
+      this.write(name);
+    } else if (e.kind === 'variable' && e.type === 'number') {
+      const start = this.text.length;
+      this.write(`js_ix_bound(${viperName(e.variable)})`);
+      this.usesNumber = true;
+      this.helpers.add('js_ix_bound');
+      if (clauseId !== undefined) this.record({ kind: 'contract_range', clauseId, sourceSpan: e.span, start, end: this.text.length });
+    } else if (e.kind === 'binary' && (e.operator === '+' || e.operator === '-')) {
+      const by = integralConstant(e.right);
+      if (by === undefined) throw new TypeError('a range offset is not an integer literal');
+      this.write('(');
+      this.indexTerm(e.left, clauseId);
+      this.write(` ${e.operator} ${by < 0n ? `(${by})` : by})`);
+    } else {
+      throw new TypeError(`${e.kind} is not an index term`);
+    }
+  }
+
+  private quantifier(e: Extract<Expression, { kind: 'quantifier' }>, clauseId?: string): number {
+    const depth = this.quantifierDepth++;
+    const names = e.ranges.map(({ variable }) => [variable, `q${depth}_${plain(variable.name)}`] as const);
+    for (const [variable, name] of names) this.boundNames.set(variable, name);
+    const arrays = names.map(([variable]) => [...new Set(elementsOf(e.body)
+      .filter(({ index }) => index.kind === 'variable' && index.variable === variable)
+      .map(({ array }) => array.kind === 'variable' ? viperName(array.variable) : undefined)
+      .filter((name): name is string => name !== undefined))]);
+    if (arrays.some((one) => one.length === 0)) throw new TypeError('a quantifier name reads no array');
+    const products = (sets: string[][]): string[][] => sets.length === 0 ? [[]]
+      : sets[0]!.flatMap((item) => products(sets.slice(1)).map((rest) => [item, ...rest]));
+    const start = this.text.length;
+    this.usesArrays = true;
+    this.write(`(${e.quantifier} ${names.map(([, name]) => `${name}: Int`).join(', ')} :: `);
+    for (const combination of products(arrays)) {
+      this.write(`{${names.map(([, name], index) => `js_slot(${combination[index]}, ${name})`).join(', ')}} `);
+    }
+    for (const [index, { variable, start: lower, end }] of e.ranges.entries()) {
+      if (index > 0) this.write(' && ');
+      const name = this.boundNames.get(variable)!;
+      this.indexTerm(lower, clauseId);
+      this.write(` <= ${name} && ${name} < `);
+      this.indexTerm(end, clauseId);
+    }
+    this.write(` ${e.quantifier === 'forall' ? '==>' : '&&'} (`);
+    this.expression(e.body, clauseId);
+    this.write('))');
+    for (const [variable] of names) this.boundNames.delete(variable);
+    this.quantifierDepth--;
+    return start;
+  }
+
   // `a[e]`, or `old(a[e])`, of a clause: a function that needs the index to be inside the array, so that the
   // clause is well-defined only then. In the body an element is read by its own assignment, behind its check.
   private clauseElement(e: Element, clauseId?: string): number {
     if (clauseId === undefined) throw new TypeError('an element read without a check');
     if (e.array.kind !== 'variable') throw new TypeError('an array is read through a variable');
+    if (e.index.kind === 'variable' && e.index.variable.kind === 'bound') {
+      const name = this.boundNames.get(e.index.variable);
+      if (name === undefined) throw new TypeError('a bound array index is outside its quantifier');
+      this.usesArrays = true;
+      this.usesNumber ||= e.type === 'number';
+      this.usesString ||= e.type === 'string';
+      const start = this.text.length;
+      if (e.state === 'entry') this.write('old(');
+      this.write(`js_slot(${viperName(e.array.variable)}, ${name}).${elementField(e.type)}`);
+      if (e.state === 'entry') this.write(')');
+      return start;
+    }
     const helper = `js_ix_get_${e.type}`;
     this.helpers.add(helper);
     this.usesArrays = true;
@@ -1098,7 +1207,7 @@ class Writer {
       this.record({ ...found, start: facts, end: this.text.length });
       return;
     }
-    const form = e.kind === 'element' || e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'array-literal' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
+    const form = e.kind === 'element' || e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'array-literal' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' || e.kind === 'quantifier' ? ''
       : isTaggedEquality(e) || comparesLengths(e) ? '()' : ruleOf(e).viper!;
     const inner = form.startsWith('(') && form.endsWith(')') ? 1 : 0;
     this.record({ ...found, start, end: this.text.length - inner });
@@ -1129,8 +1238,36 @@ class Writer {
       this.usesArrays = true;
       this.write(`${this.comparison(one)} && `);
     }
+    const terms = new Set<Expression>();
+    const visitTerms = (node: unknown): void => {
+      if (typeof node !== 'object' || node === null) return;
+      const found = node as Expression;
+      if (found.kind === 'quantifier' || found.kind === 'binary') {
+        for (const term of indexTermsOf(found)) terms.add(term);
+      }
+      Object.values(node).forEach(visitTerms);
+    };
+    visitTerms(e);
+    const variables = new Set<Variable>();
+    for (const term of terms) {
+      const candidate = term.kind === 'binary' ? term.left : term;
+      if (candidate.kind === 'variable' && candidate.variable.kind !== 'bound' && candidate.type === 'number') {
+        variables.add(candidate.variable);
+      }
+    }
+    const arrays = [...new Set(elementsOf(e).flatMap(({ array, index }) =>
+      index.kind === 'variable' && index.variable.kind === 'bound' && array.kind === 'variable'
+        ? [viperName(array.variable)] : []))];
+    for (const variable of variables) {
+      this.usesNumber = true;
+      this.usesArrays = true;
+      const name = viperName(variable);
+      this.write(`js_ix_whole(${name}) && `);
+      for (const array of arrays) this.write(`js_ix_compare(${name}, js_length(${array})) && `);
+    }
     const written = new Set<string>();
     for (const { array, index } of elementsOf(e)) {
+      if (index.kind === 'variable' && index.variable.kind === 'bound') continue;
       if (array.kind !== 'variable' || constantIndex(index) !== undefined || !total(index)) continue;
       const start = this.text.length;
       this.quietly(() => this.expression(index, clauseId));
@@ -1338,7 +1475,7 @@ class Writer {
     for (const [name, text] of used) {
       headers.push({ name, line: lines.length + 1 });
       block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr'
-        : ELEMENT.includes(text) ? 'semantics/element.vpr' : 'semantics/bigint.vpr');
+        : ELEMENT.includes(text) ? 'semantics/element.vpr' : text === QUANTIFIER_PRELUDE ? 'semantics/quantifier.vpr' : 'semantics/bigint.vpr');
     }
     const declared = [...this.target.fields.flatMap(({ name }) => this.parts(name)), ...elementTypesOf(this.target)];
     for (const _ of declared) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
