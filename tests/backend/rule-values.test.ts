@@ -11,8 +11,9 @@ import { temporaryFolder } from './helpers/tools.ts';
 
 interface Rule { id: string; syntax: string | null; signatures: { operands: string[]; result: string }[] }
 const all = JSON.parse(readFileSync(new URL('../../semantics/rules.json', import.meta.url), 'utf8')) as { rules: Rule[] };
+// Strings have their own values tests.
 const withoutNumber = all.rules.map((rule) =>
-  ({ ...rule, signatures: rule.signatures.filter((s) => ![...s.operands, s.result].includes('number')) }));
+  ({ ...rule, signatures: rule.signatures.filter((s) => ![...s.operands, s.result].some((t) => t === 'number' || t === 'string')) }));
 const onRecords = ({ signatures }: Rule) => signatures.some((s) => s.operands.includes('record'));
 const rules = withoutNumber.filter((rule) => !onRecords(rule));
 

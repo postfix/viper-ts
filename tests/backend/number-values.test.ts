@@ -18,7 +18,7 @@ interface Rule { id: string; syntax: string | null; signatures: { operands: stri
 const { rules } = JSON.parse(readFileSync(new URL('../../semantics/rules.json', import.meta.url), 'utf8')) as { rules: Rule[] };
 // read-field-number has a number signature, but its operand is a record: it has its own test below.
 const NUMBER = rules.filter((rule) => rule.signatures.some((s) =>
-  !s.operands.includes('record') && [...s.operands, s.result].includes('number')));
+  !s.operands.includes('record') && !s.operands.includes('string') && [...s.operands, s.result].includes('number')));
 
 const folder = temporaryFolder();
 const LIMIT = { timeout: 900_000 };

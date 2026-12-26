@@ -578,6 +578,44 @@ const NEIGHBORS: Record<string, string> = {
   'or-assign': cell('return a.open ||= true;', 'boolean'),
   'import-function': `import * as m from './m.js';\n${fn('return m.count(x);')}`,
 };
+// A function of two strings, and of two values that can be null.
+const str = (body: string, result = 'string') => `export function f(x: string, y: string): ${result} {\n${body}\n}\n`;
+const tagged = (body: string, result = 'bigint | null') => `export function f(x: bigint | null, y: bigint | null): ${result} {\n${body}\n}\n`;
+const texts = (body: string) => `interface S { s: string; v: bigint | null }\nexport function f(a: S, b: S): string {\n${body}\n}\n`;
+
+Object.assign(NEIGHBORS, {
+  'literal-string': str('return `a`;'),
+  'equal-string': str('return x == y;', 'boolean'),
+  'not-equal-string': str('return x != y;', 'boolean'),
+  'conditional-string': str('return x ? x : y;'),
+  'declare-string': str('let z: string; z = x; return z;'),
+  'assign-string': str('let a = x, b = y; a = b = x; return a;'),
+  'return-string': str('return;'),
+  'call-string': str('return f(x, y);'),
+  'argument-string': str('return f(x, ...y);'),
+  'read-field-string': texts('return a["s"];'),
+  'write-field-string': texts('return a.s ||= "b";'),
+  'literal-null': tagged('return x == null;', 'boolean'),
+  'literal-undefined': tagged('return void 0;', 'undefined'),
+  'equal-tagged': tagged('return x == y;', 'boolean'),
+  'not-equal-tagged': tagged('return x != y;', 'boolean'),
+  'conditional-tagged': tagged('return x ? x : y;'),
+  'declare-tagged': tagged('let z: bigint | null; z = x; return z;'),
+  'assign-tagged': tagged('let a = x, b = y; a = b = x; return a;'),
+  'return-tagged': tagged('return;', 'bigint | undefined'),
+  'call-tagged': tagged('return f(x, y);'),
+  'wrap-tagged': tagged('const c: bigint | string | null = 1n; return x;'),
+  narrow: tagged('return x!;', 'bigint'),
+  'argument-tagged': tagged('return f(x, ...y);'),
+  'initial-field-string': texts('const c = { get s() { return "a"; } }; return a.s;'),
+  'initial-field-tagged': texts('const c = { get v() { return null; } }; return a.s;'),
+  'length-string': str('return x["length"];', 'number'),
+  'add-string': str('return x + 1;'),
+  'add-assign-string': str('return x += y;'),
+  'read-field-tagged': texts('return a["v"] === null ? a.s : b.s;'),
+  'write-field-tagged': texts('a.v ??= 1n; return a.s;'),
+});
+
 const TYPE_NEIGHBORS = ['literal-boolean', 'not', 'and', 'or', 'conditional', 'conditional-boolean', 'literal-bigint', 'less', 'less-equal', 'greater', 'greater-equal',
   'conditional-record', 'initial-field-boolean', 'initial-field-number', 'conditional-number', 'add-number', 'divide-number', 'less-number', 'less-equal-number', 'greater-number', 'greater-equal-number'];
 

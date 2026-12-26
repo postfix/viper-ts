@@ -10,8 +10,8 @@
     "test262Commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "capabilities": {
       "type": "array",
-      "minItems": 6,
-      "maxItems": 6,
+      "minItems": 8,
+      "maxItems": 8,
       "items": {
         "type": "object",
         "additionalProperties": false,

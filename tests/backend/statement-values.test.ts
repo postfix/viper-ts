@@ -135,8 +135,10 @@ test('the cases cover every statement rule', () => {
   const { rules } = JSON.parse(readFileSync(new URL('../../semantics/rules.json', import.meta.url), 'utf8'));
   // The rules of loops and calls have their cases in control-values.test.ts.
   const statements: { id: string; representation: string | null }[] = rules.filter(
-    (r: { signatures: unknown[]; capability: string }) =>
-      r.signatures.length === 0 && r.capability !== 'control.loop' && r.capability !== 'call.closed');
+    (r: { signatures: unknown[]; capability: string; representation: string | null }) =>
+      r.signatures.length === 0 && r.capability !== 'control.loop' && r.capability !== 'call.closed' &&
+      // Those of strings and tagged values are proved in string-values.test.ts and tagged-values.test.ts.
+      r.representation !== 'string' && r.representation !== 'tagged');
   // A rule of boolean or number has its cases in the programs of that type; every other in those of bigint.
   const listed = (id: string, cases: typeof CASES) => cases.some(([rule]) => covers(rule, id));
   const needed = (of: string | null) => TYPES.find(({ type }) => type === (of === 'boolean' || of === 'number' ? of : 'bigint'))!;
