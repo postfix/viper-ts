@@ -71,7 +71,7 @@ const CASES: Record<string, Case> = {
   },
   upCounterAtStart: {
     source: one('let s = 0n; let i = a.length + 4294967295; while (s < 1n) { s = a[0]!; i++; } if (i < a.length) s = a[i]!; return s;'),
-    requires: ['a.length >= 1'], effects: read, invariants: [['true']], rejected: ['loop_index_entry'],
+    requires: ['a.length >= 1'], effects: read, invariants: [['true']], rejected: ['loop_index_entry', 'loop_index_kept'],
   },
   counterAfterRound: {
     source: one('let s = 0n; let i = 0; while (s < 1n) { s = a[0]!; i++; } if (i < a.length) s = a[i]!; return s;'),
