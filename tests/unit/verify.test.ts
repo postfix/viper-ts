@@ -2770,3 +2770,30 @@ test("targets that together would give too long a receipt end one by one, and th
   assert.deepEqual(reasons, [...names.map((_, i) => (i < kept ? reasons[0] : "UNSUPPORTED_SYNTAX")), null]);
   assert.match(receipt.targets[kept]!.diagnostics[0]!.message, /more than 83886080 bytes in the receipt together/);
 });
+
+test("NaN and Infinity reach the program as the literals of their bits, and the claim names their rules", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/a.ts": "export function f(x: number): number { return x < 0 ? NaN : -Infinity; }\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", ensures: ["result !== result || result === -Infinity"] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.equal(first!.status, "PROVED", JSON.stringify(first));
+  assert.deepEqual(first!.claim!.features.filter((feature) => feature.startsWith("global-") || feature === "scalar.builtins"),
+    ["global-infinity", "global-nan", "scalar.builtins"]);
+  assert.equal(first!.claim!.profile, "m5");
+  const program = readFileSync(join(s.options.out, "targets/0/program.vpr"), "utf8");
+  assert.match(program, /js_bits64\(9221120237041090560\)/);
+  assert.match(program, /js_bits64\(9218868437227405312\)/);
+  const closed = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.builtins"));
+  const [refused] = (await run({ ...setup(t, { files: { "src/a.ts": "export function f(): number { return NaN; }\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }] }).options, openCapabilities: closed })).receipt!.targets;
+  assert.deepEqual([refused!.status, refused!.diagnostics[0]!.message],
+    ["UNSUPPORTED", "the capability scalar.builtins is closed: its rules are not qualified, see semantics/qualification.json"]);
+});
+
+test("a clause that names NaN or Infinity is refused while the gate is closed", LIMIT, async (t) => {
+  const closed = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.builtins"));
+  const s = setup(t, { files: { "src/a.ts": "export function f(x: number): number { return x; }\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", requires: ["x < Infinity"], ensures: [] }] });
+  const [refused] = (await run({ ...s.options, openCapabilities: closed })).receipt!.targets;
+  assert.deepEqual([refused!.status, refused!.diagnostics[0]!.message],
+    ["UNSUPPORTED", "the capability scalar.builtins is closed: its rules are not qualified, see semantics/qualification.json"]);
+});

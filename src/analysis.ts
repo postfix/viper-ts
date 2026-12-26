@@ -285,6 +285,7 @@ const M5: ReadonlySet<CapabilityId> = new Set<CapabilityId>([
   "scalar.math",
   "module.constant",
   "function.value",
+  "scalar.builtins",
 ]);
 
 // `math`: the target, or a function that it calls, uses `Math`. `reads`: it, or a function that it calls, reads
@@ -306,7 +307,7 @@ function gated(
   const math = open.has("scalar.math") ? undefined
     : check.places.get(check.rules.find((rule) => capabilityOf(rule) === "scalar.math") ?? "") ?? check.mathAt;
   const ofMath = math ? [{ message: closedMessage("scalar.math"), span: position(math) }] : [];
-  return [...ofMath, ...[...LOOPS_AND_CALLS, "module.constant" as const, "function.value" as const].flatMap((id) => {
+  return [...ofMath, ...[...LOOPS_AND_CALLS, "module.constant" as const, "function.value" as const, "scalar.builtins" as const].flatMap((id) => {
     if (open.has(id)) return [];
     const used = check.rules.some((rule) => capabilityOf(rule) === id);
     if (!used && !(id === "control.loop" && contract.invariants.length > 0)) return [];
@@ -761,7 +762,8 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   const parsed = await parse();
   const named = await project.analyze(() => namedConstants(found, contract, parsed, check.loops, open.has("function.value")));
   const clauseCheck = checkClauses(contract, { moduleNames: named, parameters: check.parameters, returnType: check.returnType!,
-    ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }) }, parsed, check.loops);
+    ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }),
+    ...(check.globals && { globals: check.globals }) }, parsed, check.loops);
   // The type check of a clause also refuses a comparison with `null` or `undefined` of a value that can be neither.
   // While tagged values are closed, such a target ends at their gate, below, as every target that uses them.
   const nullishClosed = !open.has("scalar.tagged") && clauseCheck.rules.some((rule) => rule === "literal-null" || rule === "literal-undefined");

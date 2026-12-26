@@ -6,5 +6,13 @@
 { "id": "default-import", "syntax": null, "ecmascript": "sec-imports",
   "capability": "function.value", "representation": null,
   "signatures": [],
+  "viper": null, "helper": null },
+{ "id": "global-nan", "syntax": null, "ecmascript": "sec-value-properties-of-the-global-object",
+  "capability": "scalar.builtins", "representation": null,
+  "signatures": [],
+  "viper": null, "helper": null },
+{ "id": "global-infinity", "syntax": null, "ecmascript": "sec-value-properties-of-the-global-object",
+  "capability": "scalar.builtins", "representation": null,
+  "signatures": [],
   "viper": null, "helper": null }
 ] }

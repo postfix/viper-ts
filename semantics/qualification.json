@@ -50,6 +50,10 @@
   {
    "id": "function.value",
    "gate": "closed"
+  },
+  {
+   "id": "scalar.builtins",
+   "gate": "closed"
   }
  ],
  "evidence": {

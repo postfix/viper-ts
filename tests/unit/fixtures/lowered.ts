@@ -85,6 +85,7 @@ async function run(
             ...(check.localDomains && { localDomains: check.localDomains }),
             ...(check.constants && { constants: check.constants }),
             ...(check.math && { math: true }),
+            ...(check.globals && { globals: check.globals }),
           };
           // The clauses are typed by the same signature as the lowering, as in analysis.ts: a result that can be
           // null or undefined is tagged, and no clause then wraps it.

@@ -488,6 +488,7 @@ const M5_FEATURES: ReadonlySet<string> = new Set([
   "scalar.math",
   "module.constant",
   "function.value",
+  "scalar.builtins",
 ]);
 const isM5 = (claim: Claim) => claim.features.some((feature) => M5_FEATURES.has(feature));
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;

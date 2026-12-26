@@ -17,6 +17,7 @@ import type { SourcePosition } from '../evidence/receipt.ts';
 import type { CapabilityId } from '../frontend/capabilities.ts';
 import type { Clause as ContractClause, ParsedClause, TargetContract } from '../frontend/contracts.ts';
 import type { Constant } from '../frontend/constants.ts';
+import { GLOBAL_NUMBERS } from '../frontend/builtins.ts';
 import { numberLiteralValue } from '../frontend/number-literal.ts';
 import { stringLiteralValue } from '../frontend/string-literal.ts';
 import type { ProjectTarget } from '../frontend/project.ts';
@@ -147,8 +148,8 @@ export function updateOf(node: Node): Update | undefined {
 interface Names {
   /** Whether this `undefined` is another value than the global one: a parameter or a local. */
   otherUndefined?(name: Identifier): boolean;
-  /** Whether this `Math` is not a variable: checkFunction has then taken it for that of the library. */
-  isMath(name: Identifier): boolean;
+  /** Whether this name is not a variable: checkFunction has then taken it for the global of the library. */
+  isGlobal(name: Identifier): boolean;
   variable(node: Identifier): Variable;
   span(node: Node): SourcePosition;
   /** The state in which a field is read. */
@@ -186,7 +187,7 @@ function constantValue({ name, type, value, negated }: Constant, span: SourcePos
 function mathName(node: Node, names: Names): string | undefined {
   if (node.kind !== SyntaxKind.PropertyAccessExpression) return undefined;
   const { expression: object, name } = node as PropertyAccessExpression;
-  if (object.kind !== SyntaxKind.Identifier || (object as Identifier).text !== 'Math' || !names.isMath(object as Identifier)) return undefined;
+  if (object.kind !== SyntaxKind.Identifier || (object as Identifier).text !== 'Math' || !names.isGlobal(object as Identifier)) return undefined;
   return identifier(name).text;
 }
 
@@ -245,6 +246,10 @@ function expression(node: Node, names: Names): Expression {
       if (constant) return constant;
       if ((node as Identifier).text === 'undefined' && !names.otherUndefined?.(node as Identifier)) {
         return { kind: 'literal', type: 'nullish', value: undefined, span };
+      }
+      const { text } = node as Identifier;
+      if (Object.hasOwn(GLOBAL_NUMBERS, text) && names.isGlobal(node as Identifier)) {
+        return { kind: 'literal', type: 'number', value: GLOBAL_NUMBERS[text]!.value, span };
       }
       const variable = names.variable(node as Identifier);
       return { kind: 'variable', type: variable.type, variable, span };
@@ -436,7 +441,7 @@ export async function lowerFunction(
     variable: (name) => meant(symbolOf(name), name.text),
     constant: (name) => constantAt(name),
     otherUndefined: ({ pos }) => otherUndefined.has(pos),
-    isMath: (name) => !variables.has(symbolOf(name)),
+    isGlobal: (name) => !variables.has(symbolOf(name)),
     call,
   };
 
@@ -635,7 +640,7 @@ export async function lowerFunction(
         state: 'current',
         fields,
         otherUndefined: () => inScope.has('undefined'),
-        isMath: () => !inScope.has('Math'),
+        isGlobal: (name) => !inScope.has(name.text),
         variable({ text }) {
           const variable = inScope.has(text) ? named(text) : undefined;
           if (!variable) throw new TypeError(`${text} is not allowed in ${clause.id}`);
@@ -762,7 +767,7 @@ export async function lowerFunction(
       state: 'current',
       fields,
       otherUndefined: () => parameters.some((parameter) => parameter.name === 'undefined'),
-      isMath: () => !parameters.some((parameter) => parameter.name === 'Math'),
+      isGlobal: (name) => !parameters.some((parameter) => parameter.name === name.text),
       variable({ text }) {
         const variable = text === 'result' && allowResult ? result : parameters.find((p) => p.name === text);
         if (!variable) throw new TypeError(`${text} is not allowed in ${clause.id}`);

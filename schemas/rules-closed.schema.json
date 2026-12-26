@@ -58,7 +58,8 @@
               "function.inferred-result",
               "scalar.math",
               "module.constant",
-              "function.value"
+              "function.value",
+              "scalar.builtins"
             ]
           },
           "representation": {

@@ -39,9 +39,9 @@ function pathsOf(symbol: Symbol): readonly string[] {
   return paths;
 }
 
-// `Math` of the library: no file of the project or of a package declares it, or adds to it.
-async function isLibraryMath(symbol: Symbol | undefined, isLibrary: IsLibrary): Promise<boolean> {
-  if (symbol?.name !== 'Math' || symbol.declarations.length === 0) return false;
+/** The global of that name of the library: no file of the project or of a package declares it, or adds to it. */
+export async function isLibrarySymbol(symbol: Symbol | undefined, name: string, isLibrary: IsLibrary): Promise<boolean> {
+  if (symbol?.name !== name || symbol.declarations.length === 0) return false;
   for (const path of pathsOf(symbol)) if (!await isLibrary(path)) return false;
   return true;
 }
@@ -130,13 +130,13 @@ export async function libraryMaths(checker: Checker, isLibrary: IsLibrary, root:
   if (found.length === 0) return new Map();
   const symbols = await checker.getSymbolAtLocation(found);
   const result = new Map<number, Identifier>();
-  for (const [i, node] of found.entries()) if (await isLibraryMath(symbols[i], isLibrary)) result.set(node.pos, node);
+  for (const [i, node] of found.entries()) if (await isLibrarySymbol(symbols[i], 'Math', isLibrary)) result.set(node.pos, node);
   return result;
 }
 
 /** Whether `Math` in a clause of the function `at` would be read as another value by the compiler. */
 export const mathIsHidden = async (checker: Checker, isLibrary: IsLibrary, at: Node): Promise<boolean> =>
-  !await isLibraryMath(await checker.resolveName('Math', SymbolFlags.Value | SymbolFlags.Alias, at), isLibrary);
+  !await isLibrarySymbol(await checker.resolveName('Math', SymbolFlags.Value | SymbolFlags.Alias, at), 'Math', isLibrary);
 
 // The search of the project (design "A changed Math"). It accepts only what it understands: each use of the word
 // `Math`, of a name of the global object and of a value that has its type has to be of a listed form, and any
