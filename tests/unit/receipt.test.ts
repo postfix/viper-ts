@@ -1912,7 +1912,8 @@ function elements(): TargetResult {
     },
     obligations: [
       obligation("postcondition", 0, "ensures[0]"), obligation("frame", 0, "effects[0]"), obligation("permission_return", 0, "effects[0]"),
-      obligation("read_effect", 0), obligation("write_effect", 0), obligation("element_frame", 0),
+      obligation("read_effect", 0), obligation("write_effect", 0), obligation("index_bounds", 0), obligation("index_bounds", 1),
+      obligation("element_frame", 0),
     ],
     nonVacuity: { method: "candidate", status: "witness_found", witness: {
       arguments: [{ type: "record" as const, ref: "o0" }, { type: "record" as const, ref: "o0" }],
@@ -1931,6 +1932,51 @@ test("a proved array receipt is refused without the element_frame of its element
   accepted(edited((t) => t.obligations.push(obligation("element_return", 0))));
   refused(edited((t) => t.obligations.push(...[0, 1, 2, 3].map((n) => obligation("element_return", n)))), "too many element_return", message);
   refused(updated((t) => t.obligations.push(obligation("element_return", 0))), "a target without an array", message);
+});
+
+// The literal of a function without an array parameter has a type that no effect names.
+test("an array receipt without an array parameter takes its element_return", () => {
+  accepted(endedAfter(elements(), (t) => {
+    const domain = [{ name: "x", type: "bigint" as const }];
+    Object.assign(t.claim, { features: ["heap.array", "read-element"], inputDomain: domain, effects: [],
+      assumptions: assumptionsOf("src/abs.ts", domain, [], [], { loops: [], imports: false }, false, true) });
+    t.obligations = [obligation("postcondition", 0, "ensures[0]"), obligation("read_effect", 0), obligation("index_bounds", 0),
+      obligation("element_return", 0)];
+    t.nonVacuity.witness = [{ type: "bigint", value: "0" }];
+  }));
+});
+
+test("an array receipt has an index_bounds for each read and write of an element", () => {
+  const without = (...ids: string[]) => endedAfter(elements(), (t) => (t.obligations = t.obligations.filter((o: Obligation) => !ids.includes(o.id))));
+  refused(without("index_bounds:0", "index_bounds:1"), "none", /index_bounds/);
+  refused(without("index_bounds:1"), "one of two", /index_bounds/);
+});
+
+// Guards of the arrays that nothing else holds (code-review-35-3).
+test("a replay of arrays is refused when its heap or an access cannot follow, and the profile is m6", () => {
+  const value = (n: string) => ({ type: "bigint" as const, value: n });
+  const apart = {
+    arguments: [{ type: "record" as const, ref: "o0" }, { type: "record" as const, ref: "o1" }],
+    objects: [{ id: "o0", elements: [value("1")] }, { id: "o1", elements: [value("1")] }],
+  };
+  const violated = (edit: (heap: any[], accesses: any[]) => void) => endedAfter(elements(), (t) => {
+    const heap = [{ id: "o0", length: 1, elements: { 0: value("1") } }, { id: "o1", length: 1, elements: { 0: value("2") } }];
+    const accesses = [{ operation: "read", object: "o0", field: "0" }, { operation: "write", object: "o1", field: "0" }];
+    edit(heap, accesses);
+    for (const o of t.obligations) Object.assign(o, o.kind === "postcondition" ? { state: "REJECTED" } : { state: "UNKNOWN" }, { diagnostic: "d" });
+    t.backend.decision = "verification_failure";
+    Object.assign(t, {
+      status: "VIOLATION", reasonCode: "POSTCONDITION_VIOLATED",
+      nonVacuity: { method: "candidate", status: "witness_found", witness: structuredClone(apart), limitReached: false },
+      replay: { status: "violation_found", witness: structuredClone(apart), clauseId: "ensures[0]", executionIdentity: identity,
+        concreteOutcome: { returned: zeroValue, heap, accesses } },
+    });
+  });
+  accepted(violated(() => {}));
+  refused(violated((heap) => (heap[1].length = 2)), "longer without a write at the end", /heap|follow/);
+  refused(violated((heap) => (heap[1].elements = {})), "an element disappeared", /heap|follow/);
+  refused(violated((_, accesses) => accesses.push({ operation: "write", object: "o1", field: "length" })), "a write of length", /names no field/);
+  refused(endedAfter(elements(), (t) => (t.claim.profile = "m5")), "another profile", /profile m6/);
 });
 
 test("effectObligationsFit looks at each array parameter a few times, not once for each effect on elements", () => {

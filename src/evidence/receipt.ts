@@ -689,13 +689,11 @@ const refutes = ({ kind, state }: Obligation) => state === "REJECTED" && kind !=
 /**
  * Whether the element_frame and element_return obligations can be those of the claim. A method has one
  * element_frame for each element type of its array parameters that it reaches, so at least for those with an
- * effect; and one element_return for a reached type without an effect. Which types are reached is in the body,
- * so `decide` has the exact number.
+ * effect; and one element_return for a reached type without an effect, of which there are four. Which types are
+ * reached is in the body, also through literals and callees, so `decide` has the exact numbers.
  */
-function elementLinesFit(
-  obligations: readonly Pick<Obligation, "kind">[],
-  effects: readonly Pick<Claim["effects"][number], "root" | "elements">[], domain: Claim["inputDomain"],
-): boolean {
+function elementLinesFit(obligations: readonly Pick<Obligation, "kind">[], claim: Claim): boolean {
+  const { effects, inputDomain: domain } = claim;
   const places = new Map(domain.map((parameter) => [parameter.name, parameter] as const).reverse());
   const given = new Set(domain.flatMap((parameter) => (parameter.type === "array" ? [parameter.element] : [])));
   const named = new Set(effects.flatMap(({ root, elements }) => {
@@ -704,8 +702,9 @@ function elementLinesFit(
   }));
   const count = (kind: ObligationKind) => obligations.filter((o) => o.kind === kind).length;
   const frames = count("element_frame");
-  // There are four element types.
-  return frames >= named.size && frames <= given.size && count("element_return") <= (given.size === 0 ? 0 : 4 - named.size);
+  const returns = count("element_return");
+  // The features are only read when there is something to allow.
+  return frames >= named.size && frames <= given.size && returns <= 4 - named.size && (returns === 0 || hasArrays(claim));
 }
 
 /**
@@ -1201,13 +1200,20 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   const wrongCalls = loopsAndCallsProblem(result, targets);
   if (wrongCalls !== null) return wrongCalls;
   if (!effectObligationsFit(obligations, claim.effects, claim.inputDomain)) return "not one frame or permission_return obligation for each effect that needs one";
-  if (!elementLinesFit(obligations, claim.effects, claim.inputDomain)) return "not the element_frame or element_return obligations of the arrays of the claim";
+  if (!elementLinesFit(obligations, claim)) return "not the element_frame or element_return obligations of the arrays of the claim";
   // The body is not here. The features say whether it writes a field, and whether it or a clause reads one.
   const has = (kind: ObligationKind) => obligations.some((o) => o.kind === kind);
   if (has("write_effect") !== usesAny(claim, "write-field", "write-element")) {
     return "write_effect obligations and the features write-field and write-element come together";
   }
   if (has("read_effect") && !usesAny(claim, "read-field", "read-element")) return "a read_effect obligation without the feature read-field";
+  // Each access to an element has its index_bounds. With fields too, the obligations do not say which are elements.
+  const number = (kind: ObligationKind) => obligations.filter((o) => o.kind === kind).length;
+  const bounds = number("index_bounds");
+  if (bounds !== number("read_effect") + number("write_effect") &&
+    (!usesAny(claim, "read-field", "write-field") || (bounds === 0 && usesAny(claim, "write-element")))) {
+    return "not one index_bounds obligation for each access to an element";
+  }
   if (sharedPosition(obligations)) return "two obligations of one kind are at one place in the Viper program";
 
   const fits = (witness: FileInput) => checkInput(fromFile(witness), claim.inputDomain) === null;

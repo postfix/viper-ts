@@ -49,8 +49,9 @@ test('a clause calls each helper where no tag stands over it', LIMIT, async () =
   }
 });
 
-test('a clause with the helper under a tag is refused, in both orders and nested', LIMIT, async () => {
-  for (const [helper, [base, call]] of Object.entries(CALLS)) {
+// One test for each helper: each clause starts the compiler.
+for (const [helper, [base, call]] of Object.entries(CALLS)) {
+  test(`a clause with ${helper} under a tag is refused, in both orders and nested`, LIMIT, async () => {
     const [other, condition] = BASES[base];
     for (const text of [
       `${other} === ${call}`, `${call} === ${other}`, `${other} !== ${call}`, `${call} !== ${other}`,
@@ -61,5 +62,5 @@ test('a clause with the helper under a tag is refused, in both orders and nested
     ]) {
       await assert.rejects(clause(text), /a division, a read of an element or a use of such a value/, `${helper}: ${text}`);
     }
-  }
-});
+  });
+}

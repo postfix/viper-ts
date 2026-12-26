@@ -25,7 +25,7 @@ const h = (text: string) => createHash("sha256").update(text).digest("hex");
 
 // A runner that finds every program correct, but for the program that asks whether a precondition can hold: its
 // `assert false` has to fail. The program of a target can have one too, for an index that is never in an array.
-async function standIn(input: RunnerInput): Promise<RunnerRun> {
+export async function standIn(input: RunnerInput): Promise<RunnerRun> {
   const program = stripNodes(readFileSync(input.programPath, "utf8"));
   const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!)
     // Silicon lists the members with a body; the fact functions of semantics/index.vpr and the initialisers of
