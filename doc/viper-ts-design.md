@@ -13,7 +13,7 @@ Viper-TS is a command-line tool that tries to prove that a TypeScript function m
 
 A run writes a JSON receipt, unless its command line is wrong, it is interrupted or it cannot write the bundle. The receipt states what was proved, for which inputs, under which assumptions and with which tool versions. If the tool cannot support a language construct or finish a proof, the receipt says so and the run does not count as a proof.
 
-The tool runs offline and on its own. It needs no hosted service and no LLM. M0 to M4 are implemented: `check-env`, `verify` and `reproduce`, for functions on `boolean`, `bigint` and `number` values and on records of them, with loops that have written invariants and calls between verified functions. Of M5, strings and tagged values are in the code, and so are `Math`, module constants and result types that are not written ([M5 rest design](viper-ts-m5-rest-design.md)): `scalar.string`, `scalar.tagged`, `scalar.math`, `module.constant` and `function.inferred-result` are closed in this version. M6 is not implemented. There is no release and no published runner JAR.
+The tool runs offline and on its own. It needs no hosted service and no LLM. M0 to M4 are implemented: `check-env`, `verify` and `reproduce`, for functions on `boolean`, `bigint` and `number` values and on records of them, with loops that have written invariants and calls between verified functions. Of M5, strings and tagged values are in the code, and so are `Math`, module constants and result types that are not written ([M5 rest design](viper-ts-m5-rest-design.md)): their capabilities are open in this version. M6 is not implemented. There is no release and no published runner JAR.
 
 ## The Problem
 
