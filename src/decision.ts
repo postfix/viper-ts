@@ -13,7 +13,7 @@ import {
 import type { TraceReport } from "./evidence/trace.ts";
 import type { InvariantEntry } from "./frontend/contracts.ts";
 import type { LoopCheck } from "./frontend/subset.ts";
-import { judgeProof, preconditionErrors } from "./silver/obligations.ts";
+import { judgeProof, preconditionErrors, type QuantifiedPermissionSite } from "./silver/obligations.ts";
 import { withoutFolders } from "./terminal.ts";
 import { stableStringify } from "./json.ts";
 import { isNullish, VALUE_TYPES, type Value, type ValueType } from "./values.ts";
@@ -95,6 +95,7 @@ export interface ProgramRun {
   run: RunnerRun;
   members: string[];
   preconditionClauses?: { member: string; silverSpan: ViperPosition }[];
+  quantifiedPermissionSites?: QuantifiedPermissionSite[];
 }
 
 export interface ToolFailure { reasonCode: "RUNNER_FAILED" | "RESULT_INCONSISTENT" | "CONFINEMENT_FAILED"; message: string }
@@ -164,7 +165,7 @@ export function readMainProof(program: ProgramRun, obligations: readonly Unjudge
   const own = ({ member }: RunnerError) => member === null || program.members.includes(member);
   const read = receiptVersion === 2 ? errors.map(({ reasonUnknown: _, ...error }): RunnerError => error) : errors;
   const judged = judgeProof(obligations.map((obligation): Obligation => ({ ...obligation, state: "NOT_RUN" })),
-    { outcome, result: result && { ...result, errors: read.filter(own) } });
+    { outcome, result: result && { ...result, errors: read.filter(own) } }, program.quantifiedPermissionSites);
   const stray = read.find((error) => !own(error) || judged.unmatched.includes(error));
   const failure = unfit ?? (stray ? inconsistent(`The error ${stray.kind} belongs to no obligation`) : null);
   const failed = judged.obligations.some(({ state, gaveUp }) => state === "REJECTED" || gaveUp);

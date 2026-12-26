@@ -75,6 +75,46 @@ test('a quantified requires read past the end maps to well_formed', LIMIT, async
     [['well_formed', 'requires[0]']]);
 });
 
+test('a quantified invariant and callee require prove, while an unsafe quantified postcondition is rejected', LIMIT, async () => {
+  const [loop] = await lowerControl(
+    'export function loop(a: bigint[], n: number): number { let i = 0; while (i < n) { i++; } return i; }',
+    [{
+      symbol: 'loop', requires: ['n === a.length', 'forall(k, 0, n, a[k] >= 0n)'],
+      ensures: ['forall(k, 0, n, a[k] >= 0n)'],
+      invariants: [['n === a.length', 'forall(k, 0, n, a[k] >= 0n)']], effects: read,
+    }],
+  );
+  const loopProgram = emitProgram(loop!);
+  const loopRun = await run(folder, 'quantified-loop-invariant', loopProgram.text);
+  assert.equal(loopRun.outcome, 'success', loopRun.log.toString());
+  assert.deepEqual(judgeProof([...loopProgram.obligations, ...loopProgram.added], loopRun, loopProgram.quantifiedPermissionSites).unmatched, []);
+
+  const [callee, caller] = await lowerControl(
+    'export function positive(a: bigint[], n: number): bigint { return 0n; } export function call(a: bigint[], n: number): bigint { return positive(a, n); }',
+    [
+      { symbol: 'positive', requires: ['n === a.length', 'forall(k, 0, n, a[k] >= 0n)'], effects: read },
+      { symbol: 'call', requires: ['n === a.length', 'forall(k, 0, n, a[k] >= 0n)'], effects: read },
+    ],
+  );
+  for (const fn of [callee!, caller!]) {
+    const program = emitProgram(fn);
+    const got = await run(folder, `quantified-call-${fn.name}`, program.text);
+    assert.equal(got.outcome, 'success', got.log.toString());
+    assert.deepEqual(judgeProof([...program.obligations, ...program.added], got, program.quantifiedPermissionSites).unmatched, []);
+  }
+
+  const [unsafe] = await lowerControl(
+    'export function unsafe(a: bigint[]): bigint { return 0n; }',
+    [{ symbol: 'unsafe', ensures: ['forall(k, 0, a.length, a[k] > 0n)'], effects: read }],
+  );
+  const unsafeProgram = emitProgram(unsafe!);
+  const unsafeRun = await run(folder, 'unsafe-quantified-postcondition', unsafeProgram.text);
+  assert.equal(unsafeRun.outcome, 'verification_failure', unsafeRun.log.toString());
+  const unsafeProof = judgeProof([...unsafeProgram.obligations, ...unsafeProgram.added], unsafeRun, unsafeProgram.quantifiedPermissionSites);
+  assert.deepEqual(unsafeProof.unmatched, [], unsafeRun.log.toString());
+  assert.ok(unsafeProof.obligations.some(({ kind, state }) => kind === 'postcondition' && state === 'REJECTED'));
+});
+
 test('quantified requires and ensured claims are nonvacuous', LIMIT, async () => {
   await vacuity(folder, 'scalar-vacuity', SCALAR);
   await vacuity(folder, 'index-bounds-vacuity', INDEX_BOUNDS);

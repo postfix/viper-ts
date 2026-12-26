@@ -11,7 +11,7 @@ import type { SourcePosition, ViperPosition } from '../evidence/receipt.ts';
 import type { ModelParameter } from '../evidence/model.ts';
 import type { Clause, Effect, ElementEffect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
 import { comparesLengths, integralConstant, isLength, lengthConstants } from '../lower/lengths.ts';
-import { indexTermsOf, quantifiedClause, quantifiersOf } from '../lower/quantifiers.ts';
+import { indexTermsOf, quantifiersOf } from '../lower/quantifiers.ts';
 import { allocatedTypes, elementTypesOf, isElementLine, loopLines, type ElementLine, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { countersOf, type Compared, type CounterValue, type Counters } from '../lower/counters.ts';
@@ -19,7 +19,7 @@ import { inTemporaries, throws } from '../lower/temporaries.ts';
 import { SEMANTICS_FILES, type Mapped, type Origin, type Reason } from './map.ts';
 import { baseOf, isArray, elementOf, type ArrayKind, isTagged, numberBits, stringOf, type Nullish, type ScalarType } from '../values.ts';
 const staticType = (type: string, nullable?: readonly Nullish[]) => (nullable ? `${type}?` : type) as ScalarType;
-import { listObligations, type Listed, type Site } from './obligations.ts';
+import { listObligations, type Listed, type QuantifiedPermissionSite, type Site } from './obligations.ts';
 
 export interface Program extends Mapped {
   // A callee's header also says which callee it is.
@@ -28,6 +28,8 @@ export interface Program extends Mapped {
   members: string[];
   /** Quantified requires clauses, for classifying their precondition-probe errors. */
   preconditionClauses?: { member: string; silverSpan: ViperPosition }[];
+  /** Quantified invariant and call-requires sites, for narrowly classifying permission failures. */
+  quantifiedPermissionSites?: QuantifiedPermissionSite[];
 }
 
 // The text of a program can be as large as a file of a bundle, which holds it. It is ASCII: one byte a unit.
@@ -43,42 +45,6 @@ export class ProgramLimitError extends Error {
 
   constructor(limit: number, message = `the Viper program would be longer than ${limit} bytes`) {
     super(message);
-  }
-}
-
-/** A clause that this version cannot write as Viper (step 3 of the quantifier design). */
-export class NotLoweredError extends Error {
-  override readonly name = 'NotLoweredError';
-  readonly span: SourcePosition;
-
-  constructor({ span }: { span: SourcePosition }) {
-    super("a quantifier in this target's loop invariants or callees is not lowered to Viper in this version, so nothing about this target is proved");
-    this.span = span;
-  }
-}
-
-function refuseQuantifiers(fn: FunctionIr): void {
-  const clause = quantifiedClause(fn);
-  if (clause && !fn.requires.includes(clause) && !fn.ensures.includes(clause)) throw new NotLoweredError(clause);
-  const inBody = (statements: readonly Statement[]): Clause | undefined => {
-    for (const statement of statements) {
-      if (statement.kind === 'loop') {
-        const clause = statement.invariants.find(({ expression }) => quantifiersOf(expression).length > 0);
-        if (clause) return clause;
-        const nested = inBody([...statement.test, ...statement.body, ...statement.update]);
-        if (nested) return nested;
-      } else if (statement.kind === 'if') {
-        const nested = inBody([...statement.thenBody, ...statement.elseBody]);
-        if (nested) return nested;
-      }
-    }
-    return undefined;
-  };
-  const invariant = inBody(fn.body);
-  if (invariant) throw new NotLoweredError(invariant);
-  for (const { fn: callee } of fn.callees) {
-    const nested = quantifiedClause(callee);
-    if (nested) throw new NotLoweredError(nested);
   }
 }
 
@@ -329,8 +295,12 @@ function withArguments(e: Expression, args: Expression[]): Expression {
   };
   switch (e.kind) {
     case 'literal': return e;
-    case 'variable': return argument(e.variable);
-    case 'quantifier': throw new TypeError('a quantifier is not lowered to Viper');
+    case 'variable': return e.variable.kind === 'bound' ? e : argument(e.variable);
+    case 'quantifier': return {
+      ...e,
+      ranges: e.ranges.map(({ variable, start, end }) => ({ variable, start: put(start), end: put(end) })),
+      body: put(e.body),
+    };
     case 'unary':
     case 'wrap':
     case 'length':
@@ -398,6 +368,7 @@ class Writer {
   private readonly headers: { name: string; at: number; callee: number }[] = [];
   // Where each clause of the contract is written, and the first call of each callee.
   readonly clauses: Mark[] = [];
+  readonly quantifiedPermissionMarks: { kind: QuantifiedPermissionSite['kind']; start: number; end: number }[] = [];
   readonly firstCalls = new Map<number, SourcePosition>();
 
   constructor(fn: FunctionIr, limit: number) {
@@ -718,6 +689,12 @@ class Writer {
       this.usesNumber = true;
       this.helpers.add('js_ix_bound');
       if (clauseId !== undefined) this.record({ kind: 'contract_range', clauseId, sourceSpan: e.span, start, end: this.text.length });
+    } else if (e.kind === 'literal' && e.type === 'number') {
+      const start = this.text.length;
+      this.write(`js_ix_bound(${numberLiteral(numberBits(e.value as number))})`);
+      this.usesNumber = true;
+      this.helpers.add('js_ix_bound');
+      if (clauseId !== undefined) this.record({ kind: 'contract_range', clauseId, sourceSpan: e.span, start, end: this.text.length });
     } else if (e.kind === 'binary' && (e.operator === '+' || e.operator === '-')) {
       const by = integralConstant(e.right);
       if (by === undefined) throw new TypeError('a range offset is not an integer literal');
@@ -731,7 +708,14 @@ class Writer {
 
   private quantifier(e: Extract<Expression, { kind: 'quantifier' }>, clauseId?: string): number {
     const depth = this.quantifierDepth++;
-    const names = e.ranges.map(({ variable }) => [variable, `q${depth}_${plain(variable.name)}`] as const);
+    const used = new Set<string>();
+    const names = e.ranges.map(({ variable }) => {
+      const base = `q${depth}_${plain(variable.name)}`;
+      let name = base;
+      for (let suffix = 1; used.has(name); suffix++) name = `${base}_${suffix}`;
+      used.add(name);
+      return [variable, name] as const;
+    });
     for (const [variable, name] of names) this.boundNames.set(variable, name);
     const arrays = names.map(([variable]) => [...new Set(elementsOf(e.body)
       .filter(({ index }) => index.kind === 'variable' && index.variable === variable)
@@ -960,6 +944,10 @@ class Writer {
         return this.expression(put, clause.id);
       });
       this.mark({ kind: 'call_requires', callee: { index, id: clause.id }, sourceSpan: span }, start, put, facts);
+      if (quantifiersOf(put).length > 0) {
+        const mark = this.marks.at(-1)!;
+        this.quantifiedPermissionMarks.push({ kind: 'call_requires', start: mark.start, end: mark.end });
+      }
       this.write(`\n${indent}`);
     }
     this.from(span, 'assignment', 'source');
@@ -1141,7 +1129,15 @@ class Writer {
       const start = this.expression(clause.expression, clause.id);
       const found = { clauseId: clause.id, sourceSpan: clause.span };
       this.mark({ kind: 'invariant_entry', ...found }, start, clause.expression, facts);
+      if (quantifiersOf(clause.expression).length > 0) {
+        const mark = this.marks.at(-1)!;
+        this.quantifiedPermissionMarks.push({ kind: 'invariant_entry', start: mark.start, end: mark.end });
+      }
       this.mark({ kind: 'invariant_kept', ...found }, start, clause.expression, facts);
+      if (quantifiersOf(clause.expression).length > 0) {
+        const mark = this.marks.at(-1)!;
+        this.quantifiedPermissionMarks.push({ kind: 'invariant_kept', start: mark.start, end: mark.end });
+      }
       this.clause(clause, at);
     }
     this.from(loop.span, 'loop-structure');
@@ -1732,7 +1728,6 @@ function signature(out: Writer, name: string, bounded = false): void {
 export function emitProgram(
   fn: FunctionIr, { maxBytes = MAX_PROGRAM_LENGTH }: { maxBytes?: number } = {},
 ): Program & { obligations: Listed[]; added: Listed[] } {
-  refuseQuantifiers(fn);
   const out = new Writer(fn, maxBytes);
   out.callees();
   signature(out, `m_${plain(fn.name)}`, true);
@@ -1772,12 +1767,20 @@ export function emitProgram(
       kind: 'closure_callee' as const, callee: { index: callee }, sourceSpan: out.firstCalls.get(callee)!, silverSpan: lineOf(line),
     }])),
   ];
-  return { ...program, obligations: listObligations(sites), added: listObligations(added) };
+  const obligations = listObligations(sites);
+  const quantifiedPermissionSites = out.quantifiedPermissionMarks.map(({ kind, start, end }) => {
+    const silverSpan = position(offset + start, offset + end);
+    const obligation = obligations.find((one) => one.kind === kind && one.silverSpan.startLine === silverSpan.startLine &&
+      one.silverSpan.startColumn === silverSpan.startColumn && one.silverSpan.endLine === silverSpan.endLine &&
+      one.silverSpan.endColumn === silverSpan.endColumn);
+    if (!obligation) throw new Error(`the quantified ${kind} site has no obligation`);
+    return { id: obligation.id, kind, silverSpan: obligation.silverSpan };
+  });
+  return { ...program, obligations, added: listObligations(added), quantifiedPermissionSites };
 }
 
 /** Silicon proves it exactly when no input satisfies the preconditions. */
 export function emitPrecondition(fn: FunctionIr): Program {
-  refuseQuantifiers(fn);
   const out = new Writer(fn, MAX_PROGRAM_LENGTH);
   out.from(fn.span, 'method-header', 'source');
   out.write(header(out, `m_${plain(fn.name)}`));

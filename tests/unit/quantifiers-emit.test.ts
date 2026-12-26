@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { emitPrecondition, emitProgram, NotLoweredError } from '../../src/silver/emit.ts';
+import { emitPrecondition, emitProgram } from '../../src/silver/emit.ts';
 import { MapBuilder, stripNodes } from '../../src/silver/map.ts';
 import { lowerControl } from './fixtures/controlled.ts';
-
-const NOT_LOWERED = "a quantifier in this target's loop invariants or callees is not lowered to Viper in this version, so nothing about this target is proved";
 
 test('a scalar forall clause lowers to a guarded Viper quantifier with its slot trigger', async () => {
   const [fn] = await lowerControl(
@@ -16,6 +14,22 @@ test('a scalar forall clause lowers to a guarded Viper quantifier with its slot 
   assert.ok(program.includes(
     'forall q0_i: Int :: {js_slot(v0_a, q0_i)} 0 <= q0_i && q0_i < js_length(v0_a) ==> ((js_slot(v0_a, q0_i).js_el_bigint > 0))',
   ), program);
+});
+
+test('a quantified loop invariant emits one Viper clause for entry and preservation checks', async () => {
+  const [fn] = await lowerControl(
+    'export function f(a: bigint[]): number { let i = 0; while (i < a.length) { i++; } return i; }',
+    [{ symbol: 'f', invariants: [['forall(k, 0, a.length, a[k] > 0n)']], effects: ['r a.[]'] }],
+  );
+
+  const emitted = emitProgram(fn!);
+  const invariant = emitted.obligations.filter(({ kind }) => kind === 'invariant_entry' || kind === 'invariant_kept');
+  assert.deepEqual(invariant.map(({ kind }) => kind), ['invariant_entry', 'invariant_kept']);
+  assert.equal(invariant[0]!.silverSpan.startLine, invariant[1]!.silverSpan.startLine);
+  assert.equal(invariant[0]!.silverSpan.startColumn, invariant[1]!.silverSpan.startColumn);
+  assert.deepEqual(emitted.quantifiedPermissionSites, invariant.map(({ id, kind, silverSpan }) => ({ id, kind, silverSpan })));
+  const line = emitted.text.split('\n')[invariant[0]!.silverSpan.startLine - 1]!;
+  assert.match(line, /forall q0_k: Int :: \{js_slot\(v0_a, q0_k\)\} 0 <= q0_k && q0_k < js_length\(v0_a\) ==>/);
 });
 
 test('a quantified postcondition span excludes the emitter wrapper parentheses', async () => {
@@ -85,23 +99,68 @@ test('exists and two nested forall ranges keep separate slot triggers and entry 
   assert.equal(emitted.obligations.filter(({ kind }) => kind === 'contract_index').length, 0);
 });
 
-test('quantifiers in loop invariants remain refused until invariant lowering', async () => {
-  const [fn] = await lowerControl(
-    'export function f(a: bigint[], n: number): number { let j = 0; while (j < n) { j = j + 1; } return j; }',
-    [{ symbol: 'f', invariants: [['forall(k, 0, a.length, a[k] > 0n)']], effects: ['r a.[]'] }],
+test('a quantified callee precondition substitutes arguments without capturing its bound names', async () => {
+  const [, fn] = await lowerControl(
+    'export function positive(a: bigint[], limit: number): boolean { return true; } export function f(b: bigint[], n: number): boolean { return positive(b, n); }',
+    [
+      { symbol: 'positive', requires: ['forall(i, 0, limit, forall(j, i + 1, limit, a[i] <= a[j]))'], effects: ['r a.[]'] },
+      { symbol: 'f', effects: ['r b.[]'] },
+    ],
   );
-  assert.throws(() => emitProgram(fn!), (error: unknown) => error instanceof NotLoweredError && error.message === NOT_LOWERED);
+
+  assert.ok(fn!.callees.length > 0);
+  const emitted = emitProgram(fn!);
+  const call = emitted.obligations.find(({ kind }) => kind === 'call_requires');
+  assert.ok(call);
+  const line = emitted.text.split('\n')[call.silverSpan.startLine - 1]!;
+  assert.match(line, /forall q0_i: Int, q0_j: Int :: \{js_slot\(v0_b, q0_i\), js_slot\(v0_b, q0_j\)\}/);
+  assert.match(line, /q0_i \+ 1\) <= q0_j && q0_j < js_ix_bound\(v1_n\)/);
+  assert.match(line, /js_slot\(v0_b, q0_i\)\.js_el_bigint <= js_slot\(v0_b, q0_j\)\.js_el_bigint/);
+  assert.deepEqual(call.callee, { index: 0, id: 'requires[0]' });
+  assert.deepEqual(emitted.quantifiedPermissionSites, [{ id: call.id, kind: 'call_requires', silverSpan: call.silverSpan }]);
 });
 
-test('quantified callee clauses remain refused until call-site substitution is implemented', async () => {
-  const [callee, caller] = await lowerControl(
-    'export function positive(a: bigint[]): boolean { return true; } export function f(a: bigint[]): boolean { return positive(a); }',
+test('a substituted whole numeric bound becomes an Int and other numeric literals stay checked', async () => {
+  const emitCall = async (argument: string) => {
+    const [, caller] = await lowerControl(
+      `export function positive(a: bigint[], limit: number): boolean { return true; } export function f(a: bigint[]): boolean { return positive(a, ${argument}); }`,
+      [
+        { symbol: 'positive', requires: ['forall(i, 0, limit, a[i] > 0n)'], effects: ['r a.[]'] },
+        { symbol: 'f', effects: ['r a.[]'] },
+      ],
+    );
+    return stripNodes(emitProgram(caller!).text);
+  };
+
+  assert.match(await emitCall('4'), /q0_i < 4/);
+  assert.match(await emitCall('1.5'), /q0_i < js_ix_bound\(4609434218613702656\)/);
+
+  const [, caller] = await lowerControl(
+    'export function positive(a: bigint[], limit: number): boolean { return true; } export function f(a: bigint[], n: number): boolean { return positive(a, n); }',
     [
-      { symbol: 'positive', requires: ['forall(i, 0, a.length, a[i] > 0n)'], effects: ['r a.[]'] },
+      { symbol: 'positive', requires: ['forall(i, 0, limit, a[i] > 0n)'], effects: ['r a.[]'] },
       { symbol: 'f', effects: ['r a.[]'] },
     ],
   );
-  assert.ok(caller!.callees.length > 0);
-  assert.throws(() => emitProgram(caller!), (error: unknown) => error instanceof NotLoweredError && error.message === NOT_LOWERED);
-  assert.ok(stripNodes(emitProgram(callee!).text).includes('forall q0_i: Int'));
+  const statement = caller!.body.find((one) => one.kind === 'return');
+  assert.ok(statement?.kind === 'return' && statement.value.kind === 'call');
+  if (!statement || statement.kind !== 'return' || statement.value.kind !== 'call') return;
+  statement.value.arguments[1] = { kind: 'literal', type: 'number', value: NaN, span: statement.value.arguments[1]!.span };
+  assert.match(stripNodes(emitProgram(caller!).text), /q0_i < js_ix_bound\(9221120237041090560\)/);
+});
+
+test('distinct Unicode binders stay distinct in a paired Viper quantifier', async () => {
+  const [fn] = await lowerControl(
+    'export function f(a: bigint[]): boolean { return true; }',
+    [{ symbol: 'f', ensures: ['forall(α, 0, a.length, forall(β, α + 1, a.length, a[α] <= a[β]))'], effects: ['r a.[]'] }],
+  );
+
+  const program = stripNodes(emitProgram(fn!).text);
+  const names = /forall (\w+): Int, (\w+): Int :: \{js_slot\(v0_a, (\w+)\), js_slot\(v0_a, (\w+)\)\}/.exec(program);
+  assert.ok(names, program);
+  assert.equal(names[1], names[3]);
+  assert.equal(names[2], names[4]);
+  assert.notEqual(names[1], names[2]);
+  assert.ok(program.includes(`${names[1]} + 1) <= ${names[2]}`), program);
+  assert.ok(program.includes(`js_slot(v0_a, ${names[1]}).js_el_bigint <= js_slot(v0_a, ${names[2]}).js_el_bigint`), program);
 });

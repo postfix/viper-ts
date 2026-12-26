@@ -70,6 +70,22 @@ const is = (got: { status: Status; reasonCode: ReasonCode | null }, status: Stat
   assert.deepEqual([got.status, got.reasonCode], [status, reasonCode]);
 const states = (got: { obligations: { state: string }[] }) => got.obligations.map((o) => o.state);
 
+test("only a mapped quantified call-requires site accepts an insufficient-permission error", () => {
+  const call: UnjudgedObligation = {
+    id: "call_requires:0", kind: "call_requires", callee: { index: 0, id: "requires[0]" }, sourceSpan: SPAN,
+    silverSpan: silver(9), origin: "contract", sourceSha256: "a".repeat(64),
+  };
+  const failed = error("assert.failed", 9, { reason: "insufficient.permission" });
+  const site = { id: call.id, kind: "call_requires" as const, silverSpan: call.silverSpan };
+  const quantified = readMainProof({ ...main("verification_failure", [failed]), quantifiedPermissionSites: [site] }, [call]);
+  assert.equal(quantified.failure, null);
+  assert.deepEqual(states(quantified), ["REJECTED"]);
+
+  const plain = readMainProof(main("verification_failure", [failed]), [call]);
+  assert.notEqual(plain.failure, null);
+  assert.deepEqual(states(plain), ["UNKNOWN"]);
+});
+
 test("row 7: PROVED needs a complete success", () => {
   const got = decide(facts());
   is(got, "PROVED", null);

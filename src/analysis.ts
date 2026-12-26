@@ -37,7 +37,7 @@ import { structureOf } from "./json.ts";
 import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules, type Callee } from "./lower/lower.ts";
 import { indexTermsOf } from "./lower/quantifiers.ts";
-import { emitPrecondition, emitProgram, modelParameters, NotLoweredError, ProgramLimitError, type Program } from "./silver/emit.ts";
+import { emitPrecondition, emitProgram, modelParameters, ProgramLimitError, type Program } from "./silver/emit.ts";
 import { MapBuilder } from "./silver/map.ts";
 import { resolvedClause, type ResolvedContract } from "./evidence/contract.ts";
 import { textProblem } from "./silver/text.ts";
@@ -916,9 +916,8 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   try {
     program = emit.program(ir);
   } catch (error) {
-    if (!(error instanceof ProgramLimitError) && !(error instanceof NotLoweredError)) throw error;
-    const span = error instanceof NotLoweredError ? error.span : null;
-    return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: error.message, span }]) };
+    if (!(error instanceof ProgramLimitError)) throw error;
+    return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: error.message, span: null }]) };
   }
   const precondition = emit.precondition(ir);
   // The precondition program is counted also when it does not run, which depends on the search.
@@ -992,7 +991,8 @@ async function proveTarget(
   const save = (name: string, bytes: Uint8Array) => files.set(`targets/${index}/${name}`, bytes);
   const runner = options.runner ?? runRunner;
   // Writes a program and runs it. The files of the run are evidence also when it gives nothing.
-  const prove = async (name: string, resultName: string, logName: string, { text, members, preconditionClauses }: Program) => {
+  const prove = async (name: string, resultName: string, logName: string,
+    { text, members, preconditionClauses, quantifiedPermissionSites }: Program) => {
     const programPath = join(folder, name);
     await writeFile(programPath, text);
     save(name, Buffer.from(text));
@@ -1001,7 +1001,8 @@ async function proveTarget(
     if (run.start) invocations.add(tool, { ...run.start, inputSha256: sha256(Buffer.from(text)) });
     save(logName, run.log);
     if (run.resultBytes !== null) save(resultName, run.resultBytes);
-    return { run, members, ...(preconditionClauses && { preconditionClauses }) };
+    return { run, members, ...(preconditionClauses && { preconditionClauses }),
+      ...(quantifiedPermissionSites && { quantifiedPermissionSites }) };
   };
 
   const model = modelParameters(ir);
