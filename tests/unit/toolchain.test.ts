@@ -20,6 +20,7 @@ import { probeReplay } from "../../src/evidence/container.ts";
 import type { CheckEnvOptions, HostConfig, LockFile } from "../../src/toolchain.ts";
 import { launcher } from "./launcher.ts";
 import { HANG_MS } from "./helpers/hang.ts";
+import { waitFor } from "./helpers/wait.ts";
 
 // Stand-in tools: small files whose hashes are written here by hand or with the rule of the design.
 function folder(t: TestContext) {
@@ -311,10 +312,9 @@ test("checkContainerEngine says that a program did not answer in time", async (t
   const s = installation(t);
   const script = `#!/bin/sh\n: >'${s.at("asleep")}'\nexec sleep 600\n`;
   const config = { ...s.config, containerPath: s.write("engine", script, 0o755), containerEngine: "podman" as const };
-  const pause = setImmediate;
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const result = checkContainerEngine(config, {});
-  while (!existsSync(s.at("asleep"))) await new Promise<void>((done) => pause(done));
+  await waitFor(() => existsSync(s.at("asleep")), "the engine sleeps", result);
   t.mock.timers.tick(120_000);
   assert.deepEqual(await result, { reason: "engine_timeout" });
 });
@@ -328,13 +328,12 @@ test("the replay probe says that the engine did not answer in time, whichever ca
     "ps, asked when there is no image": `case "$1" in image) exit 1;; ps) ${hang};; esac`,
     "the test run": `case "$1" in run) ${hang};; inspect) exit 1;; esac`,
   };
-  const pause = setImmediate;
   for (const [name, script] of Object.entries(calls)) {
     rmSync(s.at("asleep"), { force: true });
     const path = s.write("engine", `#!/bin/sh\n${script}\n`, 0o755);
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const probed = probeReplay({ name: "podman", version: "1", path, env: {} }, "image");
-    while (!existsSync(s.at("asleep"))) await new Promise<void>((done) => pause(done));
+    await waitFor(() => existsSync(s.at("asleep")), "the engine sleeps", probed);
     // Past the longest of the limits: the test run has 150 seconds.
     t.mock.timers.tick(150_000);
     t.mock.timers.reset();
@@ -347,7 +346,7 @@ test("the replay probe says that the engine did not answer in time, whichever ca
   const open = s.write("engine", `#!/bin/sh\ncase "$1" in run) echo '${seen}'; ${hang};; inspect) exit 1;; esac\n`, 0o755);
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const probed = probeReplay({ name: "podman", version: "1", path: open, env: {} }, "image");
-  while (!existsSync(s.at("asleep"))) await new Promise<void>((done) => pause(done));
+  await waitFor(() => existsSync(s.at("asleep")), "the engine sleeps", probed);
   t.mock.timers.tick(150_000);
   t.mock.timers.reset();
   assert.equal(await probed, "not_confined");

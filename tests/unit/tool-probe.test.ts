@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { probeRunner } from "../../src/backend/runner.ts";
 import { HANG_MS } from "./helpers/hang.ts";
+import { waitFor } from "./helpers/wait.ts";
 
 const LIMIT = { timeout: HANG_MS };
 const USAGE = "echo 'java.lang.IllegalArgumentException: requirement failed: usage: --input <file.vpr>' >&2\nexit 1";
@@ -55,7 +56,6 @@ test("a tool that does not start, ends with an error or does not end is named wi
   ];
   // The limit passes when the test says so, and only once the program that does not end runs: no program that
   // ends can be taken for one that does not, however long it takes.
-  const pause = setImmediate;
   t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const [programs, cause, hangs] of cases) {
     const asleep = join(mkdtempSync(join(tmpdir(), "viper-ts-probe-")), "asleep");
@@ -63,7 +63,7 @@ test("a tool that does not start, ends with an error or does not end is named wi
     const sleeper = hangs && { [hangs]: `: >'${asleep}'\nexec sleep 600` };
     const { answer } = probed(t, sleeper || programs, hangs ? 1000 : undefined);
     if (hangs) {
-      while (!existsSync(asleep)) await new Promise((done) => pause(done));
+      await waitFor(() => existsSync(asleep), "the program sleeps", answer!);
       t.mock.timers.tick(1000);
     }
     assert.match((await answer)!, cause);
@@ -76,10 +76,9 @@ test("a tool that does not end is named after ten minutes", LIMIT, async (t) => 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const javaPath = join(dir, "java");
   writeFileSync(javaPath, `#!/bin/sh\n: >'${join(dir, "asleep")}'\nexec sleep 600\n`, { mode: 0o755 });
-  const pause = setImmediate;
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const answer = probeRunner({ javaPath, runnerJarPath: join(dir, "runner.jar"), z3Path: javaPath, workDir: dir });
-  while (!existsSync(join(dir, "asleep"))) await new Promise<void>((done) => pause(done));
+  await waitFor(() => existsSync(join(dir, "asleep")), "Java sleeps", answer);
   t.mock.timers.tick(10 * 60_000);
   assert.equal(await answer, "Java and the runner JAR do not start: no end within 600 s");
 });

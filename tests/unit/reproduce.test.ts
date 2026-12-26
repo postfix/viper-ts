@@ -30,6 +30,7 @@ import { launcher } from "./launcher.ts";
 import { report } from "../../src/report.ts";
 import { withStart } from "./helpers/started.ts";
 import { HANG_MS } from "./helpers/hang.ts";
+import { waitFor } from "./helpers/wait.ts";
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-reproduce-")));
@@ -2140,10 +2141,9 @@ for (const [slow, answers] of Object.entries(SLOW_ENGINES)) test(`a repeat where
   const { out, lockPath, host, workDir, configPath } = options;
   assert.equal((await readBundle(out)).receipt.targets[0]!.replay?.status, "violation_found");
   writeFileSync(at("engine"), `#!/bin/sh\n${answers}\n: >'${at("asleep")}'\nexec sleep 600\n`, { mode: 0o755 });
-  const pause = setImmediate;
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const answer = reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner });
-  while (!existsSync(at("asleep"))) await new Promise<void>((done) => pause(done));
+  await waitFor(() => existsSync(at("asleep")), "the engine sleeps", answer);
   t.mock.timers.tick(150_000);
   t.mock.timers.reset();
   const output = (await answer).output as { result?: string; differences?: { item: string }[]; message?: string };
@@ -2162,9 +2162,10 @@ exec '${real}' "$@"
 // verify or reproduce of one false claim, with the container engine that the computer then has. "slow" does not
 // say its version before the time limit, which the test passes; "wrong" is another program; a script stands in
 // for itself.
-function falseClaim(t: TestContext, { more = "", compilerOptions = {}, files = {} } = {}) {
+function falseClaim(t: TestContext, { more = "", compilerOptions = {}, files = {}, callers = [] as string[] } = {}) {
   const { at, options } = setup({ "tsconfig.json": JSON.stringify({ compilerOptions }), "src/abs.ts": `export function abs(x: bigint): bigint {\n  return x;\n}\n${more}`, ...files },
-    [contract("abs", ["result >= 0n"])]);
+    // Each caller calls the one before it.
+    ["abs", ...callers].map((symbol) => contract(symbol, ["result >= 0n"])));
   const runner = standIn((program) => (program.includes("assert false") || !program.includes(">= 0") ? {} : { outcome: "timeout" }));
   const config = JSON.parse(readFileSync(options.configPath!, "utf8"));
   const pause = setImmediate;
@@ -2240,6 +2241,7 @@ for (const [then, now] of [["none", "late"], ["none", "running"], ["running", "s
     await claim.recorded(then);
     const output = await claim.repeated(now);
     assert.equal(output.result, "match", JSON.stringify(output));
+    assert.match(output.message ?? "nothing", /the compiler start of the replay of targets\/0, which only one of the two runs has/);
   });
 }
 
@@ -2274,6 +2276,31 @@ test("a compiler start added beside a diagnostic of another wording is a differe
   resave(claim.out, "invocations.json", JSON.stringify(value));
   const output = await claim.repeated("none");
   assert.equal(output.result, "mismatch", JSON.stringify(output));
+});
+
+// A caller is ended by what its callee is, which depends on the computer when the callee's replay does.
+const CALLERS = { more: "export function g(x: bigint): bigint {\n  return abs(x);\n}\nexport function h(x: bigint): bigint {\n  return g(x);\n}\n", callers: ["g", "h"] };
+for (const [then, now] of [["none", "normal"], ["normal", "none"]] as const) {
+  test(`callers of a claim, recorded engine ${then}, repeated engine ${now}: undecided`, { timeout: HANG_MS }, async (t) => {
+    const claim = falseClaim(t, CALLERS);
+    await claim.recorded(then);
+    const reasons = (await readBundle(claim.out)).receipt.targets.map((one) => one.reasonCode);
+    assert.deepEqual(reasons.slice(1), Array(2).fill(then === "none" ? "CALLEE_INCONCLUSIVE" : "CALLEE_NOT_PROVED"), reasons.join());
+    const output = await claim.repeated(now);
+    assert.equal(output.result, "undecided", JSON.stringify(output));
+  });
+}
+
+// `absent` follows from the other fields, so a reader takes no other text.
+test("a forged absent text of an ended caller is refused", { timeout: HANG_MS }, async (t) => {
+  const claim = falseClaim(t, CALLERS);
+  await claim.recorded("none");
+  const receipt = JSON.parse(readFileSync(join(claim.out, "receipt.json"), "utf8"));
+  const [field] = Object.keys(receipt.targets[2].absent);
+  receipt.targets[2].absent[field!] += " and more";
+  writeFileSync(join(claim.out, "receipt.json"), JSON.stringify(receipt));
+  const output = await claim.repeated("none");
+  assert.equal(output.reasonCode, "CORRUPT_EVIDENCE", JSON.stringify(output));
 });
 
 // The start of one run is still checked: against the record of that run, and against what a repeat starts.

@@ -208,7 +208,9 @@ async function compareTarget(
     if (cause || (before !== after && made.length > 0 && (before ? b : a).claim)) {
       // The ended run has no program, so a recorded one is forged.
       differ("program", before && old("program.vpr") !== undefined);
-      const rest = ({ status, reasonCode, diagnostics, ...others }: TargetResult) => others;
+      // `absent` names the reason code. A reader refuses any other text than the one that follows from the other
+      // fields (validateReceipt), so it says nothing of its own.
+      const rest = ({ status, reasonCode, diagnostics, absent, ...others }: TargetResult) => others;
       differ("receipt", before && after ? !isDeepStrictEqual(rest(a), rest(b)) : !isDeepStrictEqual(a.target, b.target));
       found.add(cause ?? "status");
       return order(found);
@@ -343,6 +345,13 @@ async function notCompared(recorded: Bundle, repeated: Bundle, slowEngine: boole
   const [a, b] = [await startsOf(recorded), await startsOf(repeated)];
   if (!a || !b) return undefined;
   const left = new Set<string>();
+  // Such a start is accepted from one run only (invocationsDiffer).
+  const compiled = [a, b].map(({ runs }) => new Set(runs.flatMap(({ target, tool }) => (tool === "compiler" ? [target] : []))));
+  for (const index of unfinishedIn(recorded.receipt, repeated.receipt)) {
+    if (compiled[0]!.has(index) !== compiled[1]!.has(index)) {
+      left.add(`the compiler start of the replay of targets/${index}, which only one of the two runs has`);
+    }
+  }
   for (const { target, tool } of a.runs) {
     if (tool === "container") {
       const has = b.runs.some((one) => one.tool === tool && one.target === target);

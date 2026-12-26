@@ -14,6 +14,7 @@ import { SnapshotError } from "../../src/frontend/snapshot.ts";
 import { DIRECT } from "../../src/confine.ts";
 import { gone as ended } from "./helpers/gone.ts";
 import { HANG_MS } from "./helpers/hang.ts";
+import { waitFor } from "./helpers/wait.ts";
 
 // Each test starts a compiler, which on a busy machine takes long.
 const LIMIT = { timeout: HANG_MS };
@@ -453,8 +454,9 @@ const tick = () => new Promise<void>((done) => {
 // Passes the analysis time limit once the stand-in runs, without waiting for it.
 async function pastLimit(t: TestContext, hangs: ReturnType<typeof standIn>, request: () => Promise<unknown>) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const outcome = assert.rejects(request(), rejected("COMPILER_FAILED", /time/));
-  while (hangs.pid() === undefined) await tick();
+  const asked = request();
+  const outcome = assert.rejects(asked, rejected("COMPILER_FAILED", /time/));
+  await waitFor(() => hangs.pid() !== undefined, "the stand-in runs", asked);
   t.mock.timers.tick(10 * 60_000);
   await outcome;
   t.mock.timers.reset();

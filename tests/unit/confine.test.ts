@@ -20,6 +20,7 @@ import { sha256 } from "../../src/hash.ts";
 import { installedPrograms, loadLockFile, LOCK_PATH, type ToolState } from "../../src/toolchain.ts";
 import { build, launcher } from "./launcher.ts";
 import { HANG_MS } from "./helpers/hang.ts";
+import { waitFor } from "./helpers/wait.ts";
 
 const LIMIT = { timeout: HANG_MS };
 
@@ -466,7 +467,7 @@ test("the compiler probe of check-env ends a compiler that does not answer", LIM
   const kill = t.mock.method(ChildProcess.prototype, "kill");
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const answer = probeCompiler({ tool: { name: "confine", state: "missing" }, consent: true, folder: folder(t), compiler });
-  while (!fs.existsSync(join(dir, "asleep"))) await turn();
+  await waitFor(() => fs.existsSync(join(dir, "asleep")), "the compiler sleeps", answer);
   t.mock.timers.tick(10 * 60_000 - 1);
   for (let i = 0; i < 100; i++) await turn();
   assert.equal(kill.mock.callCount(), 0);
