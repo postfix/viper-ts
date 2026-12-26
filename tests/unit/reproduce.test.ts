@@ -12,9 +12,10 @@ import { after, before, test, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { MAX_RECEIPT_MARKS, readBundle, type Bundle } from "../../src/evidence/bundle.ts";
+import { NOT_RUN } from "../../src/evidence/invocations.ts";
 import type { TargetResult } from "../../src/evidence/receipt.ts";
 import { openProject } from "../../src/frontend/project.ts";
-import { explained, witnessDigest } from "../../src/evidence/receipt.ts";
+import { explained, leftOutNote, witnessDigest } from "../../src/evidence/receipt.ts";
 import { loadSchema, structureOf } from "../../src/json.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 import type { ReplayRequest, ReplayResult } from "../../src/evidence/container.ts";
@@ -146,8 +147,10 @@ function listStarts(bundle: Bundle) {
     if (claim && index > 0 && !value.runs.some((one: { target: number; tool: string }) => one.target === index && one.tool === "runner")) {
       value.runs.push({ ...value.runs.find((one: { tool: string }) => one.tool === "runner"), target: index });
     }
-    if (!replay || replay.status === "not_needed") continue;
-    value.runs.push({ target: index, tool: "compiler", program: "<compiler>", arguments: ["--api"], environment: {} });
+    // An unavailable replay here is one without a container program, which starts nothing.
+    if (!replay || replay.status === "not_needed" || replay.status === "unavailable") continue;
+    // Every compiler start of a run is the same, as that of the clauses.
+    value.runs.push({ ...value.runs.find((one: { target: number | null; tool: string }) => one.target === null && one.tool === "compiler"), target: index });
     if (replay.executionIdentity) {
       value.runs.push({ target: index, tool: "container", program: "<container program>", arguments: ["run"], environment: {},
         export: "abs", inputSha256: h(`${inputsSent++}`) });
@@ -358,6 +361,19 @@ test("replay that ran in only one of the two runs is a replay difference", async
     ran(bundle);
     target(bundle).target.sourceSha256 = "0".repeat(64);
   }, lacking("unavailable")), [item(0, "replay"), item(0, "receipt")]);
+});
+
+// The problem that would say whether the compiler was started can be left out, for the size of the bundle.
+test("a compiler start beside a problem that was left out for size is no difference", async () => {
+  const cut = (started: boolean) => (bundle: Bundle) => {
+    rejected(bundle, { status: "unavailable" });
+    target(bundle).diagnostics.push(leftOutNote("some diagnostics were left out"));
+    if (!started) return;
+    const value = JSON.parse(bundle.files.get("invocations.json")!.toString());
+    value.runs.push({ ...value.runs.find((one: { tool: string }) => one.tool === "compiler"), target: 0 });
+    bundle.files.set("invocations.json", json(value));
+  };
+  assert.deepEqual(await found(cut(true), cut(false)), []);
 });
 
 test("a proof that ran out of time or memory in one run is a resource_limit difference", async () => {
@@ -2146,8 +2162,8 @@ exec '${real}' "$@"
 // verify or reproduce of one false claim, with the container engine that the computer then has. "slow" does not
 // say its version before the time limit, which the test passes; "wrong" is another program; a script stands in
 // for itself.
-function falseClaim(t: TestContext) {
-  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+function falseClaim(t: TestContext, { more = "", compilerOptions = {}, files = {} } = {}) {
+  const { at, options } = setup({ "tsconfig.json": JSON.stringify({ compilerOptions }), "src/abs.ts": `export function abs(x: bigint): bigint {\n  return x;\n}\n${more}`, ...files },
     [contract("abs", ["result >= 0n"])]);
   const runner = standIn((program) => (program.includes("assert false") || !program.includes(">= 0") ? {} : { outcome: "timeout" }));
   const config = JSON.parse(readFileSync(options.configPath!, "utf8"));
@@ -2227,10 +2243,43 @@ for (const [then, now] of [["none", "late"], ["none", "running"], ["running", "s
   });
 }
 
+// A file that the compiler's output makes ineligible: the replay starts the compiler and does not run.
+test("a file that replay does not run, recorded with an engine and repeated without one, is no difference", { timeout: HANG_MS }, async (t) => {
+  // The compiler adds an import of its helpers for `using`.
+  const claim = falseClaim(t, { more: "export function g() { using r = null; }\n", compilerOptions: { importHelpers: true, target: "es2022", lib: ["esnext"] },
+    // What the compiler needs to see of the helpers that it imports.
+    files: {
+      "node_modules/tslib/package.json": '{"name":"tslib","types":"index.d.ts"}',
+      "node_modules/tslib/index.d.ts": "export declare function __addDisposableResource(env: any, value: any, async: boolean): any;\nexport declare function __disposeResources(env: any): any;\n",
+    } });
+  await claim.recorded("normal");
+  const [target] = (await readBundle(claim.out)).receipt.targets;
+  assert.equal(target!.replay?.status, "unavailable", JSON.stringify(target));
+  assert.ok(target!.diagnostics.some(({ message }) => message.startsWith(NOT_RUN)), JSON.stringify(target!.diagnostics));
+  assert.ok(JSON.parse(readFileSync(join(claim.out, "invocations.json"), "utf8")).runs.some((one: any) => one.tool === "compiler" && one.target === 0));
+  const output = await claim.repeated("none");
+  assert.equal(output.result, "match", JSON.stringify(output));
+});
+
+// Only a record that is known to allow a compiler start does. Another wording of a diagnostic, as an older
+// version might have, allows none.
+test("a compiler start added beside a diagnostic of another wording is a difference", { timeout: HANG_MS }, async (t) => {
+  const claim = falseClaim(t);
+  await claim.recorded("none");
+  const receipt = JSON.parse(readFileSync(join(claim.out, "receipt.json"), "utf8"));
+  receipt.targets[0].diagnostics[0].message = "Replay has no container program";
+  writeFileSync(join(claim.out, "receipt.json"), JSON.stringify(receipt));
+  const value = JSON.parse(readFileSync(join(claim.out, "invocations.json"), "utf8"));
+  value.runs.push({ ...value.runs.find((one: any) => one.tool === "compiler"), target: 0 });
+  resave(claim.out, "invocations.json", JSON.stringify(value));
+  const output = await claim.repeated("none");
+  assert.equal(output.result, "mismatch", JSON.stringify(output));
+});
+
 // The start of one run is still checked: against the record of that run, and against what a repeat starts.
 for (const [then, now, name, forge] of [
   ["none", "none", "added to a run without a container engine", (runs: any[]) => runs.push({ ...runs.find((one) => one.tool === "compiler"), target: 0 })],
-  ["late", "none", "changed, where the repeat starts none", (runs: any[]) => runs.find((one) => one.tool === "compiler" && one.target === 0).arguments.push("--x")],
+  ["running", "none", "changed, where the repeat starts none", (runs: any[]) => runs.find((one) => one.tool === "compiler" && one.target === 0).arguments.push("--x")],
   ["late", "late", "changed, where the repeat starts one", (runs: any[]) => runs.find((one) => one.tool === "compiler" && one.target === 0).arguments.push("--x")],
 ] as const) {
   test(`a compiler start ${name} is a difference`, { timeout: HANG_MS }, async (t) => {

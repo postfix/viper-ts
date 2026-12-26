@@ -4,8 +4,9 @@ import { isDeepStrictEqual } from "node:util";
 import { stableStringify } from "../json.ts";
 import type { Receipt } from "./receipt.ts";
 
-// The problem of a replay that had no container program, so that it did not get as far as the compiler.
-export const NO_CONTAINER = "Replay needs a container program and its image";
+// How the problem of a replay begins that the checks of the file refused. Of the replays that are unavailable,
+// only such a one can have started the compiler.
+export const NOT_RUN = "Replay does not run this file: ";
 
 export type Tool = "compiler" | "runner" | "precondition" | "container";
 
