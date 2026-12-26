@@ -6057,6 +6057,9 @@
     {"file": "test/built-ins/Object/is/not-same-value-x-y-boolean.js", "cases": ["t262-true-object-is-booleans"], "used": "Selected assertions: !Object.is(true, false), !Object.is(false, true)"},
     {"file": "test/built-ins/Object/is/same-value-x-y-boolean.js", "cases": ["t262-true-object-is-booleans"], "used": "Selected assertions: Object.is(true, true), Object.is(false, false)"},
     {"file": "test/built-ins/Object/is/same-value-x-y-string.js", "cases": ["t262-true-object-is-string"], "used": "Selected assertions: Object.is('', ''), Object.is('foo', 'foo')"},
-    {"file": "test/language/expressions/exponentiation/bigint-arithmetic.js", "cases": ["t262-true-bigint-power-small"], "used": "Selected assertions: 0x123n ** 0x3n === 0x178027Bn, 0x123n ** 0x2n === 0x14AC9n, 0x123n ** 0x1n === 0x123n"}
+    {"file": "test/language/expressions/exponentiation/bigint-arithmetic.js", "cases": ["t262-true-bigint-power-small"], "used": "Selected assertions: 0x123n ** 0x3n === 0x178027Bn, 0x123n ** 0x2n === 0x14AC9n, 0x123n ** 0x1n === 0x123n"},
+    {"file": "test/language/expressions/arrow-function/statement-body-requires-braces-must-return-explicitly.js", "cases": ["t262-true-arrow-block-return"], "used": "The braced arrow returns 2 for input 1."},
+    {"file": "test/language/expressions/arrow-function/low-precedence-expression-body-no-parens.js", "cases": ["t262-true-arrow-lower-precedence"], "used": "The arrow with an unparenthesized multiplication body returns 9 for input 3."},
+    {"file": "test/language/expressions/exponentiation/bigint-negative-exponent-throws.js", "cases": ["t262-false-bigint-power-negative"], "used": "All four negative-exponent expressions throw RangeError."}
   ]
 }

@@ -12,7 +12,7 @@ import { entryOf, inputs } from './helpers/qualification.ts';
 
 const root = new URL('../../corpus/cases/', import.meta.url);
 const CANDIDATES: Record<string, unknown[]> = {
-  number: [0, -0, 1, -1, NaN, Infinity, -Infinity, 0.5, Number.MAX_VALUE, -Number.MAX_VALUE, Number.MIN_VALUE, -Number.MIN_VALUE, 2 ** 53],
+  number: [0, -0, 1, -1, 3, NaN, Infinity, -Infinity, 0.5, Number.MAX_VALUE, -Number.MAX_VALUE, Number.MIN_VALUE, -Number.MIN_VALUE, 2 ** 53],
   boolean: [true, false],
   // The last two are operands of the Test262 files about a zero divisor.
   bigint: [0n, 1n, -1n, 10n, 1000000000000000000n],

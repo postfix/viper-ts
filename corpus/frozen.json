@@ -2549,6 +2549,26 @@
    "id": "t262-true-object-is-string",
    "sha256": "71a51d1d62644bb27b9fce84234fad69f1f04e3c4759a1f1a330e442d5368d4e",
    "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "87c5fac9836247b9d1814aaae4d200554d3fb74ba2c807078c3f95a97ea70876",
+   "reason": "Add independently reviewed Test262 arrow returns and negative BigInt exponentiation"
+  },
+  {
+   "id": "t262-true-arrow-block-return",
+   "sha256": "3ab9112c7966930fc74f7da60db34923c9f8d6b4bc37fa16935b42d7e715d273",
+   "reason": "Add independently reviewed Test262 arrow returns and negative BigInt exponentiation"
+  },
+  {
+   "id": "t262-true-arrow-lower-precedence",
+   "sha256": "6888778362ebae33a6f4c2f33f1ed61694f72e36be2a186b0f1d6d5bd32f5652",
+   "reason": "Add independently reviewed Test262 arrow returns and negative BigInt exponentiation"
+  },
+  {
+   "id": "t262-false-bigint-power-negative",
+   "sha256": "4253131719a92e343ecd51d5beab9e737fb79b40c17b3d1910c5b8d2fd413afe",
+   "reason": "Add independently reviewed Test262 arrow returns and negative BigInt exponentiation"
   }
  ]
 }

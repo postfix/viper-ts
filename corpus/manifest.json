@@ -25139,6 +25139,111 @@
     "witness": "-",
     "sha256": "b71db8d9d84795546ddd34fc2f7759bb9f2df30a2f56a5b2f43ac4d9d5d0a4dc"
    }
+  },
+  {
+   "id": "t262-true-arrow-block-return",
+   "origin": "test262 3bdf15a6e251: test/language/expressions/arrow-function/statement-body-requires-braces-must-return-explicitly.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "add-number",
+    "equal-number",
+    "function-value",
+    "literal-number",
+    "return-number"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains the pinned assertion that an arrow function with a braced body explicitly returns 2 for input 1.",
+    "witness": "-",
+    "sha256": "edc943706a7f8db1eb22e6ab96a069416866ee570b61ca1110e328ec79f4fe00"
+   }
+  },
+  {
+   "id": "t262-true-arrow-lower-precedence",
+   "origin": "test262 3bdf15a6e251: test/language/expressions/arrow-function/low-precedence-expression-body-no-parens.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "equal-number",
+    "function-value",
+    "literal-number",
+    "multiply-number",
+    "return-number"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains the pinned assertion that an arrow function with an unparenthesized multiplication body returns 9 for input 3.",
+    "witness": "-",
+    "sha256": "f0647416c4a48f7e3e37ec9526d9510c2175dcbbe7e727902d0ba1d4dd68571b"
+   }
+  },
+  {
+   "id": "t262-false-bigint-power-negative",
+   "origin": "test262 3bdf15a6e251: test/language/expressions/exponentiation/bigint-negative-exponent-throws.js",
+   "mark": "counterexample",
+   "group": "false",
+   "rules": [
+    "equal",
+    "literal-bigint",
+    "negate",
+    "power",
+    "return"
+   ],
+   "expected": {
+    "status": "VIOLATION",
+    "reasonCode": "RUNTIME_ERROR",
+    "targets": [
+     {
+      "symbol": "f0",
+      "status": "VIOLATION",
+      "reasonCode": "RUNTIME_ERROR"
+     },
+     {
+      "symbol": "f1",
+      "status": "VIOLATION",
+      "reasonCode": "RUNTIME_ERROR"
+     },
+     {
+      "symbol": "f2",
+      "status": "VIOLATION",
+      "reasonCode": "RUNTIME_ERROR"
+     },
+     {
+      "symbol": "f3",
+      "status": "VIOLATION",
+      "reasonCode": "RUNTIME_ERROR"
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains all four pinned assertions that BigInt exponentiation throws RangeError for the selected negative exponents.",
+    "witness": "The four zero-argument targets throw RangeError for 1n ** -1n, 0n ** -1n, (-1n) ** -1n, and 1n ** -100000000000000000n.",
+    "sha256": "390f81923dfdb5e077543dd66ee1ac9bb3534ba73a302dd3352c51557b1060b3"
+   }
   }
  ]
 }

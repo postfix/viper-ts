@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f0",
+      "requires": [],
+      "ensures": [
+        "result === 0n"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f1",
+      "requires": [],
+      "ensures": [
+        "result === 0n"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f2",
+      "requires": [],
+      "ensures": [
+        "result === 0n"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f3",
+      "requires": [],
+      "ensures": [
+        "result === 0n"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}
