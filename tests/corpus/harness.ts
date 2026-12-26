@@ -16,7 +16,7 @@ import { exitCode, type Value } from "../../src/evidence/receipt.ts";
 import { traceFunction, type Trace } from "../../src/evidence/trace.ts";
 import { candidates, satisfiesInTurns } from "../../src/evidence/witness.ts";
 import { callsOf, runOrder } from "../../src/frontend/calls.ts";
-import { parseClauses, readContracts } from "../../src/frontend/contracts.ts";
+import { checkClauses, namedConstants, parseClauses, readContracts } from "../../src/frontend/contracts.ts";
 import { openProject } from "../../src/frontend/project.ts";
 import { checkFunction, type CalleeEntry, type FunctionCheck } from "../../src/frontend/subset.ts";
 import { lowerFunction, type Callee } from "../../src/lower/lower.ts";
@@ -390,9 +390,15 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
       const entries = new Map(calls.map((call): [CallExpression, CalleeEntry] => [call.node,
         { signature: { target: call.index, check: judged[call.index]!.check, effects: contracts[call.index]!.effects } }]));
       const check = await project.analyze(() =>
-        checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries));
+        checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries, { constants: true }));
       if (check.reasonCode !== null) throw new Error(`${contract.symbol}: ${check.rejections[0]?.message}`);
+      const named = await project.analyze(() => namedConstants(found, contract, parsed, check.loops));
+      const { constants: clauseConstants } = checkClauses(contract, { moduleNames: named, parameters: check.parameters,
+        returnType: check.returnType!, ...(check.returnNullable && { returnNullable: check.returnNullable }),
+        ...(check.undefinedHidden && { undefinedHidden: true }) }, parsed, check.loops);
       const signature = {
+      ...(check.constants && { constants: check.constants }),
+      clauseConstants,
       parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
       ...(check.returnNullable && { returnNullable: check.returnNullable }),
       ...(check.undefinedHidden && { undefinedHidden: true }),

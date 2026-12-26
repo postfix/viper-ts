@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "clamp",
+      "requires": [],
+      "ensures": [
+        "result <= top",
+        "x > 10n || result === x"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

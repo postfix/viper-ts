@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "inside",
+      "requires": [
+        "x >= LOW",
+        "x <= HIGH"
+      ],
+      "ensures": [
+        "result >= 1n",
+        "result <= 100n"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "outside",
+      "requires": [
+        "x === HIGH"
+      ],
+      "ensures": [
+        "result === 100n"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}
