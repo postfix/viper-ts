@@ -1,4 +1,5 @@
 // Reads Silicon's `variables` counterexample. It is only a suggestion: replay checks what it says.
+import { MAX_ELEMENTS } from "./input.ts";
 import { isDeepStrictEqual } from "node:util";
 import { baseOf, elementOf, isTagged, type ArrayKind, type ScalarType, type Value, type ValueType } from "../values.ts";
 import type { Input } from "./input.ts";
@@ -62,8 +63,6 @@ const UNLISTED: Record<ValueType, Value> = {
   string: { type: "string", value: "" },
 };
 
-// The most elements that an input of at most 128 KiB can have.
-const MAX_ELEMENTS = 1280;
 
 // An object of the input that is read: a record with its fields, or an array with its length.
 type Found = { id: string } & (

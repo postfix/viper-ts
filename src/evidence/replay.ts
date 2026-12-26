@@ -345,13 +345,15 @@ async function inputsOf(
 }
 
 const MAX_HEAP_TEXT = 128 * 1024;
+// The most accesses that the receipt schema takes. An outcome with more is not judged, as one with a longer heap.
+export const MAX_ACCESSES = 2570;
 
 // Whether a line can be judged by what it says about objects (design "Judging"). The harness prints a final heap,
 // accesses and whether both runs agree for an input with objects, and none of them otherwise.
 function completeEffects(fn: FunctionIr, input: Input, { heap, accesses, agree }: Outcome): boolean {
   const { objects } = input;
   if (objects.length === 0) return heap === undefined && accesses === undefined && agree === undefined;
-  if (heap === undefined || accesses === undefined || agree !== true) return false;
+  if (heap === undefined || accesses === undefined || agree !== true || accesses.length > MAX_ACCESSES) return false;
   const entry = new Map(objects.map((object) => [object.id, object]));
   // By object, the property names that were written.
   const written = new Map(objects.map(({ id }) => [id, new Set<string>()]));

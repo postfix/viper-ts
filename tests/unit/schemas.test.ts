@@ -192,6 +192,13 @@ const CASES: Record<string, Case> = {
     expected: ["PROVED"],
     older: null,
   },
+  // A read of an element beside a division, a narrowing and a loop counter: their obligations have one order.
+  arrayDivided: {
+    source: "export function f(a: bigint[], b: bigint, n: bigint | null): bigint {\n  if (n === null) return 0n;\n  return a[0]! / b + n;\n}\n",
+    contracts: { f: { requires: ["a.length > 0", "b !== 0n", "a[0] / b === a[0] / b"], ensures: ["a.length > 0"], effects: [{ root: "a", elements: true, mode: "read" }] } },
+    expected: ["PROVED"],
+    older: null,
+  },
   // The receipt holds the witness's array, the array after the call and the accesses.
   arrayViolated: {
     source: "export function f(a: bigint[], x: bigint): bigint {\n  return x;\n}\n",

@@ -671,7 +671,7 @@ function checkEvidence(
   return missing === undefined ? null : `PROVED without the artifact ${missing}`;
 }
 
-const KINDS: readonly ObligationKind[] = [
+export const KINDS: readonly ObligationKind[] = [
   "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "narrowing", "index_bounds", "contract_index",
   "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry",
   "loop_frame_kept", "loop_index_entry", "loop_index_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry",

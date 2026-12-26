@@ -23,18 +23,21 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   permission_return: { error: 'postcondition.violated', reason: 'insufficient.permission' },
   read_effect: { error: 'assert.failed', reason: 'assertion.false' },
   write_effect: { error: 'assert.failed', reason: 'assertion.false' },
-  index_bounds: { error: 'assert.failed', reason: 'assertion.false' },
-  // The function that reads an element of a clause needs the index to be inside the array.
-  contract_index: { error: 'application.precondition' },
   source_division: { error: 'application.precondition' },
   contract_division: { error: 'application.precondition' },
   narrowing: { error: 'application.precondition' },
+  index_bounds: { error: 'assert.failed', reason: 'assertion.false' },
+  // The function that reads an element of a clause needs the index to be inside the array.
+  contract_index: { error: 'application.precondition' },
   invariant_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
   invariant_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
   loop_permission_entry: { error: 'invariant.not.established', reason: 'insufficient.permission' },
   loop_permission_kept: { error: 'invariant.not.preserved', reason: 'insufficient.permission' },
   loop_frame_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
   loop_frame_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
+  // That a counter has a key or is below 0, at the start of a loop and after each round.
+  loop_index_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
+  loop_index_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
   call_effect: { error: 'assert.failed', reason: 'assertion.false' },
   call_requires: { error: 'assert.failed', reason: 'assertion.false' },
   // The checks in front of the call come first, so this error has no expected cause.
@@ -43,9 +46,6 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   declared_type: { error: 'postcondition.violated', reason: 'assertion.false' },
   declared_type_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
   declared_type_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
-  // That a counter has a key or is below 0, at the start of a loop and after each round.
-  loop_index_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
-  loop_index_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
   // Any reason, anywhere inside the clause.
   well_formed: { error: 'not.wellformed' },
   // These are judged by what the run knows, not by an error (see decision.ts).
@@ -54,12 +54,12 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   closure_callee: { error: '' },
 };
 // The order of the list.
-const KINDS = Object.keys(ERRORS) as Obligation['kind'][];
+export const ORDER = Object.keys(ERRORS) as Obligation['kind'][];
 
 /** The list of a program, all NOT_RUN: by kind, then by start, the outer expression first. */
 export function listObligations(sites: Site[]): Listed[] {
   const sorted = [...sites].sort(({ kind: a, silverSpan: x }, { kind: b, silverSpan: y }) =>
-    KINDS.indexOf(a) - KINDS.indexOf(b) || x.startLine - y.startLine || x.startColumn - y.startColumn ||
+    ORDER.indexOf(a) - ORDER.indexOf(b) || x.startLine - y.startLine || x.startColumn - y.startColumn ||
     y.endLine - x.endLine || y.endColumn - x.endColumn);
   const counts = new Map<Obligation['kind'], number>();
   return sorted.map((site) => {

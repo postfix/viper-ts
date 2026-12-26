@@ -21,7 +21,7 @@ import { MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_TOTAL_BYTES } from "./evidence/b
 import { fitBundle } from "./evidence/fit.ts";
 import type { ReplayRequest } from "./evidence/container.ts";
 import { replayTarget, type ReplayReport } from "./evidence/replay.ts";
-import { canonicalInput, type Input } from "./evidence/input.ts";
+import { canonicalInput, type Input, MAX_ELEMENTS } from "./evidence/input.ts";
 import { traceTarget, type TraceReport } from "./evidence/trace.ts";
 import { checkWitnesses, findInput, readWitnesses, satisfiesInTurns } from "./evidence/witness.ts";
 import { OutOfWork } from "./evaluate.ts";
@@ -76,8 +76,6 @@ const receiptText = (target: object) => JSON.stringify({ targets: [target] }, nu
 const receiptBytes = (target: object) => Buffer.byteLength(receiptText(target));
 const receiptMarks = (target: object) => structureOf(Buffer.from(receiptText(target))).marks;
 
-// The most elements that an input of at most 128 KiB can have (M6 design "Inputs").
-const MAX_ELEMENTS = 1280;
 
 // Design "Inputs": an input has at most 128 KiB of values, and so have a returned value and a final heap.
 const MAX_VALUE_TEXT = 128 * 1024;

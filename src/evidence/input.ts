@@ -130,6 +130,8 @@ export function elementTypesOf(
 
 // Design "Limits" and "Size": the text of a value and 100 bytes for it, for each reference and each object.
 const PART = 100;
+// No input of at most 128 KiB has more elements than this, as each counts at least as one part.
+export const MAX_ELEMENTS = Math.floor((128 * 1024) / PART);
 const valueText = (value: Value) => ("value" in value ? String(value.value).length : 0) + PART;
 
 /** Of a final heap, which is written into the receipt. */
