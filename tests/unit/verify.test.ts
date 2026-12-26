@@ -1865,7 +1865,7 @@ const UNDEFINED_CASES: [name: string, files: Record<string, string>, ensures: st
   ["a clause in a file with a constant of that name", { "src/abs.ts": NULL_OR_NOT("return x === null;", HIDDEN) }, "result === (x === undefined)", "UNSUPPORTED"],
   ["a clause in a file with an import of that name",
     { "src/abs.ts": NULL_OR_NOT("return x === null;", "import { undefined } from \"./b.js\";\n"), "src/b.ts": `${HIDDEN}export { undefined };\n` },
-    "result === (x === undefined)", "INPUT_ERROR"],
+    "result === (x === undefined)", "UNSUPPORTED"],
   ["the global one, in the body and in a clause", { "src/abs.ts": NULL_OR_NOT("return x === undefined;") }, "result === (x === undefined)", "PROVED"],
   ["the global one, beside a property of that name", { "src/abs.ts": NULL_OR_NOT("return x === undefined;", "export const other = { undefined: null };\n") },
     "result === (x === undefined)", "PROVED"],
