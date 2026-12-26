@@ -256,8 +256,10 @@ async function fileDigest(path: string, take?: Take): Promise<string> {
 const UNHASHABLE = "unhashable";
 
 // A link is never followed and counts with its target. The locked TypeScript packages
-// have no links, so there a link always gives a mismatch.
-async function listFiles(folder: string, prefix: string, take?: Take): Promise<{ path: string; sha256: string }[]> {
+// have no links, so there a link always gives a mismatch. What `skip` names is not looked at.
+async function listFiles(
+  folder: string, prefix: string, take?: Take, skip?: (name: string, isFolder: boolean) => boolean,
+): Promise<{ path: string; sha256: string }[]> {
   const files: { path: string; sha256: string }[] = [];
   const entries = [];
   // One at a time, so that a huge folder is not read to its end.
@@ -266,12 +268,13 @@ async function listFiles(folder: string, prefix: string, take?: Take): Promise<{
     entries.push(entry);
   }
   for (const entry of entries) {
+    if (skip?.(entry.name, entry.isDirectory())) continue;
     const file = join(folder, entry.name);
     const path = prefix + entry.name;
     // A line feed makes the hashed text ambiguous. U+FFFD stands for bytes that are not
     // UTF-8, so the name would open another file or none.
     if (/[\n\uFFFD]/.test(path)) files.push({ path: JSON.stringify(path), sha256: UNHASHABLE });
-    else if (entry.isDirectory()) files.push(...(await listFiles(file, `${path}/`, take)));
+    else if (entry.isDirectory()) files.push(...(await listFiles(file, `${path}/`, take, skip)));
     else if (entry.isFile()) files.push({ path, sha256: await fileDigest(file, take) });
     else if (entry.isSymbolicLink()) {
       const target = await readlink(file, "buffer");
@@ -288,11 +291,11 @@ export async function folderDigest(folder: string): Promise<string> {
 
 // The digest of the code of Viper-TS as it runs, so that two builds with one version can be told apart: the
 // modules of the folder of this one, src/ or the packed dist/, and the schemas, which say what an input may be.
-// Other files there, such as the swap file of an editor, do not change it. The rules and preludes have a digest
-// of their own, `semanticsDigest`.
+// Other files there are not read, nor those whose name starts with a dot, such as the swap files and links of
+// an editor. The rules and preludes have a digest of their own, `semanticsDigest`.
 export async function codeDigest(from: string | URL = import.meta.url): Promise<string> {
-  const files = async (folder: string, prefix: string, name: RegExp) =>
-    (await listFiles(fileURLToPath(new URL(folder, from)), prefix)).filter(({ path }) => name.test(path));
+  const files = (folder: string, prefix: string, wanted: RegExp) => listFiles(fileURLToPath(new URL(folder, from)), prefix,
+    undefined, (name, isFolder) => name.startsWith(".") || (!isFolder && !wanted.test(name)));
   return fileListDigest([...(await files(".", "code/", /\.(ts|js|mjs)$/)), ...(await files("../schemas/", "schemas/", /\.json$/))]);
 }
 

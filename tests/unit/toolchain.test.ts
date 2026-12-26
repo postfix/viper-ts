@@ -613,6 +613,10 @@ test("codeDigest is of the modules and the schemas, wherever they are, and of no
   assert.equal(await of("two"), first);
   for (const path of ["dist/.toolchain.js.swp", "dist/notes.md", "schemas/notes.txt", "tests/a.test.ts", "doc/design.md"]) s.write(`two/${path}`, "x");
   assert.equal(await of("two"), first);
+  // They are not read: neither a file that cannot be, nor the link that an editor makes beside an open module.
+  chmodSync(s.write("two/dist/secret.txt", "x"), 0);
+  symlinkSync("user@computer.1", s.at("two/dist/.#toolchain.js"));
+  assert.equal(await of("two"), first);
   // A change of any of the three, and a module more.
   const seen = new Set([first]);
   for (const path of [...Object.keys(files), "dist/more.ts"]) {

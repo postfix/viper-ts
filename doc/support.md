@@ -415,7 +415,7 @@ The replay container confines the code that is run. `viper-confine` confines the
 
 A confined compiler gets the project's files only through Viper-TS. It cannot open a file, use the network, start a process or signal one, and its standard error is dropped, so a compiler that crashes says only that its process ended. It can still ask for the names, sizes, times and link targets of files on your computer (`stat`, `readlink`) and report them in a message. On a kernel without Landlock it can also run another program, which stays under the same limits.
 
-The receipt says in `confinement` how the compiler ran: `mode` is `confined` or `unconfined`, and `mechanism` names `viper-confine` with its hash, or your consent. A receipt of version 2 has no such report. The `absent` field of a receipt gives a reason for every field that it lacks. After a failure of the whole run, the reason for a field of a target only says that the run's result replaced the target's own.
+The receipt says in `confinement` how the compiler ran: `mode` is `confined` or `unconfined`, and `mechanism` names `viper-confine` with its hash, or your consent. A receipt of version 2 has no such report. The `absent` field of a receipt gives a reason for every field that it lacks, except `toolchain.codeDigest`, which receipts of older builds do not have. After a failure of the whole run, the reason for a field of a target only says that the run's result replaced the target's own.
 
 A proof is about the files and settings that were read in that run. It does not replace tests.
 
