@@ -253,6 +253,10 @@ const GATED = [
   { closed: "function.inferred-result", by: "an unwritten result type", reasonCode: "UNSUPPORTED_TYPE", ensures: [],
     at: "export function abs(x: bigint) {\n  return x;\n}", advice: ["the result type must be written"],
     source: "export function abs(x: bigint) {\n  return x;\n}\n" },
+  { closed: "module.constant", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "LIMIT",
+    source: "const LIMIT = 10n;\nexport function abs(x: bigint): bigint {\n  return x + LIMIT;\n}\n" },
+  { closed: "module.constant", by: "a rule in a clause", reasonCode: "UNSUPPORTED_SYNTAX", ensures: ["result === LIMIT"], at: "result === LIMIT",
+    source: "const LIMIT = 10n;\nexport function abs(x: bigint): bigint {\n  return x;\n}\n" },
 ] as const;
 
 for (const { closed, by, reasonCode, ensures, at, source, ...row } of GATED) {
@@ -1858,7 +1862,7 @@ const UNDEFINED_CASES: [name: string, files: Record<string, string>, ensures: st
     "result === false", "UNSUPPORTED"],
   ["a namespace", { "src/abs.ts": NULL_OR_NOT("return x === undefined;", "namespace undefined { export const one = 1; }\n") }, "result === false", "INPUT_ERROR"],
   ["globalThis.undefined", { "src/abs.ts": NULL_OR_NOT("return x === globalThis.undefined;") }, "result === false", "UNSUPPORTED"],
-  ["a clause in a file with a constant of that name", { "src/abs.ts": NULL_OR_NOT("return x === null;", HIDDEN) }, "result === (x === undefined)", "INPUT_ERROR"],
+  ["a clause in a file with a constant of that name", { "src/abs.ts": NULL_OR_NOT("return x === null;", HIDDEN) }, "result === (x === undefined)", "UNSUPPORTED"],
   ["a clause in a file with an import of that name",
     { "src/abs.ts": NULL_OR_NOT("return x === null;", "import { undefined } from \"./b.js\";\n"), "src/b.ts": `${HIDDEN}export { undefined };\n` },
     "result === (x === undefined)", "INPUT_ERROR"],
@@ -2211,7 +2215,7 @@ export function f(x: bigint): bigint { return x + STEP; }
   const s = project();
   const closed = new Set([...ALL_CAPABILITIES].filter((id) => id !== "module.constant"));
   const refused = (await run({ ...s.options, openCapabilities: closed })).receipt!.targets[0]!;
-  assert.deepEqual([refused.reasonCode, refused.diagnostics[0]!.message], ["UNSUPPORTED_SYNTAX", "STEP is not a parameter or local variable"]);
+  assert.deepEqual([refused.reasonCode, refused.diagnostics[0]!.message], ["UNSUPPORTED_SYNTAX", "the capability module.constant is closed: its rules are not qualified, see semantics/qualification.json"]);
   const [proved] = (await run(project().options)).receipt!.targets;
   assert.equal(proved!.status, "PROVED", JSON.stringify(proved));
   assert.equal(proved!.claim!.profile, "m5");

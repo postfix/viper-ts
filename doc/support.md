@@ -547,7 +547,7 @@ The search refuses the target with `Math may be changed at <file>:<line>` at any
 
 ### Module constants
 
-This holds when `module.constant` is open; it is closed in this version, where a variable of a module is an unknown name.
+This holds when `module.constant` is open. `module.constant` is closed in this version, where a target that names a constant ends with `UNSUPPORTED`.
 
 A body, a clause and an invariant may name a module constant, of the file of the function or imported:
 

@@ -103,6 +103,7 @@ A search in 58 open-source projects gave 306 functions to `verify`, in the versi
 | Strings, tagged unions | UTF-16 and tagged-value encodings; in the code. `scalar.string` and `scalar.tagged` are closed in this version |
 | `Math` | Each function as its own IEEE 754 rule; in the code. `scalar.math` is closed in this version |
 | Result types that are not written | The type of the returned values; in the code. `function.inferred-result` is closed in this version |
+| Module constants | A `const` with a literal, of a file that runs nothing; in the code. `module.constant` is closed in this version |
 | Mutable arrays | Reference identity and indexed permissions (planned extension) |
 
 Support is introduced only after semantic qualification. Not all JavaScript or TypeScript programs can be represented soundly by these rules. Dynamic coercion, proxies/accessors, arbitrary external calls, reflection, async behavior and other unmodeled features are initially outside the supported subset.

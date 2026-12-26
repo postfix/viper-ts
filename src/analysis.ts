@@ -296,7 +296,7 @@ function gated(
   const math = open.has("scalar.math") ? undefined
     : check.places.get(check.rules.find((rule) => capabilityOf(rule) === "scalar.math") ?? "") ?? check.mathAt;
   const ofMath = math ? [{ message: closedMessage("scalar.math"), span: position(math) }] : [];
-  return [...ofMath, ...LOOPS_AND_CALLS.flatMap((id) => {
+  return [...ofMath, ...[...LOOPS_AND_CALLS, "module.constant" as const].flatMap((id) => {
     if (open.has(id)) return [];
     const used = check.rules.some((rule) => capabilityOf(rule) === id);
     if (!used && !(id === "control.loop" && contract.invariants.length > 0)) return [];
@@ -712,7 +712,8 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   if (unparsed !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: unparsed, span: null }]) };
   const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found, entries,
     { inferResult: (options.openCapabilities ?? openCapabilities()).has("function.inferred-result"),
-      constants: (options.openCapabilities ?? openCapabilities()).has("module.constant") }));
+      // Constants are looked up also while their gate is closed, so that the refusal can name the gate.
+      constants: true }));
   // A callee has a signature when its parameters, result type and effects are accepted. A wrong clause or a
   // missing invariant, which are checked after its types, leave it.
   const reason = check.reasonCode as ReasonCode | null;
@@ -747,9 +748,8 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
     return { ended: rejected(target, "INVALID_CONTRACT", effects.map(({ span, message }) => ({ message, span }))) };
   }
   const parsed = await parse();
-  const named = open.has("module.constant")
-    ? await project.analyze(() => namedConstants(found, contract, parsed, check.loops)) : undefined;
-  const clauseCheck = checkClauses(contract, { ...(named && { moduleNames: named }), parameters: check.parameters, returnType: check.returnType!,
+  const named = await project.analyze(() => namedConstants(found, contract, parsed, check.loops));
+  const clauseCheck = checkClauses(contract, { moduleNames: named, parameters: check.parameters, returnType: check.returnType!,
     ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }) }, parsed, check.loops);
   // The type check of a clause also refuses a comparison with `null` or `undefined` of a value that can be neither.
   // While tagged values are closed, such a target ends at their gate, below, as every target that uses them.
