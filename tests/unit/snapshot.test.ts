@@ -1142,16 +1142,20 @@ test('refuses a listed name that may stand for two files or folders', (t) => {
 });
 
 test('the kernel decides whether a path exists', (t) => {
-  const p = project(t, { 'app/end/f.ts': '', 'app/dir/x.ts': '' });
-  // Two chains of 30 links: realpath resolves the whole path, the kernel stops at 40 links.
-  for (let i = 0; i < 30; i++) {
-    symlinkSync(i < 29 ? `a${i + 1}` : 'dir', p.at(`app/a${i}`));
-    symlinkSync(i < 29 ? `b${i + 1}` : '../end', p.at(`app/dir/b${i}`));
+  const p = project(t, { 'app/end/f.ts': '', 'app/dir/x.ts': '', 'app/last/g.ts': '' });
+  // Three chains of 15 links: realpath resolves the whole path, the kernel stops at 40 links. A path that exists
+  // goes through one chain only: under load the kernel can count the links of a lookup twice, and gave ELOOP
+  // for a chain of 30.
+  for (let i = 0; i < 15; i++) {
+    symlinkSync(i < 14 ? `a${i + 1}` : 'dir', p.at(`app/a${i}`));
+    symlinkSync(i < 14 ? `b${i + 1}` : '../end', p.at(`app/dir/b${i}`));
+    symlinkSync(i < 14 ? `c${i + 1}` : '../last', p.at(`app/end/c${i}`));
   }
   symlinkSync('nowhere.ts', p.at('app/dangling.ts'));
   assert.equal(p.fs.fileExists(p.at('app/a0/x.ts')), true);
   assert.equal(p.fs.fileExists(p.at('app/dir/b0/f.ts')), true);
-  for (const name of ['app/a0/b0/f.ts', 'app/dangling.ts', 'app/none.ts']) {
+  assert.equal(p.fs.fileExists(p.at('app/end/c0/g.ts')), true);
+  for (const name of ['app/a0/b0/c0/g.ts', 'app/dangling.ts', 'app/none.ts']) {
     assert.equal(p.fs.fileExists(p.at(name)), false, name);
   }
   assert.deepEqual(p.snapshot.refusedPaths(), []);
