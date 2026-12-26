@@ -44,6 +44,11 @@ export async function libraryGlobals(checker: Checker, isLibrary: IsLibrary, roo
   if (found.length === 0) return new Set();
   const symbols = await checker.getSymbolAtLocation(found);
   const result = new Set<number>();
+  // `{ NaN }` names a property, and its value is the variable behind it.
+  for (const [i, node] of found.entries()) {
+    const { parent } = node;
+    if (parent.kind === SyntaxKind.ShorthandPropertyAssignment) symbols[i] = await checker.getShorthandAssignmentValueSymbol(parent);
+  }
   for (const [i, node] of found.entries()) {
     if (!await isLibrarySymbol(symbols[i], node.text, isLibrary)) continue;
     if (Object.hasOwn(MEMBERS, node.text)) {

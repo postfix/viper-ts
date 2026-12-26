@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { clauseEnvironment, evaluate } from '../../src/evaluate.ts';
+import type { Expression } from '../../src/lower/ir.ts';
 import { rules } from '../../src/lower/lower.ts';
 import { lower } from './fixtures/lowered.ts';
 import { checked } from './helpers/loops.ts';
@@ -125,3 +127,82 @@ test('the built-in rules name only functions of their preludes', () => {
   assert.ok(named.includes('js_object_is_number'), named.join());
   assert.deepEqual(named.filter((name) => !declared.has(name)), []);
 });
+
+test('a shorthand of a global value reads the value', LIMIT, async (t) => {
+  const got = await found(t, `interface Cell { NaN: number }\nexport function f(): number { const d: Cell = { NaN }; return d.NaN; }`);
+  assert.deepEqual(got.rejections, []);
+  assert.ok(got.rules.includes('global-nan'), got.rules.join());
+});
+
+// The values at which a translation of a predicate can differ from Node.
+const VALUES = [0, -0, 1, -1, 0.5, -0.5, 5e-324, -5e-324, 2 ** 31, 2 ** 32, 2 ** 53 - 1, 2 ** 53, 2 ** 53 + 2, -(2 ** 53 - 1), -(2 ** 53),
+  3.4028235677973366e38, Number.MAX_VALUE, Infinity, -Infinity, NaN];
+
+// The functions of builtins.vpr, run in Node: their bodies are conditionals that JavaScript reads as Viper does,
+// and each function of its domain has here what its SMT-LIB name does. The prover has the same in tests/backend.
+function prelude(): Record<string, (...args: unknown[]) => unknown> {
+  const smt: Record<string, (a: number) => unknown> = {
+    'fp.isNaN': (a) => Number.isNaN(a), 'fp.isInfinite': (a) => a === Infinity || a === -Infinity,
+    'fp.isNegative': (a) => a < 0 || Object.is(a, -0), 'fp.abs': Math.abs, 'fp.roundToIntegral RTN': Math.floor,
+  };
+  const text = readFileSync(new URL('../../semantics/builtins.vpr', import.meta.url), 'utf8');
+  const given: Record<string, unknown> = {
+    js_num_eq: (a: number, b: number) => a === b, js_num_leq: (a: number, b: number) => a <= b, js_num: (a: number) => a,
+    js_bits64: (bits: bigint) => new Float64Array(new BigUint64Array([bits]).buffer)[0],
+  };
+  for (const [, name, meaning] of text.matchAll(/function (js_\w+)\([^()]*\): \w+ interpretation "([^"]+)"/g)) {
+    assert.ok(smt[meaning!], meaning);
+    given[name!] = smt[meaning!];
+  }
+  const defined = [...text.matchAll(/^function (js_\w+)\(([^()]*)\): \w+\n\{\n([^\n]+)\n\}$/gm)];
+  const source = defined.map(([, name, parameters, body]) =>
+    `function ${name}(${parameters!.replace(/:\s*\w+/g, '')}) { return ${body!.replace(/js_bits64\((\d+)\)/g, 'js_bits64($1n)')}; }`);
+  const names = defined.map((one) => one[1]!);
+  return new Function(...Object.keys(given), `${source.join('\n')}\nreturn { ${names.join(', ')} };`)(...Object.values(given)) as ReturnType<typeof prelude>;
+}
+
+test('each function of builtins.vpr has the value of Node', () => {
+  const found = prelude();
+  const predicates: Record<string, (x: unknown) => boolean> = {
+    js_number_is_nan: Number.isNaN, js_number_is_finite: Number.isFinite, js_number_is_integer: Number.isInteger,
+    js_number_is_safe_integer: Number.isSafeInteger,
+  };
+  assert.deepEqual(Object.keys(found).sort(), [...Object.keys(predicates), ...Object.keys(predicates).map((name) => `${name}_tagged`), 'js_object_is_number'].sort());
+  for (const a of VALUES) {
+    for (const [name, node] of Object.entries(predicates)) {
+      assert.equal(found[name]!(a), node(a), `${name}(${a})`);
+      // The tag 0 is a number; with another one the value is null or undefined.
+      for (const tag of [0, 1, 2]) assert.equal(found[`${name}_tagged`]!(tag, a), tag === 0 && node(a), `${name}_tagged(${tag}, ${a})`);
+    }
+    for (const b of VALUES) assert.equal(found['js_object_is_number']!(a, b), Object.is(a, b), `js_object_is_number(${a}, ${b})`);
+  }
+});
+
+test('a clause computes the predicates and Object.is as Node does', () => {
+  const span = { file: 'contracts.json', startByte: 0, endByte: 0, startUtf16: 0, endUtf16: 0 };
+  const literal = (value: number): Expression => ({ kind: 'literal', type: 'number', value, span });
+  const value = (expression: Expression) => evaluate(expression, clauseEnvironment([]));
+  for (const a of VALUES) {
+    for (const name of ['isNaN', 'isFinite', 'isInteger', 'isSafeInteger'] as const) {
+      assert.equal(value({ kind: 'unary', operator: `Number.${name}`, type: 'boolean', operand: literal(a), span }), Number[name](a), `${name}(${a})`);
+    }
+    for (const b of VALUES) {
+      assert.equal(value({ kind: 'binary', operator: 'Object.is', type: 'boolean', left: literal(a), right: literal(b), span }), Object.is(a, b), `Object.is(${a}, ${b})`);
+    }
+  }
+});
+
+// Design "Nothing with an obligation stands below a tag": a check inside a tagged side would stand under its tag, where
+// the program cannot state it. A predicate has the same refusal; no tagged argument of this version has a check.
+const PARAMETERS = 'n: bigint | undefined, x: bigint, y: bigint';
+const BELOW: Record<string, string> = {
+  'Object.is of a division': '!Object.is(n, x / y)',
+  'Object.is of a division, the other way round': '!Object.is(x / y, n)',
+};
+for (const [name, clause] of Object.entries(BELOW)) {
+  test(`refused below a tag: ${name}`, LIMIT, async () => {
+    const source = `export function f(${PARAMETERS}): boolean { return true; }`;
+    await assert.rejects(() => lower(source, [{ symbol: 'f', requires: ['y !== 0n'], ensures: [clause] }]),
+      /where a value can be null or undefined/);
+  });
+}
