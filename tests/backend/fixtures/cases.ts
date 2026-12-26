@@ -39,7 +39,8 @@ export async function vacuity(folder: string, name: string, all: Record<string, 
   const cases = Object.entries(all).filter(([, c]) => !c.rejected);
   const programs = await lowerControl(source(cases), contracts(cases));
   const { text } = together(programs, (method) => method
-    .replace(/^ {2}\}\n {2}label l_exit/gm, '    assert false\n  }\n  label l_exit')
+    // Also the body of a loop inside a loop.
+    .replace(/^( *)\}\n(?= *label l_exit)/gm, '$1  assert false\n$1}\n')
     .replace(/^ {2}label l_end$/m, '  label l_end\n  assert false'));
   // And directly behind what a literal assumes of its new array.
   let made = 0;
@@ -48,8 +49,10 @@ export async function vacuity(folder: string, name: string, all: Record<string, 
     // In a branch of its own: behind a failed assert Silicon assumes it, and the later probes would say nothing.
     return `${lines}\n${indent}var js_probe${made}: Bool\n${indent}if (js_probe${made}) {\n${indent}  assert false\n${indent}}`;
   });
+  // Each probe is there, so that a missing one does not hide behind another error.
+  const loops = cases.reduce((sum, [, c]) => sum + (c.invariants?.length ?? 0), 0);
+  assert.equal(probed.match(/assert false$/gm)?.length, cases.length + loops + made, probed);
   const got = await run(folder, name, probed);
   assert.equal(got.outcome, 'verification_failure', got.log.toString());
-  const loops = cases.reduce((sum, [, c]) => sum + (c.invariants?.length ?? 0), 0);
   assert.equal(got.result!.errors.length, cases.length + loops + made, got.log.toString());
 }

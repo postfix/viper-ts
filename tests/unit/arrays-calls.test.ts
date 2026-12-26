@@ -125,7 +125,7 @@ test('a literal index in a clause of a callee is a constant at the call', LIMIT,
     'export function f(a: bigint[]): bigint { const j = 0; return at(a, j); }',
     [{ symbol: 'at', requires: ['i >= 0 && i < a.length && a[i] > 0n', 'a[0] > 0n'], effects: ['r a.[]'] },
       { symbol: 'f', requires: ['a.length > 0'], effects: ['r a.[]'] }]);
-  lines(body, /assert js_ix_whole\(v1_j\) [^\n]*js_ix_get_bigint\(v0_a, js_ix_key\(v1_j\)\)/, /assert \(js_ix_get_bigint\(v0_a, 0\) > 0\)\n/, /:= m0_at\(v0_a, v1_j, js_locs_bigint\)\n/);
+  lines(body, /assert [^\n]*js_ix_whole\(v1_j\) [^\n]*js_ix_get_bigint\(v0_a, js_ix_key\(v1_j\)\)/, /assert \(js_ix_get_bigint\(v0_a, 0\) > 0\)\n/, /:= m0_at\(v0_a, v1_j, js_locs_bigint\)\n/);
 });
 
 const BUMP = 'export function bump(x: number[]): number { x[0]! += 1; return 0; }\n';

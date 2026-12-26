@@ -20,8 +20,11 @@ const both = ['r a.[]', 'r b.[]'];
 const CASES: Record<string, Case> = {
   up: { source: one(UP), effects: read, invariants: [['i >= 0']] },
   upPast: { source: one(UP.replace('i < a.length', 'i <= a.length')), effects: read, invariants: [['i >= 0']], rejected: ['index_bounds'] },
-  // Without the clause, the counter can be below 0: its own line says no more.
-  upUnbounded: { source: one(UP), effects: read, invariants: [['true']], rejected: ['index_bounds'] },
+  // A counter that only steps up is never below 0: its own line says so.
+  upUnbounded: { source: one(UP), effects: read, invariants: [['true']] },
+  upUnboundedPast: {
+    source: one(UP.replace('i < a.length', 'i <= a.length')), effects: read, invariants: [['true']], rejected: ['index_bounds'],
+  },
   down: { source: one(DOWN), effects: read, invariants: [['i < a.length']] },
   downPast: { source: one(DOWN.replace('i >= 0', 'i >= -1')), effects: read, invariants: [['i < a.length']], rejected: ['index_bounds'] },
   kept: { source: one(KEPT), requires: ['a.length >= 1'], effects: read, ensures: ['result === old(a[0])'], invariants: [['i >= 0']] },
@@ -60,13 +63,14 @@ const CASES: Record<string, Case> = {
     source: one('let c = a; let s = 0n; let i = 0; while (i < 3) { let j = 0; while (j < 2) { c = b; j++; } s = c[0]!; i++; } return s;', TWO),
     requires: ['a.length >= 1 && b.length >= 1'], effects: both, invariants: [['c.length >= 1'], ['c.length >= 1']],
   },
-  // The line of a counter is rejected at its own position, at the start and after a round.
+  // The line of a counter is rejected at its own position, at the start and after a round: of a counter that steps
+  // down and of one that only steps up.
   counterAtStart: {
-    source: one('let s = 0n; let i = a.length + 4294967295; while (s < 1n && i >= 0) { s = a[0]!; i -= 1; } return s;'),
+    source: one('let s = 0n; let i = a.length + 4294967295; while (s < 1n && i >= 0) { s = a[0]!; i -= 1; } if (i >= 0 && i < a.length) s = a[i]!; return s;'),
     requires: ['a.length >= 1'], effects: read, invariants: [['true']], rejected: ['loop_index_entry'],
   },
   counterAfterRound: {
-    source: one('let s = 0n; let i = 0; while (s < 1n) { s = a[0]!; i++; } return s;'),
+    source: one('let s = 0n; let i = 0; while (s < 1n) { s = a[0]!; i++; } if (i < a.length) s = a[i]!; return s;'),
     requires: ['a.length >= 1'], effects: read, invariants: [['true']], rejected: ['loop_index_kept'],
   },
   fromNegativeZero: { source: one(UP.replace('let i = 0', 'let i = -0')), effects: read, invariants: [['i >= 0']] },

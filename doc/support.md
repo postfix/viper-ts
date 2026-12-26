@@ -309,6 +309,8 @@ export function twice(n: bigint): bigint {
 - **`INVARIANT_FALSE`** shows an input and a round in which the clause is false. The rounds count from 0 each time the loop starts.
 - **`OBLIGATION_REJECTED`** for an invariant means that no tried input makes it false. It may say too little: each round is proved from any state that the invariant allows, not only from those that really occur.
 - **A counter that steps by more than 1 over an array** (arrays are being built, `heap.array` is closed): a loop such as `for (let i = 0; i < a.length; i += 2)` needs a bound on the length, as an array of 4294967295 elements is legal and the counter would pass that number. Add the `requires` clause `a.length <= 4294967294`; for a step of `k`, `a.length <= 4294967296 - k`, written as one number.
+- **A counter used as an index in a loop with another bound** (arrays are being built, `heap.array` is closed): Viper-TS keeps track of a counter that reaches an index only while its loop is bounded by `a.length` or by a whole literal. A loop bounded by another `number`, such as `i < n`, can be `NOT_PROVED`.
+- **A counter that steps both ways, or starts at a length minus a number,** and counts upward in a loop needs the invariant `i >= 0`: without it, a value below 0 is possible.
 - **`PROVED` does not say that the loop ends.** The receipt lists the loops under `loops-may-not-end`. A function that never ends meets every contract.
 - **Refused:** `break`, `continue` and `return` inside a loop, labels, `do`, `for...of`, `for...in`, a `for` without a condition, `var` and the comma operator. In place of `break`, use a variable in the condition: `while (i < n && !found)`.
 

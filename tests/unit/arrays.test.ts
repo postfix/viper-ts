@@ -112,8 +112,9 @@ ${facts('v0_a')}${facts('v1_t')}  requires js_length(v1_t) == 2 && js_ix_literal
 });
 
 test('a length read as a number goes through the key of the length', LIMIT, async () => {
-  const [fn] = await lower(`export function f(a: bigint[]): number { const n = a.length; return n; }`, [{ symbol: 'f' }]);
-  // `n` is a counter, so the fact of the length stands before it gets one.
+  const [fn] = await lower(`export function f(a: bigint[]): number { const n = a.length; const x = a[n]!; return n; }`,
+    [{ symbol: 'f', effects: ['r a.[]'] }]);
+  // `n` is an index counter, so the fact of the length stands before it gets one.
   assert.match(emitProgram(fn!).text, /\n  t0 := js_of_index\(js_length\(v0_a\)\)\n  assert js_ix_length\(js_length\(v0_a\)\)\n  v1_n := t0\n/);
 });
 

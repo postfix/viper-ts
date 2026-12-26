@@ -13,7 +13,7 @@ import type { Effect, ElementEffect, Expression, FunctionIr, Statement, Type, Va
 import { comparesLengths, integralConstant, isLength, lengthConstants } from '../lower/lengths.ts';
 import { allocatedTypes, elementTypesOf, isElementLine, loopLines, type ElementLine, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
-import { countersOf, type CounterValue, type Counters } from '../lower/counters.ts';
+import { countersOf, type Compared, type CounterValue, type Counters } from '../lower/counters.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
 import { SEMANTICS_FILES, type Mapped, type Origin, type Reason } from './map.ts';
 import { baseOf, isArray, elementOf, type ArrayKind, isTagged, numberBits, stringOf, type Nullish, type ScalarType } from '../values.ts';
@@ -872,6 +872,13 @@ class Writer {
       : `js_ix_length(${length}) && js_ix_literal(${value.by}) && ${step}(js_of_index(${length}), ${value.by})`;
   }
 
+  // The fact of a comparison of a counter with a literal or a length.
+  private comparison(one: Compared): string {
+    const counter = viperName(one.counter);
+    if ('array' in one) return `js_ix_compare(${counter}, js_length(${viperName(one.array)}))`;
+    return `js_ix_literal(${one.value}) && js_ix_compare(${counter}, ${one.value})`;
+  }
+
   // What allows an access to an element of `array`: it is a root with an effect on elements of the type, one in
   // the mode `write` for a write, or it is none of the arrays that the method was given.
   private elementAccess(array: Variable, mode: 'read' | 'write'): { roots: string[]; made: string } {
@@ -987,7 +994,9 @@ class Writer {
     for (const variable of this.counters?.changedBy(loop) ?? []) {
       this.usesNumber = true;
       const name = viperName(variable);
-      this.line('loop_index', loop.span, `(js_ix_rep(${name}) || js_num_lt(${name}, ${ruleFor(null, [], 'number')!.rule.viper!.replace('{0}', numberLiteral(0n))}))`, 1, indent);
+      const below = `js_num_lt(${name}, ${ruleFor(null, [], 'number')!.rule.viper!.replace('{0}', numberLiteral(0n))})`;
+      this.line('loop_index', loop.span, this.counters!.neverNegative(variable) ? `js_ix_rep(${name})` : `(js_ix_rep(${name}) || ${below})`,
+        this.counters!.neverNegative(variable) ? 0 : 1, indent);
     }
     for (const clause of loop.invariants) {
       this.from(clause.span, 'invariant', 'contract', clause.id);
@@ -1089,6 +1098,10 @@ class Writer {
   // itself reads an element, or can fail, has none: the facts stand outside whatever guards it in the clause.
   clauseFacts(e: Expression, clauseId: string): void {
     for (const n of lengthConstants(e)) this.write(`js_ix_literal(${n}) && `);
+    for (const one of this.counters?.comparedIn(e) ?? []) {
+      this.usesArrays = true;
+      this.write(`${this.comparison(one)} && `);
+    }
     const written = new Set<string>();
     for (const { array, index } of elementsOf(e)) {
       if (array.kind !== 'variable' || constantIndex(index) !== undefined || !total(index)) continue;
@@ -1114,9 +1127,7 @@ class Writer {
       for (const one of this.counters?.compared.get(s) ?? []) {
         this.usesArrays = true;
         this.from(s.span, 'access-check');
-        const length = 'array' in one ? `js_length(${viperName(one.array)})` : undefined;
-        const bound = length ?? String((one as { value: bigint }).value);
-        this.write(`${indent}assert ${length ? 'js_ix_length' : 'js_ix_literal'}(${bound}) && js_ix_compare(${viperName(one.counter)}, ${bound})\n`);
+        this.write(`${indent}assert ${this.comparison(one)}\n`);
       }
       const counter = s.kind === 'assign' ? this.counters?.values.get(s) : undefined;
       if (counter && s.kind === 'assign') {
@@ -1565,7 +1576,7 @@ export function emitProgram(
   }
   out.assignEntries('  ');
   out.growingSets(body, '  ');
-  if (fn.parameters.some(({ type }) => isArray(type))) out.counters = countersOf(body);
+  if (fn.parameters.some(({ type }) => isArray(type))) out.counters = countersOf(fn, body);
   out.statements(body, '  ');
   out.from(fn.span, 'block');
   out.write('  label l_end\n}\n');

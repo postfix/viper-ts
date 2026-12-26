@@ -1,7 +1,9 @@
-// The counters of a function (M6 design "Indexes"): a local number whose every value is a whole literal, the length
-// of an array, one of these plus or minus a whole literal, or itself plus or minus one. The syntax decides it. The
-// facts of semantics/index.vpr then give the counter a key, so that it can be an index.
-import type { Expression, Statement, Variable } from './ir.ts';
+// The index counters of a function (M6 design "Indexes"). A counter is a local number whose every value is a whole
+// literal, the length of an array, one of these plus or minus a whole literal, or itself plus or minus one. An index
+// counter is a counter that reaches an index. The syntax decides both. The facts of semantics/index.vpr then give
+// an index counter a key.
+import { isArray } from '../values.ts';
+import type { Expression, FunctionIr, Statement, Variable } from './ir.ts';
 import { integralConstant } from './lengths.ts';
 
 /** What an assignment gives a counter. `step` is its own value plus or minus `by`. */
@@ -12,18 +14,23 @@ export type CounterValue =
   | { kind: 'step'; operator: '+' | '-'; by: bigint };
 
 type Assign = Extract<Statement, { kind: 'assign' }>;
+type Loop = Extract<Statement, { kind: 'loop' }>;
 
 /** A counter that a statement compares with a whole literal or with the length of an array. */
 export type Compared = { counter: Variable } & ({ value: bigint } | { array: Variable });
 const COMPARISONS = new Set(['===', '!==', '<', '<=', '>', '>=']);
 
 export interface Counters {
-  /** The assignments to counters, each with what it gives. */
+  /** The assignments to index counters, each with what it gives. */
   values: Map<Assign, CounterValue>;
-  /** By statement, the counters that it compares: the fact of each comparison stands in front of it. */
+  /** By statement, the index counters that it compares: the fact of each comparison stands in front of it. */
   compared: Map<Statement, Compared[]>;
-  /** The counters that a loop changes and that have a value before it. */
-  changedBy(loop: Extract<Statement, { kind: 'loop' }>): Variable[];
+  /** The same of a clause. */
+  comparedIn(clause: Expression): Compared[];
+  /** The index counters that a loop changes and that have a value before it. */
+  changedBy(loop: Loop): Variable[];
+  /** Whether no value of the counter can be below 0: none is a step down or a length minus a literal. */
+  neverNegative(variable: Variable): boolean;
 }
 
 const MAX_KEY = 4294967295n;
@@ -35,8 +42,93 @@ const literalOf = (e: Expression) => {
 const isNegativeZero = (e: Expression) =>
   (e.kind === 'literal' && Object.is(e.value, -0)) || (e.kind === 'unary' && e.operator === '-' && integralConstant(e.operand) === 0n);
 
+// Every node of an expression or a statement, also of the statements inside it.
+function visit(node: unknown, found: (node: Record<string, unknown>) => void): void {
+  if (typeof node !== 'object' || node === null) return;
+  if (!Array.isArray(node)) found(node as Record<string, unknown>);
+  for (const part of Object.values(node)) visit(part, found);
+}
+
+// The locals and parameters that reach an index: they stand in an index, in an argument of a call of a function with
+// an array parameter, in a returned value while an `ensures` has `result` in an index, in a value that is written to
+// a field or an element, or in a value that is assigned to one that reaches an index.
+function reachingIndex(fn: FunctionIr, body: readonly Statement[]): Set<Variable> {
+  const reaches = new Set<Variable>();
+  // What each variable that is assigned gets its value from.
+  const assigns: { to: Variable; from: Set<Variable> }[] = [];
+  // Temporaries are used again, so each stands for what it got last, or in either branch before the place.
+  type Temporaries = Map<number, Set<Variable>>;
+  const variablesOf = (e: unknown, temporaries: Temporaries): Set<Variable> => {
+    const found = new Set<Variable>();
+    visit(e, (node) => {
+      if (node.kind !== 'variable' || typeof node.variable !== 'object') return;
+      const variable = node.variable as Variable;
+      if (variable.kind !== 'temporary') found.add(variable);
+      else temporaries.get(variable.index)?.forEach((one) => found.add(one));
+    });
+    return found;
+  };
+  const reach = (e: unknown, temporaries: Temporaries) => variablesOf(e, temporaries).forEach((variable) => reaches.add(variable));
+  let resultIndexes = false;
+  visit(fn.ensures, (node) => {
+    if (node.kind === 'element' && [...variablesOf(node.index, new Map())].some(({ kind }) => kind === 'result')) resultIndexes = true;
+  });
+  // The indexes, arguments and written values in an expression.
+  const uses = (e: unknown, temporaries: Temporaries) => visit(e, (node) => {
+    if (node.kind === 'element') reach(node.index, temporaries);
+    else if (node.kind === 'allocate') reach(node.fields, temporaries);
+    else if (node.kind === 'array-literal') reach(node.elements, temporaries);
+    else if (node.kind === 'call' && fn.callees[node.callee as number]!.fn.parameters.some(({ type }) => isArray(type))) {
+      reach(node.arguments, temporaries);
+    }
+  });
+  const merge = (into: Temporaries, ...branches: Temporaries[]) => {
+    for (const branch of branches) {
+      for (const [index, from] of branch) into.set(index, new Set([...into.get(index) ?? [], ...from]));
+    }
+  };
+  const walk = (list: readonly Statement[], temporaries: Temporaries): void => {
+    for (const s of list) {
+      if (s.kind === 'if') {
+        uses(s.condition, temporaries);
+        const branches = [s.thenBody, s.elseBody].map((branch) => {
+          const own = new Map(temporaries);
+          walk(branch, own);
+          return own;
+        });
+        temporaries.clear();
+        merge(temporaries, ...branches);
+      } else if (s.kind === 'loop') {
+        walk(s.test, temporaries);
+        uses(s.condition, temporaries);
+        for (const { expression } of s.invariants) uses(expression, new Map());
+        const own = new Map(temporaries);
+        walk(s.body, own);
+        walk(s.update, own);
+        merge(temporaries, own);
+      } else {
+        uses(s, temporaries);
+        if (s.kind === 'assign') {
+          const from = variablesOf(s.value, temporaries);
+          if (s.variable.kind === 'temporary') temporaries.set(s.variable.index, from);
+          else assigns.push({ to: s.variable, from });
+        } else if (s.kind === 'write') reach(s.value, temporaries);
+        else if (s.kind === 'write-element') reach([s.index, s.value], temporaries);
+        else if (s.kind === 'return' && resultIndexes) reach(s.value, temporaries);
+      }
+    }
+  };
+  walk(body, new Map());
+  for (const { expression } of [...fn.requires, ...fn.ensures]) uses(expression, new Map());
+  for (let size = -1; size !== reaches.size;) {
+    size = reaches.size;
+    for (const { to, from } of assigns) if (reaches.has(to)) from.forEach((variable) => reaches.add(variable));
+  }
+  return reaches;
+}
+
 /** `body` is in temporaries: a temporary stands for the value that was given to it last. */
-export function countersOf(body: readonly Statement[]): Counters {
+export function countersOf(fn: FunctionIr, body: readonly Statement[]): Counters {
   const temporaries = new Map<number, Expression>();
   const resolve = (e: Expression) => (e.kind === 'variable' && e.variable.kind === 'temporary' ? temporaries.get(e.variable.index) ?? e : e);
   const lengthOf = (e: Expression) => {
@@ -64,21 +156,26 @@ export function countersOf(body: readonly Statement[]): Counters {
   // How many assignments each variable has, in all and in each loop.
   const total = new Map<Variable, number>();
   const inside = new Map<Statement, Map<Variable, number>>();
-  // Every comparison of a number variable; which of them are counters is known at the end.
+  // Every comparison of a local; which of them are index counters is known at the end.
   const compared = new Map<Statement, Compared[]>();
-  const compare = (s: Statement, e: unknown): void => {
-    if (typeof e !== 'object' || e === null) return;
-    const one = e as Expression;
-    if (one.kind === 'binary' && COMPARISONS.has(one.operator)) {
+  const comparisons = (e: unknown): Compared[] => {
+    const all: Compared[] = [];
+    visit(e, (node) => {
+      const one = node as unknown as Expression;
+      if (one.kind !== 'binary' || !COMPARISONS.has(one.operator)) return;
       for (const [side, other] of [[one.left, one.right], [one.right, one.left]] as const) {
         if (side.kind !== 'variable' || side.variable.kind !== 'local') continue;
         const value = literalOf(resolve(other));
         const array = lengthOf(other);
         const found = value !== undefined ? { value } : array && { array };
-        if (found) compared.set(s, [...(compared.get(s) ?? []), { counter: side.variable, ...found }]);
+        if (found) all.push({ counter: side.variable, ...found });
       }
-    }
-    Object.values(e).forEach((part) => compare(s, part));
+    });
+    return all;
+  };
+  const compare = (s: Statement, e: unknown) => {
+    const all = comparisons(e);
+    if (all.length > 0) compared.set(s, all);
   };
   const walk = (list: readonly Statement[], loops: readonly Map<Variable, number>[]): void => {
     for (const s of list) {
@@ -107,12 +204,22 @@ export function countersOf(body: readonly Statement[]): Counters {
   };
   walk(body, []);
   for (const [assign] of values) if (others.has(assign.variable)) values.delete(assign);
+  const reaches = reachingIndex(fn, body);
+  for (const [assign] of values) if (!reaches.has(assign.variable)) values.delete(assign);
   const counters = new Set([...values.keys()].map(({ variable }) => variable));
-  for (const [s, all] of compared) compared.set(s, all.filter(({ counter }) => counters.has(counter)));
+  const ofCounters = (all: Compared[]) => all.filter(({ counter }) => counters.has(counter));
+  for (const [s, all] of compared) compared.set(s, ofCounters(all));
+  const falling = new Set<Variable>();
+  for (const [{ variable }, value] of values) {
+    if (value.kind !== 'literal' && value.operator === '-') falling.add(variable);
+  }
   return {
     values,
     compared,
+    comparedIn: (clause) => ofCounters(comparisons(clause)),
+    // A variable has its value where it is declared, so one with an assignment outside the loop has it before.
     changedBy: (loop) => [...inside.get(loop) ?? []]
-      .filter(([variable, count]) => !others.has(variable) && total.get(variable)! > count).map(([variable]) => variable),
+      .filter(([variable, count]) => counters.has(variable) && total.get(variable)! > count).map(([variable]) => variable),
+    neverNegative: (variable) => !falling.has(variable),
   };
 }

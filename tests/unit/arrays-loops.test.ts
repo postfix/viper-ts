@@ -28,7 +28,7 @@ test('a loop that reads elements keeps their permission, the array\'s locations 
     'invariant forall l: Ref :: {l.js_el_bigint} l in js_locs_bigint ==> acc(l.js_el_bigint)',
     'invariant forall k: Int :: {js_slot(v0_a, k)} 0 <= k && k < js_length(v0_a) ==> js_slot(v0_a, k) in js_locs_bigint',
     'invariant forall l: Ref :: {l.js_el_bigint} l in js_locs_bigint ==> l.js_el_bigint == old[l_loop0](l.js_el_bigint)',
-    'invariant (js_ix_rep(v2_i) || js_num_lt(v2_i, js_num(js_bits64(0))))',
+    'invariant js_ix_rep(v2_i)',
   ]) assert.ok(body.includes(`\n    ${line}\n`) || body.includes(`\n  ${line}\n`), `${line}\n${body}`);
   for (const kind of ['loop_permission', 'loop_frame', 'loop_index']) {
     assert.ok(count(obligations, `${kind}_entry`) > 0, kind);
@@ -188,9 +188,40 @@ test('a comparison of a counter with a literal or a length has its fact', LIMIT,
     while (a.length >= j) { j++; }
     let n = 0;
     if (i === 3) n++;
-    return 0n;
+    return a[i]! + a[j]!;
   }`, ['r a.[]'], 2);
   assert.match(body, /\n +assert js_ix_literal\(3\) && js_ix_compare\(v1_i, 3\)\n +t\d+ := js_num_lt\(v1_i, /);
-  assert.match(body, /\n +assert js_ix_length\(js_length\(v0_a\)\) && js_ix_compare\(v2_j, js_length\(v0_a\)\)\n/);
+  assert.match(body, /\n +assert js_ix_compare\(v2_j, js_length\(v0_a\)\)\n/);
   assert.match(body, /\n +assert js_ix_literal\(3\) && js_ix_compare\(v1_i, 3\)\n +t\d+ := js_num_eq\(v1_i, /);
+});
+
+// The line of a counter that no access needs would only fail a function that is true.
+test('only a counter that reaches an index has a line and facts', LIMIT, async () => {
+  const lines = async (body: string, ensures: string[] = []) => {
+    const all = await lowerControl(`export function f(a: bigint[]): number { ${body} }`,
+      [{ symbol: 'f', requires: ['a.length > 0'], effects: ['r a.[]'], ensures, invariants: [['true']] }]);
+    const { text } = emitProgram(all[0]!);
+    return { text, has: (name: string) => text.includes(`invariant js_ix_rep(${name})\n`) };
+  };
+  const one = async (body: string) => (await lines(body)).has('v1_i');
+  const loop = (use: string) => `let i = 0; while (i < 3) { ${use} i++; } return 0;`;
+  assert.ok(await one(loop('const x = a[i]!;')));
+  assert.ok(await one(loop('const k = i; const x = a[k]!;')), 'a copy');
+  assert.ok(await one(loop('const k = i + 1; const x = a[k]!;')), 'a copy plus one');
+  assert.ok(await one(loop('const k = i; const m = k; const x = a[m]!;')), 'two copies');
+  assert.ok(await one(loop('const k = a.length > 1 ? i : 0; const x = a[k]!;')), 'a branch of a conditional');
+  assert.ok(!(await one(loop('const k = i;'))));
+  const counting = await lines('let i = 0; let n = 0; while (i < a.length) { if (a[i]! > 0n) n++; i++; } return n;');
+  assert.ok(counting.has('v1_i'), counting.text);
+  assert.ok(!counting.text.includes('js_ix_rep(v2_n)') && !counting.text.includes('js_ix_add(v2_n'), counting.text);
+  const result = await lines('let i = 0; while (i < 3) { i++; } return i;', ['a[result] === a[result]']);
+  assert.ok(result.has('v1_i'), result.text);
+});
+
+test('the line of a counter that can step down allows it to be below 0, and a clause has the facts too', LIMIT, async () => {
+  const [fn] = await lowerControl('export function f(a: bigint[]): bigint { let i = 3; while (i > 0) { i--; } return a[i]!; }',
+    [{ symbol: 'f', requires: ['a.length > 0'], effects: ['r a.[]'], invariants: [['i <= 3 && i < a.length + 4']] }]);
+  const { text } = emitProgram(fn!);
+  assert.ok(text.includes('invariant (js_ix_rep(v1_i) || js_num_lt(v1_i, '), text);
+  assert.match(text, /invariant js_ix_literal\(3\) && js_ix_compare\(v1_i, 3\) && /);
 });
