@@ -78,7 +78,8 @@ const REFUSED: [body: string, span: string, message: string][] = [
     [`x ${token} 1n; return x;`, `x ${token} 1n;`, unsupported(token)]),
   ['q ??= q; return x;', 'q ??= q;', unsupported('??=')],
   ['for (; q; x **= 2n) { } return x;', 'x **= 2n', unsupported('**=')],
-  ['for (x <<= 1n; q; ) { } return x;', 'x <<= 1n', unsupported('<<=')],
+  // The init of a for takes only `=`, as for every compound form that is supported.
+  ['for (x <<= 1n; q; ) { } return x;', 'x <<= 1n', FOR],
   ['return (x &= 1n);', 'x &= 1n', '&= is supported only as a statement of its own or as the update of a for, not as a value'],
   ['(x++); return x;', '(x++);', STATEMENTS],
   ['(x) += 1n; return x;', '(x) += 1n;', STATEMENTS],
