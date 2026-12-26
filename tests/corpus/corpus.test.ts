@@ -310,7 +310,11 @@ describe("harness", { concurrency: true }, () => {
     assert.deepEqual(counted(manifest.cases), []);
     const others = manifest.cases.filter((c) =>
       !marked.includes(c) && !c.categories?.some((category) => category === "floating-point" || category === "real-world"));
-    const fewer = manifest.cases.filter((c) => !others.slice(199 - manifest.cases.length).includes(c));
+    // Where the others are too few, the last of the floating-point cases go too: far more stay than are asked for.
+    const floating = manifest.cases.filter((c) => !marked.includes(c) && c.categories?.includes("floating-point")
+      && !c.categories.includes("real-world"));
+    const removed = new Set([...others, ...floating.reverse()].slice(0, manifest.cases.length - 199));
+    const fewer = manifest.cases.filter((c) => !removed.has(c));
     assert.deepEqual(counted(fewer), ["Only 199 cases"]);
     const keep = (kept: CorpusCase[]) => manifest.cases.map((c) =>
       kept.includes(c) ? c : { ...c, categories: c.categories?.filter((category) => category !== "heap") });

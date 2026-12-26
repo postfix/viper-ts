@@ -110,7 +110,7 @@ A bundle with a `TOOL_ERROR` proves nothing about that target. It gives `match` 
 
 A **target** is a function declaration at the top level of a `.ts` or `.mts` file, with or without `export`. It can contain:
 
-- `number`, `boolean` and `bigint` parameters and results. The result type must be written.
+- `number`, `boolean` and `bigint` parameters and results. The result type must be written (see also "Result types that are not written").
 - `const` and `let` with a start value. A `let` can be assigned again, as a statement of its own.
 - Blocks, `if` and `else`, and `return` with a value, also early. Every path must return.
 - `!`, `&&`, `||`, the conditional operator, parentheses, unary `-`.
@@ -176,7 +176,7 @@ The names `NaN` and `Infinity` and functions such as `Number.isNaN` cannot be us
 
 - **A comparison with NaN is false, also `===`.** `result !== 0 / 0` is always true and checks nothing. Write `result === result`. `!(x > y)` is not the same as `x <= y`.
 - **Results are rounded.** `0.1 + 0.2 === 0.3` is false. `x + 1 > x` is false for `9007199254740992`.
-- **Two types in one operator are refused**, such as `x + 1n`. A number is not a condition: write `x !== 0 && x === x`, which, as JavaScript does, is false for `0`, `-0` and NaN. `%` on numbers, `Math` and the members of `Number` are refused too.
+- **Two types in one operator are refused**, such as `x + 1n`. A number is not a condition: write `x !== 0 && x === x`, which, as JavaScript does, is false for `0`, `-0` and NaN. `%` on numbers, `Math` (see "`Math`") and the members of `Number` are refused too.
 - **TypeScript refuses some comparisons.** After `const a = 5`, `a === 6` is the type error TS2367. Write `const a: number = 5`.
 - **Literals.** A decimal literal with more than 20 significant digits is refused when JavaScript engines may read it differently. Under `target` ES2020 or without a `target`, a literal with `_` that is too large for a number, such as `1_0e400`, is refused.
 - **A number literal at the start of a file** can crash the compiler, for example `const MAX = 1e18;` in the first line. Such a target is refused. A type alias that is imported from such a file is refused too. Put a comment in front of the number.
@@ -401,6 +401,7 @@ These checks have limits. A file of yours that is mounted over `/etc/hostname`, 
 
 No call from outside the listed functions is checked, so a proof holds only for callers that keep the assumptions. The receipt says so (`conditionalOn: "external-callers"`). It lists each assumption with its text, the file that states it and where it comes from: each parameter type, each `requires` clause, and these:
 
+- **`Math` is that of ECMAScript.** A target that uses `Math` has the assumption `intrinsic.math`, see "`Math`".
 - **Callers respect the types.** JavaScript code that passes a string or `undefined` is not covered. For records, more is assumed: see "Records".
 - **Termination is not proved.** For a function that has a loop, or calls one that has, the receipt also names each such loop (`loops-may-not-end`).
 - **Resource limits are not modelled.** A real run can end because memory is full or a `bigint` is too large for Node.
@@ -528,6 +529,29 @@ Everything else converts: arithmetic on a length, a length that you store, pass 
 | `result <= 9007199254740991` | not proved |
 
 So write a bound or an order of lengths with `.length` itself in the clause (`s.length <= 9007199254740991`), not with the converted result.
+
+### `Math`
+
+This holds when `scalar.math` is open; it is closed in this version, where every use of `Math` is refused.
+
+`Math.abs`, `max`, `min`, `floor`, `ceil`, `trunc`, `sign`, `round` and `sqrt` take `number` values, and `Math.PI`, `E`, `LN2`, `LN10`, `LOG2E`, `LOG10E`, `SQRT2` and `SQRT1_2` are numbers, in bodies, clauses and invariants. A claim about the value of `Math.sqrt` of an unknown number may not end, and then the whole target has no proof result.
+
+The receipt of a target that uses `Math`, itself or through a call, has the assumption `intrinsic.math`: "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript source files that the compiler loads for the project, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: JavaScript files, packages, files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project."
+
+The search refuses the target with `Math may be changed at <file>:<line>` at any use that it does not understand, also when nothing is changed there:
+
+- **`Math`** may only be read or called as `Math.<name>`. `const m = Math`, `const { abs } = Math` and `Math[name]` are refused.
+- **A property `Math`** that the project declares may be named, as `o.Math` or `o["Math"]`, only where the project itself builds `o` (an object literal, a class or namespace, `new` of its own class, or a `const` that holds one of these) or `o` is an imported namespace or package object. On `this`, a parameter, a `let` or the result of a call it refuses, because these can be the global object under another type.
+- **The global object** (`globalThis`, `window`, `self`, `global`, `frames`, `top`, `parent`, `defaultView`, `opener`, and every value of type `Window` or `typeof globalThis`) may be tested with `typeof` or compared with `undefined` or `null`, and a fixed name other than `Math` and those above may be read, called, written, deleted or tested with `in` through it. It is refused as a value of its own (`isWorker(self)`, `const w = window`), with a computed name and in a destructuring.
+- **The names** above, as properties of another object or keys of a destructuring that the project does not declare, are judged by the declared type: `rect.top` (a `number`) and `el.parent` (an element) are accepted. They refuse the target where the object or the property is `any`, `unknown` or a type that is not known, or the property can be the global object or `Math`. In an assignment pattern (`({ top } = rect)`) only the outermost level with `=` is judged so; a deeper one refuses.
+
+### Result types that are not written
+
+This holds when `function.inferred-result` is open; it is closed in this version, where the result type has to be written.
+
+A function without a written result type is accepted when it has at least one `return` with a value, every `return` expression has the same type, and that type is `bigint`, `boolean`, `number` or `string` (a `string` also needs `scalar.string`). Every path must still return, and a caller has the inferred type. Where TypeScript infers a type predicate (`x is bigint`), Viper-TS does not take it: the result is a `boolean`, and a caller has to prove what it narrows.
+
+Refused with `UNSUPPORTED_TYPE`, `the result type must be written`: returns of two types, a `null`, `undefined` or nullable return, and a record. Async functions and generators stay refused. A literal union gives no domain to an inferred result: it is a `string`.
 
 ## Before you share a bundle
 

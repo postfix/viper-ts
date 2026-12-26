@@ -53,7 +53,7 @@ Accepted: a direct call `Math.f(…)` with `number` arguments, and a read of a v
 |---|---|---|
 | `abs(x)` | NaN stays NaN; `-0` gives `+0`; `-Infinity` gives `+Infinity` | `fp.abs` |
 | `sqrt(x)` | `𝔽(√ℝ(x))`, the correctly rounded root; `-0` gives `-0`; below `-0` gives NaN. It is not in the standard's list of approximated functions | `fp.sqrt RNE` |
-| `floor(x)`, `ceil(x)`, `trunc(x)` | Keeps the sign of zero: `ceil(-0.5)` is `-0`, `floor(0.5)` is `+0` | `fp.roundToIntegral` with `RTN`, `RTP`, `RTZ` |
+| `floor(x)`, `ceil(x)`, `trunc(x)` | Keeps the sign of zero: `ceil(-0.5)` is `-0`, `floor(0.5)` is `+0` | `fp.roundToIntegral` with `RTN`, `RTP`; `trunc(x)` is `ceil` of a negative `x` and `floor` of another |
 | `round(x)` | Nearest integer, a tie goes up; `-0.5 <= x < -0` gives `-0` | `c - 0.5 > x ? c - 1 : c` with `c = ceil(x)` |
 | `sign(x)` | NaN, `+0`, `-0` stay; else `1` or `-1` | `x > 0 ? 1 : x < 0 ? -1 : x` |
 | `max(a, b)`, `min(a, b)` | Any NaN gives NaN; `+0` is above `-0` | own function, below |
@@ -83,13 +83,15 @@ The compiler's symbol decides, never the text. `Math` is accepted when its symbo
 
 `Math` and its members can be assigned at run time, from any module, also while modules start. Two measures.
 
-**1. Search the project.** It is done for a target when it, or a function that it calls directly or through others, uses `Math` in a body or a clause. It reads every source file of the program that is not a declaration file and not under `node_modules`. The target is refused (`UNSUPPORTED_SYNTAX`, `Math may be changed at <file>:<line>`) when a searched file has one of these:
+**1. Search the project.** It is done for a target when it, or a function that it calls directly or through others, uses `Math` in a body or a clause. It reads every TypeScript source file that the compiler loads for the project, without declaration files and files under `node_modules`. It accepts only the uses below; the target is refused (`UNSUPPORTED_SYNTAX`, `Math may be changed at <file>:<line>`) at any other use. Types, comments and statements with `declare` write no JavaScript and are not read, but the decorators on them are. Which declaration a name means is decided by its symbol.
 
-- An identifier whose symbol is the global `Math`, anywhere but as the object of a direct, uncast property access `Math.<name>`, where `<name>` is a member that the library declares on `Math` itself and the access is only read or called. So not `Math` as a value, not `(Math as any).abs`, not `Math!` or `Math["abs"]`, not `Math.__defineGetter__`, and not an access that is assigned: by `=`, a compound operator, `++`, `--`, `delete`, a destructuring pattern (`({ a: Math.abs } = o)`, `[Math.ceil] = [h]`) or the head of a loop (`for (Math.floor of [h])`).
-- `Math` as a property name, a binding key or a string whose symbol is not known to be another declaration (`x.Math` with `x: any`, `const { Math: M } = o`, `"Math"`).
-- The global object (`globalThis`, `window`, `self`, `global`, or `this` at the top of a file that is not a module), by symbol, used as anything but the object of a direct, uncast read of a named property that the library declares as a global and that is not a member of `Object`. A property that is again the global object, or `Math`, is judged by these rules. So `(globalThis as any).x`, `g = globalThis`, `const { Math: M } = globalThis`, `Reflect.get(globalThis, …)` and `g["Ma" + "th"]` with `g` from the global object all refuse.
+- **The global `Math`** is allowed only as the object of a direct, uncast property access `Math.<name>`, where `<name>` is a member that the library declares on `Math` itself and the access is only read or called. So not `Math` as a value, not `(Math as any).abs`, not `Math!` or `Math["abs"]`, not `Math.__defineGetter__`, and not an access that is assigned: by `=`, a compound operator, `++`, `--`, `delete`, a destructuring pattern (`({ a: Math.abs } = o)`, `[Math.ceil] = [h]`) or the head of a loop (`for (Math.floor of [h])`).
+- **The word `Math`** elsewhere is allowed where its symbol is a declaration of the project that the JavaScript has. It is refused as a property name of an unknown value (`x.Math` with `x: any`) and as a binding key. The string `"Math"` is refused only as the key of an element access or of a pattern on something that does not declare it.
+- **A property named `Math`** that the project declares (`o.Math`, `o["Math"]`) is allowed only on a value that the project builds (an object literal, a class, enum or namespace, `new` of its own class, a `const` or a property that starts with one of these) or on an imported namespace or package object. Any other receiver, such as `this`, a parameter or a call, refuses: its type does not say whether it is the global object. A computed name on such a receiver is not found; the assumption names it.
+- **The global object** is every expression whose type is `typeof globalThis` or `Window`, or holds one of them (union, intersection, base, type argument, constraint), every name `globalThis`, `window`, `self`, `global`, `frames`, `top`, `parent`, `defaultView` or `opener` that is not a declaration of the project (but see the next item), and `this` at the top of a file without imports and exports. It is allowed only where it stays inside the expression: `typeof`; a comparison with `undefined` or `null`; and a fixed name that is read, called, written, deleted or tested with `in` through it, also through a cast or parentheses, when the name is not `Math`, not one of the names above and not a member of `Object`. So a use as a value of its own (`isWorker(self)`, `const w = window`), a computed name (`g["Ma" + "th"]`) and destructuring (`const { Math: M } = globalThis`) refuse.
+- **Such a name as a property of another object**, read by `o.name`, by a binding pattern or by an assignment pattern whose value stands on the right of its `=`, is decided by its type, not by its name: it is allowed when neither the type of `o` nor that of the property is `any`, `unknown`, unresolved, the global object, `Math`, or a union or intersection with one of these. A type parameter counts as its constraint, and as unknown without one. So `rect.top` and `el.parent` are accepted, and `o.top` with `o: any` refuses.
 
-**2. State the rest.** The receipt lists, for every such target, the assumption `intrinsic.math`: "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript source files of the project were searched for such changes. JavaScript files, packages, `eval` and the program that loads the project were not." `Function` from a string counts as `eval`. The same text goes into `doc/support.md` when this is built.
+**2. State the rest.** The receipt lists, for every such target, the assumption `intrinsic.math`: "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript source files that the compiler loads for the project, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: JavaScript files, packages, files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project." The same text goes into `doc/support.md` when this is built.
 
 ### Viper
 
@@ -101,7 +103,6 @@ domain JSMath interpretation (SMTLIB: "(_ FloatingPoint 11 53)") {
   function js_math_sqrt(a: JSNumber): JSNumber interpretation "fp.sqrt RNE"
   function js_math_floor(a: JSNumber): JSNumber interpretation "fp.roundToIntegral RTN"
   function js_math_ceil(a: JSNumber): JSNumber interpretation "fp.roundToIntegral RTP"
-  function js_math_trunc(a: JSNumber): JSNumber interpretation "fp.roundToIntegral RTZ"
   function js_math_negative(a: JSNumber): Bool interpretation "fp.isNegative"
 }
 function js_math_max(a: JSNumber, b: JSNumber): JSNumber
@@ -109,6 +110,8 @@ function js_math_max(a: JSNumber, b: JSNumber): JSNumber
 ```
 
 `js_math_min` is the same with `js_num_lt` and the last choice exchanged. `js_math_round` and `js_math_sign` are Viper functions with the bodies of the table. A Viper function keeps the arguments from being repeated in the program text.
+
+`js_math_trunc` is a Viper function too: `js_math_negative(a) ? js_math_ceil(a) : js_math_floor(a)`, which has the same value for every number. With the solver's own rounding toward zero (`RTZ`), the three clauses `x !== x || Math.abs(result) <= Math.abs(x)`, `!(x > -1 && x < 0) || 1 / result < 0` and `x < 0 ? result === Math.ceil(x) : (x !== x || result === Math.floor(x))` about `Math.trunc(x)` were each proved, and together did not end in the default 60 s (26 December 2026). In this form they are proved together in 11 s.
 
 ## Module constants
 
@@ -162,6 +165,24 @@ The compiler's symbol decides. A parameter or local of the same name wins, becau
 **Needs a change of the spec**, because §2.1 names "nonliteral initialization" (see the decision above). Refused until then. It is kept here for that case; no step builds it.
 
 The initializer would be a literal, another qualified constant, a value property of `Math`, `(…)`, `as const`, unary `-`, `+ - * /` on `number` or `+ - *` on `bigint` over such expressions, or `BigInt(x)` with a number or `bigint` literal. The typed form would put the expression where the name stands, so that Viper computes it by the rules of bodies. `BigInt(x)` has the value of the converted `Number` (`BigInt(9007199254740993)` is `9007199254740992n`, `BigInt(1e23)` is `99999999999999991611392n`); a fraction, a non-finite value and a string would be refused. It would need the search and the assumption of `Math` for `BigInt` too, as `intrinsic.bigint`. With these forms all constants of a function would have an accepted initializer for 91 of the 126 instead of 58, before the closed-module condition.
+
+## What refuses the rest
+
+Counted on 26 December 2026 with `verify`'s own front end (bb66cc7) over the same 1,283 functions, each file as a small project with what it imports by a relative path, with empty contracts and no proof. With the gates as shipped 58 functions are accepted, and 114 with every gate open (the 114 does not show what a search of a whole project refuses for `Math`). 794 do not compile so: 608 miss a package, 186 fail `strict` or a similar check. Of the 489 that compile, 375 are refused with every gate open. One function can have several reasons; "only" counts those with no other.
+
+| Reason | Functions | Only |
+|---|---|---|
+| a name that is no parameter or local (module constant, global, import, `Math`, `Number`) | 123 | 42 |
+| an operator that is not supported (by text, about 48 with a bitwise or shift operator and 15 with `**`) | 71 | 35 |
+| a method call or another form than `name(...)` | 67 | 27 |
+| a `Math` function with no exact meaning (`pow`, `sin`, ...) | 36 | 15 |
+| a call of something that cannot be called (a library, `BigInt`) | 31 | 5 |
+| `%` on numbers | 26 | 13 |
+| element access | 24 | 3 |
+| `throw`; a field read other than `a.f` | 17; 16 | 1; 2 |
+| destructuring; `default` | 15; 15 | 0 |
+
+This is why module constants come next. Bitwise operators, `%` on numbers and `**` are deferred capabilities of the spec and need a design of their own; this design builds none of them.
 
 ## Inferred result types
 

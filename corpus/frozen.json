@@ -939,6 +939,171 @@
    "id": "t262-true-null-equality",
    "sha256": "abf022e3a8f9b5a47a802c02a10cac3b3c0f79bf252d00d4b70ce85b6d9b78a8",
    "reason": "Test262 strings, null and undefined: 8 adapted cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "474c587417802e2ef95795b8107cd9c20a7f46ce87479c0a71cbc66a8b74a7e3",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-math-abs-sign",
+   "sha256": "010dc2cfc1abd74d85057cab00a8179e9a41e74d5ed067b680641c531764680b",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-math-rounding",
+   "sha256": "5b77b70713eb0d1b099c01bdb1cf92bca7ea1ab120998e5a11a9c4b92cd033dc",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-math-max-min",
+   "sha256": "6e6552d420f5b60d37b33f41c95bceda1f440d65e4c82f96ea5be7fb19a72bea",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-math-sqrt-constant",
+   "sha256": "4472df86428f99e5745fb460fe738331ac2694a70db7f95c3185e74ce647ec37",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-math-call",
+   "sha256": "2b9af5d4138fb55d65f0e91b6cb5aa1bd3b3e2d8139276d7c29d7141f78a6403",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-inferred-result",
+   "sha256": "00dc5930cfd42220b32931a537b51259c2b896901ba94dee2e9f24639393fde0",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "true-inferred-call",
+   "sha256": "8f577e29833b5883e4516deaaaa4381bde469c848560a7394dc0441b401a0900",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-abs",
+   "sha256": "e774fa07919f1154ab53fb51ab31f77a74fd63c33bc9399a0f49d5a3ea394e43",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-sqrt",
+   "sha256": "daef8483f99c728ef097873e6633aed6f975b00193b749902c30c4d285693802",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-floor",
+   "sha256": "2924c5d7d81ea2b8cb0e4308618c491d39d8a78ccb079b0cf4cb83375e608ad5",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-ceil",
+   "sha256": "237f6d383f7cf2d65ccd2d125bbee0eeea421e87e1d54f05d3e2e1bc1f006748",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-trunc",
+   "sha256": "d3843358912337f5ac3129105339adb1bce92e39564d5263c49a48a516d1178b",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-round",
+   "sha256": "da3a1270c8f408eac5720cc8f4f342e0bfec198a2652e8834bedb0c85ae49b56",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-sign",
+   "sha256": "fb0e6ef59235bd9c608d649b81850aa341271dc3d963e58b2bb1f2ba1093f91c",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-max",
+   "sha256": "10b4af9c52e5cb0971027e496e29d88985117e73fe680966d69ecbe5bb7f4e11",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-min",
+   "sha256": "46a26cf95599e0f031088b36a7875a616f76c32bca6c5eb656039f0a00a78d4e",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-math-constant",
+   "sha256": "deaca003a21e44a555de647c08c19e7d3e6f82563278a308bdd3836a1669df74",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "false-inferred-result",
+   "sha256": "cc70a95e6019533c38922fd3bb962854d4eb3f851dda49b88a45345af99d6b57",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-math-abs-sign",
+   "sha256": "fafc1bb030f044bcaed4d9b24ec01ddf30d371f36706a7495276f45d03a30c7e",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-math-loop",
+   "sha256": "43db8c6387b5a645db76e3fc5477d2e854dc7285826901826437f717870e4883",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-math-max-min",
+   "sha256": "0954d5cc0e5d09a9d72ba1c492214bb3d80803c4bc207eefcfc2bae58dd8d337",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-math-rounding",
+   "sha256": "9e9391ab0f5a92775c330cc361d68b98548a684442429f23cb8d97c2e12f2e78",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "t262-true-math-sqrt-constants",
+   "sha256": "7963581480a34fe0d74c85aa1ce74f4312941131df723333f2a1a83b63c6e2e4",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-math-pow",
+   "sha256": "f34166f5f452ac366e1efef8b90962f2c61cffbfb12d949c4759c853a53f1158",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-math-value",
+   "sha256": "016f15e914b538f8db4c2eaec0c480c1b87b710f2c2ce8aa13a4463eb91d1802",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-math-changed",
+   "sha256": "b9ca13da1b6e2a8090b6beae20847662c862ec0db466e85b914209db6eb97367",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-math-global",
+   "sha256": "b2aa88c82fb0b42158e62b2f70fe98cf5e3f40957bbaa6f149445eb58f00dbde",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-inferred-union",
+   "sha256": "1c7cd453299e483defd59056bd3836ef77a660461d63ae5ebe29ae1b14d4945e",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "reject-inferred-undefined",
+   "sha256": "42e65c536e90bbafa3dbde30a69859104185c327c0e3eac92f7bb4301a30d8ab",
+   "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "00aa7a313bd86856079a88995ac2c11c88086fcfa065b194f9cb65202e3ea0b7",
+   "reason": "M5 Math after the first prover run: the false sqrt claim asks for x === 0, the loop case states its time limit; independent review records"
+  },
+  {
+   "id": "false-math-sqrt",
+   "sha256": "ae9cd38d6ac57cd15588679e079e10bce9c1b00a55138f349c989a226e6e2b5f",
+   "reason": "M5 Math after the first prover run: the false sqrt claim asks for x === 0, the loop case states its time limit; independent review records"
+  },
+  {
+   "id": "manifest",
+   "sha256": "277f72d38aed14a0352713c74e088e1148279e3ae69fb64e62df348b9b8cbcc5",
+   "reason": "The strings cases and the Math and inferred result cases stand together: the manifest of the merge"
   }
  ]
 }

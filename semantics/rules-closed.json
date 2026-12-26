@@ -1,1 +1,16 @@
-{ "schemaVersion": 1, "ecmascriptEdition": "2026", "rules": [] }
+{ "schemaVersion": 1, "ecmascriptEdition": "2026", "rules": [
+{"id": "inferred-result-bigint", "syntax": null, "ecmascript": "sec-return-statement", "capability": "function.inferred-result", "representation": "bigint", "signatures": [], "viper": null, "helper": null},
+{"id": "inferred-result-boolean", "syntax": null, "ecmascript": "sec-return-statement", "capability": "function.inferred-result", "representation": "boolean", "signatures": [], "viper": null, "helper": null},
+{"id": "inferred-result-number", "syntax": null, "ecmascript": "sec-return-statement", "capability": "function.inferred-result", "representation": "number", "signatures": [], "viper": null, "helper": null},
+{"id": "inferred-result-string", "syntax": null, "ecmascript": "sec-return-statement", "capability": "function.inferred-result", "representation": "string", "signatures": [], "viper": null, "helper": null},
+{"id": "math-abs-number", "syntax": "Math.abs", "ecmascript": "sec-math-object", "capability": "scalar.math", "representation": "number", "signatures": [{"operands": ["number"], "result": "number"}], "viper": "js_math_abs({0})", "helper": null},
+{"id": "math-sqrt-number", "syntax": "Math.sqrt", "ecmascript": "sec-math-object", "capability": "scalar.math", "representation": "number", "signatures": [{"operands": ["number"], "result": "number"}], "viper": "js_math_sqrt({0})", "helper": null},
+{"id": "math-floor-number", "syntax": "Math.floor", "ecmascript": "sec-math-object", "capability": "scalar.math", "representation": "number", "signatures": [{"operands": ["number"], "result": "number"}], "viper": "js_math_floor({0})", "helper": null},
+{"id": "math-ceil-number", "syntax": "Math.ceil", "ecmascript": "sec-math-object", "capability": "scalar.math", "representation": "number", "signatures": [{"operands": ["number"], "result": "number"}], "viper": "js_math_ceil({0})", "helper": null},
+{"id": "math-trunc-number", "syntax": "Math.trunc", "ecmascript": "sec-math-object", "capability": "scalar.math", "representation": "number", "signatures": [{"operands": ["number"], "result": "number"}], "viper": "js_math_trunc({0})", "helper": "js_math_trunc"},
+{"id": "math-round-number", "syntax": "Math.round", "ecmascript": "sec-math-object", "capability": "scalar.math", "representation": "number", "signatures": [{"operands": ["number"], "result": "number"}], "viper": "js_math_round({0})", "helper": "js_math_round"},
+{"id": "math-sign-number", "syntax": "Math.sign", "ecmascript": "sec-math-object", "capability": "scalar.math", "representation": "number", "signatures": [{"operands": ["number"], "result": "number"}], "viper": "js_math_sign({0})", "helper": "js_math_sign"},
+{"id": "math-max-number", "syntax": "Math.max", "ecmascript": "sec-math-object", "capability": "scalar.math", "representation": "number", "signatures": [{"operands": ["number", "number"], "result": "number"}], "viper": "js_math_max({0}, {1})", "helper": "js_math_max"},
+{"id": "math-min-number", "syntax": "Math.min", "ecmascript": "sec-math-object", "capability": "scalar.math", "representation": "number", "signatures": [{"operands": ["number", "number"], "result": "number"}], "viper": "js_math_min({0}, {1})", "helper": "js_math_min"},
+{"id": "math-constant-number", "syntax": "Math.constant", "ecmascript": "sec-math-object", "capability": "scalar.math", "representation": "number", "signatures": [], "viper": null, "helper": null}
+] }

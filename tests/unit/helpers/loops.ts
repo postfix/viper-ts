@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import type { InvariantEntry } from '../../../src/frontend/contracts.ts';
-import type { FunctionCheck } from '../../../src/frontend/subset.ts';
+import type { Extensions, FunctionCheck } from '../../../src/frontend/subset.ts';
 import { check, folder, MODULE, NONE, opened, type Entries } from './project.ts';
 
 export const clause = (text: string, id = 'clause') =>
@@ -28,13 +28,13 @@ export async function project(t: TestContext, source: string, files: Record<stri
  * each of its loops gets the invariant `true`.
  */
 export async function checked(
-  t: TestContext, source: string, contracts: Record<string, Entries> = {}, files: Record<string, string> = {},
+  t: TestContext, source: string, contracts: Record<string, Entries> = {}, files: Record<string, string> = {}, open?: Extensions,
 ): Promise<FunctionCheck> {
   const opened = await project(t, source, files);
-  if (contracts['f']) return check(opened, contracts);
-  const first = await check(opened, contracts);
+  if (contracts['f']) return check(opened, contracts, 'f', 'src/main.ts', new Set(), open);
+  const first = await check(opened, contracts, 'f', 'src/main.ts', new Set(), open);
   if (first.reasonCode !== 'MISSING_INVARIANT') return first;
   const invariants = first.loops.map(({ span }, n) =>
     ({ id: `invariants[${n}]`, loop: { startByte: span.startByte, endByte: span.endByte }, clauses: [clause('true')] }));
-  return check(opened, { ...contracts, f: { ...NONE, invariants } });
+  return check(opened, { ...contracts, f: { ...NONE, invariants } }, 'f', 'src/main.ts', new Set(), open);
 }

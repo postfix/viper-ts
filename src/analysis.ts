@@ -274,7 +274,8 @@ interface Call {
 interface Resolved { found?: ProjectTarget; refused?: ProjectError; calls: Call[] }
 
 // What the callers of a target need of it. `ir` is there when it was lowered, which depends on the input alone.
-interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string }
+// `math`: the target, or a function that it calls, uses `Math`.
+interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean }
 
 // The capabilities whose gate is judged before everything that a loop or a call can bring.
 const LOOPS_AND_CALLS: readonly CapabilityId[] = ["control.loop", "call.closed"];
@@ -674,7 +675,7 @@ type Ended = { ended: TargetResult };
 
 // Finds the target and checks it and its contract (design "Order of checks").
 async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
-  const { options, project, contract, entry, userInputs, parse, unparsed, found, refused, entries, judged, index } = run;
+  const { options, project, contract, entry, userInputs, parse, unparsed, found, refused, entries, judged, index, calls } = run;
   const { file, symbol } = contract;
   if (!found) {
     const at = refused!.found;
@@ -685,7 +686,9 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   const target = spanned(file, symbol, found.sourceSha256, found.span);
   entry.target = target;
   if (unparsed !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: unparsed, span: null }]) };
-  const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found, entries));
+  const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found, entries,
+    { inferResult: (options.openCapabilities ?? openCapabilities()).has("function.inferred-result"),
+      math: (options.openCapabilities ?? openCapabilities()).has("scalar.math") }));
   // A callee has a signature when its parameters, result type and effects are accepted. A wrong clause or a
   // missing invariant, which are checked after its types, leave it.
   const reason = check.reasonCode as ReasonCode | null;
@@ -706,13 +709,19 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   if (check.reasonCode !== null) {
     return { ended: rejected(target, check.reasonCode, rejections.map(({ message, span }) => ({ message, span }))) };
   }
+  // A result type that is not written and that only a refused callee would give: nothing else can be judged.
+  if (check.returnType === null) {
+    const ended = byCallees(target, calls, run.targets);
+    if (!ended) throw new TypeError("a function without a result type calls only PROVED functions");
+    return { ended };
+  }
   const effects = checkEffects(contract, check.parameters, check.records);
   if (effects.length > 0) {
     return { ended: rejected(target, "INVALID_CONTRACT", effects.map(({ span, message }) => ({ message, span }))) };
   }
   const parsed = await parse();
   const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType!,
-    ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }) }, parsed, check.loops);
+    ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }) }, parsed, check.loops);
   if (clauseCheck.rejections.length > 0) {
     return { ended: rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
       ({ message, span: clause?.span ?? null }))) };
@@ -731,6 +740,15 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
         : [...clauseCheck.places].find(([rule]) => capabilityOf(rule) === id)![1];
     };
     return { ended: rejected(target, reason, closed.map((id) => ({ message: closedMessage(id), span: spanOf(id) }))) };
+  }
+  // Design "A changed Math": the project is searched for each target that uses `Math`, itself or in a callee.
+  const math = needs.capabilities.includes("scalar.math") || calls.some((call) => judged[call.index]!.math);
+  if (math) {
+    judged[index]!.math = true;
+    const change = await project.analyze(() => found.mathChange());
+    if (change) {
+      return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `Math may be changed at ${change.file}:${change.line}`, span: null }]) };
+    }
   }
   const problem = checkWitnesses(userInputs, check.parameters);
   if (problem !== null) return { ended: rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]) };
@@ -781,15 +799,16 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
       })),
     }),
   };
-  const member = (at: number): ClosureMember | undefined => (at === index ? { file, symbol, claim: linked }
+  const features = [...used, ...needs.capabilities].sort();
+  const member = (at: number): ClosureMember | undefined => (at === index ? { file, symbol, claim: { ...linked, features } }
     : { file: contracts[at]!.file, symbol: contracts[at]!.symbol, claim: judged[at]!.claim });
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
     // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
     // string has m5 (doc/viper-ts-strings-design.md, "Values in files").
-    profile: needs.capabilities.includes("scalar.string") || needs.capabilities.includes("scalar.tagged") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
+    profile: needs.capabilities.some((id) => id === "scalar.string" || id === "scalar.tagged" || id === "function.inferred-result" || id === "scalar.math") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
     // The rules and their capabilities.
-    features: [...used, ...needs.capabilities].sort(),
+    features,
     inputDomain: check.parameters,
     assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string")),
     conditionalOn: "external-callers",
@@ -800,6 +819,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     ...(options.receiptVersion === undefined && { permissionPolicy: PERMISSION_POLICY }),
   };
   // Also when the target is over a limit below: its callers are judged by the input alone.
+  if (judged[index]!.math) ir.math = true;
   Object.assign(judged[index]!, { ir, claim });
 
   let program: ReturnType<typeof emitProgram>;

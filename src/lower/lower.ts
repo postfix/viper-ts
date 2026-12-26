@@ -146,6 +146,8 @@ export function updateOf(node: Node): Update | undefined {
 interface Names {
   /** Whether this `undefined` is another value than the global one: a parameter or a local. */
   otherUndefined?(name: Identifier): boolean;
+  /** Whether this `Math` is not a variable: checkFunction has then taken it for that of the library. */
+  isMath(name: Identifier): boolean;
   variable(node: Identifier): Variable;
   span(node: Node): SourcePosition;
   /** The state in which a field is read. */
@@ -168,6 +170,26 @@ function identifier(node: Node): Identifier {
 function unwrapped(node: Node): Node {
   while (node.kind === SyntaxKind.ParenthesizedExpression) node = (node as ParenthesizedExpression).expression;
   return node;
+}
+
+// `Math.f`, as `f`, when `Math` is that of the library.
+function mathName(node: Node, names: Names): string | undefined {
+  if (node.kind !== SyntaxKind.PropertyAccessExpression) return undefined;
+  const { expression: object, name } = node as PropertyAccessExpression;
+  if (object.kind !== SyntaxKind.Identifier || (object as Identifier).text !== 'Math' || !names.isMath(object as Identifier)) return undefined;
+  return identifier(name).text;
+}
+
+// A call of `Math.<name>`. `max` and `min` of more than two are folded from the left; of one argument they are
+// that argument, and of none the infinity that no number passes.
+function mathCall(name: string, args: Expression[], span: SourcePosition): Expression {
+  if (name === 'max' || name === 'min') {
+    const [first, ...more] = args;
+    if (!first) return { kind: 'literal', type: 'number', value: name === 'max' ? -Infinity : Infinity, span };
+    return more.reduce<Expression>((left, right) => ({ kind: 'binary', operator: `Math.${name}`, left, right, type: 'number', span }), first);
+  }
+  const operator = `Math.${name}` as Extract<Expression, { kind: 'unary' }>['operator'];
+  return { kind: 'unary', operator, operand: args[0]!, type: typeOfRule(operator, [args[0]!]), span };
 }
 
 // The record and the field of `a.f`.
@@ -217,6 +239,9 @@ function expression(node: Node, names: Names): Expression {
     }
     case SyntaxKind.PropertyAccessExpression: {
       const property = node as PropertyAccessExpression;
+      const constant = mathName(node, names);
+      // The number that Node has.
+      if (constant !== undefined) return { kind: 'literal', type: 'number', value: Math[constant as 'PI'], span };
       if (identifier(property.name).text === 'length') {
         // A record with a field of this name is read as any field is.
         const value = unwrapped(property.expression);
@@ -262,6 +287,8 @@ function expression(node: Node, names: Names): Expression {
     }
     case SyntaxKind.CallExpression: {
       const { expression: callee, questionDotToken, arguments: args } = node as CallExpression;
+      const math = mathName(callee, names);
+      if (math !== undefined) return mathCall(math, [...args].map((argument) => based(operand(argument))), span);
       // In the body `old` is a name like any other.
       if (!names.old) {
         if (!names.call) break;
@@ -381,6 +408,7 @@ export async function lowerFunction(
     fields,
     variable: (name) => meant(symbolOf(name), name.text),
     otherUndefined: ({ pos }) => otherUndefined.has(pos),
+    isMath: (name) => !variables.has(symbolOf(name)),
     call,
   };
 
@@ -574,6 +602,7 @@ export async function lowerFunction(
         state: 'current',
         fields,
         otherUndefined: () => inScope.has('undefined'),
+        isMath: () => !inScope.has('Math'),
         variable({ text }) {
           const variable = inScope.has(text) ? named(text) : undefined;
           if (!variable) throw new TypeError(`${text} is not allowed in ${clause.id}`);
@@ -660,7 +689,7 @@ export async function lowerFunction(
         const inner = unwrapped(written);
         // A call whose value is dropped.
         if (inner.kind === SyntaxKind.CallExpression) {
-          const value = call(inner as CallExpression) as Extract<Expression, { kind: 'call' }>;
+          const value = expression(inner, inBody);
           out.push({ kind: 'evaluate', value, span: span() });
           return;
         }
@@ -693,6 +722,7 @@ export async function lowerFunction(
       state: 'current',
       fields,
       otherUndefined: () => parameters.some((parameter) => parameter.name === 'undefined'),
+      isMath: () => !parameters.some((parameter) => parameter.name === 'Math'),
       variable({ text }) {
         const variable = text === 'result' && allowResult ? result : parameters.find((p) => p.name === text);
         if (!variable) throw new TypeError(`${text} is not allowed in ${clause.id}`);

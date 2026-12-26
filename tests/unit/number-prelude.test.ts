@@ -23,7 +23,9 @@ test('the number rules use exactly the functions of the prelude', () => {
   // `.length` of a string has a number result: its conversion stands in length.vpr, its length in string.vpr.
   const length = readFileSync(new URL('../../semantics/length.vpr', import.meta.url), 'utf8');
   const declared = [...`${prelude()}${length}`.matchAll(/function (js_\w+)/g)].map((found) => found[1]!).concat('js_str_len');
-  const numbers = rules.filter((rule) => rule.signatures.some((s) => s.result === 'number' || s.operands.includes('number')));
+  // The rules of Math have the functions of math.vpr: math.test.ts has the same check for them.
+  const numbers = rules.filter((rule) => rule.capability !== 'scalar.math' &&
+    rule.signatures.some((s) => s.result === 'number' || s.operands.includes('number')));
   const named = numbers.flatMap((rule) => rule.viper!.match(/js_\w+/g) ?? []);
   assert.deepEqual([...new Set(named)].sort(), declared.sort());
   assert.ok(numbers.some((rule) => rule.viper === 'js_num(js_bits64({0}))'));

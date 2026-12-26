@@ -137,9 +137,12 @@ function bigintValues(found: readonly (bigint | number | string)[]): Value[] {
   return [...values].slice(0, MAX_CANDIDATES).map((value) => ({ type: "bigint", value: String(value) }));
 }
 
-function numberValues(found: readonly (bigint | number | string)[]): Value[] {
+// For a target with Math: the ties of round, and the number below the first of them.
+const MATH_NUMBERS = [1.5, -1.5, 2.5, -2.5, 0.49999999999999994];
+
+function numberValues(found: readonly (bigint | number | string)[], math: boolean): Value[] {
   const own = found.filter((n) => typeof n === "number");
-  const values = [...own.flatMap((n) => [n, n - 1, n + 1, nextLower(n), nextHigher(n)]), ...FIXED_NUMBERS];
+  const values = [...own.flatMap((n) => [n, n - 1, n + 1, nextLower(n), nextHigher(n)]), ...FIXED_NUMBERS, ...(math ? MATH_NUMBERS : [])];
   // Repeats are told by the bits: a set of numbers would take 0 and -0 as one value.
   const texts = new Set(values.map(numberText));
   return [...texts].slice(0, MAX_CANDIDATES).map((value) => ({ type: "number", value }));
@@ -158,7 +161,7 @@ const BOOLEANS: Value[] = [{ type: "boolean", value: true }, { type: "boolean", 
 // The values that a parameter of each type takes, in their order.
 // The types that have a list of their own.
 type Listed = ValueType | "record";
-function valueLists({ requires, ensures, body, callees }: FunctionIr): Record<Listed, Value[]> {
+function valueLists({ requires, ensures, body, callees, math }: FunctionIr): Record<Listed, Value[]> {
   const found: (bigint | number | string)[] = [];
   // The invariants have the bounds of the loops, and the callees' preconditions what their arguments need.
   const clauses = [
@@ -168,7 +171,7 @@ function valueLists({ requires, ensures, body, callees }: FunctionIr): Record<Li
   for (const { expression } of clauses) literals(expression, found);
   bodyLiterals(body, found);
   // A record has no list: its slots are its fields, see candidates().
-  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found), string: stringValues(found), record: [] };
+  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found, math === true), string: stringValues(found), record: [] };
 }
 
 // The list of a parameter or field: that of its type, or the strings of its literal union, one list for one union.

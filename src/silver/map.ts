@@ -33,6 +33,7 @@ export interface MapFile {
 
 export const SEMANTICS_FILES = [
   "semantics/bigint.vpr", "semantics/number.vpr", "semantics/string.vpr", "semantics/length.vpr", "semantics/tagged.vpr",
+  "semantics/math.vpr",
 ] as const;
 export const semanticsText = (file: string) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
 const SEMANTICS_LINES = new Set(SEMANTICS_FILES.flatMap((file) => semanticsText(file).split("\n")));

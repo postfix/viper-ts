@@ -672,3 +672,9 @@ test("the literals of loops, invariants and a callee's requires have their place
   const expected = [100n, 200n, 300n, 400n, 500n, 600n, 700n, 800n, 900n, 1000n, 1100n].flatMap((n) => [n, n - 1n, n + 1n]);
   assert.deepEqual(all(fn).slice(0, expected.length).map(([value]) => value), expected);
 });
+
+test("only a target with Math also tries the ties of Math.round and the number below the first", () => {
+  const values = (math: boolean) => all({ ...func(["number"]), returnType: "number", ...(math && { math: true }) }).map(([value]) => value);
+  const added = values(true).filter((value) => !values(false).includes(value));
+  assert.deepEqual(added, [1.5, -1.5, 2.5, -2.5, 0.49999999999999994].map(numberText));
+});

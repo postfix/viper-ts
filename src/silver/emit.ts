@@ -51,7 +51,10 @@ const LENGTH_PRELUDE = readFileSync(new URL('../../semantics/length.vpr', import
 // ECMA-262, "The String Type": no string is longer.
 const MAX_STRING_LENGTH = 2n ** 53n - 1n;
 const NARROWING = readFileSync(new URL('../../semantics/tagged.vpr', import.meta.url), 'utf8');
-const HELPERS = new Map([...`${semantics}${NARROWING}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
+// The domain of Math, in the same way as that of number, and behind it the functions, which are helpers.
+const MATH = readFileSync(new URL('../../semantics/math.vpr', import.meta.url), 'utf8');
+const MATH_PRELUDE = MATH.slice(0, MATH.indexOf('\nfunction ') + 1);
+const HELPERS = new Map([...`${semantics}${NARROWING}${MATH}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
 
 // The prefixes v, c, m_, r_ and l_ keep every name away from Viper's reserved words.
 const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
@@ -240,6 +243,7 @@ class Writer {
   usesNumber = false;
   usesString = false;
   usesLength = false;
+  usesMath = false;
   /** The function whose text is written: the target, or the callee whose header is written. */
   fn: FunctionIr;
   private readonly fields: string;
@@ -514,6 +518,7 @@ class Writer {
     }
     const rule = ruleOf(e);
     if (rule.helper !== null) this.helpers.add(rule.helper);
+    this.usesMath ||= rule.capability === 'scalar.math' && rule.viper !== null && e.kind !== 'literal';
     const operands = operandsOf(e, '');
     // Behind the form's own bracket, which Silicon leaves out.
     const start = this.text.length + (rule.viper!.startsWith('(') ? 1 : 0);
@@ -869,7 +874,8 @@ class Writer {
     const used = [...HELPERS].filter(([name]) => this.helpers.has(name));
     // The conversion takes a string's length as a number, so it needs both.
     const prefix = (this.usesNumber || this.usesLength ? `${PRELUDE}\n` : '')
-      + (this.usesString || this.usesLength ? `${STRING_PRELUDE}\n` : '') + (this.usesLength ? `${LENGTH_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
+      + (this.usesString || this.usesLength ? `${STRING_PRELUDE}\n` : '') + (this.usesLength ? `${LENGTH_PRELUDE}\n` : '')
+      + (this.usesMath ? `${MATH_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
     const members = [...used.map(([name]) => name), method];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
 
@@ -886,9 +892,10 @@ class Writer {
     if (this.usesNumber || this.usesLength) block(PRELUDE, 'semantics/number.vpr');
     if (this.usesString || this.usesLength) block(STRING_PRELUDE, 'semantics/string.vpr');
     if (this.usesLength) block(LENGTH_PRELUDE, 'semantics/length.vpr');
+    if (this.usesMath) block(MATH_PRELUDE, 'semantics/math.vpr');
     for (const [name, text] of used) {
       headers.push({ name, line: lines.length + 1 });
-      block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : 'semantics/bigint.vpr');
+      block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr' : 'semantics/bigint.vpr');
     }
     for (const _ of this.target.fields.flatMap(({ name }) => this.parts(name))) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
 

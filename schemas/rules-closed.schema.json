@@ -54,11 +54,16 @@
               "scalar.tagged",
               "heap.record",
               "control.loop",
-              "call.closed"
+              "call.closed",
+              "function.inferred-result",
+              "scalar.math"
             ]
           },
           "representation": {
             "enum": [
+              "bigint",
+              "boolean",
+              "number",
               "string",
               "tagged"
             ]
@@ -96,6 +101,10 @@
             "enum": [
               "js_bigint_div",
               "js_bigint_mod",
+              "js_math_max",
+              "js_math_min",
+              "js_math_round", "js_math_trunc",
+              "js_math_sign",
               null
             ]
           }

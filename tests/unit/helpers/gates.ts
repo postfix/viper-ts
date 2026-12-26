@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { CapabilityId } from "../../../src/frontend/capabilities.ts";
 
 export const ALL_CAPABILITIES: ReadonlySet<CapabilityId> =
-  new Set(["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed"]);
+  new Set(["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math"]);
 
 /** Every gate but that of records: a state that does not depend on semantics/qualification.json. */
 export const WITHOUT_RECORDS: ReadonlySet<CapabilityId> = new Set([...ALL_CAPABILITIES].filter((id) => id !== "heap.record"));

@@ -12,8 +12,9 @@ const semantics = readFileSync(new URL('../../../semantics/bigint.vpr', import.m
 const prelude = readFileSync(new URL('../../../semantics/number.vpr', import.meta.url), 'utf8');
 const strings = readFileSync(new URL('../../../semantics/string.vpr', import.meta.url), 'utf8');
 const lengths = readFileSync(new URL('../../../semantics/length.vpr', import.meta.url), 'utf8');
-// The narrowing functions, each of which a program has only if it uses it.
-const narrowing = [...readFileSync(new URL('../../../semantics/tagged.vpr', import.meta.url), 'utf8')
+const math = readFileSync(new URL('../../../semantics/math.vpr', import.meta.url), 'utf8');
+// The narrowing functions and those of Math, each of which a program has only if it uses it.
+const narrowing = [...(readFileSync(new URL('../../../semantics/tagged.vpr', import.meta.url), 'utf8') + math)
   .matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]] as const);
 
 export interface Together {
@@ -32,7 +33,7 @@ const fieldsOf = (text: string) => [...text.matchAll(/^field (\w+): \w+$/gm)].ma
  */
 export function together(programs: FunctionIr[], edit = (method: string, _fn: FunctionIr) => method): Together {
   const emitted = programs.map((fn) => emitProgram(fn));
-  const front = [prelude, strings, lengths].filter((one) => emitted.some((program) => program.text.includes(one)));
+  const front = [prelude, strings, lengths, math.slice(0, math.indexOf('\nfunction ') + 1)].filter((one) => emitted.some((program) => program.text.includes(one)));
   const used = narrowing.filter(([name]) => emitted.some((program) => program.text.includes(`${name}(`)));
   let text = `${front.map((one) => `${one}\n`).join('')}${semantics}\n${used.map(([, body]) => `${body}\n`).join('')}`;
   const fields = new Map<string, string>();

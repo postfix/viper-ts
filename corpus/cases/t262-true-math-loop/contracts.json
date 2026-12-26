@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "ceil",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 408,
+            "endByte": 573
+          },
+          "clauses": [
+            "ok",
+            "i >= -1000"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "src.ts",
+      "symbol": "floor",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 685,
+            "endByte": 850
+          },
+          "clauses": [
+            "ok",
+            "i >= -1000"
+          ]
+        }
+      ]
+    }
+  ]
+}

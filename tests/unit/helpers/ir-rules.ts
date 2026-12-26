@@ -5,9 +5,11 @@ import type { Expression, FunctionIr, Statement, Variable } from '../../../src/l
 import { ruleFor, ruleOn, rules } from '../../../src/lower/lower.ts';
 import { isTagged } from '../../../src/values.ts';
 
-// The lowered form has no trace of a block, of an import or of how an update was written.
+// The lowered form has no trace of a block, of an import or of how an update was written, nor of a constant of
+// Math, which is a number literal there, or of where a result type comes from.
 const UPDATES = ['++', '--', '+=', '-=', '*=', '/=', '%=', '&&=', '||='];
-const UNSEEN = new Set(['block', 'import-function',
+const UNSEEN = new Set(['block', 'import-function', 'math-constant-number',
+  ...['bigint', 'boolean', 'number', 'string'].map((type) => `inferred-result-${type}`),
   ...rules.filter(({ syntax }) => syntax !== null && UPDATES.includes(syntax)).map(({ id }) => id)]);
 
 export function loweredRules(fn: FunctionIr): Set<string> {

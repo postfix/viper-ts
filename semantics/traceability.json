@@ -464,6 +464,14 @@
         {
           "file": "tests/unit/decision.test.ts",
           "test": "a caller is never PROVED unless every callee is PROVED in this run"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a target that uses Math, and its caller, list intrinsic.math and have the Math functions in their program"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a change of Math anywhere in the project refuses the targets that use Math, and no other"
         }
       ]
     },
@@ -478,7 +486,31 @@
       "cases": [
         "reject-number-literal-digits",
         "reject-number-literal-start",
-        "reject-number-separator-infinity"
+        "reject-number-separator-infinity",
+        "true-math-abs-sign",
+        "true-math-rounding",
+        "true-math-max-min",
+        "true-math-sqrt-constant",
+        "true-math-call",
+        "false-math-abs",
+        "false-math-sqrt",
+        "false-math-floor",
+        "false-math-ceil",
+        "false-math-trunc",
+        "false-math-round",
+        "false-math-sign",
+        "false-math-max",
+        "false-math-min",
+        "false-math-constant",
+        "t262-true-math-abs-sign",
+        "t262-true-math-loop",
+        "t262-true-math-max-min",
+        "t262-true-math-rounding",
+        "t262-true-math-sqrt-constants",
+        "reject-math-pow",
+        "reject-math-value",
+        "reject-math-changed",
+        "reject-math-global"
       ],
       "tests": [
         {
@@ -536,6 +568,22 @@
         {
           "file": "tests/unit/subset.test.ts",
           "test": "refused number form: parseFloat(\"1\")"
+        },
+        {
+          "file": "tests/unit/math.test.ts",
+          "test": "the rules of Math use the functions of math.vpr, each with an interpretation or a body"
+        },
+        {
+          "file": "tests/unit/math.test.ts",
+          "test": "a clause computes the functions of Math as Node does"
+        },
+        {
+          "file": "tests/unit/math.test.ts",
+          "test": "the functions with no exact meaning, random and the other functions are refused by name"
+        },
+        {
+          "file": "tests/backend/math.test.ts",
+          "test": "every function and constant of Math has the value of Node, and not another"
         }
       ]
     },
@@ -878,7 +926,12 @@
         "return-tagged"
       ],
       "cases": [
-        "reject-missing-return"
+        "reject-missing-return",
+        "true-inferred-result",
+        "true-inferred-call",
+        "false-inferred-result",
+        "reject-inferred-union",
+        "reject-inferred-undefined"
       ],
       "tests": [
         {
@@ -920,6 +973,14 @@
         {
           "file": "tests/unit/receipt.test.ts",
           "test": "an obligation that failed says why, and each names its origin and source"
+        },
+        {
+          "file": "tests/unit/inferred-result.test.ts",
+          "test": "without a written type, async and generator functions stay refused"
+        },
+        {
+          "file": "tests/unit/inferred-result.test.ts",
+          "test": "while the gate is closed, a result type has to be written"
         }
       ]
     },
@@ -1052,7 +1113,9 @@
         "real-vscode-numbers",
         "real-noble-modular",
         "t262-true-call-record",
-        "t262-true-call-import"
+        "t262-true-call-import",
+        "true-math-call",
+        "true-inferred-call"
       ],
       "tests": [
         {
@@ -1090,6 +1153,10 @@
         {
           "file": "tests/backend/control-faults.test.ts",
           "test": "the frame in a header without its condition proves a false claim"
+        },
+        {
+          "file": "tests/unit/inferred-result.test.ts",
+          "test": "a caller has the inferred result of its callee"
         }
       ]
     },
