@@ -1175,6 +1175,7 @@
         "reject-call-declare",
         "reject-call-overload",
         "reject-call-default-import",
+        "reject-call-function-value-runs",
         "reject-call-export-star",
         "reject-call-paths",
         "reject-call-root-dirs",
