@@ -338,7 +338,7 @@ A function can call another one of the project when both are in the same `contra
 - **Refused with `UNSUPPORTED_SYNTAX`:** methods (`a.m()`), `import * as m` with `m.g()`, a function in a local variable or a parameter, or as an argument, `g?.()`, `new`, and tagged templates.
 - **A clause cannot call a function.** Only `old(...)` is allowed: `INVALID_CONTRACT`.
 
-A call behind a `return` counts too. When a file imports functions of another file, the receipt has the assumption `module-resolution`: at run time each import leads to the JavaScript that the compiler writes for the file that it found.
+A call behind a `return` counts too. When a file imports functions of another file, the receipt has the assumption `module-resolution`: at run time each import leads to the JavaScript that the compiler writes for the file that it found. A receipt has the same assumption for every target that uses a module constant, also one of the same file, and for its callers: a replaced file or a loader that called the function before the constant's file had run would get a `ReferenceError`, never a wrong value.
 
 ## What each status means
 

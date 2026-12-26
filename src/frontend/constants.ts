@@ -116,6 +116,26 @@ export async function literalOf(
   }
 }
 
+// A literal by its form alone, for replay: what `undefined` means does not change that nothing runs.
+function isLiteral(node: Node): boolean {
+  node = bare(node);
+  if (node.kind === SyntaxKind.PrefixUnaryExpression && (node as PrefixUnaryExpression).operator === SyntaxKind.MinusToken) {
+    const { kind } = bare((node as PrefixUnaryExpression).operand);
+    return kind === SyntaxKind.BigIntLiteral || kind === SyntaxKind.NumericLiteral;
+  }
+  return node.kind === SyntaxKind.BigIntLiteral || node.kind === SyntaxKind.NumericLiteral || node.kind === SyntaxKind.StringLiteral
+    || node.kind === SyntaxKind.TrueKeyword || node.kind === SyntaxKind.FalseKeyword || node.kind === SyntaxKind.NullKeyword
+    || (node.kind === SyntaxKind.Identifier && (node as Identifier).text === 'undefined');
+}
+
+/** A `const` statement whose every declaration has a name and a literal: replay can load it. */
+export function constantStatement(statement: Node): boolean {
+  if (statement.kind !== SyntaxKind.VariableStatement || declaredOnly(statement)) return false;
+  const { declarationList } = statement as VariableStatement;
+  return (declarationList.flags & NodeFlags.BlockScoped) === NodeFlags.Const && [...declarationList.declarations].every(
+    ({ name, initializer }) => name.kind === SyntaxKind.Identifier && initializer !== undefined && isLiteral(initializer));
+}
+
 const declaredOnly = (node: Node) => [...(node as VariableStatement).modifiers ?? []].some(({ kind }) => kind === SyntaxKind.DeclareKeyword);
 
 /**

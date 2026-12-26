@@ -421,13 +421,24 @@ test('modulesOf gives each file that the compiled target loads, with its JavaScr
   assert.deepEqual(found.links, [['module.mjs', './b.js', 'm1.mjs'], ['m1.mjs', './count.js', 'm2.mjs'], ['m2.mjs', './main.js', 'module.mjs']]);
 });
 
+// M5 design "Replay and witnesses": a `const` with a literal initializer runs nothing.
+test('modulesOf loads files with constants of literals', LIMIT, async (t) => {
+  const found = await modules(t, {
+    'src/main.ts': 'import { k } from "./k.js";\nconst two = -2n, s = "a" as const, u = undefined, n = (null);\nexport function f(x: bigint): bigint { return x + k + two; }\n',
+    'src/k.ts': 'export const k = 1n;\n',
+  });
+  assert.ok(!('reason' in found), JSON.stringify(found));
+  assert.deepEqual(found.files.map(({ path }) => path), ['src/k.ts']);
+});
+
 test('modulesOf of a file without imports is empty', LIMIT, async (t) => {
   assert.deepEqual(await modules(t, { 'src/main.ts': `${GOOD}export function f(n: bigint): bigint { return count(n); }\n` }),
     { files: [], links: [] });
 });
 
 const NOT_REPLAYED: Record<string, [files: Record<string, string>, reason: RegExp, options?: object]> = {
-  'a constant in a file': [{ 'src/main.ts': main('./count.js'), 'src/count.ts': `export const k = 1n;\n${GOOD}` }, /^src\/count\.ts has more than/],
+  'a computed constant in a file': [{ 'src/main.ts': main('./count.js'), 'src/count.ts': `export const k = 1n + 1n;\n${GOOD}` }, /^src\/count\.ts has more than/],
+  'a let in a file': [{ 'src/main.ts': main('./count.js'), 'src/count.ts': `export let k = 1n;\n${GOOD}` }, /^src\/count\.ts has more than/],
   'an import for its effect': [{ 'src/main.ts': `import "./count.js";\n${main('./count.js')}`, 'src/count.ts': GOOD }, /^src\/main\.ts has more than/],
   'a namespace import': [{ 'src/main.ts': `import * as m from "./count.js";\n${main('./count.js')}`, 'src/count.ts': GOOD }, /has more than/],
   'export *': [{ 'src/main.ts': main('./b.js'), 'src/b.ts': 'export * from "./count.js";\nexport { count } from "./count.js";\n', 'src/count.ts': GOOD }, /^src\/b\.ts has more than/],

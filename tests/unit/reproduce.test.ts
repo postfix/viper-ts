@@ -2186,3 +2186,21 @@ test("an untouched violation repeats, and an invented or edited start does not p
   const without = (await reproduce({ bundle: out, lockPath, host, workDir, configPath: at("bare.json"), openCapabilities: ALL_CAPABILITIES, runner })).output;
   assert.equal((without as { message?: string }).message, "Not compared: the container starts, as this repeat has no container engine");
 });
+
+test("a bundle with constants repeats from its saved source, and a changed constant is a difference", { timeout: 600_000 }, async () => {
+  const project = (value: string) => proved({ "src/k.ts": `export const K = ${value};\n`,
+    "src/abs.ts": 'import { K } from "./k.js";\nexport function abs(x: bigint): bigint {\n  return x + K - K;\n}\n' });
+  const { out, repeat } = await project("5n");
+  const repeated = async () => (await reproduce(repeat)).output as { reasonCode?: string; differences?: Difference[] };
+  // Without the project: the constants are read again from the saved source.
+  assert.deepEqual((await repeated()).differences, []);
+  const [five, six] = [await readBundle(out), await readBundle((await project("6n")).out)];
+  assert.notDeepEqual(target(five).claim!.constants, target(six).claim!.constants);
+  const found = await differences(five, six);
+  assert.ok(found.some(({ target: of, item: name }) => of === 0 && name === "receipt"), JSON.stringify(found));
+  // A constant that the receipt states otherwise does not fit the files of the bundle.
+  rewrite(out, (receipt) => { receipt.targets[0].claim.constants[0].value.value = "6"; });
+  // The digest of the contract has the value.
+  await assert.rejects(readBundle(out), /contractSha256 are not those of the claim/);
+  assert.equal((await repeated()).reasonCode, "CORRUPT_EVIDENCE");
+});

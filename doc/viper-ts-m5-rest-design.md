@@ -151,7 +151,7 @@ A qualified constant has the value of its literal at every call:
 - A `const` binding and an import cannot be assigned. An assignment through `as any` or `eval` throws and changes nothing.
 - It has its value: code that can call the reader loads the declaring file first. The only exception would be code in an import cycle with that file, which the closed file then loads, so that code is closed too and calls nothing. So the reader needs no check for cycles.
 
-`module-resolution` is listed also when only a constant comes from another file.
+`module-resolution` is listed for every target that uses a constant, also one of its own file, and for the callers of such a target. A replaced loaded file or a loader can call a function before the declaring file has run; the read then throws a `ReferenceError` and never gives another value.
 
 The typed form has the literal node, marked with the constant's name. The Viper program writes the literal, as for a literal in the body, with the same checks of number and string literals (M2 D5, the strings design). A header of a callee needs no constant.
 

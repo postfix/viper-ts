@@ -2324,6 +2324,53 @@ export function f(x: bigint): bigint { return x + STEP; }
   assert.equal(proved!.claim!.profile, "m5");
 });
 
+const CONSTANTS = {
+  "src/k.ts": "export const LIMIT = -5n;\n",
+  "src/c.ts": `import { LIMIT as low } from "./k.js";
+const STEP = 2n;
+export function f(x: bigint): bigint { return x < low ? low : x + STEP; }
+export function g(x: bigint): bigint { return f(x); }
+export function h(x: bigint): bigint { const step = 2n; return x + step; }
+`,
+  "src/own.ts": `const STEP = 2n;
+export function f(x: bigint): bigint { return x + STEP; }
+export function g(x: bigint): bigint { return f(x); }
+`,
+};
+const AT = (file: string, symbol: string, ensures: string[]) => ({ file, symbol, ensures });
+
+test("the claim lists the constants of a target, and module-resolution stands for each target that uses one", LIMIT, async (t) => {
+  const targets = [AT("src/c.ts", "f", ["result >= low || result === STEP"]), AT("src/c.ts", "g", []), AT("src/c.ts", "h", []),
+    AT("src/own.ts", "f", []), AT("src/own.ts", "g", [])];
+  const s = setup(t, { files: CONSTANTS, targets });
+  const { receipt, bundle } = await run(s.options);
+  assert.equal(receipt!.targets.map(({ status }) => status).join(), "PROVED,PROVED,PROVED,PROVED,PROVED",
+    JSON.stringify(receipt!.targets.map(({ diagnostics }) => diagnostics)));
+  const [imported, caller, local, own, ownCaller] = receipt!.targets.map(({ claim }) => claim!);
+  assert.deepEqual(imported!.constants!.map(({ name, file, value }) => [name, file, value]),
+    [["STEP", "src/c.ts", { type: "bigint", value: "2" }], ["LIMIT", "src/k.ts", { type: "bigint", value: "-5" }]]);
+  const source = CONSTANTS["src/k.ts"];
+  const { span } = imported!.constants![1]!;
+  assert.equal(source.slice(span.startByte, span.endByte), "LIMIT = -5n");
+  assert.deepEqual([caller!.constants, local!.constants], [undefined, undefined]);
+  const resolution = (claim: typeof imported) => claim!.assumptions.some(({ id }) => id === "module-resolution");
+  // A constant of the own file asks for it too, and so does a callee that uses one.
+  assert.deepEqual([imported, caller, local, own, ownCaller].map(resolution), [true, true, false, true, true]);
+  assert.ok(bundle);
+});
+
+test("the digest of a contract has the constants, so another value is another claim of the caller", LIMIT, async (t) => {
+  const of = async (value: string) => {
+    const s = setup(t, { files: { "src/c.ts": `const STEP = ${value};
+export function f(x: bigint): bigint { return x + STEP; }
+export function g(x: bigint): bigint { return f(x); }
+` }, targets: [AT("src/c.ts", "f", []), AT("src/c.ts", "g", [])] });
+    return (await run(s.options)).receipt!.targets[1]!.claim!.callees![0]!.contractSha256;
+  };
+  assert.notEqual(await of("2n"), await of("3n"));
+  assert.equal(await of("2n"), await of("2n"));
+});
+
 // Writing the result type of the caller would not help: what is refused is the callee.
 test("a caller without a written result type, of a refused function, names the refused callee", LIMIT, async (t) => {
   const source = `export function g(x: bigint): bigint { return x ** 2n; }

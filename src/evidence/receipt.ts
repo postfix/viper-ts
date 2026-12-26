@@ -63,6 +63,8 @@ export interface Claim {
   postconditions: Clause[];
   // Empty for m1 and m2.
   effects: { id: string; root: string; field: string; mode: "read" | "write" }[];
+  // Only for a target that uses a module constant, in its body or a clause: by file and place.
+  constants?: ClaimConstant[];
   // Only for a target with a loop.
   invariants?: ClaimInvariant[];
   // Only for a target with a call, in the order of the first call.
@@ -70,6 +72,9 @@ export interface Claim {
   // In every claim of version 3.
   permissionPolicy?: typeof PERMISSION_POLICY;
 }
+
+// A module constant of the claim: its name and place in the declaration, and its value in the form of a file.
+export interface ClaimConstant { name: string; file: string; value: Value; span: SourcePosition }
 
 export interface ClaimInvariant {
   id: string;
@@ -306,7 +311,7 @@ const TRUSTED_MATH = "The same holds for the meaning of semantics/math.vpr";
 export interface Closure { loops: readonly string[]; more?: number; imports: boolean; math?: boolean }
 const MAX_LOOPS_NAMED = 100;
 
-export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "invariants" | "callees"> & { features?: readonly string[] } | undefined }
+export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "constants" | "invariants" | "callees"> & { features?: readonly string[] } | undefined }
 
 // The closure of target `index`, the target first and then its callees in the order of their first call, each
 // once. A receipt that has not passed its checks can name anything, and a cycle.
@@ -322,7 +327,9 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     seen.add(at);
     const found = member(at);
     if (!found) return;
-    imports ||= found.file !== own;
+    // A constant has its value once its file has run, also a file of the target: a replaced file or a loader
+    // could call the function before that.
+    imports ||= found.file !== own || found.claim?.constants !== undefined;
     math ||= found.claim?.features?.includes("scalar.math") === true;
     const invariants = found.claim?.invariants ?? [];
     const named = invariants.slice(0, MAX_LOOPS_NAMED - loops.length);
@@ -335,8 +342,8 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
 }
 
 // The contract of a function, as the claim of a caller links it.
-export const contractDigestOf = ({ inputDomain, preconditions, postconditions, effects }: Claim) =>
-  sha256(Buffer.from(stableStringify({ inputDomain, preconditions, postconditions, effects })));
+export const contractDigestOf = ({ inputDomain, preconditions, postconditions, effects, constants }: Claim) =>
+  sha256(Buffer.from(stableStringify({ inputDomain, preconditions, postconditions, effects, ...(constants && { constants }) })));
 
 function closureAssumptions({ loops, more = 0, imports, math }: Closure): Assumption[] {
   const found: Assumption[] = [];
@@ -990,6 +997,21 @@ function traceProblem(result: TargetResult, targets: TargetResult[], scope: Rece
 
 export const MAX_TRACE_STATE = 128 * 1024;
 
+// The constants of a claim stand with their rules, each once, in the order of their files and places.
+function constantsProblem({ constants, features }: Claim): string | null {
+  if (features.some((feature) => feature.startsWith("constant-")) !== (constants !== undefined)) {
+    return "claim.constants is there exactly with a feature constant-";
+  }
+  for (const [i, { file, span }] of (constants ?? []).entries()) {
+    if (span.endByte < span.startByte || span.endUtf16 < span.startUtf16) return "a span ends before it starts";
+    const last = constants![i - 1];
+    if (last && (last.file > file || (last.file === file && last.span.startByte >= span.startByte))) {
+      return "claim.constants are not in order, or one is listed twice";
+    }
+  }
+  return null;
+}
+
 // The identity of profile m4 names every file that the container got. A target of profile m3, without a loop
 // and a call, names them when it imports files: an imported module has the path of its source.
 function filesProblem(files: WorkFile[] | undefined, claim: Claim): string | null {
@@ -1036,6 +1058,8 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (wrongDomain !== null) return wrongDomain;
   const wrongEffects = effectsProblem(claim);
   if (wrongEffects !== null) return wrongEffects;
+  const wrongConstants = constantsProblem(claim);
+  if (wrongConstants !== null) return wrongConstants;
 
   const count = KINDS.map(() => 0);
   let last = 0;

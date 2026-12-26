@@ -14,8 +14,9 @@ import {
 import {
   assumptionsOf, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
   type Claim, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
-  type Status, type TargetResult,
+  type Status, type TargetResult, type ClaimConstant, type Value,
 } from "./evidence/receipt.ts";
+import { numberText, stringText } from "./values.ts";
 import { MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
 import type { ReplayRequest } from "./evidence/container.ts";
@@ -405,6 +406,21 @@ function claimInvariants(
   });
 }
 
+// The constants of a claim: each declaration once, by file and place.
+function claimConstants(used: readonly Constant[]): ClaimConstant[] {
+  const found = new Map(used.map(({ declaration: { name, file, span }, type, value, negated }) => {
+    // The value of the constant, which a `-` of its declaration is part of.
+    const of = negated ? -(value as bigint | number) : value;
+    const written: Value = type === "bigint" ? { type, value: String(of) }
+      : type === "number" ? { type, value: numberText(of as number) }
+      : type === "string" ? { type, value: stringText(of as string) }
+      : type === "boolean" ? { type, value: of as boolean }
+      : { type };
+    return [`${file}:${span.startByte}`, { name, file, value: written, span }] as const;
+  }));
+  return [...found.values()].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.span.startByte - b.span.startByte));
+}
+
 // The traces of the inputs of replay (M4 design "What a rejected invariant means"). A recorded one is tried
 // first, when it satisfies the preconditions.
 async function traceOf(ir: FunctionIr, { inputs, outcomes }: ReplayReport, recorded: Input | undefined) {
@@ -774,7 +790,7 @@ interface Lowered {
 }
 
 // The typed form, the two programs and the claim of a checked target, if the limits of the run have room for it.
-async function lowerTarget(run: TargetRun, { found, target, check, parsed, used, needs, constants }: Checked): Promise<Ended | Lowered> {
+async function lowerTarget(run: TargetRun, { found, target, check, parsed, used, needs, constants: named }: Checked): Promise<Ended | Lowered> {
   const { options, project, contract, contractDigest, held, later, contracts, judged, calls, index, lines, targets } = run;
   const { file, symbol } = contract;
   const signature = {
@@ -783,7 +799,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
       ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
       ...(check.localDomains && { localDomains: check.localDomains }),
       ...(check.constants && { constants: check.constants }),
-      clauseConstants: constants,
+      clauseConstants: named,
     };
   // The very typed form that each callee's own program is written from.
   const callees = new Map(calls.map(({ node, index }): [CallExpression, Callee] =>
@@ -797,7 +813,9 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   const texts = (clauses: Clause[]) => clauses.map(({ id, text }) => ({ id, text }));
   // The contract has them in this order, and each has passed checkEffects.
   const claimEffects = contract.effects.map(({ root, field, mode }, i) => ({ id: `effects[${i}]`, root, field, mode }));
+  const constants = claimConstants([...check.constants?.values() ?? [], ...[...named.values()].flatMap((byName) => [...byName.values()])]);
   const linked = {
+    ...(constants.length > 0 && { constants }),
     ...(check.loops.length > 0 && { invariants: claimInvariants(contract, check.loops, found, lines) }),
     ...(ir.callees.length > 0 && {
       callees: ir.callees.map((one) => ({

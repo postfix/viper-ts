@@ -40,7 +40,9 @@ const FILES: [string, string | null][] = [
   [`${EXPORTED}export {};`, "f"],
   [`export default ${F}`, "default"],
   [`${EXPORTED}// import "./types.ts"\nexport function g() { return 'import x from "y"'; }`, "f"],
-  [`${EXPORTED}const y = 1n;`, null],
+  [`${EXPORTED}const y = 1n;`, "f"],
+  [`${EXPORTED}const y = 1n + 1n;`, null],
+  [`${EXPORTED}let y = 1n;`, null],
   [`${EXPORTED}let y;`, null],
   [`${EXPORTED}f(1n);`, null],
   [`${EXPORTED};`, null],
@@ -112,7 +114,7 @@ const NOT_EXPORTED = [
 
 test("a target that its file does not export is eligible under its own name, with an added export", LIMIT, async (t) => {
   const taken = [`${F}function g() {}\nexport { g as f };`, `${F}function g() {}\nexport { g as "f" };`];
-  const other = [`${F}const y = 1n;\nexport {};`, `${F}f(1n);\nexport {};`, `${F}export function g() { return import("./values.ts"); }`];
+  const other = [`${F}const y = 1n + 1n;\nexport {};`, `${F}f(1n);\nexport {};`, `${F}export function g() { return import("./values.ts"); }`];
   // A file with no import and no export runs as a script, where an added export would make it a module.
   other.push(F);
   const { found, close } = await targets([...NOT_EXPORTED, ...taken, ...other]);
@@ -963,7 +965,8 @@ const ACROSS: [string, string | null][] = [
   [`export * from "./lib.ts";\n${EXPORTED}`, null],
   [`export * as m from "./lib.ts";\n${EXPORTED}`, null],
   [`export { g } from "pkg";\n${EXPORTED}`, null],
-  [`${CALLS}const y = 1n;`, null],
+  [`${CALLS}const y = 1n + 1n;`, null],
+  [`${CALLS}const y = 1n;`, "f"],
   [`${CALLS}export function h() { return import("./lib.ts"); }`, null],
 ];
 
@@ -998,13 +1001,26 @@ test("the compiled JavaScript of each file has no import but the linked ones, an
     assert.equal(await of(javascript), false, javascript);
   }
   // Each of the other files by itself, with the links of its own.
-  for (const javascript of [`${LIB}g(1n);`, `${LIB}const y = 1n;`, `import { f } from "./t0.ts";\n${LIB}`, "export function g( {"]) {
+  assert.equal(await of(code, oneFile(`${LIB}export const y = -1n, z = null;`)), true);
+  assert.equal(await of(`${code}const y = 1n;`), true);
+  for (const javascript of [`${LIB}g(1n);`, `${LIB}const y = g(1n);`, `${LIB}let y = 1n;`, `import { f } from "./t0.ts";\n${LIB}`, "export function g( {"]) {
     assert.equal(await of(code, oneFile(javascript)), false, javascript);
   }
   const back = oneFile(`import { f } from "./t0.ts";\n${LIB}`, {
     links: [["module.mjs", "./lib.ts", "m1.mjs"], ["m1.mjs", "./t0.ts", "module.mjs"]],
   });
   assert.equal(await of(code, back), true);
+});
+
+// M5 design "Replay and witnesses": a file, and its JavaScript, can have `const` statements with literals.
+test("a file with constants of literals is eligible", LIMIT, async (t) => {
+  const literals = `const a = 1n, b = -2, c = "s" as const, d = (true), e = null, g = undefined;\nexport ${EXPORTED.replace("export ", "")}`;
+  const computed = ["const y = 1n + 1n;", "const y = Math.PI;", "const y = BigInt(1);", "let y = 1n;", "var y = 1n;", "const y = { a: 1n };",
+    "const y = `a`;", "const y = -true;"];
+  const { found, close } = await targets([literals, `export const k = 5n;\n${EXPORTED}`, ...computed.map((line) => `${line}\n${EXPORTED}`)]);
+  t.after(close);
+  const got = await Promise.all(found.map((target) => eligibility(target, { start: DIRECT })));
+  assert.deepEqual(got.map((one) => "exportName" in one), [true, true, ...computed.map(() => false)], JSON.stringify(got));
 });
 
 test("at most 100 files are loaded", LIMIT, async (t) => {

@@ -397,6 +397,13 @@ async function checkTargets({ scope, targets, inputs }: Receipt, { files, source
     if (!isDeepStrictEqual(asked[i]!.effects, effects)) {
       throw new BundleError("bundle", `the effects of targets/${i} are not those of contracts.json`);
     }
+    // Each constant is in a saved file of the run.
+    for (const { file, span } of claim.constants ?? []) {
+      const bytes = source.get(inputs.projectPath === "." ? file : `${inputs.projectPath}/${file}`);
+      if (!bytes || span.endByte > bytes.length) {
+        throw new BundleError("bundle", `the constants of targets/${i} are not those of the saved source`);
+      }
+    }
     const invariants = claim.invariants ?? [];
     const entries = invariants.map(({ loop: { startByte, endByte }, clauses }) => ({ loop: { startByte, endByte }, clauses: texts(clauses) }));
     if (!isDeepStrictEqual(asked[i]!.invariants ?? [], entries)) {

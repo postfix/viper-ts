@@ -15,7 +15,7 @@ import {
 import type { Diagnostic, Receipt, SourcePosition } from "../evidence/receipt.ts";
 import type { SnapshotContents } from "../evidence/bundle.ts";
 import type { ReplayModules } from "../evidence/container.ts";
-import { holdsObject, literalOf, statementOfClosed, type ConstantUse } from "./constants.ts";
+import { constantStatement, holdsObject, literalOf, statementOfClosed, type ConstantUse } from "./constants.ts";
 import type { CalleeName } from "./calls.ts";
 import { fileListDigest, sha256 } from "../hash.ts";
 import { stableStringify } from "../json.ts";
@@ -458,6 +458,8 @@ function replayable(statement: Node): boolean {
     case SyntaxKind.TypeAliasDeclaration:
     case SyntaxKind.InterfaceDeclaration:
       return true;
+    case SyntaxKind.VariableStatement:
+      return constantStatement(statement);
     case SyntaxKind.ImportDeclaration: {
       const { importClause, attributes } = statement as ImportDeclaration;
       if (importClause?.phaseModifier === SyntaxKind.TypeKeyword) return true;
@@ -1343,7 +1345,15 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       const { javascript } = await emitted(own.program, file.fileName, file);
       const loaded = javascript === undefined ? undefined : await loadedBy(file.fileName, javascript);
       const specifiers = new Set(loading.map(specifierOf));
-      if (!loaded || [...loaded].some((specifier) => !specifiers.has(specifier))) return runs(file);
+      if (!loaded) return runs(file);
+      const added = [...loaded].filter((specifier) => !specifiers.has(specifier));
+      // Under rewriteRelativeImportExtensions the JavaScript names another file than the source writes.
+      const rewritten = [...specifiers].find((specifier) => added.includes(specifier.replace(/\.([cm]?)ts$/, ".$1js")));
+      if (rewritten !== undefined && own.program.getCompilerOptions().rewriteRelativeImportExtensions) {
+        const written = relative(snapshot.root, file.fileName).split(sep).join("/");
+        return { why: `${written}: the compiler rewrites this import, ${JSON.stringify(rewritten)}` };
+      }
+      if (added.length > 0) return runs(file);
       for (const statement of loading) {
         if (!/^\.\.?\//.test(specifierOf(statement))) return runs(file);
         const next = await fileBehind(own, file, statement);

@@ -367,3 +367,12 @@ test('while the gate is closed a clause knows no constant', LIMIT, async (t) => 
   const got = await judged(t, `const N = 5n;\n${ONE}`, { ensures: ['result < N'] }, {}, false);
   assert.deepEqual(got.said, ['ensures[0]: N is not allowed here']);
 });
+
+test('an import that the compiler rewrites is refused under that reason', LIMIT, async (t) => {
+  const got = await found(t, "import './g.ts';\nconst N = 5n;\nexport function f(): bigint { return N; }", {
+    'src/g.ts': 'export {};',
+    'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, target: 'es2022', module: 'nodenext', outDir: 'out', rootDir: 'src', types: [],
+      rewriteRelativeImportExtensions: true }, include: ['src'] }),
+  });
+  assert.deepEqual(got.rejections, unsupported('N is not a qualified constant: src/main.ts: the compiler rewrites this import, "./g.ts"'));
+});
