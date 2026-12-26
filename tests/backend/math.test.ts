@@ -27,6 +27,7 @@ const expressions: Record<string, string[]> = {
   constants: ['E', 'LN10', 'LN2', 'LOG10E', 'LOG2E', 'PI', 'SQRT1_2', 'SQRT2'].map((name) => `Math.${name}`),
 };
 
+const wrongOf = (found: string[]) => found.find((e) => !/^Math\.(max|min)\(\d?\)$/.test(e))!;
 const empty = (name: string) => `export function ${name}(): boolean { return true; }`;
 const lowerAll = (examples: Example[]) => lower(examples.map((e) => empty(e.symbol)).join('\n'), examples);
 
@@ -44,7 +45,9 @@ test('every function and constant of Math has the value of Node, and not another
   const examples = Object.entries(expressions).flatMap(([name, found]): Example[] => [
     { symbol: name, ensures: found.map((e) => exact(e, node(e))) },
     // Another value than Node's, in its own method: Silicon assumes a clause that failed.
-    { symbol: `${name}_wrong`, ensures: [exact(found[0]!, other(node(found[0]!)) as number)] },
+    // A `max` or `min` of fewer than two arguments has no node in the lowered form, which the fixture holds
+    // against the rules of the function, so the wrong one is of a call with more.
+    { symbol: `${name}_wrong`, ensures: [exact(wrongOf(found), other(node(wrongOf(found))) as number)] },
   ]);
   const members = await rejected('values', await lowerAll(examples));
   assert.deepEqual(members.sort(), Object.keys(expressions).map((name) => `m_${name}_wrong ensures[0]`).sort());
