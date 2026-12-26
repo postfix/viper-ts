@@ -175,7 +175,14 @@
     },
     {
       "id": "R-SRC-04",
-      "rules": ["constant-bigint", "constant-boolean", "constant-number", "constant-string", "constant-null", "constant-undefined"],
+      "rules": [
+        "constant-bigint",
+        "constant-boolean",
+        "constant-number",
+        "constant-string",
+        "constant-null",
+        "constant-undefined"
+      ],
       "cases": [
         "reject-await",
         "reject-replaced-in-function",
@@ -387,7 +394,37 @@
         "reject-number-vacuous",
         "reject-heap-vacuous",
         "open-undecided-precondition",
-        "bad-clause-tagged-compare"
+        "bad-clause-tagged-compare",
+        "true-empty-range",
+        "false-empty-exists",
+        "false-past-end-requires",
+        "false-past-end-witness",
+        "false-quantified-past-end",
+        "true-nonempty-range",
+        "true-nonempty-exists",
+        "false-forall-first-element",
+        "true-fill",
+        "false-fill",
+        "false-search",
+        "true-max",
+        "false-max",
+        "true-search",
+        "true-sorted-check",
+        "false-sorted-check",
+        "false-sorted-nan",
+        "true-equal",
+        "true-add-one",
+        "false-add-one-alias",
+        "false-insertion-sort",
+        "true-swap",
+        "true-quantified-call",
+        "false-swap",
+        "reject-quantifier-element-in-bound",
+        "reject-quantifier-nonboolean-condition",
+        "reject-quantifier-not-array-index-use",
+        "reject-quantifier-reused-nested-binder",
+        "reject-quantifier-unsupported-offset-access",
+        "reject-quantifier-wrong-arity"
       ],
       "tests": [
         {
@@ -493,6 +530,10 @@
         {
           "file": "tests/unit/input.test.ts",
           "test": "each fault of an input is named"
+        },
+        {
+          "file": "tests/backend/quantifiers.test.ts",
+          "test": "wrong quantifier translations reject the contract they change"
         }
       ]
     },

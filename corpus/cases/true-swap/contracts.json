@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 2,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "i >= 0",
+        "i < a.length",
+        "Math.trunc(i) === i",
+        "j >= 0",
+        "j < a.length",
+        "Math.trunc(j) === j"
+      ],
+      "ensures": [
+        "forall(k, 0, a.length, k === i || k === j || a[k] === old(a[k]))",
+        "a[i] === old(a[j])",
+        "a[j] === old(a[i])"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "elements": true,
+          "mode": "write"
+        }
+      ],
+      "invariants": []
+    }
+  ]
+}

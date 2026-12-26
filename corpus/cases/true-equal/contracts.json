@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 2,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "a.length === b.length"
+      ],
+      "ensures": [
+        "!result || forall(i, 0, a.length, a[i] === b[i])",
+        "result || exists(i, 0, a.length, a[i] !== b[i])"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "elements": true,
+          "mode": "read"
+        },
+        {
+          "root": "b",
+          "elements": true,
+          "mode": "read"
+        }
+      ],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 90,
+            "endByte": 161
+          },
+          "clauses": [
+            "i >= 0",
+            "i <= a.length",
+            "!equal || forall(k, 0, i, a[k] === b[k])",
+            "a.length === b.length",
+            "equal || exists(k, 0, i, a[k] !== b[k])"
+          ]
+        }
+      ]
+    }
+  ]
+}

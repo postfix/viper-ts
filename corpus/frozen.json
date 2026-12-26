@@ -2349,6 +2349,91 @@
    "id": "manifest",
    "sha256": "cf12ef9105b0dc6a34c519a43e3ec41917765216106ae78bd620de2321771c9b",
    "reason": "Preserve integrated quantifier corpus formatting"
+  },
+  {
+   "id": "manifest",
+   "sha256": "b28991ea205d015d60f640d9c86bd0fb2aa050ffb187d1fce2ad61be9f556f08",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "true-sorted-check",
+   "sha256": "00a87f873e1109d26bf56e9b9fbd8466886f8e24c935975a3281b8341e9a43cd",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "false-sorted-check",
+   "sha256": "e8ad2a721afa4c77a3a471a7cff41ff12455cf0bb1d342bb2c8eca565f844d9a",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "false-sorted-nan",
+   "sha256": "71c1b836c494721cfe1b9dc1285429d56ae8ee97d86c8f2ac8bdc31622b10486",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "true-equal",
+   "sha256": "753341e04799157d9e7f859c124645f0b0bb108b32c5b5415a3b2c62ff8995d1",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "true-add-one",
+   "sha256": "0bed8807156181cb02a552258209af7cea8e86620ba43b06bc5fa929bbbace83",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "false-add-one-alias",
+   "sha256": "8eb235d4443027cecb0be268e5ca9e1d0531e1145a5463c8e13d5fbed4368539",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "false-insertion-sort",
+   "sha256": "fe2f623d506a5aed1bea770784a138a13f5322c01c67c4dcee90a712f8dfc664",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "true-swap",
+   "sha256": "f3f8b6a75067ec9aad7913d62a2dafb862c6860b0b908d707b999e0c5c527b46",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "true-quantified-call",
+   "sha256": "598325cddc6983bc8a29db9cbd43b939272000ba89fa60dd13721123aeafa842",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "false-swap",
+   "sha256": "db095d19a7941dfa3a15817614eefcb7721c830a80188a4f8ec54443ba8e8072",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "reject-quantifier-element-in-bound",
+   "sha256": "788f3db6c2b47d6f77e937bb7da9d433dbcbeeb0c4b840ed119684133fe89e98",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "reject-quantifier-nonboolean-condition",
+   "sha256": "987426352e1b2f242baf1bc9a86106804e5a1cd396f1b272643a84921989a83f",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "reject-quantifier-not-array-index-use",
+   "sha256": "e3ed951902cd05109c101e6de0d69d78e24bd38f5e5606a9a426db6d21153e05",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "reject-quantifier-reused-nested-binder",
+   "sha256": "16ae770f41a0324176da67db3e44a372e24c018a3729f54dee49cc0ef422aa0f",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "reject-quantifier-unsupported-offset-access",
+   "sha256": "166b0c81deba04459b0554f08409d8b1415e3b477f2a532865418f5498b55657",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "reject-quantifier-wrong-arity",
+   "sha256": "468ff497b08eab8f15d2d9aa328461fc0d5e3efe6e68bd8bcaf4096a6f0aa368",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
   }
  ]
 }

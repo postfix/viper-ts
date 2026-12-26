@@ -23844,6 +23844,635 @@
     "witness": "-",
     "sha256": "b570d836f9b98276c2830c6cb0434958000d365b3eafe00a7d1d04514134052f"
    }
+  },
+  {
+   "id": "true-sorted-check",
+   "origin": "written",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "add-number",
+    "and",
+    "array-length",
+    "assign",
+    "assign-boolean",
+    "assign-number",
+    "declare",
+    "declare-boolean",
+    "declare-number",
+    "forall",
+    "greater",
+    "greater-equal-number",
+    "greater-number",
+    "increment-number",
+    "less-equal",
+    "less-equal-number",
+    "less-number",
+    "literal-boolean",
+    "literal-number",
+    "not",
+    "or",
+    "read-element",
+    "return-boolean",
+    "while"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "categories": [
+    "control"
+   ],
+   "review": {
+    "role": "independent reviewer",
+    "claim": "For a nonempty BigInt array, a true result means every earlier element is at most every later element. The running last value carries this order into each newly checked prefix.",
+    "witness": "-",
+    "sha256": "78104b78ff489b7eaf0a79f06c160a3cc343d5e6924b31d581d35a823d3592b5"
+   }
+  },
+  {
+   "id": "false-sorted-check",
+   "origin": "written",
+   "mark": "counterexample",
+   "group": "false",
+   "rules": [
+    "add",
+    "add-number",
+    "and",
+    "array-length",
+    "assign",
+    "assign-boolean",
+    "assign-number",
+    "declare",
+    "declare-boolean",
+    "declare-number",
+    "forall",
+    "greater",
+    "greater-equal-number",
+    "greater-number",
+    "increment-number",
+    "less-equal",
+    "less-equal-number",
+    "less-number",
+    "literal-bigint",
+    "literal-boolean",
+    "literal-number",
+    "not",
+    "or",
+    "read-element",
+    "return-boolean",
+    "while"
+   ],
+   "expected": {
+    "status": "VIOLATION",
+    "reasonCode": "POSTCONDITION_VIOLATED",
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "VIOLATION",
+      "reasonCode": "POSTCONDITION_VIOLATED"
+     }
+    ]
+   },
+   "categories": [
+    "control"
+   ],
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Adding one to the current element lets a descending adjacent pair pass the check, even though the quantified postcondition still requires nondecreasing order.",
+    "witness": "a = [1n, 0n], result = true, failing pair (0, 1)",
+    "sha256": "601fddbaacd7c2c00370cbfba1f1b8bb7379ce37370127ff22e4caf19832c2ac"
+   }
+  },
+  {
+   "id": "false-sorted-nan",
+   "origin": "written",
+   "mark": "counterexample",
+   "group": "false",
+   "rules": [
+    "add-number",
+    "and",
+    "array-length",
+    "assign-boolean",
+    "assign-number",
+    "declare-boolean",
+    "declare-number",
+    "forall",
+    "greater-equal-number",
+    "greater-number",
+    "increment-number",
+    "less-equal-number",
+    "less-number",
+    "literal-boolean",
+    "literal-number",
+    "not",
+    "or",
+    "read-element-number",
+    "return-boolean",
+    "while"
+   ],
+   "expected": {
+    "status": "VIOLATION",
+    "reasonCode": "POSTCONDITION_VIOLATED",
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "VIOLATION",
+      "reasonCode": "POSTCONDITION_VIOLATED"
+     }
+    ]
+   },
+   "categories": [
+    "control"
+   ],
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Both adjacent greater-than comparisons involving NaN are false. The check can return true while a nonadjacent pair violates the quantified condition.",
+    "witness": "a = [0, NaN, -1], result = true, failing pair (0, 2)",
+    "sha256": "a584f9e3cdaeefd34839a4384d0ee82ce610bd646aac0e96a28d4af890a4da96"
+   }
+  },
+  {
+   "id": "true-equal",
+   "origin": "written",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "add-number",
+    "and",
+    "array-length",
+    "assign-boolean",
+    "assign-number",
+    "declare-boolean",
+    "declare-number",
+    "equal",
+    "equal-number",
+    "exists",
+    "forall",
+    "greater-equal-number",
+    "increment-number",
+    "less-equal-number",
+    "less-number",
+    "literal-boolean",
+    "literal-number",
+    "not",
+    "not-equal",
+    "or",
+    "read-element",
+    "return-boolean",
+    "while"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "categories": [
+    "control"
+   ],
+   "review": {
+    "role": "independent reviewer",
+    "claim": "For equal-length arrays, a true result means every corresponding pair matches and a false result means some pair differs.",
+    "witness": "-",
+    "sha256": "62fe030f03dff5bf9a68fb1c7fd9505f527fb27990655f84672630b4424908d9"
+   }
+  },
+  {
+   "id": "true-add-one",
+   "origin": "written",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "add",
+    "add-number",
+    "array-length",
+    "assign-number",
+    "declare-number",
+    "equal",
+    "equal-number",
+    "forall",
+    "greater-equal-number",
+    "increment-number",
+    "less-equal-number",
+    "less-number",
+    "literal-bigint",
+    "literal-number",
+    "not-equal-array",
+    "read-element",
+    "return",
+    "while",
+    "write-element"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "categories": [
+    "control"
+   ],
+   "review": {
+    "role": "independent reviewer",
+    "claim": "For distinct arrays of equal length, each destination element becomes the corresponding source element plus one. Every source element retains its entry value.",
+    "witness": "-",
+    "sha256": "3cce68c89c466c33ee14938c7e189bc6faa85903aec3340cc414c202117b9114"
+   }
+  },
+  {
+   "id": "false-add-one-alias",
+   "origin": "written",
+   "mark": "counterexample",
+   "group": "false",
+   "rules": [
+    "add",
+    "add-number",
+    "array-length",
+    "assign-number",
+    "declare-number",
+    "equal",
+    "equal-number",
+    "forall",
+    "greater-equal-number",
+    "increment-number",
+    "less-equal-number",
+    "less-number",
+    "literal-bigint",
+    "literal-number",
+    "read-element",
+    "return",
+    "while",
+    "write-element"
+   ],
+   "expected": {
+    "status": "VIOLATION",
+    "reasonCode": "POSTCONDITION_VIOLATED",
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "VIOLATION",
+      "reasonCode": "POSTCONDITION_VIOLATED"
+     }
+    ]
+   },
+   "categories": [
+    "control"
+   ],
+   "review": {
+    "role": "independent reviewer",
+    "claim": "With a shared source and destination, writes change both views of the same array. The postcondition comparing the two final values fails.",
+    "witness": "a and b alias [0n, 0n], which becomes [1n, 1n]. Expression b[0] === a[0] + 1n is false.",
+    "sha256": "1a100bbd67fdce2e49908cddd7e2cbe3f6543b063c520f1dbe208d44477f6ab6"
+   }
+  },
+  {
+   "id": "false-insertion-sort",
+   "origin": "written",
+   "mark": "counterexample",
+   "group": "false",
+   "rules": [
+    "add",
+    "add-number",
+    "and",
+    "array-length",
+    "assign-number",
+    "declare",
+    "declare-number",
+    "decrement-number",
+    "equal-number",
+    "forall",
+    "greater",
+    "greater-equal-number",
+    "greater-number",
+    "increment-number",
+    "less",
+    "less-equal",
+    "less-equal-number",
+    "less-number",
+    "literal-bigint",
+    "literal-number",
+    "math-trunc-number",
+    "or",
+    "read-element",
+    "return",
+    "subtract-number",
+    "while",
+    "write-element"
+   ],
+   "expected": {
+    "status": "VIOLATION",
+    "reasonCode": "POSTCONDITION_VIOLATED",
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "VIOLATION",
+      "reasonCode": "POSTCONDITION_VIOLATED"
+     }
+    ]
+   },
+   "categories": [
+    "control"
+   ],
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Shifting only values greater than key plus one leaves an adjacent descending pair whose values differ by one.",
+    "witness": "a = [1n, 0n] before and after. The postcondition fails for pair (0, 1).",
+    "sha256": "7094ad5b4ba61cb7b1abd40cc17c90fbc88db62591da733f24295b14c8b4ba9c"
+   }
+  },
+  {
+   "id": "true-swap",
+   "origin": "written",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "array-length",
+    "declare",
+    "equal",
+    "equal-number",
+    "forall",
+    "greater-equal-number",
+    "less-number",
+    "literal-bigint",
+    "literal-number",
+    "math-trunc-number",
+    "or",
+    "read-element",
+    "return",
+    "write-element"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "For in-bounds integer indices, the swap exchanges the two entry values and preserves every element outside those indices.",
+    "witness": "-",
+    "sha256": "fa5ad191877d785ba0daba846568fa835441e12e72ea9b6b08ed3376c0cca5e9"
+   }
+  },
+  {
+   "id": "true-quantified-call",
+   "origin": "written",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "add-number",
+    "argument",
+    "argument-array",
+    "array-length",
+    "assign-number",
+    "call",
+    "declare-number",
+    "equal",
+    "forall",
+    "greater-equal-number",
+    "increment-number",
+    "less",
+    "less-equal-number",
+    "less-number",
+    "literal-bigint",
+    "literal-number",
+    "not-equal-array",
+    "read-element",
+    "return",
+    "while",
+    "write-element"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "fill",
+      "status": "PROVED",
+      "reasonCode": null
+     },
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "categories": [
+    "call"
+   ],
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The fill establishes that every element of a equals the fill value. The caller's distinct-array precondition preserves the quantified bound on b across that call.",
+    "witness": "-",
+    "sha256": "41230276046d535838cf791332ae066c868642a06ec558f3e51b111894e4d9ff"
+   }
+  },
+  {
+   "id": "false-swap",
+   "origin": "written",
+   "mark": "counterexample",
+   "group": "false",
+   "rules": [
+    "array-length",
+    "declare",
+    "equal",
+    "equal-number",
+    "forall",
+    "greater-equal-number",
+    "less-number",
+    "literal-bigint",
+    "literal-number",
+    "math-trunc-number",
+    "or",
+    "read-element",
+    "return",
+    "write-element"
+   ],
+   "expected": {
+    "status": "VIOLATION",
+    "reasonCode": "POSTCONDITION_VIOLATED",
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "VIOLATION",
+      "reasonCode": "POSTCONDITION_VIOLATED"
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The postcondition exempts only the first index, so it incorrectly demands that the second index retain its entry value.",
+    "witness": "a = [0n, -1n], i = 0, j = 1. The swap yields [-1n, 0n] and the postcondition fails at 1.",
+    "sha256": "a8aaebd93e69f69a28d5e9e2a328d85ef10d2d09ab87f02640d581447097e834"
+   }
+  },
+  {
+   "id": "reject-quantifier-element-in-bound",
+   "origin": "written",
+   "mark": "INVALID_CONTRACT",
+   "group": "rejected",
+   "rules": [],
+   "expected": {
+    "status": "INPUT_ERROR",
+    "reasonCode": "INVALID_CONTRACT",
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "INPUT_ERROR",
+      "reasonCode": "INVALID_CONTRACT"
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The verifier rejects a quantifier whose upper bound uses the bound name inside an array access. The binder is unavailable in the bounds.",
+    "witness": "-",
+    "sha256": "cc931c41d112ac6c47afb0e4d66de4520a1b3b6688814ba98cf3d6a3a900dcaa"
+   }
+  },
+  {
+   "id": "reject-quantifier-nonboolean-condition",
+   "origin": "written",
+   "mark": "INVALID_CONTRACT",
+   "group": "rejected",
+   "rules": [],
+   "expected": {
+    "status": "INPUT_ERROR",
+    "reasonCode": "INVALID_CONTRACT",
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "INPUT_ERROR",
+      "reasonCode": "INVALID_CONTRACT"
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The verifier rejects a quantifier whose condition is a BigInt element instead of a boolean expression.",
+    "witness": "-",
+    "sha256": "ab675837a935c31ec5d7963c38590f2fb6cec0dc949bb8bcfd22c9e650a9588d"
+   }
+  },
+  {
+   "id": "reject-quantifier-not-array-index-use",
+   "origin": "written",
+   "mark": "INVALID_CONTRACT",
+   "group": "rejected",
+   "rules": [],
+   "expected": {
+    "status": "INPUT_ERROR",
+    "reasonCode": "INVALID_CONTRACT",
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "INPUT_ERROR",
+      "reasonCode": "INVALID_CONTRACT"
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The verifier rejects arithmetic on a quantifier binder even when the same binder is also used as an array index in the condition.",
+    "witness": "-",
+    "sha256": "08697ce088f014182bcc60642b4b1154ade92ef1326a2906b6c184c9681ca5da"
+   }
+  },
+  {
+   "id": "reject-quantifier-reused-nested-binder",
+   "origin": "written",
+   "mark": "INVALID_CONTRACT",
+   "group": "rejected",
+   "rules": [],
+   "expected": {
+    "status": "INPUT_ERROR",
+    "reasonCode": "INVALID_CONTRACT",
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "INPUT_ERROR",
+      "reasonCode": "INVALID_CONTRACT"
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The verifier rejects a nested quantifier that reuses its enclosing binder's name.",
+    "witness": "-",
+    "sha256": "c10d61b60d988fdfaf93f82009765dea97d50f1e77f9b65ad0134c04a3daffc2"
+   }
+  },
+  {
+   "id": "reject-quantifier-unsupported-offset-access",
+   "origin": "written",
+   "mark": "INVALID_CONTRACT",
+   "group": "rejected",
+   "rules": [],
+   "expected": {
+    "status": "INPUT_ERROR",
+    "reasonCode": "INVALID_CONTRACT",
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "INPUT_ERROR",
+      "reasonCode": "INVALID_CONTRACT"
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The verifier rejects an array access indexed by a binder plus one. The diagnostic points to the quantifier condition and suggests using two bound names.",
+    "witness": "-",
+    "sha256": "ae2c7d575e8f70855530290c8f24b6a918d36ce542911930bc9059945a3a0665"
+   }
+  },
+  {
+   "id": "reject-quantifier-wrong-arity",
+   "origin": "written",
+   "mark": "INVALID_CONTRACT",
+   "group": "rejected",
+   "rules": [],
+   "expected": {
+    "status": "INPUT_ERROR",
+    "reasonCode": "INVALID_CONTRACT",
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "INPUT_ERROR",
+      "reasonCode": "INVALID_CONTRACT"
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The verifier rejects a three-argument forall call because it lacks the condition argument.",
+    "witness": "-",
+    "sha256": "743d26b264a747fdd5a4054285fcf63f97ddb5a8fe5261dd114bcb0bf347735f"
+   }
   }
  ]
 }
