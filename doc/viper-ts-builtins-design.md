@@ -32,7 +32,7 @@ Not included: the global `isNaN` and `isFinite`, which convert their argument; `
 
 ## Viper form
 
-Each form with more than one part, `isFinite`, `isInteger`, `isSafeInteger`, `Object.is` on numbers and on tagged values, is a Viper function with a body, written with `? :` and not with `&&`. So a clause that is only one of them is one obligation: Silicon reports a part of a conjunction on its own, which is no obligation of the list.
+Each form with more than one part, `isFinite`, `isInteger`, `isSafeInteger`, every predicate on a tagged value (the tag and the payload), `Object.is` on numbers and on tagged values, is a Viper function with a body, written with `? :` and not with `&&`. So a clause that is only one of them is one obligation: Silicon reports a part of a conjunction on its own, which is no obligation of the list.
 
 ## Shadowed and replaced globals
 
@@ -41,7 +41,7 @@ The compiler's symbol decides, never the text.
 *   **`NaN`, `Infinity`.** The name is accepted when every declaration of its symbol at that place is in the library files of the pinned compiler. A parameter, local, import, module constant or `declare global` of that name is not the global one. The global properties are not writable and not configurable, so no code can replace them: no search of the project and no assumption.
 *   **`Number`, `Object`.** The name is judged in the same way, and so is the member: each declaration of `isNaN`, `is` and so on is in the library files, so an augmentation of `NumberConstructor` or `ObjectConstructor` is refused. The global bindings `Number` and `Object` are writable, and `Object.is` is, so the name can mean another object at run time. The search of "A changed `Math`" runs for each of these names that the target uses, itself or through callees, with these differences.
     *   Besides `Name.<member>`, `Number(x)` and `new Number(x)` are uses that change nothing. `Object(x)` is not: it returns `x` itself or an object that leads to `Object`.
-    *   `Number` and `Object` can be reached without their name, which `Math` cannot: `(0).constructor`, `({}).constructor`, `Number.prototype.constructor`, `const { constructor: C } = 5` compile under `strict` without a cast. So for these two names the search also refuses `prototype` as a member of them, and every read of `constructor` — by `.`, by a string key, as a string anywhere outside a type, or in a pattern — unless its symbol is declared in the project.
+    *   `Number` and `Object` can be reached without their name, which `Math` cannot: `(0).constructor`, `({}).constructor`, `Number.prototype.constructor`, `const { constructor: C } = 5` compile under `strict` without a cast. So for these two names the search also refuses `prototype` as a member of them, and every read of `constructor` — by `.`, by a string key, as a string anywhere outside a type, or in a pattern. Also where the project declares the member: with `interface HasMaker { constructor: Function }`, `const x: HasMaker = 5` compiles, and `x.constructor` is the global `Number`.
     *   Any other use of the name as a value refuses the target (`Number may be changed at <file>:<line>`), as do the uses of the global object that refuse `Math`.
 *   `Number.MAX_SAFE_INTEGER` cannot be replaced as a property, but `Number` can, so it needs the search too.
 *   The receipt gets the assumption `intrinsic.number` or `intrinsic.object`, with the text of `intrinsic.math` for that name; its "Not searched" list also names a property read by a computed key and a value of type `any`, through which the constructor can be reached. `imul` and `fround` are members of `Math` and use `intrinsic.math`.
@@ -60,8 +60,8 @@ A new capability `scalar.builtins`, closed until qualified, so that `scalar.math
 
 *   Value tests against Node for each rule, with NaN, both zeros, both infinities, subnormals, 2^31, 2^32, 2^53 - 1, 2^53, 3.4028235677973366e38 (`fround` overflow) and ties of `fround`.
 *   One wrong translation for each rule that a value test rejects: `Object.is` as `fp.eq`; `isInteger` without `isFinite`; `fround` with another rounding.
-*   Unit tests: each shadowed name; each replaced form (`globalThis.Number = …`, `Object.is = …`, `Object.defineProperty(Number, …)`, `(Number as any).isNaN = …`, `declare global`); tagged arguments; `Object.is` and each predicate on a tagged argument in the table of partial helpers (as `tests/unit/arrays-partial-helpers.test.ts` of the arrays); the five routes to the constructor; the gate closed.
-*   Backend: a false clause of each conjunctive form.
+*   Unit tests: each shadowed name; each replaced form (`globalThis.Number = …`, `Object.is = …`, `Object.defineProperty(Number, …)`, `(Number as any).isNaN = …`, `declare global`); tagged arguments; `Object.is` and each predicate on a tagged argument in the table of partial helpers (as `tests/unit/arrays-partial-helpers.test.ts` of the arrays); seven routes to the constructor, the five above and a variable and a parameter of the type `HasMaker`; the gate closed.
+*   Backend: a false clause of each conjunctive form, `Number.isNaN` on a tagged value among them.
 *   Probe before the build: that Silicon takes the two `to_fp` interpretations with `(_ FloatingPoint 8 24)`, and that `bvmul` over `js_int32` is solved within the limit.
 
 ## Order

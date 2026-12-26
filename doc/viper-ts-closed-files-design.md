@@ -19,7 +19,7 @@ This reverses a recorded sentence of the M5 rest design, so it needs a recorded 
 | Statement | Why it passes |
 |---|---|
 | `let` and `var`, not `using` or `await using`, whose every declarator has an identifier and no initializer or literal data | Nothing runs. Such a variable cannot be read as a constant, and nothing that the file runs at load can change the constant |
-| `const`, `let` or `var`, not `using` or `await using` (their compiled code runs a helper), with **literal data**: a literal of rule 3 of the M5 rest design; a template without `${…}`; an array literal of literal data, without `...` and without holes; an object literal whose properties are `name: literal data`, with a name that is an identifier, string or number literal and is not `__proto__`, compared after the escapes are decoded; at most 32 levels deep; each literal passes the checks of rule 3 (length, escapes) | The value is written out. No binding is read, no accessor or prototype is made, nothing is called |
+| `const`, `let` or `var`, not `using` or `await using` (their compiled code runs a helper), with **literal data**: a literal of rule 3 of the M5 rest design; a template without `${…}`; an array literal of literal data, without `...` and without holes; an object literal whose properties are `name: literal data`, with a name that is an identifier, string or number literal and is not `__proto__`, compared after the escapes are decoded; at most 32 levels deep, parentheses, `as`, `satisfies` and `!` counted too; each literal passes the checks of rule 3 (length, escapes) | The value is written out. No binding is read, no accessor or prototype is made, nothing is called |
 | The same inside parentheses, `as T`, `satisfies T` or `!` | The compiler erases them: the JavaScript is the literal. A constant that a body reads still needs rule 3 as it stands |
 | `export default` of literal data | Binds the value and nothing else |
 | An empty statement, and `"use strict"` in the prologue of the file and no other directive | No evaluation with an effect |
@@ -30,14 +30,14 @@ The constant that is read stays as before: a `const` whose initializer is a lite
 
 Examples, not a list:
 
-| Statement | What it fails |
+| Statement | Why |
 |---|---|
-| A call, `new`, `Object.freeze`, `Symbol()` | 1 |
-| `1 + 2`, `-x`, another constant, `Math.PI`, `NaN`, `Infinity`, a template with `${…}`, shorthand `{ a }`, `...`, a computed name | 2, and 1 where a binding is read |
-| A regular expression literal | 3 is not shown: a pattern that the compiler accepts and Node refuses would stop the file from loading |
-| `__proto__`, `get`, `set`, a method in an object literal | 1 (prototype, accessor: §2.1); a method is a function in an object, which no rule of this design names |
+| A call, `new`, `Object.freeze`, `Symbol()` | an effect |
+| `1 + 2`, `-x`, another constant, `Math.PI`, `NaN`, `Infinity`, a template with `${…}`, shorthand `{ a }`, `...`, a computed name | nonliteral initialization, and a read of a binding |
+| A regular expression literal | it is not shown that the file loads: a pattern that the compiler accepts and Node refuses would stop it |
+| `__proto__`, `get`, `set`, a method in an object literal | a prototype or an accessor (§2.1); a method is a function in an object, which no rule of this design names |
 | A class, an `enum`, a namespace with code | §2.1 names them |
-| An expression statement, an assignment, `if`, a loop, a block, `throw`, `try` | 1 or 3 |
+| An expression statement, an assignment, `if`, a loop, a block, `throw`, `try` | an effect, or a file that cannot load |
 | An import of a package, of a file that is not a source file of the project, or with attributes (also JSON) | What loads is not the project's source |
 
 ## Change of recorded text
