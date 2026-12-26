@@ -1278,7 +1278,12 @@
   {
    "id": "reject-number-nan-name",
    "sha256": "f006f1ac6fcfb46df71c709c9d69073b483bdd2384ad90375fce24494202e2de",
-   "reason": "the global NaN is a built-in now (R-SRC-04), so the refused case uses Number.NaN, which is not one"
+   "reason": "the global NaN is a built-in now (R-SEM-01), so the refused case uses Number.NaN, which is not one"
+  },
+  {
+   "id": "manifest",
+   "sha256": "7c1b50a41156c089caf562a9c654cc6f2fbeaff38f11f95513da32388cec0711",
+   "reason": "reject-number-nan-name: the independent record of its new source"
   }
  ]
 }
