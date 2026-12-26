@@ -535,6 +535,26 @@
         {
           "file": "tests/backend/quantifiers.test.ts",
           "test": "wrong quantifier translations reject the contract they change"
+        },
+        {
+          "file": "tests/corpus/quantifier-node.test.ts",
+          "test": "Node agrees with forall and exists clauses on dense bigint arrays of lengths zero through three"
+        },
+        {
+          "file": "tests/corpus/quantifier-node.test.ts",
+          "test": "empty, out-of-bounds, and rejected preconditions remain distinct from false"
+        },
+        {
+          "file": "tests/corpus/quantifier-node.test.ts",
+          "test": "shared and distinct array references preserve the old-value distinction"
+        },
+        {
+          "file": "tests/corpus/quantifier-node.test.ts",
+          "test": "Node agrees with nested forall clauses on NaN and signed-zero arrays"
+        },
+        {
+          "file": "tests/corpus/quantifier-node.test.ts",
+          "test": "Node agrees with quantified old-array clauses for distinct and shared references"
         }
       ]
     },
