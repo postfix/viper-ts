@@ -191,6 +191,8 @@ export interface Facts {
   postconditions: string[];
   // Of the contract.
   effects: Claim["effects"];
+  // Says which effects on elements share their permission_return. Without it none does.
+  inputDomain?: Claim["inputDomain"];
   // What the lowered body needs, see neededOf in analysis.ts.
   needed: readonly Needed[];
   // The calls of the source, from callsOf, and its loops.
@@ -425,7 +427,7 @@ export function decide(facts: Facts): Decision {
   if (JSON.stringify(postconditions.sort()) !== JSON.stringify([...facts.postconditions].sort())) {
     return disagree("The obligations are not one for each ensures clause");
   }
-  if (!effectObligationsFit(obligations, facts.effects)) return disagree("The obligations are not those of the effects");
+  if (!effectObligationsFit(obligations, facts.effects, facts.inputDomain ?? [])) return disagree("The obligations are not those of the effects");
   const found = obligations.filter(({ kind }) => ACCESSES.includes(kind));
   if (!isDeepStrictEqual(sorted(found), sorted(facts.needed.filter(({ kind }) => ACCESSES.includes(kind))))) {
     return disagree("The obligations are not one for each field read and field write of the body");

@@ -587,6 +587,7 @@ function resolvedContract(ir: FunctionIr, claim: Claim, file: string, symbol: st
   const read = new Map([...ir.requires, ...ir.ensures, ...invariantsOf(ir.body)].map((clause) => [clause.id, clause]));
   const assigned = new Set(ir.locals.flatMap(({ kind, index }) => (kind === "copy" ? [index] : [])));
   const resolved = ({ id, text }: { id: string; text: string }) => resolvedClause(read.get(id)!, text, assigned);
+  const effectSpans = new Map([...ir.effects, ...ir.elementEffects ?? []].map(({ id, span }) => [id, span]));
   return {
     schemaVersion: 1,
     target: { file, symbol },
@@ -594,7 +595,7 @@ function resolvedContract(ir: FunctionIr, claim: Claim, file: string, symbol: st
     clauses: [...claim.preconditions, ...claim.postconditions].map(resolved),
     loops: (claim.invariants ?? []).map(({ id, loop, clauses }) => ({ id, loop, clauses: clauses.map(resolved) })),
     inputDomain: claim.inputDomain,
-    effects: claim.effects.map((effect, i) => ({ ...effect, span: ir.effects[i]!.span })),
+    effects: claim.effects.map((effect) => ({ ...effect, span: effectSpans.get(effect.id)! })),
     features: claim.features,
     assumptions: claim.assumptions,
     callees: claim.callees ?? [],
@@ -832,7 +833,8 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
 
   const texts = (clauses: Clause[]) => clauses.map(({ id, text }) => ({ id, text }));
   // The contract has them in this order, and each has passed checkEffects.
-  const claimEffects = contract.effects.map(({ root, field, mode }, i) => ({ id: `effects[${i}]`, root, field, mode }));
+  const claimEffects = contract.effects.map(({ root, field, elements, mode }, i) =>
+    ({ id: `effects[${i}]`, root, ...(elements && { elements }), ...(field !== undefined && { field }), mode }));
   const constants = claimConstants([...check.constants?.values() ?? [], ...[...named.values()].flatMap((byName) => [...byName.values()])]);
   const linked = {
     ...(constants.length > 0 && { constants }),
@@ -989,6 +991,7 @@ async function proveTarget(
     converted: convertedOf(ir),
     postconditions: contract.ensures.map(({ id }) => id),
     effects: claimEffects,
+    inputDomain: claim.inputDomain,
     rules: used,
     enabledRules: new Set(enabledRules.map(({ id }) => id)),
     nonVacuity: search.nonVacuity,

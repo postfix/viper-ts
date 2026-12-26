@@ -62,7 +62,8 @@ export interface Claim {
   preconditions: Clause[];
   postconditions: Clause[];
   // Empty for m1 and m2.
-  effects: { id: string; root: string; field: string; mode: "read" | "write" }[];
+  // With `elements`, an effect on the elements of an array, and `field` one of theirs; else `field` is there.
+  effects: { id: string; root: string; elements?: true; field?: string; mode: "read" | "write" }[];
   // Only for a target that uses a module constant, in its body or a clause: by file and place.
   constants?: ClaimConstant[];
   // Only for a target with a loop.
@@ -250,6 +251,9 @@ export const ASSUMPTIONS: readonly Assumption[] = [
 // Added to trusted-tools for a target with a string.
 const TRUSTED_STRINGS = "The same holds for the meaning of semantics/string.vpr and Z3's sequence theory. No string has more than 2^53 - 1 code units (ECMA-262), which a proof of a target with .length assumes of its inputs. A concatenation longer than the JavaScript engine allows throws RangeError, a resource failure that a proof does not cover";
 
+// Stands for the elements of an array among the fields of a root. No field has this name.
+const ELEMENTS = "[]";
+
 // Added to trusted-tools for a target with an array (M6 design "Receipt and `reproduce`"), behind that of math.vpr.
 const TRUSTED_ARRAYS = "The same holds for the meaning of semantics/array.vpr and semantics/index.vpr, with the facts that relate array keys to numbers, and for the methods js_init_array_*, which give a new array its length and one permission for each element";
 
@@ -291,6 +295,8 @@ function parameterAssumptions(
     return [
       annotated(`domain[${i}]`, `${name} is an ordinary array${length}: not a proxy, a typed array or an instance of a subclass of Array. It may be the same object as another parameter`),
       annotated(`domain[${i}].elements`, `every index below ${name}.length is an own data property of ${name} with a value of type ${parameter.element}; ${name} has no holes among them`),
+      ...(written.has(key(name, ELEMENTS))
+        ? [{ id: `domain[${i}].elements.writable`, text: `the elements of ${name} are writable`, source: "contracts.json", origin: "contract" as const }] : []),
     ];
   }
   if (parameter.type !== "record") {
@@ -382,7 +388,8 @@ export function assumptionsOf(
   closure: Closure = { loops: [], imports: false }, strings = false, arrays = false,
 ): Assumption[] {
   const records = domain.some(({ type }) => type === "record");
-  const written = new Set(effects.flatMap(({ root, field, mode }) => (mode === "write" ? [key(root, field)] : [])));
+  const written = new Set(effects.flatMap(({ root, field, elements, mode }) =>
+    (mode === "write" ? [key(root, elements ? ELEMENTS : field!)] : [])));
   // A program with an array has the domain of semantics/math.vpr for its index facts.
   const trusted = [...(strings ? [TRUSTED_STRINGS] : []), ...(closure.math || arrays ? [TRUSTED_MATH] : []),
     ...(arrays ? [TRUSTED_ARRAYS] : [])];
@@ -677,15 +684,24 @@ const refutes = ({ kind, state }: Obligation) => state === "REJECTED" && kind !=
 
 /**
  * Whether there is one frame obligation for each effect with mode read, and one permission_return for each
- * effect. Silicon cannot show that the line of one is missing, so this list is what shows it (design
+ * effect on a field. Elements of one type share one set of locations, and so one permission_return, under the
+ * first effect on elements of that type. Silicon cannot show that the line of one is missing, so this list is what shows it (design
  * "Returned permissions").
  */
 export function effectObligationsFit(
-  obligations: readonly Pick<Obligation, "kind" | "clauseId">[], effects: readonly Pick<Claim["effects"][number], "id" | "mode">[],
+  obligations: readonly Pick<Obligation, "kind" | "clauseId">[],
+  effects: readonly Pick<Claim["effects"][number], "id" | "mode" | "root" | "elements">[], domain: Claim["inputDomain"],
 ): boolean {
   const fits = (kind: ObligationKind, expected: typeof effects) => isDeepStrictEqual(
     obligations.filter((o) => o.kind === kind).map((o) => o.clauseId).sort(), expected.map(({ id }) => id).sort());
-  return fits("frame", effects.filter(({ mode }) => mode === "read")) && fits("permission_return", effects);
+  const sets = new Set<string>();
+  const returned = effects.filter(({ root, elements }) => {
+    if (!elements) return true;
+    const parameter = domain.find(({ name }) => name === root);
+    const type = parameter?.type === "array" ? parameter.element : root;
+    return !sets.has(type) && sets.add(type) !== undefined;
+  });
+  return fits("frame", effects.filter(({ mode }) => mode === "read")) && fits("permission_return", returned);
 }
 
 // Whether two obligations of one kind are at one place in the Viper program. One error, and one line, would
@@ -730,12 +746,15 @@ function effectsProblem({ effects, inputDomain }: Claim): string | null {
     }
   }
   const seen = new Set<string>();
-  for (const [i, { id, root, field }] of effects.entries()) {
+  for (const [i, { id, root, field, elements }] of effects.entries()) {
     if (id !== `effects[${i}]`) return "the IDs of the effects are not in order";
-    if (!fields.get(root)?.has(field)) {
+    if (elements) {
+      const array = inputDomain.find(({ name }) => name === root)?.type === "array";
+      if (!array || field !== undefined) return `${id} of the effects names no elements of an array parameter`;
+    } else if (field === undefined || !fields.get(root)?.has(field)) {
       return `${id} of the effects names no field of a record parameter`;
     }
-    const pair = key(root, field);
+    const pair = key(root, elements ? ELEMENTS : field!);
     if (seen.has(pair)) return `${id} of the effects repeats a root and field`;
     seen.add(pair);
   }
@@ -826,7 +845,7 @@ function accessProblem({ status, reasonCode, claim, replay }: TargetResult, scop
   const open = new Set<string>();
   for (const { root, field, mode } of claim!.effects) {
     const value = values[places.get(root) ?? -1];
-    if (value?.type !== "record") continue;
+    if (value?.type !== "record" || field === undefined) continue;
     open.add(key("read", value.ref, field));
     if (mode === "write") open.add(key("write", value.ref, field));
   }
@@ -1130,11 +1149,11 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (wrongAdded !== null) return wrongAdded;
   const wrongCalls = loopsAndCallsProblem(result, targets);
   if (wrongCalls !== null) return wrongCalls;
-  if (!effectObligationsFit(obligations, claim.effects)) return "not one frame or permission_return obligation for each effect that needs one";
+  if (!effectObligationsFit(obligations, claim.effects, claim.inputDomain)) return "not one frame or permission_return obligation for each effect that needs one";
   // The body is not here. The features say whether it writes a field, and whether it or a clause reads one.
   const has = (kind: ObligationKind) => obligations.some((o) => o.kind === kind);
   if (has("write_effect") !== usesAny(claim, "write-field")) return "write_effect obligations and the feature write-field come together";
-  if (has("read_effect") && !usesAny(claim, "read-field")) return "a read_effect obligation without the feature read-field";
+  if (has("read_effect") && !usesAny(claim, "read-field") && !usesAny(claim, "read-element")) return "a read_effect obligation without the feature read-field";
   if (sharedPosition(obligations)) return "two obligations of one kind are at one place in the Viper program";
 
   const fits = (witness: FileInput) => checkInput(fromFile(witness), claim.inputDomain) === null;

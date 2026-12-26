@@ -39,9 +39,10 @@ export interface TargetContract {
   symbol: string;
   requires: Clause[];
   ensures: Clause[];
-  effects: { root: string; field: string; mode: 'read' | 'write' }[];
+  /** With `elements` it is an effect on the elements of the array `root`, and `field` one of theirs. */
+  effects: { root: string; field?: string; elements?: true; mode: 'read' | 'write' }[];
   /** Where the two strings of each effect stand in contracts.json. readContracts always sets it. */
-  effectSpans?: { root: SourcePosition; field: SourcePosition }[];
+  effectSpans?: { root: SourcePosition; field?: SourcePosition }[];
   invariants: InvariantEntry[];
 }
 
@@ -74,7 +75,7 @@ export async function readContracts(bytes: Uint8Array): Promise<TargetContract[]
     const invariants = target.invariants.map(({ loop, clauses: texts }, n): InvariantEntry =>
       ({ id: `invariants[${n}]`, loop, clauses: clausesAt(texts, `invariants[${n}].clauses`, `invariants.${n}.clauses`) }));
     const effectSpans = target.effects.map((_, n) =>
-      ({ root: spans.get(`targets.${i}.effects.${n}.root`)!, field: spans.get(`targets.${i}.effects.${n}.field`)! }));
+      ({ root: spans.get(`targets.${i}.effects.${n}.root`)!, field: spans.get(`targets.${i}.effects.${n}.field`) }));
     return { ...target, requires: clauses('requires'), ensures: clauses('ensures'), invariants, effectSpans };
   });
 }

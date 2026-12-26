@@ -677,7 +677,7 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
   };
   // By parameter, the fields on which the callee has an effect.
   const touched = new Map<string, Set<string>>();
-  for (const { root, field } of effects) touched.set(root, (touched.get(root) ?? new Set()).add(field));
+  for (const { root, field, elements } of effects) if (!elements) touched.set(root, (touched.get(root) ?? new Set()).add(field!));
   for (const [i, parameter] of parameters.entries()) {
     const type = types[i];
     const argument = args[i]!;
@@ -1175,7 +1175,7 @@ export const UNWRITTEN = 'the result type must be written';
 
 export async function checkFunction(
   file: SourceFile, fn: FunctionDeclaration, checker: Checker,
-  contract: { effects: readonly { root: string; field: string }[]; invariants: readonly Pick<InvariantEntry, 'loop' | 'clauses'>[] },
+  contract: { effects: readonly { root: string; field?: string; elements?: true }[]; invariants: readonly Pick<InvariantEntry, 'loop' | 'clauses'>[] },
   // `position` is needed for a function with a loop.
   target: Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals' | 'runsAsScript' | 'runsAsCommonJs' | 'packageOf'> &
     Partial<Pick<ProjectTarget, 'position' | 'isLibrary' | 'constants'>>,
@@ -1377,10 +1377,10 @@ export async function checkFunction(
   }
 
   // An effect makes a field modeled when its root is a record parameter that declares it with a value type.
-  for (const { root, field } of contract.effects) {
-    const member = records.get(root)?.members.get(field);
+  for (const { root, field, elements } of contract.effects) {
+    const member = elements ? undefined : records.get(root)?.members.get(field!);
     if (member?.kind !== 'value') continue;
-    walk.modeled.add(field);
+    walk.modeled.add(field!);
     place(member.type, parameters.find((parameter) => (parameter.name as Identifier).text === root)!.type!);
   }
   checkBrought(walk);

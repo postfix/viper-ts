@@ -384,13 +384,18 @@
     "effect": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "root", "field", "mode"],
+      "required": ["id", "root", "mode"],
       "properties": {
         "id": { "type": "string", "pattern": "^effects\\[(0|[1-9][0-9]*)\\]$" },
         "root": { "$ref": "#/definitions/text" },
+        "elements": { "const": true },
         "field": { "$ref": "#/definitions/text" },
         "mode": { "enum": ["read", "write"] }
-      }
+      },
+      "anyOf": [
+        { "type": "object", "required": ["elements"] },
+        { "type": "object", "required": ["field"] }
+      ]
     },
     "access": {
       "type": "object",

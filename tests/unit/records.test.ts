@@ -49,8 +49,9 @@ const REFUSED: Record<string, [source: string, message: RegExp]> = {
   mapped: [reading("type Cell = { [K in 'value']: bigint };"), /record type/],
   'indexed access': [reading('interface C { c: { value: bigint } }', "C['c']"), /record type/],
   typeof: [reading('const c = { value: 1n };', 'typeof c'), /record type/],
-  tuple: [reading('', '[bigint]'), /record type/],
-  array: [reading('', '{ value: bigint }[]'), /record type/],
+  // Arrays and tuples are types of their own; with the gate closed the refusal names it.
+  tuple: [reading('', '[bigint]'), /heap\.array is closed/],
+  array: [reading('', '{ value: bigint }[]'), /heap\.array is closed/],
   enum: [reading('enum Cell { value }'), /record type/],
   object: [reading('', 'object'), /record type/],
   'empty type literal': [reading('', '{}'), /without a property/],

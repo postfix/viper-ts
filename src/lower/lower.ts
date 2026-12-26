@@ -24,7 +24,7 @@ import { staticType, type Declared, type Field, type LoopCheck, type Parameter }
 import { loadSchema, parseJson } from '../json.ts';
 import { numberBits } from '../values.ts';
 import type {
-  BinaryOperator, Clause, Effect, Expression, FunctionIr, State, Statement, Type, ValueType, Variable,
+  BinaryOperator, Clause, Effect, ElementEffect, Expression, FunctionIr, State, Statement, Type, ValueType, Variable,
 } from './ir.ts';
 
 export interface Signature { operands: Type[]; result: Type }
@@ -365,14 +365,18 @@ export async function lowerFunction(
     return { ...variable, type: staticType(type, nullable), ...(nullable && { nullable }), ...(literals && { literals }) };
   });
   const returnType = staticType(signature.returnType, signature.returnNullable);
-  const effects = (contract.effects ?? []).map(({ root, field, mode }, n): Effect => {
+  const effects: Effect[] = [];
+  const elementEffects: ElementEffect[] = [];
+  for (const [n, { root, field, elements, mode }] of (contract.effects ?? []).entries()) {
     const parameter = parameters.findIndex(({ name }) => name === root);
-    const span = contract.effectSpans?.[n]?.field;
-    if (!parameters[parameter]?.fields?.includes(field) || !span) {
-      throw new TypeError(`cannot lower effects[${n}] on ${root}.${field}`);
+    const span = contract.effectSpans?.[n]?.[elements ? 'root' : 'field'];
+    if (!span || !(elements ? field === undefined && isArray(parameters[parameter]?.type)
+      : parameters[parameter]?.fields?.includes(field!))) {
+      throw new TypeError(`cannot lower effects[${n}] on ${root}.${field ?? 'elements'}`);
     }
-    return { id: `effects[${n}]`, parameter, field, mode, span };
-  });
+    if (elements) elementEffects.push({ id: `effects[${n}]`, parameter, mode, span });
+    else effects.push({ id: `effects[${n}]`, parameter, field: field!, mode, span });
+  }
 
   if (fn.asteriskToken || fn.modifiers?.some((modifier) => modifier.kind !== SyntaxKind.ExportKeyword)) {
     throw new TypeError('cannot lower a function that is more than an exported one');
@@ -781,6 +785,7 @@ export async function lowerFunction(
     ensures: clauses(contract.ensures, true),
     fields: fields.map(({ name, type, literals, nullable }) => ({ name, type, ...(literals && { literals }), ...(nullable && { nullable }) })),
     effects,
+    ...(elementEffects.length > 0 && { elementEffects }),
     callees: called,
     body,
   };

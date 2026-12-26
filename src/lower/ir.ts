@@ -103,6 +103,13 @@ export interface Effect extends Node {
   mode: 'read' | 'write';
 }
 
+/** An effect on the elements of the array parameter `parameter`. */
+export interface ElementEffect extends Node {
+  id: string;
+  parameter: number;
+  mode: 'read' | 'write';
+}
+
 export interface FunctionIr extends Node {
   name: string;
   parameters: Variable[];
@@ -115,8 +122,10 @@ export interface FunctionIr extends Node {
   ensures: Clause[];
   /** The modeled fields, in their order. */
   fields: { name: string; type: ValueType; literals?: readonly string[]; nullable?: readonly Nullish[] }[];
-  /** In the order of the contract. */
+  /** The effects on fields, in the order of the contract. */
   effects: Effect[];
+  /** Those on the elements of arrays, which count in the same IDs. Without them the property is left out. */
+  elementEffects?: ElementEffect[];
   /** The functions that the body calls, in the order of their first call. */
   callees: Callee[];
   /** The target, or a function that it calls, uses `Math`: replay then tries more numbers. */
