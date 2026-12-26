@@ -28,8 +28,14 @@ export const isDivisionByZero = ({ name, message }: { name: string; message: str
 
 // The functions of Math as they are when the verifier starts: a replayed function can replace them.
 const { abs, sqrt, floor, ceil, trunc, round, sign, max, min } = Math;
+const { isNaN: isNaNumber, isFinite: isFiniteNumber, isInteger, isSafeInteger } = Number;
 const MATH: Record<string, (x: number) => number> = {
   "Math.abs": abs, "Math.sqrt": sqrt, "Math.floor": floor, "Math.ceil": ceil, "Math.trunc": trunc, "Math.round": round, "Math.sign": sign,
+};
+
+// The predicates of Number, taken at the same time. They do not convert: of `null` or `undefined` they are false.
+const PREDICATES: Record<string, (x: unknown) => boolean> = {
+  "Number.isNaN": isNaNumber, "Number.isFinite": isFiniteNumber, "Number.isInteger": isInteger, "Number.isSafeInteger": isSafeInteger,
 };
 
 const MAX_BITS = 1_048_576;
@@ -199,6 +205,8 @@ export function evaluate(expression: Expression, environment: Environment, work:
       if (typeof operand === "bigint") work.charge(Math.floor(words(operand) / 8));
       // The minus of a bigint and of a number; TypeScript has no type for "either of the two".
       if (expression.operator === "!") return !operand;
+      const predicate = PREDICATES[expression.operator];
+      if (predicate) return predicate(operand);
       return expression.operator === "-" ? -(operand as number) : MATH[expression.operator]!(operand as number);
     }
     case "conditional": {

@@ -110,6 +110,7 @@
               "js_math_min",
               "js_math_round", "js_math_trunc",
               "js_math_sign",
+              "js_number_is_nan", "js_number_is_finite", "js_number_is_integer", "js_number_is_safe_integer",
               null
             ]
           }

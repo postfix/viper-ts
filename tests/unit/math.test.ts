@@ -246,7 +246,7 @@ const SEARCHED = { 'tsconfig.json': JSON.stringify({ compilerOptions: { strict: 
 async function changeOf(t: Parameters<typeof project>[0], other: string) {
   const opened = await project(t, 'export function f(x: number): number { return Math.abs(x); }', { ...SEARCHED, 'src/other.ts': other });
   const target = await opened.target('src/main.ts', 'f');
-  return opened.analyze(() => target.mathChange());
+  return opened.analyze(() => target.changeOf("Math"));
 }
 
 for (const [name, source] of Object.entries(CHANGES)) {
@@ -299,7 +299,7 @@ test('a name that another file declares without JavaScript is not the global obj
   const opened = await project(t, 'export function f(x: number): number { return Math.abs(x); }', { ...SEARCHED, 'src/other.ts': other,
     'src/third.ts': 'export function h(parent: string[]) { const frames = parent; return frames; }' });
   const target = await opened.target('src/main.ts', 'f');
-  assert.equal(await opened.analyze(() => target.mathChange()), undefined);
+  assert.equal(await opened.analyze(() => target.changeOf("Math")), undefined);
 });
 
 test('Math of an imported namespace of the project is not a change of Math', LIMIT, async (t) => {
@@ -308,7 +308,7 @@ test('Math of an imported namespace of the project is not a change of Math', LIM
     'src/other.ts': "import * as lib from './lib.js'; import { Math as M } from './lib.js'; export const a = lib.Math.abs + M.abs;",
   });
   const target = await opened.target('src/main.ts', 'f');
-  assert.equal(await opened.analyze(() => target.mathChange()), undefined);
+  assert.equal(await opened.analyze(() => target.changeOf("Math")), undefined);
 });
 
 // The work of the search grows with the size of the project, not with its square: counted, never timed. Each of

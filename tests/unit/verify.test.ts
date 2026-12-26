@@ -2797,3 +2797,47 @@ test("a clause that names NaN or Infinity is refused while the gate is closed", 
   assert.deepEqual([refused!.status, refused!.diagnostics[0]!.message],
     ["UNSUPPORTED", "the capability scalar.builtins is closed: its rules are not qualified, see semantics/qualification.json"]);
 });
+
+test("the predicates of Number are functions of the program, on a number and on a tagged value", LIMIT, async (t) => {
+  const source = "export function f(x: number, y: number | undefined): boolean {\n  return Number.isSafeInteger(x) && Number.isNaN(y) && x <= Number.MAX_SAFE_INTEGER;\n}\n";
+  const s = setup(t, { files: { "src/a.ts": source },
+    targets: [{ file: "src/a.ts", symbol: "f", requires: ["Number.isFinite(x)"], ensures: ["Number.isInteger(x) || !result"] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.equal(first!.status, "PROVED", JSON.stringify(first));
+  const program = readFileSync(join(s.options.out, "targets/0/program.vpr"), "utf8");
+  for (const call of [/js_number_is_safe_integer\(v0_x\)/, /js_number_is_nan_tagged\(\w+, v1_y\)/, /js_number_is_finite\(v0_x\)/, /domain JSBuiltins/]) assert.match(program, call);
+  const assumed = first!.claim!.assumptions.find(({ id }) => id === "intrinsic.number");
+  assert.match(assumed!.text, /^`Number` and the functions that the target takes from it/);
+});
+
+const CHANGES_NUMBER: Record<string, string> = {
+  "an assignment of the global": "(globalThis as any).Number = 1;",
+  "an assignment of a member": "(Number as any).isNaN = () => true;",
+  "defineProperty": "Object.defineProperty(Number, 'isNaN', { value: () => true });",
+  "Number as a value": "export const n: unknown = Number;",
+  "prototype": "export const p: object = Number.prototype;",
+  "constructor of a literal": "export const c: Function = (0).constructor;",
+  "constructor by a key": "export const c: unknown = ({})['constructor'];",
+  "constructor in a pattern": "export const { constructor: C } = 5;",
+  "constructor of a variable": "interface HasMaker { constructor: Function }\nconst x: HasMaker = 5;\nexport const c = x.constructor;",
+  "constructor of a parameter": "export interface HasMaker { constructor: Function }\nexport const c = (x: HasMaker) => x.constructor;",
+  "constructor of Object(1)": "export const c: unknown = Object(1).constructor;",
+  "constructor of the prototype": "export const c: unknown = Number.prototype.constructor;",
+};
+for (const [name, change] of Object.entries(CHANGES_NUMBER)) {
+  test(`a target that uses a member of Number is refused: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "src/a.ts": "export function f(x: number): boolean { return Number.isNaN(x); }\n", "src/b.ts": `export {};\n${change}\n` },
+      targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }] });
+    const [first] = (await run(s.options)).receipt!.targets;
+    assert.equal(first!.status, "UNSUPPORTED", JSON.stringify(first));
+    assert.match(first!.diagnostics[0]!.message, /^Number may be changed at src\/b\.ts:/);
+  });
+}
+
+test("Number(x), new Number(x) and reads of its members change nothing", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/a.ts": "export function f(x: number): boolean { return Number.isNaN(x); }\n",
+    "src/b.ts": "export const a = Number('1') + Number.parseInt('2');\nexport const b: object = new Number(1);\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.equal(first!.status, "PROVED", JSON.stringify(first));
+});

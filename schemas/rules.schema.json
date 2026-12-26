@@ -37,7 +37,7 @@
             }
           },
           "viper": { "type": ["string", "null"] },
-          "helper": { "enum": ["js_bigint_div", "js_bigint_mod", "js_math_trunc", "js_math_round", "js_math_sign", "js_math_max", "js_math_min", null] },
+          "helper": { "enum": ["js_bigint_div", "js_bigint_mod", "js_math_trunc", "js_math_round", "js_math_sign", "js_number_is_nan", "js_number_is_finite", "js_number_is_integer", "js_number_is_safe_integer", "js_math_max", "js_math_min", null] },
           "cases": {
             "type": "object",
             "additionalProperties": false,

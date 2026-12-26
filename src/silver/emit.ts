@@ -54,7 +54,10 @@ const NARROWING = readFileSync(new URL('../../semantics/tagged.vpr', import.meta
 // The domain of Math, in the same way as that of number, and behind it the functions, which are helpers.
 const MATH = readFileSync(new URL('../../semantics/math.vpr', import.meta.url), 'utf8');
 const MATH_PRELUDE = MATH.slice(0, MATH.indexOf('\nfunction ') + 1);
-const HELPERS = new Map([...`${semantics}${NARROWING}${MATH}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
+// The exact built-ins of number, in the same way.
+const BUILTINS = readFileSync(new URL('../../semantics/builtins.vpr', import.meta.url), 'utf8');
+const BUILTINS_PRELUDE = BUILTINS.slice(0, BUILTINS.indexOf('\nfunction ') + 1);
+const HELPERS = new Map([...`${semantics}${NARROWING}${MATH}${BUILTINS}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
 
 // The prefixes v, c, m_, r_ and l_ keep every name away from Viper's reserved words.
 const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
@@ -244,6 +247,7 @@ class Writer {
   usesString = false;
   usesLength = false;
   usesMath = false;
+  usesBuiltins = false;
   /** The function whose text is written: the target, or the callee whose header is written. */
   fn: FunctionIr;
   private readonly fields: string;
@@ -511,6 +515,7 @@ class Writer {
     if (comparesLengths(e)) return this.lengthComparison(e as Equality, clauseId);
     this.usesLength ||= e.kind === 'length';
     if (isTaggedEquality(e)) return this.equality(e as Equality, clauseId);
+    if (e.kind === 'unary' && e.operator.startsWith('Number.') && isTagged(e.operand.type)) return this.taggedPredicate(e, clauseId);
     if (e.kind === 'field') {
       // In the body a field is read only by its own assignment, behind its check.
       if (clauseId === undefined) throw new TypeError('a field read without a check');
@@ -519,6 +524,7 @@ class Writer {
     const rule = ruleOf(e);
     if (rule.helper !== null) this.helpers.add(rule.helper);
     this.usesMath ||= rule.capability === 'scalar.math' && rule.viper !== null && e.kind !== 'literal';
+    this.usesBuiltins ||= rule.capability === 'scalar.builtins' && rule.helper !== null;
     const operands = operandsOf(e, '');
     // Behind the form's own bracket, which Silicon leaves out.
     const start = this.text.length + (rule.viper!.startsWith('(') ? 1 : 0);
@@ -543,6 +549,22 @@ class Writer {
       this.mark({ kind, ...clause, sourceSpan: e.span }, leftmost, e);
     }
     return leftmost;
+  }
+
+  // A predicate of Number on a tagged value: the tag is that of the number, and the payload passes.
+  private taggedPredicate(e: Extract<Expression, { kind: 'unary' }>, clauseId?: string): number {
+    const { helper } = ruleOf(e);
+    this.usesNumber = true;
+    this.usesBuiltins = true;
+    this.helpers.add(helper!);
+    this.helpers.add(`${helper}_tagged`);
+    const start = this.text.length;
+    this.write(`${helper}_tagged(`);
+    this.part(e.operand, true, e.operand.type, clauseId);
+    this.write(', ');
+    this.part(e.operand, false, e.operand.type, clauseId);
+    this.write(')');
+    return start;
   }
 
   // `a.f`, or `old(a.f)` for the value at entry. Returns where it starts.
@@ -875,7 +897,7 @@ class Writer {
     // The conversion takes a string's length as a number, so it needs both.
     const prefix = (this.usesNumber || this.usesLength ? `${PRELUDE}\n` : '')
       + (this.usesString || this.usesLength ? `${STRING_PRELUDE}\n` : '') + (this.usesLength ? `${LENGTH_PRELUDE}\n` : '')
-      + (this.usesMath ? `${MATH_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
+      + (this.usesMath ? `${MATH_PRELUDE}\n` : '') + (this.usesBuiltins ? `${BUILTINS_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
     const members = [...used.map(([name]) => name), method];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
 
@@ -893,9 +915,11 @@ class Writer {
     if (this.usesString || this.usesLength) block(STRING_PRELUDE, 'semantics/string.vpr');
     if (this.usesLength) block(LENGTH_PRELUDE, 'semantics/length.vpr');
     if (this.usesMath) block(MATH_PRELUDE, 'semantics/math.vpr');
+    if (this.usesBuiltins) block(BUILTINS_PRELUDE, 'semantics/builtins.vpr');
     for (const [name, text] of used) {
       headers.push({ name, line: lines.length + 1 });
-      block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr' : 'semantics/bigint.vpr');
+      block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr' :
+        BUILTINS.includes(text) ? 'semantics/builtins.vpr' : 'semantics/bigint.vpr');
     }
     for (const _ of this.target.fields.flatMap(({ name }) => this.parts(name))) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
 

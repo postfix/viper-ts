@@ -305,6 +305,10 @@ function parameterAssumptions(
 // (M4 design "Assumptions"). `loops` names each loop by file and line, and `more` counts those not named.
 // Design "A changed Math": what the search of the project leaves open.
 const INTRINSIC_MATH = "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript source files that the compiler loads for the project, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: JavaScript files, packages, files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project.";
+// The same for `Number`, whose constructor can be reached without its name.
+const INTRINSIC_NUMBER = INTRINSIC_MATH.replaceAll("`Math`", "`Number`")
+  .replace("values of type `any` or `unknown`", "values of type `any` or `unknown`, through which the constructor can be reached, a property read by a computed key");
+const TRUSTED_BUILTINS = "The same holds for the meaning of semantics/builtins.vpr";
 // Added to trusted-tools for such a target.
 const TRUSTED_MATH = "The same holds for the meaning of semantics/math.vpr";
 
@@ -320,6 +324,7 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
   let more = 0;
   let imports = false;
   let math: boolean = false;
+  let number: boolean = false;
   let constants: boolean = false;
   let called: boolean = false;
   const seen = new Set<number>();
@@ -368,6 +373,7 @@ function closureAssumptions({ loops, more = 0, imports, constants, called, math 
       `and nothing changes how modules are loaded${constants || called ? early : ""}`);
   }
   if (math) own("intrinsic.math", INTRINSIC_MATH);
+  if (number) own("intrinsic.number", INTRINSIC_NUMBER);
   return found;
 }
 
@@ -378,7 +384,7 @@ export function assumptionsOf(
 ): Assumption[] {
   const records = domain.some(({ type }) => type === "record");
   const written = new Set(effects.flatMap(({ root, field, mode }) => (mode === "write" ? [key(root, field)] : [])));
-  const trusted = [...(strings ? [TRUSTED_STRINGS] : []), ...(closure.math ? [TRUSTED_MATH] : [])];
+  const trusted = [...(strings ? [TRUSTED_STRINGS] : []), ...(closure.math ? [TRUSTED_MATH] : []), ...(closure.number ? [TRUSTED_BUILTINS] : [])];
   return [
     ...ASSUMPTIONS.map((assumption) =>
       (records && assumption.id === "typed-callers" ? { ...assumption, text: TYPED_RECORD_CALLERS }

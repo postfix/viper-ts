@@ -3,7 +3,7 @@
 import { dirname, relative } from 'node:path';
 import type { Checker } from 'typescript/async';
 import { otherUndefineds, undefinedIsHidden } from './global-undefined.ts';
-import { GLOBAL_NUMBERS, globalsAt, libraryGlobals } from './builtins.ts';
+import { GLOBAL_NUMBERS, globalsAt, libraryGlobals, NUMBER_PREDICATES } from './builtins.ts';
 import { libraryMaths, MATH_CONSTANTS, MATH_FUNCTIONS, mathIsHidden, refusedCall } from './math.ts';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
@@ -174,6 +174,8 @@ export interface ExpressionContext {
   globalUndefined(node: Identifier): boolean;
   /** Whether this `Math` is that of the library, and is read. */
   math(node: Identifier): boolean;
+  /** Whether this `Number.<name>` is that of the library, and is read. */
+  number(access: PropertyAccessExpression): boolean;
 }
 
 interface Variable {
@@ -307,6 +309,8 @@ function unsupportedCompound(node: Node): string | undefined {
   return operator && `the operator ${operator} is not supported`;
 }
 
+const CHECK_BELOW_TAG = 'a division or a use of such a value as its base type is not supported where a value can be null or undefined';
+
 // The type of an accepted expression. Undefined means that it, or a part of it, was rejected.
 export function checkExpression(context: ExpressionContext, node: Node, depth: number): ExpressionType | undefined {
   node = unwrapped(context, node);
@@ -365,6 +369,32 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
   };
   // `Math.f(…)`, `access` being `Math.f`. The arguments of `max` and `min` are folded from the left, so each one
   // after the second is one level deeper.
+  // `Number.isNaN(x)` and its kind. On a tagged value the answer is false for `null` and `undefined`, so there
+  // is no narrowing and no obligation, and nothing with an obligation may stand below the tag.
+  function numberCall(node: CallExpression, access: PropertyAccessExpression): ExpressionType | undefined {
+    const { questionDotToken, typeArguments, arguments: args } = node;
+    const { text } = access.name as Identifier;
+    if (questionDotToken || access.questionDotToken) return refuse('Number?. is not supported');
+    if (typeArguments) return refuse('type arguments are not supported');
+    if (!Object.hasOwn(NUMBER_PREDICATES, text)) return refuse(`Number.${text} is not a function`);
+    const rule = NUMBER_PREDICATES[text]!;
+    if (args.length !== 1) return refuse(`Number.${text} is supported only with 1 argument`);
+    if (depth >= MAX_DEPTH) return refuse(`more than ${MAX_DEPTH} nested levels`);
+    const checked = context.checks.count;
+    const type = checkExpression(context, args[0]!, depth + 1);
+    if (type === undefined) return undefined;
+    const kind = kindOf(type);
+    const tagged = kind !== 'record' && kind !== 'nullish' && isTagged(kind);
+    if ((tagged ? baseOf(kind) : kind) !== 'number') {
+      context.rejectType(node, `${rule} does not accept ${words(kind)}`);
+      return undefined;
+    }
+    if (tagged && !context.sameRecords && context.checks.count > checked) return refuse(CHECK_BELOW_TAG);
+    context.used.add(rule, node);
+    return 'boolean';
+  }
+  const ofNumber = (access: Node): access is PropertyAccessExpression =>
+    access.kind === SyntaxKind.PropertyAccessExpression && context.number(access as PropertyAccessExpression);
   function mathCall(node: CallExpression, access: PropertyAccessExpression): ExpressionType | undefined {
     const { questionDotToken, typeArguments, arguments: args } = node;
     const { text } = access.name as Identifier;
@@ -446,7 +476,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     // In a clause the check of a division or of a narrowing anywhere inside would stand under the tag of its
     // value, where the program cannot state it. That holds also for the condition of a tagged conditional.
     if (!context.sameRecords && (checkedInside || (syntax === null && kinds[0] !== 'boolean'))) {
-      context.reject(node, 'a division or a use of such a value as its base type is not supported where a value can be null or undefined');
+      context.reject(node, CHECK_BELOW_TAG);
       return undefined;
     }
     if (syntax === null && kinds[0] !== 'boolean') narrow();
@@ -495,6 +525,13 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
         context.used.add('math-constant-number', node);
         return 'number';
       }
+      if (ofNumber(node)) {
+        const { text } = node.name as Identifier;
+        if (node.questionDotToken) return refuse('Number?. is not supported');
+        if (text !== 'MAX_SAFE_INTEGER') return refuse(`Number.${text} is supported only as a call`);
+        context.used.add('number-max-safe-integer', node);
+        return literal('number');
+      }
       // A field read is one level of nesting.
       if (depth >= MAX_DEPTH) {
         context.reject(node, `more than ${MAX_DEPTH} nested levels`);
@@ -527,6 +564,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     case SyntaxKind.CallExpression: {
       const { expression: callee } = node as CallExpression;
       if (ofMath(callee)) return mathCall(node as CallExpression, callee);
+      if (ofNumber(callee)) return numberCall(node as CallExpression, callee);
       if (context.call) return context.call(node as CallExpression, depth);
     }
   }
@@ -590,7 +628,7 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
   const identifier = (name: Identifier) => {
     const constant = walk.constants.get(name.pos);
     if (constant && !('problem' in constant) && !lookup(scope, name.text)) return useConstant(walk, name, constant);
-    if (walk.globals.has(name.pos) && !lookup(scope, name.text)) return useGlobal(walk.used, name.text, name);
+    if (walk.globals.has(name.pos) && Object.hasOwn(GLOBAL_NUMBERS, name.text) && !lookup(scope, name.text)) return useGlobal(walk.used, name.text, name);
     return resolve(walk, name, scope)?.type;
   };
   const property = (access: PropertyAccessExpression) => {
@@ -603,7 +641,10 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
   const checks = { count: 0 };
   const globalUndefined = (node: Identifier) => !walk.otherUndefineds.has(node.pos);
   const math = (node: Identifier) => walk.maths.has(node.pos);
-  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined, math,
+  // The position is in the set only where the member too is the library's; a local of this name is a variable.
+  const number = ({ expression }: PropertyAccessExpression) => expression.kind === SyntaxKind.Identifier
+    && (expression as Identifier).text === 'Number' && walk.globals.has(expression.pos) && !lookup(scope, 'Number');
+  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined, math, number,
     differs: (name: string, node: Node) => { walk.differing.push({ name, node }); } };
   return checkExpression(context, node, depth);
 }

@@ -191,6 +191,14 @@ function mathName(node: Node, names: Names): string | undefined {
   return identifier(name).text;
 }
 
+// `Number.<name>`, as `name`, when `Number` is that of the library.
+function numberName(node: Node, names: Names): string | undefined {
+  if (node.kind !== SyntaxKind.PropertyAccessExpression) return undefined;
+  const { expression: object, name } = node as PropertyAccessExpression;
+  if (object.kind !== SyntaxKind.Identifier || (object as Identifier).text !== 'Number' || !names.isGlobal(object as Identifier)) return undefined;
+  return identifier(name).text;
+}
+
 // A call of `Math.<name>`. `max` and `min` of more than two are folded from the left; of one argument they are
 // that argument, and of none the infinity that no number passes.
 function mathCall(name: string, args: Expression[], span: SourcePosition): Expression {
@@ -259,6 +267,7 @@ function expression(node: Node, names: Names): Expression {
       const constant = mathName(node, names);
       // The number that Node has.
       if (constant !== undefined) return { kind: 'literal', type: 'number', value: Math[constant as 'PI'], span };
+      if (numberName(node, names) === 'MAX_SAFE_INTEGER') return { kind: 'literal', type: 'number', value: Number.MAX_SAFE_INTEGER, span };
       if (identifier(property.name).text === 'length') {
         // A record with a field of this name is read as any field is.
         const value = unwrapped(property.expression);
@@ -305,6 +314,13 @@ function expression(node: Node, names: Names): Expression {
     }
     case SyntaxKind.CallExpression: {
       const { expression: callee, questionDotToken, arguments: args } = node as CallExpression;
+      const predicate = numberName(callee, names);
+      // The operand stays tagged: the predicate is false for `null` and `undefined`.
+      if (predicate !== undefined) {
+        const operator = `Number.${predicate}` as Extract<Expression, { kind: 'unary' }>['operator'];
+        const value = operand(args[0]!);
+        return { kind: 'unary', operator, operand: value, type: typeOfRule(operator, [value]), span };
+      }
       const math = mathName(callee, names);
       if (math !== undefined) return mathCall(math, [...args].map((argument) => based(operand(argument))), span);
       // In the body `old` is a name like any other.

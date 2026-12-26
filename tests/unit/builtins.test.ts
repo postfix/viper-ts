@@ -46,3 +46,44 @@ test('a parameter named Infinity is the parameter', LIMIT, async (t) => {
   assert.deepEqual(got.rejections, []);
   assert.ok(!got.rules.includes('global-infinity'), got.rules.join());
 });
+
+const PREDICATES: Record<string, string> = {
+  isNaN: 'number-is-nan', isFinite: 'number-is-finite', isInteger: 'number-is-integer', isSafeInteger: 'number-is-safe-integer',
+};
+const g = (body: string, parameters = 'x: number') => `export function f(${parameters}): boolean { return ${body}; }`;
+
+for (const [name, rule] of Object.entries(PREDICATES)) {
+  for (const parameters of ['x: number', 'x: number | undefined']) {
+    test(`Number.${name} is read on ${parameters}, without a narrowing`, LIMIT, async (t) => {
+      const got = await found(t, g(`Number.${name}(x)`, parameters));
+      assert.deepEqual(got.rejections, []);
+      assert.ok(got.rules.includes(rule) && !got.rules.includes('narrow'), got.rules.join());
+    });
+  }
+}
+
+test('Number.MAX_SAFE_INTEGER is read', LIMIT, async (t) => {
+  const got = await found(t, f('Number.MAX_SAFE_INTEGER'));
+  assert.deepEqual(got.rejections, []);
+  assert.ok(got.rules.includes('number-max-safe-integer'), got.rules.join());
+});
+
+const REFUSED: Record<string, [string, RegExp]> = {
+  'two arguments': [g('Number.isNaN(x, x)'), /only with 1 argument|Expected 1 argument/],
+  'a predicate as a value': [`export function f(x: number): boolean { const p = Number.isNaN; return p(x); }`, /./],
+  'a string key': [g('Number["isNaN"](x)'), /./],
+  '?.': [g('Number?.isNaN(x)'), /./],
+  'a bigint argument': [g('Number.isNaN(x)', 'x: bigint'), /number-is-nan does not accept bigint/],
+  'another member': [f('Number.EPSILON'), /./],
+  'an augmented member': [`export {};\ndeclare global { interface NumberConstructor { isNaN(n: number): boolean } }\n${g('Number.isNaN(x)')}`, /./],
+  'a declared Number': [`export {};\ndeclare global { var Number: NumberConstructor; }\n${g('Number.isNaN(x)')}`, /./],
+  'a parameter named Number': [g('Number.isNaN(1)', 'Number: { isNaN: number }'), /./],
+};
+for (const [name, [source, message]] of Object.entries(REFUSED)) {
+  test(`refused: ${name}`, LIMIT, async (t) => {
+    const got = await checked(t, source, { f: NONE }, {}, { constants: true }).catch(() => undefined);
+    if (!got) return;
+    assert.ok(got.rejections.some((one) => message.test(one.message)), JSON.stringify(got.rejections));
+    assert.ok(!got.rules.some((rule) => rule.startsWith('number-is')), got.rules.join());
+  });
+}

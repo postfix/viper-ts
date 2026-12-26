@@ -106,7 +106,9 @@ test('a rule outside semantics/rules.json is one of a closed type', () => {
   // `null` and `undefined` are literals of no base type, so their IDs name the value.
   for (const { id, representation } of staged) {
     // A rule without a representation reads no value: it is closed by itself.
-    assert.ok(representation === null || id.endsWith(`-${representation}`) || /^(literal|constant)-(null|undefined)$/.test(id) || id === 'narrow', id);
+    assert.ok(representation === null || id.endsWith(`-${representation}`) || /^(literal|constant)-(null|undefined)$/.test(id) || id === 'narrow'
+      // The predicates of Number are named as in ECMAScript and are closed by their capability (built-ins design).
+      || id.startsWith('number-is-'), id);
     // Closed by the type, or, for a form of an open type such as an inferred bigint result, by the rule itself.
     const gates = [capabilityOf(representation === 'tagged' ? 'nullish' : representation ?? id)!, capabilityOf(id)!];
     assert.ok(gates.some((gate) => !openCapabilities().has(gate)), id);

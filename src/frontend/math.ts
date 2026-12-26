@@ -24,6 +24,16 @@ const APPROXIMATED = new Set(['acos', 'acosh', 'asin', 'asinh', 'atan', 'atanh',
 const MEMBERS = new Set([...APPROXIMATED, ...MATH_FUNCTIONS.keys(), ...MATH_CONSTANTS,
   'random', 'clz32', 'imul', 'fround', 'f16round', 'sumPrecise']);
 
+/** The globals whose members a target can use and that other code can replace (built-ins design "Shadowed and replaced globals"). */
+export type Intrinsic = 'Math' | 'Number' | 'Object';
+
+// The members that a use of the global as a value may name. `prototype` leads to the constructor, so `Number` and
+// `Object` do not offer it.
+const membersOf = (of: object) => new Set(Object.getOwnPropertyNames(of).filter((one) => !['prototype', 'length', 'name'].includes(one)));
+const MEMBERS_OF: Readonly<Record<Intrinsic, ReadonlySet<string>>> = { Math: MEMBERS, Number: membersOf(Number), Object: membersOf(Object) };
+// The name of the library's type of each.
+const TYPE_OF: Readonly<Record<Intrinsic, string>> = { Math: 'Math', Number: 'NumberConstructor', Object: 'ObjectConstructor' };
+
 /** Why a call of `Math.<name>` that is not accepted is refused. */
 export const refusedCall = (name: string) => (APPROXIMATED.has(name) ? `Math.${name} has no exact meaning in ECMAScript`
   : `Math.${name} is not supported`);
@@ -146,7 +156,7 @@ export const mathIsHidden = async (checker: Checker, isLibrary: IsLibrary, at: N
 const GLOBAL_OBJECTS = new Set(['globalThis', 'window', 'self', 'global', 'frames', 'top', 'parent', 'defaultView', 'opener']);
 const OF_OBJECT = new Set(Object.getOwnPropertyNames(Object.prototype));
 // The names that a declaration without JavaScript must not take over: at run time they still mean the globals.
-const WATCHED = new Set([...GLOBAL_OBJECTS, 'Math']);
+const WATCHED = new Set([...GLOBAL_OBJECTS, 'Math', 'Number', 'Object']);
 
 const modifiersOf = (node: Node): Node[] => [...(node as unknown as { modifiers?: Iterable<Node> }).modifiers ?? []];
 const declaredOnly = (node: Node) => modifiersOf(node).some(({ kind }) => kind === SyntaxKind.DeclareKeyword);
@@ -259,16 +269,16 @@ const outermost = new WeakMap<Node, Node>();
 const unwrapped = (node: Node): Node => climbed(outermost, node, (at) => wraps(at.parent.kind) ? undefined : at);
 
 // Whether a property of this name of the global object leads neither to `Math` nor to the global object.
-const harmless = (name: string) => name !== 'Math' && !GLOBAL_OBJECTS.has(name) && !OF_OBJECT.has(name);
+const harmless = (name: string, searched: Intrinsic) => name !== searched && !GLOBAL_OBJECTS.has(name) && !OF_OBJECT.has(name);
 
-const isFixed = (node: Node) => (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral
-  || node.kind === SyntaxKind.NumericLiteral) && harmless((node as unknown as { text: string }).text);
+const isFixed = (node: Node, searched: Intrinsic) => (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral
+  || node.kind === SyntaxKind.NumericLiteral) && harmless((node as unknown as { text: string }).text, searched);
 
 /**
  * Whether the global object `value` stays inside the expression: `typeof`, a comparison with `undefined` or `null`,
  * or a fixed harmless name read, called, written, deleted or tested with `in` through it.
  */
-function staysInside(value: Node): boolean {
+function staysInside(value: Node, searched: Intrinsic): boolean {
   const node = unwrapped(value);
   const { parent } = node;
   switch (parent.kind) {
@@ -276,15 +286,15 @@ function staysInside(value: Node): boolean {
       return true;
     case SyntaxKind.PropertyAccessExpression: {
       const { expression, name } = parent as PropertyAccessExpression;
-      return expression === node && harmless((name as Identifier).text);
+      return expression === node && harmless((name as Identifier).text, searched);
     }
     case SyntaxKind.ElementAccessExpression: {
       const { expression, argumentExpression } = parent as ElementAccessExpression;
-      return expression === node && isFixed(argumentExpression);
+      return expression === node && isFixed(argumentExpression, searched);
     }
     case SyntaxKind.BinaryExpression: {
       const { left, right, operatorToken: { kind } } = parent as BinaryExpression;
-      if (kind === SyntaxKind.InKeyword) return right === node && isFixed(left);
+      if (kind === SyntaxKind.InKeyword) return right === node && isFixed(left, searched);
       if (kind !== SyntaxKind.EqualsEqualsEqualsToken && kind !== SyntaxKind.ExclamationEqualsEqualsToken
         && kind !== SyntaxKind.EqualsEqualsToken && kind !== SyntaxKind.ExclamationEqualsToken) return false;
       const other = left === node ? right : left;
@@ -363,6 +373,8 @@ export interface Search {
   checker: Checker;
   isLibrary: IsLibrary;
   isGlobalType: (type: Type) => Promise<boolean>;
+  /** The global that is searched for. */
+  name: Intrinsic;
   /** The symbols that some searched file declares without JavaScript. */
   declared: ReadonlySet<number>;
 }
@@ -380,14 +392,32 @@ const OWN_THIS = new Set([
   SyntaxKind.MethodDeclaration, SyntaxKind.Constructor, SyntaxKind.GetAccessor, SyntaxKind.SetAccessor,
 ]);
 
+// Whether `node` reads a property `constructor`, by which `(0).constructor` is `Number` and `({}).constructor` is
+// `Object`, whatever the project declares for it.
+function readsConstructor(node: Node): boolean {
+  if (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral) {
+    return (node as unknown as { text: string }).text === 'constructor';
+  }
+  if (node.kind !== SyntaxKind.Identifier || (node as Identifier).text !== 'constructor') return false;
+  const parent = node.parent;
+  if (parent.kind === SyntaxKind.PropertyAccessExpression) return (parent as PropertyAccessExpression).name === node;
+  if (parent.kind === SyntaxKind.BindingElement) {
+    return parent.parent.kind === SyntaxKind.ObjectBindingPattern
+      && ((parent as BindingElement).propertyName ?? (parent as BindingElement).name) === node;
+  }
+  // A key of an assignment pattern reads; a key of an object that is built does not.
+  return (parent.kind === SyntaxKind.PropertyAssignment || parent.kind === SyntaxKind.ShorthandPropertyAssignment)
+    && (parent as PropertyAssignment).name === node && written(parent.parent);
+}
+
 /**
- * The first place in `file` that can change `Math` or give the global object to other code. `this` at the top of a
+ * The first place in `file` that can change `Math` (or, by `search.name`, `Number` or `Object`) or give the global object to other code. `this` at the top of a
  * file without imports and exports is the global object where the file runs as a script.
  */
 export async function mathChangeIn(search: Search, file: SourceFile): Promise<Node | undefined> {
-  const { checker, isLibrary, isGlobalType, declared } = search;
+  const { checker, isLibrary, isGlobalType, declared, name: searched } = search;
   let answers = answered.get(search);
-  if (!answers) answered.set(search, answers = { own: new Map(), built: new Map(), harmless: new Map(), isMathType: globalTypes(checker, isLibrary, 'Math') });
+  if (!answers) answered.set(search, answers = { own: new Map(), built: new Map(), harmless: new Map(), isMathType: globalTypes(checker, isLibrary, TYPE_OF[searched]) });
   const { isMathType } = answers;
   const nodes = await readNodes(file);
   const script = !file.statements.some((statement) => statement.kind === SyntaxKind.ImportDeclaration
@@ -554,8 +584,9 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
     if (due()) await turn();
     count();
     // A value that has the type of the global object, whatever its name is.
-    if (isValue(node) && await holdsGlobal(node) && !staysInside(node)) return node;
-    if (node.kind === SyntaxKind.ThisKeyword && script && topThis(node) && !staysInside(node)) return node;
+    if (isValue(node) && await holdsGlobal(node) && !staysInside(node, searched)) return node;
+    if (node.kind === SyntaxKind.ThisKeyword && script && topThis(node) && !staysInside(node, searched)) return node;
+    if (searched !== 'Math' && readsConstructor(node)) return node;
     const { parent } = node;
     // A computed key of a pattern reads a property that nothing tells.
     if (node.kind === SyntaxKind.ComputedPropertyName && (parent.parent.kind === SyntaxKind.ObjectBindingPattern
@@ -566,7 +597,7 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
     // The string is refused only as the key of an access on something that is not known to declare it.
     if (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral) {
       // A pattern declares its own key, so only the symbol of an element access says what is read.
-      if ((node as unknown as { text: string }).text === 'Math' && isKey(node)) {
+      if ((node as unknown as { text: string }).text === searched && isKey(node)) {
         const access = unwrapped(node).parent as ElementAccessExpression;
         if (access.kind !== SyntaxKind.ElementAccessExpression || !await own(await checker.getSymbolAtLocation(node))
           || !await built(access.expression)) return node;
@@ -575,10 +606,10 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
     }
     if (node.kind !== SyntaxKind.Identifier) continue;
     const { text } = node as Identifier;
-    if (!WATCHED.has(text)) continue;
+    if (text !== searched && !GLOBAL_OBJECTS.has(text)) continue;
     const binding = parent.kind === SyntaxKind.BindingElement && parent.parent.kind === SyntaxKind.ObjectBindingPattern
       && ((parent as BindingElement).propertyName ?? (parent as BindingElement).name) === node;
-    if (text === 'Math') {
+    if (text === searched) {
       // The key of a pattern reads a property that no symbol tells.
       if (binding) return node;
       if (await isOwn(node)) {
@@ -588,18 +619,22 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
         }
         continue;
       }
-      // The global `Math` as a value: only the object of a direct read or call of a member that the library declares.
+      // `Number(x)` and `new Number(x)` change nothing. `Object(x)` can return `x` itself.
+      const caller = unwrapped(node).parent as unknown as { kind: SyntaxKind; expression?: Node };
+      if (searched === 'Number' && caller.expression === unwrapped(node)
+        && (caller.kind === SyntaxKind.CallExpression || caller.kind === SyntaxKind.NewExpression)) continue;
+      // The global as a value: only the object of a direct read or call of a member that the library declares.
       const access = isValue(node) && parent.kind !== SyntaxKind.ShorthandPropertyAssignment ? directRead(node) : undefined;
-      if (!access || !MEMBERS.has((access.name as Identifier).text)) return node;
+      if (!access || !MEMBERS_OF[searched].has((access.name as Identifier).text)) return node;
       const symbol = await checker.getSymbolAtLocation(node);
-      if (symbol && symbol.name !== 'Math') return node;
+      if (symbol && symbol.name !== searched) return node;
       continue;
     }
     if (await isOwn(node) && !binding) continue;
     if (GLOBAL_OBJECTS.has(text) && await readsOtherProperty(node as Identifier)) continue;
     // The name stands for the object itself, or names the property that the access before it reads.
     const value = parent.kind === SyntaxKind.PropertyAccessExpression && (parent as PropertyAccessExpression).name === node ? parent : node;
-    if (parent.kind === SyntaxKind.ShorthandPropertyAssignment || !staysInside(value)) return node;
+    if (parent.kind === SyntaxKind.ShorthandPropertyAssignment || !staysInside(value, searched)) return node;
   }
   return;
 }

@@ -287,6 +287,8 @@ export function checkClauses(
       // A parameter or a local of the name is what the clause means by it.
       globalUndefined: () => !undefinedHidden && names.type('undefined', insideOld) === undefined,
       math: () => math === true && names.type('Math', insideOld) === undefined,
+      number: ({ expression, name }) => expression.kind === SyntaxKind.Identifier && (expression as Identifier).text === 'Number'
+        && names.type('Number', insideOld) === undefined && globals?.includes(`Number.${(name as Identifier).text}`) === true,
       // A clause is not compiled, so no name of the compiler's can change it.
       printsSeparatedLiterals: false,
       sameRecords: false,

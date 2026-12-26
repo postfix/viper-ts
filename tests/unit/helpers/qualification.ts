@@ -54,7 +54,8 @@ export function ruleDigest({ id, capability, syntax, ecmascript, signatures, vip
     // The length is a number too.
     "scalar.string": id === "length-string" ? ["string.vpr", "length.vpr"] : ["string.vpr"],
   };
-  const files = preludes[capability] ?? (capability === "scalar.math" ? ["number.vpr", "math.vpr"] : undefined) ?? (helper === null ? [] : ["bigint.vpr"]);
+  const files = preludes[capability] ?? (capability === "scalar.math" ? ["number.vpr", "math.vpr"] : undefined) ??
+    (capability === "scalar.builtins" && helper !== null ? ["number.vpr", "builtins.vpr"] : undefined) ?? (helper === null ? [] : ["bigint.vpr"]);
   const prelude = files.length === 0 ? null : sha256(Buffer.concat(files.map((file) => read(`semantics/${file}`))));
   const definition = { id, capability, syntax, ecmascript, signatures, viper, helper, prelude };
   return sha256(Buffer.from(stableStringify(definition)));
