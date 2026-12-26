@@ -36,7 +36,7 @@ import { sha256 } from "./hash.ts";
 import { structureOf } from "./json.ts";
 import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules, type Callee } from "./lower/lower.ts";
-import { emitPrecondition, emitProgram, modelParameters, ProgramLimitError, type Program } from "./silver/emit.ts";
+import { emitPrecondition, emitProgram, modelParameters, NotLoweredError, ProgramLimitError, type Program } from "./silver/emit.ts";
 import { MapBuilder } from "./silver/map.ts";
 import { resolvedClause, type ResolvedContract } from "./evidence/contract.ts";
 import { textProblem } from "./silver/text.ts";
@@ -901,14 +901,16 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   if (judged[index]!.math) ir.math = true;
   Object.assign(judged[index]!, { ir, claim });
 
+  const emit = options.emit ?? { program: emitProgram, precondition: emitPrecondition };
   let program: ReturnType<typeof emitProgram>;
   try {
-    program = emitProgram(ir);
+    program = emit.program(ir);
   } catch (error) {
-    if (!(error instanceof ProgramLimitError)) throw error;
-    return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: error.message, span: null }]) };
+    if (!(error instanceof ProgramLimitError) && !(error instanceof NotLoweredError)) throw error;
+    const span = error instanceof NotLoweredError ? error.span : null;
+    return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: error.message, span }]) };
   }
-  const precondition = emitPrecondition(ir);
+  const precondition = emit.precondition(ir);
   // The precondition program is counted also when it does not run, which depends on the search.
   const programs = program.text.length + precondition.text.length;
   const budget = options.maxRunProgramBytes ?? MAX_RUN_PROGRAM_BYTES;

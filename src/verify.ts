@@ -21,6 +21,7 @@ import { explained, explainTarget, exitCode, RECEIPT_VERSION, type Diagnostic, t
 import type { replayTarget } from "./evidence/replay.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
 import type { parseClauses } from "./frontend/contracts.ts";
+import type { emitPrecondition, emitProgram } from "./silver/emit.ts";
 import type { ProjectRecord, Saved } from "./frontend/project.ts";
 import { readChecked } from "./frontend/read.ts";
 import { loadSchema, parsePlainJson } from "./json.ts";
@@ -72,6 +73,8 @@ export interface VerifyOptions {
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
   replay?: typeof replayTarget;
   parse?: typeof parseClauses;
+  /** A stand-in for the lowering to Viper. Only for tests. */
+  emit?: { program: typeof emitProgram; precondition: typeof emitPrecondition };
   skipProjectCompiler?: boolean;
   saved?: Saved;
   // Told when a repeat found the container engine too slow to say its version.

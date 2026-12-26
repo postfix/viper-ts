@@ -4,6 +4,7 @@
 import type { HeapObject, Input, InputObject } from "./evidence/input.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "./lower/ir.ts";
 import { integralConstant } from "./lower/lengths.ts";
+import { quantifiersOf, type Quantified } from "./lower/quantifiers.ts";
 import { baseOf, isArray, isTagged, numberOf, stringOf, type ScalarType, type Value } from "./values.ts";
 
 // An object of an input: its fields at entry, and those that "current" means, which are the same in requires
@@ -293,8 +294,6 @@ export function evaluate(expression: Expression, environment: Environment, work:
   }
 }
 
-type Quantified = Extract<Expression, { kind: "quantifier" }>;
-
 const ORDER: Partial<Record<BinaryOperator, (a: bigint, b: bigint) => boolean>> = {
   "===": (a, b) => a === b, "!==": (a, b) => a !== b,
   "<": (a, b) => a < b, "<=": (a, b) => a <= b, ">": (a, b) => a > b, ">=": (a, b) => a >= b,
@@ -392,14 +391,6 @@ function causeOf(e: Expression, environment: Environment, work: Work): string | 
   if (e.operator === "&&") return cause(holds(e.left) === false ? e.left : e.right);
   if (e.operator === "||") return cause(e.left) ?? cause(e.right);
   return undefined;
-}
-
-// A quantifier stands only below `&&`, `||` and the branches of `? :`.
-function quantifiersOf(e: Expression): Quantified[] {
-  if (e.kind === "quantifier") return [e];
-  if (e.kind === "conditional") return [...quantifiersOf(e.whenTrue), ...quantifiersOf(e.whenFalse)];
-  if (e.kind !== "binary" || (e.operator !== "&&" && e.operator !== "||")) return [];
-  return [...quantifiersOf(e.left), ...quantifiersOf(e.right)];
 }
 
 /** `ensures[0] is false for i = 3`, for a clause that is false because of a quantifier. */

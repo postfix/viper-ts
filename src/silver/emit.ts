@@ -11,6 +11,7 @@ import type { SourcePosition, ViperPosition } from '../evidence/receipt.ts';
 import type { ModelParameter } from '../evidence/model.ts';
 import type { Effect, ElementEffect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
 import { comparesLengths, integralConstant, isLength, lengthConstants } from '../lower/lengths.ts';
+import { quantifiedClause } from '../lower/quantifiers.ts';
 import { allocatedTypes, elementTypesOf, isElementLine, loopLines, type ElementLine, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { countersOf, type Compared, type CounterValue, type Counters } from '../lower/counters.ts';
@@ -41,6 +42,22 @@ export class ProgramLimitError extends Error {
   constructor(limit: number, message = `the Viper program would be longer than ${limit} bytes`) {
     super(message);
   }
+}
+
+/** A clause that this version cannot write as Viper (step 3 of the quantifier design). */
+export class NotLoweredError extends Error {
+  override readonly name = 'NotLoweredError';
+  readonly span: SourcePosition;
+
+  constructor({ span }: { span: SourcePosition }) {
+    super('forall and exists are not lowered to Viper in this version, so nothing about this target is proved');
+    this.span = span;
+  }
+}
+
+function refuseQuantifiers(fn: FunctionIr): void {
+  const clause = quantifiedClause(fn);
+  if (clause) throw new NotLoweredError(clause);
 }
 
 const semantics = readFileSync(new URL('../../semantics/bigint.vpr', import.meta.url), 'utf8');
@@ -1576,6 +1593,7 @@ function signature(out: Writer, name: string, bounded = false): void {
 export function emitProgram(
   fn: FunctionIr, { maxBytes = MAX_PROGRAM_LENGTH }: { maxBytes?: number } = {},
 ): Program & { obligations: Listed[]; added: Listed[] } {
+  refuseQuantifiers(fn);
   const out = new Writer(fn, maxBytes);
   out.callees();
   signature(out, `m_${plain(fn.name)}`, true);
@@ -1620,6 +1638,7 @@ export function emitProgram(
 
 /** Silicon proves it exactly when no input satisfies the preconditions. */
 export function emitPrecondition(fn: FunctionIr): Program {
+  refuseQuantifiers(fn);
   const out = new Writer(fn, MAX_PROGRAM_LENGTH);
   out.from(fn.span, 'method-header', 'source');
   out.write(header(out, `m_${plain(fn.name)}`));
