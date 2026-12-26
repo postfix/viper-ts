@@ -104,3 +104,19 @@ test('Silicon does not prove false after a call of js_num_rem', LIMIT, async () 
   assert.equal(got.result!.errors.length, CALLS.length, why(got));
   assert.ok(got.result!.errors.every((error) => error.kind === 'postcondition.violated'), why(got));
 });
+
+// The exact value on integers has a body, so a fault in it can be seen alone: a fault in what an `ensures` line
+// says of js_num_rem would contradict another line and prove every claim.
+const SIGN = 'js_rem_negative(a) ? js_num_neg(r) : r';
+for (const [name, text, outcome] of [
+  ['the exact value of -7 % 3 has the sign of the dividend', remainder, 'success'],
+  ['Silicon rejects that claim when the sign is left out', remainder.replace(SIGN, 'r'), 'verification_failure'],
+] as const) {
+  test(name, LIMIT, async () => {
+    assert.equal(remainder.split(SIGN).length, 2);
+    const method = `method sign()\n  ensures js_num_rem_integers(${literal(-7)}, ${literal(3)}) == ${literal(-1)}\n{\n}\n`;
+    const got = await run(folder, `remainder_sign_${outcome}`, `${prelude}${text}\n${method}`);
+    assert.equal(got.outcome, outcome, why(got));
+    if (outcome === 'verification_failure') assert.deepEqual(got.result!.errors.map((error) => error.kind), ['postcondition.violated']);
+  });
+}

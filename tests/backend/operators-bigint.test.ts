@@ -55,6 +55,19 @@ test("Silicon proves what Node computes for each form on bigint, and rejects the
   assert.deepEqual(rejected.sort(), programs.filter((fn) => fn.name.startsWith('wrong_')).map((fn) => `m_${fn.name}`).sort());
 });
 
+// A clause that starts with a shift or a mask of a bracketed left operand: each error must be at its obligation.
+test('a false clause with a bigint shift or mask in front is rejected at its own position', LIMIT, async () => {
+  const clauses = ['((result + 1n) << 2n) < 0n', '((result + 1n) >> 2n) < 0n', '((result + 1n) & 3n) < 0n', '((-1n) & 3n) < 0n'];
+  const programs = await lower(clauses.map((_, i) => `export function at${i}(a: bigint): bigint { return a; }`).join('\n'),
+    clauses.map((clause, i) => ({ symbol: `at${i}`, requires: ['a === 100n'], ensures: [clause] })));
+  const { text, obligations } = together(programs);
+  const got = await run(folder, 'shift_positions', text);
+  assert.equal(got.outcome, 'verification_failure', why(got));
+  const judged = judgeProof(obligations, got);
+  assert.deepEqual(judged.unmatched, [], why(got));
+  assert.deepEqual(judged.obligations.map((o) => o.state), clauses.map(() => 'REJECTED'));
+});
+
 // A fault in each shift helper: the claims of the variable counts must then fail.
 const FAULTS: [string, string, string][] = [
   ['a power starts at 2', 'n == 0 ? 1 :', 'n == 0 ? 2 :'],

@@ -347,6 +347,18 @@ test('the position of a clause is the one that Silicon gives, without the bracke
   assert.deepEqual(found.map((o) => at(text, o.silverSpan)), MEASURED.map(([, position]) => position));
 });
 
+// Silver's parser reads `*`, `\\` and `%` by one rule: a shift or a mask starts where its left operand starts, as a
+// product does (code review 30-1).
+test('a bigint shift or mask with brackets on its left is marked where a product is', LIMIT, async () => {
+  const clauses = ['((result + y) * 4n) < y', '((result + y) << 2n) < y', '((result + y) >> 2n) < y',
+    '((result + y) & 3n) < y', '((-1n) & 3n) < y'];
+  const [fn] = await lower('function f(y: bigint): bigint { return y; }', [{ symbol: 'f', ensures: clauses }]);
+  const { text, obligations } = emitProgram(fn!);
+  const found = obligations.filter((o) => o.kind === 'postcondition')
+    .sort((a, b) => a.silverSpan.startLine - b.silverSpan.startLine).map((o) => at(text, o.silverSpan).split(' ')[0]);
+  assert.deepEqual(found, ['r_result', 'r_result', 'r_result', 'r_result', '-1)']);
+});
+
 test('the number program of the design, with the prelude in front of it', LIMIT, async () => {
   const [fn] = await lower('export function abs(x: number): number { return x < 0 ? -x : x; }',
     [{ symbol: 'abs', ensures: ['x !== x || result >= 0'] }]);

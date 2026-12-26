@@ -8,6 +8,7 @@ import { rules } from '../../src/lower/lower.ts';
 import { emitProgram } from '../../src/silver/emit.ts';
 import { lower } from './fixtures/lowered.ts';
 import { checked } from './helpers/loops.ts';
+import { ensuresOf } from './helpers/vpr.ts';
 
 const span = { file: 'contracts.json', startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
 const literal = (value: number): Expression => ({ kind: 'literal', type: 'number', value, span });
@@ -60,30 +61,11 @@ test('js_num_rem is the only function of remainder.vpr without a body, and stand
   assert.ok(functions.at(-1)!.startsWith('function js_num_rem('));
 });
 
-// The postconditions of js_num_rem, each step by step in Node, on all pairs of edge values and on random pairs:
-// the check of the axiom that does not ask the solver (R-VIP-01). A wrong line would make a false claim provable.
-const abs = Math.abs;
-const negative = (x: number) => x < 0 || Object.is(x, -0);
-// The exact value on integers, as js_num_rem_integers of remainder.vpr has it: the unsigned remainder of the
-// magnitudes, negated where the dividend is negative.
-function onIntegers(a: number, b: number): number {
-  const r = Number(BigInt(abs(a)) % BigInt(abs(b)));
-  return negative(a) ? -r : r;
-}
-const FACTS: [string, (a: number, b: number, r: number) => boolean, (a: number, b: number, r: number) => boolean][] = [
-  ['range and sign', (a, b) => Number.isFinite(a) && Number.isFinite(b) && b !== 0,
-    (a, b, r) => Number.isFinite(r) && abs(r) < abs(b) && abs(r) <= abs(a) && negative(r) === negative(a)],
-  ['a smaller dividend', (a, b) => Number.isFinite(a) && Number.isFinite(b) && b !== 0 && abs(a) < abs(b), (a, _b, r) => Object.is(r, a)],
-  ['a quotient of one', (a, b) => Number.isFinite(a) && Number.isFinite(b) && b !== 0 && abs(b) <= abs(a) && abs(a) - abs(b) < abs(b),
-    (a, b, r) => Object.is(abs(r), abs(a) - abs(b))],
-  ['integers', (a, b) => Number.isInteger(a) && Number.isInteger(b) && b !== 0, (_a, _b, r) => Number.isInteger(r)],
-  ['integers up to 2 ** 53', (a, b) => Number.isInteger(a) && Number.isInteger(b) && b !== 0 && abs(a) <= 2 ** 53 && abs(b) <= 2 ** 53,
-    (a, b, r) => r === onIntegers(a, b)],
-  ['an infinite divisor', (a, b) => Number.isFinite(a) && abs(b) === Infinity, (a, _b, r) => Object.is(r, a)],
-  ['no number', (a, b) => !Number.isFinite(a) || Number.isNaN(b) || b === 0, (_a, _b, r) => Number.isNaN(r)],
-];
-
-test('every postcondition of js_num_rem holds for what Node computes', () => {
+// The postconditions of js_num_rem, read from the file and computed step by step in Node, on all pairs of edge
+// values and on random pairs: the check of the axiom that does not ask the solver (R-VIP-01). A wrong line would
+// make a false claim provable, and a changed line is the line that is computed here.
+test('every ensures line of js_num_rem in remainder.vpr holds for what Node computes', () => {
+  const lines = ensuresOf(['number', 'remainder'], 'js_num_rem');
   const view = new DataView(new ArrayBuffer(8));
   let state = 0x9e3779b9;
   const word = () => {
@@ -105,14 +87,19 @@ test('every postcondition of js_num_rem holds for what Node computes', () => {
     pairs.push([near * (1 + (word() % 1000) / 1000), near]);
     if (i % 100 === 0) pairs.push([near, i % 200 === 0 ? Infinity : -Infinity]);
   }
-  const held = FACTS.map(() => 0);
+  const held = lines.map(() => 0);
   for (const [a, b] of pairs) {
-    for (const [i, [name, when, then]] of FACTS.entries()) {
-      if (!when(a, b, a % b)) continue;
+    const env = { a, b, result: a % b };
+    let met = 0;
+    for (const [i, { text, premise, holds }] of lines.entries()) {
+      if (!premise(env)) continue;
+      met += 1;
       held[i]! += 1;
-      assert.ok(then(a, b, a % b), `${name}: ${a} % ${b} = ${a % b}`);
+      assert.ok(holds(env), `${a} % ${b} = ${a % b}: ${text}`);
     }
+    assert.ok(met > 0, `no line says anything about ${a} % ${b}`);
   }
   // Each line is met often enough to have been tried.
+  assert.equal(lines.length, 7);
   assert.ok(held.every((n) => n > 100), held.join());
 });

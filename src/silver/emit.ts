@@ -280,7 +280,7 @@ const newRef = (fields: string[]) => `new(${fields.join(', ')})`;
 
 // Silver's parser starts these where their left operand starts, without the brackets in front of it.
 // Every other form starts where its own text starts, brackets of its first operand included.
-const STARTS_AT_LEFT_OPERAND = new Set(['<', '<=', '>', '>=', '+', '-', '*']);
+const STARTS_AT_LEFT_OPERAND = new Set(['<', '<=', '>', '>=', '+', '-', '*', '\\', '%']);
 
 // A part of the text that an obligation points at, in UTF-16 units from the start of the method.
 type Mark = Omit<Site, 'silverSpan'> & { start: number; end: number };
@@ -585,9 +585,10 @@ class Writer {
         if (typeof operand === 'string') this.write(operand);
         else {
           const at = this.expression(operand, clauseId);
-          // Only an infix form, whose text starts with its left operand: a number form is a call.
-          if (Number(part) === 0 && e.kind === 'binary' && STARTS_AT_LEFT_OPERAND.has(e.operator) &&
-            viper.startsWith('({0} ')) leftmost = at;
+          // Only an infix form, whose text starts with its left operand: a number form is a call. The operator that
+          // counts is that of the Viper form, which for a shift or a mask is another than the one of the source.
+          const infix = /^\(\{0\} (\S+) /.exec(viper)?.[1];
+          if (Number(part) === 0 && infix !== undefined && STARTS_AT_LEFT_OPERAND.has(infix)) leftmost = at;
         }
       }
     }
