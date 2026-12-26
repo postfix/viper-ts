@@ -2240,6 +2240,7 @@ for (const [then, now] of [["none", "late"], ["none", "running"], ["running", "s
     await claim.recorded(then);
     const output = await claim.repeated(now);
     assert.equal(output.result, "match", JSON.stringify(output));
+    assert.match(output.message ?? "nothing", /the compiler start of the replay of targets\/0, which only one of the two runs has/);
   });
 }
 

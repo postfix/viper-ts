@@ -343,6 +343,13 @@ async function notCompared(recorded: Bundle, repeated: Bundle, slowEngine: boole
   const [a, b] = [await startsOf(recorded), await startsOf(repeated)];
   if (!a || !b) return undefined;
   const left = new Set<string>();
+  // Such a start is accepted from one run only (invocationsDiffer).
+  const compiled = [a, b].map(({ runs }) => new Set(runs.flatMap(({ target, tool }) => (tool === "compiler" ? [target] : []))));
+  for (const index of unfinishedIn(recorded.receipt, repeated.receipt)) {
+    if (compiled[0]!.has(index) !== compiled[1]!.has(index)) {
+      left.add(`the compiler start of the replay of targets/${index}, which only one of the two runs has`);
+    }
+  }
   for (const { target, tool } of a.runs) {
     if (tool === "container") {
       const has = b.runs.some((one) => one.tool === tool && one.target === target);
