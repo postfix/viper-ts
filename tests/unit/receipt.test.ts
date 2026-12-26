@@ -1950,6 +1950,11 @@ test("an array receipt has an index_bounds for each read and write of an element
   const without = (...ids: string[]) => endedAfter(elements(), (t) => (t.obligations = t.obligations.filter((o: Obligation) => !ids.includes(o.id))));
   refused(without("index_bounds:0", "index_bounds:1"), "none", /index_bounds/);
   refused(without("index_bounds:1"), "one of two", /index_bounds/);
+  // With a record too, the number is not known, but a write of an element still has one.
+  refused(endedAfter(elements(), (t) => {
+    t.claim.features.push("write-field");
+    t.obligations = t.obligations.filter((o: Obligation) => o.kind !== "index_bounds");
+  }), "none beside a write of a field", /index_bounds/);
 });
 
 // Guards of the arrays that nothing else holds (code-review-35-3).
