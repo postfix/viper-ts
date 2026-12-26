@@ -14,7 +14,7 @@ after(() => api.close());
 
 export async function checkSource(
   source: string,
-  effects: { root: string; field: string }[] = [],
+  effects: { root: string; field?: string; elements?: true }[] = [],
   files: Record<string, string> = {},
   extensions: Extensions = {},
 ): Promise<FunctionCheck> {
