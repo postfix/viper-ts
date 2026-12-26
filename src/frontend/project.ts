@@ -26,7 +26,7 @@ import { refusal } from "../terminal.ts";
 import { clientOptions, type CompilerStart } from "../confine.ts";
 import { crashesCompiler } from "./precheck.ts";
 import { replacements, exportsValue } from "./replaced.ts";
-import { declaredNames, globalTypes, mathChangeIn } from "./math.ts";
+import { count, declaredNames, due, globalTypes, mathChangeIn, turn } from "./math.ts";
 import { createTree, procIsOwn, type Tree } from "../cgroup.ts";
 import { kernelPath, shortPath, SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
 
@@ -434,15 +434,64 @@ const specifierOf = (statement: ImportDeclaration | ExportDeclaration) => (state
 // The specifiers that a path, a URL or an "imports" entry of package.json takes, and no name of a package.
 const NO_PACKAGE_NAME = /^(\.\.?(\/|$)|\/|#|[a-z][a-z0-9+.-]*:)/i;
 
-// A pattern of `paths` or of `declare module`, with at most one `*`.
-function fits(pattern: string, text: string): boolean {
-  const [before, after] = pattern.split("*") as [string, string?];
-  return after === undefined ? text === pattern
-    : text.length >= before.length + after.length && text.startsWith(before) && text.endsWith(after);
+// Node reads a name with a scheme as a URL, after it has dropped tabs and line ends and what is before the name in
+// blanks and control characters. What such a URL loads, the ending does not say: `data:` holds the code itself.
+// `node:` names a module of Node.
+const asUrl = (specifier: string) => specifier.replace(/[\t\n\r]/g, "").replace(/^[\u0000- ]+/, "");
+const HAS_SCHEME = /^(?!node:)[a-z][a-z0-9+.-]*:/i;
+
+// Patterns of `paths` or of `declare module`, each with at most one `*`: those without one are looked up.
+function patternsOf(patterns: Iterable<string>): { exact: Set<string>; around: [before: string, after: string][] } {
+  const exact = new Set<string>();
+  const around: [string, string][] = [];
+  for (const pattern of patterns) {
+    const [before, after] = pattern.split("*") as [string, string?];
+    if (after === undefined) exact.add(pattern);
+    else around.push([before, after]);
+  }
+  return { exact, around };
+}
+
+// Whether one of the patterns fits the text. The project sets both numbers, so the event loop gets its turns.
+async function fitsOne({ exact, around }: ReturnType<typeof patternsOf>, text: string): Promise<boolean> {
+  if (exact.has(text)) return true;
+  for (const [before, after] of around) {
+    if (due()) await turn();
+    count();
+    if (text.length >= before.length + after.length && text.startsWith(before) && text.endsWith(after)) return true;
+  }
+  return false;
 }
 
 // What an import can name that loads no code.
 const ASSET = /\.(json|css|s[ac]ss|less|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp3|mp4|webm|ogg|wav|html|txt|md)$/;
+
+// Each string in double quotes that follows `require(` in the text, and whether `)` follows it. Read by hand:
+// an expression takes a step of its stack for each escape, and a string can have millions.
+export function requiredStrings(javascript: string): { literal: string; closed: boolean }[] {
+  const found: { literal: string; closed: boolean }[] = [];
+  const call = 'require("';
+  // A string ends at the first `"` after `(`, as no backslash stands before it. So the next call that can begin a
+  // string has its quote at that end or behind it, and each place of the text is read once.
+  for (let at = javascript.indexOf(call), end = 0; at >= 0; at = javascript.indexOf(call, Math.max(at + 1, end - call.length + 1))) {
+    const start = at + call.length - 1;
+    end = start + 1;
+    while (end < javascript.length && javascript[end] !== '"' && javascript[end] !== "\n") end += javascript[end] === "\\" ? 2 : 1;
+    if (javascript[end] === '"') found.push({ literal: javascript.slice(start, end + 1), closed: javascript[end + 1] === ")" });
+  }
+  return found;
+}
+
+// Whether one of the texts, which are sorted, starts with `prefix`.
+function someStartsWith(sorted: readonly string[], prefix: string): boolean {
+  let low = 0;
+  for (let high = sorted.length; low < high;) {
+    const middle = (low + high) >> 1;
+    if (sorted[middle]! < prefix) low = middle + 1;
+    else high = middle;
+  }
+  return sorted[low]?.startsWith(prefix) === true;
+}
 
 // The specifiers that loading the file can follow: of imports and re-exports that are not for types only, and
 // of require().
@@ -1495,21 +1544,29 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       }
     }
     // Whether an import that leads to no file of the graph loads nothing of the project: an asset, a module of
-    // Node, or a package outside it, which is not searched. `resolved` is the file that the compiler takes for it.
-    const outsideProject = (own: Project, text: string, resolved: string | undefined) => {
+    // Node, or a package outside it, which is not searched. `resolved` is the file that the compiler takes for it,
+    // and `required` says that the JavaScript loads it with require().
+    const known = new Map<Project, ReturnType<typeof patternsOf>>();
+    const outsideProject = async (own: Project, text: string, resolved: string | undefined, required: () => Promise<boolean>) => {
+      if (HAS_SCHEME.test(asUrl(text))) return false;
       const bare = !NO_PACKAGE_NAME.test(text);
       const ownName = bare && ownNames.has(text.split("/").slice(0, text.startsWith("@") ? 2 : 1).join("/"));
       // A script or a declaration file that the compiler takes for the name is what is judged, never the name.
       // Where it takes nothing, as before a build, the ending says what the name stands for, without query and
-      // fragment. Not for a name of `imports`, which begins with #, or of the project's own package: such a name
+      // fragment. require() takes those as a part of the file's name, and runs every file that is no JSON as
+      // JavaScript. Not for a name of `imports`, which begins with #, or of the project's own package: such a name
       // can be mapped to JavaScript whatever its ending is.
       const script = resolved !== undefined && /\.[cm]?[jt]sx?$/.test(resolved);
-      if (!script && !text.startsWith("#") && !ownName && ASSET.test(text.replace(/(?<=.)[?#].*$/s, ""))) return true;
+      if (!script && !text.startsWith("#") && !ownName && ASSET.test(text.replace(/(?<=.)[?#].*$/s, "")) &&
+        (text.endsWith(".json") || !await required())) return true;
       if (text.startsWith("node:") || (resolved !== undefined && installed(resolved))) return true;
       // A file of the project folder that is no source, such as the types of a linked package of a workspace.
       if (!bare || ownName || (resolved !== undefined && !outside(snapshot.root, resolved))) return false;
-      const paths = Object.keys(own.program.getCompilerOptions().paths ?? {});
-      return ![...ambient, ...paths].some((pattern) => fits(pattern, text));
+      let patterns = known.get(own);
+      if (!patterns) {
+        known.set(own, patterns = patternsOf([...ambient, ...Object.keys(own.program.getCompilerOptions().paths ?? {})]));
+      }
+      return !await fitsOne(patterns, text);
     };
     for (const [name, file] of found) {
       // Where an import leads is what the module resolution of the compiler says, and nothing else: a
@@ -1518,13 +1575,17 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       const specifiers = loadedSpecifiers(file.source);
       const modules = await Promise.all(specifiers.map((specifier) =>
         file.own.program.getResolvedModuleFromModuleSpecifier(specifier, name)));
-      for (const [i, { text }] of specifiers.entries()) {
+      for (const [i, specifier] of specifiers.entries()) {
+        const { text } = specifier;
+        // An import or export declaration of an ES module is the only form that does not become require().
+        const required = async () => (specifier.parent.kind !== SyntaxKind.ImportDeclaration &&
+          specifier.parent.kind !== SyntaxKind.ExportDeclaration) || runsAsCommonJs(file.own.program, file.source);
         const resolved = modules[i]?.resolvedFileName;
         if (resolved !== undefined && found.has(resolved)) {
           const written = file.edges.get(resolved);
           if (written) written.push(text);
           else file.edges.set(resolved, [text]);
-        } else if (!outsideProject(file.own, text, resolved)) file.unread.push(text);
+        } else if (!await outsideProject(file.own, text, resolved, required)) file.unread.push(text);
       }
     }
     snapshot.check();
@@ -1542,9 +1603,13 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     const lease = await api.createSourceFile(`${name}.emitted.js`, javascript);
     try {
       const written = new Set(loadedSpecifiers(lease.sourceFile).map(({ text }) => stem(text)));
+      // The strings of each `require(` of the text, collected once for all the imports of the file.
+      const strings = requiredStrings(javascript);
+      const called = new Set(strings.filter(({ closed }) => closed).map(({ literal }) => literal));
+      const opened = rewrites ? strings.map(({ literal }) => literal).sort() : [];
       // The compiler can call require() by another name, such as __require.
-      return (specifier) => written.has(stem(specifier)) || javascript.includes(`require(${JSON.stringify(specifier)})`) ||
-        (rewrites && javascript.includes(`require(${JSON.stringify(stem(specifier)).slice(0, -1)}.`));
+      return (specifier) => written.has(stem(specifier)) || called.has(JSON.stringify(specifier)) ||
+        (rewrites && someStartsWith(opened, `${JSON.stringify(stem(specifier)).slice(0, -1)}.`));
     } finally {
       await lease.dispose();
     }
