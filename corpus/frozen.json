@@ -1207,6 +1207,11 @@
   },
   {
    "id": "manifest",
+   "sha256": "9dcc3db1a1a304b87b7b7347e65677aa1b70572e47a274d9e290e03e6d658864",
+   "reason": "real-vscode-numbers: clamp and isPointWithinTriangle are supported since Math and inferred result types; the reviews of both refused real-world cases name the reasons that hold now"
+  },
+  {
+   "id": "manifest",
    "sha256": "ca1f51a6c86550fdfb45fba1b2ccafb9681aafe34b5424390651f77028bad5d2",
    "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
   },
@@ -1489,6 +1494,11 @@
    "id": "t262-true-shift-right-unsigned-assign",
    "sha256": "f8de5ff924c1a3252e97627aa28703c17d3390df1710c67a9d531dc1615e1d60",
    "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "manifest",
+   "sha256": "01cee1b7c5d96ba5869421dd346f3a202386e8ba1a07c0c0b64f3ab168f1e0bd",
+   "reason": "merge of next/campaign-2b (4cc3a78) with the cases of the bit operators: both changes of the manifest together"
   }
  ]
 }
