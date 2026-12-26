@@ -84,6 +84,34 @@ export function ruleDigest(rule: Rule): string {
 // The folders of Test262 that are about a rule, below test/language/. A rule of another representation shares
 // those of the bare ID.
 const FOLDERS: Record<string, string[]> = {
+  "function-value": ["module-code", "expressions/arrow-function"], "default-import": ["module-code"],
+  "bit-and": ["expressions/bitwise-and"], "bit-or": ["expressions/bitwise-or"], "bit-xor": ["expressions/bitwise-xor"],
+  "bit-not": ["expressions/bitwise-not"], "shift-left": ["expressions/left-shift"], "shift-right": ["expressions/right-shift"],
+  "shift-right-unsigned": ["expressions/unsigned-right-shift"],
+  "bit-and-assign": ["expressions/compound-assignment"], "bit-or-assign": ["expressions/compound-assignment"],
+  "bit-xor-assign": ["expressions/compound-assignment"], "shift-left-assign": ["expressions/compound-assignment"],
+  "shift-right-assign": ["expressions/compound-assignment"], "shift-right-unsigned-assign": ["expressions/compound-assignment"],
+  "bit-and-mask": ["expressions/bitwise-and"], "bit-and-mask-assign": ["expressions/compound-assignment"],
+  "power": ["expressions/exponentiation"],
+  "power-assign": ["expressions/exponentiation", "expressions/compound-assignment"],
+  "global-nan": ["built-ins/NaN"], "global-infinity": ["built-ins/Infinity"],
+  "number-is-nan": ["built-ins/Number/isNaN"], "number-is-finite": ["built-ins/Number/isFinite"],
+  "number-is-integer": ["built-ins/Number/isInteger"], "number-is-safe-integer": ["built-ins/Number/isSafeInteger"],
+  "number-max-safe-integer": ["built-ins/Number"],
+  "object-is-bigint": ["built-ins/Object/is"], "object-is-boolean": ["built-ins/Object/is"],
+  "object-is-number": ["built-ins/Object/is"], "object-is-record": ["built-ins/Object/is"],
+  "object-is-string": ["built-ins/Object/is"], "object-is-tagged": ["built-ins/Object/is"],
+  "array-length": ["built-ins/Array/length", "expressions/array", "expressions/property-accessors"],
+  "equal-array": ["expressions/array", "expressions/strict-equals", "types/reference"],
+  "not-equal-array": ["expressions/array", "expressions/strict-does-not-equals", "types/reference"],
+  "conditional-array": ["expressions/array", "expressions/conditional"],
+  "declare-array": ["expressions/array", "statements/const", "statements/let"],
+  "assign-array": ["expressions/array", "expressions/assignment"],
+  "read-element": ["expressions/array", "expressions/property-accessors"],
+  "write-element": ["expressions/array", "expressions/assignment", "expressions/property-accessors"],
+  "allocate-array": ["expressions/array"], "initial-element": ["expressions/array"],
+  "argument-array": ["expressions/array", "expressions/call"],
+  forall: [], exists: [],
   "literal-bigint": ["literals/bigint"], "literal-boolean": ["literals/boolean", "types/boolean"], "literal-number": ["literals/numeric", "types/number"],
   not: ["expressions/logical-not", "types/boolean"], and: ["expressions/logical-and"], or: ["expressions/logical-or"],
   conditional: ["expressions/conditional"], negate: ["expressions/unary-minus"], add: ["expressions/addition"],
@@ -126,6 +154,10 @@ const FOLDERS: Record<string, string[]> = {
   "math-constant": ["built-ins/Math/E", "built-ins/Math/LN10", "built-ins/Math/LN2", "built-ins/Math/LOG10E", "built-ins/Math/LOG2E", "built-ins/Math/PI", "built-ins/Math/SQRT1_2", "built-ins/Math/SQRT2"],
   // The type of the result is that of what the function returns.
   "inferred-result": ["statements/return"],
+};
+
+const TEST262_FILES: Partial<Record<string, string[]>> = {
+  "number-max-safe-integer": ["test/built-ins/Number/MAX_SAFE_INTEGER.js"],
 };
 
 // The faults of control-faults.test.ts that each rule of loops and calls is linked to (M4 design "Rule coverage").
@@ -185,6 +217,59 @@ const VALUES_OF_NEW_TYPES: Record<string, readonly [string, string]> = {
 export function references(rule: Rule) {
   const at = (file: string, test: string): Reference => ({ file: `tests/${file}`, test });
   const neighbor = [at("unit/subset.test.ts", `${rule.id}-neighbor`)];
+  if (rule.capability === "function.value") {
+    return { differential: [], adversarial: [], unsupportedNeighbor: neighbor };
+  }
+  if (["scalar.number-bits", "scalar.number-shift", "scalar.number-remainder"].includes(rule.capability)) {
+    const test = at("backend/operator-values.test.ts", "Node's value is proved, and a wrong value and a wrong rule are rejected");
+    return { differential: [test], adversarial: [test], unsupportedNeighbor: neighbor };
+  }
+  if (rule.capability === "scalar.bigint-bits") {
+    const test = at("backend/operators-bigint.test.ts", "Silicon proves what Node computes for each form on bigint, and rejects the next value");
+    return { differential: [test], adversarial: [test], unsupportedNeighbor: neighbor };
+  }
+  if (rule.capability === "scalar.bigint-power") {
+    const test = at("backend/operators-power.test.ts", "Node bigint power and power assignment reject a changed square translation");
+    return { differential: [test], adversarial: [test], unsupportedNeighbor: neighbor };
+  }
+  if (rule.capability === "scalar.builtins") {
+    const values = at("backend/builtins.test.ts", "every built-in of Number and Object has the value of Node, and not another");
+    const changed = at("backend/builtins.test.ts", "Node built-in values reject changed identity and constant translations");
+    const faults: Record<string, string> = {
+      "number-is-nan": "isNaN as the test of infinity", "number-is-finite": "isFinite that takes NaN",
+      "number-is-integer": "isInteger without isFinite", "number-is-safe-integer": "a safe integer up to 2 ** 53",
+      "object-is-number": "Object.is as the equality of the numbers",
+    };
+    if (["global-nan", "global-infinity", "number-max-safe-integer", "object-is-bigint", "object-is-boolean", "object-is-record", "object-is-string", "object-is-tagged"].includes(rule.id)) {
+      return { differential: [changed], adversarial: [changed], unsupportedNeighbor: neighbor };
+    }
+    const fault = faults[rule.id];
+    const adversarial = fault === undefined ? [] : [at("backend/builtins.test.ts", fault)];
+    return { differential: [values], adversarial, unsupportedNeighbor: neighbor };
+  }
+  if (rule.capability === "heap.array") {
+    const exercised = new Set([
+      "array-length", "equal-array", "not-equal-array", "declare-array", "assign-array",
+      "read-element", "read-element-boolean", "read-element-number", "read-element-string",
+      "write-element", "write-element-boolean", "write-element-number", "write-element-string",
+      "allocate-array", "initial-element", "initial-element-boolean", "initial-element-number",
+      "initial-element-string", "argument-array",
+    ]);
+    if (!exercised.has(rule.id)) return { differential: [], adversarial: [], unsupportedNeighbor: neighbor };
+    const changed = at("backend/arrays.test.ts", "array rules match Node and Silicon rejects each wrong emitted translation");
+    return { differential: [changed], adversarial: [changed], unsupportedNeighbor: neighbor };
+  }
+  if (rule.capability === "contract.quantifier") {
+    return {
+      differential: [at("corpus/quantifier-node.test.ts", "Node agrees with forall and exists clauses on dense bigint arrays of lengths zero through three")],
+      adversarial: [
+        at("backend/quantifiers.test.ts", "wrong quantifier translations reject the contract they change"),
+        at("unit/quantifiers.test.ts", "a quantifier stands only where a clause reads as it is proved"),
+        at("unit/quantifiers.test.ts", "the form has a name, two bounds and a condition"),
+      ],
+      unsupportedNeighbor: [],
+    };
+  }
   const math = MATH_FAULTS[rule.id];
   if (math !== undefined) return { differential: [at(...MATH_VALUES)], // The test is named after the fault: `Silicon rejects <fault>`.
     adversarial: [at("backend/math.test.ts", math)], unsupportedNeighbor: neighbor };
@@ -302,8 +387,10 @@ function entryWith(rule: Rule, { cases, test262, qualification }: Inputs, gaps: 
     folder.startsWith("built-ins/") ? `test/${folder}` : `test/language/${folder}`);
   const uses = cases.filter((one) => one.rules.includes(rule.id));
   const used = new Set(uses.map((one) => one.id));
+  const exactFiles = TEST262_FILES[rule.id];
   const files = test262.files.filter(({ file, cases }) =>
-    folders.some((folder) => file.startsWith(`${folder}/`)) && cases?.some((id) => used.has(id))).map(({ file }) => file);
+    (exactFiles === undefined ? folders.some((folder) => file.startsWith(`${folder}/`)) : exactFiles.includes(file))
+      && cases?.some((id) => used.has(id))).map(({ file }) => file);
   const { differential, adversarial, unsupportedNeighbor } = references(rule);
   if (files.length > 0) differential.push({ file: "tests/unit/test262.test.ts", test: "every Test262 case says in Node what its contract claims" });
 
@@ -313,6 +400,12 @@ function entryWith(rule: Rule, { cases, test262, qualification }: Inputs, gaps: 
   for (const folder of folders) {
     if (!test262.folders.some((known) => known === folder || known.startsWith(`${folder}/`))) missing.push(`Test262 folder not assessed: ${folder}`);
   }
+  for (const file of exactFiles ?? []) {
+    if (!files.includes(file)) missing.push(`Test262 file not assessed: ${file}`);
+  }
+  if (differential.length === 0) missing.push("no differential test is linked");
+  if (adversarial.length === 0) missing.push("no adversarial test is linked");
+  if (unsupportedNeighbor.length === 0) missing.push("no unsupported-neighbor test is linked");
   missing.push(...gaps);
   for (const { file, test } of [...differential, ...adversarial, ...unsupportedNeighbor]) {
     if (!qualification.evidence.linked.some((one) => one.file === file && one.test === test)) missing.push(`no passing test "${test}" in ${file}`);
