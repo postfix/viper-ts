@@ -8,7 +8,7 @@ import type { FileInput } from "./evidence/input.ts";
 import {
   effectObligationsFit, exitCode, explainObligation, ADDED_KINDS, sharedPosition,
   type Claim, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type SourcePosition,
-  type Status,
+  type Status, type OlderVersion,
 } from "./evidence/receipt.ts";
 import type { TraceReport } from "./evidence/trace.ts";
 import type { InvariantEntry } from "./frontend/contracts.ts";
@@ -152,7 +152,7 @@ export interface MainProof {
 }
 
 // A bundle of version 2 repeats as the run that made it judged it, which did not look at why Z3 failed.
-export function readMainProof(program: ProgramRun, obligations: readonly UnjudgedObligation[], receiptVersion?: 2): MainProof {
+export function readMainProof(program: ProgramRun, obligations: readonly UnjudgedObligation[], receiptVersion?: OlderVersion): MainProof {
   const unfit = unusable(program);
   const { outcome, result } = program.run;
   const errors = outcome === "verification_failure" ? (result?.errors ?? []) : [];
@@ -205,7 +205,7 @@ export interface Facts {
   // What textProblem found in the program.
   text?: string;
   // Only for the repeat of a bundle of version 2.
-  receiptVersion?: 2;
+  receiptVersion?: OlderVersion;
   // Each callee of the target, with the status that it has in this run.
   callees: readonly { symbol: string; status: Status }[];
   // Of a rejected proof, or how the trace and Node disagreed.

@@ -211,7 +211,7 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   assert.equal(receipt!.inputs.contractDigest, h(readFileSync(s.options.contracts, "utf8")));
   assert.deepEqual(receipt!.options, { timeoutMs: 60_000 });
   assert.deepEqual(receipt!.inputs.externalRoots, []);
-  assert.equal(receipt!.schemaVersion, 3);
+  assert.equal(receipt!.schemaVersion, 4);
   assert.deepEqual(Object.keys(receipt!.toolchain).sort(), [
     "codeDigest", "compiler", "frontend", "jvm", "node", "parser", "replayImage", "runner", "semanticsDigest", "silicon", "silver", "z3",
   ]);

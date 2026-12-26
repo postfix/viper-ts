@@ -455,7 +455,7 @@ test("every decision can be written to a receipt", () => {
     const { status, reasonCode, obligations, diagnostics } = decide({ ...given, obligations: [...mapped, ...added],
       added: added.map(({ kind, clauseId, sourceSpan }) => ({ kind, ...(clauseId !== undefined && { clauseId }), sourceSpan })) });
     const receipt: Receipt = {
-      schemaVersion: 3, requestId: "00000000-0000-4000-8000-000000000000", status, reasonCode, diagnostics: [], scope: "targets",
+      schemaVersion: 4, requestId: "00000000-0000-4000-8000-000000000000", status, reasonCode, diagnostics: [], scope: "targets",
       confinement: { mode: "confined", mechanism: "the launcher" },
       inputs: {
         snapshotDigest: fileListDigest([{ path: "src/f.ts", sha256: sha }, { path: "tsconfig.json", sha256: sha }]),

@@ -17,7 +17,7 @@ import { fitBundle, olderObligations } from "./evidence/fit.ts";
 import { decideConfinement } from "./confine.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import type { Input } from "./evidence/input.ts";
-import { explained, explainTarget, exitCode, RECEIPT_VERSION, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
+import { explained, explainTarget, exitCode, RECEIPT_VERSION, type Diagnostic, type OlderVersion, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
 import type { parseClauses } from "./frontend/contracts.ts";
@@ -78,7 +78,7 @@ export interface VerifyOptions {
   onSlowEngine?: () => void;
   // Only reproduce sets this, when it repeats a bundle of version 2: the run then writes that version. No
   // caller of the command line can set it.
-  receiptVersion?: 2;
+  receiptVersion?: OlderVersion;
   // By the place of the target in contracts.json.
   recorded?: readonly (Recorded | undefined)[];
 }
@@ -366,7 +366,7 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
     Buffer.byteLength(JSON.stringify({ diagnostics, inputs: record?.inputs, targets: judged.map((one) => explainTarget(one)) }, null, 2));
   // What version 3 adds to the receipt counts in the room of its own that fitBundle gives.
   const older = written(targets.map(({ claim, obligations, ...one }) => ({
-    ...one, ...(claim && { claim: { ...claim, permissionPolicy: undefined } }), obligations: olderObligations(obligations),
+    ...one, ...(claim && { claim: { ...claim, permissionPolicy: undefined, result: undefined } }), obligations: olderObligations(obligations),
   })));
   const added = written(targets) - older;
   const others = older +

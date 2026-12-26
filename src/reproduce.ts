@@ -10,7 +10,7 @@ import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { BundleError, MAX_FILE_BYTES, MAX_RECEIPT_BYTES, MAX_RECEIPT_MARKS, readBundle, type Bundle } from "./evidence/bundle.ts";
 import { checkInput, fromFile, type FileInput } from "./evidence/input.ts";
 import type { replayTarget } from "./evidence/replay.ts";
-import { isLeftOutNote, isSearchNote, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
+import { isLeftOutNote, isSearchNote, RECEIPT_VERSION, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
 import type { CallsSink } from "./analysis.ts";
 import { calleeRow, statusOf, type CallAt } from "./decision.ts";
 import { loadSchema, parseProjectJson, stableStringify, structureOf, type ParseOptions, parsePlainJson } from "./json.ts";
@@ -604,7 +604,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       ...(options.replay && { replay: options.replay }),
       skipProjectCompiler: true,
       onSlowEngine: () => (slowEngine = true),
-      ...(receipt.schemaVersion === 2 && { receiptVersion: 2 as const }),
+      ...(receipt.schemaVersion !== RECEIPT_VERSION && { receiptVersion: receipt.schemaVersion }),
       saved: {
         projectPath,
         files: [...recorded.source].map(([path, bytes]) => ({ path, bytes })),

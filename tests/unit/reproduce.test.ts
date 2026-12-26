@@ -1222,12 +1222,12 @@ test("a bundle of an older receipt version is answered by name, not as a false o
 
 // The repeated run writes the version of the bundle, so that its files can be compared byte for byte.
 test("a bundle of each of the versions 2 and 3 is repeated in its own version", { timeout: 600_000 }, async () => {
-  for (const receiptVersion of [2, undefined] as const) {
+  for (const receiptVersion of [2, 3, undefined] as const) {
     const made = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
     await verify({ ...made.options, ...(receiptVersion && { receiptVersion }) });
     const { lockPath, host, workDir, configPath, out } = made.options;
     const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
-    assert.equal((await readBundle(out)).receipt.schemaVersion, receiptVersion ?? 3);
+    assert.equal((await readBundle(out)).receipt.schemaVersion, receiptVersion ?? 4);
     assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
   }
 });

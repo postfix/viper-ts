@@ -162,7 +162,7 @@ const ELSEWHERE: Record<string, string> = {
 };
 
 // Writes the project, runs verify and returns the reasons of the run and its targets.
-async function run(name: string, given: Case, receiptVersion?: 2) {
+async function run(name: string, given: Case, receiptVersion?: 2 | 3) {
   const dir = mkdtempSync(join(root, "p-"));
   const at = (path: string) => join(dir, path);
   const write = (path: string, content: string) => {
@@ -206,7 +206,7 @@ async function run(name: string, given: Case, receiptVersion?: 2) {
     if (!entry.isFile() || !relative.endsWith(".json") || relative.startsWith("source/")) continue;
     const check = SCHEMAS[entry.name as keyof typeof SCHEMAS];
     assert.ok(check, `${name}: no schema is known for ${relative}`);
-    assert.equal(check(JSON.parse(readFileSync(path, "utf8"))), null, `${name}, version ${receiptVersion ?? 3}: ${relative}`);
+    assert.equal(check(JSON.parse(readFileSync(path, "utf8"))), null, `${name}, version ${receiptVersion ?? 4}: ${relative}`);
     written.push(entry.name);
   }
   // `report` reads version 2 and 3.
@@ -215,7 +215,7 @@ async function run(name: string, given: Case, receiptVersion?: 2) {
   assert.equal(reported.output.status, "WRITTEN", `${name}: ${JSON.stringify(reported.output)}`);
   assert.equal(checkRedacted(JSON.parse(readFileSync(redacted, "utf8"))), null, `${name}: the redacted report`);
   const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
-  assert.equal(receipt.schemaVersion, receiptVersion ?? 3, name);
+  assert.equal(receipt.schemaVersion, receiptVersion ?? 4, name);
   const targets: { status: string; reasonCode: string | null }[] = receipt.scope === "targets" ? receipt.targets : [receipt];
   return { reasons: targets.map((one) => one.reasonCode ?? one.status), written };
 }

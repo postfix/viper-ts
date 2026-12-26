@@ -34,7 +34,7 @@ function abs(): TargetResult {
     target: { relativePath: "src/abs.ts", symbol: "abs", sourceSha256: hash, utf16Span: { start: 0, end: 68 }, byteSpan: { start: 0, end: 68 } },
     status: "PROVED", reasonCode: null, diagnostics: [],
     claim: {
-      kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m2", features: ["negate", "return", "scalar.bigint"], inputDomain: [{ name: "x", type: "bigint" }],
+      kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m2", result: { type: "bigint" }, features: ["negate", "return", "scalar.bigint"], inputDomain: [{ name: "x", type: "bigint" }],
       assumptions: [...ASSUMPTIONS], conditionalOn: "external-callers",
       preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: [],
     },
@@ -75,7 +75,7 @@ function addedOf(target: any, contractDigest: string): any[] {
 // What a producer adds: the reasons for what is absent, the witness digests, and the hashes of the obligation lists.
 function seal<T>(value: T): T {
   const given = value as any;
-  for (const target of given.schemaVersion === 3 ? given.targets ?? [] : []) {
+  for (const target of given.schemaVersion !== 2 ? given.targets ?? [] : []) {
     if (!target.claim || !target.obligations) continue;
     const own = target.obligations.filter(({ kind }: { kind: ObligationKind }) => !ADDED_KINDS.has(kind));
     target.obligations = [...own, ...addedOf(target, given.inputs?.contractDigest ?? hash)];
@@ -94,7 +94,7 @@ function proved(): Receipt {
 
 function unsealed(): Receipt {
   return {
-    schemaVersion: 3, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+    schemaVersion: 4, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
     status: "PROVED", reasonCode: null, diagnostics: [], scope: "targets",
     confinement: { mode: "confined", mechanism: "the launcher" },
     inputs: {
@@ -555,7 +555,7 @@ test("members and features are each read a few times, however many there are", (
 
 test("the artifacts are read a few times, however many targets there are", () => {
   const receipt = proved();
-  receipt.targets = seal({ schemaVersion: 3, targets: Array.from({ length: 100 }, () => abs()), artifacts: [], inputs: {}, toolchain: {} }).targets;
+  receipt.targets = seal({ schemaVersion: 4, targets: Array.from({ length: 100 }, () => abs()), artifacts: [], inputs: {}, toolchain: {} }).targets;
   receipt.artifacts.push(...receipt.targets.flatMap((_, i) =>
     i === 0 ? [] : ["program.vpr", "map.json", "resolved-contract.json", "obligations.json", "log.txt", "runner-result.json"].map((f) => artifact(`targets/${i}/${f}`))));
   for (const listed of receipt.artifacts) if (listed.relativePath.endsWith("obligations.json")) listed.sha256 = sha(obligationsFile(receipt.targets[0]!.obligations));
@@ -1487,7 +1487,7 @@ test("the schema accepts the claim, the obligations, the trace and the identity 
 });
 
 test("obligations.json may say that Z3 gave up on an UNKNOWN obligation, and on no other", () => {
-  const of = (state: string, schemaVersion = 3) => loadSchema("obligations")({
+  const of = (state: string, schemaVersion = 4) => loadSchema("obligations")({
     schemaVersion, obligations: [{ ...loopObligation("loop_frame_kept"), state, diagnostic: "why", gaveUp: true }],
   });
   assert.equal(of("UNKNOWN"), null);
@@ -2001,4 +2001,23 @@ test("a claim has the capability of the type that each of its rules works on", (
     adds(f.claim, "call-string", "scalar.string");
     f.claim.profile = "m5";
   });
+});
+
+// g gives a string or null, and f only compares what g gives: no rule of f names a string.
+const nullableString = (g: any, f: any) => {
+  for (const { claim } of [g, f]) claim.profile = "m5";
+  g.claim.result = { type: "string", nullable: ["null"] };
+  drops(g.claim, "return");
+  adds(g.claim, "return-tagged", "scalar.tagged", "scalar.string");
+  adds(f.claim, "equal-tagged", "scalar.tagged", "scalar.string");
+};
+
+test("the base type of a nullable result is that of claim.result, also for a caller", () => {
+  forgery("a result without its string", (g) => drops(g.claim, "scalar.string"), /capabilities/, nullableString);
+  forgery("a callee's result without its string", (_, f) => drops(f.claim, "scalar.string"), /capabilities/, nullableString);
+  forgery("another result type", (g) => (g.claim.result = { type: "bigint" }), /claim.result/, nullableString);
+});
+
+test("claim.result is there exactly in version 4", () => {
+  refused(change(proved, (r) => delete r.targets[0].claim.result), "no result", /claim.result/);
 });
