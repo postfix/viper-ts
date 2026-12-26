@@ -292,6 +292,8 @@ test("a quantified invariant permission failure keeps the paired well-formedness
     main: { ...main("verification_failure", [permission, undefinedRead]), quantifiedPermissionSites: [permissionSite] },
   }));
   is(got, "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+  assert.deepEqual(got.obligations.filter(({ kind }) => kind === "invariant_entry" || kind === "well_formed")
+    .map(({ kind, state }) => [kind, state]), [["invariant_entry", "UNKNOWN"], ["well_formed", "REJECTED"]]);
 
   const unrelated: UnjudgedObligation = {
     ...invariant, id: "invariant_kept:0", kind: "invariant_kept", silverSpan: silver(10),

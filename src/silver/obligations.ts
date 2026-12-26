@@ -117,13 +117,25 @@ export function judgeProof<T extends Listed>(
   const refuted = new Set<T>();
   const quantifiedPermission = (error: RunnerError, obligation: T) => error.reason === 'insufficient.permission' &&
     quantifiedPermissionSites.some(({ id, kind, silverSpan }) => id === obligation.id && kind === obligation.kind &&
-      error.kind === QUANTIFIED_PERMISSION_ERRORS[kind] && atPosition(error, silverSpan));
+      error.kind === QUANTIFIED_PERMISSION_ERRORS[kind] && atPosition(error, silverSpan) &&
+      (kind === 'call_requires' || !obligations.some((wellFormed) => wellFormed.kind === 'well_formed' &&
+        wellFormed.clauseId === obligation.clauseId && inside(error, wellFormed.silverSpan) &&
+        failed.some((other) => other.kind === 'not.wellformed' && other.reason === 'insufficient.permission' &&
+          inside(other, wellFormed.silverSpan)))));
+  const quantifiedPermissionOfWellFormed = (error: RunnerError, obligation: T) => obligation.kind === 'well_formed' &&
+    error.reason === 'insufficient.permission' && quantifiedPermissionSites.some(({ id, kind, silverSpan }) =>
+      (kind === 'invariant_entry' || kind === 'invariant_kept') &&
+      obligations.some((invariant) => invariant.id === id && invariant.kind === kind &&
+        invariant.clauseId === obligation.clauseId) && error.kind === QUANTIFIED_PERMISSION_ERRORS[kind] &&
+      atPosition(error, silverSpan) && inside(error, obligation.silverSpan) &&
+      failed.some((other) => other.kind === 'not.wellformed' && other.reason === 'insufficient.permission' &&
+        inside(other, obligation.silverSpan)));
   const unmatched = failed.filter((error) => {
     // A clause of a callee that reads an element is checked at a call by the function that reads it, whose
     // precondition fails inside the assertion.
     const found = obligations.filter((o) => o.kind === 'call_requires' && error.kind === 'application.precondition'
       ? error.reason === 'assertion.false' && inside(error, o.silverSpan)
-      : (rejects(error, o.kind) || quantifiedPermission(error, o)) &&
+      : (rejects(error, o.kind) || quantifiedPermission(error, o) || quantifiedPermissionOfWellFormed(error, o)) &&
         (o.kind === 'well_formed' ? inside(error, o.silverSpan) : atPosition(error, o.silverSpan)));
     for (const obligation of found) {
       rejected.set(obligation, (rejected.get(obligation) ?? new Set()).add(`${error.kind} (${error.reason})`));

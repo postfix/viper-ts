@@ -416,26 +416,7 @@ export function decide(facts: Facts): Decision {
   if (refused.length > 0) {
     const ofClause = ({ kind, clauseId }: Obligation) =>
       kind === "contract_division" || kind === "contract_index" || kind === "contract_range" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
-    const pairedQuantifiedInvariant = (invariant: Obligation) => {
-      if (invariant.kind !== "invariant_entry" && invariant.kind !== "invariant_kept") return false;
-      const site = facts.main?.quantifiedPermissionSites?.find(({ id, kind, silverSpan }) =>
-        id === invariant.id && kind === invariant.kind && isDeepStrictEqual(silverSpan, invariant.silverSpan));
-      const errors = facts.main?.run.result?.errors ?? [];
-      const permissionKind = invariant.kind === "invariant_entry" ? "invariant.not.established" : "invariant.not.preserved";
-      if (!site || !errors.some((error) => error.kind === permissionKind && error.reason === "insufficient.permission" &&
-        error.start?.line === site.silverSpan.startLine && error.start.column === site.silverSpan.startColumn &&
-        error.end?.line === site.silverSpan.endLine && error.end.column === site.silverSpan.endColumn)) return false;
-      return refused.some((wellFormed) => wellFormed.kind === "well_formed" && wellFormed.clauseId === invariant.clauseId &&
-        errors.some((error) => error.kind === "not.wellformed" && error.reason === "insufficient.permission" &&
-          !!error.start && !!error.end &&
-          (error.start.line > wellFormed.silverSpan.startLine ||
-            (error.start.line === wellFormed.silverSpan.startLine && error.start.column >= wellFormed.silverSpan.startColumn)) &&
-          (error.end.line < wellFormed.silverSpan.endLine ||
-            (error.end.line === wellFormed.silverSpan.endLine && error.end.column <= wellFormed.silverSpan.endColumn))));
-    };
-    if (refused.every((obligation) => ofClause(obligation) || pairedQuantifiedInvariant(obligation))) {
-      return end("CONTRACT_NOT_WELL_DEFINED");
-    }
+    if (refused.every(ofClause)) return end("CONTRACT_NOT_WELL_DEFINED");
     // An index that was not shown to be inside the array is a failure to admit the domain (M6 design).
     const outside = refused.filter(({ kind }) => kind === "index_bounds");
     if (outside.length > 0) {
