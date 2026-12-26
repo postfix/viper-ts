@@ -229,8 +229,9 @@ export function references(rule: Rule) {
     return { differential: [test], adversarial: [test], unsupportedNeighbor: neighbor };
   }
   if (rule.capability === "scalar.bigint-bits") {
-    const test = at("backend/operators-bigint.test.ts", "Silicon proves what Node computes for each form on bigint, and rejects the next value");
-    return { differential: [test], adversarial: [test], unsupportedNeighbor: neighbor };
+    const values = at("backend/operators-bigint.test.ts", "Silicon proves what Node computes for each form on bigint, and rejects the next value");
+    const changed = at("backend/operators-bigint.test.ts", "each bigint bit and shift rule rejects a wrong emitted translation");
+    return { differential: [values, changed], adversarial: [changed], unsupportedNeighbor: neighbor };
   }
   if (rule.capability === "scalar.bigint-power") {
     const test = at("backend/operators-power.test.ts", "Node bigint power and power assignment reject a changed square translation");

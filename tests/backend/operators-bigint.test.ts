@@ -1,8 +1,10 @@
 // The bitwise operators and shifts on bigint against Node, the whole way: parser, typed form, Viper, Silicon
 // (doc/viper-ts-operators-design.md).
 import assert from 'node:assert/strict';
+import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 import type { RunnerRun } from '../../src/backend/runner.ts';
+import type { FunctionIr } from '../../src/lower/ir.ts';
 import { judgeProof } from '../../src/silver/obligations.ts';
 import { lower, type Example } from '../unit/fixtures/lowered.ts';
 import { run, together } from './fixtures/together.ts';
@@ -61,6 +63,69 @@ test("Silicon proves what Node computes for each form on bigint, and rejects the
   for (const fn of programs) assert.ok(got.result!.checkedMembers.includes(`m_${fn.name}`), fn.name);
   const rejected = judged.obligations.flatMap((o, i) => (o.state === 'REJECTED' ? [obligations[i]!.member] : []));
   assert.deepEqual(rejected.sort(), programs.filter((fn) => fn.name.startsWith('wrong_')).map((fn) => `m_${fn.name}`).sort());
+});
+
+test('each bigint bit and shift rule rejects a wrong emitted translation', LIMIT, async () => {
+  const operations = [
+    { name: 'not', parameters: 'a: bigint', body: 'return ~a;', args: [5n], before: '(-v0_a - 1)', after: '(-v0_a)' },
+    { name: 'mask', parameters: 'a: bigint', body: 'return a & 255n;', args: [130n], before: '(v0_a % 256)', after: '(v0_a % 128)' },
+    { name: 'leftLiteral', parameters: 'a: bigint', body: 'return a << 3n;', args: [5n], before: '(v0_a * 8)', after: '(v0_a * 4)' },
+    { name: 'rightLiteral', parameters: 'a: bigint', body: 'return a >> 2n;', args: [9n], before: '(v0_a \\ 4)', after: '(v0_a \\ 2)' },
+    { name: 'leftVariable', parameters: 'a: bigint, b: bigint', body: 'return a << b;', args: [5n, 3n],
+      before: 'js_bigint_shl(v0_a, v1_b)', after: 'js_bigint_shl(v0_a, -v1_b)' },
+    { name: 'rightVariable', parameters: 'a: bigint, b: bigint', body: 'return a >> b;', args: [9n, 2n],
+      before: 'js_bigint_shl(v0_a, -v1_b)', after: 'js_bigint_shl(v0_a, v1_b)' },
+    { name: 'maskAssign', parameters: 'a: bigint', body: 'let r = a; r &= 255n; return r;', args: [130n],
+      before: '(v1_r % 256)', after: '(v1_r % 128)' },
+    { name: 'leftAssign', parameters: 'a: bigint', body: 'let r = a; r <<= 3n; return r;', args: [5n],
+      before: '(v1_r * 8)', after: '(v1_r * 4)' },
+    { name: 'rightAssign', parameters: 'a: bigint', body: 'let r = a; r >>= 2n; return r;', args: [9n],
+      before: '(v1_r \\ 4)', after: '(v1_r \\ 2)' },
+  ] as const;
+  const source = operations.flatMap(({ name, parameters, body }) => ['right', 'wrong'].map((kind) =>
+    `export function ${kind}_${name}(${parameters}): bigint { ${body} }`)).join('\n');
+  const inNode = (symbol: string, args: readonly bigint[]): bigint => {
+    const javascript = stripTypeScriptTypes(source.replaceAll('export function', 'function'));
+    const fn = new Function(`${javascript}\nreturn ${symbol};`) as () => (...values: bigint[]) => bigint;
+    return fn()(...args);
+  };
+  const examples: Example[] = [];
+  const mutations = new Map<string, (method: string) => string>();
+  for (const { name, args, before, after } of operations) {
+    const expected = inNode(`right_${name}`, args);
+    const unfold = name === 'leftVariable' ? powers('a << b', args[1]!)
+      : name === 'rightVariable' ? powers('a >> b', args[1]!) : '';
+    assert.equal(inNode(`wrong_${name}`, args), expected, name);
+    for (const kind of ['right', 'wrong'] as const) {
+      examples.push({ symbol: `${kind}_${name}`, requires: args.map((value, i) => `${i === 0 ? 'a' : 'b'} === ${literal(value)}`),
+        ensures: [`${unfold}result === ${literal(expected)}`] });
+    }
+    mutations.set(`wrong_${name}`, (method) => {
+      assert.ok(method.includes(before), `${name}: ${before}`);
+      return method.replace(before, after);
+    });
+  }
+  const programs = await lower(source, examples);
+  const missing: string[] = [];
+  const edit = (method: string, fn: FunctionIr) => {
+    const mutate = mutations.get(fn.name);
+    if (!mutate) return method;
+    try {
+      return mutate(method);
+    } catch (error) {
+      missing.push(`${fn.name}: ${String(error)}\n${method}`);
+      return method;
+    }
+  };
+  const { text, obligations } = together(programs, edit);
+  assert.deepEqual(missing, []);
+  const got = await run(folder, 'bigint_rule_mutations', text);
+  assert.equal(got.outcome, 'verification_failure', why(got));
+  const judged = judgeProof(obligations, got);
+  assert.deepEqual(judged.unmatched, [], why(got));
+  for (const fn of programs) assert.ok(got.result!.checkedMembers.includes(`m_${fn.name}`), fn.name);
+  const rejected = judged.obligations.flatMap((o, i) => (o.state === 'REJECTED' ? [`${obligations[i]!.member} ${o.kind}`] : []));
+  assert.deepEqual(rejected.sort(), [...mutations.keys()].map((name) => `m_${name} postcondition`).sort());
 });
 
 // A clause that starts with a shift or a mask of a bracketed left operand: each error must be at its obligation.

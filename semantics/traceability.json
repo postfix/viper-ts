@@ -998,6 +998,10 @@
           "test": "Silicon proves what Node computes for each form on bigint, and rejects the next value"
         },
         {
+          "file": "tests/backend/operators-bigint.test.ts",
+          "test": "each bigint bit and shift rule rejects a wrong emitted translation"
+        },
+        {
           "file": "tests/unit/subset.test.ts",
           "test": "bit-not-neighbor"
         },
@@ -1259,6 +1263,10 @@
         {
           "file": "tests/backend/operators-bigint.test.ts",
           "test": "Silicon proves what Node computes for each form on bigint, and rejects the next value"
+        },
+        {
+          "file": "tests/backend/operators-bigint.test.ts",
+          "test": "each bigint bit and shift rule rejects a wrong emitted translation"
         },
         {
           "file": "tests/unit/subset.test.ts",
