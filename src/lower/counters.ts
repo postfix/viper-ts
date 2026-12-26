@@ -15,6 +15,7 @@ export type CounterValue =
   | { kind: 'step'; operator: '+' | '-'; by: bigint };
 
 type Assign = Extract<Statement, { kind: 'assign' }>;
+export type IndexStep = { from: Variable; operator: '+' | '-'; by: bigint };
 type Loop = Extract<Statement, { kind: 'loop' }>;
 
 /** A counter that a statement compares with a whole literal or with the length of an array. */
@@ -24,6 +25,8 @@ const COMPARISONS = new Set(['===', '!==', '<', '<=', '>', '>=']);
 export interface Counters {
   /** The assignments to index counters, each with what it gives. */
   values: Map<Assign, CounterValue>;
+  /** Offset expressions in temporaries that feed array keys or an index-reaching local. */
+  indexSteps: Map<Assign, IndexStep>;
   /** By statement, the index counters that it compares: the fact of each comparison stands in front of it. */
   compared: Map<Statement, Compared[]>;
   /** The same of a clause. */
@@ -54,12 +57,18 @@ function visit(node: unknown, found: (node: Record<string, unknown>) => void): v
 // name in a comparison, in an argument of a call of a function with
 // an array parameter, in a returned value while an `ensures` has `result` in one of these places, in a value that is written to
 // a field or an element, or in a value that is assigned to one that reaches an index.
-function reachingIndex(fn: FunctionIr, body: readonly Statement[]): Set<Variable> {
+function reachingIndex(fn: FunctionIr, body: readonly Statement[]): {
+  variables: Set<Variable>;
+  indexedAssignments: Set<Assign>;
+  assignedTo: Map<Assign, Set<Variable>>;
+} {
   const reaches = new Set<Variable>();
-  // What each variable that is assigned gets its value from.
-  const assigns: { to: Variable; from: Set<Variable> }[] = [];
-  // Temporaries are used again, so each stands for what it got last, or in either branch before the place.
+  const indexedAssignments = new Set<Assign>();
+  // What each assigned variable gets its value from, and which temporary assignments fed it.
+  const assigns: { to: Variable; from: Set<Variable>; temporaries: Set<Assign> }[] = [];
+  // A temporary stands for its last assignment, or the assignments that reach it through either branch.
   type Temporaries = Map<number, Set<Variable>>;
+  type TemporaryAssignments = Map<number, Set<Assign>>;
   const variablesOf = (e: unknown, temporaries: Temporaries): Set<Variable> => {
     const found = new Set<Variable>();
     visit(e, (node) => {
@@ -70,16 +79,31 @@ function reachingIndex(fn: FunctionIr, body: readonly Statement[]): Set<Variable
     });
     return found;
   };
+  const assignmentsOf = (e: unknown, temporaries: TemporaryAssignments): Set<Assign> => {
+    const found = new Set<Assign>();
+    visit(e, (node) => {
+      if (node.kind !== 'variable' || typeof node.variable !== 'object') return;
+      const variable = node.variable as Variable;
+      if (variable.kind === 'temporary') temporaries.get(variable.index)?.forEach((one) => found.add(one));
+    });
+    return found;
+  };
   const reach = (e: unknown, temporaries: Temporaries) => variablesOf(e, temporaries).forEach((variable) => reaches.add(variable));
   let resultIndexes = false;
-  // What has to have a key at a node: the index of an element, and what a quantifier adds.
+  // What has to have a key at a node: an element index or a quantifier term.
   const keyed = (node: Record<string, unknown>): unknown[] =>
     (node.kind === 'element' ? [node.index] : indexTermsOf(node as unknown as Expression));
   visit(fn.ensures, (node) => {
     if ([...variablesOf(keyed(node), new Map())].some(({ kind }) => kind === 'result')) resultIndexes = true;
   });
   // The indexes, arguments and written values in an expression.
-  const uses = (e: unknown, temporaries: Temporaries) => visit(e, (node) => {
+  const uses = (e: unknown, temporaries: Temporaries, assignments: TemporaryAssignments) => visit(e, (node) => {
+    if (node.kind === 'element' || node.kind === 'write-element') {
+      const index = node.index as Expression;
+      if (index.kind === 'variable' && index.variable.kind === 'temporary') {
+        assignments.get(index.variable.index)?.forEach((one) => indexedAssignments.add(one));
+      }
+    }
     reach(keyed(node), temporaries);
     if (node.kind === 'allocate') reach(node.fields, temporaries);
     else if (node.kind === 'array-literal') reach(node.elements, temporaries);
@@ -87,49 +111,65 @@ function reachingIndex(fn: FunctionIr, body: readonly Statement[]): Set<Variable
       reach(node.arguments, temporaries);
     }
   });
-  const merge = (into: Temporaries, ...branches: Temporaries[]) => {
+  const merge = <T,>(into: Map<number, Set<T>>, ...branches: Map<number, Set<T>>[]) => {
     for (const branch of branches) {
       for (const [index, from] of branch) into.set(index, new Set([...into.get(index) ?? [], ...from]));
     }
   };
-  const walk = (list: readonly Statement[], temporaries: Temporaries): void => {
+  const walk = (list: readonly Statement[], temporaries: Temporaries, assignments: TemporaryAssignments): void => {
     for (const s of list) {
       if (s.kind === 'if') {
-        uses(s.condition, temporaries);
+        uses(s.condition, temporaries, assignments);
         const branches = [s.thenBody, s.elseBody].map((branch) => {
           const own = new Map(temporaries);
-          walk(branch, own);
-          return own;
+          const ownAssignments = new Map(assignments);
+          walk(branch, own, ownAssignments);
+          return { own, ownAssignments };
         });
         temporaries.clear();
-        merge(temporaries, ...branches);
+        assignments.clear();
+        merge(temporaries, ...branches.map(({ own }) => own));
+        merge(assignments, ...branches.map(({ ownAssignments }) => ownAssignments));
       } else if (s.kind === 'loop') {
-        walk(s.test, temporaries);
-        uses(s.condition, temporaries);
-        for (const { expression } of s.invariants) uses(expression, new Map());
+        walk(s.test, temporaries, assignments);
+        uses(s.condition, temporaries, assignments);
+        for (const { expression } of s.invariants) uses(expression, new Map(), new Map());
         const own = new Map(temporaries);
-        walk(s.body, own);
-        walk(s.update, own);
+        const ownAssignments = new Map(assignments);
+        walk(s.body, own, ownAssignments);
+        walk(s.update, own, ownAssignments);
         merge(temporaries, own);
+        merge(assignments, ownAssignments);
       } else {
-        uses(s, temporaries);
+        uses(s, temporaries, assignments);
         if (s.kind === 'assign') {
           const from = variablesOf(s.value, temporaries);
-          if (s.variable.kind === 'temporary') temporaries.set(s.variable.index, from);
-          else assigns.push({ to: s.variable, from });
+          if (s.variable.kind === 'temporary') {
+            temporaries.set(s.variable.index, from);
+            assignments.set(s.variable.index, new Set([s]));
+          } else assigns.push({ to: s.variable, from, temporaries: assignmentsOf(s.value, assignments) });
         } else if (s.kind === 'write') reach(s.value, temporaries);
         else if (s.kind === 'write-element') reach([s.index, s.value], temporaries);
         else if (s.kind === 'return' && resultIndexes) reach(s.value, temporaries);
       }
     }
   };
-  walk(body, new Map());
-  for (const { expression } of [...fn.requires, ...fn.ensures]) uses(expression, new Map());
+  walk(body, new Map(), new Map());
+  for (const { expression } of [...fn.requires, ...fn.ensures]) uses(expression, new Map(), new Map());
   for (let size = -1; size !== reaches.size;) {
     size = reaches.size;
     for (const { to, from } of assigns) if (reaches.has(to)) from.forEach((variable) => reaches.add(variable));
   }
-  return reaches;
+  const assignedTo = new Map<Assign, Set<Variable>>();
+  for (const { to, temporaries } of assigns) {
+    if (!reaches.has(to)) continue;
+    for (const one of temporaries) {
+      const all = assignedTo.get(one) ?? new Set<Variable>();
+      all.add(to);
+      assignedTo.set(one, all);
+    }
+  }
+  return { variables: reaches, indexedAssignments, assignedTo };
 }
 
 /** `body` is in temporaries: a temporary stands for the value that was given to it last. */
@@ -210,8 +250,20 @@ export function countersOf(fn: FunctionIr, body: readonly Statement[]): Counters
   walk(body, []);
   for (const [assign] of values) if (others.has(assign.variable)) values.delete(assign);
   const reaches = reachingIndex(fn, body);
-  for (const [assign] of values) if (!reaches.has(assign.variable)) values.delete(assign);
+  for (const [assign] of values) if (!reaches.variables.has(assign.variable)) values.delete(assign);
   const counters = new Set([...values.keys()].map(({ variable }) => variable));
+  const indexSteps = new Map<Assign, IndexStep>();
+  const addIndexStep = (assign: Assign) => {
+    const e = assign.value;
+    if (assign.variable.kind !== 'temporary' || e.kind !== 'binary' || (e.operator !== '+' && e.operator !== '-') ||
+      e.left.kind !== 'variable' || e.left.variable.kind === 'temporary' || e.left.type !== 'number') return;
+    const by = literalOf(e.right);
+    if (by !== undefined) indexSteps.set(assign, { from: e.left.variable, operator: e.operator, by });
+  };
+  for (const assign of reaches.indexedAssignments) addIndexStep(assign);
+  for (const [assign, targets] of reaches.assignedTo) {
+    if ([...targets].some((target) => !counters.has(target))) addIndexStep(assign);
+  }
   const ofCounters = (all: Compared[]) => all.filter(({ counter }) => counters.has(counter));
   for (const [s, all] of compared) compared.set(s, ofCounters(all));
   const falling = new Set<Variable>();
@@ -220,6 +272,7 @@ export function countersOf(fn: FunctionIr, body: readonly Statement[]): Counters
   }
   return {
     values,
+    indexSteps,
     compared,
     comparedIn: (clause) => ofCounters(comparisons(clause)),
     // A variable has its value where it is declared, so one with an assignment outside the loop has it before.

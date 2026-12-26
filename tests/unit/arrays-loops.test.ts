@@ -51,6 +51,27 @@ test('a counter from a.length counts down', LIMIT, async () => {
   assert.ok(body.includes('invariant (js_ix_rep(v2_i) || '), body);
 });
 
+test('subtractions that become insertion-sort indexes have checked key facts', LIMIT, async () => {
+  const { body } = await programOf(`export function f(a: bigint[]): bigint {
+    let i = 1;
+    while (i < a.length) {
+      const key = a[i]!;
+      let j = i;
+      while (j > 0 && a[j - 1]! > key) {
+        a[j] = a[j - 1]!;
+        j--;
+      }
+      a[j] = key;
+      i++;
+    }
+    return 0n;
+  }`, ['w a.[]'], 2);
+  const facts = body.match(new RegExp(String.raw`
+    assert js_ix_literal\(1\) && js_ix_sub\(v\d+_j, 1\)\n +t\d+ := js_num_sub\(v\d+_j, js_num\(js_bits64\(${ONE}\)\)\)
+  `.trim(), 'g')) ?? [];
+  assert.equal(facts.length, 3, body);
+});
+
 test('a number that gets any other value is no counter, and neither is a parameter', LIMIT, async () => {
   for (const update of ['i = i * 2', 'i = i + n', 'i = n', 'i = i + 0.5', 'i = 1 - i']) {
     const { body, obligations } = await programOf(`export function f(a: bigint[], n: number): bigint {

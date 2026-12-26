@@ -1397,6 +1397,13 @@ class Writer {
         this.fact(s.span, () => this.write(this.comparison(one)));
         this.write('\n');
       }
+      const indexStep = s.kind === 'assign' ? this.counters?.indexSteps.get(s) : undefined;
+      if (indexStep) {
+        this.usesArrays = true;
+        this.from(s.span, 'access-check');
+        const step = indexStep.operator === '-' ? 'js_ix_sub' : 'js_ix_add';
+        this.write(`${indent}assert js_ix_literal(${indexStep.by}) && ${step}(${viperName(indexStep.from)}, ${indexStep.by})\n`);
+      }
       const counter = s.kind === 'assign' ? this.counters?.values.get(s) : undefined;
       if (counter && s.kind === 'assign') {
         this.usesArrays = true;
