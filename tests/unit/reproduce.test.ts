@@ -1906,6 +1906,7 @@ test("the redacted report of a bundle holds nothing of the project, and is not r
   const text = readFileSync(file, "utf8");
   const value = JSON.parse(text);
   assert.deepEqual([value.independentlyReproducible, value.requestId, value.targets[0].symbol], [false, receipt.requestId, "zsecretName"]);
+  assert.equal(value.toolchain.codeDigest, receipt.toolchain.codeDigest);
   const hashes = receipt.artifacts.map(({ sha256 }) => sha256).concat(receipt.inputs.contractDigest!,
     h(readFileSync(join(out, "receipt.json"), "utf8")), h(sentinel));
   for (const secret of ["zsecretValue", "987654321", root, ...hashes]) assert.ok(!text.includes(secret), secret);
@@ -2495,4 +2496,42 @@ test("the reader of a bundle decodes of a constant's span only the bytes that it
   const longer = k.indexOf(name, k.indexOf(name) + 1);
   await assert.rejects(readBundle(spanned((span) => Object.assign(span, { startByte: longer, endByte: size }))),
     /the constants of targets\/0 are not those of the saved source/);
+});
+
+// Two builds with one version and one semantics can have different code. What such a build finds otherwise says
+// nothing about the evidence, so it is a difference of the toolchain.
+test("a bundle of a build with other code is a toolchain difference, in both directions", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function id(x: bigint): bigint {\n  return x;\n}\n" },
+    [contract("id", ["result === x"])]);
+  const program = at("program");
+  for (const path of ["src", "schemas", "semantics", "toolchain.lock.json", "package.json"]) {
+    cpSync(join(REPOSITORY, path), join(program, path), { recursive: true });
+  }
+  symlinkSync(join(REPOSITORY, "node_modules"), join(program, "node_modules"));
+  writeFileSync(join(program, "src/hash.ts"), `${readFileSync(join(program, "src/hash.ts"), "utf8")}// Another build.\n`);
+  const other = {
+    verify: (await import(join(program, "src/verify.ts"))).verify as typeof verify,
+    reproduce: (await import(join(program, "src/reproduce.ts"))).reproduce as typeof reproduce,
+  };
+  const { lockPath, host, workDir, configPath } = options;
+  const repeat = { lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  const toolchain = { result: "undecided", differences: [item(null, "toolchain")] };
+  const builds = [{ verify, reproduce }, other];
+  for (const [i, build] of builds.entries()) {
+    const bundle = at(`out/${i}`);
+    const { output } = await build.verify({ ...options, out: bundle });
+    assert.equal(output.status, "PROVED", JSON.stringify(output));
+    assert.deepEqual((await build.reproduce({ ...repeat, bundle })).output, { result: "match", differences: [] }, `build ${i}`);
+    assert.deepEqual((await builds[1 - i]!.reproduce({ ...repeat, bundle })).output, toolchain, `from build ${i}`);
+  }
+
+  // A receipt without the digest, as an older build wrote it, or with another one: it is read, and never a match.
+  const bundle = at("out/0");
+  const { codeDigest } = JSON.parse(readFileSync(join(bundle, "receipt.json"), "utf8")).toolchain;
+  for (const forged of [undefined, "0".repeat(64)]) {
+    rewrite(bundle, (receipt) => (receipt.toolchain.codeDigest = forged));
+    assert.deepEqual((await reproduce({ ...repeat, bundle })).output, toolchain, String(forged));
+  }
+  rewrite(bundle, (receipt) => (receipt.toolchain.codeDigest = codeDigest));
+  assert.deepEqual((await reproduce({ ...repeat, bundle })).output, { result: "match", differences: [] });
 });

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { satisfies } from '../../src/evaluate.ts';
 import { candidates, narrowing, prepareCandidates } from '../../src/evidence/witness.ts';
 import type { FunctionIr } from '../../src/lower/ir.ts';
-import { numberOf, stringText, type Value } from '../../src/values.ts';
+import { numberOf, numberText, stringText, type Value } from '../../src/values.ts';
 import { lower } from './fixtures/lowered.ts';
 
 const LIMIT = { timeout: 600_000 };
@@ -128,4 +128,20 @@ test('judging ends at the limit of work, and keeps the values that it did not ju
   assert.equal(none[0], 1000);
   assert.ok(little.length < none.length && !little.includes(1000) && little.includes(0), little.join());
   assert.ok(all.every((x) => x > 1000) && all.length > 0, all.join());
+});
+
+// No clause of a contract can write NaN, so this one is made by hand: `x !== NaN` holds for every x, NaN
+// included, and a set of the values ruled out would find NaN in itself (code-review-28).
+test('a comparison with NaN takes no value out', () => {
+  const span = { file: 'src/f.ts', startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
+  const x = { kind: 'parameter', index: 0, name: 'x', type: 'number' } as const;
+  const clause = {
+    id: 'requires[0]', span,
+    expression: {
+      kind: 'binary', operator: '!==', type: 'boolean', span,
+      left: { kind: 'variable', variable: x, type: 'number', span }, right: { kind: 'literal', value: NaN, type: 'number', span },
+    } as const,
+  };
+  const list: Value[] = [{ type: 'number', value: numberText(NaN) }, { type: 'number', value: numberText(1) }];
+  assert.equal(narrowing([clause])(list, '0'), list);
 });
