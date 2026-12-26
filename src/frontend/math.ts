@@ -47,18 +47,18 @@ async function isLibraryMath(symbol: Symbol | undefined, isLibrary: IsLibrary): 
 }
 
 /**
- * The work of the search, counted so that tests can bound it without a clock: the nodes and types that were
+ * The work of the search, and of the other long walks of the project, counted so that tests can bound it without a clock: the nodes and types that were
  * looked at, and the most of them between two turns of the event loop.
  */
 export const searchWork = { steps: 0, longest: 0, sinceTurn: 0 };
-const count = () => {
+export const count = () => {
   searchWork.steps++;
   searchWork.longest = Math.max(searchWork.longest, ++searchWork.sinceTurn);
 };
 // The event loop gets its turn after this much work, so that the time limit and Ctrl+C take effect.
 const WORK_BETWEEN_TURNS = 5_000;
-const due = () => searchWork.sinceTurn >= WORK_BETWEEN_TURNS;
-async function turn(): Promise<void> {
+export const due = () => searchWork.sinceTurn >= WORK_BETWEEN_TURNS;
+export async function turn(): Promise<void> {
   searchWork.sinceTurn = 0;
   await setImmediate();
 }
