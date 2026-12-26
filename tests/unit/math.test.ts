@@ -8,7 +8,6 @@ import { rules } from '../../src/lower/lower.ts';
 import { checked, project } from './helpers/loops.ts';
 
 const LIMIT = { timeout: 600_000 };
-const OPEN = { math: true };
 const body = (value: string, parameters = 'x: number, y: number') => `export function f(${parameters}): number { return ${value}; }`;
 
 const ACCEPTED: Record<string, [string, string]> = {
@@ -29,7 +28,7 @@ const ACCEPTED: Record<string, [string, string]> = {
 
 for (const [name, [value, rule]] of Object.entries(ACCEPTED)) {
   test(`Math is accepted: ${name}`, LIMIT, async (t) => {
-    const found = await checked(t, body(value), {}, {}, OPEN);
+    const found = await checked(t, body(value), {}, {});
     assert.deepEqual(found.rejections, []);
     assert.ok(found.rules.includes(rule), found.rules.join());
   });
@@ -37,7 +36,7 @@ for (const [name, [value, rule]] of Object.entries(ACCEPTED)) {
 
 test('a tagged argument of Math is narrowed, and a call can be a statement', LIMIT, async (t) => {
   const source = 'export function f(x: number | null): number { if (x === null) { return 0; } Math.abs(x); return Math.abs(x); }';
-  const found = await checked(t, source, {}, {}, OPEN);
+  const found = await checked(t, source, {}, {});
   assert.deepEqual(found.rejections, []);
   assert.ok(found.rules.includes('narrow') && found.rules.includes('math-abs-number'), found.rules.join());
 });
@@ -57,7 +56,7 @@ test('the functions with no exact meaning, random and the other functions are re
   const { check } = await import('./helpers/project.ts');
   const opened = await project(t, source, lib);
   for (const [i, [call, message]] of refused.entries()) {
-    const found = await check(opened, {}, `f${i || ''}`, 'src/main.ts', new Set(), OPEN);
+    const found = await check(opened, {}, `f${i || ''}`, 'src/main.ts', new Set());
     assert.deepEqual(found.rejections.map((one) => [one.reasonCode, one.message]), [['UNSUPPORTED_SYNTAX', message]], call);
   }
 });
@@ -81,17 +80,20 @@ const REFUSED: Record<string, [string, RegExp]> = {
 
 for (const [name, [source, message]] of Object.entries(REFUSED)) {
   test(`Math is refused: ${name}`, LIMIT, async (t) => {
-    const found = await checked(t, source, {}, {}, OPEN);
+    const found = await checked(t, source, {}, {});
     assert.notEqual(found.reasonCode, null);
     assert.ok(found.rejections.some((one) => message.test(one.message)), JSON.stringify(found.rejections));
     assert.ok(!found.rules.some((rule) => rule.startsWith('math-')), found.rules.join());
   });
 }
 
-test('while the gate is closed, a call of Math is refused as before', LIMIT, async (t) => {
-  const found = await checked(t, body('Math.abs(x)', 'x: number'));
-  assert.deepEqual(found.rejections.map(({ reasonCode, message }) => [reasonCode, message]),
-    [['UNSUPPORTED_SYNTAX', 'only a call name(...) of a function is supported']]);
+// The gate is judged by the run, which names it (verify tests): the check reads Math also while it is closed.
+test('the check reports the rules and the first use of Math, so that a run can refuse them at the gate', LIMIT, async (t) => {
+  const source = body('Math.abs(x)', 'x: number');
+  const found = await checked(t, source);
+  assert.deepEqual(found.rejections, []);
+  assert.ok(found.rules.includes('math-abs-number'), found.rules.join());
+  assert.equal(source.slice(found.mathAt!.start, found.mathAt!.end), 'Math');
 });
 
 // Design "A changed Math". The text is that of src/other.ts, a file that the target does not import.

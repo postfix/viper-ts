@@ -82,6 +82,8 @@ export interface FunctionCheck {
    * its clauses, and a closed one points here.
    */
   places: ReadonlyMap<string, { start: number; end: number }>;
+  /** The first use of the library's `Math` in the function. */
+  mathAt?: { start: number; end: number };
   /** The loops of the body. */
   loops: LoopCheck[];
 }
@@ -193,7 +195,7 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   /** The positions of the identifiers `undefined` of the target that are not the global one. */
   otherUndefineds: ReadonlySet<number>;
   /** The positions of the identifiers `Math` of the target that mean that of the library. */
-  maths: ReadonlySet<number>;
+  maths: ReadonlyMap<number, Identifier>;
   /** By the position of its name, each identifier of the target that names a variable of a module. */
   constants: ReadonlyMap<number, ConstantUse>;
   rejectName: Reject;
@@ -1130,13 +1132,11 @@ function returns(statements: Iterable<Statement>, depth = 0): boolean {
 export interface Extensions {
   /** A result type that is not written. */
   inferResult?: boolean;
-  /** `Math`. */
-  math?: boolean;
   /** Module constants. */
   constants?: boolean;
 }
 
-const UNWRITTEN = 'the result type must be written';
+export const UNWRITTEN = 'the result type must be written';
 
 export async function checkFunction(
   file: SourceFile, fn: FunctionDeclaration, checker: Checker,
@@ -1175,7 +1175,8 @@ export async function checkFunction(
   };
   const walk: Walk = {
     otherUndefineds: await otherUndefineds(checker, fn),
-    maths: extensions.math ? await libraryMaths(checker, target.isLibrary!, fn) : new Set(),
+    // `Math` is looked up also while its gate is closed, so that the refusal can name the gate.
+    maths: target.isLibrary ? await libraryMaths(checker, target.isLibrary, fn) : new Map(),
     constants: extensions.constants ? await target.constants!() : new Map(),
     reject: reject(1, 'UNSUPPORTED_SYNTAX'),
     rejectName: reject(2, 'UNSUPPORTED_SYNTAX'),
@@ -1395,6 +1396,7 @@ export async function checkFunction(
   const reasonCode = sorted[0]?.reasonCode ?? null;
   const rejections = listed<Rejection>(sorted, (more) =>
     ({ reasonCode: reasonCode!, message: `${more} more rejections are not listed`, range: { start, end: fn.end } }));
+  const [firstMath] = walk.maths.values();
   return {
     reasonCode,
     rejections,
@@ -1405,7 +1407,8 @@ export async function checkFunction(
     returnType: walk.returnType ? baseOf(walk.returnType) as ValueType : null,
     ...(returnNullable && { returnNullable }),
     ...(await undefinedIsHidden(checker, fn) && { undefinedHidden: true as const }),
-    ...(extensions.math && !await mathIsHidden(checker, target.isLibrary!, fn) && { math: true as const }),
+    ...(target.isLibrary && !await mathIsHidden(checker, target.isLibrary, fn) && { math: true as const }),
+    ...(firstMath && { mathAt: { start: firstMath.getStart(file), end: firstMath.end } }),
     ...(returnLiterals && { returnLiterals }),
     ...(walk.localDomains.size > 0 && { localDomains: walk.localDomains }),
     ...(walk.constants.size > 0 && { constants: new Map([...walk.constants].flatMap(([at, use]) =>
