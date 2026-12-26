@@ -46,6 +46,14 @@
   {
    "id": "module.constant",
    "gate": "closed"
+  },
+  {
+   "id": "scalar.number-bits",
+   "gate": "closed"
+  },
+  {
+   "id": "scalar.number-shift",
+   "gate": "closed"
   }
  ],
  "evidence": {

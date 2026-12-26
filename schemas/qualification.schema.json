@@ -10,14 +10,14 @@
     "test262Commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "capabilities": {
       "type": "array",
-      "minItems": 11,
-      "maxItems": 11,
+      "minItems": 13,
+      "maxItems": 13,
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": ["id", "gate"],
         "properties": {
-          "id": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant"] },
+          "id": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant", "scalar.number-bits", "scalar.number-shift"] },
           "gate": { "enum": ["open", "closed"] }
         }
       }

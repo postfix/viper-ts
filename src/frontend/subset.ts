@@ -139,6 +139,9 @@ const OPERATORS = new Map<SyntaxKind, string>([
   [SyntaxKind.GreaterThanToken, '>'], [SyntaxKind.GreaterThanEqualsToken, '>='],
   [SyntaxKind.EqualsEqualsEqualsToken, '==='], [SyntaxKind.ExclamationEqualsEqualsToken, '!=='],
   [SyntaxKind.AmpersandAmpersandToken, '&&'], [SyntaxKind.BarBarToken, '||'],
+  [SyntaxKind.AmpersandToken, '&'], [SyntaxKind.BarToken, '|'], [SyntaxKind.CaretToken, '^'], [SyntaxKind.TildeToken, '~'],
+  [SyntaxKind.LessThanLessThanToken, '<<'], [SyntaxKind.GreaterThanGreaterThanToken, '>>'],
+  [SyntaxKind.GreaterThanGreaterThanGreaterThanToken, '>>>'],
 ]);
 
 type Reject = (node: Node, message: string) => void;
@@ -288,10 +291,7 @@ export function objectName({ expression }: PropertyAccessExpression): Identifier
 
 // The compound assignments that doc/viper-ts-updates-design.md refuses wherever they stand.
 const UNSUPPORTED_COMPOUND = new Map<SyntaxKind, string>([
-  [SyntaxKind.AsteriskAsteriskEqualsToken, '**='], [SyntaxKind.LessThanLessThanEqualsToken, '<<='],
-  [SyntaxKind.GreaterThanGreaterThanEqualsToken, '>>='],
-  [SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken, '>>>='], [SyntaxKind.AmpersandEqualsToken, '&='],
-  [SyntaxKind.BarEqualsToken, '|='], [SyntaxKind.CaretEqualsToken, '^='], [SyntaxKind.QuestionQuestionEqualsToken, '??='],
+  [SyntaxKind.AsteriskAsteriskEqualsToken, '**='], [SyntaxKind.QuestionQuestionEqualsToken, '??='],
 ]);
 
 /** The message for such an operator; undefined for any other expression. */

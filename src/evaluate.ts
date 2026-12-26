@@ -141,6 +141,12 @@ function numberBinary(operator: string, x: number, y: number): number | boolean 
     case "<=": return x <= y;
     case ">": return x > y;
     case ">=": return x >= y;
+    case "&": return x & y;
+    case "|": return x | y;
+    case "^": return x ^ y;
+    case "<<": return x << y;
+    case ">>": return x >> y;
+    case ">>>": return x >>> y;
     case "Math.max": return max(x, y);
     case "Math.min": return min(x, y);
   }
@@ -199,6 +205,7 @@ export function evaluate(expression: Expression, environment: Environment, work:
       if (typeof operand === "bigint") work.charge(Math.floor(words(operand) / 8));
       // The minus of a bigint and of a number; TypeScript has no type for "either of the two".
       if (expression.operator === "!") return !operand;
+      if (expression.operator === "~") return ~(operand as number);
       return expression.operator === "-" ? -(operand as number) : MATH[expression.operator]!(operand as number);
     }
     case "conditional": {

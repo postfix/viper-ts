@@ -7,7 +7,7 @@ import { loadSchema, parseJson } from '../json.ts';
 import type { Type } from '../lower/ir.ts';
 import { baseOf, isTagged } from '../values.ts';
 
-export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'scalar.string' | 'scalar.tagged' | 'heap.record' | 'control.loop' | 'call.closed' | 'function.inferred-result' | 'scalar.math' | 'module.constant';
+export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'scalar.string' | 'scalar.tagged' | 'heap.record' | 'control.loop' | 'call.closed' | 'function.inferred-result' | 'scalar.math' | 'module.constant' | 'scalar.number-bits' | 'scalar.number-shift';
 
 const OF_TYPE: Record<Type, CapabilityId> = {
   boolean: 'scalar.bool', bigint: 'scalar.bigint', number: 'scalar.number', string: 'scalar.string',
