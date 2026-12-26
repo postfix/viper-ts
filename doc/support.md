@@ -621,7 +621,7 @@ The claim of a target lists its constants with their values, so another value is
 
 ### Built-ins of `Number` and `Object`
 
-A body and a clause can use `NaN`, `Infinity`, `Number.MAX_SAFE_INTEGER`, `Number.isNaN(x)`, `Number.isFinite(x)`, `Number.isInteger(x)`, `Number.isSafeInteger(x)` and `Object.is(a, b)`. A predicate is false for a value that is not a number. `Object.is` compares two numbers as SameValue does: NaN is NaN, and `0` is not `-0`. On two bigints, booleans, strings or records it is `===`.
+A body and a clause can use `NaN`, `Infinity`, `Number.MAX_SAFE_INTEGER`, `Number.isNaN(x)`, `Number.isFinite(x)`, `Number.isInteger(x)`, `Number.isSafeInteger(x)` and `Object.is(a, b)`. These `Number` predicates accept a `number` or a type that combines `number` with `null`, `undefined`, or both. They return `false` for a nullish value within such a union. Arguments of type `string`, `boolean`, `bigint`, a record type, or a standalone nullish type are unsupported. `Object.is` compares two numbers as SameValue does: NaN is NaN, and `0` is not `-0`. On two bigints, booleans, strings or records it is `===`.
 
 The names have to be those of the library of the compiler: a parameter, a local, an import, a constant, a `declare global` or an added member of the same name is another thing. Another number of arguments, `...`, `?.`, `Number["isNaN"]` and a predicate as a value are refused.
 
