@@ -388,7 +388,8 @@ test('the inputs of the witness search have the values of the constants', LIMIT,
   const source = `import { TAG } from './k.js';
 const BODY = -37n, ASKED = 4100n, ENSURED = 512.25;
 export function f(x: bigint, y: number, s: string): bigint { return s === TAG && y > 0 ? BODY : x; }`;
-  const got = await judged(t, source, { requires: ['x < ASKED'], ensures: ['y === ENSURED'] },
+  // The clause reads two parameters, so no value is taken out of a list by it.
+  const got = await judged(t, source, { requires: ['x < ASKED || y !== y'], ensures: ['y === ENSURED'] },
     { 'src/k.ts': "export const TAG = 'tagged';" });
   assert.deepEqual(got.said, []);
   const inputs = [...candidates(got.fn!)].map((input) => input.arguments);
