@@ -1489,6 +1489,51 @@
    "id": "false-not-equal-array",
    "sha256": "9db41cef5b8345272ba7e3afb966373749cafc396661cd6656afc92ca0f101c0",
    "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "manifest",
+   "sha256": "d8aa7a2f95d663cc35c18c94b3c85161fdb64231977c53a2d0f83974bc08599c",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "true-empty-range",
+   "sha256": "9b8cea1f509d6c213842d84a9bf710cc3c6e76440873208e12b71bf3c65d92bd",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "false-empty-exists",
+   "sha256": "158dd64390636868bd1ae9bbe5eff16b068cb78dd07888941906d7b76d2a9d4a",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "false-past-end-requires",
+   "sha256": "88b2dcde262f66e703483b26aa6bb4ceeaf8231c69bb9b8306785798b5cac377",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "false-past-end-witness",
+   "sha256": "29d18106216d305bb5624afbe939c4c7803320c7c4c70059e940dc820fcffa68",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "false-quantified-past-end",
+   "sha256": "900ccf266979a7536d7e18951a6266cf3b417df8fece0a5e1e9620d57e51a403",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "true-nonempty-range",
+   "sha256": "bec1665c6550bd2c2ff27798cbd5db1555044a72926416a541c395e167f13e54",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "true-nonempty-exists",
+   "sha256": "523395c81de60a1252e9c6873d63d87941babb13611e58580cd7f300e9c33ae0",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "false-forall-first-element",
+   "sha256": "b520a9f148b7f5d8e3ca7562e6288668bc0b688af1e1dbea68875436abbfd894",
+   "reason": "Add verified scalar quantifier contract cases"
   }
  ]
 }

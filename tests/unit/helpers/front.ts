@@ -114,7 +114,7 @@ export async function differences(c: CorpusCase, workspace: ReturnType<typeof cr
     }
     // The rules of a case are those of all its targets that have a claim, as in the run with the prover.
     if (c.rules.length > 0) {
-      const used = [...new Set(features.flat())].filter((one) => !/^(scalar|heap|control|call|function|module)\./.test(one)).sort();
+      const used = [...new Set(features.flat())].filter((one) => !/^(scalar|heap|control|call|function|module|contract)\./.test(one)).sort();
       if (JSON.stringify(used) !== JSON.stringify(c.rules)) found.push(`rules: recorded ${c.rules.join()}, the front end uses ${used.join()}`);
     }
     return found;

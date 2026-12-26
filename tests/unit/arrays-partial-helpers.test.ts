@@ -38,7 +38,9 @@ test('the table names every helper that has a precondition', () => {
   const directory = new URL('../../semantics/', import.meta.url);
   const partial = readdirSync(directory).filter((name) => name.endsWith('.vpr')).flatMap((name) =>
     [...readFileSync(new URL(name, directory), 'utf8').matchAll(/^function (\w+)\(.*\n {2}requires /gm)].map((found) => found[1]!));
-  assert.deepEqual(Object.keys(CALLS).sort(), partial.sort());
+  // Quantifier range emission and tagged-context refusal are tested in quantifiers-emit.test.ts and quantifiers.test.ts.
+  assert.ok(partial.includes('js_ix_bound'));
+  assert.deepEqual(Object.keys(CALLS).sort(), partial.filter((name) => name !== 'js_ix_bound').sort());
 });
 
 test('a clause calls each helper where no tag stands over it', LIMIT, async () => {
