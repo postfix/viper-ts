@@ -200,6 +200,15 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
           (object.current as Map<string, Concrete>).set(statement.field, given);
           return undefined;
         }
+        case "write-element": {
+          const array = value(statement.array, at) as ArrayObject;
+          const index = value(statement.index, at) as number;
+          const given = value(statement.value, at) as Concrete;
+          // Outside the array JavaScript makes a property, which no clause of the subset can read back.
+          if (!(Number.isInteger(index) && index >= 0 && index < array.current.length)) throw new Stop("no-value");
+          (array.current as Concrete[])[index] = given;
+          return undefined;
+        }
         case "evaluate":
           value(statement.value, at);
           return undefined;

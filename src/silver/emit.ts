@@ -232,7 +232,9 @@ function elementTypes(fn: FunctionIr): ValueType[] {
   const walk = (node: unknown): void => {
     if (typeof node !== 'object' || node === null) return;
     const one = node as Expression;
-    if (one.kind === 'element') types.add(typeOfElements(one.array.type));
+    if (one.kind === 'element' || (node as Statement).kind === 'write-element') {
+      types.add(typeOfElements((node as Extract<Statement, { kind: 'write-element' }>).array.type));
+    }
     Object.values(node).forEach(walk);
   };
   walk(fn.body);
@@ -698,17 +700,31 @@ class Writer {
     this.write(`)\n${indent}`);
   }
 
-  /**
-   * `target := a[e]`: the check of the effect, the facts about the key, the obligation that the index is inside the
-   * array, and the read of the slot (M6 design "Indexes" and "Effects").
-   */
   element(target: Variable, { array, index, span }: Extract<Expression, { kind: 'element' }>, indent: string): void {
-    if (array.kind !== 'variable') throw new TypeError('an array is read through a variable');
+    const location = this.location(array, index, 'read', span, indent);
+    this.from(span, 'assignment', 'source');
+    this.write(`${viperName(target)} := ${location}`);
+  }
+
+  /** `a[e] = v`, with the checks of a read and the effect in the mode `write`. */
+  writeElement(
+    { array, index, value, span, targetSpan }: Extract<Statement, { kind: 'write-element' }>, indent: string,
+  ): void {
+    const location = this.location(array, index, 'write', targetSpan, indent);
+    this.from(span, 'assignment', 'source');
+    this.write(`${location} := `);
+    this.expression(value);
+  }
+
+  // The field of the element `array[index]`, behind the check of the effect, the facts about the key and the
+  // obligation that the index is inside the array.
+  private location(array: Expression, index: Expression, mode: 'read' | 'write', span: SourcePosition, indent: string): string {
+    if (array.kind !== 'variable') throw new TypeError('an array is reached through a variable');
     this.usesArrays = true;
     const name = viperName(array.variable);
     const type = typeOfElements(array.type);
-    const { roots, made } = this.elementAccess(array.variable);
-    this.accessCheck(roots, made, { kind: 'read_effect', sourceSpan: span }, indent);
+    const { roots, made } = this.elementAccess(array.variable, mode);
+    this.accessCheck(roots, made, { kind: `${mode}_effect`, sourceSpan: span }, indent);
     const length = `js_length(${name})`;
     const bounds = (condition: string) => {
       this.write('assert ');
@@ -731,8 +747,7 @@ class Writer {
       // One obligation: Silicon would give the error of a conjunction at the part that fails.
       bounds(`!(!js_num_eq(${at}, js_of_index(${key})) || 0 > ${key} || ${key} >= ${length})`);
     }
-    this.from(span, 'assignment', 'source');
-    this.write(`${viperName(target)} := js_slot(${name}, ${key}).${elementField(type)}`);
+    return `js_slot(${name}, ${key}).${elementField(type)}`;
   }
 
   /**
@@ -818,12 +833,13 @@ class Writer {
       : `js_ix_length(${length}) && js_ix_literal(${value.by}) && ${step}(js_of_index(${length}), ${value.by})`;
   }
 
-  // What allows a read of an element of `array`: it is a root with an effect on elements of the type, or it is
-  // none of the arrays that the method was given.
-  private elementAccess(array: Variable): { roots: string[]; made: string } {
+  // What allows an access to an element of `array`: it is a root with an effect on elements of the type, one in
+  // the mode `write` for a write, or it is none of the arrays that the method was given.
+  private elementAccess(array: Variable, mode: 'read' | 'write'): { roots: string[]; made: string } {
     const name = viperName(array);
     const type = typeOfElements(array.type);
-    const roots = (this.fn.elementEffects ?? []).map(({ parameter }) => this.fn.parameters[parameter]!)
+    const roots = (this.fn.elementEffects ?? []).filter((effect) => mode === 'read' || effect.mode === 'write')
+      .map(({ parameter }) => this.fn.parameters[parameter]!)
       .filter((root) => typeOfElements(root.type) === type).map((root) => `${name} == ${viperName(root)}`);
     const others = arraysOf(this.fn, type).map((parameter) => `${name} != ${viperName(parameter)}`);
     return { roots, made: others.length === 0 ? 'true' : others.join(' && ') };
@@ -838,8 +854,9 @@ class Writer {
         return;
       }
       const field = elementField(line.type);
+      const unwritten = line.written.map((variable) => ` && js_slot_a(l) != ${viperName(variable)}`).join('');
       this.line('loop_frame', span,
-        `forall l: Ref :: {l.${field}} l in ${locations(line.type)} ==> l.${field} == old[l_loop${index}](l.${field})`, 0, indent);
+        `forall l: Ref :: {l.${field}} l in ${locations(line.type)}${unwritten} ==> l.${field} == old[l_loop${index}](l.${field})`, 0, indent);
       return;
     }
     const name = viperName(line.variable);
@@ -853,7 +870,7 @@ class Writer {
         `forall k: Int :: {js_slot(${name}, k)} 0 <= k && k < ${length} ==> js_slot(${name}, k) in ${locations(typeOfElements(line.variable.type))}`,
         0, indent);
     } else {
-      const { roots, made } = this.elementAccess(line.variable);
+      const { roots, made } = this.elementAccess(line.variable, 'write' in line && line.write ? 'write' : 'read');
       const condition = roots.length === 0 ? made : [...roots, `(${made})`].join(' || ');
       this.line('loop_frame', span, `(${condition})`, 1, indent);
     }
@@ -1027,7 +1044,7 @@ class Writer {
         this.write(`${indent}assert ${this.counted(s.variable, counter)}\n`);
       }
       // Behind a check, the assignment or write has its own origin.
-      const access = s.kind === 'write' || (s.kind === 'assign' && (s.value.kind === 'field' || s.value.kind === 'element'));
+      const access = s.kind === 'write' || s.kind === 'write-element' || (s.kind === 'assign' && (s.value.kind === 'field' || s.value.kind === 'element'));
       if (access) this.from(s.span, 'access-check');
       else if (s.kind === 'assign') this.assigned(s.variable, s.value, s.span);
       else if (s.kind === 'return') this.from(s.span, 'return', 'source');
@@ -1037,6 +1054,8 @@ class Writer {
         this.check(s.object, s.field, 'write', { kind: 'write_effect', sourceSpan: s.targetSpan }, indent);
         this.from(s.span, 'assignment', 'source');
         this.store(viperName(s.object), s.field, s.value, indent);
+      } else if (s.kind === 'write-element') {
+        this.writeElement(s, indent);
       } else if (s.kind === 'assign') {
         if (s.value.kind === 'allocate') this.allocate(s.variable, s.value, indent);
         else if (s.value.kind === 'call') this.call(s.variable, s.value, indent);
@@ -1355,7 +1374,10 @@ function returnedElements(out: Writer): void {
     const array = viperName(rootOf(effect));
     const type = typeOfElements(rootOf(effect).type);
     const cell = `js_slot(${array}, k).${elementField(type)}`;
-    ensures(out, 'frame', effect,
+    // The array keeps its elements when it is none of the written roots, which can be the same object.
+    const others = effects.filter((other) => other.mode === 'write' && typeOfElements(rootOf(other).type) === type)
+      .map((other) => `${array} != ${viperName(rootOf(other))}`);
+    ensures(out, 'frame', effect, `${others.length === 0 ? '' : `(${others.join(' && ')}) ==> `}` +
       `forall k: Int :: {js_slot(${array}, k)} 0 <= k && k < js_length(${array}) ==> ${cell} == old(${cell})`);
   }
 }

@@ -171,6 +171,13 @@ const CASES: Record<string, Case> = {
     contracts: { f: { ensures: ["a[0] > 0n || result === x"], effects: [{ root: "a", elements: true, mode: "read" }] } },
     answers: all("unread"), expected: ["CONTRACT_NOT_WELL_DEFINED"],
   },
+  // A write and an update: the obligations of the receipt are those that the statements need.
+  arrayWritten: {
+    source: "export function f(a: bigint[], x: bigint): bigint {\n  a[0] = x;\n  a[1]! += 1n;\n  return x;\n}\n",
+    contracts: { f: { requires: ["a.length > 1"], ensures: ["result === x"], effects: [{ root: "a", elements: true, mode: "write" }] } },
+    expected: ["PROVED"],
+    older: null,
+  },
   // The receipt holds the witness's array, the array after the call and the accesses.
   arrayViolated: {
     source: "export function f(a: bigint[], x: bigint): bigint {\n  return x;\n}\n",

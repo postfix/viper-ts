@@ -34,6 +34,7 @@ const statements = (list: Statement[]): unknown[] => list.map((s) =>
   s.kind === 'assign' ? `${expression({ kind: 'variable', variable: s.variable, type: s.variable.type, span: s.span })} = ${expression(s.value)}`
     : s.kind === 'return' ? `return ${expression(s.value)}`
     : s.kind === 'write' ? `${object(s.object)}.${s.field} = ${expression(s.value)}`
+    : s.kind === 'write-element' ? `${expression(s.array)}[${expression(s.index)}] = ${expression(s.value)}`
       : s.kind === 'if' ? { if: expression(s.condition), then: statements(s.thenBody), else: statements(s.elseBody) }
       : s.kind === 'evaluate' ? `evaluate ${expression(s.value)}`
       : {

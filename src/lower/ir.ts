@@ -75,6 +75,11 @@ export type Statement = Node & (
   /** `a.f = e`. `targetSpan` is that of `a.f`. */
   | { kind: 'write'; object: Variable; field: string; value: Expression; targetSpan: SourcePosition }
   /**
+   * `a[i] = e`. `targetSpan` is that of `a[i]`. `update` says that `value` reads that element by these two
+   * expressions, which JavaScript evaluates once.
+   */
+  | { kind: 'write-element'; array: Expression; index: Expression; value: Expression; update?: true; targetSpan: SourcePosition }
+  /**
    * A `while` or a `for`, whose `init` stands as statements before it. `test` computes what `condition` reads
    * and is empty until temporaries.ts fills it. `scope` has the record variables in scope, in the order of
    * their declaration.

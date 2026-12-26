@@ -571,6 +571,11 @@ function neededByStatement(s: Statement, callees: FunctionIr["callees"]): Needed
     case "evaluate": return read(s.value);
     case "if": return [...read(s.condition), ...all(s.thenBody), ...all(s.elseBody)];
     case "write": return [...read(s.value), { kind: "write_effect", sourceSpan: s.targetSpan }];
+    case "write-element": return [
+      // Of an update, the array and the index stand in the read of the value.
+      ...(s.update ? [] : [...read(s.array), ...read(s.index)]), ...read(s.value),
+      { kind: "write_effect", sourceSpan: s.targetSpan }, { kind: "index_bounds", sourceSpan: s.targetSpan },
+    ];
     case "loop": return [
       ...all(s.test), ...read(s.condition), ...all(s.body), ...all(s.update),
       ...s.invariants.flatMap(({ id, span }) =>
@@ -662,6 +667,7 @@ function divisionsOfStatement(s: Statement): Division[] {
     case "assign":
     case "return":
     case "write": return dividing(s.value);
+    case "write-element": return [...(s.update ? [] : [...dividing(s.array), ...dividing(s.index)]), ...dividing(s.value)];
     case "if": return [...dividing(s.condition), ...[...s.thenBody, ...s.elseBody].flatMap(divisionsOfStatement)];
     // A division of an invariant clause has one obligation, although Silicon can report it for the start and the round.
     case "loop": return [

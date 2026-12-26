@@ -980,6 +980,13 @@ function tooDeep(node: Statement, depth: number): boolean {
 // An assignment with `=` to a variable or a field. `at` is what a rejection of the whole points at.
 function checkAssignment(walk: Walk, at: Node, expression: Node, scope: Scope, depth: number, only1: string): void {
   const { left, operatorToken, right } = expression as BinaryExpression;
+  if (expression.kind === SyntaxKind.BinaryExpression && operatorToken.kind === SyntaxKind.EqualsToken &&
+    left.kind === SyntaxKind.ElementAccessExpression) {
+    only(walk, expression, [left, operatorToken, right]);
+    const type = checkElementTarget(walk, left as ElementAccessExpression, scope, depth);
+    useOn(walk, 'write-element', type, at);
+    return checkValue(walk, right, scope, depth, type);
+  }
   if (expression.kind !== SyntaxKind.BinaryExpression || operatorToken.kind !== SyntaxKind.EqualsToken ||
     (left.kind !== SyntaxKind.Identifier && left.kind !== SyntaxKind.PropertyAccessExpression)) {
     return walk.reject(at, unsupportedCompound(expression) ?? only1);
@@ -999,18 +1006,53 @@ function checkAssignment(walk: Walk, at: Node, expression: Node, scope: Scope, d
   mismatch(walk, right, assigned(walk, right, scope, depth, variable?.type), variable?.type);
 }
 
+// The element `a[e]` that a write or an update stores in, with its type (M6 design "Order of evaluation"). The
+// array is a name, which the lines of a loop can give.
+function checkElementTarget(walk: Walk, node: ElementAccessExpression, scope: Scope, depth: number): ValueType | undefined {
+  const { expression, argumentExpression, questionDotToken } = node;
+  only(walk, node, [expression, argumentExpression]);
+  if (questionDotToken) walk.reject(node, 'a?.[e] is not supported');
+  if (unwrapped(walk, expression).kind !== SyntaxKind.Identifier) {
+    walk.reject(node, 'an element is written only as a[e], where a is a parameter or a local variable');
+    return undefined;
+  }
+  const array = typeOf(walk, expression, scope, depth);
+  const index = typeOf(walk, argumentExpression, scope, depth);
+  if (array === undefined || index === undefined) return undefined;
+  if (typeof array !== 'string' || !isArray(array)) {
+    walk.reject(node, 'ElementAccessExpression is not supported');
+    return undefined;
+  }
+  if (kindOf(index) !== 'number') {
+    walk.rejectType(argumentExpression, 'the index of an array is a number');
+    return undefined;
+  }
+  return elementOf(array);
+}
+
 // `x++`, `x += e` and the like (doc/viper-ts-updates-design.md), which mean `x = x <operator> e`.
 function checkUpdate(
   walk: Walk, at: Node, expression: Node, { token, operator, target, right }: Update, scope: Scope, depth: number, only1: string,
 ): void {
-  if (target.kind !== SyntaxKind.Identifier && target.kind !== SyntaxKind.PropertyAccessExpression) {
+  // `a[e]! += v`: `!` changes what TypeScript believes and not what is stored (M6 design D10).
+  const unasserted = target.kind === SyntaxKind.NonNullExpression ? (target as NonNullExpression).expression : target;
+  const element = unasserted.kind === SyntaxKind.ElementAccessExpression ? unasserted as ElementAccessExpression : undefined;
+  if (target.kind !== SyntaxKind.Identifier && target.kind !== SyntaxKind.PropertyAccessExpression && !element) {
     return walk.reject(at, only1);
   }
   only(walk, expression, right ? [target, (expression as BinaryExpression).operatorToken, right] : [target]);
+  if (element && element !== target) only(walk, target, [element]);
   // The operator is one level of nesting, as it is in the long form.
   if (depth >= MAX_DEPTH) return walk.reject(at, `more than ${MAX_DEPTH} nested levels`);
   let type: ExpressionType | undefined;
-  if (target.kind === SyntaxKind.PropertyAccessExpression) {
+  if (element) {
+    type = checkElementTarget(walk, element, scope, depth);
+    if (type && type !== 'bigint' && type !== 'number') {
+      return walk.rejectType(expression, `${token} on an element needs a bigint or a number, not ${aOrNone(kindOf(type))}${words(kindOf(type))}`);
+    }
+    useOn(walk, 'write-element', type, at);
+    if (type) useOn(walk, 'read-element', type, element);
+  } else if (target.kind === SyntaxKind.PropertyAccessExpression) {
     const access = target as PropertyAccessExpression;
     type = accessOfName(walk, access) ? fieldOf(walk, access, scope) : undefined;
     useOn(walk, 'write-field', type, at);

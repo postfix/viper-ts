@@ -56,10 +56,14 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
     taken.set(type, next + 1);
     return { variable, read: { kind: 'variable' as const, variable, type, span } };
   };
+  // What an update has computed already, for the read of the element that it writes.
+  const computed = new Map<Expression, Expression>();
   const assign = (variable: Variable, value: Expression): Statement => ({ kind: 'assign', variable, value, span: value.span });
 
   // Appends to `out` what computes `e`, and returns the variable or literal that then holds its value.
   function value(e: Expression, out: Statement[]): Expression {
+    const known = computed.get(e);
+    if (known) return known;
     let operation: Expression;
     switch (e.kind) {
       case 'literal':
@@ -146,6 +150,14 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
       } else if (s.kind === 'evaluate') {
         // The dropped result goes into a temporary: the operation itself is the statement.
         value(s.value, out);
+      } else if (s.kind === 'write-element') {
+        // The array, then the index, then the value. An update reads the element by the same two expressions,
+        // which are computed only here.
+        const array = value(s.array, out);
+        const index = s.index.kind === 'literal' || integralConstant(s.index) !== undefined ? s.index : value(s.index, out);
+        if (s.update) computed.set(s.array, array).set(s.index, index);
+        out.push({ ...s, array, index, value: value(s.value, out) });
+        computed.clear();
       } else if (s.kind === 'if') {
         const condition = value(s.condition, out);
         out.push({ ...s, condition, thenBody: list(s.thenBody), elseBody: list(s.elseBody) });

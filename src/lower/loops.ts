@@ -26,10 +26,13 @@ export type LoopLine =
 
 /** The lines for the elements and arrays of a loop. */
 export type ElementLine =
-  | { kind: 'element-permission' | 'element-frame'; type: ValueType }
+  | { kind: 'element-permission'; type: ValueType }
+  // `written` are the arrays of the type that the loop writes, whose elements the line leaves out.
+  | { kind: 'element-frame'; type: ValueType; written: Variable[] }
   // Of an array variable that the loop reads: its locations are among those of the method (`within`). Of one that
   // it also assigns, that it is an array, how long it can be, and that the effects still allow the read.
-  | { kind: 'array-reference' | 'array-bound' | 'array-length' | 'array-within' | 'array-access'; variable: Variable };
+  | { kind: 'array-reference' | 'array-bound' | 'array-length' | 'array-within'; variable: Variable }
+  | { kind: 'array-access'; variable: Variable; write: boolean };
 
 export const isElementLine = (line: LoopLine): line is ElementLine => /^(element|array)-/.test(line.kind);
 
@@ -103,6 +106,9 @@ function useOf(fn: FunctionIr, loop: Loop): Use {
       case 'write':
         expression(s.value);
         writer(s.field, s.object);
+        return true;
+      case 'write-element':
+        [s.array, s.index, s.value].forEach(expression);
         return true;
       case 'if':
         expression(s.condition);
@@ -311,32 +317,46 @@ function arraysAssigned(root: unknown): Map<Variable, number> {
   return counts;
 }
 
-// The lines for the elements that a loop reads (M6 design "Loops"). No element is written yet.
+// The lines for the elements that a loop reads and writes (M6 design "Loops").
 function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
-  const read = new Set<Variable>();
+  const reached = new Set<Variable>();
+  const written = new Set<Variable>();
+  const types = new Set<ValueType>();
+  // The types with a written array that no line can name: one in a temporary, or one that the loop assigns.
+  const unnamed = new Set<ValueType>();
   const parts = [loop.test, loop.condition, loop.body, loop.update, loop.invariants.map(({ expression }) => expression)];
-  visit(parts, (node) => {
-    const e = node as Extract<Expression, { kind: 'element' }>;
-    // What a temporary holds is one of the arrays that stand in its value.
-    if (e.kind === 'element' && e.array.kind === 'variable' && e.array.variable.kind !== 'temporary') read.add(e.array.variable);
-  });
   const all = arraysAssigned(fn.body);
   const inside = arraysAssigned(parts);
+  visit(parts, (node) => {
+    if (node.kind !== 'element' && node.kind !== 'write-element') return;
+    const { array } = node as Extract<Expression, { kind: 'element' }>;
+    const type = elementOf(array.type as ArrayKind);
+    types.add(type);
+    // What a temporary holds is one of the arrays that stand in its value.
+    const named = array.kind === 'variable' && array.variable.kind !== 'temporary' ? array.variable : undefined;
+    if (named) reached.add(named);
+    if (node.kind !== 'write-element') return;
+    if (named) written.add(named);
+    if (!named || inside.has(named)) unnamed.add(type);
+  });
   // A variable that is assigned only in the loop is declared there, and holds nothing at its start.
-  const arrays = [...read].filter((variable) => variable.kind === 'parameter' || (all.get(variable) ?? 0) > (inside.get(variable) ?? 0));
-  const types = [...new Set([...read].map((variable) => elementOf(variable.type as ArrayKind)))].sort();
+  const arrays = [...reached].filter((variable) => variable.kind === 'parameter' || (all.get(variable) ?? 0) > (inside.get(variable) ?? 0));
+  const sorted = [...types].sort();
   for (const variable of arrays) {
     if (!inside.has(variable)) continue;
     yield { kind: 'array-reference', variable };
     yield { kind: 'array-bound', variable };
     yield { kind: 'array-length', variable };
   }
-  for (const type of types) yield { kind: 'element-permission', type };
+  for (const type of sorted) yield { kind: 'element-permission', type };
   for (const variable of arrays) {
     yield { kind: 'array-within', variable };
-    if (inside.has(variable)) yield { kind: 'array-access', variable };
+    if (inside.has(variable)) yield { kind: 'array-access', variable, write: written.has(variable) };
   }
-  for (const type of types) yield { kind: 'element-frame', type };
+  for (const type of sorted) {
+    if (unnamed.has(type)) continue;
+    yield { kind: 'element-frame', type, written: [...written].filter((variable) => elementOf(variable.type as ArrayKind) === type) };
+  }
 }
 
 /**

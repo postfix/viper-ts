@@ -577,10 +577,12 @@ export async function lowerFunction(
   // old value stands on the left, so it is read before `e`, as JavaScript does it.
   // `span` is that of the assignment. The value and its one stand at the operation, `node`.
   function update({ operator, target, right }: Update, node: Node, span: SourcePosition, out: Statement[]): void {
-    if (target.kind !== SyntaxKind.Identifier && target.kind !== SyntaxKind.PropertyAccessExpression) {
+    const unasserted = target.kind === SyntaxKind.NonNullExpression ? (target as NonNullExpression).expression : target;
+    if (target.kind !== SyntaxKind.Identifier && target.kind !== SyntaxKind.PropertyAccessExpression &&
+      unasserted.kind !== SyntaxKind.ElementAccessExpression) {
       throw new TypeError(`cannot lower an update of ${SyntaxKind[target.kind]}`);
     }
-    const left = expression(target, inBody);
+    const left = expression(unasserted, inBody);
     const at = position(node);
     let other: Expression;
     if (right) other = expression(right, inBody);
@@ -593,6 +595,8 @@ export async function lowerFunction(
     if (value.type !== left.type) throw new TypeError(`cannot lower a ${value.type} in a ${left.type}`);
     if (left.kind === 'field') {
       out.push({ kind: 'write', object: left.object, field: left.field, value, span, targetSpan: left.span });
+    } else if (left.kind === 'element') {
+      out.push({ kind: 'write-element', array: left.array, index: left.index, value, update: true, span, targetSpan: left.span });
     } else if (left.kind === 'variable') out.push({ kind: 'assign', variable: left.variable, value, span });
   }
 
@@ -610,6 +614,14 @@ export async function lowerFunction(
       const value = coerce(expression(assignment.right, inBody), type);
       if (value.type !== type) throw new TypeError(`cannot lower a ${value.type} in the field ${field.name}`);
       out.push({ kind: 'write', object, field: field.name, value, span, targetSpan: position(assignment.left) });
+      return;
+    }
+    if (assignment.left.kind === SyntaxKind.ElementAccessExpression) {
+      const left = expression(assignment.left, inBody);
+      if (left.kind !== 'element') throw new TypeError('cannot lower a write of what is no element');
+      const value = coerce(expression(assignment.right, inBody), left.type);
+      if (value.type !== left.type) throw new TypeError(`cannot lower a ${value.type} in an element of ${left.type}`);
+      out.push({ kind: 'write-element', array: left.array, index: left.index, value, span, targetSpan: left.span });
       return;
     }
     const variable = inBody.variable(identifier(assignment.left));

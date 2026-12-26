@@ -74,6 +74,10 @@ export function loweredRules(fn: FunctionIr): Set<string> {
         return expression(value);
       }
       case 'write': used.add(ruleOn('write-field', s.value.type)); return expression(s.value);
+      // An update reads the element by the array and the index of the write.
+      case 'write-element':
+        used.add(ruleOn('write-element', s.value.type));
+        return (s.update ? [s.value] : [s.array, s.index, s.value]).forEach(expression);
       case 'return': used.add(ruleOn('return', fn.returnType)); return expression(s.value);
       case 'if':
         used.add('if');

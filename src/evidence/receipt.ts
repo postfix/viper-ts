@@ -492,8 +492,8 @@ const traceLacks = ownReason((code) => (code === null ? "no trace ran: the proof
 
 // A construct with a rule for each representation is used under any of their IDs (semantics/rules.json).
 // One pass over the features, however many IDs the construct has.
-const usesAny = ({ features }: Claim, base: string) => {
-  const ids = new Set([base, `${base}-boolean`, `${base}-number`, `${base}-string`, `${base}-tagged`]);
+const usesAny = ({ features }: Claim, ...bases: string[]) => {
+  const ids = new Set(bases.flatMap((base) => [base, `${base}-boolean`, `${base}-number`, `${base}-string`, `${base}-tagged`]));
   return features.some((feature) => ids.has(feature));
 };
 const hasLoop = ({ features }: Claim) => features.includes("while") || features.includes("for");
@@ -1170,8 +1170,10 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (!effectObligationsFit(obligations, claim.effects, claim.inputDomain)) return "not one frame or permission_return obligation for each effect that needs one";
   // The body is not here. The features say whether it writes a field, and whether it or a clause reads one.
   const has = (kind: ObligationKind) => obligations.some((o) => o.kind === kind);
-  if (has("write_effect") !== usesAny(claim, "write-field")) return "write_effect obligations and the feature write-field come together";
-  if (has("read_effect") && !usesAny(claim, "read-field") && !usesAny(claim, "read-element")) return "a read_effect obligation without the feature read-field";
+  if (has("write_effect") !== usesAny(claim, "write-field", "write-element")) {
+    return "write_effect obligations and the features write-field and write-element come together";
+  }
+  if (has("read_effect") && !usesAny(claim, "read-field", "read-element")) return "a read_effect obligation without the feature read-field";
   if (sharedPosition(obligations)) return "two obligations of one kind are at one place in the Viper program";
 
   const fits = (witness: FileInput) => checkInput(fromFile(witness), claim.inputDomain) === null;
