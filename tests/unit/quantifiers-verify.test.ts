@@ -197,3 +197,27 @@ test("a shared callee's quantified clause is inspected once", () => {
   assert.equal(quantifiedClause(fn), quantified);
   assert.deepEqual(reads, [0, ...Array(14).fill(1)]);
 });
+
+test("negative shared-call DAGs are visited once at 22, 24, and 50 layers", () => {
+  for (const depth of [22, 24, 50]) {
+    const reads = Array<number>(depth + 1).fill(0);
+    let visits = 0;
+    const layer = (currentDepth: number): FunctionIr => {
+      const child = currentDepth === 0 ? undefined : layer(currentDepth - 1);
+      const fn = {
+        requires: [], ensures: [], body: [],
+        callees: child === undefined ? [] : [{ fn: child }, { fn: child }],
+      } as unknown as FunctionIr;
+      return new Proxy(fn, { get(target, key, receiver) {
+        if (key === "callees") {
+          reads[currentDepth]!++;
+          if (++visits > depth + 1) throw new Error(`quantifier lookup exceeded ${depth + 1} visits`);
+        }
+        return Reflect.get(target, key, receiver);
+      } });
+    };
+
+    assert.equal(quantifiedClause(layer(depth)), undefined);
+    assert.deepEqual(reads, Array<number>(depth + 1).fill(1));
+  }
+});
