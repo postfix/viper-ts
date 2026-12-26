@@ -804,8 +804,8 @@
           "test": "rejected type: added booleans"
         },
         {
-          "file": "tests/unit/subset.test.ts",
-          "test": "rejected syntax: string"
+          "file": "tests/unit/strings-subset.test.ts",
+          "test": "strings, refused: order"
         },
         {
           "file": "tests/unit/subset.test.ts",
