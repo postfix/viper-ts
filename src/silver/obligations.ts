@@ -46,6 +46,12 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   declared_type: { error: 'postcondition.violated', reason: 'assertion.false' },
   declared_type_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
   declared_type_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
+  // The lines of elements that no effect and no clause has (M6 design "Loops"): the frame of the method over the
+  // given locations, the returned permissions of a type without an element effect, and each `assert` of a fact that
+  // cannot fail in a correct program, at any position inside it.
+  element_frame: { error: 'postcondition.violated', reason: 'assertion.false' },
+  element_return: { error: 'postcondition.violated', reason: 'insufficient.permission' },
+  translation_check: { error: 'assert.failed', reason: 'assertion.false' },
   // Any reason, anywhere inside the clause.
   well_formed: { error: 'not.wellformed' },
   // These are judged by what the run knows, not by an error (see decision.ts).
@@ -104,7 +110,8 @@ export function judgeProof<T extends Listed>(obligations: T[], run: Pick<RunnerR
     // precondition fails inside the assertion.
     const found = obligations.filter((o) => o.kind === 'call_requires' && error.kind === 'application.precondition'
       ? error.reason === 'assertion.false' && inside(error, o.silverSpan)
-      : rejects(error, o.kind) && (o.kind === 'well_formed' ? inside(error, o.silverSpan) : atPosition(error, o.silverSpan)));
+      // Silicon reports a failed conjunction at the part that fails.
+      : rejects(error, o.kind) && (o.kind === 'well_formed' || o.kind === 'translation_check' ? inside(error, o.silverSpan) : atPosition(error, o.silverSpan)));
     for (const obligation of found) {
       rejected.set(obligation, (rejected.get(obligation) ?? new Set()).add(`${error.kind} (${error.reason})`));
       if (!GIVE_UPS.has(error.reasonUnknown!)) refuted.add(obligation);

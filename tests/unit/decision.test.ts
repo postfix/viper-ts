@@ -661,6 +661,19 @@ test("PROVED needs one read_effect or write_effect for each access of the body",
   is(decide(facts({ needed: ACCESSES })), "TOOL_ERROR", "RESULT_INCONSISTENT");
 });
 
+// A caller relies on these lines through the header of the callee, and Silicon does not say that one is missing.
+test("PROVED needs one element_frame and element_return for each that the arrays need", () => {
+  const line = (kind: "element_frame" | "element_return", at: number): UnjudgedObligation =>
+    ({ id: `${kind}:0`, kind, sourceSpan: SPAN, silverSpan: silver(at), origin: "source", sourceSha256: "a".repeat(64) });
+  const all = [POST, SRC, line("element_frame", 30), line("element_return", 31)];
+  const elementLines = ["element_frame", "element_return"];
+  is(decide(facts({ obligations: all, elementLines })), "PROVED", null);
+  for (const left of elementLines) {
+    is(decide(facts({ obligations: all.filter(({ kind }) => kind !== left), elementLines })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  }
+  is(decide(facts({ obligations: all })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+});
+
 test("two obligations of one kind at one place in the Viper program are never PROVED", () => {
   const list = Object.values(OWN);
   const shared = list.map((one) => (one === OWN.second ? { ...one, silverSpan: OWN.first.silverSpan } : one));

@@ -137,7 +137,9 @@ test('a loop that writes an array that no line can name keeps the line of the he
   assert.equal(kinds(obligations, 'loop_frame_entry'), kinds(obligations, 'loop_frame_kept'));
   // Silicon needs to be told that a new array has none of those locations, or the line is not kept.
   assert.match(body, /js_init_array_bigint_1\((t\d+)\)\n {2}assert js_ix_literal\(1\)\n {2}assert !\(js_slot\(\1, 0\) in js_locs_bigint\)\n/);
-  // Not where no loop has the line.
-  const without = await programOf('export function f(a: bigint[]): bigint { const d = [0n]; d[0] = 1n; return a[0]!; }', ['r a.[]']);
-  assert.ok(!without.body.includes('assert !(js_slot('), without.body);
+  // Also where no loop has the line: a callee or the end of the method can need it. Not without a given array.
+  const straight = await programOf('export function f(a: bigint[]): bigint { const d = [0n]; d[0] = 1n; return a[0]!; }', ['r a.[]']);
+  assert.ok(straight.body.includes('assert !(js_slot('), straight.body);
+  const [alone] = await lowerControl('export function f(): bigint { const d = [0n]; return d[0]!; }', [{ symbol: 'f' }]);
+  assert.ok(!emitProgram(alone!).text.includes('assert !(js_slot('));
 });

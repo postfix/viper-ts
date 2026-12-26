@@ -35,6 +35,8 @@ export type ElementLine =
   // In the place of that line for a type with a written array that no line can name: the line of the method's
   // header, which holds at every moment, for a method that has one.
   | { kind: 'element-kept'; type: ValueType }
+  // That an array variable that the loop assigns is a parameter array or has none of the given locations.
+  | { kind: 'element-apart'; variable: Variable }
   // Of an array variable that the loop reads: its locations are among those of the method (`within`). Of one that
   // it also assigns, that it is an array, how long it can be, and that the effects still allow the read.
   | { kind: 'array-reference' | 'array-bound' | 'array-length' | 'array-within'; variable: Variable }
@@ -489,6 +491,11 @@ function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
   for (const type of sorted) yield { kind: 'element-permission', type };
   // Only of an array that the loop assigns is the mode of the access asked.
   const writes = assigned.length > 0 ? writtenFrom(fn, loop) : new Set<Variable>();
+  for (const variable of assigned) {
+    const type = elementOf(variable.type as ArrayKind);
+    // Without a set of locations there is nothing that the array could have of it.
+    if (located.has(type) && fn.parameters.some((parameter) => isArray(parameter.type) && elementOf(parameter.type) === type)) yield { kind: 'element-apart', variable };
+  }
   for (const variable of arrays) {
     if (!located.has(elementOf(variable.type as ArrayKind))) continue;
     yield { kind: 'array-within', variable };

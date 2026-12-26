@@ -214,6 +214,8 @@ export interface Facts {
   trace?: TraceReport | { inconsistent: string };
   // Of the body and the clauses, found in the same way.
   divisions: readonly Division[];
+  // The lines of elements that no effect and no clause has, see elementLinesOf in analysis.ts.
+  elementLines?: readonly string[];
   // The sides of concatenations that a proof has to show to be strings, see convertedOf in analysis.ts.
   converted?: readonly SourcePosition[];
   // The rules that the function and its clauses use, and the rules in semantics/rules.json.
@@ -418,7 +420,10 @@ export function decide(facts: Facts): Decision {
       const message = "the index was not shown to be a whole number from 0 to below the length";
       return { ...end("INDEX_NOT_IN_BOUNDS"), diagnostics: outside.map(({ sourceSpan }) => ({ message, span: sourceSpan })) };
     }
-    return { ...end("OBLIGATION_REJECTED"), diagnostics: trace ? weakInvariant(trace, refused) : [] };
+    const ours = refused.filter(({ kind }) => kind === "translation_check").map(({ sourceSpan }) => ({
+      message: "Viper-TS could not show a fact of its own translation, which says nothing about your code", span: sourceSpan,
+    }));
+    return { ...end("OBLIGATION_REJECTED"), diagnostics: [...ours, ...trace ? weakInvariant(trace, refused) : []] };
   }
   const undecided = obligations.filter(({ gaveUp }) => gaveUp);
   if (undecided.length > 0) {
@@ -447,6 +452,11 @@ export function decide(facts: Facts): Decision {
   const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division" || kind === "contract_index" || kind === "narrowing");
   if (!isDeepStrictEqual(sorted(divided), sorted(facts.divisions))) {
     return disagree("The obligations are not one for each division and remainder of the body and the clauses");
+  }
+  // A caller relies on these lines through the header of the callee.
+  if (!sameMultiset(obligations.filter(({ kind }) => kind === "element_frame" || kind === "element_return").map(({ kind }) => kind),
+    facts.elementLines ?? [])) {
+    return disagree("The obligations are not those of the elements of the arrays");
   }
   if (!isDeepStrictEqual(sorted(obligations.filter(({ kind }) => ADDED_KINDS.has(kind))), sorted(facts.added ?? []))) {
     return disagree("The obligations are not those of the clauses, the admission and the closure of the program");

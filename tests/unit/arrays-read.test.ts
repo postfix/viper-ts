@@ -54,7 +54,8 @@ test('a read checks the effect, then the facts of the index and the bound, and r
   t0 := js_slot(v0_a, js_to_index(v2_i)).js_el_bigint
 `), text);
   assert.equal(textProblem(text, fn!), undefined);
-  assert.deepEqual(obligations.map(({ kind }) => kind).sort(), ['frame', 'index_bounds', 'permission_return', 'read_effect']);
+  assert.deepEqual(obligations.map(({ kind }) => kind).sort(),
+    ['element_frame', 'frame', 'index_bounds', 'permission_return', 'read_effect', 'translation_check']);
   assert.deepEqual(neededOf(fn!).map(({ kind }) => kind), ['read_effect', 'index_bounds']);
 });
 

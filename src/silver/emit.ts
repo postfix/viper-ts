@@ -341,9 +341,6 @@ class Writer {
   // The element types of which the method that is proved makes arrays, and the initialisers that it calls.
   grown: ReadonlySet<ValueType> = new Set();
   private readonly initialisers = new Set<string>();
-  // The element types of which a loop keeps the given locations since the start of the method: a new array has to
-  // be said to have none of them.
-  private readonly apart = new Set<ValueType>();
 
   private readonly limit: number;
   // From which offset of the method's text each origin holds, in the order of the offsets.
@@ -765,7 +762,8 @@ class Writer {
       if (index.kind !== 'variable') throw new TypeError('an index is a temporary, a variable or a constant');
       const at = viperName(index.variable);
       key = `js_to_index(${at})`;
-      this.write(`assert js_ix_whole(${at}) && js_ix_compare(${at}, ${length})\n${indent}`);
+      this.fact(span, () => this.write(`js_ix_whole(${at}) && js_ix_compare(${at}, ${length})`));
+      this.write(`\n${indent}`);
       // One obligation: Silicon would give the error of a conjunction at the part that fails.
       bounds(`!(!js_num_eq(${at}, js_of_index(${key})) || 0 > ${key} || ${key} >= ${length})`);
     }
@@ -852,6 +850,15 @@ class Writer {
     this.record({ kind: 'call_transfer', callee: { index }, sourceSpan: span, start, end: this.text.length });
   }
 
+  // `assert` of a fact that cannot fail in a correct program. It has an obligation, so that a proof in which
+  // Silicon does not find it ends as not proved.
+  private fact(sourceSpan: Site['sourceSpan'], condition: () => void): void {
+    this.write('assert ');
+    const start = this.text.length;
+    condition();
+    this.record({ kind: 'translation_check', sourceSpan, start, end: this.text.length });
+  }
+
   // `invariant` with its line, which has one obligation for the start of the loop and one for each round.
   private line(
     kind: 'loop_permission' | 'loop_frame' | 'loop_index' | 'declared_type', sourceSpan: Site['sourceSpan'], text: string, inner: number, indent: string,
@@ -923,6 +930,12 @@ class Writer {
     }
     const name = viperName(line.variable);
     const length = `js_length(${name})`;
+    if (line.kind === 'element-apart') {
+      const type = typeOfElements(line.variable.type);
+      const parameters = arraysOf(this.fn, type).map((parameter) => `${name} == ${viperName(parameter)} || `).join('');
+      this.line('loop_frame', span, `(${parameters}(forall k: Int :: {js_slot(${name}, k)} 0 <= k && k < ${length} ==> !(js_slot(${name}, k) in ${locations(type)})))`, 1, indent);
+      return;
+    }
     if (line.kind === 'array-reference') this.line('loop_frame', span, `(${name} != null)`, 1, indent);
     // Negated, so that Silicon does not report a part of a conjunction.
     else if (line.kind === 'array-bound') this.line('loop_frame', span, `!(0 > ${length} || ${length} > ${MAX_ARRAY_LENGTH})`, 0, indent);
@@ -1039,7 +1052,7 @@ class Writer {
   }
 
   // A new array, its length and permissions, its values, and its locations (M6 design "Literals").
-  allocateArray(target: Variable, { elements, type }: Extract<Expression, { kind: 'array-literal' }>, indent: string): void {
+  allocateArray(target: Variable, { elements, type, span }: Extract<Expression, { kind: 'array-literal' }>, indent: string): void {
     this.usesArrays = true;
     const name = viperName(target);
     const element = elementOf(type);
@@ -1047,11 +1060,15 @@ class Writer {
     this.usesString ||= element === 'string';
     const count = elements.length;
     this.initialisers.add(initialiser(element, count));
-    this.write(`${name} := ${newRef([])}\n${indent}js_init_array_${element}_${count}(${name})\n${indent}assert js_ix_literal(${count})`);
+    this.write(`${name} := ${newRef([])}\n${indent}js_init_array_${element}_${count}(${name})\n${indent}`);
+    this.fact(span, () => this.write(`js_ix_literal(${count})`));
     const slots = elements.map((_, k) => `js_slot(${name}, ${k})`);
-    // True of a new object, and Silicon shows it from the permissions at this place, not at the loop.
-    if (this.apart.has(element)) {
-      for (const slot of slots) this.write(`\n${indent}assert !(${slot} in ${locations(element)})`);
+    // True of a new object. Silicon shows it from the permissions at this place, not at a later frame line.
+    if (arraysOf(this.fn, element).length > 0) {
+      for (const slot of slots) {
+        this.write(`\n${indent}`);
+        this.fact(span, () => this.write(`!(${slot} in ${locations(element)})`));
+      }
     }
     for (const [k, value] of elements.entries()) {
       this.write(`\n${indent}${slots[k]}.${elementField(element)} := `);
@@ -1128,24 +1145,31 @@ class Writer {
       const written = s.kind === 'if' ? s.condition : s.kind === 'loop' ? undefined : s.value;
       for (const n of written === undefined ? [] : lengthConstants(written)) {
         this.from(s.span, 'access-check');
-        this.write(`${indent}assert js_ix_literal(${n})\n`);
+        this.write(indent);
+        this.fact(s.span, () => this.write(`js_ix_literal(${n})`));
+        this.write('\n');
       }
       // Behind a comparison, the line of a counter knows that one more step still gives a key.
       for (const one of this.counters?.compared.get(s) ?? []) {
         this.usesArrays = true;
         this.from(s.span, 'access-check');
-        this.write(`${indent}assert ${this.comparison(one)}\n`);
+        this.write(indent);
+        this.fact(s.span, () => this.write(this.comparison(one)));
+        this.write('\n');
       }
       const counter = s.kind === 'assign' ? this.counters?.values.get(s) : undefined;
       if (counter && s.kind === 'assign') {
         this.usesArrays = true;
         this.from(s.span, 'access-check');
-        this.write(`${indent}assert ${this.counted(s.variable, counter)}`);
-        if (counter.kind === 'literal' && counter.negativeZero) {
-          this.write(' && js_ix_whole(');
-          this.expression(s.value);
-          this.write(')');
-        }
+        this.write(indent);
+        this.fact(s.span, () => {
+          this.write(this.counted(s.variable, counter));
+          if (counter.kind === 'literal' && counter.negativeZero) {
+            this.write(' && js_ix_whole(');
+            this.expression(s.value);
+            this.write(')');
+          }
+        });
         this.write('\n');
       }
       // Behind a check, the assignment or write has its own origin.
@@ -1240,9 +1264,6 @@ class Writer {
       for (const s of list) {
         if (s.kind === 'if') [s.thenBody, s.elseBody].forEach(loops);
         if (s.kind !== 'loop') continue;
-        for (const line of loopLines(this.fn, s)) {
-          if (line.kind === 'element-kept') this.apart.add(line.type);
-        }
         for (const type of allocatedTypes([s.test, s.body, s.update])) {
           this.from(s.span, 'declaration');
           this.write(`${indent}var ${setBefore(s.index, type)}: Set[Ref]\n`);
@@ -1470,6 +1491,15 @@ function ensures(out: Writer, kind: 'frame' | 'permission_return', effect: Effec
   out.record({ kind, clauseId: effect.id, sourceSpan: effect.span, start: start + inner, end: out.text.length - inner });
 }
 
+// An `ensures` line that no effect and no clause has.
+function elementLine(out: Writer, kind: 'element_frame' | 'element_return', reason: 'frame' | 'permission-return', text: string): void {
+  out.from(out.fn.span, reason);
+  out.write('\n  ensures ');
+  const start = out.text.length;
+  out.write(text);
+  out.record({ kind, sourceSpan: out.fn.span, start, end: out.text.length });
+}
+
 // The permissions that the caller gets back, and the fields that only readers name, which keep their values.
 function returned(out: Writer): void {
   const { fn } = out;
@@ -1507,16 +1537,14 @@ function returnedElements(out: Writer): void {
     const first = effects.find((effect) => typeOfElements(rootOf(effect).type) === type);
     if (first) ensures(out, 'permission_return', first, everyLocation(type));
     else {
-      out.from(out.fn.span, 'permission-return');
-      out.write(`\n  ensures ${everyLocation(type)}`);
+      elementLine(out, 'element_return', 'permission-return', everyLocation(type));
     }
   }
   // A caller passes the set with the locations of all its arrays, so the method says that each of them stays but
   // those of the arrays that it writes.
   for (const type of elementTypesOf(fn)) {
     if (arraysOf(fn, type).length === 0) continue;
-    out.from(fn.span, 'frame');
-    out.write(`\n  ensures ${keptSinceEntry(fn, type)}`);
+    elementLine(out, 'element_frame', 'frame', keptSinceEntry(fn, type));
   }
   for (const effect of effects.filter(({ mode }) => mode === 'read')) {
     const array = viperName(rootOf(effect));
