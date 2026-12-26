@@ -171,20 +171,22 @@ function stringValues(found: readonly (bigint | number | string)[]): Value[] {
 
 const BOOLEANS: Value[] = [{ type: "boolean", value: true }, { type: "boolean", value: false }];
 
+// The clauses of a function, with those of the loops and of its callees.
+const clausesOf = ({ requires, ensures, body, callees }: Pick<FunctionIr, "requires" | "ensures" | "body" | "callees">) => [
+  ...requires, ...ensures, ...loopsOf(body).flatMap(({ invariants }) => invariants),
+  ...callees.flatMap(({ fn }) => fn.requires),
+];
+
 // The values that a parameter of each type takes, in their order.
 // The types that have a list of their own.
 type Listed = ValueType | "record";
 function valueLists({ requires, ensures, body, callees, math }: FunctionIr): Record<Listed, Value[]> {
   const found: (bigint | number | string)[] = [];
   // The invariants have the bounds of the loops, and the callees' preconditions what their arguments need.
-  const clauses = [
-    ...requires, ...ensures, ...loopsOf(body).flatMap(({ invariants }) => invariants),
-    ...callees.flatMap(({ fn }) => fn.requires),
-  ];
-  for (const { expression } of clauses) literals(expression, found);
+  for (const { expression } of clausesOf({ requires, ensures, body, callees })) literals(expression, found);
   bodyLiterals(body, found);
   // A record has no list: its slots are its fields, see candidates().
-  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found, math === true, hasBits([clauses, body])), string: stringValues(found), record: [] };
+  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found, math === true, hasBits([clausesOf({ requires, ensures, body, callees }), body])), string: stringValues(found), record: [] };
 }
 
 // The list of a parameter or field: that of its type, or the strings of its literal union, one list for one union.

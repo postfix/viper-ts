@@ -68,7 +68,17 @@ const AXIOM_AT = REMAINDER.indexOf('// Number::remainder.');
 const POWER = readFileSync(new URL('../../semantics/power.vpr', import.meta.url), 'utf8');
 // The literal exponents that have a product of their own in power.vpr.
 const MAX_LITERAL_EXPONENT = 64n;
-const HELPERS = new Map([...`${semantics}${BIGINT_SHIFT}${POWER}${NARROWING}${MATH}${BITS}${REMAINDER.slice(0, AXIOM_AT)}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
+// One file on a line, so that a new one is one new line.
+const HELPER_TEXTS = [
+  semantics,
+  BIGINT_SHIFT,
+  POWER,
+  NARROWING,
+  MATH,
+  BITS,
+  REMAINDER.slice(0, AXIOM_AT),
+];
+const HELPERS = new Map([...HELPER_TEXTS.join('').matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
 HELPERS.set('js_num_rem', REMAINDER.slice(AXIOM_AT));
 
 // The prefixes v, c, m_, r_ and l_ keep every name away from Viper's reserved words.
@@ -958,7 +968,11 @@ class Writer {
     for (const [name, text] of used) {
       headers.push({ name, line: lines.length + 1 });
       block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr'
-        : BITS.includes(text) ? 'semantics/bits.vpr' : REMAINDER.includes(text) ? 'semantics/remainder.vpr' : BIGINT_SHIFT.includes(text) ? 'semantics/bigint-shift.vpr' : POWER.includes(text) ? 'semantics/power.vpr' : 'semantics/bigint.vpr');
+        : BITS.includes(text) ? 'semantics/bits.vpr'
+        : REMAINDER.includes(text) ? 'semantics/remainder.vpr'
+        : BIGINT_SHIFT.includes(text) ? 'semantics/bigint-shift.vpr'
+        : POWER.includes(text) ? 'semantics/power.vpr'
+        : 'semantics/bigint.vpr');
     }
     for (const _ of this.target.fields.flatMap(({ name }) => this.parts(name))) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
 

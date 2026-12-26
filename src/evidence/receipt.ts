@@ -382,7 +382,12 @@ export function assumptionsOf(
 ): Assumption[] {
   const records = domain.some(({ type }) => type === "record");
   const written = new Set(effects.flatMap(({ root, field, mode }) => (mode === "write" ? [key(root, field)] : [])));
-  const trusted = [...(strings ? [TRUSTED_STRINGS] : []), ...(closure.math ? [TRUSTED_MATH] : []), ...(closure.bits ? [TRUSTED_BITS] : []), ...(closure.remainder ? [TRUSTED_REMAINDER] : [])];
+  const trusted = [
+    ...(strings ? [TRUSTED_STRINGS] : []),
+    ...(closure.math ? [TRUSTED_MATH] : []),
+    ...(closure.bits ? [TRUSTED_BITS] : []),
+    ...(closure.remainder ? [TRUSTED_REMAINDER] : []),
+  ];
   return [
     ...ASSUMPTIONS.map((assumption) =>
       (records && assumption.id === "typed-callers" ? { ...assumption, text: TYPED_RECORD_CALLERS }
@@ -487,7 +492,15 @@ const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
 // Strings, tagged values and the forms of M5, which the profile m5 brings.
 // One pass over the features, however many forms there are.
 const M5_FEATURES: ReadonlySet<string> = new Set([
-  "scalar.string", "scalar.tagged", "function.inferred-result", "scalar.math", "module.constant", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power", ...BIT_FEATURES,
+  "scalar.string",
+  "scalar.tagged",
+  "function.inferred-result",
+  "scalar.math",
+  "module.constant",
+  ...BIT_FEATURES,
+  "scalar.bigint-bits",
+  "scalar.number-remainder",
+  "scalar.bigint-power",
 ]);
 const isM5 = (claim: Claim) => claim.features.some((feature) => M5_FEATURES.has(feature));
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;

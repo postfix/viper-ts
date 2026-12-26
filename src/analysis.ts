@@ -44,6 +44,20 @@ import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain
 import type { CompilerStart } from "./confine.ts";
 import { bareTarget, homeOf, projectRootOf, receiptDiagnostics, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
+// The capabilities that bring the profile m5, one on a line.
+const M5_CAPABILITIES: ReadonlySet<string> = new Set([
+  "scalar.string",
+  "scalar.tagged",
+  "function.inferred-result",
+  "scalar.math",
+  "module.constant",
+  "scalar.number-bits",
+  "scalar.number-shift",
+  "scalar.bigint-bits",
+  "scalar.number-remainder",
+  "scalar.bigint-power",
+]);
+
 // The design limit for contracts.json and the witness file.
 const MAX_INPUT_BYTES = 1 << 20;
 // M3 design "Limits of one target". The programs of all targets are kept in memory until the bundle is written.
@@ -855,7 +869,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
     // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
     // string has m5 (doc/viper-ts-strings-design.md, "Values in files").
-    profile: needs.capabilities.some((id) => id === "scalar.string" || id === "scalar.tagged" || id === "function.inferred-result" || id === "scalar.math" || id === "module.constant" || id === "scalar.number-bits" || id === "scalar.number-shift" || id === "scalar.bigint-bits" || id === "scalar.number-remainder" || id === "scalar.bigint-power") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
+    profile: needs.capabilities.some((id) => M5_CAPABILITIES.has(id)) ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
     // The rules and their capabilities.
     features,
     inputDomain: check.parameters,
