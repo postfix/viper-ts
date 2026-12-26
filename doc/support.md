@@ -577,7 +577,7 @@ The operators and their compound assignments are supported on two `number` value
 
 This holds when `scalar.bigint-power` is open. `scalar.bigint-power` is closed in this version, where a target that uses `**` on `bigint` ends with `UNSUPPORTED`.
 
-`x ** e` and `x **= e` on `bigint` are BigInt::exponentiate. A negative exponent throws `RangeError`, so each `**` has an obligation that its exponent is not negative, and a run that raises to one is a violation. With a literal exponent from 0 to 64 the proof writes the product; with any other exponent it unfolds a recursive function one step, so a property of an unknown exponent mostly needs a loop invariant.
+`x ** e` and `x **= e` on `bigint` are BigInt::exponentiate. A negative exponent throws `RangeError`, so each `**` has an obligation that its exponent is not negative, and a run that raises to one is a violation. With a literal exponent from 0 to 64 the proof writes the product; with any other exponent it unfolds a recursive function one step, so a property of an unknown exponent mostly needs a loop invariant. A contract that mixes an exponent up to 64 with one above it, such as `x ** 65n === x ** 64n * x`, is mostly not proved, as nothing relates the product to the recursion.
 
 `**` on `number` is not supported: ECMAScript lets the engine approximate it, as `Math.pow`. Write a product such as `x * x`.
 

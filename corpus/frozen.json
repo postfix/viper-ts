@@ -1519,6 +1519,181 @@
    "id": "true-number-remainder-by-zero",
    "sha256": "f36445cf7330eb8831bd3ba1a37b17ee58344b73e334d762bd31ba921eac07a4",
    "reason": "Stale cases with % and ** open: real-vscode-numbers is accepted, reject-number-remainder and reject-loop-compound use forms that are still refused, true-number-remainder-by-zero is new; reviewed, no prover run"
+  },
+  {
+   "id": "manifest",
+   "sha256": "37002a4d4c429dec81bd4b4c5ec85e5c7b44600b5d4f0d604844ca28cc8ec928",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-remainder-number",
+   "sha256": "86db545fcd7938c5f28ce527e0263cc0d6191bd56c5e4d6e6037b05df4960162",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-remainder-number",
+   "sha256": "315e45fa04a4fb1bc84708a7df0e9dc5ca4ec4ee26d2f39f5d724bdec54efc8d",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-remainder-assign-number",
+   "sha256": "fbb50977753423b0f3c58a2007c820686aacbe4aec6e6907d27cd61f5b593f00",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-remainder-assign-number",
+   "sha256": "3c369f5589d24f169a7d98f09e54218ac7af51f683dfa7b071d92023c2987aea",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-not",
+   "sha256": "3701d4477f491404e6990da5a6354c19d1edf518566fa948c53170fdda66764e",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-not",
+   "sha256": "6a4fa718cc79b4092db851e0c1ad68591fa142128d6ab2ad4f811e930e73e476",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-and-mask",
+   "sha256": "03162f57077d93aad98ea81b088e7f16b7769496afa506238fcbd13487e7fdf1",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-and-mask",
+   "sha256": "70c46e5cfac42a4bfe09a4039a65f79ae84821804a7afa35ec5e6b571dc3c012",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-and-mask",
+   "sha256": "a757c66da5ebed468daf0baa0d66412bd782e2ab5e3f903a6bc36358f57961a5",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-left",
+   "sha256": "d2e3b7e123687864841a2716148b233efc77ca2e1c90af86efa23a1c7546d83e",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-left",
+   "sha256": "f7e097628276c9c10914b1e988cad1e7f42fca8998f01553c89fa985a1ec7092",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-right",
+   "sha256": "ed1856e33229f42aaa09048ec67815ebcec7c0d0c45fad466bfe1a6c56391e27",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-right",
+   "sha256": "3f932140ea3e1a1af795d1768760ca76e699a9b6ad332612ba6a7134874461ce",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-and-mask-assign",
+   "sha256": "2ac08c3525d202aca92ed901eb1543a11e3909cde904d305218ccbdd2045b53b",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-and-mask-assign",
+   "sha256": "8d93c84ae8cad850f05351cda450aa0d81e08728d410871b22cb171bf0c35612",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-and-mask-assign",
+   "sha256": "2722505399cb679f95c7c8df37c5e853d4409a39d403c013eca9ffc50c18fedb",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-left-assign",
+   "sha256": "9f11709328fcc1438b558fe7b0dbb3ea43c5a829111af7692813a728e27effe0",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-left-assign",
+   "sha256": "0b7d2704f6d1df9f4053dc481e7fcc82f01bb8601916b9fc39ad6e81df77c072",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-left-assign",
+   "sha256": "69ebdf4bd516109fa11472f38342b3cc563188063dfb2a1c22cecc19d3c5b4eb",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-right-assign",
+   "sha256": "51760e10e600ffda8a9473b5b77ef5bd3deb3334ef63edfff1163df90e82127b",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-right-assign",
+   "sha256": "bace26726b9d16ed7b597abcd9f88974086934ec5efbec26b7c95d9467cc4a41",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-right-assign",
+   "sha256": "a94e976f226452075b76b10fefa0a08c56d4a8ea761635d684ff417dcfcd9cd9",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-remainder-number",
+   "sha256": "6698b292751b40c0791099948eb3466a77bad29334f5520bc68b1ab94cba43cd",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-remainder-assign-number",
+   "sha256": "e7732a4c815a62e9407acc4f46c95f475734f20257cf19a128f1c584577b9d9c",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-power-loop",
+   "sha256": "f79c35e0824fe803723163a2b2d55cc02d0474dc89fdc327b7909254673cb041",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-power-loop",
+   "sha256": "2345ef583ce8ed62f99ec9b7b4c97fa36649929729e0922780ca00e3191c768b",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-power-literal",
+   "sha256": "9b6e9466653a493da6dfe481e405f8a2e822a081a886a0b0d298db5144f3ae1a",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-power-literal",
+   "sha256": "bbb33cbd7065aba0394e6ebfb5c30bda8c6c41a595e48bf1acffcd1c015051a1",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-power-zero",
+   "sha256": "32fa3232111aabdda5b629816145beb9274e06ec5bd6fa87f3761806f18126e8",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-power-negative",
+   "sha256": "2cae0bc4559a3410dd0eca3900de6860a862732546fe6a8b13f575ea4f621f3c",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-power-assign",
+   "sha256": "832cf90900294ef593687d44f94a4f5092c82bd587d39a7d5c3446c88589159a",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-power-assign",
+   "sha256": "be869f368babcb69433bd375f337a9d25a08a45bd72fae5b638d9ea24e8cf016",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-power-number",
+   "sha256": "1da6ad6450eff11278d3e2785a6af6b39910d370089736465dd2fbd6e94fca1c",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-power-recursion",
+   "sha256": "dd214acf6c9310fb541076e7364be7e9308511f1bdc136661a6e54c0f60b96c8",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
   }
  ]
 }
