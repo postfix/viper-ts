@@ -309,7 +309,7 @@ const INTRINSIC_MATH = "`Math` and the functions that the target takes from it a
 const TRUSTED_MATH = "The same holds for the meaning of semantics/math.vpr";
 // Added for a target with a bitwise operator or a shift on numbers.
 const TRUSTED_BITS = "The same holds for the meaning of semantics/bits.vpr, Z3's bit-vector theory and its fp.to_ieee_bv";
-const usesBits = (features: readonly string[]) => features.includes("scalar.number-bits") || features.includes("scalar.number-shift");
+const BIT_FEATURES: ReadonlySet<string> = new Set(["scalar.number-bits", "scalar.number-shift"]);
 
 export interface Closure { loops: readonly string[]; more?: number; imports: boolean; constants?: boolean; math?: boolean; bits?: boolean }
 const MAX_LOOPS_NAMED = 100;
@@ -337,7 +337,7 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     constants ||= found.claim?.constants !== undefined;
     imports ||= found.file !== own || constants;
     math ||= found.claim?.features?.includes("scalar.math") === true;
-    bits ||= usesBits(found.claim?.features ?? []);
+    bits ||= found.claim?.features?.some((feature) => BIT_FEATURES.has(feature)) === true;
     const invariants = found.claim?.invariants ?? [];
     const named = invariants.slice(0, MAX_LOOPS_NAMED - loops.length);
     for (const { loop } of named) loops.push(`${found.file}:${loop.startLine} in ${found.symbol}`);
@@ -481,9 +481,11 @@ const hasLoop = ({ features }: Claim) => features.includes("while") || features.
 const hasCall = (claim: Claim) => usesAny(claim, "call");
 const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
 // Strings, tagged values and the forms of M5, which the profile m5 brings.
-const isM5 = (claim: Claim) =>
-  hasStrings(claim) || claim.features.includes("scalar.tagged") || claim.features.includes("function.inferred-result") ||
-  claim.features.includes("scalar.math") || claim.features.includes("module.constant") || usesBits(claim.features);
+// One pass over the features, however many forms there are.
+const M5_FEATURES: ReadonlySet<string> = new Set([
+  "scalar.string", "scalar.tagged", "function.inferred-result", "scalar.math", "module.constant", ...BIT_FEATURES,
+]);
+const isM5 = (claim: Claim) => claim.features.some((feature) => M5_FEATURES.has(feature));
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;
 
 export function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"] = "targets"): TargetResult {
