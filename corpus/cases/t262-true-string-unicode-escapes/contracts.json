@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "latinCapital",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "latinSmall",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "cyrillicCapital",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "cyrillicSmall",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "digits",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "capitalAgain",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "smallAgain",
+      "requires": [],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}
