@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "a.length === old(a.length)"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "elements": true,
+          "mode": "read"
+        }
+      ],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 57,
+            "endByte": 118
+          },
+          "clauses": [
+            "i < a.length"
+          ]
+        }
+      ]
+    }
+  ]
+}

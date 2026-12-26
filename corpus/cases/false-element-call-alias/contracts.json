@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 2,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "set0",
+      "requires": [
+        "a.length > 0"
+      ],
+      "ensures": [
+        "a[0] === 0n"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "elements": true,
+          "mode": "write"
+        }
+      ],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "a.length > 0 && b.length > 0"
+      ],
+      "ensures": [
+        "result === old(b[0])"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "elements": true,
+          "mode": "write"
+        },
+        {
+          "root": "b",
+          "elements": true,
+          "mode": "read"
+        }
+      ],
+      "invariants": []
+    }
+  ]
+}

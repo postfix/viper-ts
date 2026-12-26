@@ -139,7 +139,8 @@ export function checkManifest(manifest: Manifest, rules: Rule[], folders: string
   if (counted.false < 20) problems.push(`Only ${counted.false} false cases`);
   if (counted.refused < 15) problems.push(`Only ${counted.refused} refused cases`);
   if (counted.realWorldFunctions < 5) problems.push(`Only ${counted.realWorldFunctions} real-world functions`);
-  // A claim about records is proved, refuted or refused: the list has no open case with heap.
+  // A claim about records is proved, refuted or refused, and one about an array can also stay open: no open case
+  // with heap is asked for.
   for (const [category, groups] of [["floating-point", ["true", "false", "rejected", "open"]], ["heap", ["true", "false", "rejected"]]] as const) {
     const marked = manifest.cases.filter((c) => c.categories?.includes(category));
     if (marked.length < 15) problems.push(`Only ${marked.length} cases with ${category}`);
