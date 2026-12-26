@@ -40,6 +40,7 @@ test('staged direct references name existing tests and each rule has its neighbo
     'backend/operators-power.test.ts',
     'backend/builtins.test.ts',
     'backend/arrays.test.ts',
+    'backend/control-faults.test.ts',
   ]);
   const changedBuiltins = { file: 'tests/backend/builtins.test.ts', test: 'Node built-in values reject changed identity and constant translations' };
   const changedArrays = { file: 'tests/backend/arrays.test.ts', test: 'array rules match Node and Silicon rejects each wrong emitted translation' };
@@ -54,26 +55,36 @@ test('staged direct references name existing tests and each rule has its neighbo
       assert.deepEqual(differential, [changedBuiltins], rule.id);
       assert.deepEqual(adversarial, [changedBuiltins], rule.id);
     }
-    if (rule.capability === 'heap.array' && rule.id !== 'conditional-array') {
+    if (rule.capability === 'heap.array') {
       assert.deepEqual(differential, [changedArrays], rule.id);
       assert.deepEqual(adversarial, [changedArrays], rule.id);
+    }
+    if (rule.id === 'function-value' || rule.id === 'default-import') {
+      const functionTest = {
+        file: 'tests/backend/control-faults.test.ts',
+        test: rule.id === 'default-import'
+          ? 'a default import is the function proved at its call site'
+          : 'an exported function value is the function proved at its call site',
+      };
+      assert.deepEqual(differential, [functionTest], rule.id);
+      assert.deepEqual(adversarial, [functionTest], rule.id);
     }
     for (const reference of [...differential, ...adversarial]) {
       if (integrationReferences.has(reference.file.slice('tests/'.length))) continue;
       assert.ok(read(reference.file).toString().includes(reference.test), `${rule.id}: ${reference.file} has no test ${reference.test}`);
     }
     assert.deepEqual(unsupportedNeighbor, rule.capability === 'contract.quantifier'
-      ? [] : [{ file: 'tests/unit/subset.test.ts', test: `${rule.id}-neighbor` }], rule.id);
+      ? [{ file: 'tests/unit/quantifiers.test.ts', test: 'a quantifier stands only where a clause reads as it is proved' }]
+      : [{ file: 'tests/unit/subset.test.ts', test: `${rule.id}-neighbor` }], rule.id);
   }
   const found = inputs();
   const entries = entriesOf(found, staged.map((rule) => ({ ...rule, cases: { true: [], false: [] } })));
   const conditional = entries.find(({ id }) => id === 'conditional-array')!;
-  assert.ok(conditional.missing.includes('no differential test is linked'));
-  assert.ok(conditional.missing.includes('no adversarial test is linked'));
-  assert.ok(entries.find(({ id }) => id === 'forall')!.missing.includes('no unsupported-neighbor test is linked'));
+  assert.deepEqual(conditional.differential, [changedArrays]);
+  assert.deepEqual(conditional.adversarial, [changedArrays]);
+  assert.deepEqual(entries.find(({ id }) => id === 'forall')!.unsupportedNeighbor,
+    [{ file: 'tests/unit/quantifiers.test.ts', test: 'a quantifier stands only where a clause reads as it is proved' }]);
   assert.ok(entries.find(({ id }) => id === 'global-nan')!.test262.folders.includes('test/built-ins/NaN'));
   assert.ok(entries.find(({ id }) => id === 'global-infinity')!.test262.folders.includes('test/built-ins/Infinity'));
   assert.ok(entries.find(({ id }) => id === 'array-length')!.test262.folders.includes('test/built-ins/Array/length'));
-  assert.ok(entries.find(({ id }) => id === 'global-nan')!.missing.includes('Test262 folder not assessed: test/built-ins/NaN'));
-  assert.ok(entries.find(({ id }) => id === 'conditional-array')!.missing.includes('no differential test is linked'));
 });

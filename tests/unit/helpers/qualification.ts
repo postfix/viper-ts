@@ -218,7 +218,10 @@ export function references(rule: Rule) {
   const at = (file: string, test: string): Reference => ({ file: `tests/${file}`, test });
   const neighbor = [at("unit/subset.test.ts", `${rule.id}-neighbor`)];
   if (rule.capability === "function.value") {
-    return { differential: [], adversarial: [], unsupportedNeighbor: neighbor };
+    const test = at("backend/control-faults.test.ts", rule.id === "default-import"
+      ? "a default import is the function proved at its call site"
+      : "an exported function value is the function proved at its call site");
+    return { differential: [test], adversarial: [test], unsupportedNeighbor: neighbor };
   }
   if (["scalar.number-bits", "scalar.number-shift", "scalar.number-remainder"].includes(rule.capability)) {
     const test = at("backend/operator-values.test.ts", "Node's value is proved, and a wrong value and a wrong rule are rejected");
@@ -249,7 +252,7 @@ export function references(rule: Rule) {
   }
   if (rule.capability === "heap.array") {
     const exercised = new Set([
-      "array-length", "equal-array", "not-equal-array", "declare-array", "assign-array",
+      "array-length", "equal-array", "not-equal-array", "conditional-array", "declare-array", "assign-array",
       "read-element", "read-element-boolean", "read-element-number", "read-element-string",
       "write-element", "write-element-boolean", "write-element-number", "write-element-string",
       "allocate-array", "initial-element", "initial-element-boolean", "initial-element-number",
@@ -264,10 +267,11 @@ export function references(rule: Rule) {
       differential: [at("corpus/quantifier-node.test.ts", "Node agrees with forall and exists clauses on dense bigint arrays of lengths zero through three")],
       adversarial: [
         at("backend/quantifiers.test.ts", "wrong quantifier translations reject the contract they change"),
-        at("unit/quantifiers.test.ts", "a quantifier stands only where a clause reads as it is proved"),
         at("unit/quantifiers.test.ts", "the form has a name, two bounds and a condition"),
       ],
-      unsupportedNeighbor: [],
+      unsupportedNeighbor: [
+        at("unit/quantifiers.test.ts", "a quantifier stands only where a clause reads as it is proved"),
+      ],
     };
   }
   const math = MATH_FAULTS[rule.id];
