@@ -313,7 +313,7 @@ const TRUSTED_BUILTINS = "The same holds for the meaning of semantics/builtins.v
 // Added to trusted-tools for such a target.
 const TRUSTED_MATH = "The same holds for the meaning of semantics/math.vpr";
 
-export interface Closure { loops: readonly string[]; more?: number; imports: boolean; constants?: boolean; called?: boolean; math?: boolean }
+export interface Closure { loops: readonly string[]; more?: number; imports: boolean; constants?: boolean; called?: boolean; math?: boolean; number?: boolean; object?: boolean }
 const MAX_LOOPS_NAMED = 100;
 
 export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "constants" | "invariants" | "callees"> & { features?: readonly string[] } | undefined }
@@ -344,7 +344,12 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     // that has the feature counts too, so that a caller cannot leave the rule out.
     called ||= (at !== index || (found.claim?.callees?.length ?? 0) > 0) && found.claim?.features?.includes("function-value") === true;
     imports ||= found.file !== own || constants || called;
-    math ||= found.claim?.features?.includes("scalar.math") === true;
+    // One pass: a receipt that has not passed its checks can list any number of features.
+    for (const feature of found.claim?.features ?? []) {
+      math ||= feature === "scalar.math";
+      number ||= feature.startsWith("number-");
+      object ||= feature.startsWith("object-is-");
+    }
     const invariants = found.claim?.invariants ?? [];
     const named = invariants.slice(0, MAX_LOOPS_NAMED - loops.length);
     for (const { loop } of named) loops.push(`${found.file}:${loop.startLine} in ${found.symbol}`);
@@ -352,14 +357,14 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     for (const { target } of found.claim?.callees ?? []) walk(target);
   };
   walk(index);
-  return { loops, more, imports, ...(constants ? { constants } : {}), ...(called ? { called } : {}), ...(math ? { math } : {}) };
+  return { loops, more, imports, ...(constants ? { constants } : {}), ...(called ? { called } : {}), ...(math ? { math } : {}), ...(number ? { number } : {}), ...(object ? { object } : {}) };
 }
 
 // The contract of a function, as the claim of a caller links it.
 export const contractDigestOf = ({ inputDomain, preconditions, postconditions, effects, constants }: Claim) =>
   sha256(Buffer.from(stableStringify({ inputDomain, preconditions, postconditions, effects, ...(constants && { constants }) })));
 
-function closureAssumptions({ loops, more = 0, imports, constants, called, math }: Closure): Assumption[] {
+function closureAssumptions({ loops, more = 0, imports, constants, called, math, number, object }: Closure): Assumption[] {
   const found: Assumption[] = [];
   const own = (id: string, text: string) => found.push({ id, text, source: "viper-ts", origin: "verifier" });
   if (loops.length > 0) {
