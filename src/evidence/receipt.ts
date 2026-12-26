@@ -7,7 +7,7 @@ import type { Parameter, ValueType } from "../frontend/subset.ts";
 import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
 import { isNullish, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value, stringOf, type Nullish } from "../values.ts";
-import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type InputObject } from "./input.ts";
+import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type HeapObject, type InputObject, elementTypesOf, followsFrom } from "./input.ts";
 import type { FalseClause, TraceReport } from "./trace.ts";
 
 export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "UNSUPPORTED" | "INPUT_ERROR" | "TOOL_ERROR";
@@ -23,7 +23,7 @@ export type ReasonCode =
   | "RESULT_INCONSISTENT" | "EVIDENCE_WRITE_FAILED" | "CONFINEMENT_FAILED"
   // M4: loops and calls.
   | "MISSING_INVARIANT" | "UNSUPPORTED_CALL" | "INVALID_CALLEE" | "CALLEE_FAILED" | "CALLEE_NOT_PROVED"
-  | "CALLEE_INCONCLUSIVE" | "INVARIANT_FALSE" | "CALL_PRECONDITION_FALSE" | "SOLVER_UNKNOWN";
+  | "CALLEE_INCONCLUSIVE" | "INVARIANT_FALSE" | "CALL_PRECONDITION_FALSE" | "SOLVER_UNKNOWN" | "INDEX_NOT_IN_BOUNDS";
 
 export type { Value };
 
@@ -56,7 +56,7 @@ export const PERMISSION_POLICY = {
 
 export interface Claim {
   kind: "functional" | "safety-only";
-  profile: "m1" | "m2" | "m3" | "m4" | "m5";
+  profile: "m1" | "m2" | "m3" | "m4" | "m5" | "m6";
   features: string[];
   inputDomain: Parameter[];
   // The declared or inferred result type. In every claim of version 4, and in none of an older one.
@@ -67,7 +67,8 @@ export interface Claim {
   preconditions: Clause[];
   postconditions: Clause[];
   // Empty for m1 and m2.
-  effects: { id: string; root: string; field: string; mode: "read" | "write" }[];
+  // With `elements`, an effect on the elements of an array, and `field` one of theirs; else `field` is there.
+  effects: { id: string; root: string; elements?: true; field?: string; mode: "read" | "write" }[];
   // Only for a target that uses a module constant, in its body or a clause: by file and place.
   constants?: ClaimConstant[];
   // Only for a target with a loop.
@@ -101,8 +102,9 @@ export interface ClaimCallee {
 
 export type ObligationKind =
   | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division" | "source_exponent" | "contract_exponent" | "narrowing"
+  | "index_bounds" | "contract_index" | "element_frame" | "element_return" | "translation_check"
   | "invariant_entry" | "invariant_kept" | "loop_permission_entry" | "loop_permission_kept" | "loop_frame_entry"
-  | "loop_frame_kept" | "call_effect" | "call_requires" | "call_transfer"
+  | "loop_frame_kept" | "loop_index_entry" | "loop_index_kept" | "call_effect" | "call_requires" | "call_transfer"
   | "declared_type" | "declared_type_entry" | "declared_type_kept"
   // In version 3 only.
   | "well_formed" | "precondition_admission" | "closure_member" | "closure_callee";
@@ -162,7 +164,7 @@ export interface Replay {
   witnessDigest?: string;
   // `heap` and `accesses` are there for a target with a record parameter.
   concreteOutcome?: ({ returned: Value } | { threw: { name: string; message: string } }) &
-    { heap?: InputObject[]; accesses?: Access[] };
+    { heap?: HeapObject[]; accesses?: Access[] };
   clauseId?: string | null;
   // The access that no effect allows. clauseId is then null.
   effect?: Access;
@@ -257,6 +259,12 @@ export const ASSUMPTIONS: readonly Assumption[] = [
 // Added to trusted-tools for a target with a string.
 const TRUSTED_STRINGS = "The same holds for the meaning of semantics/string.vpr and Z3's sequence theory. No string has more than 2^53 - 1 code units (ECMA-262), which a proof of a target with .length assumes of its inputs. A concatenation longer than the JavaScript engine allows throws RangeError, a resource failure that a proof does not cover";
 
+// Stands for the elements of an array among the fields of a root. No field has this name.
+const ELEMENTS = "[]";
+
+// Added to trusted-tools for a target with an array (M6 design "Receipt and `reproduce`"), behind that of math.vpr.
+const TRUSTED_ARRAYS = "The same holds for the meaning of semantics/array.vpr, semantics/element.vpr and semantics/index.vpr, with the facts that relate array keys to numbers, and for the methods js_init_array_*, which give a new array its length and one permission for each element";
+
 // The texts of a target with a record parameter (M3 design "Assumptions"). A target without one keeps all
 // its texts, because a stored receipt is compared with the texts of the running version.
 const TYPED_RECORD_CALLERS = "for each parameter, every caller passes a value that inputDomain describes: a value of the listed type, or an object with the listed fields. Other fields of a declared record type are neither checked nor assumed, so two parameters count as possibly one object also when their types exclude it. The compiler does not check this for all callers";
@@ -290,6 +298,15 @@ function parameterAssumptions(
   const annotated = (id: string, text: string): Assumption => ({ id, text, source: file, origin: "type-annotation" });
   const one = (literals?: readonly string[]) =>
     (literals ? `, one of ${literals.map((text) => JSON.stringify(stringOf(text))).join(", ")}` : "");
+  if (parameter.type === "array") {
+    const length = parameter.length === undefined ? "" : ` with the length ${parameter.length}`;
+    return [
+      annotated(`domain[${i}]`, `${name} is an ordinary array${length}: not a proxy, a typed array or an instance of a subclass of Array. It may be the same object as another parameter`),
+      annotated(`domain[${i}].elements`, `every index below ${name}.length is an own data property of ${name} with a value of type ${parameter.element}; ${name} has no holes among them`),
+      ...(written.has(key(name, ELEMENTS))
+        ? [{ id: `domain[${i}].elements.writable`, text: `the elements of ${name} are writable`, source: "contracts.json", origin: "contract" as const }] : []),
+    ];
+  }
   if (parameter.type !== "record") {
     const also = (parameter.nullable ?? []).map((nullish) => `, or ${nullish}`).join("");
     return [annotated(`domain[${i}]`, `${name} is a value of type ${type}${one(parameter.literals)}${also}`)];
@@ -361,12 +378,11 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     // that has the feature counts too, so that a caller cannot leave the rule out.
     called ||= (at !== index || (found.claim?.callees?.length ?? 0) > 0) && found.claim?.features?.includes("function-value") === true;
     imports ||= found.file !== own || constants || called;
-    math ||= found.claim?.features?.includes("scalar.math") === true;
-    bits ||= found.claim?.features?.some((feature) => BIT_FEATURES.has(feature)) === true;
-    remainder ||= found.claim?.features?.includes("scalar.number-remainder") === true;
     // One pass: a receipt that has not passed its checks can list any number of features.
     for (const feature of found.claim?.features ?? []) {
       math ||= feature === "scalar.math";
+      bits ||= BIT_FEATURES.has(feature);
+      remainder ||= feature === "scalar.number-remainder";
       number ||= feature.startsWith("number-");
       object ||= feature.startsWith("object-is-");
     }
@@ -409,17 +425,22 @@ function closureAssumptions({ loops, more = 0, imports, constants, called, math,
 // Everything that the claim of a target takes for granted.
 export function assumptionsOf(
   file: string, domain: Claim["inputDomain"], preconditions: Clause[], effects: Claim["effects"] = [],
-  closure: Closure = { loops: [], imports: false }, strings = false,
+  closure: Closure = { loops: [], imports: false }, strings = false, arrays = false,
 ): Assumption[] {
   const records = domain.some(({ type }) => type === "record");
-  const written = new Set(effects.flatMap(({ root, field, mode }) => (mode === "write" ? [key(root, field)] : [])));
+  const written = new Set(effects.flatMap(({ root, field, elements, mode }) => (mode === "write" ? [key(root, elements ? ELEMENTS : field!)] : [])));
   const trusted = [
     ...(strings ? [TRUSTED_STRINGS] : []),
-    ...(closure.math ? [TRUSTED_MATH] : []),
+    ...(closure.math || arrays ? [TRUSTED_MATH] : []),
     ...(closure.bits ? [TRUSTED_BITS] : []),
     ...(closure.remainder ? [TRUSTED_REMAINDER] : []),
   ];
   if (closure.number || closure.object) trusted.push(TRUSTED_BUILTINS);
+  if (arrays) trusted.push(TRUSTED_ARRAYS);
+  // What no other code may change, beside the records.
+  const interference = arrays
+    ? { ...NO_INTERFERENCE, text: `no other code changes the ${records ? "records or arrays" : "arrays"}, their property descriptors or their prototypes during the call` }
+    : NO_INTERFERENCE;
   return [
     ...ASSUMPTIONS.map((assumption) =>
       (records && assumption.id === "typed-callers" ? { ...assumption, text: TYPED_RECORD_CALLERS }
@@ -429,7 +450,7 @@ export function assumptionsOf(
     ...preconditions.map(({ id, text }): Assumption =>
       ({ id, text: `every caller satisfies: ${text}`, source: "contracts.json", origin: "contract" })),
     ...closureAssumptions(closure),
-    ...(records ? [NO_INTERFERENCE] : []),
+    ...(records || arrays ? [interference] : []),
   ];
 }
 
@@ -514,13 +535,15 @@ const traceLacks = ownReason((code) => (code === null ? "no trace ran: the proof
 
 // A construct with a rule for each representation is used under any of their IDs (semantics/rules.json).
 // One pass over the features, however many IDs the construct has.
-const usesAny = ({ features }: Claim, base: string) => {
-  const ids = new Set([base, `${base}-boolean`, `${base}-number`, `${base}-string`, `${base}-tagged`]);
+const usesAny = ({ features }: Claim, ...bases: string[]) => {
+  const ids = new Set(bases.flatMap((base) => [base, `${base}-boolean`, `${base}-number`, `${base}-string`, `${base}-tagged`]));
   return features.some((feature) => ids.has(feature));
 };
 const hasLoop = ({ features }: Claim) => features.includes("while") || features.includes("for");
 const hasCall = (claim: Claim) => usesAny(claim, "call");
 const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
+// An array brings the profile m6, whatever else the target uses.
+const hasArrays = (claim: Claim) => claim.features.includes("heap.array");
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;
 
 export function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"] = "targets"): TargetResult {
@@ -539,7 +562,7 @@ export function explainTarget({ absent: _, ...given }: TargetResult, scope: Rece
   }
   // Only a target with a loop or a call says why it lacks what only such a target has: a stored receipt of
   // another target has no such entry.
-  if ((claim?.profile === "m4" || claim?.profile === "m5") && hasLoopOrCall(claim)) {
+  if ((claim?.profile === "m4" || claim?.profile === "m5" || claim?.profile === "m6") && hasLoopOrCall(claim)) {
     if (!claim.invariants) absent["claim.invariants"] = "the function has no loop";
     if (!claim.callees) absent["claim.callees"] = "the function has no call";
     if (!target.trace) absent.trace = traceLacks(target, scope);
@@ -688,11 +711,11 @@ function checkEvidence(
   return missing === undefined ? null : `PROVED without the artifact ${missing}`;
 }
 
-const KINDS: readonly ObligationKind[] = [
-  "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "source_exponent", "contract_exponent", "narrowing",
+export const KINDS: readonly ObligationKind[] = [
+  "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "source_exponent", "contract_exponent", "narrowing", "index_bounds", "contract_index",
   "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry",
-  "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry",
-  "declared_type_kept",
+  "loop_frame_kept", "loop_index_entry", "loop_index_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry",
+  "declared_type_kept", "element_frame", "element_return", "translation_check",
   "well_formed", "precondition_admission", "closure_member", "closure_callee",
 ];
 // What version 3 adds.
@@ -701,16 +724,52 @@ export const ADDED_KINDS: ReadonlySet<ObligationKind> = new Set(KINDS.slice(KIND
 const refutes = ({ kind, state }: Obligation) => state === "REJECTED" && kind !== "precondition_admission";
 
 /**
+ * Whether the element_frame and element_return obligations can be those of the claim. A method has one
+ * element_frame for each element type of its array parameters that it reaches, so at least for those with an
+ * effect; and one element_return for a reached type without an effect, of which there are four. Which types are
+ * reached is in the body, also through literals and callees, so `decide` has the exact numbers.
+ */
+function elementLinesFit(obligations: readonly Pick<Obligation, "kind">[], claim: Claim): boolean {
+  const { effects, inputDomain: domain } = claim;
+  const places = new Map(domain.map((parameter) => [parameter.name, parameter] as const).reverse());
+  const given = new Set(domain.flatMap((parameter) => (parameter.type === "array" ? [parameter.element] : [])));
+  const named = new Set(effects.flatMap(({ root, elements }) => {
+    const parameter = elements ? places.get(root) : undefined;
+    return parameter?.type === "array" ? [parameter.element] : [];
+  }));
+  const count = (kind: ObligationKind) => obligations.filter((o) => o.kind === kind).length;
+  const frames = count("element_frame");
+  const returns = count("element_return");
+  // The features are only read when there is something to allow.
+  return frames >= named.size && frames <= given.size && returns <= 4 - named.size && (returns === 0 || hasArrays(claim));
+}
+
+/**
  * Whether there is one frame obligation for each effect with mode read, and one permission_return for each
- * effect. Silicon cannot show that the line of one is missing, so this list is what shows it (design
+ * effect on a field. Elements of one type share one set of locations, and so one permission_return, under the
+ * first effect on elements of that type. Silicon cannot show that the line of one is missing, so this list is what shows it (design
  * "Returned permissions").
  */
 export function effectObligationsFit(
-  obligations: readonly Pick<Obligation, "kind" | "clauseId">[], effects: readonly Pick<Claim["effects"][number], "id" | "mode">[],
+  obligations: readonly Pick<Obligation, "kind" | "clauseId">[],
+  effects: readonly Pick<Claim["effects"][number], "id" | "mode" | "root" | "elements">[], domain: Claim["inputDomain"],
 ): boolean {
   const fits = (kind: ObligationKind, expected: typeof effects) => isDeepStrictEqual(
     obligations.filter((o) => o.kind === kind).map((o) => o.clauseId).sort(), expected.map(({ id }) => id).sort());
-  return fits("frame", effects.filter(({ mode }) => mode === "read")) && fits("permission_return", effects);
+  const sets = new Set<string>();
+  // The first parameter of a name is the one that an effect means.
+  const places = new Map<string, Claim["inputDomain"][number]>();
+  for (const parameter of domain) {
+    const { name } = parameter;
+    if (!places.has(name)) places.set(name, parameter);
+  }
+  const returned = effects.filter(({ root, elements }) => {
+    if (!elements) return true;
+    const parameter = places.get(root);
+    const type = parameter?.type === "array" ? parameter.element : root;
+    return !sets.has(type) && sets.add(type) !== undefined;
+  });
+  return fits("frame", effects.filter(({ mode }) => mode === "read")) && fits("permission_return", returned);
 }
 
 // Whether two obligations of one kind are at one place in the Viper program. One error, and one line, would
@@ -749,18 +808,23 @@ function checkParts({ target, status, reasonCode, claim, obligations, backend, n
 function effectsProblem({ effects, inputDomain }: Claim): string | null {
   // The fields of each record parameter. The first parameter of a name is the one that an effect means.
   const fields = new Map<string, ReadonlySet<string>>();
+  const types = new Map<string, string>();
   for (const parameter of inputDomain) {
+    if (!types.has(parameter.name)) types.set(parameter.name, parameter.type);
     if (!fields.has(parameter.name)) {
       fields.set(parameter.name, new Set(parameter.type === "record" ? parameter.fields.map(({ name }) => name) : []));
     }
   }
   const seen = new Set<string>();
-  for (const [i, { id, root, field }] of effects.entries()) {
+  for (const [i, { id, root, field, elements }] of effects.entries()) {
     if (id !== `effects[${i}]`) return "the IDs of the effects are not in order";
-    if (!fields.get(root)?.has(field)) {
+    if (elements) {
+      const array = types.get(root) === "array";
+      if (!array || field !== undefined) return `${id} of the effects names no elements of an array parameter`;
+    } else if (field === undefined || !fields.get(root)?.has(field)) {
       return `${id} of the effects names no field of a record parameter`;
     }
-    const pair = key(root, field);
+    const pair = key(root, elements ? ELEMENTS : field!);
     if (seen.has(pair)) return `${id} of the effects repeats a root and field`;
     seen.add(pair);
   }
@@ -769,12 +833,13 @@ function effectsProblem({ effects, inputDomain }: Claim): string | null {
 
 // Design "Inputs": the types and field names of the records, and the profile that has records.
 function domainProblem({ profile, inputDomain }: Claim): string | null {
+  if (profile !== "m6" && inputDomain.some(({ type }) => type === "array")) return "a target with an array has profile m6";
   const types = new Map<string, ValueType>();
   let records = 0;
   let count = 0;
   for (const parameter of inputDomain) {
     if (parameter.type !== "record") continue;
-    if (profile !== "m3" && profile !== "m4" && profile !== "m5") return "a target with a record parameter has profile m3, m4 or m5";
+    if (profile !== "m3" && profile !== "m4" && profile !== "m5" && profile !== "m6") return "a target with a record parameter has profile m3, m4, m5 or m6";
     if (++records > MAX_RECORD_PARAMETERS) return `inputDomain has more than ${MAX_RECORD_PARAMETERS} record parameters`;
     // reproduce reads all of them again for each recorded run of replay.
     count += parameter.fields.length;
@@ -799,33 +864,44 @@ function domainProblem({ profile, inputDomain }: Claim): string | null {
 function heapProblem({ claim, replay }: TargetResult): string | null {
   if (replay?.status !== "violation_found") return null;
   const { heap, accesses } = replay.concreteOutcome!;
-  const wanted = "returned" in replay.concreteOutcome! && claim!.inputDomain.some(({ type }) => type === "record");
+  const wanted = "returned" in replay.concreteOutcome! && claim!.inputDomain.some(({ type }) => type === "record" || type === "array");
   if ((heap !== undefined) !== wanted || (accesses !== undefined) !== wanted) {
-    return "replay shows the heap and accesses exactly for a returned value of a target with a record parameter";
+    return "replay shows the heap and accesses exactly for a returned value of a target with a record or array parameter";
   }
   if (heap === undefined || accesses === undefined) return null;
-  const { objects } = fromFile(replay.witness!);
+  const witness = fromFile(replay.witness!);
+  const { objects } = witness;
   // By name, the types that a field that can be `null` or `undefined` can have.
   const domains = new Map(claim!.inputDomain.flatMap((parameter) => (parameter.type === "record" ? parameter.fields : []))
     .flatMap(({ name, type, nullable }): [string, readonly string[]][] => (nullable ? [[name, [type, ...nullable]]] : [])));
-  const sameShape = ({ id, fields }: InputObject, n: number) => {
-    const after = heap[n]!;
-    const names = Object.keys(fields);
-    return after.id === id && Object.keys(after.fields).length === names.length &&
-      names.every((name) => Object.hasOwn(after.fields, name) &&
-        (domains.get(name)?.includes(after.fields[name]!.type) ?? after.fields[name]!.type === fields[name]!.type));
-  };
-  if (heap.length !== objects.length || !objects.every(sameShape)) return "replay's final heap does not fit the objects of the witness";
-  if (heapText(heap) > 128 * 1024) return "replay's final heap is longer than 128 KiB";
-  const entry = new Map(objects.map(({ id, fields }) => [id, fields]));
-  const written = new Set<string>();
+  const elements = elementTypesOf(witness, claim!.inputDomain);
+  // By object, the property names that the accesses write.
+  const written = new Map(objects.map(({ id }) => [id, new Set<string>()]));
+  const entry = new Map(objects.map((object) => [object.id, object]));
   for (const { operation, object, field } of accesses) {
-    const fields = entry.get(object);
-    if (!fields || !Object.hasOwn(fields, field)) return "an access of replay names no field of an object of the witness";
-    if (operation === "write") written.add(JSON.stringify([object, field]));
+    const before = entry.get(object);
+    if (!before || (before.elements ? field === "length" && operation === "write" : !Object.hasOwn(before.fields, field))) {
+      return "an access of replay names no field of an object of the witness";
+    }
+    if (operation === "write") written.get(object)!.add(field);
   }
-  const unseen = objects.some(({ id, fields }, n) => Object.entries(fields).some(([name, value]) =>
-    !isDeepStrictEqual(heap[n]!.fields[name], value) && !written.has(JSON.stringify([id, name]))));
+  const fits = (before: InputObject, n: number) => {
+    const after = heap[n]!;
+    if (after.id !== before.id) return false;
+    if (before.elements) {
+      const type = elements.get(before.id);
+      return "length" in after && type !== undefined && followsFrom(before, after, type, written.get(before.id)!);
+    }
+    const { fields } = before;
+    const names = Object.keys(fields);
+    return after.fields !== undefined && Object.keys(after.fields).length === names.length &&
+      names.every((name) => Object.hasOwn(after.fields!, name) &&
+        (domains.get(name)?.includes(after.fields![name]!.type) ?? after.fields![name]!.type === fields[name]!.type));
+  };
+  if (heap.length !== objects.length || !objects.every(fits)) return "replay's final heap does not fit the objects of the witness";
+  if (heapText(heap) > 128 * 1024) return "replay's final heap is longer than 128 KiB";
+  const unseen = objects.some(({ id, fields }, n) => Object.entries(fields ?? {}).some(([name, value]) =>
+    !isDeepStrictEqual(heap[n]!.fields![name], value) && !written.get(id)!.has(name)));
   return unseen ? "a field of replay's final heap changed without a write in the accesses" : null;
 }
 
@@ -848,13 +924,19 @@ function accessProblem({ status, reasonCode, claim, replay }: TargetResult, scop
   const places = new Map<string, number>();
   for (const [i, { name }] of claim!.inputDomain.entries()) if (!places.has(name)) places.set(name, i);
   const open = new Set<string>();
+  // An entry without a field is one on the elements of an array: it allows every property but a write of `length`,
+  // which no run has. No effect is needed to read `length`.
+  const arrays = new Set(objects.filter(({ elements }) => elements).map(({ id }) => id));
   for (const { root, field, mode } of claim!.effects) {
     const value = values[places.get(root) ?? -1];
     if (value?.type !== "record") continue;
-    open.add(key("read", value.ref, field));
-    if (mode === "write") open.add(key("write", value.ref, field));
+    const name = field ?? "[]";
+    open.add(key("read", value.ref, name));
+    if (mode === "write") open.add(key("write", value.ref, name));
   }
-  const allowed = ({ operation, object, field }: typeof effect) => open.has(key(operation, object, field));
+  const allowed = ({ operation, object, field }: typeof effect) => (arrays.has(object)
+    ? (field === "length" && operation === "read") || open.has(key(operation, object, "[]"))
+    : open.has(key(operation, object, field)));
   if (allowed(effect)) return "an effect of the claim allows replay.effect";
   return isDeepStrictEqual(replay!.concreteOutcome!.accesses!.find((access) => !allowed(access)), effect)
     ? null : "replay.effect is not the first access that no effect of the claim allows";
@@ -1009,7 +1091,7 @@ function loopsAndCallsProblem({ claim, obligations }: TargetResult, targets: Tar
 function domainsOf({ inputDomain, effects }: Claim): string[] {
   return [
     ...inputDomain.flatMap((parameter, i) =>
-      (parameter.type !== "record" && (parameter.literals || parameter.nullable) ? [`domain[${i}]`] : [])),
+      (parameter.type !== "record" && parameter.type !== "array" && (parameter.literals || parameter.nullable) ? [`domain[${i}]`] : [])),
     ...effects.flatMap(({ root, field }) => {
       const i = inputDomain.findIndex(({ name }) => name === root);
       const parameter = inputDomain[i];
@@ -1107,7 +1189,7 @@ function constantsProblem({ constants, features }: Claim): string | null {
 // and a call, names them when it imports files: an imported module has the path of its source.
 function filesProblem(files: WorkFile[] | undefined, claim: Claim): string | null {
   // m5 is that of strings: with a loop or a call it names files as m4 does, and else as m3 does.
-  const profile = claim.profile !== "m5" ? claim.profile : hasLoopOrCall(claim) ? "m4" : "m3";
+  const profile = claim.profile !== "m5" && claim.profile !== "m6" ? claim.profile : hasLoopOrCall(claim) ? "m4" : "m3";
   if (!files) return profile === "m4" ? "executionIdentity of profile m4 names no files" : null;
   if (profile !== "m4" && !(profile === "m3" && files.some(({ path }) => path !== undefined))) {
     return "executionIdentity names files only in profile m4, and in profile m3 with those of imported modules";
@@ -1135,18 +1217,20 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (!numbered(claim.preconditions, "requires") || !numbered(claim.postconditions, "ensures")) return "clause IDs are not in order";
   const domain = claim.inputDomain.flatMap((parameter) => (parameter.type === "record" ? parameter.fields : [parameter]));
   const strings = domain.some(({ type }) => type === "string");
-  const tagged = claim.inputDomain.some((parameter) => parameter.type !== "record" && parameter.nullable !== undefined);
-  if ((strings && !hasStrings(claim)) || (tagged && !claim.features.includes("scalar.tagged")) || (profileOf(claim.features, false) === "m5") !== (claim.profile === "m5")) {
+  const tagged = claim.inputDomain.some((parameter) => "nullable" in parameter && parameter.nullable !== undefined);
+  if (hasArrays(claim) !== (claim.profile === "m6")) return "a target with an array, and no other, has profile m6";
+  if ((strings && !hasStrings(claim)) || (tagged && !claim.features.includes("scalar.tagged")) ||
+    (profileOf(claim.features, false) === "m5" && !hasArrays(claim)) !== (claim.profile === "m5")) {
     return "a target with a string, a tagged value or another form of M5, and no other, has profile m5";
   }
-  if (claim.profile !== "m4" && claim.profile !== "m5" && (hasLoopOrCall(claim) || result.trace !== undefined)) {
+  if (claim.profile !== "m4" && claim.profile !== "m5" && claim.profile !== "m6" && (hasLoopOrCall(claim) || result.trace !== undefined)) {
     return "a target with a loop or a call has profile m4";
   }
   const wrongClosure = invariantsProblem(result) ?? calleesProblem(result, index, receipt, digestOf);
   if (wrongClosure !== null) return wrongClosure;
   const closure = closureOf(index, (at) => targets[at] && { file: targets[at].target.relativePath, symbol: targets[at].target.symbol, claim: targets[at].claim });
   const assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects, closure,
-    hasStrings(claim));
+    hasStrings(claim), hasArrays(claim));
   if (!isDeepStrictEqual(claim.assumptions, assumptions)) {
     return "the assumptions are not those of the claim";
   }
@@ -1201,18 +1285,28 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
     if (clauseId === undefined) continue;
     // A clause of an invariant has its two obligations and those of its divisions and powers.
     const known = kind === "invariant_entry" || kind === "invariant_kept" ? invariantClauses.has(clauseId)
-      : clauses.has(clauseId) || ((kind === "contract_division" || kind === "contract_exponent" || kind === "well_formed" || kind === "narrowing") && invariantClauses.has(clauseId));
+      : clauses.has(clauseId) || ((kind === "contract_division" || kind === "contract_exponent" || kind === "contract_index" || kind === "well_formed" || kind === "narrowing") && invariantClauses.has(clauseId));
     if (!known) return "an obligation names an unknown clause";
   }
   const wrongAdded = addedProblem(result, receipt.schemaVersion, [...clauses, ...invariantClauses]);
   if (wrongAdded !== null) return wrongAdded;
   const wrongCalls = loopsAndCallsProblem(result, targets);
   if (wrongCalls !== null) return wrongCalls;
-  if (!effectObligationsFit(obligations, claim.effects)) return "not one frame or permission_return obligation for each effect that needs one";
+  if (!effectObligationsFit(obligations, claim.effects, claim.inputDomain)) return "not one frame or permission_return obligation for each effect that needs one";
+  if (!elementLinesFit(obligations, claim)) return "not the element_frame or element_return obligations of the arrays of the claim";
   // The body is not here. The features say whether it writes a field, and whether it or a clause reads one.
   const has = (kind: ObligationKind) => obligations.some((o) => o.kind === kind);
-  if (has("write_effect") !== usesAny(claim, "write-field")) return "write_effect obligations and the feature write-field come together";
-  if (has("read_effect") && !usesAny(claim, "read-field")) return "a read_effect obligation without the feature read-field";
+  if (has("write_effect") !== usesAny(claim, "write-field", "write-element")) {
+    return "write_effect obligations and the features write-field and write-element come together";
+  }
+  if (has("read_effect") && !usesAny(claim, "read-field", "read-element")) return "a read_effect obligation without the feature read-field";
+  // Each access to an element has its index_bounds. With fields too, the obligations do not say which are elements.
+  const number = (kind: ObligationKind) => obligations.filter((o) => o.kind === kind).length;
+  const bounds = number("index_bounds");
+  if (bounds !== number("read_effect") + number("write_effect") &&
+    (!usesAny(claim, "read-field", "write-field") || (bounds === 0 && usesAny(claim, "write-element")))) {
+    return "not one index_bounds obligation for each access to an element";
+  }
   if (sharedPosition(obligations)) return "two obligations of one kind are at one place in the Viper program";
 
   const fits = (witness: FileInput) => checkInput(fromFile(witness), claim.inputDomain) === null;

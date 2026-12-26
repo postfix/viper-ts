@@ -27,13 +27,14 @@ const h = (text: string) => createHash("sha256").update(text).digest("hex");
 // What the programs of the case that runs now use and do not define.
 const missing: string[] = [];
 
-// A runner that finds every program correct, but for the `assert false` that asks whether a precondition can hold.
+// A runner that finds every program correct, but for the program that asks whether a precondition can hold: its
+// `assert false` has to fail. The program of a target can have one too, for an index that is never in an array.
 export async function standIn(input: RunnerInput): Promise<RunnerRun> {
   const program = stripNodes(readFileSync(input.programPath, "utf8"));
   const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!)
-    .filter((name) => !/^m\d+_/.test(name) && name !== "js_num_rem");
+    .filter((name) => !/^m\d+_/.test(name) && name !== "js_num_rem" && !/^js_ix_(literal|length|whole|compare|add|sub)$/.test(name) && !/^js_init_array_/.test(name));
   missing.push(...undefinedNames(program));
-  const errors = program.includes("assert false")
+  const errors = input.programPath.endsWith("precondition.vpr")
     ? [{ kind: "assert.failed", reason: "assertion.false", member: members.at(-1)!, start: null, end: null, message: "" }] : [];
   const outcome = errors.length > 0 ? "verification_failure" as const : "success" as const;
   const options = ["--exhaleMode=1"];

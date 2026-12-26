@@ -46,7 +46,9 @@ async function run(
     return { file: 'a.ts', symbol, requires: clauses('requires', requires), ensures: clauses('ensures', ensures),
       effects: effects.map((text) => {
         const [mode, root, field] = text.split(/[ .]/) as [string, string, string];
-        return { root, field, mode: mode === 'w' ? 'write' : 'read' };
+        const access = mode === 'w' ? 'write' as const : 'read' as const;
+        // `r a.[]` is an effect on the elements of a.
+        return field === '[]' ? { root, elements: true as const, mode: access } : { root, field, mode: access };
       }),
       effectSpans: effects.map((_, n) =>
         ({ root: clauseSpan(symbol, `effects[${n}].root`), field: clauseSpan(symbol, `effects[${n}].field`) })),
@@ -73,7 +75,7 @@ async function run(
           const file = target.node.getSourceFile();
           const { readable, printsSeparatedLiterals, isLibrary, constants } = target;
           const check = await checkFunction(file, target.node, target.checker, contract, { readable, printsSeparatedLiterals, isLibrary, constants, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined },
-            new Map(), { inferResult: true, constants: true });
+            new Map(), { inferResult: true, constants: true, arrays: true });
           assert.deepEqual(check.rejections, [], contract.symbol);
           const returnType = check.returnType!;
           assert.deepEqual(checkEffects(contract, check.parameters, check.records), [], contract.symbol);

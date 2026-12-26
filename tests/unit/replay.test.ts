@@ -710,7 +710,7 @@ const shared = { arguments: [reference("o0"), reference("o0")], objects: [object
 const access = (operation: "read" | "write" | "other", id: string, field = "value") => ({ operation, object: id, field });
 type Records = Extract<ReplayRequest["inputs"][number], { objects: unknown }>;
 // What a function that does nothing prints.
-const idle = ({ objects }: Records): Outcome => ({ returned: big(0n), heap: objects, accesses: [], agree: true });
+const idle = ({ objects }: Records): Outcome => ({ returned: big(0n), heap: objects as Outcome['heap'] & object, accesses: [], agree: true });
 
 // Replays `first` before every generated input, which does nothing.
 async function replayRecords(first: Records, outcome: Outcome, fn: FunctionIr = records, resultBudget?: number) {

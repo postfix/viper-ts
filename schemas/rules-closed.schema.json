@@ -61,7 +61,8 @@
               "function.value",
               "scalar.number-bits",
               "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power",
-              "scalar.builtins"
+              "scalar.builtins",
+              "heap.array"
             ]
           },
           "representation": {
@@ -74,6 +75,7 @@
               "string",
               "record",
               "tagged"
+              ,"array"
             ]
           },
           "signatures": {
@@ -139,7 +141,11 @@
         "bigint?",
         "boolean?",
         "number?",
-        "string?"
+        "string?",
+        "bigint[]",
+        "boolean[]",
+        "number[]",
+        "string[]"
       ]
     }
   }

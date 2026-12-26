@@ -108,7 +108,7 @@ A search in 58 open-source projects gave 306 functions to `verify`, in the versi
 | Remainder of numbers | `%` and `%=` on `number`; in the code. `scalar.number-remainder` is closed in this version |
 | Powers of `bigint` | `**` and `**=` on `bigint`; in the code and in clauses. `scalar.bigint-power` is closed in this version |
 | Bit operators on `bigint` | `~`, `&` with a mask `2^k - 1`, `<<` and `>>`, and their compound forms; in the code. `scalar.bigint-bits` is closed in this version |
-| Mutable arrays | Reference identity and indexed permissions (planned extension) |
+| Arrays | Reference identity and indexed permissions; being built. `heap.array` is closed in this version |
 
 Support is introduced only after semantic qualification. Not all JavaScript or TypeScript programs can be represented soundly by these rules. Dynamic coercion, proxies/accessors, arbitrary external calls, reflection, async behavior and other unmodeled features are initially outside the supported subset.
 

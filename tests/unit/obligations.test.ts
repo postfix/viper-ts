@@ -55,6 +55,8 @@ test('each kind is rejected only by its own error and reason, at its position', 
       error(errorKind, reason, 1, 4),
       ...NEVER.map((other) => error(other, reason, 1)),
       ...[...new Set(EXPECTED.map(([, expected]) => expected))].filter((other) => other !== errorKind)
+        // A read inside an assertion of a callee's clause fails with the error of the function that reads.
+        .filter((other) => !(kind === 'call_requires' && other === 'application.precondition'))
         .map((other) => error(other, reason, 1)),
       // The two division kinds take any reason, as in M1.
       ...(ANY_REASON(kind) ? [] : ['assertion.false', 'insufficient.permission', 'division.by.zero']
@@ -65,6 +67,12 @@ test('each kind is rejected only by its own error and reason, at its position', 
       assert.deepEqual([found.obligations[0]!.state, found.unmatched], ['UNKNOWN', [other]], `${kind}: ${other.kind} ${other.reason}`);
     }
   }
+});
+
+test('a failed read inside the assertion of a call belongs to its call_requires', () => {
+  const obligations = listObligations([site('call_requires', 1)]);
+  const state = (reason: string) => judge(obligations, error('application.precondition', reason, 1)).obligations[0]!.state;
+  assert.deepEqual([state('assertion.false'), state('insufficient.permission')], ['REJECTED', 'UNKNOWN']);
 });
 
 test('a frame and a returned permission at one position are told apart by the reason', () => {

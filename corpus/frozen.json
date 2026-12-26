@@ -1949,6 +1949,306 @@
    "id": "manifest",
    "sha256": "f2ed5439f0509f5f586cac1bd3b112776b91d4b393350448769ccfb66237043a",
    "reason": "merge of operators and built-ins; manifest union with existing case reviews"
+  },
+  {
+   "id": "manifest",
+   "sha256": "c734ff160c40c7986292872504b98fa1594faf8f8a81ef08533e332707111b62",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-get",
+   "sha256": "d7476be6146dbbcdf3dca0b670b7dcfbd5e26552e2f7c6e4e69ef22804692c0a",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-get",
+   "sha256": "f69cda1093aac603861e3cac587f57e389f580a4207691da0158b36f136a6c71",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-negzero",
+   "sha256": "54b5a82e9417bb162b5a9ec78e70146134d24676a7a6affd35b3160380a9b166",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-negzero",
+   "sha256": "8e9d76eeb23ae52a9ec4a38af899574f6692a2c48db072c987b0890ff8381d4c",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-fraction",
+   "sha256": "3aaf7db51d06219d393a0061d4059786a51920a5839a01cf6ab1d66a1d81ebd6",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-past-end",
+   "sha256": "10c5ce84b302d7c61e48d159ded0ea084b6a0f4cf09279150ea13acdee609ba1",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-clause-guard",
+   "sha256": "67bfe7dac4431c6c64da6e605d246bf51ebf98469559e953f46edad4d6a4bed8",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-clause-guard",
+   "sha256": "8defb39d575d5f244da12c1956fe74d6063162339d9f86bb81ef2399f8265854",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "bad-clause-requires",
+   "sha256": "fd34f9cd702833711de4e4e53364d337bd7268131ea23cbc7959284ed0c9f1ae",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "bad-clause-ensures",
+   "sha256": "76d562166fa641412dde1382eb1be8a380fa0bfb03805a2cf2ddba849344f651",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "bad-clause-invariant",
+   "sha256": "1f28efb87d55ec6350c638b8f6fca6b055fad88ff8547ec3641eae697c333623",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "bad-clause-old",
+   "sha256": "c1f8e940f220dd3039e49de20fd89c174833d3d96da5265479b8e792b693e917",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "bad-clause-tagged-compare",
+   "sha256": "232b9688592ea928e1f1e78799b7502e5f264009041994aa5087d05dce3a78de",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "bad-clause-past-end",
+   "sha256": "f3180f0890774576c7dbe5902a74bf0e0d287b3907ff869bb43c736d4c920313",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "open-clause-nested-index",
+   "sha256": "a1223ccd4faf8e819a00363f12063d3471af91a2c27c4d77354748a8e70292af",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-not-whole",
+   "sha256": "743a16d6e64f7105560dfe98dd8e204c2270493b33255389867c1a486aa1df2b",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-alias",
+   "sha256": "0ff3f1d434b2cf9988513293daa7a0ffb90614921d576cc9952e581e5708bffc",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-alias",
+   "sha256": "e1bdde637116290f6d1f3801594f0870786c330bd10219820b3cd6011934b588",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-two-names",
+   "sha256": "3a5a384650440698666ae82eb2ba035216837a1d60681e09df8146010266551e",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-two-names",
+   "sha256": "bbcf2e519f32add8c66dae728f4c7e714d4071180c7011965f714946658c6fbe",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-frame-element",
+   "sha256": "fec9f05517ad431cebddfa667e8d566a4ebe76ed63d7e74f7452df5cc265ac88",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-frame-element",
+   "sha256": "96a7ddca529c1970b96fb4ca66287783c9965a4ece249331bb26dd4e2eddc1a8",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-undeclared",
+   "sha256": "111a9bac75f12bf65afe809718b10266be516eac6c43a3336f74658a64f1e732",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-sum",
+   "sha256": "73e0e0250d3345367f53f189be90b5c31379b321dfe2ad775cd88e85c86d1863",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-sum-past-end",
+   "sha256": "d8df704c22a2d9c03b24d07d977a06ec8c54b5b21be649d324a9e4758ef6120b",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-countdown",
+   "sha256": "993ef6c8a30ab13c6302f920f0c64f1439df19411e0cd74ac4c8279c53ba936d",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-countdown",
+   "sha256": "a68031e106e1b1c3b62ecd832b305e5616198269ca7c5040ae409cb0f3d98a8e",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-fill-other",
+   "sha256": "275d836f01f3cdbdb5a8b893fa03b72343ae0516ca41b43d515fede698126c34",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-fill-alias",
+   "sha256": "c5c91fbe9a8d8384679c755247611eb7690449c9393d8357e6c1d14586441edb",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-literal",
+   "sha256": "6c3b05d7537235925abf27d25c70c68acb987ac2cf92d610d994463881846808",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-literal",
+   "sha256": "2b28e0947a4bd93635031bc60159000f3943107402df2a8e06cbc2ce1be2c764",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-element-call",
+   "sha256": "7e4921f9e3090d41008e0c89f2819a368ae98f6ae827238bb82a259206282d8a",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-element-call-alias",
+   "sha256": "9e5a6497344319d448772caad546af7f058a0c75866ff988076fd985133033d8",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-tuple",
+   "sha256": "01362e615d037191480f59a85b916c43b7804b82d654a3596d55a3f5dbdd2cef",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-tuple",
+   "sha256": "83cae8cd1ee73ddd287d2056b0256e59ba530bec2470e5fa4489afbf29867c77",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-push",
+   "sha256": "dccc6fd94577664913136c93918ae4d60d17d846becc9c3c03905a5337bd65c2",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-hole",
+   "sha256": "2c27520087dacb882663f75ef7e92db40dc0a159e04f6edbb93b1743c33acd4f",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-length-write",
+   "sha256": "56cf46f6964b24e6cea0b78d23b12232021a2284f66713226d876ac3d07e9b60",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-for-of",
+   "sha256": "b4ed06f7bf1a7fb2f4c31160a0281af89bc0e4091f426e902c502891d4e96d99",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-spread",
+   "sha256": "c640ad33b0cf63b48c4c681b3fd3f9ef553eaab0ce85cfa617df5edd05c8386d",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-typed-array",
+   "sha256": "3a4fb1169b19fa335bc9e9c1223b8ea6069d554da95bc91804e655dda692d222",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-array-result",
+   "sha256": "bb75af5f347e6d0f9da976c76e02bd75875c071be3cc687196969b72c97b715f",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-mixed-elements",
+   "sha256": "a3d9380ebb2a26ed8d4e02e7d54afb22385b46cdfd090b638965af2258404eda",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-elements-number",
+   "sha256": "de55a96c5c865a494c4e1cade5156c855dcccf6eb8b5105c15710e7d311398e1",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-elements-number",
+   "sha256": "e16f381f2023ede9476201ba06ec37b74dbb5784423332d3ca1c67b516300b71",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-elements-nan",
+   "sha256": "81e4a55b64d835c183efcdb219762afa985c00c64cf44d3b10dac14c8629fff2",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-elements-nan",
+   "sha256": "171532d30000323b6e7a5e44ca43e1e2e8ffcda248690f9ef1c330d817def2ea",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-elements-boolean",
+   "sha256": "02716afd429b288c53403206c9878d52093db10fddd9dcecc58c8ce3d45806c1",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-elements-boolean",
+   "sha256": "17e195f852070875663de03a82c6b271f6d0e3bb928b3a8b6d45d63b1c964ee8",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-elements-string",
+   "sha256": "8e7a2a90bb725cf328cf3dac5a40a9146b8e5ca75dcdc4746cd8b9844d458f74",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-elements-string",
+   "sha256": "e3b1683c83f06189465263b37797160ae76b857599e380ccf12ff30224e399b4",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-chosen-array",
+   "sha256": "2899ac9c04526cddb4e6400241a575f17d369382bcb44321ca34ee5a1ccd7d20",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-chosen-array",
+   "sha256": "16011a2184ca9470c97b572313ce1403ff7f7763495f689dc75bf7f9d1282308",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-equal-array",
+   "sha256": "94487965fc77711add4655ca03231181fec99b0e68862cbe67af8580647b01fb",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-not-equal-array",
+   "sha256": "9db41cef5b8345272ba7e3afb966373749cafc396661cd6656afc92ca0f101c0",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "manifest",
+   "sha256": "29753a2bcc8da4e1c99ae51d2a56553139bca284ffeda1539a9ae82442a1d9ba",
+   "reason": "added array corpus cases"
+  },
+  {
+   "id": "true-literal-alone",
+   "sha256": "9cc3a4c7c48917d42fcabf90967ba77f06c2d8bd2f4412a9a79e2a60fe34a467",
+   "reason": "added array corpus cases"
+  },
+  {
+   "id": "false-literal-alone",
+   "sha256": "55c4f0a3b93c98c32a6e6989adea4f9ba093c06540846dc00add0c42eec2bf7d",
+   "reason": "added array corpus cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "6c17812f349ff23fac85f8503f3fbd3cdad1f70ed71e6524f74ab680d3b6066d",
+   "reason": "merged M6 array cases with existing operator and built-in corpus"
   }
  ]
 }

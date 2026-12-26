@@ -236,6 +236,12 @@ for (const [name, clause] of Object.entries(BELOW)) {
   });
 }
 
+test('a Number predicate with an array read refuses below a tagged conditional', LIMIT, async () => {
+  const source = 'export function f(a: number[]): boolean { return true; }';
+  await assert.rejects(() => lower(source, [{ symbol: 'f', effects: ['r a.[]'], requires: ['a.length > 0'],
+    ensures: ['(Number.isNaN(a[0]) ? true : null) === true'] }]), /where a value can be null or undefined/);
+});
+
 // A clause is not compiled, so what a name means in it is asked for: a name of the project is not the library's.
 const HIDDEN_IN_CLAUSE: Record<string, [string, string, RegExp]> = {
   'a parameter named Number': [`export interface Cell { isNaN: number }\nexport function f(Number: Cell, x: number): number { return x; }`, 'Number.isNaN(x)', /./],

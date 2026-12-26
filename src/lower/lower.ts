@@ -3,12 +3,12 @@
 // What it throws is a TypeError: analyze() passes that on as a fault of this program, while another
 // error would count as a failure of the compiler.
 import { isGlobalUndefined } from '../frontend/global-undefined.ts';
-import { baseOf, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
+import { baseOf, isArray, elementOf, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
 import {
-  NodeFlags, SyntaxKind, tokenToString, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
+  NodeFlags, SyntaxKind, tokenToString, type ArrayLiteralExpression, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
   type ConditionalExpression, type Expression as Expression_, type ExpressionStatement, type FunctionExpression, type ForStatement, type Identifier, type IfStatement, type Node,
   type NumericLiteral, type ObjectLiteralExpression, type ParenthesizedExpression, type PostfixUnaryExpression, type PrefixUnaryExpression,
-  type PropertyAccessExpression,
+  type PropertyAccessExpression, type ElementAccessExpression, type NonNullExpression,
   type PropertyAssignment, type ReturnStatement, type ShorthandPropertyAssignment, type Statement as SyntaxStatement,
   type VariableDeclarationList, type VariableStatement, type WhileStatement,
 } from 'typescript/ast';
@@ -20,11 +20,11 @@ import { GLOBAL_NUMBERS } from '../frontend/builtins.ts';
 import { numberLiteralValue } from '../frontend/number-literal.ts';
 import { stringLiteralValue } from '../frontend/string-literal.ts';
 import type { ProjectTarget } from '../frontend/project.ts';
-import { staticType, type Declared, type Field, type LoopCheck, type Parameter } from '../frontend/subset.ts';
+import { arrayLiteralOf, staticType, type Declared, type Field, type LoopCheck, type Parameter } from '../frontend/subset.ts';
 import { RULES, type Rule, type Signature } from './rules.ts';
 import { numberBits } from '../values.ts';
 import type {
-  BinaryOperator, Clause, Effect, Expression, FunctionIr, State, Statement, Type, ValueType, Variable,
+  BinaryOperator, Clause, Effect, ElementEffect, Expression, FunctionIr, State, Statement, Type, ValueType, Variable,
 } from './ir.ts';
 
 /** A function that a target calls: where it is, its index among the targets, and its typed form. */
@@ -55,7 +55,7 @@ export function ruleFor(
  * that selects it. The bare ID is that of bigint.
  */
 export const ruleOn = (base: string, type: Type): string =>
-  (type === 'bigint' ? base : `${base}-${isTagged(type) ? 'tagged' : type}`);
+  (type === 'bigint' ? base : `${base}-${isArray(type) ? 'array' : isTagged(type) ? 'tagged' : type}`);
 
 function typeOfRule(syntax: string | null, operands: Expression[]): Type {
   const types = operands.map((operand) => operand.type);
@@ -66,7 +66,7 @@ function typeOfRule(syntax: string | null, operands: Expression[]): Type {
 
 // `e` as a value of `to`: a base value is wrapped, and `null` and `undefined` take the type.
 function coerce(e: Expression, to: Type): Expression {
-  if (to === e.type || to === 'record' || e.type === 'record') return e;
+  if (to === e.type || to === 'record' || e.type === 'record' || isArray(to) || isArray(e.type)) return e;
   if (!isTagged(to)) return isTagged(e.type) ? { kind: 'narrow', type: to as ValueType, operand: e, span: e.span } : e;
   // A conditional of only `null` and `undefined` has the type at every depth.
   if (e.type === 'nullish') {
@@ -79,7 +79,7 @@ function coerce(e: Expression, to: Type): Expression {
 
 // `e` as a value of its base type, where an operator or a condition reads it.
 const based = (e: Expression): Expression =>
-  (e.type !== 'record' && e.type !== 'nullish' && isTagged(e.type) ? coerce(e, baseOf(e.type)) : e);
+  (e.type !== 'record' && e.type !== 'nullish' && !isArray(e.type) && isTagged(e.type) ? coerce(e, baseOf(e.type)) : e);
 
 // The one type of the two sides of `===`, `!==` or `? :` on tagged values, `null` or `undefined`.
 function joint(a: Expression, b: Expression): Type {
@@ -262,11 +262,20 @@ function expression(node: Node, names: Names): Expression {
           && !((value as Identifier).text === 'undefined' && !names.otherUndefined?.(value as Identifier))
           && !names.constant?.(value as Identifier)
           && names.variable(value as Identifier).type === 'record' ? undefined : operand(value);
+        if (found && isArray(found.type)) return { kind: 'array-length', type: 'number', operand: found, state: names.state, span };
         if (found) return { kind: 'length', type: 'number', operand: based(found), span };
       }
       const { object, field } = access(node as PropertyAccessExpression, names);
       return { kind: 'field', object, field: field.name, type: staticType(field.type, field.nullable), state: names.state, span };
     }
+    case SyntaxKind.ElementAccessExpression: {
+      const element = node as ElementAccessExpression;
+      const array = operand(element.expression);
+      if (!isArray(array.type)) break;
+      return { kind: 'element', type: elementOf(array.type), array, index: based(operand(element.argumentExpression)), state: names.state, span };
+    }
+    // Only on an element, which the frontend checks: it changes nothing that is stored.
+    case SyntaxKind.NonNullExpression: return operand((node as NonNullExpression).expression);
     case SyntaxKind.PrefixUnaryExpression: {
       const prefix = node as PrefixUnaryExpression;
       const operator = tokenToString(prefix.operator);
@@ -360,22 +369,28 @@ export async function lowerFunction(
 ): Promise<FunctionIr> {
   const { node: fn, checker, position } = target;
   const fields = signature.fields ?? [];
-  const parameters: Variable[] = signature.parameters.map((parameter, index) => ({
-    kind: 'parameter', index, name: parameter.name,
-    type: parameter.type === 'record' ? parameter.type : staticType(parameter.type, parameter.nullable),
-    ...(parameter.type !== 'record' && parameter.nullable && { nullable: parameter.nullable }),
-    ...(parameter.type === 'record' && { fields: parameter.fields.map(({ name }) => name) }),
-    ...(parameter.type !== 'record' && parameter.literals && { literals: parameter.literals }),
-  }));
-  const returnType = staticType(signature.returnType, signature.returnNullable);
-  const effects = (contract.effects ?? []).map(({ root, field, mode }, n): Effect => {
-    const parameter = parameters.findIndex(({ name }) => name === root);
-    const span = contract.effectSpans?.[n]?.field;
-    if (!parameters[parameter]?.fields?.includes(field) || !span) {
-      throw new TypeError(`cannot lower effects[${n}] on ${root}.${field}`);
+  const parameters: Variable[] = signature.parameters.map((parameter, index) => {
+    const variable = { kind: 'parameter' as const, index, name: parameter.name };
+    if (parameter.type === 'record') return { ...variable, type: parameter.type, fields: parameter.fields.map(({ name }) => name) };
+    if (parameter.type === 'array') {
+      return { ...variable, type: `${parameter.element}[]` as const, ...(parameter.length !== undefined && { length: parameter.length }) };
     }
-    return { id: `effects[${n}]`, parameter, field, mode, span };
+    const { type, nullable, literals } = parameter;
+    return { ...variable, type: staticType(type, nullable), ...(nullable && { nullable }), ...(literals && { literals }) };
   });
+  const returnType = staticType(signature.returnType, signature.returnNullable);
+  const effects: Effect[] = [];
+  const elementEffects: ElementEffect[] = [];
+  for (const [n, { root, field, elements, mode }] of (contract.effects ?? []).entries()) {
+    const parameter = parameters.findIndex(({ name }) => name === root);
+    const span = contract.effectSpans?.[n]?.[elements ? 'root' : 'field'];
+    if (!span || !(elements ? field === undefined && isArray(parameters[parameter]?.type)
+      : parameters[parameter]?.fields?.includes(field!))) {
+      throw new TypeError(`cannot lower effects[${n}] on ${root}.${field ?? 'elements'}`);
+    }
+    if (elements) elementEffects.push({ id: `effects[${n}]`, parameter, mode, span });
+    else effects.push({ id: `effects[${n}]`, parameter, field: field!, mode, span });
+  }
 
   if ((fn as FunctionExpression).asteriskToken || fn.modifiers?.some((modifier) =>
     modifier.kind !== SyntaxKind.ExportKeyword && modifier.kind !== SyntaxKind.DefaultKeyword)) {
@@ -470,8 +485,8 @@ export async function lowerFunction(
     for (const [i, given] of args.entries()) {
       const { name, type } = callee.parameters[i]!;
       const argument = (args[i] = coerce(given, type));
-      // A record is passed by its name: the effects of the callee are checked on a variable.
-      if (argument.type !== type || (type === 'record' && argument.kind !== 'variable')) {
+      // A record and an array are passed by their names: the effects of the callee are checked on a variable.
+      if (argument.type !== type || ((type === 'record' || isArray(type)) && argument.kind !== 'variable')) {
         throw new TypeError(`cannot lower the argument ${name} of ${symbol}`);
       }
     }
@@ -502,7 +517,9 @@ export async function lowerFunction(
   let loopCount = 0;
 
   // The whole value of a variable: only here an object literal stands for a new object.
-  function assignedValue(node: Node): Expression {
+  function assignedValue(node: Node, wanted?: Type): Expression {
+    const literal = arrayLiteralOf(node);
+    if (literal) return arrayLiteral(literal, wanted);
     const inner = unwrapped(node);
     if (inner.kind !== SyntaxKind.ObjectLiteralExpression) return expression(node, inBody);
     const names = new Set<string>();
@@ -543,6 +560,16 @@ export async function lowerFunction(
   }
   let next = parameters.length;
 
+  // The values of a literal as the element type of its variable, or as the type of the first one.
+  function arrayLiteral(node: ArrayLiteralExpression, wanted: Type | undefined): Expression {
+    const values = [...node.elements].map((member) => expression(member, inBody));
+    const element = wanted && isArray(wanted) ? elementOf(wanted) : values[0] && based(values[0]).type as ValueType;
+    if (element === undefined) throw new TypeError('cannot lower an array literal without a type');
+    const elements = values.map((value) => coerce(value, element));
+    if (elements.some((value) => value.type !== element)) throw new TypeError('cannot lower an array literal of two types');
+    return { kind: 'array-literal', type: `${element}[]`, elements, span: position(node) };
+  }
+
   function list(statements: Iterable<SyntaxStatement>, out: Statement[]): Statement[] {
     for (const statement of statements) lowerStatement(statement, out);
     return out;
@@ -556,8 +583,8 @@ export async function lowerFunction(
     if (kind !== NodeFlags.Let && kind !== NodeFlags.Const) throw new TypeError('cannot lower a declaration but let and const');
     for (const declaration of declarationList.declarations) {
       const name = identifier(declaration.name);
-      const value = assignedValue(declaration.initializer!);
       const declared = signature.localDomains?.get(name.pos);
+      const value = assignedValue(declaration.initializer!, declared?.type);
       const { literals, nullable } = declared ?? {};
       const type = declared?.type ?? value.type;
       const variable: Variable = {
@@ -574,10 +601,12 @@ export async function lowerFunction(
   // old value stands on the left, so it is read before `e`, as JavaScript does it.
   // `span` is that of the assignment. The value and its one stand at the operation, `node`.
   function update({ operator, target, right }: Update, node: Node, span: SourcePosition, out: Statement[]): void {
-    if (target.kind !== SyntaxKind.Identifier && target.kind !== SyntaxKind.PropertyAccessExpression) {
+    const unasserted = target.kind === SyntaxKind.NonNullExpression ? (target as NonNullExpression).expression : target;
+    if (target.kind !== SyntaxKind.Identifier && target.kind !== SyntaxKind.PropertyAccessExpression &&
+      unasserted.kind !== SyntaxKind.ElementAccessExpression) {
       throw new TypeError(`cannot lower an update of ${SyntaxKind[target.kind]}`);
     }
-    const left = expression(target, inBody);
+    const left = expression(unasserted, inBody);
     const at = position(node);
     let other: Expression;
     if (right) other = expression(right, inBody);
@@ -590,6 +619,8 @@ export async function lowerFunction(
     if (value.type !== left.type) throw new TypeError(`cannot lower a ${value.type} in a ${left.type}`);
     if (left.kind === 'field') {
       out.push({ kind: 'write', object: left.object, field: left.field, value, span, targetSpan: left.span });
+    } else if (left.kind === 'element') {
+      out.push({ kind: 'write-element', array: left.array, index: left.index, value, update: true, span, targetSpan: left.span });
     } else if (left.kind === 'variable') out.push({ kind: 'assign', variable: left.variable, value, span });
   }
 
@@ -609,8 +640,16 @@ export async function lowerFunction(
       out.push({ kind: 'write', object, field: field.name, value, span, targetSpan: position(assignment.left) });
       return;
     }
+    if (assignment.left.kind === SyntaxKind.ElementAccessExpression) {
+      const left = expression(assignment.left, inBody);
+      if (left.kind !== 'element') throw new TypeError('cannot lower a write of what is no element');
+      const value = coerce(expression(assignment.right, inBody), left.type);
+      if (value.type !== left.type) throw new TypeError(`cannot lower a ${value.type} in an element of ${left.type}`);
+      out.push({ kind: 'write-element', array: left.array, index: left.index, value, span, targetSpan: left.span });
+      return;
+    }
     const variable = inBody.variable(identifier(assignment.left));
-    out.push({ kind: 'assign', variable, value: coerce(assignedValue(assignment.right), variable.type), span });
+    out.push({ kind: 'assign', variable, value: coerce(assignedValue(assignment.right, variable.type), variable.type), span });
   }
 
   // The variables of a literal union that the body can assign.
@@ -795,6 +834,7 @@ export async function lowerFunction(
     ensures: clauses(contract.ensures, true),
     fields: fields.map(({ name, type, literals, nullable }) => ({ name, type, ...(literals && { literals }), ...(nullable && { nullable }) })),
     effects,
+    ...(elementEffects.length > 0 && { elementEffects }),
     callees: called,
     body,
   };

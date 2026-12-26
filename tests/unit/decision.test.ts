@@ -5,7 +5,7 @@ import { fileListDigest, sha256 } from "../../src/hash.ts";
 import type { RunnerError, RunnerRun, Outcome } from "../../src/backend/runner.ts";
 import { assumptionsOf, PERMISSION_POLICY, explained, obligationsFile, validateReceipt, type NonVacuity, type ReasonCode, type Receipt, type Replay, type Status } from "../../src/evidence/receipt.ts";
 import { decide, readMainProof, readPrecondition, runDecision, statusOf, type Facts, type UnjudgedObligation } from "../../src/decision.ts";
-import type { Input } from "../../src/evidence/input.ts";
+import type { HeapObject, Input } from "../../src/evidence/input.ts";
 import type { ObligationKind } from "../../src/evidence/receipt.ts";
 import { capabilitiesOf, inputTypes, RULE_IDS } from "../../src/frontend/capabilities.ts";
 import type { Parameter } from "../../src/frontend/subset.ts";
@@ -385,7 +385,7 @@ test("every reason code has the status that the receipt schema gives it", () => 
       count += 1;
     }
   }
-  assert.equal(count, 45);
+  assert.equal(count, 46);
 });
 
 test("the run's status comes from the first target with the highest exit code", () => {
@@ -441,7 +441,7 @@ test("every decision can be written to a receipt", () => {
     ...record, main: unwritten,
     replay: {
       ...undeclared, witness: apart, effect: toSecond,
-      concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: apart.objects, accesses: [toSecond] },
+      concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: apart.objects as HeapObject[], accesses: [toSecond] },
     },
   });
   cases.push({ main: main("verification_failure", [gaveUp("canceled")]), replay: due },
@@ -608,7 +608,7 @@ test("a known input of a record target is the object form", () => {
 const write = { operation: "write", object: "o0", field: "value" } as const;
 const undeclared: Replay = {
   status: "violation_found", witness: shared, clauseId: null, effect: write, executionIdentity: identity,
-  concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: shared.objects, accesses: [write] },
+  concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: shared.objects as HeapObject[], accesses: [write] },
 };
 const recordFailed = (replay: Replay) =>
   decide(facts({ nonVacuity: sharedKnown, main: main("verification_failure", [rejected]), replay }));
@@ -619,7 +619,7 @@ test("row 3: an access that no effect allows is EFFECT_VIOLATED", () => {
   // The other violations of a record target have the heap and the accesses beside the result.
   const { effect: _, ...plain } = undeclared;
   is(recordFailed({ ...plain, clauseId: "ensures[0]" }), "VIOLATION", "POSTCONDITION_VIOLATED");
-  const threw = { threw: { name: "RangeError", message: "Division by zero" }, heap: shared.objects, accesses: [write] };
+  const threw = { threw: { name: "RangeError", message: "Division by zero" }, heap: shared.objects as HeapObject[], accesses: [write] };
   is(recordFailed({ ...plain, concreteOutcome: threw }), "VIOLATION", "RUNTIME_ERROR");
   for (const replay of [
     { ...undeclared, clauseId: "ensures[0]" },
@@ -627,8 +627,8 @@ test("row 3: an access that no effect allows is EFFECT_VIOLATED", () => {
     { ...undeclared, concreteOutcome: threw },
     { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" } } },
     { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, accesses: [write] } },
-    { ...undeclared, concreteOutcome: { returned: { type: "other" } as never, heap: shared.objects, accesses: [write] } },
-    { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, heap: shared.objects, needed: [] } },
+    { ...undeclared, concreteOutcome: { returned: { type: "other" } as never, heap: shared.objects as HeapObject[], accesses: [write] } },
+    { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, heap: shared.objects as HeapObject[], needed: [] } },
     { ...undeclared, effect: { ...write, operation: "read" as const } },
   ]) {
     is(recordFailed(replay), "TOOL_ERROR", "RESULT_INCONSISTENT");
@@ -712,6 +712,31 @@ test("PROVED needs one read_effect or write_effect for each access of the body",
   is(decide(ofRecord({ needed: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
   // A target without a record has neither.
   is(decide(facts({ needed: ACCESSES })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+});
+
+// A caller relies on these lines through the header of the callee, and Silicon does not say that one is missing.
+test("PROVED needs one element_frame and element_return for each that the arrays need", () => {
+  const line = (kind: "element_frame" | "element_return", at: number): UnjudgedObligation =>
+    ({ id: `${kind}:0`, kind, sourceSpan: SPAN, silverSpan: silver(at), origin: "source", sourceSha256: "a".repeat(64) });
+  const all = [POST, SRC, line("element_frame", 30), line("element_return", 31)];
+  const elementLines = ["element_frame", "element_return"];
+  is(decide(facts({ obligations: all, elementLines })), "PROVED", null);
+  for (const left of elementLines) {
+    is(decide(facts({ obligations: all.filter(({ kind }) => kind !== left), elementLines })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  }
+  is(decide(facts({ obligations: all })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+});
+
+// A fact of the translation in front of an access can be why its index is not shown to be inside.
+test("a rejected translation_check is reported also beside a rejected index_bounds", () => {
+  const line = (kind: "index_bounds" | "translation_check", at: number): UnjudgedObligation =>
+    ({ id: `${kind}:0`, kind, sourceSpan: SPAN, silverSpan: silver(at), origin: "source", sourceSha256: "a".repeat(64) });
+  const got = decide(facts({
+    obligations: [POST, SRC, line("index_bounds", 30), line("translation_check", 31)],
+    main: main("verification_failure", [error("assert.failed", 30), error("assert.failed", 31)]),
+  }));
+  assert.equal(got.reasonCode, "INDEX_NOT_IN_BOUNDS");
+  assert.deepEqual(got.diagnostics.map(({ message }) => message.slice(0, 9)).sort(), ["Viper-TS ", "the index"]);
 });
 
 test("two obligations of one kind at one place in the Viper program are never PROVED", () => {
@@ -920,4 +945,29 @@ test("an open closure obligation, one too many and an ill-formed clause decide t
   const clause = added("well_formed", 0, { clauseId: "ensures[0]" });
   const illFormed = main("verification_failure", [error("not.wellformed", 20, { reason: "division.by.zero" })]);
   is(given([clause], { main: illFormed }), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+});
+
+// An index that is not shown to be inside the array is no violation: the domain is not admitted (M6 design).
+test("a rejected index_bounds ends as INDEX_NOT_IN_BOUNDS, and each element read needs one", () => {
+  const BOUNDS: UnjudgedObligation = {
+    id: "index_bounds:0", kind: "index_bounds", sourceSpan: SPAN, silverSpan: silver(6), origin: "source", sourceSha256: "a".repeat(64),
+  };
+  const all = { obligations: [POST, BOUNDS], needed: [needed(BOUNDS)], divisions: [] };
+  is(decide(facts({ ...all, main: main("verification_failure", [error("assert.failed", 6)]) })), "NOT_PROVED", "INDEX_NOT_IN_BOUNDS");
+  assert.deepEqual(decide(facts({ ...all, main: main("verification_failure", [error("assert.failed", 6)]) })).diagnostics,
+    [{ message: "the index was not shown to be a whole number from 0 to below the length", span: SPAN }]);
+  is(decide(facts({ ...all, needed: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(facts({ obligations: [POST], needed: [needed(BOUNDS)], divisions: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+});
+
+// A clause that reads outside an array says nothing: it is the contract that is not well-defined (M6 design).
+test("a rejected contract_index ends as CONTRACT_NOT_WELL_DEFINED, and each element read of a clause needs one", () => {
+  const READ: UnjudgedObligation = {
+    id: "contract_index:0", kind: "contract_index", clauseId: "ensures[0]", sourceSpan: SPAN, silverSpan: silver(6), origin: "contract",
+    sourceSha256: "a".repeat(64),
+  };
+  const all = { obligations: [POST, READ], needed: [], divisions: [needed(READ)] };
+  const failed = main("verification_failure", [error("application.precondition", 6)]);
+  is(decide(facts({ ...all, main: failed })), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+  is(decide(facts({ ...all, divisions: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
 });

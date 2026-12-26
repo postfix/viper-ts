@@ -1,9 +1,9 @@
 // Evaluates a contract clause on concrete values, as Node would (design "Contract clauses").
 // undefined means that the clause has no value: it divides a bigint by zero, or a bigint passes the size limit.
 // An expression over numbers always has a value.
-import type { Input, InputObject } from "./evidence/input.ts";
+import type { HeapObject, Input, InputObject } from "./evidence/input.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "./lower/ir.ts";
-import { baseOf, isTagged, numberOf, stringOf, type ScalarType, type Value } from "./values.ts";
+import { baseOf, isArray, isTagged, numberOf, stringOf, type ScalarType, type Value } from "./values.ts";
 
 // An object of an input: its fields at entry, and those that "current" means, which are the same in requires
 // and the final ones in ensures. Two references to one object of an input are one RecordObject, so === on them
@@ -12,6 +12,11 @@ export interface RecordObject {
   entry: ReadonlyMap<string, Concrete>;
   current: ReadonlyMap<string, Concrete>;
 }
+/** An array of an input, in the same two states. An index without a value is a hole. */
+export interface ArrayObject {
+  entry: readonly (Concrete | undefined)[];
+  current: readonly (Concrete | undefined)[];
+}
 // `null` and `undefined` of the program. `undefined` alone means here that there is no value, and typeof gives
 // "object" for `null`, so both have markers of their own.
 export const JS_NULL: unique symbol = Symbol("null");
@@ -19,7 +24,7 @@ export const JS_UNDEFINED: unique symbol = Symbol("undefined");
 
 // A scalar, and what a variable or an expression can be.
 export type Concrete = bigint | boolean | number | string | typeof JS_NULL | typeof JS_UNDEFINED;
-export type Operand = Concrete | RecordObject;
+export type Operand = Concrete | RecordObject | ArrayObject;
 
 // Of the errors that a replayed function can throw, only this one is a violation (design "Replay"):
 // others, such as Node's limit on the size of a bigint, are not modeled by the proof.
@@ -238,6 +243,19 @@ export function evaluate(expression: Expression, environment: Environment, work:
       return sized(typeof expression.value === "bigint" ? bounded(expression.value) : expression.value);
     case "wrap":
       return value(expression.operand);
+    case "array-length": {
+      const array = value(expression.operand) as ArrayObject | undefined;
+      return array?.[expression.state].length;
+    }
+    case "element": {
+      const array = value(expression.array) as ArrayObject | undefined;
+      const index = value(expression.index) as number | undefined;
+      if (array === undefined || index === undefined) return undefined;
+      const list = array[expression.state];
+      // Outside the array and at a hole JavaScript reads `undefined`, which is no element. -0 is the key 0.
+      if (!Number.isInteger(index) || index < 0 || index >= list.length || !(index in list)) return none("no-value");
+      return sized(list[index]);
+    }
     case "length": {
       const found = value(expression.operand);
       return found === undefined ? undefined : (found as string).length;
@@ -292,6 +310,12 @@ export function evaluate(expression: Expression, environment: Environment, work:
       if (!fitsType(read, expression.type)) throw new Error(`No ${expression.type} field ${expression.field} in a clause`);
       return sized(typeof read === "bigint" ? bounded(read) : read);
     }
+    case "array-literal": {
+      // A clause cannot create an object.
+      if (!environment.allocate) throw new TypeError("A clause creates an object");
+      const list = expression.elements.map(value) as (Concrete | undefined)[];
+      return list.includes(undefined) ? undefined : { entry: [], current: list };
+    }
     case "allocate": {
       // A clause cannot create an object.
       if (!environment.allocate) throw new TypeError("A clause creates an object");
@@ -322,6 +346,7 @@ export function evaluate(expression: Expression, environment: Environment, work:
 // Whether a value is one of a type. The names of the value types are those that typeof gives.
 function fitsType(value: unknown, type: string): boolean {
   const found = typeof value === "object" ? "record" : typeof value;
+  if (isArray(type)) return found === "record";
   return isTagged(type) ? found === "symbol" || found === baseOf(type as ScalarType) : found === type;
 }
 
@@ -364,21 +389,40 @@ export function concrete(value: Value): Concrete {
   }
 }
 
-const concreteFields = (fields: InputObject["fields"]) =>
+const concreteFields = (fields: Record<string, Value>) =>
   new Map<string, Concrete>(Object.entries(fields).map(([name, value]) => [name, concrete(value)]));
 
+// The elements of an array of an input, or of a heap, which has its own length and can have holes.
+function concreteElements(object: InputObject | HeapObject): (Concrete | undefined)[] {
+  if (Array.isArray(object.elements)) return object.elements.map(concrete);
+  const list: Concrete[] = [];
+  // An index far behind the others makes the list sparse; the length alone would take 8 bytes for each index.
+  if ("length" in object && object.length > 0) {
+    list[object.length - 1] = JS_NULL;
+    delete list[object.length - 1];
+  }
+  for (const [index, value] of Object.entries(object.elements ?? {})) list[Number(index)] = concrete(value);
+  return list;
+}
+
 // The arguments as JavaScript values, with one object for each object of the input. `heap` is the final heap;
-// without one, "current" means the state at entry. An object that the heap lacks has no current fields, so that
-// reading one throws and never gives its value at entry. Each argument and field costs 1.
-export function argumentsOf({ arguments: values, objects }: Input, heap?: readonly InputObject[], work: Work = unlimited()): Operand[] {
-  const fields = (list: readonly InputObject[]) => list.reduce((sum, object) => sum + Object.keys(object.fields).length, 0);
-  work.charge(values.length + fields(objects) + fields(heap ?? []));
-  const final = new Map(heap?.map(({ id, fields }) => [id, concreteFields(fields)]));
-  const records = new Map<string, RecordObject>(objects.map(({ id, fields }) => {
-    const entry = concreteFields(fields);
-    return [id, { entry, current: heap ? final.get(id) ?? new Map() : entry }];
+// without one, "current" means the state at entry. A record that the heap lacks has no current fields, so that
+// reading one throws and never gives its value at entry, and such an array is empty. Each argument, field and
+// element costs 1.
+export function argumentsOf(
+  { arguments: values, objects }: Input, heap?: readonly (InputObject | HeapObject)[], work: Work = unlimited(),
+): Operand[] {
+  const parts = (list: readonly (InputObject | HeapObject)[]) =>
+    list.reduce((sum, object) => sum + Object.keys(object.fields ?? object.elements).length, 0);
+  work.charge(values.length + parts(objects) + parts(heap ?? []));
+  const final = new Map(heap?.map((object) => [object.id, object]));
+  const made = new Map<string, RecordObject | ArrayObject>(objects.map((object) => {
+    const now = heap ? final.get(object.id) : object;
+    if (object.elements) return [object.id, { entry: concreteElements(object), current: now ? concreteElements(now) : [] }];
+    const entry = concreteFields(object.fields);
+    return [object.id, { entry, current: heap ? concreteFields(now?.fields ?? {}) : entry }];
   }));
-  return values.map((value) => (value.type === "record" ? records.get(value.ref)! : concrete(value)));
+  return values.map((value) => (value.type === "record" ? made.get(value.ref)! : concrete(value)));
 }
 
 // The value of one clause on the values of argumentsOf().
@@ -396,7 +440,7 @@ export function satisfies(requires: readonly Clause[], input: Input, work: Work 
 // The ID of the first ensures clause that is false. A clause without a value is a fault of the contract, not a violation.
 // `heap` has the objects of the input after the call, and is empty for a target without records.
 export function brokenClause(
-  ensures: readonly Clause[], input: Input, returned: Value, heap: readonly InputObject[], work: Work = unlimited(),
+  ensures: readonly Clause[], input: Input, returned: Value, heap: readonly (InputObject | HeapObject)[], work: Work = unlimited(),
 ): string | null {
   const values = argumentsOf(input, heap, work);
   const result = concrete(returned);

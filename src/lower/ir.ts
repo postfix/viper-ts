@@ -3,12 +3,12 @@
 // the state `entry`.
 import type { SourcePosition } from '../evidence/receipt.ts';
 import type { ValueType } from '../frontend/subset.ts';
-import type { Nullable, Nullish, ScalarType } from '../values.ts';
+import type { ArrayKind, Nullable, Nullish, ScalarType } from '../values.ts';
 import type { Callee } from './lower.ts';
 
 export type { ValueType };
-/** Of a variable or an expression. A record is a reference to an object. */
-export type Type = ScalarType | 'record';
+/** Of a variable or an expression. A record and an array are references to an object. */
+export type Type = ScalarType | 'record' | ArrayKind;
 
 // On numbers only; each converts its operands to 32 bits.
 export type BitOperator = '&' | '|' | '^' | '<<' | '>>' | '>>>';
@@ -35,6 +35,8 @@ export interface Variable {
   fields?: string[];
   /** A parameter of a literal union: the only strings that it has at entry, sorted, in the form of a file. */
   literals?: readonly string[];
+  /** A parameter of a tuple type: its length. */
+  length?: number;
   /** Of a tagged type: what it can be beside its base type. */
   nullable?: readonly Nullish[];
 }
@@ -52,6 +54,10 @@ export type Expression = Node & { type: Type } & (
   | { kind: 'wrap'; type: Nullable; operand: Expression }
   /** `.length` of a string. */
   | { kind: 'length'; type: 'number'; operand: Expression }
+  /** `.length` of an array. */
+  | { kind: 'array-length'; type: 'number'; operand: Expression; state: State }
+  // `a[e]`, with or without `!`, which the lowering drops (M6 design D10).
+  | { kind: 'element'; type: ValueType; array: Expression; index: Expression; state: State }
   /** A tagged value used as its base type: an obligation proves that it holds a value. */
   | { kind: 'narrow'; type: ValueType; operand: Expression }
   | { kind: 'variable'; variable: Variable }
@@ -61,6 +67,7 @@ export type Expression = Node & { type: Type } & (
   | { kind: 'field'; object: Variable; field: string; type: ScalarType; state: State }
   /** A new object. The fields are in source order. */
   | { kind: 'allocate'; fields: { name: string; value: Expression }[]; type: 'record' }
+  | { kind: 'array-literal'; elements: Expression[]; type: ArrayKind }
   /** A call of `FunctionIr.callees[callee]`. */
   | { kind: 'call'; callee: number; arguments: Expression[] }
 );
@@ -71,6 +78,11 @@ export type Statement = Node & (
   | { kind: 'return'; value: Expression }
   /** `a.f = e`. `targetSpan` is that of `a.f`. */
   | { kind: 'write'; object: Variable; field: string; value: Expression; targetSpan: SourcePosition }
+  /**
+   * `a[i] = e`. `targetSpan` is that of `a[i]`. `update` says that `value` reads that element by these two
+   * expressions, which JavaScript evaluates once.
+   */
+  | { kind: 'write-element'; array: Expression; index: Expression; value: Expression; update?: true; targetSpan: SourcePosition }
   /**
    * A `while` or a `for`, whose `init` stands as statements before it. `test` computes what `condition` reads
    * and is empty until temporaries.ts fills it. `scope` has the record variables in scope, in the order of
@@ -102,6 +114,13 @@ export interface Effect extends Node {
   mode: 'read' | 'write';
 }
 
+/** An effect on the elements of the array parameter `parameter`. */
+export interface ElementEffect extends Node {
+  id: string;
+  parameter: number;
+  mode: 'read' | 'write';
+}
+
 export interface FunctionIr extends Node {
   name: string;
   parameters: Variable[];
@@ -114,8 +133,10 @@ export interface FunctionIr extends Node {
   ensures: Clause[];
   /** The modeled fields, in their order. */
   fields: { name: string; type: ValueType; literals?: readonly string[]; nullable?: readonly Nullish[] }[];
-  /** In the order of the contract. */
+  /** The effects on fields, in the order of the contract. */
   effects: Effect[];
+  /** Those on the elements of arrays, which count in the same IDs. Without them the property is left out. */
+  elementEffects?: ElementEffect[];
   /** The functions that the body calls, in the order of their first call. */
   callees: Callee[];
   /** The target, or a function that it calls, uses `Math`: replay then tries more numbers. */

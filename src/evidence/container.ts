@@ -8,7 +8,7 @@ import { parseJson } from "../json.ts";
 import { onInterrupt, run, type RunOptions, type RunResult } from "../process.ts";
 import type { ContainerEngine, ReplayReason } from "../toolchain.ts";
 import type { Value } from "../values.ts";
-import type { FileInput, InputObject } from "./input.ts";
+import type { FileInput, HeapObject } from "./input.ts";
 import type { Start } from "./invocations.ts";
 import type { Access, WorkFile } from "./receipt.ts";
 
@@ -175,7 +175,7 @@ export type { Value };
 // a read nor a write: the harness saw something that no function of the subset does.
 export type SeenAccess = Access | (Omit<Access, "operation"> & { operation: "other" });
 export interface Effects {
-  heap?: InputObject[];
+  heap?: HeapObject[];
   accesses?: SeenAccess[];
   agree?: boolean;
 }

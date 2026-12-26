@@ -19,6 +19,9 @@ function expression(e: Expression): string {
     case 'wrap': return `wrap(${expression(e.operand)}):${e.type}`;
     case 'narrow': return `narrow(${expression(e.operand)}):${e.type}`;
     case 'length': return `length(${expression(e.operand)})`;
+    case 'array-length': return `array-length(${expression(e.operand)})`;
+    case 'array-literal': return `[${e.elements.map(expression).join(', ')}]:${e.type}`;
+    case 'element': return `element(${expression(e.array)}, ${expression(e.index)}):${e.type}`;
     case 'binary': return `(${e.operator} ${expression(e.left)} ${expression(e.right)}):${e.type}`;
     case 'conditional':
       return `(? ${expression(e.condition)} ${expression(e.whenTrue)} ${expression(e.whenFalse)}):${e.type}`;
@@ -32,6 +35,7 @@ const statements = (list: Statement[]): unknown[] => list.map((s) =>
   s.kind === 'assign' ? `${expression({ kind: 'variable', variable: s.variable, type: s.variable.type, span: s.span })} = ${expression(s.value)}`
     : s.kind === 'return' ? `return ${expression(s.value)}`
     : s.kind === 'write' ? `${object(s.object)}.${s.field} = ${expression(s.value)}`
+    : s.kind === 'write-element' ? `${expression(s.array)}[${expression(s.index)}] = ${expression(s.value)}`
       : s.kind === 'if' ? { if: expression(s.condition), then: statements(s.thenBody), else: statements(s.elseBody) }
       : s.kind === 'evaluate' ? `evaluate ${expression(s.value)}`
       : {

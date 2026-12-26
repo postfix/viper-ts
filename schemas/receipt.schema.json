@@ -45,7 +45,7 @@
         "type": "object",
         "properties": {
           "reasonCode": {
-            "enum": [null, "UNSUPPORTED_COMPILER_OPTIONS", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_TYPE", "MISSING_RETURN", "INVALID_CONTRACT", "INVALID_WITNESS_FILE", "TARGET_NOT_FOUND", "VACUOUS_CONTRACT", "PATH_NOT_ALLOWED", "RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "EFFECT_VIOLATED", "CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "TIMEOUT", "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN", "SOLVER_UNKNOWN", "RUNNER_FAILED", "RESULT_INCONSISTENT", "CONFINEMENT_FAILED", "MISSING_INVARIANT", "UNSUPPORTED_CALL", "INVALID_CALLEE", "CALLEE_FAILED", "CALLEE_NOT_PROVED", "CALLEE_INCONCLUSIVE", "INVARIANT_FALSE", "CALL_PRECONDITION_FALSE"]
+            "enum": [null, "UNSUPPORTED_COMPILER_OPTIONS", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_TYPE", "MISSING_RETURN", "INVALID_CONTRACT", "INVALID_WITNESS_FILE", "TARGET_NOT_FOUND", "VACUOUS_CONTRACT", "PATH_NOT_ALLOWED", "RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "EFFECT_VIOLATED", "CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "TIMEOUT", "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN", "SOLVER_UNKNOWN", "RUNNER_FAILED", "RESULT_INCONSISTENT", "CONFINEMENT_FAILED", "MISSING_INVARIANT", "UNSUPPORTED_CALL", "INVALID_CALLEE", "CALLEE_FAILED", "CALLEE_NOT_PROVED", "CALLEE_INCONCLUSIVE", "INVARIANT_FALSE", "CALL_PRECONDITION_FALSE", "INDEX_NOT_IN_BOUNDS"]
           },
           "targets": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/targetEnded" } }
         }
@@ -76,7 +76,7 @@
       "anyOf": [
         { "type": "object", "properties": { "status": { "const": "PROVED" }, "reasonCode": { "const": null } } },
         { "type": "object", "properties": { "status": { "const": "VIOLATION" }, "reasonCode": { "enum": ["RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "EFFECT_VIOLATED"] } } },
-        { "type": "object", "properties": { "status": { "const": "NOT_PROVED" }, "reasonCode": { "enum": ["CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "CALLEE_NOT_PROVED", "INVARIANT_FALSE", "CALL_PRECONDITION_FALSE"] } } },
+        { "type": "object", "properties": { "status": { "const": "NOT_PROVED" }, "reasonCode": { "enum": ["CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "CALLEE_NOT_PROVED", "INVARIANT_FALSE", "CALL_PRECONDITION_FALSE", "INDEX_NOT_IN_BOUNDS"] } } },
         { "type": "object", "properties": { "status": { "const": "INCONCLUSIVE" }, "reasonCode": { "enum": ["TIMEOUT", "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN", "CALLEE_INCONCLUSIVE", "SOLVER_UNKNOWN"] } } },
         { "type": "object", "properties": { "status": { "const": "UNSUPPORTED" }, "reasonCode": { "enum": ["UNSUPPORTED_PLATFORM", "UNSUPPORTED_COMPILER_VERSION", "UNSUPPORTED_COMPILER_OPTIONS", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_TYPE", "MISSING_RETURN", "UNSUPPORTED_CALL"] } } },
         { "type": "object", "properties": { "status": { "const": "INPUT_ERROR" }, "reasonCode": { "enum": ["INVALID_ARGUMENTS", "INVALID_PROJECT", "INVALID_CONTRACT", "INVALID_WITNESS_FILE", "TARGET_NOT_FOUND", "TYPE_ERROR", "VACUOUS_CONTRACT", "PATH_NOT_ALLOWED", "SOURCE_CHANGED", "INPUT_TOO_LARGE", "OUTPUT_EXISTS", "MISSING_INVARIANT", "INVALID_CALLEE"] } } },
@@ -227,12 +227,12 @@
       "required": ["kind", "profile", "features", "inputDomain", "assumptions", "conditionalOn", "preconditions", "postconditions", "effects"],
       "properties": {
         "kind": { "enum": ["functional", "safety-only"] },
-        "profile": { "enum": ["m1", "m2", "m3", "m4", "m5"] },
+        "profile": { "enum": ["m1", "m2", "m3", "m4", "m5", "m6"] },
         "features": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/text" } },
         "inputDomain": {
           "type": "array",
           "maxItems": 65536,
-          "items": { "anyOf": [{ "$ref": "#/definitions/field" }, { "$ref": "#/definitions/recordParameter" }] }
+          "items": { "anyOf": [{ "$ref": "#/definitions/field" }, { "$ref": "#/definitions/recordParameter" }, { "$ref": "#/definitions/arrayParameter" }] }
         },
         "assumptions": { "type": "array", "items": { "$ref": "#/definitions/assumption" } },
         "conditionalOn": { "const": "external-callers" },
@@ -366,6 +366,17 @@
       "required": ["name", "type"],
       "properties": { "name": { "$ref": "#/definitions/text" }, "type": { "enum": ["bigint", "boolean", "number", "string"] }, "literals": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "string", "pattern": "^([0-9a-f]{4})*$" } }, "nullable": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": { "enum": ["null", "undefined"] } } }
     },
+    "arrayParameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type", "element"],
+      "properties": {
+        "name": { "$ref": "#/definitions/text" },
+        "type": { "const": "array" },
+        "element": { "enum": ["bigint", "boolean", "number", "string"] },
+        "length": { "type": "integer", "minimum": 1 }
+      }
+    },
     "recordParameter": {
       "type": "object",
       "additionalProperties": false,
@@ -379,13 +390,18 @@
     "effect": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "root", "field", "mode"],
+      "required": ["id", "root", "mode"],
       "properties": {
         "id": { "type": "string", "pattern": "^effects\\[(0|[1-9][0-9]*)\\]$" },
         "root": { "$ref": "#/definitions/text" },
+        "elements": { "const": true },
         "field": { "$ref": "#/definitions/text" },
         "mode": { "enum": ["read", "write"] }
-      }
+      },
+      "anyOf": [
+        { "type": "object", "required": ["elements"] },
+        { "type": "object", "required": ["field"] }
+      ]
     },
     "access": {
       "type": "object",
@@ -417,13 +433,36 @@
         }
       }
     },
+    "arrayObject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "elements"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^o(0|[1-9][0-9]{0,3})$" },
+        "elements": { "type": "array", "items": { "$ref": "#/definitions/value" } }
+      }
+    },
+    "arrayHeap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "length", "elements"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^o(0|[1-9][0-9]{0,3})$" },
+        "length": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "elements": {
+          "type": "object",
+          "propertyNames": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,9})$" },
+          "additionalProperties": { "$ref": "#/definitions/value" }
+        }
+      }
+    },
     "input": {
       "type": "object",
       "additionalProperties": false,
       "required": ["arguments", "objects"],
       "properties": {
         "arguments": { "type": "array", "maxItems": 1310, "items": { "anyOf": [{ "$ref": "#/definitions/value" }, { "$ref": "#/definitions/reference" }] } },
-        "objects": { "type": "array", "minItems": 1, "maxItems": 256, "items": { "$ref": "#/definitions/object" } }
+        "objects": { "type": "array", "minItems": 1, "maxItems": 256, "items": { "anyOf": [{ "$ref": "#/definitions/object" }, { "$ref": "#/definitions/arrayObject" }] } }
       }
     },
     "obligation": {
@@ -432,7 +471,7 @@
       "required": ["id", "kind", "sourceSpan", "silverSpan", "state", "origin", "sourceSha256"],
       "properties": {
         "id": { "type": "string" },
-        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "source_exponent", "contract_exponent", "narrowing", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept", "well_formed", "precondition_admission", "closure_member", "closure_callee"] },
+        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "source_exponent", "contract_exponent", "narrowing", "index_bounds", "contract_index", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "loop_index_entry", "loop_index_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept", "element_frame", "element_return", "translation_check", "well_formed", "precondition_admission", "closure_member", "closure_callee"] },
         "clauseId": { "type": "string" },
         "callee": {
           "type": "object",
@@ -455,7 +494,7 @@
           "if": { "type": "object", "properties": { "kind": { "const": "narrowing" } } },
           "then": { "type": "object" },
           "else": {
-            "if": { "type": "object", "properties": { "kind": { "enum": ["source_division", "source_exponent", "read_effect", "write_effect", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept", "closure_member", "closure_callee"] } } },
+            "if": { "type": "object", "properties": { "kind": { "enum": ["source_division", "source_exponent", "read_effect", "write_effect", "index_bounds", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "loop_index_entry", "loop_index_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept", "element_frame", "element_return", "translation_check", "closure_member", "closure_callee"] } } },
             "then": { "type": "object", "properties": { "origin": { "const": "source" } }, "not": { "type": "object", "required": ["clauseId"] } },
             "else": {
               "type": "object",
@@ -535,7 +574,7 @@
               "required": ["returned"],
               "properties": {
                 "returned": { "$ref": "#/definitions/value" },
-                "heap": { "type": "array", "maxItems": 256, "items": { "$ref": "#/definitions/object" } },
+                "heap": { "type": "array", "maxItems": 256, "items": { "anyOf": [{ "$ref": "#/definitions/object" }, { "$ref": "#/definitions/arrayHeap" }] } },
                 "accesses": { "type": "array", "maxItems": 2570, "items": { "$ref": "#/definitions/access" } }
               },
               "dependencies": { "heap": ["accesses"], "accesses": ["heap"] }
@@ -551,7 +590,7 @@
                   "required": ["name", "message"],
                   "properties": { "name": { "const": "RangeError" }, "message": { "enum": ["Division by zero", "undefined must be positive"] } }
                 },
-                "heap": { "type": "array", "maxItems": 256, "items": { "$ref": "#/definitions/object" } },
+                "heap": { "type": "array", "maxItems": 256, "items": { "anyOf": [{ "$ref": "#/definitions/object" }, { "$ref": "#/definitions/arrayHeap" }] } },
                 "accesses": { "type": "array", "maxItems": 2570, "items": { "$ref": "#/definitions/access" } }
               },
               "dependencies": { "heap": ["accesses"], "accesses": ["heap"] }
@@ -700,7 +739,7 @@
       "required": ["kind", "state"],
       "properties": { "state": { "const": "REJECTED" } },
       "anyOf": [
-        { "type": "object", "properties": { "kind": { "enum": ["contract_division", "contract_exponent", "well_formed"] } } },
+        { "type": "object", "properties": { "kind": { "enum": ["contract_division", "contract_exponent", "contract_index", "well_formed"] } } },
         { "type": "object", "required": ["clauseId"], "properties": { "kind": { "const": "narrowing" } } }
       ]
     },
@@ -786,7 +825,7 @@
           "then": { "type": "object", "properties": { "backend": { "type": "object", "properties": { "decision": { "enum": ["verification_failure", "timeout", "out_of_memory"] } } } } }
         },
         {
-          "if": { "type": "object", "properties": { "reasonCode": { "enum": ["CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED"] } } },
+          "if": { "type": "object", "properties": { "reasonCode": { "enum": ["CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "INDEX_NOT_IN_BOUNDS"] } } },
           "then": {
             "type": "object",
             "properties": {
@@ -812,6 +851,15 @@
           }
         },
         {
+          "if": { "type": "object", "properties": { "reasonCode": { "const": "INDEX_NOT_IN_BOUNDS" } } },
+          "then": {
+            "type": "object",
+            "properties": {
+              "obligations": { "type": "array", "contains": { "type": "object", "properties": { "kind": { "const": "index_bounds" }, "state": { "const": "REJECTED" } } } }
+            }
+          }
+        },
+        {
           "if": { "type": "object", "properties": { "reasonCode": { "const": "OBLIGATION_REJECTED" } } },
           "then": {
             "type": "object",
@@ -819,7 +867,7 @@
               "obligations": {
                 "type": "array",
                 "contains": { "type": "object", "properties": { "state": { "const": "REJECTED" } }, "anyOf": [
-                  { "type": "object", "properties": { "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "source_exponent", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept"] } } },
+                  { "type": "object", "properties": { "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "source_exponent", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "loop_index_entry", "loop_index_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept", "element_frame", "element_return", "translation_check"] } } },
                   { "type": "object", "properties": { "kind": { "const": "narrowing" } }, "not": { "type": "object", "required": ["clauseId"] } }
                 ] }
               }

@@ -37,6 +37,8 @@ export function resolvedExpression(e: Expression, assigned: ReadonlySet<number> 
     case "wrap":
     case "narrow": return `(${e.kind} ${of(e.operand)}):${e.type}`;
     case "length": return `(length ${of(e.operand)})`;
+    case "array-length": return `(array-length ${of(e.operand)})`;
+    case "element": return `(element ${of(e.array)} ${of(e.index)}):${e.type}`;
     case "variable": return `${named(e.variable)}:${e.type}`;
     case "unary": return `(${e.operator} ${of(e.operand)})`;
     case "binary": return `(${e.operator} ${of(e.left)} ${of(e.right)})`;
@@ -44,6 +46,7 @@ export function resolvedExpression(e: Expression, assigned: ReadonlySet<number> 
     // The object is named as anywhere else, in brackets: its name alone can stand for two.
     case "field": return `${e.state === "entry" ? "entry:" : ""}(${named(e.object)}).${e.field}:${e.type}`;
     case "allocate":
+    case "array-literal":
     case "call": throw new TypeError(`a clause cannot have a ${e.kind}`);
   }
 }

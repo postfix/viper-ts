@@ -16,17 +16,19 @@ import {
   type Claim, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
   type Status, type TargetResult, type ClaimConstant, type Value,
 } from "./evidence/receipt.ts";
-import { numberText, stringText } from "./values.ts";
+import { elementOf, isArray, numberText, stringText, type ArrayKind } from "./values.ts";
+import { elementTypesOf } from "./lower/loops.ts";
 import { MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
 import type { ReplayRequest } from "./evidence/container.ts";
 import { replayTarget, type ReplayReport } from "./evidence/replay.ts";
-import { canonicalInput, type Input } from "./evidence/input.ts";
+import { canonicalInput, type Input, MAX_ELEMENTS } from "./evidence/input.ts";
 import { traceTarget, type TraceReport } from "./evidence/trace.ts";
 import { checkWitnesses, findInput, readWitnesses, satisfiesInTurns } from "./evidence/witness.ts";
 import { OutOfWork } from "./evaluate.ts";
 import { callsOf, runOrder, type CalleeName } from "./frontend/calls.ts";
-import { capabilitiesOf, capabilityOf, isType, openCapabilities, profileOf, type CapabilityId } from "./frontend/capabilities.ts";
+import { capabilitiesOf, capabilityOf, closedMessage, inputTypes, isType, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
+import { profileOf } from "./frontend/capabilities.ts";
 import { checkClauses, namedConstants, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
@@ -76,6 +78,7 @@ const receiptText = (target: object) => JSON.stringify({ targets: [target] }, nu
 const receiptBytes = (target: object) => Buffer.byteLength(receiptText(target));
 const receiptMarks = (target: object) => structureOf(Buffer.from(receiptText(target))).marks;
 
+
 // Design "Inputs": an input has at most 128 KiB of values, and so have a returned value and a final heap.
 const MAX_VALUE_TEXT = 128 * 1024;
 // More than any number or boolean, and than a bigint of an input that is not counted apart.
@@ -104,7 +107,13 @@ function resultBytes(
     ? [{ id: `o${i}`, fields: Object.fromEntries(parameter.fields.map(({ name, type }) => [name, value(type)])) }] : []));
   const accesses = objects.flatMap(({ id, fields }) => Object.keys(fields)
     .flatMap((field) => ["read", "write"].map((operation) => ({ operation, object: id, field }))));
-  const witness = { arguments: given, objects };
+  // Arrays: an input has at most this many elements in all, so one array with each of them bounds them together.
+  const elements = domain.some(({ type }) => type === "array")
+    ? Array.from({ length: MAX_ELEMENTS }, () => ({ type: "", value: "" })) : [];
+  long ||= elements.length > 0;
+  const arrays = elements.length > 0 ? [{ id: "o0", length: MAX_ELEMENTS, elements }] : [];
+  const used = elements.flatMap((_, i) => ["read", "write"].map((operation) => ({ operation, object: "o0", field: String(i) })));
+  const witness = { arguments: given, objects: [...objects, ...arrays] };
   const state = traced?.filter(({ type }) => type !== "record").map(({ name, type }) => ({ name, value: value(type) }));
   // The longest names that the fields of a trace can have.
   const first = state && {
@@ -115,7 +124,7 @@ function resultBytes(
     ...(first && { trace: { status: "clause_false", input: witness, first } }),
     backend: { selectedMembers: members, observedMembers: members },
     nonVacuity: { witness },
-    replay: { witness, concreteOutcome: { heap: objects, accesses } },
+    replay: { witness, concreteOutcome: { heap: witness.objects, accesses: [...accesses, ...used] } },
   });
   const shape = Buffer.byteLength(text);
   const longest = long ? MAX_VALUE_TEXT : 0;
@@ -283,9 +292,6 @@ interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr;
 
 // The capabilities whose gate is judged before everything that a loop or a call can bring.
 const LOOPS_AND_CALLS: readonly CapabilityId[] = ["control.loop", "call.closed"];
-
-const closedMessage = (id: CapabilityId) =>
-  `the capability ${id} is closed: its rules are not qualified, see semantics/qualification.json`;
 
 // M4 design "Capability": while a gate is closed, a target that needs it ends with UNSUPPORTED_SYNTAX at the
 // first loop or call, as before there were any. Without it the check would give a reason that only a loop or a
@@ -534,17 +540,20 @@ function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Need
     case "unary":
     case "wrap":
     case "length":
+    case "array-length":
     case "narrow": return all(e.operand);
     case "binary": return all(e.left, e.right);
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
     case "field": return [{ kind: "read_effect", sourceSpan: e.span }];
+    case "element": return [...all(e.array, e.index), { kind: "read_effect", sourceSpan: e.span }, { kind: "index_bounds", sourceSpan: e.span }];
     case "allocate": return e.fields.flatMap(({ value }) => neededByExpression(value, callees));
+    case "array-literal": return e.elements.flatMap((value) => neededByExpression(value, callees));
     case "call": {
       const { fn } = callees[e.callee]!;
       const index = e.callee;
       return [
         ...e.arguments.flatMap((argument) => neededByExpression(argument, callees)),
-        ...fn.effects.map(({ id, parameter }): Needed =>
+        ...[...fn.effects, ...fn.elementEffects ?? []].map(({ id, parameter }): Needed =>
           ({ kind: "call_effect", sourceSpan: e.arguments[parameter]!.span, callee: { index, id } })),
         ...domainIds(fn).map((id): Needed => ({ kind: "call_requires", sourceSpan: e.span, callee: { index, id } })),
         ...fn.requires.map(({ id }): Needed => ({ kind: "call_requires", sourceSpan: e.span, callee: { index, id } })),
@@ -563,6 +572,11 @@ function neededByStatement(s: Statement, callees: FunctionIr["callees"]): Needed
     case "evaluate": return read(s.value);
     case "if": return [...read(s.condition), ...all(s.thenBody), ...all(s.elseBody)];
     case "write": return [...read(s.value), { kind: "write_effect", sourceSpan: s.targetSpan }];
+    case "write-element": return [
+      // Of an update, the array and the index stand in the read of the value.
+      ...(s.update ? [] : [...read(s.array), ...read(s.index)]), ...read(s.value),
+      { kind: "write_effect", sourceSpan: s.targetSpan }, { kind: "index_bounds", sourceSpan: s.targetSpan },
+    ];
     case "loop": return [
       ...all(s.test), ...read(s.condition), ...all(s.body), ...all(s.update),
       ...s.invariants.flatMap(({ id, span }) =>
@@ -589,6 +603,7 @@ function resolvedContract(ir: FunctionIr, claim: Claim, file: string, symbol: st
   const read = new Map([...ir.requires, ...ir.ensures, ...invariantsOf(ir.body)].map((clause) => [clause.id, clause]));
   const assigned = new Set(ir.locals.flatMap(({ kind, index }) => (kind === "copy" ? [index] : [])));
   const resolved = ({ id, text }: { id: string; text: string }) => resolvedClause(read.get(id)!, text, assigned);
+  const effectSpans = new Map([...ir.effects, ...ir.elementEffects ?? []].map(({ id, span }) => [id, span]));
   return {
     schemaVersion: 1,
     target: { file, symbol },
@@ -596,11 +611,21 @@ function resolvedContract(ir: FunctionIr, claim: Claim, file: string, symbol: st
     clauses: [...claim.preconditions, ...claim.postconditions].map(resolved),
     loops: (claim.invariants ?? []).map(({ id, loop, clauses }) => ({ id, loop, clauses: clauses.map(resolved) })),
     inputDomain: claim.inputDomain,
-    effects: claim.effects.map((effect, i) => ({ ...effect, span: ir.effects[i]!.span })),
+    effects: claim.effects.map((effect) => ({ ...effect, span: effectSpans.get(effect.id)! })),
     features: claim.features,
     assumptions: claim.assumptions,
     callees: claim.callees ?? [],
   };
+}
+
+/** The lines of elements that a method needs and that no effect and no clause has (M6 design "Loops"). */
+export function elementLinesOf(ir: FunctionIr): ("element_frame" | "element_return")[] {
+  const typeOf = (parameter: number) => elementOf(ir.parameters[parameter]!.type as ArrayKind);
+  const given = new Set(ir.parameters.flatMap((parameter) => isArray(parameter.type) ? [elementOf(parameter.type)] : []));
+  const named = new Set((ir.elementEffects ?? []).map(({ parameter }) => typeOf(parameter)));
+  return elementTypesOf(ir).flatMap((type) => [
+    ...(given.has(type) ? ["element_frame" as const] : []), ...(named.has(type) ? [] : ["element_return" as const]),
+  ]);
 }
 
 /** The obligations that version 3 adds, from the lowered body and the number of members of the program. */
@@ -628,7 +653,11 @@ function dividing(e: Expression, clauseId?: string): Division[] {
     case "field": return [];
     case "unary":
     case "wrap":
+    case "array-length":
     case "length": return all(e.operand);
+    // In the body the bound of an access is needed by the statement, see neededByExpression.
+    case "element": return [...all(e.array, e.index),
+      ...(clauseId === undefined ? [] : [{ kind: "contract_index" as const, clauseId, sourceSpan: e.span }])];
     case "narrow": {
       const found = { kind: "narrowing" as const, ...(clauseId !== undefined && { clauseId }), sourceSpan: e.span };
       return [...all(e.operand), found];
@@ -643,6 +672,7 @@ function dividing(e: Expression, clauseId?: string): Division[] {
     }
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
     case "allocate": return e.fields.flatMap(({ value }) => dividing(value, clauseId));
+    case "array-literal": return e.elements.flatMap((value) => dividing(value, clauseId));
     case "call": return e.arguments.flatMap((argument) => dividing(argument, clauseId));
   }
 }
@@ -652,6 +682,7 @@ function divisionsOfStatement(s: Statement): Division[] {
     case "assign":
     case "return":
     case "write": return dividing(s.value);
+    case "write-element": return [...(s.update ? [] : [...dividing(s.array), ...dividing(s.index)]), ...dividing(s.value)];
     case "if": return [...dividing(s.condition), ...[...s.thenBody, ...s.elseBody].flatMap(divisionsOfStatement)];
     // A division of an invariant clause has one obligation, although Silicon can report it for the start and the round.
     case "loop": return [
@@ -717,7 +748,8 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
     { inferResult: (options.openCapabilities ?? openCapabilities()).has("function.inferred-result"),
       functionValues: (options.openCapabilities ?? openCapabilities()).has("function.value"),
       // Constants are looked up also while their gate is closed, so that the refusal can name the gate.
-      constants: true }));
+      constants: true,
+      arrays: (options.openCapabilities ?? openCapabilities()).has("heap.array") }));
   // A callee has a signature when its parameters, result type and effects are accepted. A wrong clause or a
   // missing invariant, which are checked after its types, leave it.
   const reason = check.reasonCode as ReasonCode | null;
@@ -755,7 +787,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   const named = await project.analyze(() => namedConstants(found, contract, parsed, check.loops, open.has("function.value")));
   const clauseCheck = checkClauses(contract, { moduleNames: named, parameters: check.parameters, returnType: check.returnType!,
     ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }),
-    ...(check.globals && { globals: check.globals }) }, parsed, check.loops);
+    ...(check.globals && { globals: check.globals }), ...(check.elementAccesses && { elementAccesses: check.elementAccesses }) }, parsed, check.loops);
   // The type check of a clause also refuses a comparison with `null` or `undefined` of a value that can be neither.
   // While tagged values are closed, such a target ends at their gate, below, as every target that uses them.
   const nullishClosed = !open.has("scalar.tagged") && clauseCheck.rules.some((rule) => rule === "literal-null" || rule === "literal-undefined");
@@ -766,7 +798,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   // The way to a callee can need rules of its own: a function value, a default import.
   const ofCalls = calls.flatMap(({ node: at, callee }) => ("rules" in callee ? callee.rules! : []).map((rule) => ({ rule, at })));
   const used = [...new Set([...check.rules, ...clauseCheck.rules, ...ofCalls.map(({ rule }) => rule)])];
-  let needs = capabilitiesOf(used, [...check.places.keys()].filter(isType));
+  let needs = capabilitiesOf(used, [...check.places.keys()].filter(isType).concat(inputTypes(check.parameters)));
   const closed = needs.capabilities.filter((id) => !open.has(id));
   if (closed.length > 0) {
     const reason = closed.some((id) => needs.byType.has(id)) ? "UNSUPPORTED_TYPE" : "UNSUPPORTED_SYNTAX";
@@ -804,7 +836,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   if (held || used.includes("function-value")) judged[index]!.held = true;
   if (held && !used.includes("function-value")) {
     used.push("function-value");
-    needs = capabilitiesOf(used, [...check.places.keys()].filter(isType));
+    needs = capabilitiesOf(used, [...check.places.keys()].filter(isType).concat(inputTypes(check.parameters)));
   }
   // Design "A changed Math": the project is searched for each target that uses `Math`, itself or in a callee;
   // and in the same way for `Number` (built-ins design "Shadowed and replaced globals").
@@ -857,7 +889,8 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
 
   const texts = (clauses: Clause[]) => clauses.map(({ id, text }) => ({ id, text }));
   // The contract has them in this order, and each has passed checkEffects.
-  const claimEffects = contract.effects.map(({ root, field, mode }, i) => ({ id: `effects[${i}]`, root, field, mode }));
+  const claimEffects = contract.effects.map(({ root, field, elements, mode }, i) =>
+    ({ id: `effects[${i}]`, root, ...(elements && { elements }), ...(field !== undefined && { field }), mode }));
   const constants = claimConstants([...check.constants?.values() ?? [], ...[...named.values()].flatMap((byName) => [...byName.values()])]);
   const linked = {
     ...(constants.length > 0 && { constants }),
@@ -877,14 +910,15 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
     // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
     // string has m5 (doc/viper-ts-strings-design.md, "Values in files").
-    profile: profileOf(needs.capabilities, check.loops.length > 0 || ir.callees.length > 0),
+    profile: needs.capabilities.includes("heap.array") ? "m6" : profileOf(needs.capabilities, check.loops.length > 0 || ir.callees.length > 0),
     // The rules and their capabilities.
     features,
     inputDomain: check.parameters,
     ...(options.receiptVersion === undefined && {
       result: { type: check.returnType!, ...(check.returnNullable && { nullable: [...check.returnNullable] }) },
     }),
-    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string")),
+    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string"),
+      needs.capabilities.includes("heap.array")),
     conditionalOn: "external-callers",
     preconditions: texts(contract.requires),
     postconditions: texts(contract.ensures),
@@ -1013,9 +1047,11 @@ async function proveTarget(
     // For every target: an assignment that is left out shows in no error and no obligation.
     text: textProblem(program.text, ir),
     divisions: divisionsOf(ir),
+    elementLines: elementLinesOf(ir),
     converted: convertedOf(ir),
     postconditions: contract.ensures.map(({ id }) => id),
     effects: claimEffects,
+    inputDomain: claim.inputDomain,
     rules: used,
     enabledRules: new Set(enabledRules.map(({ id }) => id)),
     nonVacuity: search.nonVacuity,

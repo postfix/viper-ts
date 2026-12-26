@@ -23,9 +23,10 @@ test('the number rules use exactly the functions of the prelude', () => {
   // `.length` of a string has a number result: its conversion stands in length.vpr, its length in string.vpr.
   const length = readFileSync(new URL('../../semantics/length.vpr', import.meta.url), 'utf8');
   const declared = [...`${prelude()}${length}`.matchAll(/function (js_\w+)/g)].map((found) => found[1]!).concat('js_str_len');
-  // The rules of Math have the functions of math.vpr, and those of the built-ins of builtins.vpr: math.test.ts and
-  // builtins.test.ts and the operator tests check their own files.
-  const numbers = rules.filter((rule) => !['scalar.math', 'scalar.builtins', 'scalar.number-bits', 'scalar.number-shift', 'scalar.number-remainder'].includes(rule.capability) &&
+  // The rules of Math have the functions of math.vpr: math.test.ts has the same check for them.
+  // Those of arrays have the functions of array.vpr and index.vpr.
+  // Built-ins and bit operators have their own prelude checks.
+  const numbers = rules.filter((rule) => !['scalar.math', 'scalar.builtins', 'scalar.number-bits', 'scalar.number-shift', 'scalar.number-remainder', 'heap.array'].includes(rule.capability) &&
     rule.signatures.some((s) => s.result === 'number' || s.operands.includes('number')));
   const named = numbers.flatMap((rule) => rule.viper!.match(/js_\w+/g) ?? []);
   assert.deepEqual([...new Set(named)].sort(), declared.sort());

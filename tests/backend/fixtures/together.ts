@@ -19,10 +19,12 @@ const remainder = readFileSync(new URL('../../../semantics/remainder.vpr', impor
 const axiomAt = remainder.indexOf('// Number::remainder.');
 const shifts = readFileSync(new URL('../../../semantics/bigint-shift.vpr', import.meta.url), 'utf8');
 const builtins = readFileSync(new URL('../../../semantics/builtins.vpr', import.meta.url), 'utf8');
+const arrays = ['array', 'index'].map((name) => readFileSync(new URL(`../../../semantics/${name}.vpr`, import.meta.url), 'utf8'));
+const elements = readFileSync(new URL('../../../semantics/element.vpr', import.meta.url), 'utf8');
 const domainOf = (file: string) => file.slice(0, file.indexOf('\nfunction ') + 1);
 const functionsOf = (text: string) => [...text.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]] as const);
 // The narrowing functions and helpers, each of which a program includes only if it uses it.
-const narrowing = functionsOf(readFileSync(new URL('../../../semantics/tagged.vpr', import.meta.url), 'utf8') + math + bits + shifts + power + remainder.slice(0, axiomAt) + builtins)
+const narrowing = functionsOf(readFileSync(new URL('../../../semantics/tagged.vpr', import.meta.url), 'utf8') + math + bits + shifts + power + remainder.slice(0, axiomAt) + builtins + elements)
   .concat([['js_num_rem', remainder.slice(axiomAt)]]);
 
 export interface Together {
@@ -41,7 +43,7 @@ const fieldsOf = (text: string) => [...text.matchAll(/^field (\w+): \w+$/gm)].ma
  */
 export function together(programs: FunctionIr[], edit = (method: string, _fn: FunctionIr) => method): Together {
   const emitted = programs.map((fn) => emitProgram(fn));
-  const front = [prelude, strings, lengths, domainOf(math), domainOf(bits), domainOf(remainder), domainOf(builtins)]
+  const front = [prelude, strings, lengths, domainOf(math), domainOf(bits), domainOf(remainder), domainOf(builtins), ...arrays]
     .filter((one) => emitted.some((program) => program.text.includes(one)));
   const used = narrowing.filter(([name]) => emitted.some((program) => program.text.includes(`${name}(`)));
   let text = `${front.map((one) => `${one}\n`).join('')}${semantics}\n${used.map(([, body]) => `${body}\n`).join('')}`;
@@ -56,8 +58,9 @@ export function together(programs: FunctionIr[], edit = (method: string, _fn: Fu
   for (const [i, fn] of programs.entries()) {
     const program = emitted[i]!;
     const from = program.text.indexOf('method ');
-    // The declaration of a callee has a contract and no body. Its lines keep their count.
-    const own = program.text.slice(from).replace(/^method (m\d+_\w+)\(.*\n(?: {2}.*\n)*/gm, (declaration, name: string) => {
+    // The declaration of a callee and that of an initialiser of arrays have a contract and no body, and more
+    // than one program can have it. Its lines keep their count.
+    const own = program.text.slice(from).replace(/^method (m\d+_\w+|js_init_array_\w+)\(.*\n(?: {2}.*\n)*/gm, (declaration, name: string) => {
       const first = declared.get(name);
       if (first === undefined) return declared.set(name, declaration), declaration;
       if (first !== declaration) throw new Error(`two contracts for the callee ${name}`);

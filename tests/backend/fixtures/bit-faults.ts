@@ -1,5 +1,4 @@
 // Faults of semantics/bits.vpr. tests/unit/bits.test.ts sees each in Node, and Silicon is asked about one for each function.
-
 // The claims of one function, the text of bits.vpr that is changed, and its new text.
 export const FAULTS: [string, string, string, string][] = [
   ['AND is OR', 'js_bit_and', 'js_int32_and(a: JSInt32, b: JSInt32): JSInt32 interpretation "bvand"', 'js_int32_and(a: JSInt32, b: JSInt32): JSInt32 interpretation "bvor"'],

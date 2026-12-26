@@ -139,7 +139,8 @@ export function checkManifest(manifest: Manifest, rules: Rule[], folders: string
   if (counted.false < 20) problems.push(`Only ${counted.false} false cases`);
   if (counted.refused < 15) problems.push(`Only ${counted.refused} refused cases`);
   if (counted.realWorldFunctions < 5) problems.push(`Only ${counted.realWorldFunctions} real-world functions`);
-  // A claim about records is proved, refuted or refused: the list has no open case with heap.
+  // A claim about records is proved, refuted or refused, and one about an array can also stay open: no open case
+  // with heap is asked for.
   for (const [category, groups] of [["floating-point", ["true", "false", "rejected", "open"]], ["heap", ["true", "false", "rejected"]]] as const) {
     const marked = manifest.cases.filter((c) => c.categories?.includes(category));
     if (marked.length < 15) problems.push(`Only ${marked.length} cases with ${category}`);
@@ -442,8 +443,9 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
 }
 
 function differs(run: (...args: unknown[]) => unknown, input: Input, trace: Trace): string | undefined {
-  const objects = new Map(input.objects.map(({ id, fields }) =>
-    [id, Object.fromEntries(Object.entries(fields).map(([name, value]) => [name, read(value)]))]));
+  const objects = new Map(input.objects.map(({ id, fields, elements }): [string, Record<string, unknown>] =>
+    [id, elements ? elements.map(read) as unknown as Record<string, unknown>
+      : Object.fromEntries(Object.entries(fields).map(([name, value]) => [name, read(value)]))]));
   const args = input.arguments.map((a) => (a.type === "record" ? objects.get(a.ref) : read(a)));
   let result: unknown;
   try {
@@ -458,8 +460,12 @@ function differs(run: (...args: unknown[]) => unknown, input: Input, trace: Trac
   if (!isDeepStrictEqual(written(result), trace.value)) {
     return `Node returned ${show(written(result))}, the trace ${show(trace.value)}`;
   }
-  const heap = input.objects.map(({ id, fields }) =>
-    ({ id, fields: Object.fromEntries(Object.keys(fields).map((name) => [name, written(objects.get(id)![name])])) }));
+  const heap = input.objects.map(({ id, fields, elements }) => {
+    const object = objects.get(id)!;
+    if (!elements) return { id, fields: Object.fromEntries(Object.keys(fields).map((name) => [name, written(object[name])])) };
+    const { length } = object as unknown as unknown[];
+    return { id, length, elements: Object.fromEntries(Object.entries(object).map(([index, value]) => [index, written(value)])) };
+  });
   const traced = input.objects.map(({ id }) => trace.heap.find((object) => object.id === id));
   if (!isDeepStrictEqual(heap, traced)) return `the final heap of Node is ${show(heap)}, that of the trace ${show(traced)}`;
   return undefined;

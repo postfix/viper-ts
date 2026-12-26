@@ -484,7 +484,7 @@ const CELL: Shape = { value: "bigint" };
 // An input as its references and scalars, and the values of each object's fields in the order of their names.
 const short = ({ arguments: values, objects }: Input) => [
   values.map((v) => (v.type === "record" ? v.ref : plain([v])[0])),
-  objects.map(({ fields }) => plain(Object.keys(fields).sort().map((name) => fields[name]!))),
+  objects.map(({ fields }) => plain(Object.keys(fields!).sort().map((name) => fields![name]!))),
 ];
 const first = (fn: FunctionIr, count: number) => {
   const found: Input[] = [];

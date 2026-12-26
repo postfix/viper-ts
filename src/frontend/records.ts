@@ -3,7 +3,7 @@
 import { SymbolFlags, type Checker, type Symbol } from 'typescript/async';
 import {
   SyntaxKind, type Identifier, type InterfaceDeclaration, type LiteralTypeNode, type StringLiteral, type UnionTypeNode, type MethodSignatureDeclaration, type Node,
-  type ParenthesizedTypeNode, type PropertySignatureDeclaration, type TypeAliasDeclaration, type TypeElement,
+  type ArrayTypeNode, type ParenthesizedTypeNode, type PropertySignatureDeclaration, type TupleTypeNode, type TypeOperatorNode, type TypeAliasDeclaration, type TypeElement,
   type TypeLiteralNode, type TypeNode, type TypeReferenceNode,
 } from 'typescript/ast';
 import { stringText, type Nullish, type ValueType } from '../values.ts';
@@ -33,6 +33,9 @@ type End =
   // `nullable`: what the type allows beside its base type, sorted.
   | { kind: 'value'; type: ValueType; literals?: readonly string[]; nullable?: readonly Nullish[] }
   | { kind: 'members'; declaration: TypeLiteralNode | InterfaceDeclaration }
+  // An array or a tuple as written, for readArrayType. `paths` has the files that declare the name `Array` or
+  // `ReadonlyArray`, when it is written with that name.
+  | { kind: 'array'; node: TypeNode; paths: string[] }
   // `cause` says why a named type is not accepted.
   | { kind: 'refused'; cause?: string }
   | { kind: 'unreadable'; path: string };
@@ -85,6 +88,19 @@ export async function followType(
     if (node.kind === SyntaxKind.TypeLiteral) {
       end = { kind: 'members', declaration: node as TypeLiteralNode, aliases: 0 };
       break;
+    }
+    if (arrayForm(node)) {
+      end = { kind: 'array', node, paths: [], aliases: 0 };
+      break;
+    }
+    if (node.kind === SyntaxKind.TypeReference) {
+      const { typeName, typeArguments } = node as TypeReferenceNode;
+      if (typeArguments?.length === 1 && typeName.kind === SyntaxKind.Identifier &&
+        ['Array', 'ReadonlyArray'].includes((typeName as Identifier).text)) {
+        const declarations = (await checker.getSymbolAtLocation(typeName))?.declarations ?? [];
+        end = declarations.length > 0 ? { kind: 'array', node, paths: declarations.map(({ path }) => path), aliases: 0 } : refused();
+        break;
+      }
     }
     // Otherwise only the plain name of an alias or an interface.
     end = refused();
@@ -144,6 +160,14 @@ export async function followType(
   return end && aliases <= MAX_ALIASES ? { ...end, aliases } : undefined;
 }
 
+// `T[]` and a tuple, both also behind `readonly`.
+function arrayForm(node: TypeNode): boolean {
+  if (node.kind === SyntaxKind.TypeOperator && (node as TypeOperatorNode).operator === SyntaxKind.ReadonlyKeyword) {
+    node = (node as TypeOperatorNode).type;
+  }
+  return node.kind === SyntaxKind.ArrayType || node.kind === SyntaxKind.TupleType;
+}
+
 const UNION = 'a union type holds one of bigint, boolean, number, string or string literals, and null or undefined';
 
 // The `null` or `undefined` that a member of a union is, if it is one.
@@ -176,6 +200,7 @@ async function unionOf(
     if (!found) return undefined;
     if (found.kind === 'unreadable') return found;
     if (found.kind === 'members') return refused('a record type cannot be in a union');
+    if (found.kind === 'array') return refused('an array type cannot be in a union');
     if (found.kind === 'refused') return refused(found.cause ?? UNION);
     bases.add(found.type);
     if (found.literals) listed = true;
@@ -231,7 +256,7 @@ export async function readRecordType(
 export async function recordOf(
   end: Followed | undefined, checker: Checker, known: Known, readable: ProjectTarget['readable'], read: ReadTypes,
 ): Promise<RecordType | Refused> {
-  if (!end || end.kind === 'value') return {};
+  if (!end || end.kind === 'value' || end.kind === 'array') return {};
   if (end.kind === 'refused') return { cause: end.cause };
   if (end.kind === 'unreadable') return { path: end.path, unreadable: true };
   const { declaration } = end;
@@ -338,4 +363,43 @@ export function modeledFields<At>(
       .map(({ at, message }) => ({ at, message })),
     declaredAt,
   };
+}
+
+export interface ArrayType { element: ValueType; /** Of a tuple. */ length?: number }
+
+/**
+ * What a followed array or tuple type gives (M6 design "Types"), or why it is refused. `isLibrary` says whether
+ * a file is one of the library files of the compiler: only their `Array` and `ReadonlyArray` count.
+ */
+export async function readArrayType(
+  end: Extract<Followed, { kind: 'array' }>, checker: Checker, known: Known, readable: ProjectTarget['readable'],
+  isLibrary: (path: string) => Promise<boolean>,
+): Promise<ArrayType | Refused> {
+  if (!(await Promise.all(end.paths.map(isLibrary))).every(Boolean)) return { cause: 'Array and ReadonlyArray count only as those of the library' };
+  let { node } = end;
+  if (node.kind === SyntaxKind.TypeOperator) node = (node as TypeOperatorNode).type;
+  let elements: readonly TypeNode[];
+  let length: number | undefined;
+  if (node.kind === SyntaxKind.TupleType) {
+    elements = [...(node as TupleTypeNode).elements];
+    length = elements.length;
+  } else {
+    elements = [node.kind === SyntaxKind.ArrayType ? (node as ArrayTypeNode).elementType : (node as TypeReferenceNode).typeArguments![0]!];
+  }
+  const TUPLE = 'a tuple needs one or more members of one type, none optional, a rest member or named';
+  let element: ValueType | undefined;
+  for (const part of elements) {
+    if (part.kind === SyntaxKind.OptionalType || part.kind === SyntaxKind.RestType || part.kind === SyntaxKind.NamedTupleMember) {
+      return { cause: TUPLE };
+    }
+    const found = await followType(part, checker, known, readable);
+    if (found?.kind === 'unreadable') return { path: found.path, unreadable: true };
+    if (found?.kind === 'members') return { cause: 'an array of records is not supported' };
+    if (found?.kind === 'array') return { cause: 'an array of arrays is not supported' };
+    if (found?.kind !== 'value') return { cause: found?.cause ?? 'the elements must be bigint, boolean, number or string' };
+    if (found.nullable || found.literals) return { cause: 'an array of a nullable type or of a literal union is not supported' };
+    if (element !== undefined && element !== found.type) return { cause: TUPLE };
+    element = found.type;
+  }
+  return element === undefined ? { cause: TUPLE } : { element, ...(length !== undefined && { length }) };
 }

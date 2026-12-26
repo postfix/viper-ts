@@ -1,7 +1,7 @@
 // Runs the compiled function on inputs that satisfy the preconditions and compares what it did with the
 // contract (design "Replay eligibility" and "Replay").
 import { isDeepStrictEqual } from "node:util";
-import { baseOf, type Nullish } from "../values.ts";
+import { baseOf, elementOf, isArray, type Nullish } from "../values.ts";
 import { NOT_RUN, type Start } from "./invocations.ts";
 import { setImmediate } from "node:timers/promises";
 import { API } from "typescript/async";
@@ -17,7 +17,7 @@ import { argumentsOf, clauseValue, isDivisionByZero, isNegativeExponent, OutOfWo
 import { PADDING } from "../frontend/precheck.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import { sha256 } from "../hash.ts";
-import { canonicalInput, heapText, inputText, isTooLarge, toFile, type FileInput, type Input, type Reference } from "./input.ts";
+import { canonicalInput, elementTypesOf, followsFrom, heapText, inputText, isTooLarge, toFile, type FileInput, type Input, type Reference } from "./input.ts";
 import { portableMessage } from "../terminal.ts";
 import type { FunctionIr, Statement } from "../lower/ir.ts";
 import type { Effects, Outcome, ReplayModules, ReplayRequest, ReplayResult } from "./container.ts";
@@ -355,43 +355,59 @@ async function inputsOf(
 }
 
 const MAX_HEAP_TEXT = 128 * 1024;
+// The most accesses that the receipt schema takes. An outcome with more is not judged, as one with a longer heap.
+export const MAX_ACCESSES = 2570;
 
 // Whether a line can be judged by what it says about objects (design "Judging"). The harness prints a final heap,
 // accesses and whether both runs agree for an input with objects, and none of them otherwise.
-function completeEffects(declared: FunctionIr["fields"], { objects }: Input, { heap, accesses, agree }: Outcome): boolean {
+function completeEffects(fn: FunctionIr, input: Input, { heap, accesses, agree }: Outcome): boolean {
+  const { objects } = input;
   if (objects.length === 0) return heap === undefined && accesses === undefined && agree === undefined;
-  if (heap === undefined || accesses === undefined || agree !== true) return false;
-  const entry = new Map(objects.map(({ id, fields }) => [id, fields]));
-  const written = new Set<string>();
+  if (heap === undefined || accesses === undefined || agree !== true || accesses.length > MAX_ACCESSES) return false;
+  const entry = new Map(objects.map((object) => [object.id, object]));
+  // By object, the property names that were written.
+  const written = new Map(objects.map(({ id }) => [id, new Set<string>()]));
   for (const { operation, object, field } of accesses) {
-    const fields = entry.get(object);
-    if (operation === "other" || !fields || !Object.hasOwn(fields, field)) return false;
-    if (operation === "write") written.add(JSON.stringify([object, field]));
+    const before = entry.get(object);
+    if (operation === "other" || !before) return false;
+    // Any property of an array can be read or written, but `length` only read; a record has the fields it has.
+    if (before.elements ? field === "length" && operation === "write" : !Object.hasOwn(before.fields, field)) return false;
+    if (operation === "write") written.get(object)!.add(field);
   }
   // The harness prints the objects in the order of the input.
   if (heap.length !== objects.length || heapText(heap) > MAX_HEAP_TEXT) return false;
-  const byName = new Map(declared.map((field) => [field.name, field]));
-  return heap.every(({ id, fields }, n) => {
+  const byName = new Map(fn.fields.map((field) => [field.name, field]));
+  const elements = elementTypesOf(input, fn.parameters.map(({ type }) => (isArray(type) ? { type, element: elementOf(type) } : { type })));
+  return heap.every((after, n) => {
     const before = objects[n]!;
+    if (after.id !== before.id) return false;
+    if (before.elements) {
+      return "length" in after && followsFrom(before, after, elements.get(before.id)!, written.get(before.id)!);
+    }
+    const { fields } = after;
+    if (!fields) return false;
     const names = Object.keys(before.fields);
-    return id === before.id && Object.keys(fields).length === names.length && names.every((name) => {
+    return Object.keys(fields).length === names.length && names.every((name) => {
       if (!Object.hasOwn(fields, name)) return false;
       const [was, is] = [before.fields[name]!, fields[name]!];
       // A field that changed without a write that was seen: the accesses are not complete.
       // A nullable field can end with another type of its domain than it began with.
       const field = byName.get(name);
       const kind = field?.nullable ? ([field.type, ...field.nullable] as string[]).includes(is.type) : is.type === was.type;
-      return kind && (isDeepStrictEqual(is, was) || written.has(JSON.stringify([id, name])));
+      return kind && (isDeepStrictEqual(is, was) || written.get(before.id)!.has(name));
     });
   });
 }
 
-// The first access that no effect allows. Both modes include reading. Arguments that are one object share the
-// effects on it, so a write through an alias of a writer is allowed.
+// The first access that no effect allows. Both modes include reading, and `length` of an array needs none.
+// Arguments that are one object share the effects on it, so a write through an alias of a writer is allowed.
 function undeclared(fn: FunctionIr, input: Input, accesses: NonNullable<Effects["accesses"]>): Access | undefined {
-  return (accesses as Access[]).find(({ operation, object, field }) => !fn.effects.some((effect) =>
-    effect.field === field && (input.arguments[effect.parameter] as Reference).ref === object &&
-    (operation === "read" || effect.mode === "write")));
+  const arrays = new Set(input.objects.filter(({ elements }) => elements).map(({ id }) => id));
+  const allows = (effect: { parameter: number; mode: "read" | "write" }, { operation, object }: Access) =>
+    (input.arguments[effect.parameter] as Reference).ref === object && (operation === "read" || effect.mode === "write");
+  return (accesses as Access[]).find((access) => (arrays.has(access.object)
+    ? access.field !== "length" && !(fn.elementEffects ?? []).some((effect) => allows(effect, access))
+    : !fn.effects.some((effect) => effect.field === access.field && allows(effect, access))));
 }
 
 // The work for the judging of one result. Each result has its own, so that what is said of it does not depend
@@ -405,7 +421,7 @@ interface Judged { violates: string | null; effect?: Access; pastLimit?: true }
 // Whether a line says enough to judge what one input did, and to compare it with its trace: everything about
 // its objects, and a returned value of the result type that a receipt can hold.
 export function judgeable(fn: FunctionIr, input: Input, outcome: Outcome): boolean {
-  if (!completeEffects(fn.fields, input, outcome)) return false;
+  if (!completeEffects(fn, input, outcome)) return false;
   if ("threw" in outcome) return true;
   const { returned } = outcome;
   // Design "Limits": a longer value is not written into the receipt.

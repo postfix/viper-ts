@@ -2,7 +2,7 @@
 import { API } from 'typescript/async';
 import {
   SyntaxKind, type CallExpression, type Expression, type ExpressionStatement, type Identifier, type Node,
-  type PropertyAccessExpression, type SourceFile,
+  type ParenthesizedExpression, type PropertyAccessExpression, type SourceFile,
 } from 'typescript/ast';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { ruleOn } from '../lower/lower.ts';
@@ -15,8 +15,9 @@ import { clientOptions, type CompilerStart } from '../confine.ts';
 import { watched, type ProjectTarget } from './project.ts';
 import type { SourcePosition } from './snapshot.ts';
 import type { RecordType } from './records.ts';
-import {
-  checkExpression, listed, staticType, objectName, only, type ExpressionContext, type ExpressionType, type LoopCheck, type Parameter, useGlobal } from './subset.ts';
+import { elementAccesses, MAX_ELEMENT_ACCESSES, TOO_MANY_ACCESSES,
+  checkExpression, listed, staticType, objectName, only, type ExpressionContext, type ExpressionType, type LoopCheck, type Parameter, useGlobal,
+} from './subset.ts';
 
 export type ContractReasonCode = 'INVALID_CONTRACT' | 'INPUT_TOO_LARGE';
 
@@ -38,9 +39,10 @@ export interface TargetContract {
   symbol: string;
   requires: Clause[];
   ensures: Clause[];
-  effects: { root: string; field: string; mode: 'read' | 'write' }[];
+  /** With `elements` it is an effect on the elements of the array `root`, and `field` one of theirs. */
+  effects: { root: string; field?: string; elements?: true; mode: 'read' | 'write' }[];
   /** Where the two strings of each effect stand in contracts.json. readContracts always sets it. */
-  effectSpans?: { root: SourcePosition; field: SourcePosition }[];
+  effectSpans?: { root: SourcePosition; field?: SourcePosition }[];
   invariants: InvariantEntry[];
 }
 
@@ -73,7 +75,7 @@ export async function readContracts(bytes: Uint8Array): Promise<TargetContract[]
     const invariants = target.invariants.map(({ loop, clauses: texts }, n): InvariantEntry =>
       ({ id: `invariants[${n}]`, loop, clauses: clausesAt(texts, `invariants[${n}].clauses`, `invariants.${n}.clauses`) }));
     const effectSpans = target.effects.map((_, n) =>
-      ({ root: spans.get(`targets.${i}.effects.${n}.root`)!, field: spans.get(`targets.${i}.effects.${n}.field`)! }));
+      ({ root: spans.get(`targets.${i}.effects.${n}.root`)!, field: spans.get(`targets.${i}.effects.${n}.field`) }));
     return { ...target, requires: clauses('requires'), ensures: clauses('ensures'), invariants, effectSpans };
   });
 }
@@ -195,6 +197,8 @@ interface Names {
   old: boolean;
   /** Why `root.field` is refused, or nothing. */
   field(root: string, field: string, insideOld: boolean): string | undefined;
+  /** Why an element of the array `root` is refused, or nothing. */
+  element(root: string, insideOld: boolean): string | undefined;
   /** What a name that `type` does not have means, when it is a variable of a module. */
   constant(name: string): ConstantUse | undefined;
 }
@@ -202,10 +206,12 @@ interface Names {
 /** The content rules. Every rejection is INVALID_CONTRACT for the target. checkEffects comes first. */
 export function checkClauses(
   contract: TargetContract,
-  { parameters, returnType, returnNullable, undefinedHidden, math, globals, moduleNames }: {
+  { parameters, returnType, returnNullable, undefinedHidden, math, globals, moduleNames, elementAccesses: inBody = 0 }: {
     parameters: Parameter[]; returnType: ValueType; returnNullable?: readonly Nullish[]; undefinedHidden?: boolean;
     math?: boolean;
     globals?: readonly string[];
+    /** Of checkFunction: those of the body. */
+    elementAccesses?: number;
     /** Of namedConstants: the constants that each clause names. Without it a constant is an unknown name. */
     moduleNames?: ReadonlyMap<Clause, ReadonlyMap<string, ConstantUse>>;
   },
@@ -219,11 +225,13 @@ export function checkClauses(
   const read = new Map<Clause, Map<string, Constant>>();
   const rejections: ClauseRejection[] = [];
   const used = new Set<string>();
+  let accesses = inBody;
   // The first clause that uses each rule.
   const places = new Map<string, SourcePosition>();
   // A record has the fields that its parameter lists; clauses compare records of any two types.
   const types = new Map(parameters.map((parameter): [string, ExpressionType] => [parameter.name,
-    parameter.type !== 'record' ? staticType(parameter.type, parameter.nullable) : recordOf(parameter.fields)]));
+    parameter.type === 'record' ? recordOf(parameter.fields)
+      : parameter.type === 'array' ? `${parameter.element}[]` : staticType(parameter.type, parameter.nullable)]));
   // With such a parameter the two words are ambiguous, so no clause is read.
   const reserved = ['result', 'old'].find((name) => types.has(name));
   if (reserved) return { rejections: [{ clause: null, message: `a parameter cannot be named ${reserved}` }], rules: [], places, constants: read };
@@ -239,14 +247,21 @@ export function checkClauses(
     const reject = (message: string) => { rejections.push({ clause, message: `${clause.id}: ${message}` }); };
     const found = parsed.get(clause)!;
     if ('problem' in found) reject(found.problem);
-    else checkClause(found.expression, names, reject);
+    else {
+      const before = accesses;
+      accesses += elementAccesses(found.expression);
+      if (before <= MAX_ELEMENT_ACCESSES && accesses > MAX_ELEMENT_ACCESSES) reject(TOO_MANY_ACCESSES);
+      checkClause(found.expression, names, reject);
+    }
     for (const rule of used) if (!places.has(rule)) places.set(rule, clause.span);
   };
   const needsEffect = (root: string, field: string) => (covers(contract.effects, root, field) ? undefined
     : `${root}.${field} needs { "root": "${root}", "field": "${field}", "mode": "read" } in effects`);
+  const needsElements = (root: string) => (contract.effects.some((effect) => effect.elements && effect.root === root) ? undefined
+    : `${root}[...] needs { "root": "${root}", "elements": true, "mode": "read" } in effects`);
   for (const list of ['requires', 'ensures'] as const) {
     const ensures = list === 'ensures';
-    const names = { type: (name: string) => types.get(name), result: ensures, old: ensures, field: needsEffect };
+    const names = { type: (name: string) => types.get(name), result: ensures, old: ensures, field: needsEffect, element: needsElements };
     for (const clause of contract[list]) check(clause, names);
   }
   // The same key as in checkFunction, which has matched every entry with a loop.
@@ -273,6 +288,10 @@ export function checkClauses(
         const { parameter, assigned } = scope.get(root)!;
         return insideOld || (parameter && !assigned) ? needsEffect(root, field) : undefined;
       },
+      element: (root, insideOld) => {
+        const { parameter, assigned } = scope.get(root)!;
+        return insideOld || (parameter && !assigned) ? needsElements(root) : undefined;
+      },
     };
     for (const clause of clauses) check(clause, names);
   }
@@ -294,6 +313,15 @@ export function checkClauses(
       printsSeparatedLiterals: false,
       sameRecords: false,
       differs: () => {},
+      element(type, node) {
+        let array: Expression = node.expression;
+        while (array.kind === SyntaxKind.ParenthesizedExpression) array = (array as ParenthesizedExpression).expression;
+        // `old(a)[0]` would read an element of the present array: the state is that of the element.
+        if (array.kind !== SyntaxKind.Identifier) return reject('an element in a clause is read from a name');
+        const problem = names.element((array as Identifier).text, insideOld);
+        if (problem) reject(problem);
+        used.add(ruleOn('read-element', type));
+      },
       reject: (_, message) => reject(message),
       rejectType: (_, message) => reject(message),
       identifier(node: Identifier) {
