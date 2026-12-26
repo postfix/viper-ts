@@ -5,7 +5,7 @@ Viper-ts is a prototype verifier for TypeScript programs, based on the Viper ver
 
 Viper-TS is designed to make formal verification practical for ordinary TypeScript functions. It translates a supported subset of TypeScript into the [Viper](https://www.pm.inf.ethz.ch/research/viper.html) intermediate verification language, then uses [Silicon](https://github.com/viperproject/silicon) and Z3 to check preconditions, postconditions, loop invariants, and heap effects against the actual source implementation.
 
-> **Project status: M0 to M4 are implemented. There is no release and no published runner.** [doc/m4-report.md](doc/m4-report.md) says which release conditions are shown and which are not. Apart from "Setup and use", the capabilities shown below describe the intended design; [doc/support.md](doc/support.md) says what M4 supports: functions on `boolean`, `bigint` and `number` values and on records of them, with loops that have written invariants and calls between verified functions. A target can use a capability only when its gate is open, and a gate is open only when its rules are qualified; [semantics/qualification.json](semantics/qualification.json) has the gates. Native TypeScript 7.1 and selected Gobra components are the implementation foundations; no working release or qualified proof backend is claimed yet. See [doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) for the requirements and release gates, and [doc/viper-ts-design.md](doc/viper-ts-design.md), which replaces parts of the spec and describes what is built.
+> **All twenty capability gates are open for the pinned toolchain.** [The support guide](doc/support.md) describes the supported TypeScript subset, including dense scalar arrays and bounded quantifiers in contracts. [The qualification record](semantics/qualification.json) lists the evidence for each rule. There is no published package or runner. [The development specification](doc/SPEC-DRAFT.md) defines the release requirements.
 
 ## Why Viper-TS?
 
@@ -16,7 +16,7 @@ Viper-TS aims to close that gap without building a new solver or verification en
 ## Built on existing verification infrastructure
 
 - **Native TypeScript 7.1** — uses its public compiler API for syntax trees, types, symbols, project resolution and frozen filesystem snapshots. The compiler is written in Go, but the verified source continues to follow JavaScript semantics. No legacy TS6 parser fallback or custom TypeScript parser.
-- **[Gobra](https://github.com/viperproject/gobra)** — the established Scala-based verifier for Go supplies inspected implementations for the direct Silicon invocation, typed error dispatch, signed integer helper and a later shared-array location encoding. The plan is to adapt these small components with attribution and qualify them independently, not fork Gobra or translate TypeScript into Go. Gobra's float, string and Go-specific struct/slice encodings cannot be used unchanged for JavaScript.
+- **[Gobra](https://github.com/viperproject/gobra)** — the established Scala-based verifier for Go supplies inspected implementations for the direct Silicon invocation, typed error dispatch, signed integer helper and a shared-array location encoding. The implementation adapts selected components with attribution and qualifies the resulting rules independently. Gobra's float, string and Go-specific struct/slice encodings cannot be used unchanged for JavaScript.
 - **Viper / Silicon / Z3** — upstream verification language, symbolic execution and solver; native binary64 interpretation for selected numeric operations.
 
 ## Example
@@ -100,18 +100,18 @@ A search in 58 open-source projects gave 306 functions to `verify`, in the versi
 | `number` | IEEE 754 binary64, including rounding, signed zero and NaN |
 | Records, aliasing and mutation | Viper references, heap fields and permissions |
 | Loops and function calls | Inductive invariants, modular contracts and effect footprints |
-| Strings, tagged unions | UTF-16 and tagged-value encodings; in the code. `scalar.string` and `scalar.tagged` are closed in this version |
-| `Math` | Each function as its own IEEE 754 rule; in the code. `scalar.math` is closed in this version |
-| Result types that are not written | The type of the returned values; in the code. `function.inferred-result` is closed in this version |
-| Module constants | A `const` with a literal, of a file that runs nothing; in the code. `module.constant` is closed in this version |
-| Bitwise operators and shifts | `&`, `\|`, `^`, `~`, `<<`, `>>` and `>>>` on `number`, in 32 bits as ECMAScript; in the code. `scalar.number-bits` and `scalar.number-shift` are closed in this version |
-| Remainder of numbers | `%` and `%=` on `number`; in the code. `scalar.number-remainder` is closed in this version |
-| Powers of `bigint` | `**` and `**=` on `bigint`; in the code and in clauses. `scalar.bigint-power` is closed in this version |
-| Bit operators on `bigint` | `~`, `&` with a mask `2^k - 1`, `<<` and `>>`, and their compound forms; in the code. `scalar.bigint-bits` is closed in this version |
-| Arrays | Reference identity and indexed permissions; being built. `heap.array` is closed in this version |
-| `forall` and `exists` in contracts | Claims about all or some elements of an array; being built. `contract.quantifier` is closed in this version |
+| Strings, tagged unions | UTF-16 and tagged-value encodings |
+| `Math` | Each function as its own IEEE 754 rule |
+| Result types that are not written | The type of the returned values |
+| Module constants | A `const` with a literal, of a file that runs nothing |
+| Bitwise operators and shifts | `&`, `\|`, `^`, `~`, `<<`, `>>` and `>>>` on `number`, in 32 bits as ECMAScript |
+| Remainder of numbers | `%` and `%=` on `number` |
+| Powers of `bigint` | `**` and `**=` on `bigint` |
+| Bit operators on `bigint` | `~`, `&` with a mask `2^k - 1`, `<<` and `>>`, and their compound forms |
+| Dense, fixed-length scalar arrays | Reference identity and permissions for each index |
+| `forall` and `exists` in contracts | Claims over bounded ranges of array indexes |
 
-The base capabilities `scalar.bool`, `scalar.bigint`, `scalar.number`, `heap.record`, `control.loop` and `call.closed` are closed in this version.
+[Arrays and quantifiers in the support guide](doc/support.md#arrays) describes accepted forms and includes a worked example.
 
 Support is introduced only after semantic qualification. Not all JavaScript or TypeScript programs can be represented soundly by these rules. Dynamic coercion, proxies/accessors, arbitrary external calls, reflection, async behavior and other unmodeled features are initially outside the supported subset.
 
@@ -146,19 +146,19 @@ Proofs have explicit runtime input domains, environmental assumptions, and effec
 
 ## Roadmap
 
-An item is checked when it is implemented and qualified. None is yet. M1 implements the Boolean/BigInt item, M2 the binary64 item, M3 the item about records and M4 the item about loops and calls. `semantics/qualification.json` records which rules are qualified. The boxes stay open because the toolchain as a whole is not qualified, and some parts of the spec are not built yet; the design lists them. The corpus is frozen with 341 cases (`corpus/frozen.json`); the cases added since are listed there under `changes`. The reproducibility report and its repetition are recorded in [doc/m4-report.md](doc/m4-report.md).
+The [qualification record](semantics/qualification.json) identifies the pinned tools and rules covered by qualification. [The corpus freeze](corpus/frozen.json) records the baseline and subsequent changes. [The M4 report](doc/m4-report.md) records the earlier reproducibility run and its repetition.
 
-- [ ] Pin and qualify the native TypeScript 7.1 API, Silver, Silicon, Z3 and the small adapted Gobra runner/error dispatch.
-- [ ] Implement deterministic Boolean/BigInt lowering, qualified Gobra-derived signed division/remainder, contracts and source mapping.
-- [ ] Qualify native binary64 arithmetic/comparison against JavaScript behavior; no uninterpreted float approximation.
-- [ ] Implement reference-identity heap records, aliasing and permission/effect checking.
-- [ ] Add loop invariants and verified modular calls using selected Gobra construction patterns.
+- [x] Pin and qualify the native TypeScript 7.1 API, Silver, Silicon, Z3 and the small adapted Gobra runner/error dispatch.
+- [x] Implement deterministic Boolean/BigInt lowering, qualified Gobra-derived signed division/remainder, contracts and source mapping.
+- [x] Qualify native binary64 arithmetic/comparison against JavaScript behavior; no uninterpreted float approximation.
+- [x] Implement reference-identity heap records, aliasing and permission/effect checking.
+- [x] Add loop invariants and verified modular calls using selected Gobra construction patterns.
 - [ ] Freeze an independently reviewed, source-connected qualification corpus and publish a reproducibility report.
-- [ ] Extend qualified support to UTF-16 strings, tagged unions and fixed-length dense arrays with adapted shared-location encoding.
+- [x] Extend qualified support to UTF-16 strings, tagged unions and fixed-length dense scalar arrays with indexed permissions and bounded contract quantifiers.
 
 ## Development specification
 
-[doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) defines the supported language, contract format, semantics, trust boundaries, receipt format, milestone tests and release acceptance gates. [doc/viper-ts-design.md](doc/viper-ts-design.md) replaces parts of it, lists them, and describes M0 and M1. [doc/viper-ts-m2-design.md](doc/viper-ts-m2-design.md) adds `number`, [doc/viper-ts-m3-design.md](doc/viper-ts-m3-design.md) adds records, and [doc/viper-ts-m4-design.md](doc/viper-ts-m4-design.md) adds loops and calls, and [doc/viper-ts-updates-design.md](doc/viper-ts-updates-design.md) adds `++`, `--` and compound assignments. The [Gobra audit](doc/gobra-audit.md) records, for a pinned Gobra commit, what is reused and what is rejected. [doc/toolchain.md](doc/toolchain.md) gives the toolchain versions and installation commands; this configuration is not qualified yet. Repository ownership and licensing, including notices for adapted code, are to be reviewed before the initial public release.
+[doc/SPEC-DRAFT.md](doc/SPEC-DRAFT.md) defines the supported language, contract format, semantics, trust boundaries, receipt format, milestone tests and release acceptance gates. [doc/viper-ts-design.md](doc/viper-ts-design.md) replaces parts of it, lists them, and describes M0 and M1. [doc/viper-ts-m2-design.md](doc/viper-ts-m2-design.md) adds `number`, [doc/viper-ts-m3-design.md](doc/viper-ts-m3-design.md) adds records, and [doc/viper-ts-m4-design.md](doc/viper-ts-m4-design.md) adds loops and calls, and [doc/viper-ts-updates-design.md](doc/viper-ts-updates-design.md) adds `++`, `--` and compound assignments. The [Gobra audit](doc/gobra-audit.md) records, for a pinned Gobra commit, what is reused and what is rejected. [doc/toolchain.md](doc/toolchain.md) gives the pinned toolchain versions and installation commands. Repository ownership and licensing, including notices for adapted code, are to be reviewed before the initial public release.
 
 ## Related projects
 

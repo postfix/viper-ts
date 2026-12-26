@@ -1,10 +1,10 @@
 # What Viper-TS supports
 
-Viper-TS checks that a TypeScript function meets a contract that you write. It proves the contract for every input of the declared types, not for samples. In this version (M4) functions work with `number`, `bigint` and `boolean`, and with records that hold them. They can have loops with written invariants, and can call other functions that are proved in the same run.
+Viper-TS verifies TypeScript functions against contracts you write. A proof covers every input in the declared domain that meets the preconditions and runtime assumptions. The supported subset includes scalar values, records, dense scalar arrays, loops with invariants, and calls between verified functions.
 
-To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
+To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only.
 
-There are twenty capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder`, `scalar.bigint-power`, `scalar.builtins`, `heap.array` and `contract.quantifier`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder`, `scalar.bigint-power`, `scalar.builtins`, `heap.array` and `contract.quantifier` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability. The forms `forall` and `exists` of contracts are being built, and `contract.quantifier` is closed in this version.
+There are twenty capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder`, `scalar.bigint-power`, `scalar.builtins`, `heap.array` and `contract.quantifier`. A capability opens when each of its rules is qualified. All twenty gates are open for the pinned toolchain. [The qualification record](../semantics/qualification.json) gives the evidence for each gate.
 
 ## Example
 
@@ -165,7 +165,7 @@ A number is written as the 16 lowercase hexadecimal digits of its 64 bits, for e
 
 A `number` is the exact 64-bit value that JavaScript uses. A contract holds for every value of the type, also NaN, Infinity and `-0`, unless `requires` excludes it.
 
-While `scalar.builtins` is closed, the names `NaN` and `Infinity` and functions such as `Number.isNaN` cannot be used (see "Built-ins of `Number` and `Object`"). Write instead:
+For named constants and predicates, see “Built-ins of `Number` and `Object`”. These expressions also work.
 
 | Meaning | Write |
 |---|---|
@@ -178,7 +178,7 @@ While `scalar.builtins` is closed, the names `NaN` and `Infinity` and functions 
 
 - **A comparison with NaN is false, also `===`.** `result !== 0 / 0` is always true and checks nothing. Write `result === result`. `!(x > y)` is not the same as `x <= y`.
 - **Results are rounded.** `0.1 + 0.2 === 0.3` is false. `x + 1 > x` is false for `9007199254740992`.
-- **Two types in one operator are refused**, such as `x + 1n`. A number is not a condition: write `x !== 0 && x === x`, which, as JavaScript does, is false for `0`, `-0` and NaN. `%` on numbers, `Math` (see "`Math`") and the members of `Number` are refused too.
+- **Two types in one operator are refused**, such as `x + 1n`. A number is not a condition: write `x !== 0 && x === x`, which, as JavaScript does, is false for `0`, `-0` and NaN.
 - **TypeScript refuses some comparisons.** After `const a = 5`, `a === 6` is the type error TS2367. Write `const a: number = 5`.
 - **Literals.** A decimal literal with more than 20 significant digits is refused when JavaScript engines may read it differently. Under `target` ES2020 or without a `target`, a literal with `_` that is too large for a number, such as `1_0e400`, is refused.
 - **A number literal at the start of a file** can crash the compiler, for example `const MAX = 1e18;` in the first line. Such a target is refused. A type alias that is imported from such a file is refused too. Put a comment in front of the number.
@@ -258,6 +258,67 @@ For a function with records, one entry of `inputs` in the witness file is not a 
 }
 ```
 
+### Arrays
+
+Viper-TS models ordinary dense arrays of `bigint`, `boolean`, `number` or `string`. Each index has its own data element and the length stays fixed. Use `T[]`, `readonly T[]`, the compiler library's `Array<T>` or `ReadonlyArray<T>`, or a tuple with one or more required, unnamed members of the same supported type. The verifier supports dense literals, `a.length`, indexed reads and writes, and passing arrays to verified functions. Array equality compares object identity. Two parameters can refer to the same array, so a write through one can change what a read through the other sees.
+
+Declare element access through a parameter in `effects`. Use `{"root":"a","elements":true,"mode":"read"}` for reads, including reads in contracts, or `"mode":"write"` if the function can also write elements. A length read alone needs no element effect. For an access `a[i]`, the verifier must be able to establish that the index is a whole number from 0 up to, but excluding, `a.length`. For example, use `a.length > 0` before reading `a[0]`.
+
+### Bounded quantifiers in contracts
+
+Write `forall(i, start, end, condition)` to require the condition at every index in the range, or `exists(i, start, end, condition)` to require it at some index. The range includes `start` and excludes `end`. An empty range makes `forall` true and `exists` false. Bounds must denote whole index values. Write bounds with a whole-number literal or module constant, an array length, or a `number` variable, optionally adjusted by a whole-number literal or module constant. An inner bound can also use the outer index, as in `i + 1`.
+
+The binder must be a fresh name and must index an array directly, as in `a[i]`. You can also compare it with another index. A quantified access such as `a[i + 1]` is outside the supported form. A clause can access at most four arrays through bound names. Put a quantifier at the top level of a clause, on either side of `&&` or `||`, or in a branch of a conditional expression. You can nest two quantifiers of the same kind when the inner one is the whole outer condition. For example, `forall(i, 0, a.length, forall(j, i + 1, a.length, a[i] <= a[j]))` checks that every earlier element is at most every later element.
+
+The [fill fixture](../corpus/cases/true-fill) proves that the loop assigns `v` to every element. Its invariant covers the prefix already written. Copy the source and contract as shown so the invariant's byte span matches.
+
+```ts
+export function f(a: bigint[], v: bigint): bigint {
+  let i = 0;
+  while (i < a.length) {
+    a[i] = v;
+    i++;
+  }
+  return 0n;
+}
+```
+
+```json
+{
+  "schemaVersion": 2,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "forall(k, 0, a.length, a[k] === v)"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "elements": true,
+          "mode": "write"
+        }
+      ],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 67,
+            "endByte": 116
+          },
+          "clauses": [
+            "i >= 0",
+            "i <= a.length",
+            "forall(k, 0, i, a[k] === v)"
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
 ### Loops
 
 A `while` or `for` loop needs an invariant: clauses that are true each time before the condition is tested. `src/count.ts`:
@@ -310,8 +371,8 @@ export function twice(n: bigint): bigint {
 - **`old(a.value)`** is the value when the function starts, and can name only parameters. For the value when the loop starts, write `const start = a.value;` before the loop.
 - **`INVARIANT_FALSE`** shows an input and a round in which the clause is false. The rounds count from 0 each time the loop starts.
 - **`OBLIGATION_REJECTED`** for an invariant means that no tried input makes it false. It may say too little: each round is proved from any state that the invariant allows, not only from those that really occur.
-- **A counter that steps by more than 1 over an array** (arrays are being built, `heap.array` is closed): a loop such as `for (let i = 0; i < a.length; i += 2)` needs a bound on the length, as an array of 4294967295 elements is legal and the counter would pass that number. Add the `requires` clause `a.length <= 4294967294`; for a step of `k`, `a.length <= 4294967296 - k`, written as one number.
-- **A counter used as an index in a loop with another bound** (arrays are being built, `heap.array` is closed): Viper-TS keeps track of a counter that reaches an index only while its loop is bounded by `a.length` or by a whole literal. A loop bounded by another `number`, such as `i < n`, can be `NOT_PROVED`.
+- **A counter that steps by more than 1 over an array**: a loop such as `for (let i = 0; i < a.length; i += 2)` needs a bound on the length, as an array of 4294967295 elements is legal and the counter would pass that number. Add the `requires` clause `a.length <= 4294967294`; for a step of `k`, `a.length <= 4294967296 - k`, written as one number.
+- **A counter used as an index in a loop with another bound**: Viper-TS keeps track of a counter that reaches an index only while its loop is bounded by `a.length` or by a whole literal. A loop bounded by another `number`, such as `i < n`, can be `NOT_PROVED`.
 - **A counter that steps both ways, or starts at a length minus a number,** and counts upward in a loop needs the invariant `i >= 0`: without it, a value below 0 is possible.
 - **`PROVED` does not say that the loop ends.** The receipt lists the loops under `loops-may-not-end`. A function that never ends meets every contract.
 - **Refused:** `break`, `continue` and `return` inside a loop, labels, `do`, `for...of`, `for...in`, a `for` without a condition, `var` and the comma operator. In place of `break`, use a variable in the condition: `while (i < n && !found)`.
@@ -340,7 +401,7 @@ A function can call another one of the project when both are in the same `contra
 - **Arguments** have exactly the types and the number of the parameters. A record argument is a variable: write `const c = { value: 1n }; g(c);`, not `g({ value: 1n })`. A result is never a record.
 - **The called function** is a function declaration in the same file, or in another `.ts` or `.mts` file that a named import brings in: `import { count } from "./count.js"`. The path starts with `./` or `../` and names the file, not a folder. Named re-exports (`export { count as tally } from "./count.js"`) are followed.
 - **The files between** the caller and the function must be read by Node as by the compiler. The call is refused with `UNSUPPORTED_CALL` when, for example, such a file is reached through a link, hides a type error with `@ts-ignore`, is CommonJS, or shares its JavaScript file with another source, or when another file with the name of the JavaScript file has other content. The message names the file.
-- **Refused with `UNSUPPORTED_CALL`:** recursion, also through other functions; functions that are not in `contracts.json`; functions of packages and of files outside the project folder; a default import (while `function.value` is closed); `export *`; a path that only `paths` or `rootDirs` resolves; `declare function`; overloads; a module constant that holds a function.
+- **Refused with `UNSUPPORTED_CALL`:** recursion, also through other functions; functions that are not in `contracts.json`; functions of packages and of files outside the project folder; `export *`; a path that only `paths` or `rootDirs` resolves; `declare function`; overloads; a module constant that holds a function.
 - **Refused with `UNSUPPORTED_SYNTAX`:** methods (`a.m()`), `import * as m` with `m.g()`, a function in a local variable or a parameter, or as an argument, `g?.()`, `new`, and tagged templates.
 - **A clause cannot call a function.** Only `old(...)` is allowed: `INVALID_CONTRACT`.
 
@@ -407,7 +468,7 @@ These checks have limits. A file of yours that is mounted over `/etc/hostname`, 
 No call from outside the listed functions is checked, so a proof holds only for callers that keep the assumptions. The receipt says so (`conditionalOn: "external-callers"`). It lists each assumption with its text, the file that states it and where it comes from: each parameter type, each `requires` clause, and these:
 
 - **`Math` is that of ECMAScript.** A target that uses `Math` has the assumption `intrinsic.math`, see "`Math`".
-- **Callers respect the types.** JavaScript code that passes a string or `undefined` is not covered. For records, more is assumed: see "Records".
+- **Callers respect the types.** JavaScript code that passes a string or `undefined` is not covered. For records and arrays, callers must also respect the runtime object assumptions in “Records” and “Arrays”.
 - **Termination is not proved.** For a function that has a loop, or calls one that has, the receipt also names each such loop (`loops-may-not-end`).
 - **Resource limits are not modelled.** A real run can end because memory is full or a `bigint` is too large for Node.
 - **The tools are correct.** This includes the translation in Viper-TS, its rules, the conversion of number literals, the floating-point arithmetic of Z3 and Node, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and the container program.
@@ -428,11 +489,11 @@ A proof is about the files and settings that were read in that run. It does not 
 
 | Not supported | Write instead |
 |---|---|
-| Strings, string literal types, and unions with `null` or `undefined`: refused while `scalar.string` or `scalar.tagged` is closed | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
-| Arrays (being built; `heap.array` is closed in this version), other unions and literal types, and objects other than the records described above | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
+| Element types such as `bigint \| null` or a union of string literals, and arrays of arrays or records | Use a dense array of plain `bigint`, `boolean`, `number` or `string` values. |
+| Sparse arrays, holes and spread in array literals, length changes, array methods, typed arrays, and array results | Use fixed-length dense literals, indexed reads and writes, and scalar results. |
 | Computed types: `typeof x`, `NonNullable<bigint>`, `true \| false` | `number`, `bigint` or `boolean`, or an alias of one. |
 | Recursion, `break`, `continue`, `return` in a loop, calls to functions that are not listed | Use a variable in the condition; list the function with its contract. See "Loops" and "Calls". |
-| Module constants that are not literals, and globals (and every module constant while `module.constant` is closed) | A literal, or a parameter with a `requires` clause. |
+| Module constants that are not literals, and globals | A literal, or a parameter with a `requires` clause. |
 | `x++` or `x += 1n` as a value, assignment inside an expression | A statement of its own in front: `x++;` |
 | `**=` on `number`, `??=` | The long form, where its operator is supported. |
 | `==`, `!=` | `===`, `!==` |
@@ -440,7 +501,7 @@ A proof is about the files and settings that were read in that run. It does not 
 | `!x` or `x && y` on a `bigint` or `number` | For `bigint`: `x === 0n`, `x !== 0n && y !== 0n`. For `number`, where NaN counts as false: `x === 0 \|\| x !== x` for `!x`, and `x !== 0 && x === x` for a truthy `x`. |
 | `**`, bitwise operators, unary `+`, `%` on numbers, `Math`, `Number.isNaN`, `Object.is` | Write it with `*`, or see "Numbers". |
 | Optional, default and rest parameters | Required parameters. |
-| `async`, generators, type parameters, `export default` (while `function.value` is closed), `declare`, `this`, `arguments`, `await` as a name | A plain named function. |
+| `async`, generators, type parameters, `declare`, `this`, `arguments`, `await` as a name | A plain named function. |
 | `.js`, `.jsx`, `.tsx`, `.cts`, `.d.ts` files | A `.ts` or `.mts` source file. |
 | Files outside the project folder, also reached through `paths`, `extends` or a link | Keep them inside the folder of `tsconfig.json`, or approve their folder in `externalRoots`. Otherwise the run ends with `INPUT_ERROR`, see "Project settings". |
 
@@ -560,8 +621,6 @@ The claim of a target lists its constants with their values, so another value is
 
 ### Built-ins of `Number` and `Object`
 
-This holds when `scalar.builtins` is open. `scalar.builtins` is closed in this version.
-
 A body and a clause can use `NaN`, `Infinity`, `Number.MAX_SAFE_INTEGER`, `Number.isNaN(x)`, `Number.isFinite(x)`, `Number.isInteger(x)`, `Number.isSafeInteger(x)` and `Object.is(a, b)`. A predicate is false for a value that is not a number. `Object.is` compares two numbers as SameValue does: NaN is NaN, and `0` is not `-0`. On two bigints, booleans, strings or records it is `===`.
 
 The names have to be those of the library of the compiler: a parameter, a local, an import, a constant, a `declare global` or an added member of the same name is another thing. Another number of arguments, `...`, `?.`, `Number["isNaN"]` and a predicate as a value are refused.
@@ -570,13 +629,9 @@ The names have to be those of the library of the compiler: a parameter, a local,
 
 ### Function values and default exports
 
-This holds when `function.value` is open. `function.value` is closed in this version.
-
 A target or a callee can also be a function that a `const` at the top level holds, an arrow function or a function expression with its types written on the parameters and the result, and a function declaration with `export default`. A caller can call a default export through a default import. A callee that a `const` holds is read by its caller, as a module constant is: the files have to be closed, and the assumption `module-resolution` applies.
 
 ### Result types that are not written
-
-This holds when `function.inferred-result` is open. `function.inferred-result` is closed in this version, where the result type has to be written.
 
 A function without a written result type is accepted when it has at least one `return` with a value, every `return` expression has the same type, and that type is `bigint`, `boolean`, `number` or `string` (a `string` also needs `scalar.string`). Every path must still return, and a caller has the inferred type. Where TypeScript infers a type predicate (`x is bigint`), Viper-TS does not take it: the result is a `boolean`, and a caller has to prove what it narrows.
 
@@ -584,13 +639,9 @@ Refused with `UNSUPPORTED_TYPE`, `the result type must be written`: returns of t
 
 ## Bitwise operators and shifts
 
-This holds when `scalar.number-bits` (`&`, `|`, `^`, `~`) or `scalar.number-shift` (`<<`, `>>`, `>>>`) is open. `scalar.number-bits` and `scalar.number-shift` are closed in this version, where a target that uses one of these operators ends with `UNSUPPORTED`.
-
 The operators and their compound assignments are supported on two `number` values, as ECMAScript defines them: each operand is converted to 32 bits, and the count of a shift is its low 5 bits. The forms on `bigint` are the next section.
 
 ## `**`
-
-This holds when `scalar.bigint-power` is open. `scalar.bigint-power` is closed in this version, where a target that uses `**` on `bigint` ends with `UNSUPPORTED`.
 
 `x ** e` and `x **= e` on `bigint` are BigInt::exponentiate. A negative exponent throws `RangeError`, so each `**` has an obligation that its exponent is not negative, and a run that raises to one is a violation. With a literal exponent from 0 to 64 the proof writes the product; with any other exponent, also one whose value is known, it unfolds a recursive function one step, so a property of such an exponent mostly needs a loop invariant: with `requires e === 2n`, `x ** e === x * x` is not proved. A contract that mixes an exponent up to 64 with one above it, such as `x ** 65n === x ** 64n * x`, is not expected to be proved, as nothing relates the product to the recursion; this has not been measured.
 
@@ -598,13 +649,9 @@ This holds when `scalar.bigint-power` is open. `scalar.bigint-power` is closed i
 
 ## `%` on `number`
 
-This holds when `scalar.number-remainder` is open. `scalar.number-remainder` is closed in this version, where a target that uses `%` on `number` ends with `UNSUPPORTED`.
-
 `a % b` and `a %= b` are Number::remainder. The proof does not compute it: it takes postconditions about its range, its sign and, for integral operands up to 2^53, its value as given, and the receipt says so. A value that no postcondition gives, such as `7.5 % 2 === 1.5`, is not proved.
 
 ## Bit operators on `bigint`
-
-This holds when `scalar.bigint-bits` is open. `scalar.bigint-bits` is closed in this version, where a target that uses one of these operators ends with `UNSUPPORTED`.
 
 `~x` is `-x - 1`. `x & m` and `m & x` are supported only with a mask that is a literal of the form `2^k - 1`, with `k` from 0 to 1024. `x << n` and `x >> n` are supported; a literal count from -1024 to 1024 is written out as a power of two, and another count unfolds the power only once per use, so a claim about it needs a precondition or a loop invariant that names the same count. `|`, `^` and `>>>` are not supported on `bigint`. The compound forms `&=`, `<<=` and `>>=` are supported in the same way.
 
