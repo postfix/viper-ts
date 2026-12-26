@@ -86,7 +86,7 @@ test('a loop that writes elements names the written arrays in its frame line', L
   const { body, obligations } = await programOf(
     'export function f(a: bigint[], b: bigint[]): bigint { for (let i = 0; i < a.length; i++) { a[i] = b[i]!; } return 0n; }',
     ['w a.[]', 'r b.[]'], { invariants: [['i >= 0']] });
-  assert.ok(body.includes(FRAME('bigint', ' && js_slot_a(l) != v0_a')), body);
+  assert.ok(body.includes(FRAME('bigint', ' && !(l == js_slot(v0_a, js_slot_k(l)) && 0 <= js_slot_k(l) && js_slot_k(l) < js_length(v0_a))')), body);
   for (const root of ['v0_a', 'v1_b']) assert.ok(body.includes(`js_slot(${root}, k) in js_locs_bigint\n`), body);
   assert.ok(kinds(obligations, 'loop_frame_entry') > 0);
   assert.equal(kinds(obligations, 'loop_frame_entry'), kinds(obligations, 'loop_frame_kept'));
@@ -98,7 +98,7 @@ test('a loop that only writes has the permission, the location and the frame lin
     ['w a.[]'], { invariants: [['i >= 0']] });
   assert.ok(body.includes('invariant forall l: Ref :: {l.js_el_bigint} l in js_locs_bigint ==> acc(l.js_el_bigint)\n'), body);
   assert.ok(body.includes('js_slot(v0_a, k) in js_locs_bigint\n'), body);
-  assert.ok(body.includes(FRAME('bigint', ' && js_slot_a(l) != v0_a')), body);
+  assert.ok(body.includes(FRAME('bigint', ' && !(l == js_slot(v0_a, js_slot_k(l)) && 0 <= js_slot_k(l) && js_slot_k(l) < js_length(v0_a))')), body);
 });
 
 test('a written array variable that the loop assigns cannot be named: no frame line', LIMIT, async () => {
@@ -123,4 +123,16 @@ test('a trace writes into the current array and leaves the one at entry', LIMIT,
   assert.equal(input('0000000000000000').objects[0]!.elements[0]!.value, '1');
   // Outside the array JavaScript makes a property; the trace says nothing about that run.
   assert.deepEqual(traceFunction(fn!, input('3ff0000000000000'), new Work(1e9)), { end: 'no-value' });
+});
+
+// The header says what a call keeps. A loop whose frame cannot name the written array still has to carry that.
+test('a loop that writes an array that no line can name keeps the line of the header', LIMIT, async () => {
+  const kept = (body: string) => body.split('\n').filter((line) => line.includes('invariant forall l: Ref') && line.includes('== old(l.js_el_bigint)'));
+  const out = '!(l == js_slot(v0_a, js_slot_k(l)) && 0 <= js_slot_k(l) && js_slot_k(l) < js_length(v0_a))';
+  const { body, obligations } = await programOf(
+    'export function f(a: bigint[]): bigint { const d = [0n]; let i = 0; while (i < 2) { const c = d; c[0] = 1n; i++; } return a[0]!; }',
+    ['w a.[]'], { invariants: [['i >= 0']] });
+  assert.deepEqual(kept(body).map((line) => line.trim()),
+    [`invariant forall l: Ref :: {l.js_el_bigint} l in js_locs_bigint && ${out} ==> l.js_el_bigint == old(l.js_el_bigint)`]);
+  assert.equal(kinds(obligations, 'loop_frame_entry'), kinds(obligations, 'loop_frame_kept'));
 });

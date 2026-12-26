@@ -45,7 +45,8 @@ export async function vacuity(folder: string, name: string, all: Record<string, 
   let made = 0;
   const probed = text.replace(/^( +)js_init_array_\w+\(\w+\)\n +assert js_ix_literal\(\d+\)$/gm, (lines, indent: string) => {
     made++;
-    return `${lines}\n${indent}assert false`;
+    // In a branch of its own: behind a failed assert Silicon assumes it, and the later probes would say nothing.
+    return `${lines}\n${indent}var js_probe${made}: Bool\n${indent}if (js_probe${made}) {\n${indent}  assert false\n${indent}}`;
   });
   const got = await run(folder, name, probed);
   assert.equal(got.outcome, 'verification_failure', got.log.toString());

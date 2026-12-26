@@ -104,6 +104,7 @@ export async function lowerControl(source: string | Record<string, string>, cont
       ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
       ...(check.localDomains && { localDomains: check.localDomains }),
       ...(check.elementAccesses && { elementAccesses: check.elementAccesses }),
+      ...(check.math && { math: true }),
     };
           if (one.refused) return lowerFunction(target, contract, signature, parsed, check.loops, callees);
           const clauses = check.reasonCode === null ? checkClauses(contract, signature, parsed, check.loops) : undefined;

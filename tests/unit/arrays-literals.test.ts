@@ -77,7 +77,7 @@ test('a loop that allocates keeps the locations that it had, and its frame line 
     ['w a.[]'], [['i >= 0']]);
   lines(body, /js_old0_bigint := js_set_bigint\n {2}label l_loop0\n/, /invariant js_old0_bigint subset js_set_bigint\n/,
     /invariant forall l: Ref :: \{l\.js_el_bigint\} l in js_set_bigint ==> acc\(l\.js_el_bigint\)\n/,
-    /invariant forall l: Ref :: \{l\.js_el_bigint\} l in js_old0_bigint && js_slot_a\(l\) != v0_a ==> l\.js_el_bigint == old\[l_loop0\]\(l\.js_el_bigint\)\n/);
+    /invariant forall l: Ref :: \{l\.js_el_bigint\} l in js_old0_bigint && \!\(l == js_slot\(v0_a, js_slot_k\(l\)\) && 0 <= js_slot_k\(l\) && js_slot_k\(l\) < js_length\(v0_a\)\) ==> l\.js_el_bigint == old\[l_loop0\]\(l\.js_el_bigint\)\n/);
   assert.match(body, /var js_old0_bigint: Set\[Ref\]\n/);
 });
 

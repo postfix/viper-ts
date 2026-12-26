@@ -32,6 +32,9 @@ export type ElementLine =
   | { kind: 'element-permission'; type: ValueType }
   // `written` are the arrays of the type that the loop writes, whose elements the line leaves out.
   | { kind: 'element-frame'; type: ValueType; written: Variable[]; since: boolean }
+  // In the place of that line for a type with a written array that no line can name: the line of the method's
+  // header, which holds at every moment, for a method that has one.
+  | { kind: 'element-kept'; type: ValueType }
   // Of an array variable that the loop reads: its locations are among those of the method (`within`). Of one that
   // it also assigns, that it is an array, how long it can be, and that the effects still allow the read.
   | { kind: 'array-reference' | 'array-bound' | 'array-length' | 'array-within'; variable: Variable }
@@ -495,7 +498,10 @@ function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
     if (inside.has(variable)) yield { kind: 'array-access', variable, write: writes.has(variable) };
   }
   for (const type of sorted) {
-    if (unnamed.has(type)) continue;
+    if (unnamed.has(type)) {
+      if (fn.parameters.some((parameter) => isArray(parameter.type) && elementOf(parameter.type) === type)) yield { kind: 'element-kept', type };
+      continue;
+    }
     yield { kind: 'element-frame', type, since: allocated.includes(type),
       written: [...written].filter((variable) => elementOf(variable.type as ArrayKind) === type) };
   }

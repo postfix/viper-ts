@@ -39,11 +39,11 @@ test('a call passes the set of locations and checks the effects on elements for 
   lines(body, /assert \(v0_a == v0_a \|\| \(v0_a != v0_a && v0_a != v1_b\)\)\n/, /:= m0_set0\(v0_a, js_locs_bigint\)\n/);
   assert.deepEqual([kinds(obligations, 'call_effect'), kinds(obligations, 'call_requires'), kinds(obligations, 'call_transfer')], [1, 1, 1]);
   // What the callee does not write stays, in its header and so in its own program.
-  const kept = 'ensures forall l: Ref :: {l.js_el_bigint} l in js_locs_bigint && js_slot_a(l) != v0_a ==> l.js_el_bigint == old(l.js_el_bigint)\n';
+  const kept = 'ensures forall l: Ref :: {l.js_el_bigint} l in js_locs_bigint && !(l == js_slot(v0_a, js_slot_k(l)) && 0 <= js_slot_k(l) && js_slot_k(l) < js_length(v0_a)) ==> l.js_el_bigint == old(l.js_el_bigint)\n';
   assert.ok(header.includes(kept), header);
   assert.ok(emitProgram((await lowerControl(SET0, [set0]))[0]!).text.includes(kept));
   // And in the caller, which writes through a call.
-  assert.ok(body.includes('js_slot_a(l) != v0_a ==> l.js_el_bigint == old('), body);
+  assert.ok(body.includes('!(l == js_slot(v0_a, js_slot_k(l)) && 0 <= js_slot_k(l) && js_slot_k(l) < js_length(v0_a)) ==> l.js_el_bigint == old('), body);
 });
 
 test('a callee that writes nothing keeps every location', LIMIT, async () => {
@@ -96,7 +96,7 @@ test('a loop that calls a writer keeps the permissions and names the passed arra
     [set0, { symbol: 'f', requires: ['a.length > 0 && b.length > 0'], effects: ['w a.[]', 'r b.[]'], invariants: [['i >= 0n']] }]);
   assert.ok(body.includes('invariant forall l: Ref :: {l.js_el_bigint} l in js_locs_bigint ==> acc(l.js_el_bigint)\n'), body);
   assert.ok(body.includes('js_slot(v0_a, k) in js_locs_bigint\n'), body);
-  assert.ok(body.includes('invariant forall l: Ref :: {l.js_el_bigint} l in js_locs_bigint && js_slot_a(l) != v0_a ==> l.js_el_bigint == old[l_loop0]('), body);
+  assert.ok(body.includes('invariant forall l: Ref :: {l.js_el_bigint} l in js_locs_bigint && !(l == js_slot(v0_a, js_slot_k(l)) && 0 <= js_slot_k(l) && js_slot_k(l) < js_length(v0_a)) ==> l.js_el_bigint == old[l_loop0]('), body);
 });
 
 test('an array argument is a name of an array of the same elements', LIMIT, async () => {

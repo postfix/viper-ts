@@ -49,8 +49,9 @@ export function together(programs: FunctionIr[], edit = (method: string, _fn: Fu
   for (const [i, fn] of programs.entries()) {
     const program = emitted[i]!;
     const from = program.text.indexOf('method ');
-    // The declaration of a callee has a contract and no body. Its lines keep their count.
-    const own = program.text.slice(from).replace(/^method (m\d+_\w+)\(.*\n(?: {2}.*\n)*/gm, (declaration, name: string) => {
+    // The declaration of a callee and that of an initialiser of arrays have a contract and no body, and more
+    // than one program can have it. Its lines keep their count.
+    const own = program.text.slice(from).replace(/^method (m\d+_\w+|js_init_array_\w+)\(.*\n(?: {2}.*\n)*/gm, (declaration, name: string) => {
       const first = declared.get(name);
       if (first === undefined) return declared.set(name, declaration), declaration;
       if (first !== declaration) throw new Error(`two contracts for the callee ${name}`);

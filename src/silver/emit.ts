@@ -226,6 +226,21 @@ const locations = (type: ValueType) => `js_locs_${type}`;
 const grownSet = (type: ValueType) => `js_set_${type}`;
 const setBefore = (loop: number, type: ValueType) => `js_old${loop}_${type}`;
 
+// That the location `l` is no element of the array. A test of `js_slot_a(l)` alone would say nothing about a
+// location of the entry whose array Silicon cannot tell from a new one; that it is no element of the new one
+// follows from the permissions.
+const noElementOf = (array: string) =>
+  ` && !(l == js_slot(${array}, js_slot_k(l)) && 0 <= js_slot_k(l) && js_slot_k(l) < js_length(${array}))`;
+
+/** What a method keeps of the locations that it was given: all but the elements of the arrays that it writes. */
+function keptSinceEntry(fn: FunctionIr, type: ValueType): string {
+  const written = (fn.elementEffects ?? []).filter(({ parameter, mode }) =>
+    mode === 'write' && arraysOf(fn, type).includes(fn.parameters[parameter]!));
+  const unless = written.map(({ parameter }) => noElementOf(viperName(fn.parameters[parameter]!))).join('');
+  const field = elementField(type);
+  return `forall l: Ref :: {l.${field}} l in ${locations(type)}${unless} ==> l.${field} == old(l.${field})`;
+}
+
 /** The method without a body that gives a new array its length and one permission for each element. */
 export const initialiser = (type: string, length: number) => `method js_init_array_${type}_${length}(c: Ref)\n`
   + `  ensures js_length(c) == ${length}\n`
@@ -881,7 +896,11 @@ class Writer {
         return;
       }
       const field = elementField(line.type);
-      const unwritten = line.written.map((variable) => ` && js_slot_a(l) != ${viperName(variable)}`).join('');
+      if (line.kind === 'element-kept') {
+        this.line('loop_frame', span, keptSinceEntry(this.target, line.type), 0, indent);
+        return;
+      }
+      const unwritten = line.written.map((variable) => noElementOf(viperName(variable))).join('');
       this.line('loop_frame', span,
         `forall l: Ref :: {l.${field}} l in ${line.since ? setBefore(index, line.type) : this.set(line.type)}${unwritten} ==> l.${field} == old[l_loop${index}](l.${field})`, 0, indent);
       return;
@@ -1457,13 +1476,9 @@ function returnedElements(out: Writer): void {
   // A caller passes the set with the locations of all its arrays, so the method says that each of them stays but
   // those of the arrays that it writes.
   for (const type of elementTypesOf(fn)) {
-    const parameters = arraysOf(fn, type);
-    if (parameters.length === 0) continue;
-    const field = elementField(type);
-    const written = effects.filter((effect) => effect.mode === 'write' && parameters.includes(rootOf(effect)));
-    const given = written.map((effect) => ` && js_slot_a(l) != ${viperName(rootOf(effect))}`).join('');
+    if (arraysOf(fn, type).length === 0) continue;
     out.from(fn.span, 'frame');
-    out.write(`\n  ensures forall l: Ref :: {l.${field}} l in ${locations(type)}${given} ==> l.${field} == old(l.${field})`);
+    out.write(`\n  ensures ${keptSinceEntry(fn, type)}`);
   }
   for (const effect of effects.filter(({ mode }) => mode === 'read')) {
     const array = viperName(rootOf(effect));
