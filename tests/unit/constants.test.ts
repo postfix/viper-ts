@@ -97,7 +97,8 @@ test('literals that are no constants keep the message of an unknown name', LIMIT
     assert.ok(got.rejections.some(([, m]) => m === unknown[0]![1]), JSON.stringify(got.rejections));
     assert.ok(!got.rejections.some(([, m]) => /literal|constant|object|runs/.test(m!)), JSON.stringify(got.rejections));
   }
-  assert.deepEqual((await found(t, reads('', 'NaN', 'number'))).rejections, unsupported('NaN is not a parameter or local variable'));
+  // The global value NaN is a built-in, not such a name; builtins.test.ts has the closed gate.
+  assert.deepEqual((await found(t, reads('', 'NaN', 'number'))).rejections, []);
 });
 
 test('without the option for constants a constant is an unknown name', LIMIT, async (t) => {

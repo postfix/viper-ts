@@ -1274,6 +1274,11 @@
    "id": "reject-call-function-value-runs",
    "sha256": "b78cd3f8be5b08b565e48497f12d859edb9739a530880534e78ac234b4966255",
    "reason": "function values: four more cases, for the default import and a function value of another file"
+  },
+  {
+   "id": "reject-number-nan-name",
+   "sha256": "f006f1ac6fcfb46df71c709c9d69073b483bdd2384ad90375fce24494202e2de",
+   "reason": "the global NaN is a built-in now (R-SRC-04), so the refused case uses Number.NaN, which is not one"
   }
  ]
 }

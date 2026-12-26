@@ -1,6 +1,8 @@
 // The exact built-ins of number (doc/viper-ts-builtins-design.md).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { rules } from '../../src/lower/lower.ts';
 import { lower } from './fixtures/lowered.ts';
 import { checked } from './helpers/loops.ts';
 import { NONE } from './helpers/project.ts';
@@ -115,3 +117,11 @@ for (const [name, [source, message]] of Object.entries(NOT_SAME)) {
     assert.ok(!got.rules.some((rule) => rule.startsWith('object-is')), got.rules.join());
   });
 }
+
+test('the built-in rules name only functions of their preludes', () => {
+  const read = (file: string) => readFileSync(new URL(`../../semantics/${file}`, import.meta.url), 'utf8');
+  const declared = new Set([...`${read('number.vpr')}${read('builtins.vpr')}`.matchAll(/function (js_\w+)/g)].map((found) => found[1]!));
+  const named = rules.filter((rule) => rule.capability === 'scalar.builtins').flatMap((rule) => rule.viper?.match(/js_\w+/g) ?? []);
+  assert.ok(named.includes('js_object_is_number'), named.join());
+  assert.deepEqual(named.filter((name) => !declared.has(name)), []);
+});
