@@ -1,6 +1,7 @@
 // Reads functions of a Viper file of this repository and computes them in Node, so that a test checks the lines of
 // the file and not a copy of them. It knows the little that semantics/remainder.vpr uses: domain functions with an
 // interpretation, calls, `let`, `? :`, `==>`, `||`, `&&`, `!`, `==` and integer literals. Anything else is an error.
+// semantics/bits.vpr uses no more. A bit-vector is held as the unsigned integer of its bits.
 import { readFileSync } from 'node:fs';
 
 type Value = bigint | number | boolean;
@@ -10,7 +11,6 @@ export interface Ensures { text: string; premise: (env: Env) => boolean; holds: 
 
 const view = new DataView(new ArrayBuffer(8));
 const toWord = (x: number) => (view.setFloat64(0, x), view.getBigUint64(0));
-const WORD = (1n << 64n) - 1n;
 
 // What each SMT-LIB function computes. A new interpretation needs a line here.
 const INTERPRETATIONS: Record<string, (...args: never[]) => Value> = {
@@ -34,12 +34,24 @@ const INTERPRETATIONS: Record<string, (...args: never[]) => Value> = {
   'fp.to_ieee_bv': (a: number) => toWord(a),
   bvand: (a: bigint, b: bigint) => a & b,
   bvor: (a: bigint, b: bigint) => a | b,
-  bvshl: (a: bigint, b: bigint) => (b > 63n ? 0n : (a << b) & WORD),
   bvlshr: (a: bigint, b: bigint) => (b > 63n ? 0n : a >> b),
-  bvsub: (a: bigint, b: bigint) => (a - b) & WORD,
   bvuge: (a: bigint, b: bigint) => a >= b,
   bvurem: (a: bigint, b: bigint) => (b === 0n ? a : a % b),
   '(_ to_fp_unsigned 11 53) RNE': (w: bigint) => Number(w),
+  // The signed conversion, which is used on a bit-vector of 32 bits only.
+  '(_ to_fp 11 53) RNE': (w: bigint) => Number(BigInt.asIntN(32, w)),
+  '(_ int2bv 32)': (i: bigint) => BigInt.asUintN(32, i),
+  '(_ extract 31 0)': (w: bigint) => BigInt.asUintN(32, w),
+  bvxor: (a: bigint, b: bigint) => a ^ b,
+};
+
+// The functions whose result depends on the width of their domain.
+const OF_WIDTH: Record<string, (width: number) => (...args: never[]) => Value> = {
+  bvneg: (width) => (a: bigint) => BigInt.asUintN(width, -a),
+  bvnot: (width) => (a: bigint) => BigInt.asUintN(width, ~a),
+  bvsub: (width) => (a: bigint, b: bigint) => BigInt.asUintN(width, a - b),
+  bvshl: (width) => (a: bigint, b: bigint) => (b >= BigInt(width) ? 0n : BigInt.asUintN(width, a << b)),
+  bvashr: (width) => (a: bigint, b: bigint) => BigInt.asUintN(width, BigInt.asIntN(width, a) >> (b >= BigInt(width) ? BigInt(width - 1) : b)),
 };
 
 const TOKEN = /\s*(==>|&&|\|\||==|[!?:(),]|\d+|\w+)/y;
@@ -136,31 +148,49 @@ function parser(text: string, call: (name: string, args: Value[]) => Value) {
   };
 }
 
-/** The `ensures` lines of `name`, read from the files of semantics/ with these names. */
-export function ensuresOf(files: string[], name: string): Ensures[] {
-  const source = files.map((file) => readFileSync(new URL(`../../../semantics/${file}.vpr`, import.meta.url), 'utf8'))
-    .join('\n').replace(/^\s*\/\/.*$/gm, '');
+// The functions of these texts of semantics/, by name, and each function of the file with its own text.
+function load(source: string) {
   const functions = new Map<string, (...args: Value[]) => Value>();
   const call = (called: string, args: Value[]) => {
     const found = functions.get(called);
     if (!found) throw new Error(`no function ${called}`);
     return found(...args);
   };
-  for (const [, declared, interpretation] of source.matchAll(/function (\w+)\([^)]*\): \w+ interpretation "([^"]+)"/g)) {
-    const computed = INTERPRETATIONS[interpretation!];
-    if (!computed) throw new Error(`no meaning for the interpretation ${interpretation}`);
-    functions.set(declared!, computed as (...args: Value[]) => Value);
+  for (const [, sort, members] of source.matchAll(/^domain \w+ interpretation \(SMTLIB: "([^"]+)"\) \{\n([^]*?)^\}/gm)) {
+    const width = Number(/^\(_ BitVec (\d+)\)$/.exec(sort!)?.[1]);
+    for (const [, declared, interpretation] of members!.matchAll(/function (\w+)\([^)]*\): \w+ interpretation "([^"]+)"/g)) {
+      const computed = OF_WIDTH[interpretation!] && width ? OF_WIDTH[interpretation!]!(width) : INTERPRETATIONS[interpretation!];
+      if (!computed) throw new Error(`no meaning for the interpretation ${interpretation}`);
+      functions.set(declared!, computed as (...args: Value[]) => Value);
+    }
   }
-  let ensures: Ensures[] | undefined;
-  for (const part of source.split(/^(?=function )/m).filter((one) => one.startsWith('function '))) {
+  const parts = source.split(/^(?=function )/m).filter((one) => one.startsWith('function ')).map((part) => {
     const [, declared, parameters] = /^function (\w+)\(([^)]*)\)/.exec(part)!;
     const names = parameters!.split(',').map((one) => one.split(':')[0]!.trim());
     const body = /^\{\n([^]*?)^\}/m.exec(part);
-    if (/^  requires /m.test(part) && declared === name) throw new Error(`${name} has a requires line`);
     if (body) {
       const term = parser(body[1]!, call).whole();
       functions.set(declared!, (...args) => term(Object.fromEntries(names.map((one, i) => [one, args[i]!]))));
     }
+    return { declared: declared!, part, body };
+  });
+  return { call, parts };
+}
+
+const textOf = (files: string[]) => files.map((file) => readFileSync(new URL(`../../../semantics/${file}.vpr`, import.meta.url), 'utf8')).join('\n');
+const uncommented = (source: string) => source.replace(/^\s*\/\/.*$/gm, '');
+
+/** A call of a function with a body, of the files of semantics/ with these names and of `text` behind them. */
+export function functionsOf(files: string[], text = ''): (name: string, args: Value[]) => Value {
+  return load(uncommented(`${textOf(files)}\n${text}`)).call;
+}
+
+/** The `ensures` lines of `name`, read from the files of semantics/ with these names. */
+export function ensuresOf(files: string[], name: string): Ensures[] {
+  const { call, parts } = load(uncommented(textOf(files)));
+  let ensures: Ensures[] | undefined;
+  for (const { declared, part, body } of parts) {
+    if (/^  requires /m.test(part) && declared === name) throw new Error(`${name} has a requires line`);
     if (declared !== name) continue;
     const head = body ? part.slice(0, body.index) : part;
     ensures = head.split(/^  ensures /m).slice(1).map((line) => {

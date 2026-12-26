@@ -1,11 +1,12 @@
-// semantics/bits.vpr against Node (doc/viper-ts-operators-design.md, "Corpus and tests"): every operator on the
-// edges and on random pairs, then the same claims with one fault.
+// That Silicon gives each operation of semantics/bits.vpr the meaning that is assumed: what Node computes for each
+// function on a few edge values, one fault of each, and no proof of false. That the text of the file equals Node on
+// thousands of values is tests/unit/bits.test.ts. Few queries, so that the backend tests end in their time.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { RunnerRun } from '../../src/backend/runner.ts';
 import { numberBits } from '../../src/values.ts';
-import { EDGES, randomNumbers } from './fixtures/bit-values.ts';
+import { FAULTS } from './fixtures/bit-faults.ts';
 import { run } from './fixtures/together.ts';
 import { temporaryFolder } from './helpers/tools.ts';
 
@@ -17,90 +18,56 @@ const prelude = `${read('number')}\n`;
 
 const literal = (value: number) => `js_num(js_bits64(${numberBits(value)}))`;
 
-const BINARY: Record<string, (a: number, b: number) => number> = {
+// Both zeros, NaN, an infinity, the edges at 2^31, 2^32 and 2^53, and one value for each case of the exponent: below 1023,
+// 1023 to 1074, 1075 to 1106, 1107 and above.
+const VALUES = [0, -0, NaN, Infinity, 1, -1, -1.5, 2 ** 31 - 1, 2 ** 31, -(2 ** 31) - 1, 2 ** 32 - 1, 2 ** 32, 2 ** 32 + 1,
+  2 ** 53 - 1, 2 ** 53, -(2 ** 53) - 2, (2 ** 52 + 1) * 2 ** 31, 2 ** 84];
+const COUNTS = [0, 31, 32, -1];
+// And pairs where both operands have several bits.
+const MIXED: [number, number][] = [[0x55555555, 0x33333333], [-123456789, 987654321], [2 ** 32 + 5, 33], [-8, 1]];
+const pairs: [number, number][] = [...VALUES.flatMap((a) => COUNTS.map((b): [number, number] => [a, b])), ...MIXED];
+
+const NODE: Record<string, (a: number, b: number) => number> = {
   js_bit_and: (a, b) => a & b, js_bit_or: (a, b) => a | b, js_bit_xor: (a, b) => a ^ b,
   js_shift_left: (a, b) => a << b, js_shift_right: (a, b) => a >> b, js_shift_right_unsigned: (a, b) => a >>> b,
 };
-// Each edge with a few partners, which reach each case of the count, and pairs from a fixed seed.
-const PARTNERS = [0, 1, 31, 32, -1, 2 ** 31, 0x55555555];
-const random = randomNumbers(400, 20261226);
-const pairs: [number, number][] = [
-  ...EDGES.flatMap((a) => PARTNERS.map((b): [number, number] => [a, b])),
-  ...EDGES.map((b): [number, number] => [-123456789, b]),
-  ...Array.from({ length: 200 }, (_, i): [number, number] => [random[2 * i]!, random[2 * i + 1]!]),
-];
 // No result of these operators is -0 or NaN, so == says that the value is exactly this one.
 const CLAIMS = new Map<string, string[]>([
-  ['js_bit_not', [...EDGES, ...random].map((a) => `js_bit_not(${literal(a)}) == ${literal(~a)}`)],
-  ...Object.entries(BINARY).map(([name, of]): [string, string[]] =>
+  ['js_bit_not', VALUES.map((a) => `js_bit_not(${literal(a)}) == ${literal(~a)}`)],
+  ...Object.entries(NODE).map(([name, of]): [string, string[]] =>
     [name, pairs.map(([a, b]) => `${name}(${literal(a)}, ${literal(b)}) == ${literal(of(a, b))}`)]),
 ]);
+// For all numbers, where the order of the operands of the bit-vector operation is all that differs.
+const COMMUTE = ['js_bit_and', 'js_bit_or', 'js_bit_xor'];
 
-// At most 100 claims for a method: one method with all of them overflows Java's stack.
-function program(text: string, claims: string[]): string {
-  let methods = '';
-  for (let i = 0; i < claims.length; i += 100) {
-    const ensures = claims.slice(i, i + 100).map((claim) => `  ensures ${claim}\n`).join('');
-    methods += `method claims${i / 100}()\n${ensures}{\n}\n`;
-  }
-  return `${prelude}${text}\n${methods}`;
+function program(text: string, claims: string[], universal?: string): string {
+  const ensures = claims.map((claim) => `  ensures ${claim}\n`).join('');
+  const commute = universal
+    ? `method commutes(a: JSNumber, b: JSNumber)\n  ensures ${universal}(a, b) == ${universal}(b, a)\n{\n}\n` : '';
+  return `${prelude}${text}\n${commute}method claims()\n${ensures}{\n}\n`;
 }
 
 const why = (got: RunnerRun) => got.log.toString() + JSON.stringify(got.result?.errors.slice(0, 5));
 
-// One run of Silicon has at most this many claims: all claims of one operator did not end in 290 s on a loaded computer.
-const PART = 100;
-
 for (const [name, claims] of CLAIMS) {
-  const parts = Math.ceil(claims.length / PART);
-  for (let part = 0; part < parts; part++) {
-    test(`Silicon proves what Node computes for ${name}, part ${part + 1} of ${parts}`, LIMIT, async () => {
-      const got = await run(folder, `${name}_${part}`, program(bits, claims.slice(part * PART, (part + 1) * PART)));
-      assert.equal(got.outcome, 'success', why(got));
-      assert.ok(got.result!.checkedMembers.includes('claims0'), why(got));
-    });
-  }
-
-  // The false twins of the first claims: each must be rejected, so each has its own method.
-  test(`Silicon rejects the negation of a claim of ${name}`, LIMIT, async () => {
-    const wrong = claims.slice(0, 12).map((claim, i) => `method wrong${i}()\n  ensures !(${claim})\n{\n}\n`);
-    const got = await run(folder, `${name}_wrong`, `${prelude}${bits}\n${wrong.join('')}method vacuity()\n  ensures false\n{\n}\n`);
-    assert.equal(got.outcome, 'verification_failure', why(got));
-    assert.equal(got.result!.errors.length, wrong.length + 1, why(got));
+  test(`Silicon proves what Node computes for ${name}`, LIMIT, async () => {
+    const got = await run(folder, name, program(bits, claims, COMMUTE.includes(name) ? name : undefined));
+    assert.equal(got.outcome, 'success', why(got));
+    assert.ok(got.result!.checkedMembers.includes('claims'), why(got));
   });
 }
 
-// What a fault is tried on, in one run. For two operands: a hundred claims that take each edge as the left operand with
-// three of the partners, and each edge as the right operand. `~`: its edges and the first random values.
-const sample = (name: string) => {
-  const claims = CLAIMS.get(name)!;
-  if (name === 'js_bit_not') return claims.slice(0, PART);
-  const crossed = EDGES.length * PARTNERS.length;
-  return [...Array.from({ length: PART }, (_, i) => claims[(i % EDGES.length) * PARTNERS.length + (i % PARTNERS.length)]!),
-    ...claims.slice(crossed, crossed + EDGES.length)];
-};
+test('Silicon does not prove false with the domains of bits.vpr', LIMIT, async () => {
+  const got = await run(folder, 'bits_vacuity', `${prelude}${bits}\nmethod vacuity()\n  ensures false\n{\n}\n`);
+  assert.equal(got.outcome, 'verification_failure', why(got));
+  assert.equal(got.result!.errors.length, 1, why(got));
+});
 
-// The claims of one function, the text of bits.vpr that is changed, and its new text.
-const FAULTS: [string, string, string, string][] = [
-  ['AND is OR', 'js_bit_and', 'js_int32_and(a: JSInt32, b: JSInt32): JSInt32 interpretation "bvand"', 'js_int32_and(a: JSInt32, b: JSInt32): JSInt32 interpretation "bvor"'],
-  ['OR is XOR', 'js_bit_or', 'js_int32_or(a: JSInt32, b: JSInt32): JSInt32 interpretation "bvor"', 'js_int32_or(a: JSInt32, b: JSInt32): JSInt32 interpretation "bvxor"'],
-  ['XOR is OR', 'js_bit_xor', 'interpretation "bvxor"', 'interpretation "bvor"'],
-  ['NOT is negation', 'js_bit_not', 'interpretation "bvnot"', 'interpretation "bvneg"'],
-  ['<< is a right shift', 'js_shift_left', 'interpretation "bvshl"\n  function js_int32_ashr', 'interpretation "bvlshr"\n  function js_int32_ashr'],
-  ['>> fills with zeros', 'js_shift_right', 'interpretation "bvashr"', 'interpretation "bvlshr"'],
-  ['>>> keeps the sign', 'js_shift_right_unsigned', 'JSInt32 interpretation "bvlshr"', 'JSInt32 interpretation "bvashr"'],
-  ['>>> read as signed', 'js_shift_right_unsigned', '"(_ to_fp_unsigned 11 53) RNE"', '"(_ to_fp 11 53) RNE"'],
-  ['a result read as unsigned', 'js_bit_or', '"(_ to_fp 11 53) RNE"', '"(_ to_fp_unsigned 11 53) RNE"'],
-  ['a count of 6 bits', 'js_shift_left', 'js_int32_shl(js_to_int32(a), js_int32_and(js_to_int32(b), js_bv32(31)))', 'js_int32_shl(js_to_int32(a), js_int32_and(js_to_int32(b), js_bv32(63)))'],
-  ['the last exponent of the low bits left out', 'js_bit_not', 'js_bits64(1107)', 'js_bits64(1106)'],
-  ['a negative number not negated', 'js_bit_not', 'js_int32_neg(js_int32_magnitude(b))', 'js_int32_magnitude(b)'],
-  ['the leading 1 of the significand left out', 'js_bit_not', 'js_bits64(4503599627370496))) in', 'js_bits64(0))) in'],
-];
-
-for (const [i, [fault, name, from, to]] of FAULTS.entries()) {
-  test(`Silicon rejects a claim when ${fault}`, LIMIT, async () => {
+// The first fault of each function; all faults are seen in Node by tests/unit/bits.test.ts.
+for (const [i, [fault, name, from, to]] of FAULTS.filter(([, name], at) => FAULTS.findIndex((one) => one[1] === name) === at).entries()) {
+  test(`Silicon rejects a claim of ${name} when ${fault}`, LIMIT, async () => {
     assert.equal(bits.split(from).length, 2, from);
-    const got = await run(folder, `fault${i}`, program(bits.replace(from, to), sample(name)));
+    const got = await run(folder, `fault${i}`, program(bits.replace(from, to), CLAIMS.get(name)!));
     // A malformed program would give input_error, which does not count.
     assert.equal(got.outcome, 'verification_failure', why(got));
     assert.ok(got.result!.errors.every((error) => error.kind === 'postcondition.violated'), why(got));

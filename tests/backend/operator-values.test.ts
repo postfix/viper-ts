@@ -88,10 +88,12 @@ test('the cases cover every rule of %, of the bitwise operators and of the shift
   assert.equal(UPDATES.length, 7);
 });
 
-for (const rule of RULES) {
+// One run for an operator and its compound form, which share their function.
+for (const rule of OPERATORS) {
+  const of = [rule, ...UPDATES.filter((update) => update.syntax === `${rule.syntax}=`)];
   test(`${rule.id}: Node's value is proved, and a wrong value and a wrong rule are rejected`, LIMIT, async () => {
-    const programs = (await lowered).filter((fn) => fn.name.replace(/^(right|wrong_value|wrong_rule)_/, '').replace(/_\d+$/, '') === symbol(rule));
-    assert.ok(programs.length >= 2 * PAIRS.length, `${programs.length}`);
+    const programs = (await lowered).filter((fn) => of.some((one) => fn.name.replace(/^(right|wrong_value|wrong_rule)_/, '').replace(/_\d+$/, '') === symbol(one)));
+    assert.ok(programs.length >= 2 * PAIRS.length * of.length, `${programs.length}`);
     const wrong = programs.filter((fn) => !fn.name.startsWith('right_')).map((fn) => `m_${fn.name}`);
     assert.deepEqual((await rejected(symbol(rule), programs)).sort(), wrong.sort());
   });
