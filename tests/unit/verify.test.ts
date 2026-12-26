@@ -2543,6 +2543,18 @@ test("the claim of a caller of a function value states what the check of early c
     [["src/a.ts", "f"], ["src/a.ts", "h"], ["src/a.ts", "g"]]), [true, true, false]);
   assert.deepEqual(await assumed({ "src/a.ts": CALLS_HELD, "src/g.ts": HELD }, [["src/a.ts", "f"], ["src/g.ts", "g"]]), [true, false]);
 });
+test("the refusal of an early call of a function value names it", LIMIT, async (t) => {
+  const s = setup(t, { files: {
+    "src/a.ts": "import type {} from './e.js';\nimport { g } from './g.js';\nexport function f(): bigint { return g(); }\n",
+    "src/g.ts": "export const g = (): bigint => 5n;\n",
+    "src/e.ts": "import { f } from './a.js';\nimport './d.js';\nf();\n",
+    "src/d.ts": "import './e.js';\n",
+  }, targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }, { file: "src/g.ts", symbol: "g", ensures: [] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.deepEqual([first!.status, first!.diagnostics[0]!.message], ["UNSUPPORTED",
+    "src/e.ts is in an import cycle and runs code when it is loaded, so it can call the function before the file of a constant or of a called function has run"]);
+});
+
 
 }); // describe("verify")
 

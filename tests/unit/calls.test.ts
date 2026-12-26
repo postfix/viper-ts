@@ -671,6 +671,18 @@ test('an added export beside a file that imports the default of the target\'s fi
   assert.deepEqual(await eligibility(target, { start: DIRECT, functionValues: true, modules: found }), { exportName: 'f', addedExport: 'f' });
 });
 
+test('a default import beside a namespace import is not replayed', LIMIT, async (t) => {
+  const root = folder(t, { 'package.json': '{"type":"module"}', 'tsconfig.json': tsconfig(),
+    'src/main.ts': "import n, * as ns from './g.js';\nexport function f(): bigint { return n() + ns.k; }\n",
+    'src/g.ts': 'export default function g(): bigint { return 1n; }\nexport const k = 2n;\n' });
+  const project = await opened(t, root);
+  const target = await project.target('src/main.ts', 'f');
+  assert.match(JSON.stringify(await project.modulesOf(target, true)), /"reason":"src\/main\.ts has more than/);
+  const modules = { files: [{ name: 'm1.mjs', path: 'src/g.ts', javascript: 'export default function g() { return 1n; }\nexport const k = 2n;\n' }],
+    links: [['module.mjs', './g.js', 'm1.mjs']] as [string, string, string][] };
+  assert.ok('reason' in await eligibility(target, { start: DIRECT, functionValues: true, modules }));
+});
+
 test('modulesOf follows a default import only while function values are open', LIMIT, async (t) => {
   const root = folder(t, { 'package.json': '{"type":"module"}', 'tsconfig.json': tsconfig(),
     'src/main.ts': "import n, { k } from './g.js';\nimport m from './g.js';\nexport function f(): bigint { return n() + k + m(); }\n",

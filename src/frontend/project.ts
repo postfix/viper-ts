@@ -1664,6 +1664,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   // Only a file that loads the file of a function, itself or through others, can call it. Outside an import
   // cycle it runs after all that it loads. In a cycle it can run before them.
   async function calledEarly(roots: readonly string[], functionValues = false): Promise<string | undefined> {
+    // A function value that is read brings the rule too (functions design "When the value exists").
+    const early = functionValues ? "the file of a constant or of a called function" : "a constant's file";
     const files = await (graph ??= loadGraph());
     const written = (name: string) => relative(snapshot.root, name).split(sep).join("/");
     for (;;) {
@@ -1690,7 +1692,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
         const [unread] = file.unread;
         if (unread !== undefined) {
           return `${written(name)} imports ${JSON.stringify(unread)}, which Viper-TS cannot follow, and which can call ` +
-            "the function before a constant's file has run";
+            `the function before ${early} has run`;
         }
       }
       let problem: string | undefined;
@@ -1702,7 +1704,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
         if (running === undefined) continue;
         for (const name of cycle) changed = await dropUnloaded(name, files.get(name)!) || changed;
         problem ??= `${written(running)} is in an import cycle and runs code when it is loaded, so it can call the ` +
-          "function before a constant's file has run";
+          `function before ${early} has run`;
       }
       // Without the imports that the compiler drops, the cycles are found again.
       if (!changed) return problem;

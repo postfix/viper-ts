@@ -480,10 +480,15 @@ const hasLoop = ({ features }: Claim) => features.includes("while") || features.
 const hasCall = (claim: Claim) => usesAny(claim, "call");
 const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
 // Strings, tagged values and the forms of M5, which the profile m5 brings.
-const isM5 = (claim: Claim) =>
-  hasStrings(claim) || claim.features.includes("scalar.tagged") || claim.features.includes("function.inferred-result") ||
-  claim.features.includes("scalar.math") || claim.features.includes("module.constant") ||
-  claim.features.includes("function.value");
+const M5_FEATURES: ReadonlySet<string> = new Set([
+  "scalar.string",
+  "scalar.tagged",
+  "function.inferred-result",
+  "scalar.math",
+  "module.constant",
+  "function.value",
+]);
+const isM5 = (claim: Claim) => claim.features.some((feature) => M5_FEATURES.has(feature));
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;
 
 export function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"] = "targets"): TargetResult {
