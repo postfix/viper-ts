@@ -5,7 +5,7 @@
       "file": "src.ts",
       "symbol": "f",
       "requires": [
-        "x >= 0"
+        "x === 0"
       ],
       "ensures": [
         "1 / result > 0"

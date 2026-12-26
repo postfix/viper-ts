@@ -3,8 +3,11 @@ domain JSMath interpretation (SMTLIB: "(_ FloatingPoint 11 53)") {
   function js_math_sqrt(a: JSNumber): JSNumber interpretation "fp.sqrt RNE"
   function js_math_floor(a: JSNumber): JSNumber interpretation "fp.roundToIntegral RTN"
   function js_math_ceil(a: JSNumber): JSNumber interpretation "fp.roundToIntegral RTP"
-  function js_math_trunc(a: JSNumber): JSNumber interpretation "fp.roundToIntegral RTZ"
   function js_math_negative(a: JSNumber): Bool interpretation "fp.isNegative"
+}
+function js_math_trunc(a: JSNumber): JSNumber
+{
+  js_math_negative(a) ? js_math_ceil(a) : js_math_floor(a)
 }
 function js_math_max(a: JSNumber, b: JSNumber): JSNumber
 {

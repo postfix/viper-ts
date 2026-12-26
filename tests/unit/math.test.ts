@@ -264,7 +264,7 @@ test('the rules of Math use the functions of math.vpr, each with an interpretati
   const domain = [...text.matchAll(/^ {2}function (js_math_\w+)\([^()]*\): \w+ interpretation "[^"]+"$/gm)].map((found) => found[1]!);
   const bodies = [...text.matchAll(/^function (js_math_\w+)\(/gm)].map((found) => found[1]!);
   const used = rules.filter((rule) => rule.capability === 'scalar.math').flatMap((rule) => rule.viper?.match(/js_math_\w+/g) ?? []);
-  // js_math_negative stands only in the bodies of max and min.
+  // js_math_negative stands only in the bodies of max, min and trunc.
   assert.deepEqual([...used, 'js_math_negative'].sort(), [...domain, ...bodies].sort());
   assert.deepEqual(rules.filter((rule) => rule.helper?.startsWith('js_math_')).map((rule) => rule.helper).sort(), bodies.sort());
 });

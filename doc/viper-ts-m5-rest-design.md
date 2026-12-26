@@ -53,7 +53,7 @@ Accepted: a direct call `Math.f(…)` with `number` arguments, and a read of a v
 |---|---|---|
 | `abs(x)` | NaN stays NaN; `-0` gives `+0`; `-Infinity` gives `+Infinity` | `fp.abs` |
 | `sqrt(x)` | `𝔽(√ℝ(x))`, the correctly rounded root; `-0` gives `-0`; below `-0` gives NaN. It is not in the standard's list of approximated functions | `fp.sqrt RNE` |
-| `floor(x)`, `ceil(x)`, `trunc(x)` | Keeps the sign of zero: `ceil(-0.5)` is `-0`, `floor(0.5)` is `+0` | `fp.roundToIntegral` with `RTN`, `RTP`, `RTZ` |
+| `floor(x)`, `ceil(x)`, `trunc(x)` | Keeps the sign of zero: `ceil(-0.5)` is `-0`, `floor(0.5)` is `+0` | `fp.roundToIntegral` with `RTN`, `RTP`; `trunc(x)` is `ceil` of a negative `x` and `floor` of another |
 | `round(x)` | Nearest integer, a tie goes up; `-0.5 <= x < -0` gives `-0` | `c - 0.5 > x ? c - 1 : c` with `c = ceil(x)` |
 | `sign(x)` | NaN, `+0`, `-0` stay; else `1` or `-1` | `x > 0 ? 1 : x < 0 ? -1 : x` |
 | `max(a, b)`, `min(a, b)` | Any NaN gives NaN; `+0` is above `-0` | own function, below |
@@ -103,7 +103,6 @@ domain JSMath interpretation (SMTLIB: "(_ FloatingPoint 11 53)") {
   function js_math_sqrt(a: JSNumber): JSNumber interpretation "fp.sqrt RNE"
   function js_math_floor(a: JSNumber): JSNumber interpretation "fp.roundToIntegral RTN"
   function js_math_ceil(a: JSNumber): JSNumber interpretation "fp.roundToIntegral RTP"
-  function js_math_trunc(a: JSNumber): JSNumber interpretation "fp.roundToIntegral RTZ"
   function js_math_negative(a: JSNumber): Bool interpretation "fp.isNegative"
 }
 function js_math_max(a: JSNumber, b: JSNumber): JSNumber
@@ -111,6 +110,8 @@ function js_math_max(a: JSNumber, b: JSNumber): JSNumber
 ```
 
 `js_math_min` is the same with `js_num_lt` and the last choice exchanged. `js_math_round` and `js_math_sign` are Viper functions with the bodies of the table. A Viper function keeps the arguments from being repeated in the program text.
+
+`js_math_trunc` is a Viper function too: `js_math_negative(a) ? js_math_ceil(a) : js_math_floor(a)`, which has the same value for every number. With the solver's own rounding toward zero (`RTZ`), the three clauses `x !== x || Math.abs(result) <= Math.abs(x)`, `!(x > -1 && x < 0) || 1 / result < 0` and `x < 0 ? result === Math.ceil(x) : (x !== x || result === Math.floor(x))` about `Math.trunc(x)` were each proved, and together did not end in the default 60 s (26 December 2026). In this form they are proved together in 11 s.
 
 ## Module constants
 

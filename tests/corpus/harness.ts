@@ -288,7 +288,7 @@ export async function runCase(
   // case are those of all its targets.
   const claimed: string[] = (receipt?.targets ?? []).flatMap((t: any) => t.claim?.features ?? []);
   const features = claimed.length === 0 ? undefined : [...new Set(claimed)].sort();
-  const used = features?.filter((feature) => !/^(scalar|heap|control|call)\./.test(feature));
+  const used = features?.filter((feature) => !/^(scalar|heap|control|call|function)\./.test(feature));
   if (c.rules.length > 0 && !isDeepStrictEqual(used, c.rules)) {
     problems.push(`claim.features: expected ${show(c.rules)}, got ${show(features)}`);
   }
