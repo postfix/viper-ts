@@ -105,9 +105,12 @@ const RECORD_CASES: [string, [string, string][], Fields][] = [
   ['equal-record', [['a === b', 'a !== b'], ['b === a', 'b !== a'], ['a === a', 'a !== a']], PLAIN],
   ['not-equal-record', [['a !== b', 'a === b'], ['b !== a', 'b === a'], ['a !== a', 'a === a']], PLAIN],
   ['conditional-record', [['(p ? a : b) === a', '(p ? b : a) === a'], ['(p ? a : b).v', '(p ? b : a).v']], PLAIN],
-  ...TAGGED.map(([type, [i, j], [k, l]]): [string, [string, string][], Fields] => ['read-field-tagged',
-    [['a.x', 'a.y'], ['a.y', 'a.x'], ['b.x', 'b.y'], ['b.y', 'b.x']],
-    { type: `{ x: ${type}; y: ${type} }`, first: { x: i, y: j }, second: { x: k, y: l } }]),
+  // Field names of its own for each signature, as the functions of one program share them.
+  ...TAGGED.map(([type, [i, j], [k, l]], n): [string, [string, string][], Fields] => {
+    const [x, y] = [`x${n}`, `y${n}`];
+    return ['read-field-tagged', [[`a.${x}`, `a.${y}`], [`a.${y}`, `a.${x}`], [`b.${x}`, `b.${y}`], [`b.${y}`, `b.${x}`]],
+      { type: `{ ${x}: ${type}; ${y}: ${type} }`, first: { [x]: i, [y]: j }, second: { [x]: k, [y]: l } }];
+  }),
 ];
 
 // One group for each signature and each input: with one object or two, and both values of p.
@@ -157,6 +160,11 @@ test('the cases cover every expression rule with each signature', () => {
   for (const [n, [id]] of RECORD_CASES.entries()) {
     assert.ok(recordGroups.some((g) => g.name.includes(`_record${n}_`) && g.wrong.length > 0), id);
   }
+});
+
+// The functions of one program share their field names, so a name has one type in all of them.
+test('the programs that the prover gets can be built', async () => {
+  for (const kind of ['right', 'wrong'] as const) for (const [, programs] of await split(kind)) together(programs);
 });
 
 test('Silicon proves what Node computes, for every rule', LIMIT, async () => {
