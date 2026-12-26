@@ -424,7 +424,8 @@
         "reject-quantifier-not-array-index-use",
         "reject-quantifier-reused-nested-binder",
         "reject-quantifier-unsupported-offset-access",
-        "reject-quantifier-wrong-arity"
+        "reject-quantifier-wrong-arity",
+        "true-insertion-sort"
       ],
       "tests": [
         {
@@ -1160,7 +1161,8 @@
         "reject-invariant-result",
         "reject-invariant-old-local",
         "reject-invariant-inner-name",
-        "reject-invariant-later-name"
+        "reject-invariant-later-name",
+        "true-insertion-sort"
       ],
       "tests": [
         {

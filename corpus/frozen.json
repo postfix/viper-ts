@@ -2489,6 +2489,16 @@
    "id": "t262-true-array-dense-literal",
    "sha256": "4987ddda309970538d1e46d70ff080626f5b3d47e0e8783728131aca79af8552",
    "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "manifest",
+   "sha256": "bf5677bd23580a6d977cf9ad444e7e75e8410ad4113ed17621e90191a5a31316",
+   "reason": "Register the proven and independently reviewed insertion sort case"
+  },
+  {
+   "id": "true-insertion-sort",
+   "sha256": "0e83750085680a804b0d7dac9923c15b7ea8b64918c3e695201fa2c5c0422da5",
+   "reason": "Register the proven and independently reviewed insertion sort case"
   }
  ]
 }

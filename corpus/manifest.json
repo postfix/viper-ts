@@ -24794,6 +24794,60 @@
     "witness": "-",
     "sha256": "8589967fcf95cc8bda98fa1d350350c2400afff01ec02fd44f7660d79c609fd1"
    }
+  },
+  {
+   "id": "true-insertion-sort",
+   "origin": "written",
+   "mark": "prove",
+   "group": "true",
+   "categories": [
+    "control"
+   ],
+   "rules": [
+    "add-number",
+    "and",
+    "array-length",
+    "assign-number",
+    "declare",
+    "declare-number",
+    "decrement-number",
+    "equal-number",
+    "forall",
+    "greater",
+    "greater-equal-number",
+    "greater-number",
+    "increment-number",
+    "less",
+    "less-equal",
+    "less-equal-number",
+    "less-number",
+    "literal-bigint",
+    "literal-number",
+    "math-trunc-number",
+    "or",
+    "read-element",
+    "return",
+    "subtract-number",
+    "while",
+    "write-element"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "For a nonempty BigInt array, insertion sort shifts earlier values greater than the key and inserts the key into the processed prefix. The postcondition says every earlier element is at most every later element.",
+    "witness": "-",
+    "sha256": "82a0f764952738b3cbf2111a7fa6b2921db833224966f4039ab6a7d82f08b0a3"
+   }
   }
  ]
 }
