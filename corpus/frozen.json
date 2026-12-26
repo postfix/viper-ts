@@ -1539,6 +1539,36 @@
    "id": "manifest",
    "sha256": "ef785fb15350a51088544cc7af1b06bdf03c6142f1a9542280524edf2f9453e2",
    "reason": "Record independent reviews of scalar quantifier cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "82e442f7530ba14346d876673209769c576d10c37440f17ad7733f51750a8d49",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "true-fill",
+   "sha256": "ac80a8755bc5f53ef18f136ea93bb435698ed01e8bc481d7df0f359c77439d8f",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "false-fill",
+   "sha256": "b43d4febea2bd9d31ec5ca0c7b4c483d1ae55564ee70cafd98c8911fb4cac486",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "false-search",
+   "sha256": "572e6e479ea8a15752bc6a41f8b1797772c49ee192fd7564ae9aefeba23f5ed0",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "true-max",
+   "sha256": "da081c143ff744915731ab338a97c92549f2973d760a308cdbd0447980360b64",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "false-max",
+   "sha256": "8aba5d95a76ab5be3c4e30ff0f5a5ce9f0d9937bc4027c0f4590fe3394e5501c",
+   "reason": "Add five probed loop quantifier cases"
   }
  ]
 }

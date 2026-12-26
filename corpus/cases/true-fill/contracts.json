@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 2,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "forall(k, 0, a.length, a[k] === v)"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "elements": true,
+          "mode": "write"
+        }
+      ],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 67,
+            "endByte": 116
+          },
+          "clauses": [
+            "i >= 0",
+            "i <= a.length",
+            "forall(k, 0, i, a[k] === v)"
+          ]
+        }
+      ]
+    }
+  ]
+}
