@@ -403,7 +403,7 @@ function entryWith(rule: Rule, { cases, test262, qualification }: Inputs, gaps: 
   const missing: string[] = [];
   const open = uses.filter((one) => unreviewed.has(one)).length;
   if (open > 0) missing.push(`no independent review of ${open} of the ${uses.length} cases that use the rule`);
-  for (const folder of folders) {
+  if (exactFiles === undefined) for (const folder of folders) {
     if (!test262.folders.some((known) => known === folder || known.startsWith(`${folder}/`))) missing.push(`Test262 folder not assessed: ${folder}`);
   }
   for (const file of exactFiles ?? []) {

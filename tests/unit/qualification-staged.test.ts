@@ -34,6 +34,11 @@ test('new rules map to Test262 areas, except the custom contract quantifiers', (
   const maxRule = rules.find(({ id }) => id === 'number-max-safe-integer')!;
   assert.deepEqual(entriesOf(withNeighbor, [maxRule])[0]!.test262.files,
     ['test/built-ins/Number/MAX_SAFE_INTEGER.js']);
+  const withoutNumberFolders = {
+    ...found,
+    test262: { ...found.test262, folders: found.test262.folders.filter((folder) => !folder.startsWith('test/built-ins/Number')) },
+  };
+  assert.ok(!entriesOf(withoutNumberFolders, [maxRule])[0]!.missing.includes('Test262 folder not assessed: test/built-ins/Number'));
   const withoutMaxSafe = {
     ...found,
     test262: { ...found.test262, files: found.test262.files.filter(({ file }) => file !== maxSafeInteger) },

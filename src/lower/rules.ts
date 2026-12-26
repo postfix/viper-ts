@@ -34,4 +34,3 @@ export const RULES: readonly Rule[] = [
   ...rulesOf<Omit<Rule, 'digest' | 'cases'>>('rules-closed')
     .map((rule): Rule => ({ ...rule, digest: '', cases: { true: [], false: [] } })),
 ];
-
