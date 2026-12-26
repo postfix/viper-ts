@@ -213,7 +213,7 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   assert.deepEqual(receipt!.inputs.externalRoots, []);
   assert.equal(receipt!.schemaVersion, 3);
   assert.deepEqual(Object.keys(receipt!.toolchain).sort(), [
-    "compiler", "frontend", "jvm", "node", "parser", "replayImage", "runner", "semanticsDigest", "silicon", "silver", "z3",
+    "codeDigest", "compiler", "frontend", "jvm", "node", "parser", "replayImage", "runner", "semanticsDigest", "silicon", "silver", "z3",
   ]);
   assert.deepEqual(JSON.parse(bundle!.files.get("toolchain.json")!.toString()), { schemaVersion: 2, ...receipt!.toolchain });
   const [target] = receipt!.targets;
@@ -357,7 +357,7 @@ test("a broken lock file or host configuration still gives a receipt", LIMIT, as
   const s = setup(t);
   writeFileSync(s.options.lockPath, "{}");
   const lock = ended(await run(s.options), "TOOL_ERROR", "INVALID_LOCK_FILE", 1);
-  assert.deepEqual(Object.keys(lock.toolchain).sort(), ["frontend", "semanticsDigest"]);
+  assert.deepEqual(Object.keys(lock.toolchain).sort(), ["codeDigest", "frontend", "semanticsDigest"]);
   const other = setup(t, { config: { extra: 1 } });
   ended(await run(other.options), "TOOL_ERROR", "INVALID_HOST_CONFIG", 1);
 });

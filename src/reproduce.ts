@@ -17,7 +17,7 @@ import { loadSchema, parseProjectJson, stableStringify, structureOf, type ParseO
 import type { HostEnvironment } from "./process.ts";
 import { removeFolderOrName } from "./terminal.ts";
 import {
-  checkPlatform, checkTools, folderDigest, hostConfigPath, loadHostConfig, loadLockFile, requireTools, ToolError,
+  checkPlatform, checkTools, codeDigest, folderDigest, hostConfigPath, loadHostConfig, loadLockFile, requireTools, ToolError,
   toolchainUsed, type LockFile,
 } from "./toolchain.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
@@ -479,7 +479,7 @@ async function installedToolchain(lock: LockFile, options: ReproduceOptions): Pr
     const tools = await checkTools(lock, loadHostConfig(options.configPath ?? hostConfigPath(options.host)));
     requireTools(tools);
     const semanticsDigest = await folderDigest(fileURLToPath(new URL("../semantics", import.meta.url)));
-    const { schemaVersion: _, ...used } = toolchainUsed({ lock, tools, semanticsDigest });
+    const { schemaVersion: _, ...used } = toolchainUsed({ lock, tools, semanticsDigest, codeDigest: await codeDigest() });
     return used;
   } catch (error) {
     if (error instanceof ToolError) return undefined;

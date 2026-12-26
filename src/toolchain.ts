@@ -286,6 +286,16 @@ export async function folderDigest(folder: string): Promise<string> {
   return fileListDigest(await listFiles(folder, ""));
 }
 
+// The digest of the code of Viper-TS as it runs, so that two builds with one version can be told apart: the
+// modules of the folder of this one, src/ or the packed dist/, and the schemas, which say what an input may be.
+// Other files there, such as the swap file of an editor, do not change it. The rules and preludes have a digest
+// of their own, `semanticsDigest`.
+export async function codeDigest(from: string | URL = import.meta.url): Promise<string> {
+  const files = async (folder: string, prefix: string, name: RegExp) =>
+    (await listFiles(fileURLToPath(new URL(folder, from)), prefix)).filter(({ path }) => name.test(path));
+  return fileListDigest([...(await files(".", "code/", /\.(ts|js|mjs)$/)), ...(await files("../schemas/", "schemas/", /\.json$/))]);
+}
+
 // The limit is for both folders together. Our own packages are hashed without one.
 export async function typescriptDigest(typescript: string, platform: string, limit?: Limit): Promise<string> {
   const take = limit && budget(limit);
@@ -588,6 +598,8 @@ export interface ToolchainUsed {
   replayImage?: string;
   containerEngine?: { name: ContainerEngine["name"]; version: string };
   semanticsDigest?: string;
+  // Not in a bundle of a build before this field.
+  codeDigest?: string;
 }
 
 // The content of toolchain.json; without schemaVersion, the receipt's toolchain part. What was not reached is left out.
@@ -596,8 +608,9 @@ export function toolchainUsed(reached: {
   tools?: ToolState[];
   engine?: ContainerEngine;
   semanticsDigest?: string;
+  codeDigest?: string;
 }): ToolchainUsed {
-  const { lock, tools = [], engine, semanticsDigest } = reached;
+  const { lock, tools = [], engine, semanticsDigest, codeDigest } = reached;
   const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const used: ToolchainUsed = { schemaVersion: 2, frontend: version };
   const fields = { typescript: ["parser", "compiler"], node: ["node"], java: ["jvm"], runner: ["runner"], z3: ["z3"], confine: [] } as const;
@@ -608,5 +621,6 @@ export function toolchainUsed(reached: {
   if (lock) Object.assign(used, lock.sources, { replayImage: lock.replayImage });
   if (engine) used.containerEngine = { name: engine.name, version: engine.version };
   if (semanticsDigest !== undefined) used.semanticsDigest = semanticsDigest;
+  if (codeDigest !== undefined) used.codeDigest = codeDigest;
   return used;
 }

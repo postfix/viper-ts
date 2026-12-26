@@ -31,7 +31,8 @@
             "version": { "$ref": "#/definitions/text" }
           }
         },
-        "semanticsDigest": { "$ref": "#/definitions/sha256" }
+        "semanticsDigest": { "$ref": "#/definitions/sha256" },
+        "codeDigest": { "$ref": "#/definitions/sha256" }
       }
     },
     "image": { "type": "string", "pattern": "^docker\\.io/library/node@sha256:[0-9a-f]{64}$" },

@@ -27,7 +27,7 @@ import { loadSchema, parsePlainJson } from "./json.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
 import { portableMessage, printStack, removeFolderOrName, shortened } from "./terminal.ts";
 import {
-  checkContainerEngine, checkPlatform, checkTools, folderDigest, hostConfigPath, loadHostConfig, loadLockFile,
+  checkContainerEngine, checkPlatform, checkTools, codeDigest, folderDigest, hostConfigPath, loadHostConfig, loadLockFile,
   requireTools, toolchainUsed, type Installed, type ReplayReason, type ToolchainUsed,
 } from "./toolchain.ts";
 
@@ -266,19 +266,20 @@ export interface Tools {
 async function checkToolchain(options: VerifyOptions, gathered: Gathered, work: string) {
   checkPlatform();
   const semanticsDigest = await folderDigest(fileURLToPath(new URL("../semantics", import.meta.url)));
-  gathered.toolchain = toolchainUsed({ semanticsDigest });
+  const digests = { semanticsDigest, codeDigest: await codeDigest() };
+  gathered.toolchain = toolchainUsed(digests);
   const lock = loadLockFile(options.lockPath);
-  gathered.toolchain = toolchainUsed({ lock, semanticsDigest });
+  gathered.toolchain = toolchainUsed({ lock, ...digests });
   // A repeat has no project on disk: what this computer has at the sender's project path says nothing about where
   // a tool may be, and the approved roots are those of the receipt. So the checks against a project are of verify only.
   const projectRoot = options.saved ? undefined : projectRootOf(options.projectFile);
   const config = loadHostConfig(options.configPath ?? hostConfigPath(options.host), projectRoot);
   const found = await checkTools(lock, config, options.installed);
-  gathered.toolchain = toolchainUsed({ lock, tools: found, semanticsDigest });
+  gathered.toolchain = toolchainUsed({ lock, tools: found, ...digests });
   requireTools(found);
   // Recorded also when nothing is replayed. It does not affect a proof.
   const answer = await checkContainerEngine(config, options.host);
-  if ("engine" in answer) gathered.toolchain = toolchainUsed({ lock, tools: found, engine: answer.engine, semanticsDigest });
+  if ("engine" in answer) gathered.toolchain = toolchainUsed({ lock, tools: found, engine: answer.engine, ...digests });
   const launcher = found.find((tool) => tool.name === "confine")!;
   // Before anything starts the compiler.
   const { start, ...confinement } =

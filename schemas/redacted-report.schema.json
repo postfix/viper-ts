@@ -33,7 +33,8 @@
           "required": ["name"],
           "properties": { "name": { "enum": ["docker", "podman"] }, "version": { "type": "string" } }
         },
-        "semanticsDigest": { "type": "string" }
+        "semanticsDigest": { "type": "string" },
+        "codeDigest": { "type": "string" }
       }
     },
     "targets": {
