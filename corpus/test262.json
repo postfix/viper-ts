@@ -3852,7 +3852,7 @@
     {"file": "test/language/module-code/eval-export-dflt-expr-err-eval.js", "reason": "a negative test: the code must not parse or must throw, so there is no function to adapt"},
     {"file": "test/language/module-code/eval-export-dflt-expr-err-get-value.js", "reason": "a negative test: the code must not parse or must throw, so there is no function to adapt"},
     {"file": "test/language/module-code/eval-export-dflt-expr-fn-anon.js", "reason": "needs a default export or a default value"},
-    {"file": "test/language/module-code/eval-export-dflt-expr-fn-named.js", "reason": "needs a default export or a default value"},
+    {"file": "test/language/module-code/eval-export-dflt-expr-fn-named.js", "cases": ["t262-true-default-import"], "used": "default-imported function returns 7; omitted self-import and f.name; uses a named default function declaration in a separate module"},
     {"file": "test/language/module-code/eval-export-dflt-expr-gen-anon.js", "reason": "needs a generator or an async function, which are not supported"},
     {"file": "test/language/module-code/eval-export-dflt-expr-gen-named.js", "reason": "needs a generator or an async function, which are not supported"},
     {"file": "test/language/module-code/eval-export-dflt-expr-in.js", "reason": "needs a default export or a default value"},
@@ -6021,6 +6021,16 @@
     {"file": "test/built-ins/Math/trunc/not-a-constructor.js", "reason": "expects an exception of new; new and exceptions are not supported"},
     {"file": "test/built-ins/Math/trunc/prop-desc.js", "reason": "needs the properties of the functions and constants of Math, which only a call or a read of a number is supported of"},
     {"file": "test/built-ins/Math/trunc/trunc-sampleTests.js", "cases": ["t262-true-math-rounding"]},
-    {"file": "test/built-ins/Math/trunc/trunc-specialVals.js", "cases": ["t262-true-math-rounding"]}
+    {"file": "test/built-ins/Math/trunc/trunc-specialVals.js", "cases": ["t262-true-math-rounding"]},
+    {"file": "test/built-ins/Number/MAX_SAFE_INTEGER.js", "cases": ["t262-true-number-max-safe-integer"], "used": "Number.MAX_SAFE_INTEGER equals 9007199254740991; omitted property descriptor accessor, enumerable, writable, and configurable assertions"},
+    {"file": "test/built-ins/Number/isFinite/nan.js", "cases": ["t262-true-number-is-finite"], "used": "Number.isFinite(NaN) is false"},
+    {"file": "test/built-ins/Number/isInteger/nan.js", "cases": ["t262-true-number-is-integer"], "used": "Number.isInteger(NaN) is false"},
+    {"file": "test/built-ins/Number/isNaN/nan.js", "cases": ["t262-true-number-is-nan"], "used": "Number.isNaN(NaN) is true"},
+    {"file": "test/built-ins/Number/isSafeInteger/nan.js", "cases": ["t262-true-number-is-safe-integer"], "used": "Number.isSafeInteger(NaN) is false"},
+    {"file": "test/built-ins/Object/is/not-same-value-x-y-number.js", "cases": ["t262-true-object-is-number"], "used": "Object.is(NaN, NaN) is true; Object.is equal signed zero is true; Object.is opposite signed zero is false; Object.is(Infinity, -Infinity) is false; omitted the one-argument Object.is(0) assertion"},
+    {"file": "test/built-ins/Object/is/same-value-x-y-number.js", "cases": ["t262-true-object-is-number"], "used": "Object.is(NaN, NaN) is true; Object.is equal signed zero is true; Object.is opposite signed zero is false; Object.is(Infinity, -Infinity) is false; omitted the one-argument Object.is(0) assertion"},
+    {"file": "test/language/expressions/array/S11.1.4_A1.3.js", "cases": ["t262-true-array-dense-literal"], "used": "dense literal length is five; array[4] is five; omitted typeof array, instanceof Array, array.toString identity, indices zero through three"},
+    {"file": "test/language/expressions/arrow-function/expression-body-implicit-return.js", "cases": ["t262-true-arrow-implicit-return"], "used": "arrow expression body returns 2 for input 1"},
+    {"file": "test/language/expressions/exponentiation/bigint-zero-base-zero-exponent.js", "cases": ["t262-true-bigint-power-zero"], "used": "0n ** 0n is 1n"}
   ]
 }

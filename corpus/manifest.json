@@ -24473,6 +24473,327 @@
     "witness": "-",
     "sha256": "743d26b264a747fdd5a4054285fcf63f97ddb5a8fe5261dd114bcb0bf347735f"
    }
+  },
+  {
+   "id": "t262-true-bigint-power-zero",
+   "origin": "test262 3bdf15a6e251: test/language/expressions/exponentiation/bigint-zero-base-zero-exponent.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "equal",
+    "literal-bigint",
+    "power",
+    "return"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains the pinned Test262 assertion that raising 0n to 0n yields 1n.",
+    "witness": "-",
+    "sha256": "6a4d90be85b6d6b10f7320087eaa1833411a4149495bedc0beede9459f335306"
+   }
+  },
+  {
+   "id": "t262-true-number-is-finite",
+   "origin": "test262 3bdf15a6e251: test/built-ins/Number/isFinite/nan.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "equal-boolean",
+    "global-nan",
+    "literal-boolean",
+    "literal-number",
+    "number-is-finite",
+    "return-boolean"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains the pinned Test262 assertion that Number.isFinite returns false for NaN.",
+    "witness": "-",
+    "sha256": "52f299ebb3e4866e5437e20312340034c27c40d089917e70924078766c5165be"
+   }
+  },
+  {
+   "id": "t262-true-number-is-integer",
+   "origin": "test262 3bdf15a6e251: test/built-ins/Number/isInteger/nan.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "equal-boolean",
+    "global-nan",
+    "literal-boolean",
+    "literal-number",
+    "number-is-integer",
+    "return-boolean"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains the pinned Test262 assertion that Number.isInteger returns false for NaN.",
+    "witness": "-",
+    "sha256": "585c9806c34bdee8a3e13ec9014a176f9bc57268e81670269dbda6b35bd8b073"
+   }
+  },
+  {
+   "id": "t262-true-number-is-nan",
+   "origin": "test262 3bdf15a6e251: test/built-ins/Number/isNaN/nan.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "equal-boolean",
+    "global-nan",
+    "literal-boolean",
+    "literal-number",
+    "number-is-nan",
+    "return-boolean"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains the pinned Test262 assertion that Number.isNaN returns true for NaN.",
+    "witness": "-",
+    "sha256": "4283f725fdf42051d0ef875c26e82a7edbf4104bd0ed95f25061540a4b131a75"
+   }
+  },
+  {
+   "id": "t262-true-number-is-safe-integer",
+   "origin": "test262 3bdf15a6e251: test/built-ins/Number/isSafeInteger/nan.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "equal-boolean",
+    "global-nan",
+    "literal-boolean",
+    "literal-number",
+    "number-is-safe-integer",
+    "return-boolean"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains the pinned Test262 assertion that Number.isSafeInteger returns false for NaN.",
+    "witness": "-",
+    "sha256": "67dc3b56f173d72b8e641eaeb4627fa7410aaaa7eb86f6d9d7f4c96c3fca8259"
+   }
+  },
+  {
+   "id": "t262-true-number-max-safe-integer",
+   "origin": "test262 3bdf15a6e251: test/built-ins/Number/MAX_SAFE_INTEGER.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "equal-number",
+    "literal-number",
+    "number-max-safe-integer",
+    "return-number"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains the pinned Test262 value assertion that Number.MAX_SAFE_INTEGER is 9007199254740991.",
+    "witness": "-",
+    "sha256": "529c86ccd2c04cf68ff32deccae7c126ec4d3c873e41191212e18af78333a8f4"
+   }
+  },
+  {
+   "id": "t262-true-default-import",
+   "origin": "test262 3bdf15a6e251: test/language/module-code/eval-export-dflt-expr-fn-named.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "call-number",
+    "default-import",
+    "equal-number",
+    "function-value",
+    "import-function",
+    "literal-number",
+    "return-number"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "file": "default.ts",
+      "symbol": "fName",
+      "status": "PROVED",
+      "reasonCode": null
+     },
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains the pinned Test262 result assertion by calling a named default-exported function through its imported binding. The adaptation uses a separate module and a function declaration.",
+    "witness": "-",
+    "sha256": "911639403497fa9158e83c40106e677c2fa5b9da36c7eb1c7b509c22abf8e093"
+   }
+  },
+  {
+   "id": "t262-true-object-is-number",
+   "origin": "test262 3bdf15a6e251: test/built-ins/Object/is/same-value-x-y-number.js; test/built-ins/Object/is/not-same-value-x-y-number.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "and",
+    "equal-boolean",
+    "global-infinity",
+    "global-nan",
+    "literal-boolean",
+    "literal-number",
+    "negate-number",
+    "not",
+    "object-is-number",
+    "return-boolean"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains the pinned two-argument numerical assertions for NaN, signed zeros and opposite infinities. Positive zero is written as 0.",
+    "witness": "-",
+    "sha256": "be32fa1f9d41e73b6bd26f4123e80de7cd93600a56bb1cb692c00e098a927f97"
+   }
+  },
+  {
+   "id": "t262-true-arrow-implicit-return",
+   "origin": "test262 3bdf15a6e251: test/language/expressions/arrow-function/expression-body-implicit-return.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "add-number",
+    "equal-number",
+    "function-value",
+    "literal-number",
+    "return-number"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains the pinned Test262 assertion that the expression-bodied arrow adds one and returns 2 for input 1.",
+    "witness": "-",
+    "sha256": "98b82511bfea154b8aaad7fcfb726f45ea702d064568431228a7aec567566902"
+   }
+  },
+  {
+   "id": "t262-true-array-dense-literal",
+   "origin": "test262 3bdf15a6e251: test/language/expressions/array/S11.1.4_A1.3.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "allocate-array",
+    "and",
+    "array-length",
+    "declare-array",
+    "equal-boolean",
+    "equal-number",
+    "initial-element-number",
+    "literal-boolean",
+    "literal-number",
+    "read-element-number",
+    "return-boolean"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains two pinned Test262 assertions for [1, 2, 3, 4, 5]. The length is five and the element at index four is five.",
+    "witness": "-",
+    "sha256": "8589967fcf95cc8bda98fa1d350350c2400afff01ec02fd44f7660d79c609fd1"
+   }
   }
  ]
 }

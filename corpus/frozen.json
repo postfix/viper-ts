@@ -2434,6 +2434,61 @@
    "id": "reject-quantifier-wrong-arity",
    "sha256": "468ff497b08eab8f15d2d9aa328461fc0d5e3efe6e68bd8bcaf4096a6f0aa368",
    "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "manifest",
+   "sha256": "468c20d5603b8fc37a7dc8ca575a293dc4b270b1b2471fca986a7a8d0c8e595c",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-bigint-power-zero",
+   "sha256": "8582343d85de06f8fa2f56dcb9f1cc2f3e4cad72973a69b56023e882fef2a840",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-number-is-finite",
+   "sha256": "2f32d48eb940dccd3e2b7057745805ad71bca8d52d9824166b525227b6d04d7b",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-number-is-integer",
+   "sha256": "a9e2aa95b90c394d2b56ce6d86a8e0ba972ea44b6f00c12baf168c0d801d3eb1",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-number-is-nan",
+   "sha256": "4cdfdc035111546ad83f77873c49e75bff0dec1e228c11f0390ce96c3924c57b",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-number-is-safe-integer",
+   "sha256": "c246466dc3d3d934ff5f33a93ad12cdc323c9f4a68c7210839b5bb2c0352816f",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-number-max-safe-integer",
+   "sha256": "9a85013b7845cd530108e0c6c84be2db9e45b598a31036bae5e42a08fc6bdbdd",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-default-import",
+   "sha256": "09c3e77a246a9bc3df458eed16832d5e5c52af8917a753e4f75961bc4a30b4f5",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-object-is-number",
+   "sha256": "8024dd7ca3831d79c57d10e646348da64a01d1aa31c71f485db4b79e76fa35f7",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-arrow-implicit-return",
+   "sha256": "7564ff40298fa894373061a5471658918510a8b273dc4ec8caa4f928f51e8376",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-array-dense-literal",
+   "sha256": "4987ddda309970538d1e46d70ff080626f5b3d47e0e8783728131aca79af8552",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
   }
  ]
 }
