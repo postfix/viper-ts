@@ -73,6 +73,12 @@ function literals(expression: Expression, found: (bigint | number | string)[]): 
         found.push(-(expression.operand.value as number));
       } else literals(expression.operand, found);
       return;
+    case "array-length":
+      literals(expression.operand, found);
+      return;
+    case "element":
+      literals(expression.index, found);
+      return;
     case "binary":
       literals(expression.left, found);
       literals(expression.right, found);

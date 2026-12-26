@@ -43,6 +43,9 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   declared_type: { error: 'postcondition.violated', reason: 'assertion.false' },
   declared_type_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
   declared_type_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
+  // That a counter has a key or is below 0, at the start of a loop and after each round.
+  loop_index_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
+  loop_index_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
   // Any reason, anywhere inside the clause.
   well_formed: { error: 'not.wellformed' },
   // These are judged by what the run knows, not by an error (see decision.ts).

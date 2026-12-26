@@ -40,7 +40,9 @@ export async function lowerControl(source: string | Record<string, string>, cont
       ({ id: `${list}[${n}]`, text, span: clauseSpan(`${i}.${one.symbol}`, `${list}[${n}]`) }));
     const effects = (one.effects ?? []).map((text) => {
       const [mode, root, field] = text.split(/[ .]/) as [string, string, string];
-      return { root, field, mode: mode === 'w' ? 'write' as const : 'read' as const };
+      const access = mode === 'w' ? 'write' as const : 'read' as const;
+      // `r a.[]` is an effect on the elements of a.
+      return field === '[]' ? { root, elements: true as const, mode: access } : { root, field, mode: access };
     });
     return {
       file: one.file, symbol: one.symbol,
@@ -86,7 +88,7 @@ export async function lowerControl(source: string | Record<string, string>, cont
         }
         lowered.push(await project.analyze(async () => {
           const { node, checker } = target;
-          const read = async () => checkFunction(node.getSourceFile(), node, checker, contract, target, entries);
+          const read = async () => checkFunction(node.getSourceFile(), node, checker, contract, target, entries, { arrays: true });
           // A first reading finds the loops, whose positions the entries of the contract then get.
           const { loops } = await read();
           if (contract.invariants.length !== loops.length) throw new TypeError(`${one.symbol} has ${loops.length} loops`);

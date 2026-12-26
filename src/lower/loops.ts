@@ -1,8 +1,8 @@
 // The automatic lines of a loop (M4 design "Loops"): which fields it touches, the heads of each field and the
 // variables through which it writes. Silicon checks each line like one of the user, so a wrong line can lose a
 // proof and cannot make one.
-import type { Nullish } from '../values.ts';
-import type { Expression, FunctionIr, Statement, Variable } from './ir.ts';
+import { elementOf, isArray, type ArrayKind, type Nullish } from '../values.ts';
+import type { Expression, FunctionIr, Statement, ValueType, Variable } from './ir.ts';
 
 export type Loop = Extract<Statement, { kind: 'loop' }>;
 
@@ -20,7 +20,18 @@ export type LoopLine =
   // The domain of a literal union, which the loop must keep: of a variable that it assigns, and of a field of a
   // parameter that it writes.
   | { kind: 'domain'; variable: Variable; field?: string; literals?: readonly string[]; nullable?: readonly Nullish[] }
-  | { kind: 'distinct'; variable: Variable; others: Variable[] };
+  | { kind: 'distinct'; variable: Variable; others: Variable[] }
+  // Of the elements of a type that the loop reads: the permission of their locations, and that they keep their values.
+  | ElementLine;
+
+/** The lines for the elements and arrays of a loop. */
+export type ElementLine =
+  | { kind: 'element-permission' | 'element-frame'; type: ValueType }
+  // Of an array variable that the loop reads: its locations are among those of the method (`within`). Of one that
+  // it also assigns, that it is an array, how long it can be, and that the effects still allow the read.
+  | { kind: 'array-reference' | 'array-bound' | 'array-length' | 'array-within' | 'array-access'; variable: Variable };
+
+export const isElementLine = (line: LoopLine): line is ElementLine => /^(element|array)-/.test(line.kind);
 
 // What a loop does, with the loops inside it.
 interface Use {
@@ -281,6 +292,53 @@ function clauseReads(loop: Loop): Map<string, Set<Variable>> {
   return reads;
 }
 
+// Every node below `root` that `found` takes.
+function visit(root: unknown, found: (node: { kind?: unknown }) => void): void {
+  if (typeof root !== 'object' || root === null) return;
+  found(root as { kind?: unknown });
+  for (const part of Object.values(root)) visit(part, found);
+}
+
+// How often each array variable is assigned in the statements.
+function arraysAssigned(root: unknown): Map<Variable, number> {
+  const counts = new Map<Variable, number>();
+  visit(root, (node) => {
+    const s = node as Extract<Statement, { kind: 'assign' }>;
+    if (s.kind === 'assign' && s.variable.kind !== 'temporary' && isArray(s.variable.type)) {
+      counts.set(s.variable, (counts.get(s.variable) ?? 0) + 1);
+    }
+  });
+  return counts;
+}
+
+// The lines for the elements that a loop reads (M6 design "Loops"). No element is written yet.
+function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
+  const read = new Set<Variable>();
+  const parts = [loop.test, loop.condition, loop.body, loop.update, loop.invariants.map(({ expression }) => expression)];
+  visit(parts, (node) => {
+    const e = node as Extract<Expression, { kind: 'element' }>;
+    // What a temporary holds is one of the arrays that stand in its value.
+    if (e.kind === 'element' && e.array.kind === 'variable' && e.array.variable.kind !== 'temporary') read.add(e.array.variable);
+  });
+  const all = arraysAssigned(fn.body);
+  const inside = arraysAssigned(parts);
+  // A variable that is assigned only in the loop is declared there, and holds nothing at its start.
+  const arrays = [...read].filter((variable) => variable.kind === 'parameter' || (all.get(variable) ?? 0) > (inside.get(variable) ?? 0));
+  const types = [...new Set([...read].map((variable) => elementOf(variable.type as ArrayKind)))].sort();
+  for (const variable of arrays) {
+    if (!inside.has(variable)) continue;
+    yield { kind: 'array-reference', variable };
+    yield { kind: 'array-bound', variable };
+    yield { kind: 'array-length', variable };
+  }
+  for (const type of types) yield { kind: 'element-permission', type };
+  for (const variable of arrays) {
+    yield { kind: 'array-within', variable };
+    if (inside.has(variable)) yield { kind: 'array-access', variable };
+  }
+  for (const type of types) yield { kind: 'element-frame', type };
+}
+
 /**
  * The automatic lines of a loop, in their order. One at a time: loops times fields times heads can be more than
  * memory holds, and the writer of the program counts each line.
@@ -342,6 +400,7 @@ export function* loopLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
     const { literals, nullable } = variable;
     yield { kind: 'domain', variable, ...(literals && { literals }), ...(nullable && { nullable }) };
   }
+  yield* elementLines(fn, loop);
   for (const { name: field, literals, nullable } of fn.fields) {
     if (!(literals || nullable) || !touched.has(field)) continue;
     for (const effect of fn.effects) {

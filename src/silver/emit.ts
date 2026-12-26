@@ -11,8 +11,9 @@ import type { SourcePosition, ViperPosition } from '../evidence/receipt.ts';
 import type { ModelParameter } from '../evidence/model.ts';
 import type { Effect, ElementEffect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
 import { comparesLengths, integralConstant, isLength, lengthConstants } from '../lower/lengths.ts';
-import { loopLines, type Loop, type LoopLine } from '../lower/loops.ts';
+import { isElementLine, loopLines, type ElementLine, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
+import { countersOf, type CounterValue, type Counters } from '../lower/counters.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
 import { SEMANTICS_FILES, type Mapped, type Origin, type Reason } from './map.ts';
 import { baseOf, isArray, elementOf, type ArrayKind, isTagged, numberBits, stringOf, type Nullish, type ScalarType } from '../values.ts';
@@ -310,6 +311,8 @@ class Writer {
   usesLength = false;
   usesMath = false;
   usesArrays = false;
+  /** Of a function with arrays, whose counters can be indexes. */
+  counters: Counters | undefined;
   /** The function whose text is written: the target, or the callee whose header is written. */
   fn: FunctionIr;
   private readonly fields: string;
@@ -704,10 +707,8 @@ class Writer {
     this.usesArrays = true;
     const name = viperName(array.variable);
     const type = typeOfElements(array.type);
-    const roots = (this.fn.elementEffects ?? []).map(({ parameter }) => this.fn.parameters[parameter]!)
-      .filter((root) => typeOfElements(root.type) === type).map((root) => `${name} == ${viperName(root)}`);
-    const others = arraysOf(this.fn, type).map((parameter) => `${name} != ${viperName(parameter)}`);
-    this.accessCheck(roots, others.length === 0 ? 'true' : others.join(' && '), { kind: 'read_effect', sourceSpan: span }, indent);
+    const { roots, made } = this.elementAccess(array.variable);
+    this.accessCheck(roots, made, { kind: 'read_effect', sourceSpan: span }, indent);
     const length = `js_length(${name})`;
     const bounds = (condition: string) => {
       this.write('assert ');
@@ -796,7 +797,7 @@ class Writer {
 
   // `invariant` with its line, which has one obligation for the start of the loop and one for each round.
   private line(
-    kind: 'loop_permission' | 'loop_frame' | 'declared_type', sourceSpan: Site['sourceSpan'], text: string, inner: number, indent: string,
+    kind: 'loop_permission' | 'loop_frame' | 'loop_index' | 'declared_type', sourceSpan: Site['sourceSpan'], text: string, inner: number, indent: string,
   ): void {
     this.from(sourceSpan, 'loop-line');
     this.write(`\n${indent}  invariant `);
@@ -807,7 +808,63 @@ class Writer {
     this.record({ kind: `${kind}_kept`, sourceSpan, start, end });
   }
 
-  private automatic(line: LoopLine, { index, span }: Loop, indent: string): void {
+  // The facts that give what a counter is assigned its key, in front of the assignment.
+  private counted(variable: Variable, value: CounterValue): string {
+    if (value.kind === 'literal') return `js_ix_literal(${value.value})`;
+    const step = value.operator === '-' ? 'js_ix_sub' : 'js_ix_add';
+    if (value.kind === 'step') return `js_ix_literal(${value.by}) && ${step}(${viperName(variable)}, ${value.by})`;
+    const length = `js_length(${viperName(value.array)})`;
+    return value.by === undefined ? `js_ix_length(${length})`
+      : `js_ix_length(${length}) && js_ix_literal(${value.by}) && ${step}(js_of_index(${length}), ${value.by})`;
+  }
+
+  // What allows a read of an element of `array`: it is a root with an effect on elements of the type, or it is
+  // none of the arrays that the method was given.
+  private elementAccess(array: Variable): { roots: string[]; made: string } {
+    const name = viperName(array);
+    const type = typeOfElements(array.type);
+    const roots = (this.fn.elementEffects ?? []).map(({ parameter }) => this.fn.parameters[parameter]!)
+      .filter((root) => typeOfElements(root.type) === type).map((root) => `${name} == ${viperName(root)}`);
+    const others = arraysOf(this.fn, type).map((parameter) => `${name} != ${viperName(parameter)}`);
+    return { roots, made: others.length === 0 ? 'true' : others.join(' && ') };
+  }
+
+  // The lines of the elements and arrays of a loop. A quantified line has no brackets to leave out.
+  private arrayLine(line: ElementLine, { index, span }: Loop, indent: string): void {
+    this.usesArrays = true;
+    if ('type' in line) {
+      if (line.kind === 'element-permission') {
+        this.line('loop_permission', span, everyLocation(line.type), 0, indent);
+        return;
+      }
+      const field = elementField(line.type);
+      this.line('loop_frame', span,
+        `forall l: Ref :: {l.${field}} l in ${locations(line.type)} ==> l.${field} == old[l_loop${index}](l.${field})`, 0, indent);
+      return;
+    }
+    const name = viperName(line.variable);
+    const length = `js_length(${name})`;
+    if (line.kind === 'array-reference') this.line('loop_frame', span, `(${name} != null)`, 1, indent);
+    // Negated, so that Silicon does not report a part of a conjunction.
+    else if (line.kind === 'array-bound') this.line('loop_frame', span, `!(0 > ${length} || ${length} > ${MAX_ARRAY_LENGTH})`, 0, indent);
+    else if (line.kind === 'array-length') this.line('loop_frame', span, `js_ix_length(${length})`, 0, indent);
+    else if (line.kind === 'array-within') {
+      this.line('loop_frame', span,
+        `forall k: Int :: {js_slot(${name}, k)} 0 <= k && k < ${length} ==> js_slot(${name}, k) in ${locations(typeOfElements(line.variable.type))}`,
+        0, indent);
+    } else {
+      const { roots, made } = this.elementAccess(line.variable);
+      const condition = roots.length === 0 ? made : [...roots, `(${made})`].join(' || ');
+      this.line('loop_frame', span, `(${condition})`, 1, indent);
+    }
+  }
+
+  private automatic(line: LoopLine, loop: Loop, indent: string): void {
+    if (isElementLine(line)) {
+      this.arrayLine(line, loop, indent);
+      return;
+    }
+    const { index, span } = loop;
     const name = viperName(line.variable);
     if (line.kind === 'domain') {
       let condition: string;
@@ -854,6 +911,12 @@ class Writer {
     this.from(loop.span, 'loop-structure');
     this.write(`label l_loop${loop.index}\n${indent}while (true)`);
     for (const line of loopLines(this.fn, loop)) this.automatic(line, loop, indent);
+    // A counter has its key, or it is below 0, where no access is allowed (M6 design "Indexes").
+    for (const variable of this.counters?.changedBy(loop) ?? []) {
+      this.usesNumber = true;
+      const name = viperName(variable);
+      this.line('loop_index', loop.span, `(js_ix_rep(${name}) || js_num_lt(${name}, ${ruleFor(null, [], 'number')!.rule.viper!.replace('{0}', numberLiteral(0n))}))`, 1, indent);
+    }
     for (const clause of loop.invariants) {
       this.from(clause.span, 'invariant', 'contract', clause.id);
       this.write(`\n${inner}invariant `);
@@ -950,6 +1013,12 @@ class Writer {
       for (const n of written === undefined ? [] : lengthConstants(written)) {
         this.from(s.span, 'access-check');
         this.write(`${indent}assert js_ix_literal(${n})\n`);
+      }
+      const counter = s.kind === 'assign' ? this.counters?.values.get(s) : undefined;
+      if (counter && s.kind === 'assign') {
+        this.usesArrays = true;
+        this.from(s.span, 'access-check');
+        this.write(`${indent}assert ${this.counted(s.variable, counter)}\n`);
       }
       // Behind a check, the assignment or write has its own origin.
       const access = s.kind === 'write' || (s.kind === 'assign' && (s.value.kind === 'field' || s.value.kind === 'element'));
@@ -1339,6 +1408,7 @@ export function emitProgram(
     for (const declaration of out.declarations(local)) out.write(`  var ${declaration}\n`);
   }
   out.assignEntries('  ');
+  if (fn.parameters.some(({ type }) => isArray(type))) out.counters = countersOf(body);
   out.statements(body, '  ');
   out.from(fn.span, 'block');
   out.write('  label l_end\n}\n');

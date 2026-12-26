@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { FunctionIr, Statement } from '../../src/lower/ir.ts';
-import { loopLines, type Loop } from '../../src/lower/loops.ts';
+import {  isElementLine, loopLines, type Loop } from '../../src/lower/loops.ts';
 import { viperName } from '../../src/silver/emit.ts';
 import { lowerControl, type Controlled } from './fixtures/controlled.ts';
 import { HANG_MS } from './helpers/hang.ts';
@@ -18,6 +18,7 @@ const loopsIn = (list: Statement[]): Loop[] => list.flatMap((s) =>
 
 function described(fn: FunctionIr, loop: Loop): string[] {
   return [...loopLines(fn, loop)].map((line) => {
+    if (isElementLine(line)) return line.kind;
     if (line.kind === 'domain') return `domain ${viperName(line.variable)}${line.field ? `.${line.field}` : ''}`;
     if (line.kind === 'reference') return `reference ${viperName(line.variable)}`;
     if (line.kind === 'distinct') return `distinct ${viperName(line.variable)} not ${line.others.map(viperName).join(' ')}`;

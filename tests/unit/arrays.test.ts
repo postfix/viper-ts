@@ -98,7 +98,11 @@ ${facts('v0_a')}${facts('v1_t')}  requires js_length(v1_t) == 2 && js_ix_literal
   ensures js_ix_literal(2) && (r_result == (js_length(v0_a) == 2))
   ensures js_ix_literal(0) && (js_length(v0_a) >= 0)
 {
+  var e_len0: Int
+  var e_len1: Int
   var t0: Bool
+  e_len0 := js_length(v0_a)
+  e_len1 := js_length(v1_t)
   t0 := (js_length(v0_a) == js_length(v1_t))
   r_result := t0
   goto l_end
@@ -110,7 +114,8 @@ ${facts('v0_a')}${facts('v1_t')}  requires js_length(v1_t) == 2 && js_ix_literal
 
 test('a length read as a number goes through the key of the length', LIMIT, async () => {
   const [fn] = await lower(`export function f(a: bigint[]): number { const n = a.length; return n; }`, [{ symbol: 'f' }]);
-  assert.match(emitProgram(fn!).text, /\n  t0 := js_of_index\(js_length\(v0_a\)\)\n  v1_n := t0\n/);
+  // `n` is a counter, so the fact of the length stands before it gets one.
+  assert.match(emitProgram(fn!).text, /\n  t0 := js_of_index\(js_length\(v0_a\)\)\n  assert js_ix_length\(js_length\(v0_a\)\)\n  v1_n := t0\n/);
 });
 
 test('a function or method without a body that is not the prelude’s is refused, as are assume and inhale', LIMIT, async () => {

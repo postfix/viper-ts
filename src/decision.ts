@@ -272,7 +272,9 @@ function closureProblem(facts: Facts, obligations: readonly Obligation[]): strin
   }
   // A missing line takes a fact away and cannot make a proof, so only their form is checked.
   const places = new Set(lowered.map(({ span }) => stableStringify(span)));
-  for (const [entry, kept] of [["loop_permission_entry", "loop_permission_kept"], ["loop_frame_entry", "loop_frame_kept"]]) {
+  for (const [entry, kept] of [
+    ["loop_permission_entry", "loop_permission_kept"], ["loop_frame_entry", "loop_frame_kept"], ["loop_index_entry", "loop_index_kept"],
+  ]) {
     const lines = (kind: string | undefined) => obligations.filter((o) => o.kind === kind);
     const position = ({ sourceSpan, silverSpan }: Obligation) => [sourceSpan, silverSpan];
     if (!sameMultiset(lines(entry).map(position), lines(kept).map(position)) ||
