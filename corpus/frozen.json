@@ -1044,6 +1044,16 @@
    "id": "reject-inferred-undefined",
    "sha256": "42e65c536e90bbafa3dbde30a69859104185c327c0e3eac92f7bb4301a30d8ab",
    "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "00aa7a313bd86856079a88995ac2c11c88086fcfa065b194f9cb65202e3ea0b7",
+   "reason": "M5 Math after the first prover run: the false sqrt claim asks for x === 0, the loop case states its time limit; independent review records"
+  },
+  {
+   "id": "false-math-sqrt",
+   "sha256": "ae9cd38d6ac57cd15588679e079e10bce9c1b00a55138f349c989a226e6e2b5f",
+   "reason": "M5 Math after the first prover run: the false sqrt claim asks for x === 0, the loop case states its time limit; independent review records"
   }
  ]
 }
