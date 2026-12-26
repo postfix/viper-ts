@@ -73,7 +73,7 @@ async function run(
           const file = target.node.getSourceFile();
           const { readable, printsSeparatedLiterals, isLibrary } = target;
           const check = await checkFunction(file, target.node, target.checker, contract, { readable, printsSeparatedLiterals, isLibrary, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined },
-            new Map(), { math: true });
+            new Map(), { math: true, inferResult: true });
           assert.deepEqual(check.rejections, [], contract.symbol);
           const returnType = check.returnType!;
           assert.deepEqual(checkEffects(contract, check.parameters, check.records), [], contract.symbol);

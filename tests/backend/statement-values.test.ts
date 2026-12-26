@@ -138,7 +138,9 @@ test('the cases cover every statement rule', () => {
     (r: { signatures: unknown[]; capability: string; representation: string | null }) =>
       r.signatures.length === 0 && r.capability !== 'control.loop' && r.capability !== 'call.closed' &&
       // Those of strings and tagged values are proved in string-values.test.ts and tagged-values.test.ts.
-      r.representation !== 'string' && r.representation !== 'tagged');
+      r.representation !== 'string' && r.representation !== 'tagged' &&
+      // Those of Math, of result types that are not written and of module constants have their own tests.
+      !['scalar.math', 'function.inferred-result', 'module.constant'].includes(r.capability));
   // A rule of boolean or number has its cases in the programs of that type; every other in those of bigint.
   const listed = (id: string, cases: typeof CASES) => cases.some(([rule]) => covers(rule, id));
   const needed = (of: string | null) => TYPES.find(({ type }) => type === (of === 'boolean' || of === 'number' ? of : 'bigint'))!;
