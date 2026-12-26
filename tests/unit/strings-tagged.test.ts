@@ -153,3 +153,35 @@ test('a parameter or a local named undefined is a name as any other', LIMIT, asy
     [{ symbol: 'f', ensures: ['result === undefined'] }]) as FunctionIr[];
   assert.match(emitProgram(f!).text, /ensures \(r_result == v0_undefined\)/);
 });
+
+// Where a value changes its representation, the rule is that of the place that takes it. Each program has one
+// such place, and lowerControl holds the recorded rules to the nodes of the lowered form.
+const G = 'export function g(a: bigint | null): boolean { return true; }\n';
+const G0 = 'export function g(a: bigint): boolean { return true; }\n';
+const C = 'interface C { v: bigint | null; k: bigint }\n';
+const PLACES: [name: string, source: string, effects?: string[]][] = [
+  ['an argument that is wrapped', `${G}export function f(x: bigint): boolean { return g(x); }`],
+  ['an argument that is narrowed', `${G0}export function f(x: bigint | null): boolean { return x === null ? true : g(x); }`],
+  ['a result that is wrapped', 'export function f(x: bigint): bigint | null { return x; }'],
+  ['a result that is narrowed', 'export function f(x: bigint | null): bigint { if (x === null) return 0n; return x; }'],
+  ['a declaration that wraps', 'export function f(x: bigint): boolean { const y: bigint | null = x; return true; }'],
+  ['a declaration that narrows', 'export function f(x: bigint | null): boolean { if (x !== null) { const y: bigint = x; } return true; }'],
+  ['a declaration without a type', 'export function f(x: bigint | null): boolean { if (x !== null) { const y = x; } return true; }'],
+  ['an assignment that wraps', 'export function f(x: bigint): boolean { let y: bigint | null = null; y = x; return true; }'],
+  ['an assignment that narrows', 'export function f(x: bigint | null): boolean { let y: bigint = 0n; if (x !== null) y = x; return true; }'],
+  ['a field that wraps', `${C}export function f(c: C): boolean { c.v = 1n; return true; }`, ['w c.v']],
+  ['a field that narrows', `${C}export function f(c: C): boolean { if (c.v !== null) c.k = c.v; return true; }`, ['r c.v', 'w c.k']],
+  ['a literal field that wraps', `${C}export function f(): boolean { const c: C = { v: 1n, k: 2n }; return true; }`],
+  ['a literal field that narrows', 'export function f(x: bigint | null): boolean { if (x !== null) { const c: { k: bigint } = { k: x }; } return true; }'],
+  ['a clause that compares both representations', 'export function f(x: bigint | null): bigint { return 1n; }'],
+  ['a shorthand field', `${C}export function f(v: bigint): boolean { const k: bigint = 1n; const c: C = { v, k }; return true; }`],
+];
+
+for (const [name, source, effects = []] of PLACES) {
+  test(`${name} records the rules of the lowered form`, LIMIT, async () => {
+    const symbols = source.includes('function g') ? ['g', 'f'] : ['f'];
+    await lowerControl(source, symbols.map((symbol) => ({
+      symbol, effects: symbol === 'f' ? effects : [], ensures: name.startsWith('a clause') ? ['result === x || x === null || x === result'] : [],
+    })));
+  });
+}

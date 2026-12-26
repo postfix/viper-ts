@@ -535,10 +535,13 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
   const resultType = returned?.returnType ? staticType(returned.returnType, returned.returnNullable) : undefined;
   useOn(walk, 'call', resultType, node);
   if (!walk.declaresFunction(text)) walk.used.add('import-function', node);
-  const types = [...args].map((argument) => {
+  const types = [...args].map((argument, i) => {
     const type = typeOf(walk, argument, scope, depth + 1);
-    // Passing an argument is an operation of its own, with a rule for each type.
-    useOn(walk, 'argument', type, argument);
+    // Passing an argument is an operation of its own, with a rule for each type: that of the parameter, which the
+    // value is wrapped or narrowed to.
+    const parameter = 'signature' in entry ? entry.signature.check.parameters[i] : undefined;
+    useOn(walk, 'argument', type && typeof type === 'string' && parameter && parameter.type !== 'record'
+      ? staticType(parameter.type, parameter.nullable) : type, argument);
     // A variable, so that the checks of the call and the callee name one object.
     if (type && typeof type !== 'string' && unbracketed(argument).kind !== SyntaxKind.Identifier) {
       walk.reject(argument, 'a record argument must be a variable: give it a name first');
